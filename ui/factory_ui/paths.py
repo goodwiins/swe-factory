@@ -15,8 +15,9 @@ CUT_NOTICE = "\n\n[cut: the file is larger than 2 MB; open it on disk]\n"
 
 JOB_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]{0,79}$")
 KEY_RE = re.compile(
-    r"^(?:spec|build|decision|decision-[1-9]|pr-body|related-tests"
-    r"|round-[1-9]/review-[a-z]{1,12}|round-[1-9]/shadow-verify)$"
+    r"^(?:spec|build|decision|decision-[1-9][0-9]{0,2}|pr-body|related-tests"
+    r"|round-[1-9][0-9]{0,2}/review-[a-z]{1,12}"
+    r"|round-[1-9][0-9]{0,2}/shadow-verify)$"
 )
 
 
@@ -104,13 +105,24 @@ def _open_under(root: Path, path: Path) -> int | None:
 def safe_read(root: Path, path: Path, tail: bool = False) -> Read | None:
     """Read a regular file under `root`, at most READ_CAP bytes (the last
     ones when `tail`). None when it is missing, outside the root, reached
-    through a symlink or not a regular file."""
+    through a symlink, not a regular file, or a file with more than one
+    hard link or on another device than the root (a hard link to a file
+    outside the root passes every path check). Limit: once the outside
+    name is removed or replaced (an atomic save does that), the link left
+    under the root has one link again and is read; no path check can tell
+    it from a file written there."""
+    try:
+        root_dev = os.stat(os.path.realpath(root)).st_dev
+    except OSError:
+        return None
     fd = _open_under(root, path)
     if fd is None:
         return None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
+            return None
+        if st.st_nlink > 1 or st.st_dev != root_dev:
             return None
         truncated = st.st_size > READ_CAP
         if truncated and tail:

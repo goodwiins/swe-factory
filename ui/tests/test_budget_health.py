@@ -175,3 +175,14 @@ def test_wait_answer_shows_no_window_values_from_a_reading(
     assert "<td>five_hour</td><td>-</td><td>-</td><td>75%</td>" in answer_table
     assert "40%" not in answer_table
     assert "40%" in html.split("Readings of the last 6 hours")[1]
+
+
+@pytest.mark.parametrize("raw", ["", '{"half": '])
+def test_exit_6_is_a_helper_bug_whatever_stdout_holds(
+    factory: Factory, raw: str
+) -> None:
+    factory.set_control("doctor", raw=raw, exit=6, stderr="Traceback ...\n")
+    for running in start(factory):
+        cmd = running.get("/api/health").json()["command"]
+    assert cmd["status"] == "helper bug"
+    assert cmd["exit"] == 6

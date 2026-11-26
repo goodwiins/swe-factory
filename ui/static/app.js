@@ -327,7 +327,7 @@
             ["Job", "Round", "Mode", "Verdict", "Why", "diff-finding"],
             data.rounds.map((r) => [
               h("a", { href: "#/jobs/" + r.job }, r.job),
-              r.round,
+              r.round + (r.respec ? " (before re-spec " + r.respec + ")" : ""),
               dash(r.mode) + (r.field === "verify_shadow" ? " (shadow)" : ""),
               badge(r.verdict),
               dash(r.why),

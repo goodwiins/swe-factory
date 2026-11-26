@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 
@@ -15,6 +16,20 @@ def as_dict(value: Any) -> dict[str, Any]:
 def as_list(value: Any) -> list[Any]:
     """`value` when it is a JSON array, else an empty one."""
     return value if isinstance(value, list) else []
+
+
+_ROUND = re.compile(r"[0-9]{1,9}")
+
+
+def is_round(value: Any) -> bool:
+    """A round key: ASCII digits only. str.isdigit() also accepts digits
+    int() refuses (superscripts, other scripts), which would raise later."""
+    return isinstance(value, (str, int)) and bool(_ROUND.fullmatch(str(value)))
+
+
+def natural(key: str) -> list[Any]:
+    """Sort key that puts round-2 before round-10 and archive 2 before 10."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"([0-9]+)", key)]
 
 
 def _no_constant(name: str) -> Any:

@@ -75,6 +75,7 @@ def test_api_verifier(running: Running) -> None:
         (ACTIVE, "1"): {
             "job": ACTIVE,
             "round": "1",
+            "respec": None,
             "field": "verify_runs",
             "mode": "gate",
             "verdict": "CHANGES",
@@ -84,6 +85,7 @@ def test_api_verifier(running: Running) -> None:
         (PR_OPEN, "1"): {
             "job": PR_OPEN,
             "round": "1",
+            "respec": None,
             "field": "verify_shadow",
             "mode": "shadow",
             "verdict": "PASS",
@@ -103,3 +105,66 @@ def test_rendered_verifier(running: Running, tmp_path: Path) -> None:
     assert "flagged-pass" in text
     data["rounds"] = []
     assert "no verify runs recorded" in render("verifier", data, tmp_path)["text"]
+
+
+def test_rounds_archived_by_a_respec_are_listed(
+    factory: Factory, tmp_path: Path
+) -> None:
+    import json
+
+    from conftest import start
+
+    path = factory.root / "jobs" / ACTIVE / "job.json"
+    doc = json.loads(path.read_text())
+    doc["cache"]["pre_respec"] = {
+        "1": {
+            "verify_runs": {"1": {"verdict": "PASS", "why": "flip", "mode": "gate"}},
+            "verdicts": {"1": {}},
+        },
+        "2": {"verdicts": {"1": {}}},  # no verify rounds: left out
+    }
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        data = running.get("/api/verifier").json()
+    old = [r for r in data["rounds"] if r["respec"] is not None]
+    assert old == [
+        {
+            "job": ACTIVE,
+            "round": "1",
+            "respec": "1",
+            "field": "verify_runs",
+            "mode": "gate",
+            "verdict": "PASS",
+            "why": "flip",
+            "diff_finding": False,
+        }
+    ]
+    assert "1 (before re-spec 1)" in render("verifier", data, tmp_path)["text"]
+
+
+def test_non_ascii_round_key_does_not_break_the_view(factory: Factory) -> None:
+    import json
+
+    from conftest import start
+
+    path = factory.root / "jobs" / ACTIVE / "job.json"
+    doc = json.loads(path.read_text())
+    # "²".isdigit() is True, but int("²") raises.
+    doc["cache"]["verify_runs"]["\u00b2"] = {"verdict": "PASS"}
+    doc["cache"]["verdicts"]["\u00b2"] = {}
+    doc["cache"]["pre_respec"] = {"1": {"verify_runs": {"\u00b2": {}}}}
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        ver = running.get("/api/verifier")
+        detail = running.get(f"/api/jobs/{ACTIVE}")
+    assert ver.status == 200 and detail.status == 200
+    rounds = [(r["job"], r["round"]) for r in ver.json()["rounds"]]
+    assert (ACTIVE, "1") in rounds
+    assert all(r != "\u00b2" for _, r in rounds)
+
+
+def test_respec_archives_sort_naturally() -> None:
+    entry = {"verify_runs": {"1": {"verdict": "PASS"}}, "verify_shadow": {}}
+    job = {"id": "j", "verify_pre_respec": {k: entry for k in ("10", "2", "1.2", "1")}}
+    order = [r["respec"] for r in verifier.round_rows([job])]
+    assert order == ["1", "1.2", "2", "10"]

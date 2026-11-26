@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, paths
-from . import as_dict, as_list, loads, reviews
+from . import as_dict, as_list, is_round, loads, natural, reviews
 
 # Never shown: a credential-like token, the session that holds a lease, and
 # the Linear document links of the owner's workspace.
@@ -33,7 +33,7 @@ SHOWN_FIELDS = (
     "hold",
     "linear",
 )
-_ROUND_DIR = re.compile(r"^round-([1-9])$")
+_ROUND_DIR = re.compile(r"^round-([1-9][0-9]{0,2})$")
 
 
 def _load(root: Path, job: str) -> tuple[dict[str, Any] | None, bool]:
@@ -109,7 +109,24 @@ def _row(job: str, doc: dict[str, Any] | None, readable: bool, now: float) -> di
         "lease_beat_age_s": _age(now, lease.get("beat")) if lease.get("host") else None,
         "verify_runs": _verify_entries(cache.get("verify_runs")),
         "verify_shadow": _verify_entries(cache.get("verify_shadow")),
+        "verify_pre_respec": _pre_respec(cache.get("pre_respec")),
     }
+
+
+def _pre_respec(value: Any) -> dict[str, dict[str, Any]]:
+    """The verify entries a re-spec archived: pre_respec.<k> holds the old
+    spec's verify_runs and verify_shadow rounds (the helper's
+    archive_round_state). Keyed by <k>; an archive without verify rounds is
+    left out."""
+    out = {}
+    for k, arch in as_dict(value).items():
+        if not isinstance(arch, dict):
+            continue
+        runs = _verify_entries(arch.get("verify_runs"))
+        shadow = _verify_entries(arch.get("verify_shadow"))
+        if runs or shadow:
+            out[str(k)] = {"verify_runs": runs, "verify_shadow": shadow}
+    return out
 
 
 def _verify_entries(value: Any) -> dict[str, dict[str, Any]]:
@@ -119,7 +136,7 @@ def _verify_entries(value: Any) -> dict[str, dict[str, Any]]:
         return {}
     out = {}
     for rnd, e in value.items():
-        if isinstance(e, dict) and str(rnd).isdigit():
+        if isinstance(e, dict) and is_round(rnd):
             flags = as_list(e.get("flags"))
             out[str(rnd)] = {
                 "verdict": e.get("verdict"),
@@ -181,7 +198,7 @@ def _artifacts(folder: Path) -> list[dict[str, Any]]:
                 if sub.endswith(".md") and paths.key_parts(key):
                     if _regular(folder / name / sub):
                         present.add(key)
-    keys = list(STANDARD_KEYS) + sorted(present - set(STANDARD_KEYS))
+    keys = list(STANDARD_KEYS) + sorted(present - set(STANDARD_KEYS), key=natural)
     return [{"key": k, "present": k in present} for k in keys]
 
 
@@ -199,7 +216,7 @@ def _rounds(
     runs = _verify_entries(cache.get("verify_runs"))
     shadow = _verify_entries(cache.get("verify_shadow"))
     files = {a["key"] for a in artifacts if a["present"]}
-    numbers = {str(n) for n in verdicts if str(n).isdigit()} | set(runs) | set(shadow)
+    numbers = {str(n) for n in verdicts if is_round(n)} | set(runs) | set(shadow)
     numbers |= {k.split("/")[0].removeprefix("round-") for k in files if "/" in k}
     out = []
     for n in sorted(numbers, key=int):

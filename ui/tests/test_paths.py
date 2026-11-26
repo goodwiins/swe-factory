@@ -125,3 +125,40 @@ def test_named_pipe_artifact_is_refused_without_blocking(tmp_path: Path) -> None
     t.join(10)
     assert not t.is_alive(), "opening a named pipe blocked"
     assert result == [None]
+
+
+def test_hard_link_to_an_outside_file_is_refused(running: Running) -> None:
+    # A hard link passes every path check: it is a regular file, no symlink,
+    # under the root. Its content is still the outside file's.
+    root = running.factory.root
+    spec = root / "jobs" / ACTIVE / "spec.md"
+    spec.unlink()
+    os.link(running.factory.outside / "secret.md", spec)
+    res = running.get(f"/api/jobs/{ACTIVE}/artifact/spec")
+    assert res.status == 404
+    assert OUTSIDE_BYTES.encode() not in res.body
+    assert paths.safe_read(root, spec) is None
+
+
+def test_single_link_file_still_reads(running: Running) -> None:
+    root = running.factory.root
+    spec = root / "jobs" / ACTIVE / "spec.md"
+    assert os.stat(spec).st_nlink == 1
+    assert paths.safe_read(root, spec) is not None
+
+
+def test_rounds_and_decisions_past_nine_are_listed(running: Running) -> None:
+    folder = running.factory.root / "jobs" / ACTIVE
+    (folder / "round-10").mkdir()
+    (folder / "round-10" / "review-code.md").write_text("VERDICT: PASS\n")
+    (folder / "round-2").mkdir()
+    (folder / "round-2" / "review-code.md").write_text("VERDICT: PASS\n")
+    (folder / "decision-10.md").write_text("APPROVE\n")
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    keys = [a["key"] for a in detail["artifacts"] if a["present"]]
+    assert "round-10/review-code" in keys and "decision-10" in keys
+    assert keys.index("round-2/review-code") < keys.index("round-10/review-code")
+    assert [r["round"] for r in detail["rounds"]][-1] == "10"
+    for key in ("round-10/review-code", "decision-10"):
+        assert running.get(f"/api/jobs/{ACTIVE}/artifact/{key}").status == 200
+    assert paths.key_parts("round-1000/review-code") is None

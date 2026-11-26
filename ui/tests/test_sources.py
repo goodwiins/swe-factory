@@ -74,6 +74,7 @@ def test_routes_use_only_the_sources(
         {
             "job": "2026-01-20-canned-row",
             "round": "1",
+            "respec": None,
             "field": "verify_runs",
             "mode": "gate",
             "verdict": "PASS",

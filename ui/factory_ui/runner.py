@@ -112,6 +112,12 @@ def run(
     _finish(proc, stdout, stderr)
     out["exit"] = proc.returncode
     out["stderr"] = stderr.text()[: config.STDERR_CAP]
+    if proc.returncode == 6:
+        # A helper crash prints its traceback to stderr and often nothing,
+        # or half an answer, on stdout: it is a helper bug whatever stdout
+        # holds.
+        out["status"] = "helper bug"
+        return out
     if stdout.over:
         out["error"] = "output larger than 1 MB"
         return out

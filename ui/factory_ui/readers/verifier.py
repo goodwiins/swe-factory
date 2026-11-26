@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
-from . import as_list, loads
+from . import as_list, is_round, loads, natural
 
 ROW_FIELDS = (
     "job",
@@ -141,26 +141,36 @@ def _rows(lines: list[str], truncated: bool) -> dict[str, Any]:
 
 def round_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One row per verify run recorded in a cached job's verify_runs or
-    verify_shadow."""
+    verify_shadow, then those a re-spec archived (pre_respec.<k>), each
+    marked with its archive key in `respec` (None for the current spec)."""
     out = []
     for job in jobs:
-        for field in ("verify_runs", "verify_shadow"):
-            entries = job.get(field)
-            if not isinstance(entries, dict):
+        sets: list[tuple[str | None, Any]] = [(None, job)]
+        archived = job.get("verify_pre_respec")
+        if isinstance(archived, dict):
+            sets += sorted(archived.items(), key=lambda kv: natural(str(kv[0])))
+        for respec, src in sets:
+            if not isinstance(src, dict):
                 continue
-            for rnd, e in sorted(entries.items()):
-                if not isinstance(e, dict) or not str(rnd).isdigit():
+            for field in ("verify_runs", "verify_shadow"):
+                entries = src.get(field)
+                if not isinstance(entries, dict):
                     continue
-                flags = as_list(e.get("flags"))
-                out.append(
-                    {
-                        "job": job.get("id"),
-                        "round": str(rnd),
-                        "field": field,
-                        "mode": e.get("mode"),
-                        "verdict": e.get("verdict"),
-                        "why": e.get("why"),
-                        "diff_finding": "diff-finding" in flags,
-                    }
-                )
+                rounds = [(r, e) for r, e in entries.items() if is_round(r)]
+                for rnd, e in sorted(rounds, key=lambda kv: int(kv[0])):
+                    if not isinstance(e, dict):
+                        continue
+                    flags = as_list(e.get("flags"))
+                    out.append(
+                        {
+                            "job": job.get("id"),
+                            "round": str(rnd),
+                            "respec": respec,
+                            "field": field,
+                            "mode": e.get("mode"),
+                            "verdict": e.get("verdict"),
+                            "why": e.get("why"),
+                            "diff_finding": "diff-finding" in flags,
+                        }
+                    )
     return out

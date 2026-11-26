@@ -9,7 +9,8 @@ shows:
   verdicts, the verify verdict and `diff-finding` flag, decision files,
   pr-body.md and related-tests.md.
 - **Verifier**: `verify.mode`, the rows of `verify-backtest.jsonl`, the
-  backtests block and the verify runs per round.
+  backtests block and the verify runs per round, including those a re-spec
+  archived.
 - **Budget**: `F budget` for the newest usage reading, plus every reading of
   the last 6 hours.
 - **Health**: `F doctor` problems, leftovers and residuals.
@@ -59,7 +60,7 @@ The child gets an environment built from scratch (`HOME`, `PATH`, `LANG`,
 `budget` also `CLAUDE_CODE_SESSION_ID`, set to the stem of the newest
 `usage/*.json` by `seen_at`). It gets no terminal on stdin, so the helper's
 owner-only paths (`is_owner()`) never apply. Exit 0 and 1 are both answers;
-exit 6 shows as "helper bug".
+exit 6 shows as "helper bug", whatever the helper printed on stdout.
 
 A new command needs a new proof from the helper code before it joins
 `ALLOWED`.
@@ -95,13 +96,18 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   the path one component at a time from the factory root's descriptor with
   `O_NOFOLLOW`, so no symlink below the root is followed; the file must be a
   regular file (opened non-blocking, so a named pipe is refused at once)
-  and is cut at 2 MB with a notice. JSON with `NaN`, `Infinity` or an
+  with one hard link, on the root's device, and is cut at 2 MB with a
+  notice. (A hard link whose outside name was since removed or replaced
+  has one link again and is read: the check stops a live link only.) JSON with `NaN`, `Infinity` or an
   overflowing number is treated as malformed; such a `job.json` shows as
   unreadable without affecting other jobs. A `verify-backtest.jsonl`
   over 2 MB is flagged on the Verifier view. A job id must match the job-name pattern and
   be a folder `os.listdir` returned; an artifact key must be one of `spec`,
   `build`, `decision`, `decision-<n>`, `pr-body`, `related-tests`,
-  `round-<n>/review-<lens>` or `round-<n>/shadow-verify`.
+  `round-<n>/review-<lens>` or `round-<n>/shadow-verify`, `<n>` from 1
+  to 999.
+- **Framing.** Every response carries `frame-ancestors 'none'` in its CSP
+  and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
   `~/.config/`. `write_token`, `lease.session` and `docs` are never shown;
   session ids show by their first 8 characters at most, and never more
@@ -139,11 +145,15 @@ this Mac's `verify-backtest.jsonl`.
 
 ## Tests
 
-From the repository root, with a Python that has pytest:
+From the repository root, with Python 3.11 or newer and pytest (nothing
+else is needed):
 
 ```sh
-python3 -m pytest ui/tests --confcutdir=ui/tests -q -p no:cacheprovider --no-cov
+python3 -m pytest ui/tests --confcutdir=ui/tests -q -p no:cacheprovider -p no:pytest_cov
 ```
+
+`-p no:pytest_cov` turns coverage off where pytest-cov is installed and does
+nothing where it is not (`--no-cov` would fail there).
 
 The tests build an invented factory tree under a temporary folder with a fake
 helper that prints canned JSON; they never touch `~/.claude`. The view tests
