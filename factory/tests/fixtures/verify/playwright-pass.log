@@ -1,0 +1,39 @@
+[WebServer] (node:9578) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:9580) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:9581) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4310
+[WebServer] - Network:       http://127.0.0.1:4310
+[WebServer] ✓ Ready in 278ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 465ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:9663) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:9717) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:9721) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer]  GET /visual-test/verify-ok 200 in 2.9s (next.js: 2.8s, proxy.ts: 3ms, application-code: 133ms)
+  ✓  1 e2e/verify/pass.spec.ts:3:1 › pass: fixture renders with mocked api (3.2s)
+(node:9760) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer]  GET /visual-test/verify-ok 200 in 39ms (next.js: 15ms, proxy.ts: 4ms, application-code: 20ms)
+  ✓  2 e2e/verify/pass.spec.ts:3:1 › pass: fixture renders with mocked api (281ms)
+
+  2 passed (8.1s)

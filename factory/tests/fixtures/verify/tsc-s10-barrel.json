@@ -1,0 +1,34 @@
+{
+ "runner": "tsc",
+ "tsc": "5.9.3",
+ "cwd": "<WT>/frontend",
+ "argv": [
+  "corepack",
+  "pnpm@10.18.2",
+  "exec",
+  "tsc",
+  "--noEmit",
+  "-p",
+  "tsconfig.verify.json",
+  "--pretty",
+  "false"
+ ],
+ "config": {
+  "extends": "./tsconfig.vitest.json",
+  "compilerOptions": {
+   "noEmit": true,
+   "incremental": true,
+   "tsBuildInfoFile": "<ENV>/tsc.tsbuildinfo",
+   "pretty": false
+  },
+  "files": [
+   "src/components/chat/__tests__/verify-s10-barrel.test.tsx"
+  ],
+  "include": []
+ },
+ "targets": [
+  "src/components/chat/__tests__/verify-s10-barrel.test.tsx"
+ ],
+ "exit": 2,
+ "output": "src/components/chat/__tests__/verify-s10-barrel.test.tsx(5,10): error TS2305: Module '\"@/components/chat\"' has no exported member 'ChatHeader'.\nsrc/components/chat/ChatMarkdown.tsx(9,25): error TS7016: Could not find a declaration file for module 'react-syntax-highlighter/dist/esm/styles/prism'. '<WT>/node_modules/react-syntax-highlighter/dist/esm/styles/prism/index.js' implicitly has an 'any' type.\n  Try `npm i --save-dev @types/react-syntax-highlighter` if it exists or add a new declaration (.d.ts) file containing `declare module 'react-syntax-highlighter/dist/esm/styles/prism';`\nsrc/components/chat/ChatMarkdown.tsx(14,12): error TS7016: Could not find a declaration file for module 'react-syntax-highlighter/dist/esm/prism'. '<WT>/node_modules/react-syntax-highlighter/dist/esm/prism.js' implicitly has an 'any' type.\n  Try `npm i --save-dev @types/react-syntax-highlighter` if it exists or add a new declaration (.d.ts) file containing `declare module 'react-syntax-highlighter/dist/esm/prism';`\nsrc/components/chat/ChatMarkdown.tsx(71,10): error TS2322: Type '{ children: string; style: any; language: string; PreTag: string; }' is not assignable to type 'IntrinsicAttributes'.\n  Property 'children' does not exist on type 'IntrinsicAttributes'.\n"
+}

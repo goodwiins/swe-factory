@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""PreToolUse hook for the Linear MCP tools.
+
+Every Claude session posts as the owner's account, and the factory reads a
+comment that starts with `Owner:` as the owner's answer. So a session never
+writes one: `save_comment` is denied when its body is owner-prefixed, after
+stripping leading whitespace, zero-width and BOM characters, markdown
+decoration (`> * _ # ` ~ -`, list markers) and HTML tags and comments,
+with a fullwidth colon or letters, in any case.
+
+The Linear diff tools act on GitHub pull requests outside the factory's gates
+(privacy scan, `F evidence`): `merge_diff`, `update_diff`, `submit_diff_review`
+and `save_diff_comment` are denied outright. Factory PR text and merges go
+through gh and the factory helper.
+
+On an internal error it denies the diff tools and allows the rest (fails
+open), and logs the error. Runs under /usr/bin/python3 (3.9).
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+FACTORY = Path.home() / ".claude" / "factory"
+LOG = FACTORY / "logs" / "linear-guard.log"  # tests patch this
+PREFIX = "mcp__claude_ai_Linear__"
+DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
+INVISIBLE = re.compile("[​-‏⁠-⁤﻿­]")
+
+
+def owner_prefixed(text: str) -> bool:
+    """Does the text start like an owner's answer, `Owner:`, under any markup:
+    whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
+    markers, HTML tags and comments, a fullwidth colon or letters, any case?
+    Same rule as gh-guard and the helper."""
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    for line in text.splitlines():
+        t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
+        t = re.sub(r"<[^>]*>", "", t)
+        t = re.sub(r"[>*_#`~\\]", "", t).strip()
+        t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
+        if not t:
+            continue
+        return bool(re.match(r"(?i)owner\s*[:：]", t))
+    return False
+
+
+def tool_short(name: str) -> str:
+    return name[len(PREFIX):] if name.startswith(PREFIX) else name.rsplit("__", 1)[-1]
+
+
+def verdict(tool: str, args: dict) -> str | None:
+    """A reason to deny, or None to allow."""
+    short = tool_short(tool)
+    if short in DIFF_TOOLS:
+        return (f"Linear {short}: it writes to or merges a GitHub pull request outside "
+                "the factory's gates. Factory PR text and merges go through gh and "
+                "~/.claude/factory/bin/factory (pr-edit, pr-comment, evidence).")
+    if short == "save_comment" and owner_prefixed(str(args.get("body") or "")):
+        return ("a Linear comment that starts like an owner answer (`Owner:`): those "
+                "are the owner's own words, and a session never writes one.")
+    return None
+
+
+def log(msg: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+def main() -> int:
+    raw = ""
+    try:
+        raw = sys.stdin.read()
+        data = json.loads(raw)
+        why = verdict(str(data.get("tool_name") or ""), data.get("tool_input") or {})
+    except Exception as e:
+        log(f"error: {e!r}")
+        hit = re.search(r"(%s)" % "|".join(DIFF_TOOLS), raw)
+        why = f"Linear {hit.group(1)} (the guard hit an internal error)" if hit else None
+    if why:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"Blocked {why}",
+        }}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

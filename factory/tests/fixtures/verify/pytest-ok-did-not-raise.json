@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_ok_did_not_raise": {
+   "status": "assert-fail",
+   "when": "call",
+   "exc": "Failed",
+   "why": null,
+   "line": "DID NOT RAISE ValueError"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

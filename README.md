@@ -1,0 +1,185 @@
+# SWE factory
+
+The SWE factory runs one feature request through a fixed pipeline of Claude Code
+agents and ends at a **draft pull request against `develop`** on the NOUS
+RAG_system repo. It never merges. Merging is a separate, human-gated step (the
+merge loop, `skills/nous-merge-loop`).
+
+The pipeline:
+
+1. **Spec.** `factory-spec-writer` turns the request into `spec.md`, with a
+   "Decisions needed" section for the owner.
+2. **Build.** `factory-builder` works in its own git worktree. Hooks lint each
+   edit and run the related tests before the builder may hand back.
+3. **Review.** Parallel review rounds run (at most 3): code and security every
+   time, UI and UX when rendered frontend code changes, and `factory-verifier`
+   (a reproduction that is red on base and green on head) when the verify mode
+   is on.
+4. **Approve or escalate.** `factory-approver` approves or escalates. The
+   helper then commits, pushes the `factory/<job>` branch and opens the
+   draft PR.
+
+`factory/bin/factory`, the helper, does every step that must not depend on
+model judgment: job ids, worktrees, ports, leases, lens selection, verdict
+parsing, the commit and push gates, the privacy scan on every PR write, and
+cleanup. The skills (`skills/swe-factory`, `skills/swe-review`) own the flow and
+call the helper.
+
+This repo is an **export** of the live install. The live copy under `~/.claude`
+is what runs. You change the live copy, then export it here.
+
+## Layout
+
+| repo path | live path | what |
+|---|---|---|
+| `factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `statusline-tap`, `sheets.py` |
+| `factory/lib/` | `~/.claude/factory/lib/` | verifier support: pytest plugin, import check, Node network guard, Playwright templates |
+| `factory/tests/` | `~/.claude/factory/tests/` | the test suite and its fixtures |
+| `factory/policy.md`, `factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |
+| `docs/` | `~/.claude/factory/*.md` | design docs: VERIFIER-SPEC (current, v1.0, draft), PARALLEL-SPEC/PLAN, LINEAR-STATE-DESIGN, PIPELINE-BRIEF, GAPS |
+| `agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
+| `skills/<name>/SKILL.md` | see below | `swe-factory`, `swe-review`, `nous-merge-loop` |
+| `settings/factory-hooks.json` | `~/.claude/settings.json` | only the factory hook entries and the `statusLine` |
+| `MANIFEST.tsv` | | every exported file and every excluded path, with the reason |
+| `export.py` | | the export and drift check |
+| `run-tests.sh` | | runs the suite from this checkout |
+
+The repo root mirrors `~/.claude`. The tests find `agents/`, `skills/` and
+`factory/lib` relative to `factory/bin`, so this layout must stay as it is.
+
+### Skills also live in claude-shared
+
+`swe-factory` and `swe-review` are canonical in the separate `claude-shared`
+repo (`~/.claude/skills/<name>` points there). The copies here are snapshots
+taken by `export.py`, so they can lag behind. Edit them in `claude-shared`, not
+here. `nous-merge-loop` lives only in `~/.claude/skills/`.
+
+### Runtime state is never committed
+
+Job folders, verify records, usage files, venvs, caches, canaries, review
+digests, owner answers, backups and the mode files (`verify.mode`, ...) stay in
+`~/.claude/factory` only. `MANIFEST.tsv` lists them as `exclude` rows, and
+`.gitignore` ignores them in case one is copied here by hand. Secrets are never
+read: the Linear key under `~/.config/nous-factory/` is outside the export roots,
+and `export.py` refuses any source outside `~/.claude` and `~/claude-shared`
+(sources with `..` are refused, and symlinks are resolved before the check).
+
+## Export
+
+```bash
+/usr/bin/python3 export.py           # copy live files into the repo
+/usr/bin/python3 export.py --check   # change nothing; exit 1 on drift
+```
+
+`export.py` reads `MANIFEST.tsv` and copies each listed file from the live
+install. Python 3.9 standard library only. It only reads the live folders.
+
+- `copy` rows are byte-for-byte copies: code, tests, fixtures, schemas.
+- `redact` rows are code files copied with the `REDACT` rules in `export.py`
+  applied. Four live test files hold personal data: a real session id used as
+  scan-test input, two scratch-folder defaults for the live tests, and a
+  hardcoded checkout path. Each rule rewrites one of these into a synthetic
+  value or an environment lookup. A rule that stops matching fails the export.
+  Once the live file is fixed, switch its row back to `copy`.
+- `scrub` rows (docs, agents, skills) are text copies. The home folder becomes
+  `~` and a session scratch folder becomes `<scratch>`.
+- The `hooks` row writes `settings/factory-hooks.json`. It keeps each hook group
+  whose command runs a file in `~/.claude/factory/bin/`, plus the `statusLine`.
+  The home folder becomes `$HOME`. No other key of `settings.json` is read
+  into it.
+- File modes follow the live file.
+- Before anything is written, every exported file is checked for the home
+  path, the account name, a session scratch path and real session ids. A hit
+  stops the export with exit 2. The message names the file and line, never
+  the value.
+- A file under `factory/`, `docs/`, `agents/`, `skills/` or `settings/` that the
+  manifest no longer lists is moved to `.export-trash/<timestamp>/`. That folder
+  is ignored by git. Nothing is deleted.
+
+`--check` reports four kinds of drift and exits 1 when any is found:
+
+- changed content or mode
+- repo files the manifest does not list
+- missing live sources
+- live factory files with no manifest row
+
+To fix the last one, add a `copy` or `exclude` row. The check scans
+`~/.claude/factory/{bin,lib,tests}`, the top level of `~/.claude/factory` and
+`~/.claude/agents/factory-*.md`.
+
+A typical update:
+
+```bash
+/usr/bin/python3 export.py --check || /usr/bin/python3 export.py
+git diff --stat && git add -A && git commit -m "Sync from live"
+```
+
+## Install the hooks
+
+`settings/factory-hooks.json` has the same shape as `settings.json`. Merge it
+into `~/.claude/settings.json` by hand:
+
+- For each event under `hooks` (`PreToolUse`, `PostToolUse`, `SubagentStop`),
+  append the groups to that event's list. Keep your own groups. The factory
+  groups can follow any existing ones.
+- Copy `statusLine` only if you have no status line of your own.
+  `statusline-tap` records the rate-limit usage for the factory's budget gate
+  and then runs your real status line. Read its header before you wire it in.
+- Every command reaches the helper through `$HOME/.claude/factory/bin/`, so
+  `factory/` must be installed at `~/.claude/factory/` first. The
+  linear-guard, related-tests and edit-check hooks exit 0 when their script is
+  missing. The gh-guard hook does not check, so do not merge it before
+  `factory/bin/gh-guard` is in place.
+
+The live `settings.json` also has permission and auto-mode allow rules for the
+factory, such as `Bash(~/.claude/factory/bin/factory:*)`. They are not part of
+this extract.
+
+## Tests
+
+```bash
+./run-tests.sh                 # whole suite, about 10 minutes
+./run-tests.sh -k guard -x     # extra arguments go to pytest
+```
+
+The helper derives every path from `$HOME`, for example
+`FACTORY = $HOME/.claude/factory`, `REPO = $HOME/development/RAG_system` and
+`$HOME/.config/nous-factory/`. The tests load the helper from
+`../bin/factory` relative to their own folder (`FACTORY_BIN` picks another
+file name in that folder). `conftest.py` fails any non-live test that still
+points the helper at the real `~/.claude/factory`.
+
+`run-tests.sh` does this:
+
+1. Copies `factory/`, `agents/` and `skills/` into a fresh temp folder laid out
+   as `~/.claude`.
+2. Writes `settings/factory-hooks.json` there as `settings.json`.
+3. Adds an empty git repo as `development/RAG_system`.
+4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
+   in the copy.
+
+Nothing under your real home is read or written, except the uv cache. You need
+`uv` on `PATH` (or at `~/.local/bin/uv`) and a Python 3.11 that uv can find.
+
+Live tests (real sandbox, worktrees, processes) are skipped unless
+`FACTORY_LIVE=1`. With `FACTORY_LIVE=1`, also set `FACTORY_LIVE_TMP` and
+`FACTORY_LIVE_TMP_S5` to scratch folders of your own (the defaults are
+`$TMPDIR/factory-tmp-verify-s2` and `-s5`). The `test_verify_s4.py` live tests
+clone the frontend from `FACTORY_FRONTEND_SRC`, default
+`~/development/RAG_system`. `run-tests.sh` points `HOME` at a temp folder, so
+set `FACTORY_FRONTEND_SRC` to your real checkout for those tests.
+
+Known failures in a repo run:
+
+- `test_verify_r31.py` and `test_verify_min.py` fail to collect. They need
+  `tests/fixtures/verify/draft-a6-goo715-r3.md`, which is real job output and
+  is not exported (see `MANIFEST.tsv`).
+- Three `test_hooks.py::test_settings_*` tests read the full live
+  `settings.json` (other hooks, `permissions.allow`, `autoMode`). The extract
+  does not have those keys.
+- Two tests need a short `TMPDIR` outside the home folder:
+  `test_verify_lib.py::test_plugin_blocks_connect_..._unix_and_lookup`
+  (AF_UNIX path limit) and
+  `test_verify_s2.py::test_verify_env_creates_only_the_base_worktree_with_a_neutral_name`
+  (asserts the verify folder path is under 200 characters). The default macOS
+  `TMPDIR` works.

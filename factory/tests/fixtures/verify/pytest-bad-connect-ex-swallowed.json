@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_extras.py::test_bad_connect_ex_swallowed": {
+   "status": "assert-fail",
+   "when": "call",
+   "exc": "AssertionError",
+   "why": null,
+   "line": "connect_ex rc=1"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

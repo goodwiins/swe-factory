@@ -1,0 +1,20 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_bad_blocked_network_swallowed": {
+   "status": "wrong-fail",
+   "when": "call",
+   "exc": "AssertionError",
+   "why": "network call blocked",
+   "line": "assert 'fallback' == 'live'"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [
+  {
+   "test": "tests/verify_probe/test_verify_shapes.py::test_bad_blocked_network_swallowed",
+   "host": "192.0.2.1"
+  }
+ ],
+ "foreign_modules": []
+}

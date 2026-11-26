@@ -1,0 +1,9 @@
+# Synthetic test values (scanner inputs), not secrets: fake API keys and the
+# jwt.io example token. Entries of the form path:rule:line match in both
+# `gitleaks dir` and `gitleaks git` scans. They depend on the line number:
+# when an edit moves one of these test lines, update its entry here.
+factory/tests/test_verify_r31.py:generic-api-key:162
+factory/tests/test_verify_s4.py:generic-api-key:3104
+factory/tests/test_verify_s4.py:generic-api-key:3105
+factory/tests/test_verify_s4.py:generic-api-key:3114
+factory/tests/test_verify_s4.py:jwt:4237

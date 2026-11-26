@@ -1,0 +1,140 @@
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4876
+[WebServer] - Network:       http://127.0.0.1:4876
+[WebServer] ✓ Ready in 762ms
+[WebServer] ✓ Running next.config.js took 2.0s
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+
+Running 3 tests using 1 worker
+
+[WebServer] ○ Compiling /visual-test/verify-heroicons ...
+[WebServer]  GET /visual-test/verify-heroicons 200 in 3.5s (next.js: 3.2s, proxy.ts: 13ms, application-code: 291ms)
+  ✘  1 e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons (14.9s)
+[WebServer]  GET /visual-test/verify-heroicons 200 in 533ms (next.js: 436ms, proxy.ts: 35ms, application-code: 62ms)
+  ✘  2 e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons (11.1s)
+[WebServer]  GET /visual-test/verify-heroicons 200 in 147ms (next.js: 60ms, proxy.ts: 15ms, application-code: 72ms)
+  ✘  3 e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons (10.8s)
+
+
+  1) e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons ───────
+
+    Error: fx-quality: heroicons svg still rendered
+
+    expect(locator).toHaveCount(expected) failed
+
+    Locator:  getByTestId('fx-quality').locator('svg[data-slot="icon"]')
+    Expected: 0
+    Received: 4
+    Timeout:  10000ms
+
+    Call log:
+      - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot="icon"]') with timeout 10000ms
+      - waiting for getByTestId('fx-quality').locator('svg[data-slot="icon"]')
+        24 × locator resolved to 4 elements
+           - unexpected value "4"
+
+
+      16 |     const section = page.getByTestId(id);
+      17 |     // Heroicons outline marks every icon svg with data-slot="icon".
+    > 18 |     await expect(section.locator('svg[data-slot="icon"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);
+         |                                                                                                   ^
+      19 |     // Lucide marks every icon svg with the "lucide" class.
+      20 |     const total = await section.locator('svg').count();
+      21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);
+        at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99
+
+    Error Context: <OUT>/pw/heroicons-ported-component-cabdc--lucide-icons-not-heroicons/error-context.md
+
+  2) e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons ───────
+
+    Error: fx-quality: heroicons svg still rendered
+
+    expect(locator).toHaveCount(expected) failed
+
+    Locator:  getByTestId('fx-quality').locator('svg[data-slot="icon"]')
+    Expected: 0
+    Received: 4
+    Timeout:  10000ms
+
+    Call log:
+      - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot="icon"]') with timeout 10000ms
+      - waiting for getByTestId('fx-quality').locator('svg[data-slot="icon"]')
+        24 × locator resolved to 4 elements
+           - unexpected value "4"
+
+
+      16 |     const section = page.getByTestId(id);
+      17 |     // Heroicons outline marks every icon svg with data-slot="icon".
+    > 18 |     await expect(section.locator('svg[data-slot="icon"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);
+         |                                                                                                   ^
+      19 |     // Lucide marks every icon svg with the "lucide" class.
+      20 |     const total = await section.locator('svg').count();
+      21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);
+        at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99
+
+    Error Context: <OUT>/pw/heroicons-ported-component-cabdc--lucide-icons-not-heroicons-repeat1/error-context.md
+
+  3) e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons ───────
+
+    Error: fx-quality: heroicons svg still rendered
+
+    expect(locator).toHaveCount(expected) failed
+
+    Locator:  getByTestId('fx-quality').locator('svg[data-slot="icon"]')
+    Expected: 0
+    Received: 4
+    Timeout:  10000ms
+
+    Call log:
+      - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot="icon"]') with timeout 10000ms
+      - waiting for getByTestId('fx-quality').locator('svg[data-slot="icon"]')
+        24 × locator resolved to 4 elements
+           - unexpected value "4"
+
+
+      16 |     const section = page.getByTestId(id);
+      17 |     // Heroicons outline marks every icon svg with data-slot="icon".
+    > 18 |     await expect(section.locator('svg[data-slot="icon"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);
+         |                                                                                                   ^
+      19 |     // Lucide marks every icon svg with the "lucide" class.
+      20 |     const total = await section.locator('svg').count();
+      21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);
+        at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99
+
+    Error Context: <OUT>/pw/heroicons-ported-component-cabdc--lucide-icons-not-heroicons-repeat2/error-context.md
+
+  3 failed
+    e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons ────────
+    e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons ────────
+    e2e/verify/heroicons.spec.ts:5:1 › ported components render lucide icons, not heroicons ────────
+
+--- stderr
+[WebServer] (node:47601) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:47617) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:47639) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ⚠ Slow filesystem detected. The benchmark took 203ms. If <WT>/frontend/.next/dev is a network drive, consider moving it to a local folder.
+[WebServer] See more: https://nextjs.org/docs/app/guides/local-development
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+(node:48056) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:48190) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:48237) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+(node:48702) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+(node:49301) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!

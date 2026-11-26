@@ -1,0 +1,222 @@
+source	repo_path	action	reason
+~/.claude/agents/factory-approver.md	agents/factory-approver.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-builder.md	agents/factory-builder.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-reviewer-code.md	agents/factory-reviewer-code.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-reviewer-security.md	agents/factory-reviewer-security.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-reviewer-ui.md	agents/factory-reviewer-ui.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-reviewer-ux.md	agents/factory-reviewer-ux.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-spec-writer.md	agents/factory-spec-writer.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-verifier.md	agents/factory-verifier.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/GAPS-2026-11-25.md	docs/GAPS-2026-11-25.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/LINEAR-STATE-DESIGN.md	docs/LINEAR-STATE-DESIGN.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/PARALLEL-PLAN.md	docs/PARALLEL-PLAN.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/PARALLEL-SPEC.md	docs/PARALLEL-SPEC.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/PIPELINE-BRIEF.md	docs/PIPELINE-BRIEF.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/VERIFIER-SPEC.draft.md	docs/VERIFIER-SPEC.draft.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/VERIFIER-SPEC.md	docs/VERIFIER-SPEC.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/VERIFIER-SPEC.v1.0.md	docs/VERIFIER-SPEC.v1.0.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/bin/factory	factory/bin/factory	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/factory-bisect	factory/bin/factory-bisect	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/factory-edit-check	factory/bin/factory-edit-check	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/factory-related-tests	factory/bin/factory-related-tests	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/factory-up	factory/bin/factory-up	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/gh-guard	factory/bin/gh-guard	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/linear-guard	factory/bin/linear-guard	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/sheets.py	factory/bin/sheets.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/bin/statusline-tap	factory/bin/statusline-tap	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/factory_verify_plugin.py	factory/lib/factory_verify_plugin.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify-templates/_verify.ts	factory/lib/verify-templates/_verify.ts	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify-templates/playwright.verify.config.ts	factory/lib/verify-templates/playwright.verify.config.ts	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify-templates/verify-ready.txt	factory/lib/verify-templates/verify-ready.txt	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify_imports.py	factory/lib/verify_imports.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify_net_guard.cjs	factory/lib/verify_net_guard.cjs	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/policy.md	factory/policy.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/tests/conftest.py	factory/tests/conftest.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/fixtures/verify/index-pytest.json	factory/tests/fixtures/verify/index-pytest.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/netguard-nextdev-start-server.jsonl	factory/tests/fixtures/verify/netguard-nextdev-start-server.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.health.jsonl	factory/tests/fixtures/verify/playwright-compile-error-poisons-server.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.json	factory/tests/fixtures/verify/playwright-compile-error-poisons-server.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.log	factory/tests/fixtures/verify/playwright-compile-error-poisons-server.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.health.jsonl	factory/tests/fixtures/verify/playwright-compile-error-syntax.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.json	factory/tests/fixtures/verify/playwright-compile-error-syntax.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.log	factory/tests/fixtures/verify/playwright-compile-error-syntax.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error.health.jsonl	factory/tests/fixtures/verify/playwright-compile-error.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error.json	factory/tests/fixtures/verify/playwright-compile-error.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-compile-error.log	factory/tests/fixtures/verify/playwright-compile-error.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-document-500.health.jsonl	factory/tests/fixtures/verify/playwright-document-500.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-document-500.json	factory/tests/fixtures/verify/playwright-document-500.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-document-500.log	factory/tests/fixtures/verify/playwright-document-500.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-expect-custom-message.health.jsonl	factory/tests/fixtures/verify/playwright-expect-custom-message.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-expect-custom-message.json	factory/tests/fixtures/verify/playwright-expect-custom-message.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-expect-custom-message.log	factory/tests/fixtures/verify/playwright-expect-custom-message.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-expect-fail.health.jsonl	factory/tests/fixtures/verify/playwright-expect-fail.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-expect-fail.json	factory/tests/fixtures/verify/playwright-expect-fail.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-expect-fail.log	factory/tests/fixtures/verify/playwright-expect-fail.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-netguard-nextdev-registry.json	factory/tests/fixtures/verify/playwright-netguard-nextdev-registry.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-pageerror.health.jsonl	factory/tests/fixtures/verify/playwright-pageerror.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-pageerror.json	factory/tests/fixtures/verify/playwright-pageerror.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-pageerror.log	factory/tests/fixtures/verify/playwright-pageerror.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-pass.health.jsonl	factory/tests/fixtures/verify/playwright-pass.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-pass.json	factory/tests/fixtures/verify/playwright-pass.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-pass.log	factory/tests/fixtures/verify/playwright-pass.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-template-labels.health.jsonl	factory/tests/fixtures/verify/playwright-template-labels.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-timeout.health.jsonl	factory/tests/fixtures/verify/playwright-timeout.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-timeout.json	factory/tests/fixtures/verify/playwright-timeout.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-timeout.log	factory/tests/fixtures/verify/playwright-timeout.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-unmocked-api.health.jsonl	factory/tests/fixtures/verify/playwright-unmocked-api.health.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-unmocked-api.json	factory/tests/fixtures/verify/playwright-unmocked-api.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/playwright-unmocked-api.log	factory/tests/fixtures/verify/playwright-unmocked-api.log	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-assert-inside-production-code.json	factory/tests/fixtures/verify/pytest-bad-assert-inside-production-code.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-blocked-network-swallowed.json	factory/tests/fixtures/verify/pytest-bad-blocked-network-swallowed.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-connect-ex-swallowed.json	factory/tests/fixtures/verify/pytest-bad-connect-ex-swallowed.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-launder-missing-attribute.json	factory/tests/fixtures/verify/pytest-bad-launder-missing-attribute.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-launder-missing-module.json	factory/tests/fixtures/verify/pytest-bad-launder-missing-module.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-launder-new-kwarg.json	factory/tests/fixtures/verify/pytest-bad-launder-new-kwarg.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-raw-attribute-error.json	factory/tests/fixtures/verify/pytest-bad-raw-attribute-error.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-raw-crash.json	factory/tests/fixtures/verify/pytest-bad-raw-crash.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-bad-respx-unmocked-route.json	factory/tests/fixtures/verify/pytest-bad-respx-unmocked-route.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-collect-error-missing-module.json	factory/tests/fixtures/verify/pytest-collect-error-missing-module.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-hang-pytest-timeout-active.json	factory/tests/fixtures/verify/pytest-hang-pytest-timeout-active.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-hole-hasattr-symbol.json	factory/tests/fixtures/verify/pytest-hole-hasattr-symbol.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-no-tests-exit5.json	factory/tests/fixtures/verify/pytest-no-tests-exit5.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-ok-did-not-raise.json	factory/tests/fixtures/verify/pytest-ok-did-not-raise.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-ok-mock-assert.json	factory/tests/fixtures/verify/pytest-ok-mock-assert.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-ok-plain-assert.json	factory/tests/fixtures/verify/pytest-ok-plain-assert.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-ok-pytest-fail.json	factory/tests/fixtures/verify/pytest-ok-pytest-fail.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-ok-real-crash-wrapped.json	factory/tests/fixtures/verify/pytest-ok-real-crash-wrapped.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-passes.json	factory/tests/fixtures/verify/pytest-passes.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-real-all-skipped-no-postgres.json	factory/tests/fixtures/verify/pytest-real-all-skipped-no-postgres.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-real-collect-blocked-tiktoken.json	factory/tests/fixtures/verify/pytest-real-collect-blocked-tiktoken.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-real-module-skip-exit5.json	factory/tests/fixtures/verify/pytest-real-module-skip-exit5.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-real-pass-with-xpass.json	factory/tests/fixtures/verify/pytest-real-pass-with-xpass.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-real-setup-blocked-tiktoken.json	factory/tests/fixtures/verify/pytest-real-setup-blocked-tiktoken.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-sandbox-probe.json	factory/tests/fixtures/verify/pytest-sandbox-probe.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-setup-error.json	factory/tests/fixtures/verify/pytest-setup-error.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-skipped-at-runtime.json	factory/tests/fixtures/verify/pytest-skipped-at-runtime.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-teardown-error-after-assert-fail.json	factory/tests/fixtures/verify/pytest-teardown-error-after-assert-fail.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-tiktoken-dns-denied-nounix.json	factory/tests/fixtures/verify/pytest-tiktoken-dns-denied-nounix.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/pytest-tiktoken-download-blocked.json	factory/tests/fixtures/verify/pytest-tiktoken-download-blocked.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-config-error.json	factory/tests/fixtures/verify/tsc-config-error.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-missing-named-export.json	factory/tests/fixtures/verify/tsc-missing-named-export.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s02-alias.json	factory/tests/fixtures/verify/tsc-s02-alias.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s03-nearname.json	factory/tests/fixtures/verify/tsc-s03-nearname.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s04-nomodule.json	factory/tests/fixtures/verify/tsc-s04-nomodule.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s05-defaultonly.json	factory/tests/fixtures/verify/tsc-s05-defaultonly.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s06-namespace.json	factory/tests/fixtures/verify/tsc-s06-namespace.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s07-typeonly.json	factory/tests/fixtures/verify/tsc-s07-typeonly.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s08-dynamic.json	factory/tests/fixtures/verify/tsc-s08-dynamic.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s09-newprop.json	factory/tests/fixtures/verify/tsc-s09-newprop.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s10-barrel.json	factory/tests/fixtures/verify/tsc-s10-barrel.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s11-localnotexported.json	factory/tests/fixtures/verify/tsc-s11-localnotexported.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s12-importactual.json	factory/tests/fixtures/verify/tsc-s12-importactual.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s13-tsexpecterror.json	factory/tests/fixtures/verify/tsc-s13-tsexpecterror.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s14-tsignore.json	factory/tests/fixtures/verify/tsc-s14-tsignore.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s15-asany.json	factory/tests/fixtures/verify/tsc-s15-asany.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s16-tsnocheck.json	factory/tests/fixtures/verify/tsc-s16-tsnocheck.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s17-control.json	factory/tests/fixtures/verify/tsc-s17-control.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s18-unknowncast.json	factory/tests/fixtures/verify/tsc-s18-unknowncast.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s19-augment.json	factory/tests/fixtures/verify/tsc-s19-augment.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-s20-heavy.json	factory/tests/fixtures/verify/tsc-s20-heavy.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/tsc-wide-vitest-project-baseline.json	factory/tests/fixtures/verify/tsc-wide-vitest-project-baseline.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-blocked-fetch-netguard.json	factory/tests/fixtures/verify/vitest-blocked-fetch-netguard.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-blocked-fetch.json	factory/tests/fixtures/verify/vitest-blocked-fetch.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-chai-tobe.json	factory/tests/fixtures/verify/vitest-chai-tobe.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-chai-tobe.log.txt	factory/tests/fixtures/verify/vitest-chai-tobe.log.txt	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-chai-tobedefined.json	factory/tests/fixtures/verify/vitest-chai-tobedefined.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-chai-tothrow.json	factory/tests/fixtures/verify/vitest-chai-tothrow.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-crash-typeerror.json	factory/tests/fixtures/verify/vitest-crash-typeerror.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-findbytext-missing.json	factory/tests/fixtures/verify/vitest-findbytext-missing.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-getbyrole-missing.json	factory/tests/fixtures/verify/vitest-getbyrole-missing.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-jestdom-inthedocument.json	factory/tests/fixtures/verify/vitest-jestdom-inthedocument.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-jestdom-textcontent.json	factory/tests/fixtures/verify/vitest-jestdom-textcontent.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-jestdom-waitfor.json	factory/tests/fixtures/verify/vitest-jestdom-waitfor.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-export-call.json	factory/tests/fixtures/verify/vitest-missing-export-call.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-export-component.json	factory/tests/fixtures/verify/vitest-missing-export-component.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-export-defined.json	factory/tests/fixtures/verify/vitest-missing-export-defined.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-export-namespace.json	factory/tests/fixtures/verify/vitest-missing-export-namespace.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-export-nothrow.json	factory/tests/fixtures/verify/vitest-missing-export-nothrow.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-module-in-test-variable.json	factory/tests/fixtures/verify/vitest-missing-module-in-test-variable.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-module-in-test.json	factory/tests/fixtures/verify/vitest-missing-module-in-test.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-module-top.json	factory/tests/fixtures/verify/vitest-missing-module-top.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-missing-module-top.log.txt	factory/tests/fixtures/verify/vitest-missing-module-top.log.txt	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-nested-describe-netguard.jsonl	factory/tests/fixtures/verify/vitest-nested-describe-netguard.jsonl	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-nested-describe-report.json	factory/tests/fixtures/verify/vitest-nested-describe-report.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-pass.json	factory/tests/fixtures/verify/vitest-pass.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-timeout.json	factory/tests/fixtures/verify/vitest-timeout.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-timeout.log.txt	factory/tests/fixtures/verify/vitest-timeout.log.txt	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-typecheck-shapes.json	factory/tests/fixtures/verify/vitest-typecheck-shapes.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-unhandled-error.json	factory/tests/fixtures/verify/vitest-unhandled-error.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-unhandled-error.log.txt	factory/tests/fixtures/verify/vitest-unhandled-error.log.txt	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.json	factory/tests/fixtures/verify/vitest-unhandled-plus-assert.json	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.log.txt	factory/tests/fixtures/verify/vitest-unhandled-plus-assert.log.txt	copy	test fixture; synthetic toy-repo tool output; clean
+~/.claude/factory/tests/test_bisect.py	factory/tests/test_bisect.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_budget_limits.py	factory/tests/test_budget_limits.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_factory.py	factory/tests/test_factory.py	redact	code; redact: the real Claude Code session id used as scan-test input (lines 197-198) becomes the synthetic session_01ABCDEFGHIJKLMNOPQRSTUV; lin_api_SECRETVALUE123 placeholder; example emails only
+~/.claude/factory/tests/test_guard.py	factory/tests/test_guard.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_hooks.py	factory/tests/test_hooks.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_verify_lib.py	factory/tests/test_verify_lib.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_verify_min.py	factory/tests/test_verify_min.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_verify_r31.py	factory/tests/test_verify_r31.py	copy	code; gitleaks 1 hit synthetic (API_KEY=abcdefgh12345678); test example emails only; NOTE reads fixtures/verify/draft-a6-goo715-r3.md at import (excluded, see blocker)
+~/.claude/factory/tests/test_verify_s1.py	factory/tests/test_verify_s1.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_verify_s2.py	factory/tests/test_verify_s2.py	redact	code; redact: the default FACTORY_LIVE_TMP (a session scratch path) becomes $TMPDIR/factory-tmp-verify-s2; live-only (FACTORY_LIVE=1)
+~/.claude/factory/tests/test_verify_s3.py	factory/tests/test_verify_s3.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_verify_s4.py	factory/tests/test_verify_s4.py	redact	code; redact: the hardcoded checkout path in FRONTEND_SRC becomes $FACTORY_FRONTEND_SRC, default ~/development/RAG_system (live tests); gitleaks 5 hits all synthetic test values (allowlisted in .gitleaksignore)
+~/.claude/factory/tests/test_verify_s5.py	factory/tests/test_verify_s5.py	redact	code; redact: the default FACTORY_LIVE_TMP_S5 (a session scratch path) becomes $TMPDIR/factory-tmp-verify-s5; live-only
+~/.claude/factory/tests/test_verify_vfix.py	factory/tests/test_verify_vfix.py	copy	code; clean or synthetic test values only
+~/.claude/factory/xreview-schema.json	factory/xreview-schema.json	copy	code; clean (no home paths, emails, secrets)
+~/.claude/settings.json	settings/factory-hooks.json	hooks	factory hook entries and statusLine only; home path written as $HOME
+~/.claude/skills/nous-merge-loop/SKILL.md	skills/nous-merge-loop/SKILL.md	scrub	doc; 4x /Users/<name> -> ~ (lines 85,143,159,165)
+~/claude-shared/skills/swe-factory/SKILL.md	skills/swe-factory/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
+~/claude-shared/skills/swe-review/SKILL.md	skills/swe-review/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
+~/.claude/factory/**/__pycache__/	-	exclude	bytecode caches
+~/.claude/factory/agents-backup-2026-11-23/	-	exclude	backup
+~/.claude/factory/backup-2026-11-24-fable/	-	exclude	backup
+~/.claude/factory/backup-2026-11-25-budget-knob/	-	exclude	backup
+~/.claude/factory/backup-2026-11-25-l12-r6/	-	exclude	backup
+~/.claude/factory/backup-2026-11-25-l12-r8/	-	exclude	backup
+~/.claude/factory/backup-2026-11-25-l12/	-	exclude	backup
+~/.claude/factory/backup-2026-11-25-verify-v1-targeted/	-	exclude	backup
+~/.claude/factory/backup-2026-11-25-verify-v1/	-	exclude	backup
+~/.claude/factory/backup-2026-11-26-min141/	-	exclude	backup
+~/.claude/factory/backup-2026-11-26-n4-r31/	-	exclude	backup
+~/.claude/factory/backup-2026-11-26-vfix-gaps/	-	exclude	backup
+~/.claude/factory/bin/factory.pre-docs	-	exclude	*.pre-* backup
+~/.claude/factory/bin/factory.pre-linear	-	exclude	*.pre-* backup
+~/.claude/factory/bin/factory.pre-tests	-	exclude	*.pre-* backup
+~/.claude/factory/bin/gh-guard.pre-linear	-	exclude	*.pre-* backup
+~/.claude/factory/bin/gh-guard.pre-review	-	exclude	*.pre-* backup
+~/.claude/factory/cache/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/canaries.jsonl	-	exclude	state file (never-include list)
+~/.claude/factory/canary/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/factory-targets.json	-	exclude	state file (never-include list)
+~/.claude/factory/jobs/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/logs/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/nous-merge-loop.SKILL.bak	-	exclude	backup
+~/.claude/factory/owner-answer-plan-2026-11-25.md	-	exclude	real job data: per-job owner decision drafts (GOO-715 etc.)
+~/.claude/factory/owner-answers-2026-11-25/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/owner-answers-2026-11-26/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/review-digest.md	-	exclude	generated state (swe-review pass digest, live job status)
+~/.claude/factory/review/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/scan-cursor.txt	-	exclude	state file (never-include list)
+~/.claude/factory/staging/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/tests/.pytest_cache/	-	exclude	pytest cache
+~/.claude/factory/tests/fixtures/verify/draft-a6-goo715-r3.md	factory/tests/fixtures/verify/draft-a6-goo715-r3.md	exclude	real job data (verbatim verifier draft, GOO-715 round 3); test_verify_r31.py reads it at import, so that file fails to collect until the owner decides
+~/.claude/factory/tests/nonexistent-home/	-	exclude	test-run artifact (empty dirs)
+~/.claude/factory/tests/test_factory.pre-linear.py.bak	-	exclude	backup
+~/.claude/factory/up-state.json	-	exclude	state file (never-include list)
+~/.claude/factory/usage.json	-	exclude	state file (never-include list)
+~/.claude/factory/usage.json.*.tmp	-	exclude	state file (never-include list)
+~/.claude/factory/usage/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/venvs/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/verify-backtest.jsonl	-	exclude	state file (never-include list)
+~/.claude/factory/verify-backtest/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/verify-private/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/verify-stage0/	-	exclude	job data/state/cache (never-include list)
+~/.claude/factory/verify.mode	-	exclude	state file (never-include list)
+~/.claude/factory/verify/	-	exclude	job data/state/cache (never-include list)
+~/.claude/settings.json	-	exclude	everything except the factory hook entries and statusLine (other hooks, env, permissions, plugins, user settings)
+~/.claude/factory/parallel-stage0/	-	exclude	spike scripts and raw output (state)
+~/.claude/factory/parallel.mode	-	exclude	state file
+~/.claude/factory/xmodel.off	-	exclude	state file
+~/.claude/factory/factory-targets.json.tmp	-	exclude	state file

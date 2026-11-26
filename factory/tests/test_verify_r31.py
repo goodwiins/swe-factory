@@ -1,0 +1,382 @@
+"""Verifier spec 1.4: finding R3-1 of the round-3 backtests
+(hooktest/REPORT-VERIFY-3.md). The verifier's draft named a spec
+requirement the head breaks, read in `change.diff` after the reproduction
+froze, and the review file said `VERDICT: PASS` with `## Findings None.`:
+the approver never saw it.
+
+- (a) verify-collect copies the draft's `## Findings` and `## Notes` into
+  the review file under `## Verifier notes from the diff (not proven by a
+  run)`, for every verdict, cleaned like other agent text; VERDICT never
+  changes.
+- (b) a PASS whose draft holds a `DIFF-FINDING: <requirement>: <what the
+  head does>` line carries the flag `diff-finding`: a `FLAG:` header line,
+  `flags` in the round, shadow and backtest records, a row note in
+  `F verdicts`, a NONE in `F evidence` until the owner waives it, and the
+  backtest match `flagged` where CHANGES was expected.
+
+The A6 fixture is the real draft of that backtest (goo-715 round 3 head
+0327a9bd4), which predates the DIFF-FINDING form.
+
+Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_verify_r31.py
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest  # noqa: F401
+
+from test_factory import F, call, jobs, make_job  # noqa: F401
+from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
+from test_verify_s2 import JID, last_json, rec_of, run, to_red_and_flip, vt, write_repro  # noqa: F401
+from test_verify_s3 import (H, evidence, gated, job, pr_job, publish, review, row,  # noqa: F401
+                            verdicts, verify_result)
+from test_verify_s5 import BT, parked, v5  # noqa: F401
+
+FIX = Path(__file__).parent / "fixtures" / "verify"
+A6 = (FIX / "draft-a6-goo715-r3.md").read_text()
+DIFF_LINE = ("DIFF-FINDING: Requirement 1 (\"`_BACKGROUND_TASKS` never grows past the cap\"): "
+             "explicit \"remember that ...\" turns skip the cap (`if not explicit_memory_request "
+             "and len(_BACKGROUND_TASKS) >= _MAX_IN_FLIGHT_PERSISTS`), so a burst of them grows "
+             "the set past it.")
+HEADING = "## Verifier notes from the diff (not proven by a run)"
+
+
+def a6_flagged() -> str:
+    """The A6 draft as the 1.4 agent file asks for it: the same Findings
+    with the fixed DIFF-FINDING line first."""
+    return A6.replace("## Findings\n", f"## Findings\n{DIFF_LINE}\n", 1)
+
+
+def header(text: str) -> list[str]:
+    return text.split("\n\n", 1)[0].splitlines()
+
+
+def collect(t, capsys, draft: str, mode: str = "shadow") -> tuple[dict, str, str]:
+    """A flip on the toy repo, the given draft, collected in `mode`."""
+    if mode == "gate":
+        set_mode("gate 2026-01-01")
+    env = to_red_and_flip(t, capsys)
+    (Path(env["folder"]) / "draft.md").write_text(draft)
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    capsys.readouterr()
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 0
+    out = capsys.readouterr().out
+    field, name = (("verify_runs", "review-verify.md") if mode == "gate"
+                   else ("verify_shadow", "shadow-verify.md"))
+    e = F.STORE.docs[JID][field]["1"]
+    return e, (t.jobs / JID / "round-1" / name).read_text(), out
+
+
+# ---------------------------------------------------------- (a) + (b) --
+
+def test_diff_finding_on_a_flip_is_copied_and_flagged_in_gate_mode(vt, capsys):
+    e, text, out = collect(vt, capsys, a6_flagged(), mode="gate")
+    assert e["verdict"] == "PASS" and e["flip"] is True and e["flags"] == ["diff-finding"]
+    assert out.startswith("VERIFY: PASS (gate, flip, ") and ", flag diff-finding)" in out
+    assert text.startswith("VERDICT: PASS\n")   # VERDICT never changes
+    hdr = header(text)
+    assert hdr[9] == "FLAG: diff-finding" and len(hdr) == 10
+    assert F.review_header(vt.jobs / JID / "round-1" / "review-verify.md")[0] == "VERDICT: PASS"
+    # The helper's findings are still its own; the draft's go to the new section.
+    assert "\n## Findings\nNone.\n" in text
+    notes = F.section(text, HEADING[3:])
+    assert notes is not None and "Flag `diff-finding`" in notes
+    assert "\n- DIFF-FINDING: Requirement 1 (\"`_BACKGROUND_TASKS` never grows past the cap\"): " in notes
+    assert "From the draft's Findings:" in notes and "From the draft's Notes:" in notes
+    assert "> None from the runs. One deviation seen only by reading `change.diff`" in notes
+    assert "> - Run 1 was wrong-fail: a DNS lookup of `example.invalid`" in notes
+    # The section ends before the reproduction files.
+    assert text.index(HEADING) < text.index("## Reproduction files")
+    assert "\n## Notes\n" not in text
+
+
+def test_diff_finding_flag_in_shadow_mode_is_recorded_only(vt, capsys):
+    e, text, out = collect(vt, capsys, a6_flagged())
+    assert e["flags"] == ["diff-finding"] and e["verdict"] == "PASS"
+    assert "FLAG: diff-finding" in header(text) and ", flag diff-finding)" in out
+    assert "verify_runs" not in F.STORE.docs[JID]
+    assert not (vt.jobs / JID / "round-1" / "review-verify.md").exists()
+    assert F.STORE.docs[JID]["verify_shadow"]["1"]["pr_line"]   # nothing else changes
+
+
+def test_plain_notes_without_the_form_are_copied_and_not_flagged(vt, capsys):
+    """The real A6 draft: prose only, no DIFF-FINDING line."""
+    e, text, out = collect(vt, capsys, A6)
+    assert e["flags"] == [] and "flag" not in out
+    assert not any(l.startswith("FLAG:") for l in text.splitlines())
+    notes = F.section(text, HEADING[3:])
+    assert "Requirement 1 says the set \"never grows past the cap\"" in notes
+    assert "Not reproduced: the drain function" in notes
+    assert "DIFF-FINDING" not in notes and "Flag `" not in notes
+
+
+def test_no_draft_text_gives_none(vt, capsys):
+    e, text, _ = collect(vt, capsys, "CLAIM: PASS\nOBSERVES: x\n\n## Findings\nNone.\n\n## Notes\n-\n")
+    assert e["flags"] == [] and F.section(text, HEADING[3:]) == "None."
+
+
+def test_changes_claim_moves_to_the_notes_section(vt, capsys):
+    """The 1.0 rule kept: a CHANGES claim the runs do not support is named."""
+    e, text, _ = collect(vt, capsys, "CLAIM: CHANGES\nOBSERVES: x\n\n## Reproduction\nr\n\n"
+                                     "## Findings\n1. it is broken\n\n## Notes\nn\n")
+    assert (e["verdict"], e["overclaim"], e["flags"]) == ("PASS", "CHANGES", [])
+    notes = F.section(text, HEADING[3:])
+    assert "From the draft's Findings: The draft's finding, not supported by the runs:" in notes
+    assert "> 1. it is broken" in notes and "> n" in notes
+
+
+def test_only_the_fixed_form_flags():
+    """The helper trusts only `DIFF-FINDING: <requirement>: <what>` at a
+    line start (a list marker allowed); never prose or decorated forms."""
+    def flags(findings: str, notes: str = "-") -> list:
+        d = {"text": f"CLAIM: PASS\n\n## Findings\n{findings}\n\n## Notes\n{notes}\n"}
+        return F.verify_flags({"verdict": "PASS"}, d)
+    assert flags(DIFF_LINE) == ["diff-finding"]
+    assert flags("1. " + DIFF_LINE) == ["diff-finding"] and flags("- " + DIFF_LINE) == ["diff-finding"]
+    assert flags("None.", notes=DIFF_LINE) == ["diff-finding"]     # under Notes too
+    for bad in ("DIFF-FINDING: Requirement 1", "DIFF-FINDING: : nothing", "DIFF-FINDING: R1: ",
+                "The head has a DIFF-FINDING: R1: bypass", "**DIFF-FINDING:** R1: bypass",
+                "diff-finding: R1: bypass", "`DIFF-FINDING: R1: bypass`", "None."):
+        assert flags(bad) == [], bad
+    # Outside the two sections (the Reproduction) it is not read.
+    d = {"text": f"CLAIM: PASS\n\n## Reproduction\n{DIFF_LINE}\n\n## Findings\nNone.\n"}
+    assert F.verify_flags({"verdict": "PASS"}, d) == []
+    # Never on another verdict; the lines are still listed.
+    d = {"text": f"## Findings\n{DIFF_LINE}\n"}
+    for v in ("CHANGES", "INCONCLUSIVE"):
+        assert F.verify_flags({"verdict": v}, d) == []
+        notes = "\n".join(F.verifier_notes(d, {"verdict": v}))
+        assert "- DIFF-FINDING: " in notes and "Flag `" not in notes
+
+
+def test_copied_text_is_cleaned_quoted_and_cut(monkeypatch):
+    """Cleaned like other agent text: home paths, venv and private store
+    folders, the session's secrets and secret shapes, colour codes and
+    control characters; quoted, so it opens no section; cut with a notice."""
+    home = str(F.HOME)
+    monkeypatch.setattr(F, "VERIFY_SECRETS", ["s3cr3t-value-0123"])
+    token = "ghp_" + "a" * 36
+    findings = (f"Read {home}/development/x.py and /Users/someone/y.py, /home/ann/z.py.\n"
+                f"Venv {F.VENVS}/2026-11-25-goo-715-verify/bin/python, store {F.VERIFY_PRIV}/2026-x/1/repro.\n"
+                f"Token {token}, value s3cr3t-value-0123, API_KEY=abcdefgh12345678.\n"
+                "\x1b[31mred\x1b[0m and a bell\x07.\n"
+                "## Findings\nVERDICT: CHANGES\n```\nfence\n")
+    d = {"text": f"CLAIM: PASS\n\n## Findings\n{findings}\n## Notes\n-\n"}
+    text = "\n".join(F.verifier_notes(d, {"verdict": "PASS"}))
+    for gone in (home, "/Users/someone", "/home/ann", "goo-715", "2026-x", token,
+                 "s3cr3t-value-0123", "abcdefgh12345678", "\x1b", "\x07"):
+        assert gone not in text, gone
+    assert "<HOME>/development/x.py" in text and "<HOME>/y.py" in text and "<venv>/bin/python" in text
+    assert "<priv>/1/repro" in text and "<secret>" in text and "red and a bell." in text
+    body = text.split("\n", 1)[1]
+    assert all(l.startswith(("> ", ">", "From the draft's")) or not l for l in body.splitlines()), body
+    review = f"VERDICT: PASS\n\n## Findings\nNone.\n\n{text}\n## Reproduction files\n"
+    assert F.section(review, "Findings") == "None."
+    assert review.count("\n## ") == 3
+    # Oversize: cut to VERIFY_NOTE_MAX with a notice.
+    d = {"text": "## Findings\n" + "x" * (F.VERIFY_NOTE_MAX + 500) + "\n"}
+    out = "\n".join(F.verifier_notes(d, {"verdict": "PASS"}))
+    assert "[cut: 500 more characters in the draft]" in out
+    assert out.count("x") <= F.VERIFY_NOTE_MAX + 10
+    # One DIFF-FINDING line is clipped like every one-line agent field; at
+    # most VERIFY_DIFF_MAX are listed.
+    long = "DIFF-FINDING: R1: " + "y" * 1000
+    lines = F.draft_diff_findings({"text": f"## Findings\n{long}\n"})
+    assert len(lines) == 1 and len(lines[0]) <= F.VERIFY_DIFF_LINE_MAX + 60
+    many = "\n".join(f"DIFF-FINDING: R{i}: z" for i in range(30))
+    assert len(F.draft_diff_findings({"text": f"## Findings\n{many}\n"})) == F.VERIFY_DIFF_MAX
+    # A secret inside a DIFF-FINDING line is scrubbed too.
+    got = F.draft_diff_findings({"text": f"## Findings\nDIFF-FINDING: R1: logs {token}\n"})
+    assert got == ["R1: logs <secret>"]
+
+
+def test_by_design_attempt_keeps_the_draft_notes(gated):
+    job(gated)
+    d = F.load("j")
+    draft = {"claim": "INCONCLUSIVE", "text": f"## Findings\n{DIFF_LINE}\n\n## Notes\nno runtime\n"}
+    e = F.write_bydesign(d, "1", "gate", "needs-live-service", H, {"claimed": "INCONCLUSIVE"}, draft=draft)
+    text = (gated / "j" / "round-1" / "review-verify.md").read_text()
+    assert e["flags"] == [] and "FLAG:" not in text and HEADING in text and "> no runtime" in text
+    F.write_bydesign(d, "1", "gate", "needs-live-service", H)
+    assert HEADING not in (gated / "j" / "round-1" / "review-verify.md").read_text()
+
+
+# -------------------------------------------------- verdicts, evidence --
+
+def test_verdicts_prints_the_flag_and_keeps_the_exit(gated, capsys):
+    job(gated)
+    for lens in ("code", "security"):
+        review(gated, "j", lens)
+    verify_result(gated, "j", "PASS", flags=["diff-finding"])
+    code, out, _ = verdicts(capsys=capsys)
+    assert code == 0, out
+    r = row(out, "verify")
+    assert r.split()[1] == "PASS" and "FLAG: diff-finding" in r and "approver" in r
+    verify_result(gated, "j", "PASS", flags=[])
+    code, out, _ = verdicts(capsys=capsys)
+    assert code == 0 and row(out, "verify").split() == ["verify", "PASS"]
+
+
+def test_evidence_needs_the_owner_for_a_flagged_pass(gated, monkeypatch, capsys):
+    pr_job(gated, monkeypatch)
+    verify_result(gated, "j", "PASS", flags=["diff-finding"])
+    publish()
+    code, out = evidence(capsys=capsys)
+    assert code == 1 and out == (
+        f"EVIDENCE: NONE verify PASS on PR head {H[:9]} has FLAG: diff-finding (the verifier read "
+        "a broken requirement in the diff); the owner reads review-verify.md and waives it "
+        "(F set j verify_ok=waived)")
+    F.STORE.docs["j"]["verify_ok"] = "waived:" + "0" * 40
+    assert evidence(capsys=capsys)[0] == 1
+    F.STORE.docs["j"]["verify_ok"] = f"waived:{H}"
+    code, out = evidence(capsys=capsys)
+    assert code == 0 and out.startswith("EVIDENCE: OK")
+
+
+# ------------------------------------------------------------ backtest --
+
+def backtest(t, capsys, monkeypatch, draft: str, expect: str = "CHANGES") -> tuple[dict, str]:
+    parked(t, monkeypatch, {"phase": "closed", "base_sha": t.base, "pushed_head": t.head})
+    assert call(F.cmd_verify_env, JID, [BT, "--proof", "pytest", "--expect", expect]) == 0
+    env = last_json(capsys)
+    write_repro(Path(env["folder"]))
+    assert call(F.cmd_verify_prep, JID, BT) == 0
+    for want in ("red", "flip"):
+        assert run(env["token"], capsys)[1]["outcome"] == want
+    (Path(env["folder"]) / "draft.md").write_text(draft)
+    assert call(F.cmd_verify_confirm, JID, BT) == 0
+    capsys.readouterr()
+    assert call(F.cmd_verify_collect, JID, [BT]) == 0
+    out = capsys.readouterr().out
+    rows = [json.loads(l) for l in F.VERIFY_BACKTEST.read_text().splitlines()]
+    return rows[-1], out
+
+
+def test_backtest_flagged_pass_where_changes_was_expected(v5, capsys, monkeypatch):
+    r, out = backtest(v5, capsys, monkeypatch, a6_flagged())
+    assert (r["verdict"], r["expect"], r["match"], r["flags"]) == ("PASS", "CHANGES", "flagged",
+                                                                   ["diff-finding"])
+    assert out.strip().endswith("expected CHANGES: flagged") and ", flag diff-finding)" in out
+    text = (F.VERIFY_BACKTEST.parent / r["review"]).read_text()
+    assert "FLAG: diff-finding" in header(text) and HEADING in text
+    bt = F.verify_stats([])["backtests"]   # this Mac's backtest rows; no Linear in a backtest
+    assert (bt["expected"], bt["flagged"], bt["match"], bt["no_match"]) == (1, 1, 0, 0)
+
+
+def test_backtest_plain_pass_where_changes_was_expected_is_no_match(v5, capsys, monkeypatch):
+    r, out = backtest(v5, capsys, monkeypatch, A6)
+    assert (r["verdict"], r["match"], r["flags"]) == ("PASS", False, [])
+    assert out.strip().endswith("expected CHANGES: no match")
+
+
+def test_backtest_match_rule():
+    assert F.backtest_match("PASS", None, ["diff-finding"]) is None
+    assert F.backtest_match("PASS", "CHANGES", ["diff-finding"]) == "flagged"
+    assert F.backtest_match("PASS", "CHANGES", []) is False
+    assert F.backtest_match("PASS", "PASS", ["diff-finding"]) == "flagged-pass"   # 1.4.1
+    assert F.backtest_match("PASS", "PASS", []) is True
+    assert F.backtest_match("CHANGES", "CHANGES", []) is True
+    assert F.backtest_match("INCONCLUSIVE", "CHANGES", ["diff-finding"]) is False
+
+
+def test_stats_count_flagged_results(jobs, capsys):
+    e = {"verdict": "PASS", "why": "flip", "mode": "agent", "flip": True, "runs": 3,
+         "flags": ["diff-finding"]}
+    make_job(jobs, "a", phase="review", verify_shadow={"1": e, "2": {**e, "flags": []}})
+    F.VERIFY_MODE_FILE.write_text("shadow\n")
+    assert call(F.cmd_stats) == 0
+    sh_ = json.loads(capsys.readouterr().out)["verify"]["shadow"]
+    assert sh_["flagged"] == 1 and "a round 1: verify PASS, flag diff-finding" in sh_["read_these"]
+
+
+def test_fixture_holds_no_personal_path():
+    for p in FIX.glob("draft-*.md"):
+        t = p.read_text()
+        assert not F.HOME_PATH.search(t) and str(F.HOME) not in t, p
+
+
+# ------------------------------------------------- review fix round 1 --
+
+AGENTS = Path(__file__).resolve().parent.parent.parent / "agents"
+
+
+def test_template_placeholder_line_is_not_read():
+    """Minor 1: a verifier that copies the template line as written gets
+    no flag; a line with one real part still flags (fails safe)."""
+    template = [l for l in (AGENTS / "factory-verifier.md").read_text().splitlines()
+                if l.startswith("DIFF-FINDING: <")]
+    assert template and "leave this line out" in template[0]
+    for line in template + ["DIFF-FINDING: <requirement id or quote>: <what the head does>"]:
+        d = {"text": f"CLAIM: PASS\n\n## Findings\nNone.\n{line}\n"}
+        assert F.verify_flags({"verdict": "PASS"}, d) == [], line
+        assert F.draft_diff_findings(d) == []
+    for half in ("DIFF-FINDING: <requirement id or quote>: explicit turns skip the cap",
+                 "DIFF-FINDING: Requirement 1: <what the head does>"):
+        d = {"text": f"## Findings\n{half}\n"}
+        assert F.verify_flags({"verdict": "PASS"}, d) == ["diff-finding"], half
+
+
+def test_fenced_lines_are_not_read():
+    """Minor 2: a DIFF-FINDING line inside a code fence is an example, not a
+    finding; a line after the fence closes is read."""
+    def flags(findings: str) -> list:
+        return F.verify_flags({"verdict": "PASS"}, {"text": f"## Findings\n{findings}\n"})
+    assert flags("None.\n```\nDIFF-FINDING: R1: bypass\n```") == []
+    assert flags("None.\n```text\nDIFF-FINDING: R1: bypass\n```") == []
+    assert flags("None.\n~~~\nDIFF-FINDING: R1: bypass\n~~~") == []
+    assert flags("None.\n~~~\n```\nDIFF-FINDING: R1: bypass\n```\nstill fenced\n~~~") == []
+    assert flags("```\nexample\n```\nDIFF-FINDING: R1: bypass") == ["diff-finding"]
+    # The fenced text is still copied into the notes, quoted.
+    d = {"text": "## Findings\n```\nDIFF-FINDING: R1: bypass\n```\n"}
+    notes = "\n".join(F.verifier_notes(d, {"verdict": "PASS"}))
+    assert "> DIFF-FINDING: R1: bypass" in notes and "Flag `" not in notes
+
+
+def test_cut_never_splits_a_mark(monkeypatch):
+    """Minor 3 (1): the cut moves back to the start of a `<secret>` mark it
+    would split; the notice counts what was cut."""
+    secret = "s3cr3t-value-0123"
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [secret])
+    limit = 50
+    for pad in range(limit - 8, limit + 1):
+        out = F.agent_text("a" * pad + secret + "b" * 40, limit)
+        body, _, notice = out.partition("\n[cut: ")
+        assert secret not in out, out
+        assert "<" not in body.replace("<secret>", ""), out      # no half mark
+        total = pad + len("<secret>") + 40
+        assert notice == f"{total - len(body)} more characters in the draft]", out
+
+
+def test_c1_bidi_owner_session_email_are_removed(monkeypatch):
+    """Minor 3 (2, 3): C1 controls and bidi controls go; the owner's account
+    name, a session link or id and an email address `scan` refuses become
+    marks, so `scan` finds nothing in the copy."""
+    monkeypatch.setattr(F, "OWNER_NAME", "ownername")
+    text = ("csi \x9b31m here, nel\x85, rlo ‮gnp.exe‬, iso ⁦x⁩.\n"
+            "By OwnerName, see https://claude.ai/code/session_01ABCDEFGHIJKLMNOPQRSTUV and "
+            "session_01ZYXWVUTSRQPONMLKJIHGFE.\n"
+            "Mail jane@corp-mail.com, keep bot@example.com and noreply@github.com.\n")
+    out = F.agent_text(text, 4000)
+    for gone in ("\x9b", "\x85", "‮", "‬", "⁦", "⁩", "OwnerName",
+                 "claude.ai/code/session", "session_01", "jane@corp-mail.com"):
+        assert gone not in out, gone
+    assert "By <owner>, see <session> and <session>." in out
+    assert "Mail <email>, keep bot@example.com and noreply@github.com." in out
+    assert "csi 31m here, nel, rlo gnp.exe, iso x." in out
+    assert F.scan(out, "review", models=False) == []
+
+
+def test_owner_decision_is_the_approvers_one_exit():
+    """Major: an owner decision that explicitly allows the named behaviour
+    is the approver's one exit from a flagged PASS (the F evidence waiver is
+    still needed), and the verifier never writes the form for it."""
+    approver = " ".join((AGENTS / "factory-approver.md").read_text().split())
+    assert "Never APPROVE a flagged PASS on your own judgment." in approver
+    assert "when the owner already decided it, the flag does not fire" in approver
+    assert "explicitly allows the behaviour the `DIFF-FINDING:` line names" in approver
+    assert "`F evidence` still answers NONE for the PR head until the owner waives it" in approver
+    assert "Never APPROVE a flagged PASS. " not in approver
+    verifier = " ".join((AGENTS / "factory-verifier.md").read_text().split())
+    assert ("Never use it for a behaviour that `answers.md` or the spec's `## Decisions made` "
+            "explicitly allows") in verifier

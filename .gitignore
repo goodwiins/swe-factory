@@ -1,0 +1,49 @@
+# export.py moves files the manifest no longer lists here
+.export-trash/
+*.export-tmp
+
+# caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# factory runtime state: never committed (it lives in ~/.claude/factory only)
+factory/jobs/
+factory/verify/
+factory/verify-private/
+factory/verify-backtest/
+factory/verify-stage0/
+factory/usage/
+factory/staging/
+factory/logs/
+factory/venvs/
+factory/cache/
+factory/canary/
+factory/review/
+factory/trash/
+factory/owner-answers-*/
+factory/backup-*/
+factory/agents-backup-*/
+factory/*.jsonl
+factory/usage.json
+factory/usage.json.*.tmp
+factory/factory-targets.json
+factory/factory-targets.json.tmp
+factory/verify.mode
+factory/parallel.mode
+factory/xmodel.off
+factory/scan-cursor.txt
+factory/up-state.json
+factory/review-digest.md
+factory/owner-answer-plan-*.md
+factory/tests/nonexistent-home/
+factory/parallel-stage0/
+# real job output (excluded in MANIFEST.tsv); a hand copy must not be committed
+factory/tests/fixtures/verify/draft-a6-goo715-r3.md
+*.bak
+*.pre-*
+
+# secrets never belong here
+*.key
+.env

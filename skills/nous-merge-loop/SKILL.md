@@ -1,0 +1,204 @@
+---
+name: nous-merge-loop
+description: >
+  Babysit a named set of Goodwiinz/rag PRs until every one is merged into develop:
+  poll checks, mark ready, squash-merge when green, resolve conflicts against
+  origin/develop via throwaway worktrees, stop hard on real check failures.
+  Use when the user says "merge loop", "merge it when green", "merge them once green",
+  "merge once green", "babysit the PRs", "continue the merge loop", "merge loop for
+  PRs #X #Y", or after an audit/fix session produces several open PRs that should
+  land unattended. Do NOT use for finding or fixing bugs (that is /nous-loop) or for
+  one-off immediate merges of an already-green PR (just merge it).
+---
+
+# nous-merge-loop — babysit PRs to merge on Goodwiinz/rag
+
+One invocation = drive a fixed, named set of PRs to squash-merge into `develop`,
+polling until done. This replaces the hand-written "Merge loop, final PR…" prompts.
+
+## Inputs
+
+Resolve the PR set in this order:
+1. PR numbers given in the invocation (e.g. `/nous-merge-loop 1056 1058`).
+2. PRs opened in this session (check conversation context / `gh pr list --repo Goodwiinz/rag --author @me --state open` filtered to branches this session pushed).
+3. If still ambiguous, ask ONCE: "Which PRs?" — then never re-ask.
+
+State the resolved set back in one line before starting:
+`Merge loop: #1056, #1058 → develop. Stop condition: all merged or a required check fails.`
+
+## Factory mode: `/nous-merge-loop factory`
+
+Used by the autonomous merge loop. The PR set is every open PR on
+`goodwiins/NOUS-Research-Assistant` whose head branch starts with `factory/`,
+re-listed at every tick (`gh pr list --repo goodwiins/NOUS-Research-Assistant
+--state open --json number,headRefName,title`). Skip any whose title starts with
+`[needs decision]`: those wait for the human, always.
+
+Review evidence for these PRs is the factory's own review, checked per PR at
+every tick, never remembered from an earlier tick:
+
+```bash
+~/.claude/factory/bin/factory evidence <pr-number>
+```
+
+- `EVIDENCE: OK` (exit 0): the factory approver APPROVED, every review lens
+  passed on the PR's current head, and Claude Code's review (run by the
+  review loop, `/swe-review`) passed on that same head. This counts as the
+  positive review evidence the review-gate rule requires. CodeRabbit is not
+  part of the gate: the owner dropped it on 2026-11-24. Merge with
+  `gh pr merge N --repo goodwiins/NOUS-Research-Assistant --squash
+  --match-head-commit <that head sha>`, with the number and the full sha
+  written out literally (see Ground rules).
+- `EVIDENCE: NONE <reason>` (exit 1): hold the PR. Don't merge it; report the
+  reason once.
+- Exit 2 (gh failed), 4 (Linear unreachable) or 5: hold the PR this tick and
+  ask again next tick.
+- Exit 6 (`factory: INTERNAL ERROR` and a traceback): a helper bug. Stop the
+  tick, report the traceback, and never read it as "hold" or retry it in the
+  same tick.
+
+**Never push to a `factory/` branch, and never run step 3 or
+`update-branch` on a factory PR.** Only `~/.claude/factory/bin/factory push`
+publishes factory branches (privacy scan, gitleaks, approval gate); a hook
+blocks `git push` to them. A factory PR that is CONFLICTING or DIRTY: hold it
+and report once `#<n> conflicts with develop; the review loop sends it back`.
+The review loop (`/swe-review` section 3) sends it back with `F reopen <id>
+--to build --note <file>` describing the conflict; the factory merges
+origin/develop into the job branch in that rework, re-reviews and re-approves
+it, and `F push` publishes it to the same PR. A BEHIND factory PR: merge it
+as usual when the checks are green and `F evidence` is OK (develop does not
+require up-to-date branches); if GitHub refuses the merge because the branch
+is behind, hold it and report it once: updating it would void the evidence.
+
+All other rules below still apply: green required checks, no admin merges,
+stop on a failed required check. In factory mode a failed check holds only
+that PR, not the whole loop. Never stop the loop because the set is empty:
+report `Merge loop idle: no factory PRs ready` and wake again in 30 minutes.
+
+## Ground rules (non-negotiable)
+
+- Repo is `Goodwiinz/rag`, base is `develop`. Local `develop` is a diverged
+  secret-scrub fork (~2400 commits behind) — **never** rebase/merge against local
+  `develop`; always `git fetch origin` and use `origin/develop`.
+- Safe-ops: no `git checkout`/`reset`/`pull` in the main working tree. All conflict
+  work happens in a throwaway worktree under
+  `~/development/RAG_system/.claude/worktrees/`.
+- **Squash-merge only** (`gh pr merge N --squash`). Never merge-commit or rebase-merge.
+- A FAILED required check is a stop, not a retry. No retry storms.
+- Gitops bot commits (`chore(gitops): update dev/staging images … [skip ci]`) land on
+  develop after each merge — expect them; they are not conflicts you caused.
+- Write PR numbers, shas and branch names into `gh` and `git` commands
+  literally: no variables (`$SHA`, `$BRANCH`) and no substitutions (`$(...)`,
+  backticks). The gh-guard hook reads only the command line. It denies a
+  `gh pr merge`/`edit`/`review`/`close`/`reopen` on a factory PR with an
+  argument it cannot read, and any `git push` whose refspec it cannot read.
+  Read the value in one call, then write it out in the next.
+
+## The loop (one tick)
+
+For each unmerged PR in the set, in order:
+
+### 1. Read state — one call
+
+```bash
+gh pr view N --repo Goodwiinz/rag \
+  --json state,isDraft,mergeable,mergeStateStatus,statusCheckRollup,headRefName,title
+```
+
+Classify:
+
+| Condition | Action |
+|---|---|
+| `state == MERGED` | Mark done, next PR. |
+| Checks still running | Wait (step 4). E2E is the slow gate — often 15–25 min. |
+| All checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
+| `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
+| A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo Goodwiinz/rag`), do not merge anything further, do not auto-fix unless the user asks. |
+| `mergeStateStatus == BEHIND` | `gh api repos/Goodwiinz/rag/pulls/N/update-branch -X PUT` (or merge origin/develop in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
+
+**Check-run quirk:** in `statusCheckRollup`, judge run state by `.status`
+(`COMPLETED`/`IN_PROGRESS`/`QUEUED`), not `.conclusion` — conclusion is an **empty
+string** while a check is running and naively reads as "not success". Only a
+COMPLETED check with conclusion FAILURE/TIMED_OUT counts as failed; SKIPPED and
+NEUTRAL are fine.
+
+### 2. Merge
+
+```bash
+# if draft:
+gh pr ready N --repo Goodwiinz/rag
+gh pr merge N --repo Goodwiinz/rag --squash
+```
+
+After merging, re-check the remaining PRs immediately — a merge often flips
+siblings to BEHIND or CONFLICTING (chat PRs frequently overlap on
+`frontend/src/hooks/chat/useChatSession.ts` / `useChatStreaming.ts` and
+`backend/src/api/agent/streaming.py`).
+
+### 3. Conflicts — throwaway worktree, never the main tree
+
+Never for a `factory/` branch (see Factory mode).
+
+```bash
+cd ~/development/RAG_system
+git fetch origin
+git worktree add .claude/worktrees/mergefix-N origin/<headRefName> -b tmp/mergefix-N
+cd .claude/worktrees/mergefix-N
+git merge origin/develop        # resolve, preferring to keep BOTH sides' tests
+# run the touched-area check before pushing:
+#   frontend touched → cd frontend && npx vitest run <affected test files>
+#   backend touched  → cd backend && .venv/bin/pytest <affected tests> -q
+```
+
+Then push in a **separate Bash call**, after the call that created the
+worktree. The guard reads the current branch when the command starts; in the
+call that creates the worktree, that folder does not exist yet, so the guard
+denies the push of `HEAD`. Write the branch name literally:
+
+```bash
+cd ~/development/RAG_system/.claude/worktrees/mergefix-N && git push origin HEAD:<headRefName>
+```
+
+Then clean up, in another call:
+
+```bash
+cd ~/development/RAG_system
+git worktree remove --force .claude/worktrees/mergefix-N && git branch -D tmp/mergefix-N
+```
+
+If the conflict resolution is not mechanical (semantic overlap, both sides changed
+the same logic), stop and report instead of guessing.
+
+### 4. Waiting between ticks
+
+Do not busy-poll. Schedule the next tick with the `/loop` skill:
+interval `5m` while only fast checks remain, `10m` while E2E is pending.
+Each scheduled prompt must carry full state so any session can pick it up, e.g.:
+
+> Merge loop (Goodwiinz/rag): #1054 #1056 MERGED. Remaining: #1058
+> (fix/chat-thread-switch-transcript-bleed), waiting on E2E. Once
+> mergeStateStatus CLEAN + mergeable + all checks green (use .status for
+> check-run state), mark ready if draft and squash-merge. If CONFLICTING,
+> merge origin/develop in via throwaway worktree, resolve, push. If a required
+> check FAILS, stop and report. (Factory mode: never push to factory/
+> branches; hold conflicting factory PRs for the review loop.)
+
+Updating the carried state each tick (which PRs merged, which remain) is what
+prevents the stale-prompt drift seen in past loops.
+
+## Termination
+
+- **Success:** every PR in the set is MERGED. Cancel any scheduled /loop tick.
+  Report one line per PR: number, title, merge commit.
+- **Failure stop:** a required check failed or conflicts were non-mechanical.
+  Cancel the /loop tick, report exactly what blocked and the one command to
+  inspect it (`gh pr checks N --repo Goodwiinz/rag`).
+- Never leave a /loop schedule running after termination.
+
+## What this skill does NOT do
+
+- It does not pick which bugs to fix (`/nous-loop`) and does not review code
+  (`/code-review`, `pr-review-toolkit`). If a PR in the set has no review yet and
+  the user asked "review then merge", run the review first, once, then enter the loop.
+- It does not push new feature commits to a PR branch — only conflict-resolution
+  merges of origin/develop, and never to a `factory/` branch.

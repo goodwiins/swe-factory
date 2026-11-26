@@ -1,0 +1,240 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_temperature_default_is_zero": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_seed_default_is_42": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_max_tokens_default": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_system_prompt_default_is_none": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_response_format_default_is_none": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMResponse::test_total_tokens_property": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMResponse::test_total_tokens_defaults_to_zero": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestProviderConfig::test_minimal_config": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestProviderConfig::test_full_config": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_complete_passes_correct_params": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_complete_with_system_prompt": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_is_model_available": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_is_model_available_no_key": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_complete_passes_correct_params": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_complete_with_system_prompt": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_is_model_available": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_is_model_available_no_key": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_complete_sends_correct_payload": {
+   "status": "wrong-fail",
+   "when": null,
+   "exc": null,
+   "why": "network call blocked",
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_default_base_url": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_is_model_available_success": {
+   "status": "wrong-fail",
+   "when": null,
+   "exc": null,
+   "why": "network call blocked",
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_is_model_available_model_not_found": {
+   "status": "wrong-fail",
+   "when": null,
+   "exc": null,
+   "why": "network call blocked",
+   "line": null
+  }
+ },
+ "collect_errors": [],
+ "blocked": [
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_temperature_default_is_zero",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_seed_default_is_42",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_max_tokens_default",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_system_prompt_default_is_none",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_response_format_default_is_none",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMResponse::test_total_tokens_property",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestLLMResponse::test_total_tokens_defaults_to_zero",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestProviderConfig::test_minimal_config",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestProviderConfig::test_full_config",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_complete_passes_correct_params",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_complete_with_system_prompt",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_is_model_available",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_is_model_available_no_key",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_complete_passes_correct_params",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_complete_with_system_prompt",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_is_model_available",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_is_model_available_no_key",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_complete_sends_correct_payload",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_default_base_url",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_is_model_available_success",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_is_model_available_model_not_found",
+   "host": "57.150.192.193"
+  }
+ ],
+ "foreign_modules": []
+}

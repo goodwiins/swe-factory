@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_ok_real_crash_wrapped": {
+   "status": "assert-fail",
+   "when": "call",
+   "exc": "Failed",
+   "why": null,
+   "line": "crashed: KeyError('missing-key')"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

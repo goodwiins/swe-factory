@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Watchdog that keeps the factory and merge loops alive in herdr.
+
+Run by launchd (~/Library/LaunchAgents/local.swe-factory.up.plist) at login
+and every 30 minutes. For each loop it makes sure a herdr workspace with a
+Claude agent of that name exists and is still looping. It only ever starts or
+re-prompts its own agents; it never kills anything. Each run ends with
+`factory gc --apply`, which frees the venvs and worktrees of finished jobs.
+
+  factory-up            check both loops, start or re-prompt as needed
+  factory-up --dry-run  report what it would do
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+REPO = HOME / "development" / "RAG_system"
+STATE = HOME / ".claude" / "factory" / "up-state.json"
+LOCK = HOME / ".claude" / "factory" / ".up.lock"
+# A /loop wakes at least every 30 min, so an agent whose state has not changed
+# for this long has lost its loop.
+STALE_SECONDS = 2 * 3600
+
+LOOPS = [
+    {"name": "factory", "label": "factory", "prompt": "/loop /swe-factory next"},
+    {"name": "merge", "label": "merge", "prompt": "/loop /nous-merge-loop factory"},
+    {"name": "review", "label": "review", "prompt": "/loop /swe-review"},
+]
+
+DRY = "--dry-run" in sys.argv
+
+
+def log(msg: str) -> None:
+    print(f"{dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+
+
+def herdr(*args: str) -> dict | None:
+    res = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        return None
+
+
+def workspace_by_label(label: str) -> dict | None:
+    data = herdr("workspace", "list") or {}
+    for w in data.get("result", {}).get("workspaces", []):
+        if w.get("label") == label:
+            return w
+    return None
+
+
+def shell_pane(ws: dict) -> str | None:
+    data = herdr("pane", "list", "--workspace", ws["workspace_id"]) or {}
+    panes = data.get("result", {}).get("panes", [])
+    for p in panes:
+        if p.get("agent_status") in (None, "unknown", "none") or not p.get("agent"):
+            return p.get("pane_id")
+    return None
+
+
+def start(loop: dict) -> None:
+    ws = workspace_by_label(loop["label"])
+    pane = None
+    if ws:
+        pane = shell_pane(ws)
+    if not pane:
+        if DRY:
+            log(f"{loop['name']}: would create workspace {loop['label']}"); return
+        created = herdr("workspace", "create", "--label", loop["label"],
+                        "--cwd", str(REPO), "--no-focus")
+        if not created:
+            log(f"{loop['name']}: workspace create failed"); return
+        pane = created["result"]["root_pane"]["pane_id"]
+    if DRY:
+        log(f"{loop['name']}: would start claude in {pane} and send {loop['prompt']!r}"); return
+    if not herdr("agent", "start", loop["name"], "--kind", "claude", "--pane", pane,
+                 "--timeout", "120000"):
+        log(f"{loop['name']}: agent start failed in {pane}"); return
+    prompt(loop)
+
+
+def prompt(loop: dict) -> None:
+    if DRY:
+        log(f"{loop['name']}: would send {loop['prompt']!r}"); return
+    ok = herdr("agent", "prompt", loop["name"], loop["prompt"])
+    log(f"{loop['name']}: sent {loop['prompt']!r}" + ("" if ok else " (FAILED)"))
+
+
+def main() -> None:
+    try:
+        LOCK.mkdir()
+    except FileExistsError:
+        if time.time() - LOCK.stat().st_mtime < 900:
+            return
+        LOCK.rmdir(); LOCK.mkdir()  # stale lock from a crashed run
+    try:
+        if herdr("workspace", "list") is None:
+            log("herdr server not reachable; nothing to do until it runs"); return
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        now = time.time()
+        for loop in LOOPS:
+            got = herdr("agent", "get", loop["name"])
+            if not got:
+                log(f"{loop['name']}: no agent")
+                start(loop)
+                state.pop(loop["name"], None)
+                continue
+            a = got["result"]["agent"]
+            seq, status = a.get("state_change_seq"), a.get("agent_status")
+            prev = state.get(loop["name"], {})
+            if prev.get("seq") != seq:
+                state[loop["name"]] = {"seq": seq, "since": now}
+                log(f"{loop['name']}: alive ({status})")
+                continue
+            idle_for = now - prev.get("since", now)
+            if status == "blocked":
+                log(f"{loop['name']}: blocked on a prompt for {int(idle_for)}s; needs the human")
+            elif status in ("idle", "done") and idle_for > STALE_SECONDS:
+                log(f"{loop['name']}: idle {int(idle_for)}s, loop lost; re-prompting")
+                prompt(loop)
+                state[loop["name"]] = {"seq": seq, "since": now}
+            else:
+                log(f"{loop['name']}: {status}, unchanged {int(idle_for)}s")
+        if not DRY:
+            STATE.write_text(json.dumps(state, indent=2) + "\n")
+        gc()
+    finally:
+        LOCK.rmdir()
+
+
+def gc() -> None:
+    """Sync finished PRs and free the disk they held (venvs, worktrees)."""
+    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "gc"]
+    res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
+    lines = (res.stdout or res.stderr).strip().splitlines()
+    if res.returncode != 0 or len(lines) > 1:  # stay quiet when there is nothing to do
+        for line in lines:
+            log(f"gc: {line}")
+
+
+if __name__ == "__main__":
+    main()

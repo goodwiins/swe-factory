@@ -1,0 +1,304 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node@24/24.22.3_1/bin/node",
+      "<WT>/node_modules/.bin/playwright",
+      "test",
+      "--config=playwright.verify.config.ts",
+      "--repeat-each=3"
+    ],
+    "configFile": "<WT>/frontend/playwright.verify.config.ts",
+    "rootDir": "<WT>/frontend/e2e/verify",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 3,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 3,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "snapshotDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.18 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "baseURL": "http://127.0.0.1:4876",
+          "colorScheme": "light",
+          "trace": "off",
+          "video": "off"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "<OUT>/report.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.0",
+    "workers": 1,
+    "webServer": {
+      "command": "env NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_VISUAL_TEST_FIXTURES=1 BACKEND_URL=http://127.0.0.1:9 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:4876/api/v1 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:9 NEXT_PUBLIC_SUPABASE_ANON_KEY=visual-test-anon-key corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port 4876",
+      "url": "http://127.0.0.1:4876/verify-ready.txt",
+      "reuseExistingServer": false,
+      "timeout": 150000,
+      "stdout": "pipe",
+      "stderr": "pipe"
+    }
+  },
+  "suites": [
+    {
+      "title": "heroicons.spec.ts",
+      "file": "heroicons.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "ported components render lucide icons, not heroicons",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 14860,
+                  "error": {
+                    "message": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n",
+                    "stack": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n\n    at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                      "column": 99,
+                      "line": 18
+                    },
+                    "snippet": "  16 |     const section = page.getByTestId(id);\n  17 |     // Heroicons outline marks every icon svg with data-slot=\"icon\".\n> 18 |     await expect(section.locator('svg[data-slot=\"icon\"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);\n     |                                                                                                   ^\n  19 |     // Lucide marks every icon svg with the \"lucide\" class.\n  20 |     const total = await section.locator('svg').count();\n  21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                        "column": 99,
+                        "line": 18
+                      },
+                      "message": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n\n\n  16 |     const section = page.getByTestId(id);\n  17 |     // Heroicons outline marks every icon svg with data-slot=\"icon\".\n> 18 |     await expect(section.locator('svg[data-slot=\"icon\"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);\n     |                                                                                                   ^\n  19 |     // Lucide marks every icon svg with the \"lucide\" class.\n  20 |     const total = await section.locator('svg').count();\n  21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);\n    at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-26T04:16:12.738Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/heroicons-ported-component-cabdc--lucide-icons-not-heroicons/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                    "column": 99,
+                    "line": 18
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 11112,
+                  "error": {
+                    "message": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n",
+                    "stack": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n\n    at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                      "column": 99,
+                      "line": 18
+                    },
+                    "snippet": "  16 |     const section = page.getByTestId(id);\n  17 |     // Heroicons outline marks every icon svg with data-slot=\"icon\".\n> 18 |     await expect(section.locator('svg[data-slot=\"icon\"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);\n     |                                                                                                   ^\n  19 |     // Lucide marks every icon svg with the \"lucide\" class.\n  20 |     const total = await section.locator('svg').count();\n  21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                        "column": 99,
+                        "line": 18
+                      },
+                      "message": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n\n\n  16 |     const section = page.getByTestId(id);\n  17 |     // Heroicons outline marks every icon svg with data-slot=\"icon\".\n> 18 |     await expect(section.locator('svg[data-slot=\"icon\"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);\n     |                                                                                                   ^\n  19 |     // Lucide marks every icon svg with the \"lucide\" class.\n  20 |     const total = await section.locator('svg').count();\n  21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);\n    at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-26T04:16:30.037Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/heroicons-ported-component-cabdc--lucide-icons-not-heroicons-repeat1/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                    "column": 99,
+                    "line": 18
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 10797,
+                  "error": {
+                    "message": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n",
+                    "stack": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n\n    at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                      "column": 99,
+                      "line": 18
+                    },
+                    "snippet": "  16 |     const section = page.getByTestId(id);\n  17 |     // Heroicons outline marks every icon svg with data-slot=\"icon\".\n> 18 |     await expect(section.locator('svg[data-slot=\"icon\"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);\n     |                                                                                                   ^\n  19 |     // Lucide marks every icon svg with the \"lucide\" class.\n  20 |     const total = await section.locator('svg').count();\n  21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                        "column": 99,
+                        "line": 18
+                      },
+                      "message": "Error: fx-quality: heroicons svg still rendered\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveCount\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\nExpected: \u001b[32m0\u001b[39m\nReceived: \u001b[31m4\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - fx-quality: heroicons svg still rendered getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('fx-quality').locator('svg[data-slot=\"icon\"]')\u001b[22m\n\u001b[2m    24 × locator resolved to 4 elements\u001b[22m\n\u001b[2m       - unexpected value \"4\"\u001b[22m\n\n\n  16 |     const section = page.getByTestId(id);\n  17 |     // Heroicons outline marks every icon svg with data-slot=\"icon\".\n> 18 |     await expect(section.locator('svg[data-slot=\"icon\"]'), `${id}: heroicons svg still rendered`).toHaveCount(0);\n     |                                                                                                   ^\n  19 |     // Lucide marks every icon svg with the \"lucide\" class.\n  20 |     const total = await section.locator('svg').count();\n  21 |     expect(total, `${id}: has icons`).toBeGreaterThan(0);\n    at <WT>/frontend/e2e/verify/heroicons.spec.ts:18:99"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-26T04:16:42.138Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/heroicons-ported-component-cabdc--lucide-icons-not-heroicons-repeat2/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/heroicons.spec.ts",
+                    "column": 99,
+                    "line": 18
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "d156691914328debbe2e-073c85939fb9fbf79858",
+          "file": "heroicons.spec.ts",
+          "line": 5,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-26T04:16:03.546Z",
+    "duration": 49683.358,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 3,
+    "flaky": 0
+  }
+}

@@ -1,0 +1,1311 @@
+#!/usr/bin/env python3
+"""factory-bisect: find the develop merge that turned a test red (layer 5-lite).
+
+Usage:
+  factory-bisect <good-sha> <bad-sha> --test "<command args>" --side backend|frontend
+                 [--max-steps N] [--timeout SECS] [--max-total SECS] [--force]
+
+It makes one throwaway detached worktree <WORKTREES>/bisect-<8 hex> (never the
+primary checkout), checks that the test FAILS at <bad> and PASSES at <good>,
+then runs `git bisect start --first-parent <bad> <good>` and `git bisect run`
+with only the given test. develop is squash merges, so each first-parent
+commit is one PR.
+
+The test command runs from the worktree root, in its own process group, with
+a per-step timeout (--timeout, default 600 s). --max-total (default 3600 s)
+is one deadline for the whole run: the fetch, both pre-checks, every
+dependency install and `git bisect run`. Each install and test gets at most
+the time left before it; when the deadline passes, the run stops with exit 1,
+"time limit reached". Only cleanup (normally seconds) comes on top. A step
+that times out, whose
+dependencies fail to install, whose program is missing, or (backend) whose
+pytest finds no such test (exit 4 or 5) is skipped (`git bisect skip`). Any
+other non-zero exit of the test is bad. Any other failure inside a step (not
+the test itself) aborts the whole run, and then no culprit is printed.
+
+  backend   one uv venv per distinct requirements hash (requirements-cpu-lock
+            with its Linux torch wheel swapped for torch==<version>, plus
+            requirements-ci and the CI test extras), built at <bad> first and
+            reused while the hash recurs. Identical requirement files across
+            the range: one build. More than 2 rebuilds: exit 1, "requirements
+            churn". PATH and VIRTUAL_ENV point at the venv. The test gets the
+            literal env values of the CI Unit Tests job, read from
+            .github/workflows/test-pipeline.yml at <bad> (`${{ }}` expressions,
+            so every secret, are left out). The command form is
+              python -P -m pytest -q -p no:cacheprovider -c backend/pytest.ini <ids>
+            (-P is a Python flag: it goes before -m). pytest exit 4 or 5 at
+            <bad> is a usage error (exit 2), never a skip.
+  frontend  one `corepack pnpm@10.18.2 install --frozen-lockfile --prefer-offline`
+            at the worktree root (Node 24 first on PATH), repeated only when the
+            pnpm-lock.yaml hash changes.
+
+Memory: <FACTORY>/bisect-history.jsonl, keyed by the full bad SHA and the
+test command. A result caused by the code is kept as kind "result": a
+culprit (exit 0), "not reproducible at bad: the test passes", "already
+failing at good: the test fails" and "new test since good". A rerun with the
+same key exits 1, reason "already bisected", with that entry in "previous",
+unless --force is given. Every other outcome after the argument checks (a
+failed install, a timeout, the time limit, max steps, requirements churn,
+skips, a missing program, pytest exit 4/5 at bad, an internal error) is kept
+as kind "attempt" and never refuses a rerun; "previous_attempts" counts the
+earlier attempts for the key. Transient exits (3, 5, 143) and usage errors in
+the arguments are not written.
+
+Output (stdout, exit 0 and 1): JSON {"culprit", "pr", "subject", "steps",
+"skipped", "log", "remembered", "previous_attempts", ...}. culprit is null
+when there is none; then "reason" says why, "candidates" lists the commits a
+skip left undecided, and "added_in" names the commit that added a test that
+is new since <good>. "remembered" is true when this outcome was stored as a
+result (a rerun will be refused).
+
+Only the test files the command names count for "new test since good":
+pytest node ids or files named test_*.py or *_test.py, and vitest files named
+*.test.* or *.spec.* (js, jsx, ts, tsx, mjs, cjs, mts, cts). Option values
+(-c, --config, --rootdir, -p, -k, -t, --dir and the like), config files and
+conftest.py never count.
+
+Exit codes: 0 culprit found. 1 no culprit (reasons: not reproducible at bad,
+already failing at good, new test since good, no single culprit, requirements
+churn, max steps reached, time limit reached, already bisected, uv missing).
+2 usage (bad arguments, unknown commit, good not an ancestor of bad, test
+program not found, pytest exit 4 or 5 at bad). 3 another factory-bisect is
+running on this Mac (run later). 5 transient: git fetch failed (run later).
+6 internal error, including a crashed bisect step (a bug: report, never
+retry). 143 stopped by SIGTERM/SIGINT/SIGHUP, after cleaning up.
+(Exit 1 "time limit reached" covers the whole run, see --max-total.)
+
+On every path, including timeouts and signals, it runs `git bisect reset`,
+removes the worktree with `git worktree remove --force` and deletes the venvs
+it built. Each cleanup action is guarded: a cleanup error never changes the
+exit code or the printed result. At start it sweeps only its own leftovers:
+for each `run-<8 hex>` record a killed run left behind, it first stops that
+run's recorded process groups (`git bisect run` from bisect.pgid, the test or
+install from child.pgid) when they are still alive, then removes its worktree
+and venvs. A group is stopped only when it is provably the recorded one: its
+leader has the recorded start time, or the leader is gone while the group
+lives on (a pid is not reused while its group exists).
+
+SIGKILL gap: SIGKILL cannot be caught. After a SIGKILL of factory-bisect, the
+running test or install keeps going until its own timeout or until the next
+factory-bisect starts and reaps it, whichever comes first; the next bisect
+step sees the dead parent and stops `git bisect run`. The worktree, venvs and
+run folder stay until that next start.
+It reads GitHub only through `git fetch origin develop` (when a SHA is not
+local) and never writes Linear or GitHub.
+
+Test-only environment overrides: FACTORY_BISECT_REPO (repository; worktrees
+go to <repo>/.claude/worktrees), FACTORY_BISECT_FACTORY (venvs/, bisect/ and
+bisect-history.jsonl under it), FACTORY_BISECT_NODE_BIN (prepended to PATH on
+the frontend side; empty prepends nothing).
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+SELF = Path(__file__).resolve()
+BIN = SELF.parent
+
+
+def load_helper():
+    """The factory helper as a module (the same way its tests load it)."""
+    path = BIN / os.environ.get("FACTORY_BIN", "factory")
+    loader = importlib.machinery.SourceFileLoader("factory_helper", str(path))
+    spec = importlib.util.spec_from_loader("factory_helper", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+DEFAULT_TIMEOUT = 600  # seconds per test run
+DEFAULT_MAX_STEPS = 30  # bisect steps; ~log2(range) plus skips
+DEFAULT_MAX_TOTAL = 3600  # seconds for the whole `git bisect run`
+INSTALL_TIMEOUT = 1800  # seconds per dependency install
+FETCH_TIMEOUT = 180
+MAX_REBUILDS = 2  # backend venv builds after the first
+LOG_KEEP_DAYS = 14
+PNPM = "pnpm@10.18.2"
+NODE24_BIN = "/opt/homebrew/opt/node@24/bin"
+PYTHON_VERSION = "3.11"  # CI's backend Python (the lock pins cp311 wheels)
+LOCK = "backend/requirements-cpu-lock.txt"
+CI_REQS = "backend/requirements-ci.txt"
+CONSTRAINTS = "backend/constraints-ci.txt"
+FALLBACK_REQS = "backend/requirements.txt"
+TEST_EXTRAS = ["pytest", "pytest-asyncio", "pytest-cov", "pytest-xdist",
+               "respx>=0.22.0,<0.23", "hypothesis==6.112.2"]  # CI unit-job parity
+PNPM_LOCKS = ("pnpm-lock.yaml", "frontend/pnpm-lock.yaml")
+WORKFLOW = ".github/workflows/test-pipeline.yml"
+UNIT_JOB = "unit-tests"
+ENV_DENY = {"PATH", "HOME", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "SHELL", "USER",
+            "LOGNAME", "TMPDIR", "PWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+HISTORY = "bisect-history.jsonl"
+TORCH_URL = re.compile(r"(?m)^torch\s*@\s*(\S+)[^\n]*$")
+PR_NUM = re.compile(r"\(#(\d+)\)")
+TOKEN_RE = r"[0-9a-f]{8}"
+ABORT = 128  # a step exit code that makes `git bisect run` stop
+SKIP = 125
+PYTEST_NOT_RUN = {4: "usage error (bad option, or no such file or test id)",
+                  5: "no tests collected"}
+RECORDED = (0, 1, 2, 6)  # exit codes written to the history (2: only from a pre-check)
+# Exit-1 reasons caused by the code (kept as kind "result": a rerun is refused).
+# Everything else written is a machine or budget outcome (kind "attempt").
+CODE_REASONS = ("not reproducible at bad: the test passes",
+                "already failing at good: the test fails",
+                "new test since good")
+# Test files the command names: pytest test_*.py / *_test.py, vitest *.test.* / *.spec.*
+TEST_FILE = re.compile(r"(test_[^/]*\.py|[^/]*_test\.py|[^/]+\.(test|spec)\.[cm]?[jt]sx?)")
+# Options whose next argument is a value, never a test (pytest, python, pnpm, vitest).
+VALUE_OPTS = {"-c", "--config", "--rootdir", "-p", "--confcutdir", "-k", "-m", "-o",
+              "--override-ini", "--ignore", "--ignore-glob", "--deselect", "--basetemp",
+              "--junitxml", "--junit-xml", "-n", "--numprocesses", "--dist", "--cov",
+              "--cov-report", "--cov-config", "-W", "-X", "-t", "--testNamePattern", "--dir",
+              "-C", "--filter", "--root", "--project", "--reporter", "--outputFile",
+              "--environment", "--pool", "--maxWorkers", "--exclude", "--dir-path"}
+
+
+class Terminated(BaseException):
+    """SIGTERM, SIGINT or SIGHUP: unwind through every finally, then exit 143."""
+
+
+class Fail(Exception):
+    """An answer, not a bug: exit with `code`, print `reason`."""
+
+    def __init__(self, code: int, reason: str) -> None:
+        super().__init__(reason)
+        self.code, self.reason = code, reason
+
+
+class ProgramMissing(Exception):
+    """The program of a command (test or installer) is not on PATH."""
+
+    def __init__(self, prog: str) -> None:
+        super().__init__(prog)
+        self.prog = prog
+
+
+_CHILD: list = [None]  # the Popen this process waits on, for signal cleanup
+
+
+def on_signal(signum, frame) -> None:
+    raise Terminated(signum)
+
+
+def quiet_signals() -> None:
+    """While cleaning up, a second signal must not cut the cleanup short."""
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
+
+
+def kill_group(pgid: int, grace: float = 5.0) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        end = time.time() + grace
+        while time.time() < end:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.05)
+
+
+def proc_start(pid: int) -> str:
+    """The start time of a process as ps prints it, or "" when unknown. Fixed
+    for a process's life (exec keeps it), so it tells a reused pid apart."""
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, timeout=10)
+    except Exception:
+        return ""
+    return " ".join(r.stdout.split()) if r.returncode == 0 else ""
+
+
+def read_pgid(pf: Path) -> tuple[int, str]:
+    """(pgid, leader start time) from a pgid file; (0, "") when unreadable."""
+    try:
+        parts = pf.read_text().split()
+        return int(parts[0]), " ".join(parts[1:])
+    except (OSError, ValueError, IndexError):
+        return 0, ""
+
+
+def reap_recorded(pf: Path) -> bool:
+    """Stop the process group a killed run recorded in pf, but only when it is
+    provably that group: its leader still has the recorded start time, or
+    the leader is gone while the group lives on (a pid is never reused while
+    a group of that id exists). True when a group was stopped. Never raises."""
+    try:
+        pgid, stamp = read_pgid(pf)
+        if pgid <= 1 or pgid == os.getpgrp():
+            return False
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return False  # no such group, or not ours
+        if alive(pgid) and (not stamp or proc_start(pgid) != stamp):
+            return False  # the pid belongs to another process now
+        kill_group(pgid)
+        return True
+    except Exception:
+        return False
+
+
+def limit(st: dict, secs: float) -> float:
+    """secs, cut to the time left before the run's --max-total deadline."""
+    dl = st.get("deadline")
+    if not dl:
+        return secs
+    return max(0.1, min(secs, dl - time.time()))
+
+
+def over(st: dict) -> bool:
+    dl = st.get("deadline")
+    return bool(dl) and time.time() >= dl
+
+
+def time_limit(st: dict) -> str:
+    return (f"time limit reached: the run passed --max-total {st.get('max_total')}s "
+            "(pre-checks, installs and bisect steps together)")
+
+
+def run_tracked(args: list[str], cwd: Path, env: dict, timeout: float, log,
+                pgid_file: Path | None) -> int | None:
+    """Like the helper's run_group (own process group, the whole group stops
+    on timeout), but output goes to the log file instead of memory, and the
+    child is recorded (in-process, and in pgid_file as "<pgid> <start time>")
+    so a signal to this process, or to the `git bisect run` above it, also
+    stops the child's group, and the next run can reap it after a SIGKILL.
+    Returns the exit code, or None on timeout. Raises ProgramMissing when
+    args[0] cannot be found or run."""
+    log.write(f"$ {shlex.join(args)}   (cwd {cwd}, timeout {int(timeout)}s)\n")
+    log.flush()
+    try:
+        p = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    except (FileNotFoundError, PermissionError, NotADirectoryError) as e:
+        if e.filename is not None and str(e.filename) == str(cwd):
+            raise
+        log.write(f"# program not found or not runnable: {args[0]} ({e.strerror})\n")
+        raise ProgramMissing(args[0]) from None
+    _CHILD[0] = p
+    try:
+        if pgid_file is not None:
+            pgid_file.write_text(str(p.pid))  # at once: the group is stoppable from here
+            pgid_file.write_text(f"{p.pid} {proc_start(p.pid)}".strip())
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(p.pid)
+        p.wait()
+        log.write(f"# timed out after {int(timeout)}s\n")
+        return None
+    finally:
+        if p.poll() is None:  # a signal (or an error) arrived while waiting
+            kill_group(p.pid)
+            p.wait()
+        _CHILD[0] = None
+        if pgid_file is not None:
+            try:
+                pgid_file.unlink()
+            except OSError:
+                pass
+
+
+def git(*args: str, cwd: Path, check: bool = True,
+        timeout: float = 120) -> subprocess.CompletedProcess:
+    """Run git. With check=False a timeout is a failed result (returncode -1),
+    never an exception, so cleanup paths cannot raise from it."""
+    try:
+        res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                             errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if check:
+            raise RuntimeError(f"git {' '.join(args)} timed out after {int(timeout)}s") from None
+        return subprocess.CompletedProcess(["git", *args], -1, "",
+                                           f"timed out after {int(timeout)}s")
+    if check and res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()[-400:]}")
+    return res
+
+
+def file_hash(wt: Path, names) -> str:
+    h = hashlib.sha256()
+    for n in names:
+        f = wt / n
+        h.update(n.encode() + b"\0")
+        h.update(f.read_bytes() if f.is_file() else b"<absent>")
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def backend_inputs(wt: Path) -> list[str]:
+    """The requirement files the venv is built from at this checkout."""
+    first = LOCK if (wt / LOCK).is_file() else FALLBACK_REQS
+    return [first, CI_REQS, CONSTRAINTS]
+
+
+def swap_torch(text: str) -> str:
+    """The lock pins a Linux-only torch wheel URL; macOS needs the release."""
+    def repl(m: re.Match) -> str:
+        v = re.search(r"torch-(\d+(?:\.\d+)*)", m.group(1))
+        return f"torch=={v.group(1) if v else '2.6.0'}"
+    return TORCH_URL.sub(repl, text)
+
+
+# ------------------------------------------------------- CI env values ----
+# The CI Unit Tests job sets dummy values (ENVIRONMENT=testing, an in-memory
+# DATABASE_URL, AZURE_OPENAI_* placeholders) that the backend needs to import.
+# A tiny reader for that YAML (no PyYAML on the system Python): workflow-level
+# env, the unit-tests job's env, and the env of its `pytest backend/tests`
+# step. Only literal scalars are kept: a `${{ ... }}` value (every secret and
+# every expression) is dropped.
+
+_KEYVAL = re.compile(r"^\s*([A-Z_][A-Z0-9_]*):(?:\s+(.*))?$")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _meaningful(line: str) -> bool:
+    s = line.strip()
+    return bool(s) and not s.startswith("#")
+
+
+def _scalar(raw: str | None) -> str | None:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    m = re.match(r'"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$', raw)
+    if m:
+        val = m.group(1)
+    else:
+        m = re.match(r"'((?:[^']|'')*)'\s*(?:#.*)?$", raw)
+        if m:
+            val = m.group(1).replace("''", "'")
+        else:
+            val = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
+            if not val or val[0] in "|>{[&*!":
+                return None
+    if "${{" in val:
+        return None
+    return val
+
+
+def _env_children(lines: list[str], i: int) -> dict:
+    """lines[i] is `<indent>env:`; its literal `KEY: value` children."""
+    base, child, out = _indent(lines[i]), None, {}
+    for line in lines[i + 1:]:
+        if not _meaningful(line):
+            continue
+        ind = _indent(line)
+        if ind <= base:
+            break
+        child = ind if child is None else child
+        if ind != child:
+            continue
+        m = _KEYVAL.match(line)
+        if m:
+            v = _scalar(m.group(2))
+            if v is not None:
+                out[m.group(1)] = v
+    return out
+
+
+def _block_end(lines: list[str], start: int, indent: int) -> int:
+    for j in range(start + 1, len(lines)):
+        if _meaningful(lines[j]) and _indent(lines[j]) <= indent:
+            return j
+    return len(lines)
+
+
+def ci_env(text: str, job: str = UNIT_JOB) -> dict:
+    lines = text.splitlines()
+    env: dict = {}
+    for i, line in enumerate(lines):
+        if line.rstrip() == "env:":  # workflow level (column 0)
+            env.update(_env_children(lines, i))
+            break
+    jobs = next((i for i, line in enumerate(lines) if line.rstrip() == "jobs:"), None)
+    if jobs is None:
+        return {k: v for k, v in env.items() if k not in ENV_DENY}
+    js = next((i for i in range(jobs + 1, len(lines))
+               if re.fullmatch(rf"  {re.escape(job)}:\s*(#.*)?", lines[i].rstrip())), None)
+    if js is None:
+        return {k: v for k, v in env.items() if k not in ENV_DENY}
+    je = _block_end(lines, js, 2)
+    steps_at = None
+    for i in range(js + 1, je):
+        if _indent(lines[i]) == 4 and lines[i].strip() == "env:":
+            env.update(_env_children(lines, i))
+        if _indent(lines[i]) == 4 and lines[i].strip() == "steps:":
+            steps_at = i
+    if steps_at is not None:
+        body = [i for i in range(steps_at + 1, je) if _meaningful(lines[i])]
+        item_indent = min((_indent(lines[i]) for i in body), default=-1)
+        items = [i for i in body
+                 if _indent(lines[i]) == item_indent and lines[i].lstrip().startswith("- ")]
+        for n, s in enumerate(items):
+            e = items[n + 1] if n + 1 < len(items) else je
+            seg = lines[s:e]
+            if not re.search(r"\bpytest\b[^\n]*\bbackend/tests\b", "\n".join(seg)):
+                continue
+            item_ind = _indent(lines[s])
+            for k in range(s + 1, e):
+                if _indent(lines[k]) == item_ind + 2 and lines[k].strip() == "env:":
+                    env.update(_env_children(lines, k))
+            break
+    return {k: v for k, v in env.items() if k not in ENV_DENY}
+
+
+def read_ci_env(repo: Path, bad: str) -> dict:
+    r = git("show", f"{bad}:{WORKFLOW}", cwd=repo, check=False)
+    if r.returncode != 0:
+        return {}
+    try:
+        return ci_env(r.stdout)
+    except Exception:  # an odd file: run without CI values rather than fail
+        return {}
+
+
+# ------------------------------------------------------------ state ----
+# One run's state lives in <state_dir>/state.json. The parent writes it; each
+# `git bisect run` step (a child process of git) reads and updates it.
+
+def load_state(sd: Path) -> dict:
+    return json.loads((sd / "state.json").read_text())
+
+
+def save_state(sd: Path, st: dict) -> None:
+    tmp = sd / "state.json.tmp"
+    tmp.write_text(json.dumps(st, indent=2))
+    os.replace(tmp, sd / "state.json")
+
+
+def mark(sd: Path, key: str, reason: str) -> None:
+    """Record a step's crash or abort, in state.json and in a marker file of
+    its own (so it survives an unwritable state.json). Never raises."""
+    try:
+        st = load_state(sd)
+        st[key] = reason
+        save_state(sd, st)
+    except Exception:
+        pass
+    try:
+        (sd / key).write_text(reason)
+    except Exception:
+        pass
+
+
+def read_mark(sd: Path, st: dict, key: str) -> str | None:
+    if st.get(key):
+        return st[key]
+    try:
+        return (sd / key).read_text() or key
+    except OSError:
+        return None
+
+
+def base_env(st: dict) -> dict:
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(k, None)
+    return env
+
+
+def ensure_deps(st: dict, sd: Path, wt: Path, log) -> str | None:
+    """Make the dependencies match this checkout. Returns None when ready,
+    "skip" when the install failed, or raises Fail(1, "requirements churn")
+    or ProgramMissing."""
+    env = base_env(st)
+    if st["side"] == "frontend":
+        h = file_hash(wt, PNPM_LOCKS)
+        if st.get("installed") == h:
+            return None
+        if st.get("node_bin"):
+            env["PATH"] = st["node_bin"] + os.pathsep + env.get("PATH", "")
+        env["npm_config_confirm_modules_purge"] = "false"  # no TTY prompt on reinstall
+        env["CI"] = "true"  # pnpm: never prompt; husky-style postinstalls stand down
+        st["installs"] = st.get("installs", 0) + 1
+        st["installed"] = None
+        save_state(sd, st)
+        rc = run_tracked(["corepack", PNPM, "install", "--frozen-lockfile", "--prefer-offline"],
+                         wt, env, limit(st, INSTALL_TIMEOUT), log, sd / "child.pgid")
+        if rc != 0:
+            log.write(f"# frontend install failed (rc {rc})\n")
+            return "skip"
+        st["installed"] = h
+        save_state(sd, st)
+        return None
+    names = backend_inputs(wt)
+    h = file_hash(wt, names)
+    venvs = st.setdefault("venvs", {})
+    if venvs.get(h) and venvs[h].get("ok"):
+        st["venv"] = venvs[h]["path"]
+        save_state(sd, st)
+        return None
+    if venvs.get(h):  # built here before and failed: the same inputs fail again
+        return "skip"
+    if st.get("builds", 0) >= 1 + MAX_REBUILDS:
+        raise Fail(1, f"requirements churn: more than {MAX_REBUILDS} venv rebuilds needed")
+    st["builds"] = st.get("builds", 0) + 1
+    venv = Path(st["venv_root"]) / f"bisect-{st['token']}-{st['builds']}"
+    venvs[h] = {"path": str(venv), "ok": False}
+    st.setdefault("created", []).append(str(venv))
+    save_state(sd, st)
+    uv = st["uv"]
+    rc = run_tracked([uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(venv)],
+                     wt, env, limit(st, INSTALL_TIMEOUT), log, sd / "child.pgid")
+    if rc == 0:
+        cmd = [uv, "pip", "install", "--python", str(venv / "bin" / "python")]
+        if (wt / names[0]).is_file():
+            lock_copy = venv / "bisect-requirements.txt"
+            lock_copy.write_text(swap_torch((wt / names[0]).read_text()))
+            cmd += ["-r", str(lock_copy)]
+        if (wt / CI_REQS).is_file():
+            cmd += ["-r", CI_REQS]
+        if (wt / CONSTRAINTS).is_file():
+            cmd += ["-b", CONSTRAINTS]
+        rc = run_tracked(cmd + TEST_EXTRAS, wt, env, limit(st, INSTALL_TIMEOUT), log,
+                         sd / "child.pgid")
+    if rc != 0:
+        log.write(f"# backend venv build failed (rc {rc})\n")
+        return "skip"
+    venvs[h]["ok"] = True
+    st["venv"] = str(venv)
+    save_state(sd, st)
+    return None
+
+
+def output_tail(path: str, offset: int, n: int = 3) -> str:
+    """The last error lines the test wrote to the log after `offset`."""
+    try:
+        with open(path, errors="replace") as f:
+            f.seek(offset)
+            lines = [x.rstrip() for x in f.read().splitlines()
+                     if x.strip() and not x.startswith(("# ", "$ "))]
+    except OSError:
+        return ""
+    errs = [x for x in lines if re.search(r"(?i)\berror\b", x)]
+    return " | ".join(x[:300] for x in (errs or lines)[-n:])
+
+
+def run_test(st: dict, sd: Path, wt: Path, log) -> tuple[str, int | None, str]:
+    """Run the test once at the current checkout. Returns (verdict, exit code,
+    output tail); verdict is "good", "bad" or "skip". Raises ProgramMissing."""
+    env = base_env(st)
+    if st["side"] == "backend":
+        env.update(st.get("ci_env") or {})
+        env["VIRTUAL_ENV"] = st["venv"]
+        env["PATH"] = str(Path(st["venv"]) / "bin") + os.pathsep + env.get("PATH", "")
+        env.pop("PYTHONHOME", None)
+    elif st.get("node_bin"):
+        env["PATH"] = st["node_bin"] + os.pathsep + env.get("PATH", "")
+    log.flush()
+    offset = os.path.getsize(st["log"]) if os.path.exists(st["log"]) else 0
+    t0 = time.time()
+    rc = run_tracked(st["test"], wt, env, limit(st, st["timeout"]), log, sd / "child.pgid")
+    if rc is None:
+        verdict = "skip"
+    elif rc == 0:
+        verdict = "good"
+    elif st["side"] == "backend" and rc in PYTEST_NOT_RUN:
+        verdict = "skip"
+    else:
+        verdict = "bad"
+    log.write(f"# test rc={rc} -> {verdict} ({time.time() - t0:.1f}s)\n")
+    log.flush()
+    return verdict, rc, output_tail(st["log"], offset)
+
+
+def tidy(wt: Path) -> bool:
+    """Undo what a test or install changed in tracked files, so the next
+    checkout cannot fail. Ignored files (node_modules) stay. False when it
+    could not be done."""
+    a = git("reset", "--hard", "--quiet", cwd=wt, check=False)
+    b = git("clean", "-fdq", cwd=wt, check=False)
+    return a.returncode == 0 and b.returncode == 0
+
+
+def check_at(st: dict, sd: Path, wt: Path, log) -> tuple[str, int | None, str]:
+    """Install and test at the checked-out commit (the pre-checks). Returns
+    (verdict or "install-failed", exit code, output tail)."""
+    try:
+        if ensure_deps(st, sd, wt, log) == "skip":
+            return "install-failed", None, ""
+        return run_test(st, sd, wt, log)
+    finally:
+        if not tidy(wt):
+            raise RuntimeError("could not reset the worktree after a pre-check")
+
+
+# ------------------------------------------------------- new tests ----
+
+def test_args(test: list[str]) -> list[str]:
+    """The arguments a command names as tests: pytest node ids (`path::id`)
+    and test files (test_*.py, *_test.py, *.test.*, *.spec.*). Options and
+    the value after an option that takes one (-c, --config, --rootdir, -p,
+    -k, -t, --dir, ...) are left out, so a config file, a conftest.py or a
+    plugin name never counts."""
+    out: list[str] = []
+    skip_next = False
+    for a in test[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if a.startswith("-"):
+            skip_next = a in VALUE_OPTS  # `--opt=value` carries its value itself
+            continue
+        p = a.split("::", 1)[0]
+        if "::" in a or TEST_FILE.fullmatch(Path(p).name):
+            out.append(a)
+    return out
+
+
+def test_paths(test: list[str], wt: Path) -> list[str]:
+    """Repo-relative test files the command names (test_args) that exist at
+    this checkout (pytest node ids lose their ::part; frontend/ and backend/
+    are tried as bases for `--dir`-style commands)."""
+    out: list[str] = []
+    for a in test_args(test):
+        p = a.split("::", 1)[0]
+        if not p or p.startswith("/") or ".." in Path(p).parts:
+            continue
+        if "::" not in a and not TEST_FILE.fullmatch(Path(p).name):
+            continue  # (test_args already filters; kept for direct callers)
+        for base in ("", "frontend/", "backend/"):
+            if (wt / (base + p)).is_file():
+                out.append(base + p)
+                break
+    return list(dict.fromkeys(out))
+
+
+def commit_info(repo: Path, sha: str) -> dict:
+    subject = git("log", "-1", "--format=%s", sha, cwd=repo).stdout.strip()
+    nums = PR_NUM.findall(subject)
+    return {"sha": sha, "pr": int(nums[-1]) if nums else None, "subject": subject}
+
+
+def added_in(repo: Path, good: str, bad: str, path: str, name: str | None = None) -> dict | None:
+    """The oldest first-parent commit in good..bad that added `path` (or,
+    with `name`, that first mentioned it in `path`)."""
+    args = ["log", "--first-parent", "--format=%H", f"{good}..{bad}"]
+    args += ["-S", name] if name else ["--diff-filter=A"]
+    r = git(*args, "--", path, cwd=repo, check=False)
+    shas = r.stdout.split() if r.returncode == 0 else []
+    return commit_info(repo, shas[-1]) if shas else None
+
+
+# ------------------------------------------------------------- step ----
+
+def alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def step_body(st: dict, sd: Path, wt: Path, log) -> int:
+    sha = git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+    if over(st):
+        mark(sd, "abort", time_limit(st))
+        return ABORT
+    if st.get("steps", 0) >= st["max_steps"]:
+        mark(sd, "abort", f"max steps reached ({st['max_steps']})")
+        return ABORT
+    st["steps"] = st.get("steps", 0) + 1
+    save_state(sd, st)
+    log.write(f"\n## step {st['steps']}: {sha}\n")
+    try:
+        dep = ensure_deps(st, sd, wt, log)
+    except Fail as e:
+        mark(sd, "abort", e.reason)
+        return ABORT
+    except ProgramMissing as e:
+        log.write(f"# installer {e.prog} missing: skip\n")
+        dep = "skip"
+    if dep == "skip":
+        verdict = "skip"
+    else:
+        try:
+            verdict = run_test(st, sd, wt, log)[0]
+        except ProgramMissing as e:
+            log.write(f"# test program {e.prog} missing here: skip\n")
+            verdict = "skip"
+    if over(st):  # cut short by the deadline: not a verdict on this commit
+        mark(sd, "abort", time_limit(st))
+        return ABORT
+    st = load_state(sd)
+    st.setdefault("results", []).append({"sha": sha, "verdict": verdict})
+    if verdict == "skip":
+        st.setdefault("skipped", []).append(sha)
+    save_state(sd, st)
+    return {"good": 0, "bad": 1, "skip": SKIP}[verdict]
+
+
+def step_main(sd: Path) -> int:
+    """One `git bisect run` step: 0 good, 1 bad, 125 skip, 128 abort. Any
+    failure outside the test itself is an abort, never a bad verdict."""
+    st = load_state(sd)
+    if not alive(st.get("parent", 0)):
+        # The parent was SIGKILLed: stop here, or this orphaned bisect would
+        # keep testing in a worktree the next run's sweep removes.
+        return ABORT
+    wt = Path(st["worktree"])
+    with open(st["log"], "a") as log:
+        code = ABORT
+        try:
+            code = step_body(st, sd, wt, log)
+        except Terminated:
+            code = ABORT
+        except Exception as e:  # a bug: stop the bisect, the parent exits 6
+            traceback.print_exc(file=log)
+            mark(sd, "crash", f"{type(e).__name__}: {e}")
+            code = ABORT
+        if code == ABORT:
+            quiet_signals()  # stopping anyway: a late signal must not turn into a crash
+        try:
+            ok = tidy(wt)
+        except Exception:
+            ok = False
+        if not ok:
+            mark(sd, "abort", "step cleanup failed: could not reset the bisect worktree")
+            code = ABORT
+        return code
+
+
+def step_entry(argv: list[str]) -> int:
+    """`_step <state-dir>`: whatever goes wrong, exit 128 (git bisect stops),
+    never 1-127 (git bisect would read it as a bad commit)."""
+    sd = Path(argv[1]) if len(argv) == 2 else None
+    try:
+        if sd is None:
+            return ABORT
+        return step_main(sd)
+    except Terminated:
+        return ABORT  # stopped from above (time limit, signal): not a crash
+    except BaseException as e:
+        if sd is not None:
+            try:
+                (sd / "crash").write_text(f"step failed: {type(e).__name__}: {e}")
+            except BaseException:
+                pass
+        return ABORT
+
+
+# ----------------------------------------------------------- parent ----
+
+USAGE = ("usage: factory-bisect <good-sha> <bad-sha> --test \"<command args>\" "
+         "--side backend|frontend [--max-steps N] [--timeout SECS] [--max-total SECS] "
+         "[--force]")
+
+
+def usage(msg: str) -> Fail:
+    return Fail(2, f"{msg}\n{USAGE}")
+
+
+def parse_args(argv: list[str]) -> dict:
+    pos: list[str] = []
+    opts: dict = {"max_steps": DEFAULT_MAX_STEPS, "timeout": DEFAULT_TIMEOUT,
+                  "max_total": DEFAULT_MAX_TOTAL, "force": False}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(__doc__)
+            sys.exit(0)
+        if a == "--force":
+            opts["force"] = True
+        elif a.startswith("--"):
+            name, eq, val = a[2:].partition("=")
+            if name not in ("test", "side", "max-steps", "timeout", "max-total"):
+                raise usage(f"unknown option --{name}")
+            if not eq:
+                i += 1
+                if i >= len(argv):
+                    raise usage(f"--{name} needs a value")
+                val = argv[i]
+            opts[name.replace("-", "_")] = val
+        else:
+            pos.append(a)
+        i += 1
+    if len(pos) != 2:
+        raise usage("need exactly <good-sha> and <bad-sha>")
+    for p in pos:
+        if not re.fullmatch(r"[0-9a-fA-F]{4,40}", p):
+            raise usage(f"not a commit SHA: {p!r}")
+    if opts.get("side") not in ("backend", "frontend"):
+        raise usage("--side must be backend or frontend")
+    try:
+        test = shlex.split(opts.get("test") or "")
+    except ValueError as e:
+        raise usage(f"--test does not parse: {e}") from None
+    if not test:
+        raise usage("--test is required")
+    for k in ("max_steps", "timeout", "max_total"):
+        try:
+            opts[k] = int(opts[k])
+        except (TypeError, ValueError):
+            raise usage(f"--{k.replace('_', '-')} must be a whole number") from None
+        if opts[k] < 1:
+            raise usage(f"--{k.replace('_', '-')} must be at least 1")
+    return {"good": pos[0], "bad": pos[1], "test": test, "side": opts["side"],
+            "max_steps": opts["max_steps"], "timeout": opts["timeout"],
+            "max_total": opts["max_total"], "force": opts["force"]}
+
+
+def resolve(repo: Path, ref: str) -> str | None:
+    r = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=repo, check=False)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _quietly(fn, *a, **kw) -> None:
+    try:
+        fn(*a, **kw)
+    except Exception:
+        pass
+
+
+def remove_worktree(repo: Path, wt: Path) -> None:
+    if wt.exists():
+        git("worktree", "remove", "--force", str(wt), cwd=repo, check=False)
+        if wt.exists():
+            shutil.rmtree(wt, ignore_errors=True)
+
+
+def remove_venvs(venv_root: Path, token: str, listed) -> None:
+    """Only this run's venvs: bisect-<token>-<n>, exactly."""
+    pat = re.compile(rf"bisect-{re.escape(token)}-\d+")
+    paths = {Path(v) for v in listed if pat.fullmatch(Path(v).name)}
+    if venv_root.is_dir():
+        paths |= {v for v in venv_root.glob(f"bisect-{token}-*") if pat.fullmatch(v.name)}
+    for v in paths:
+        shutil.rmtree(v, ignore_errors=True)
+
+
+def sweep_stale(worktrees: Path, venv_root: Path, state_home: Path, repo: Path) -> None:
+    """Leftovers of a run that was SIGKILLed: for each run-<8 hex> record,
+    first its process groups still alive (`git bisect run` from bisect.pgid,
+    then the test or install from child.pgid; see reap_recorded), then
+    exactly its worktree bisect-<token> and its venvs bisect-<token>-<n>.
+    Any other bisect-* folder (a person's or another tool's) is never
+    touched. Safe: the caller holds the lock, so the recorded run's parent
+    is dead and no other factory-bisect is running on this Mac. Never
+    raises."""
+    for d in sorted(state_home.glob("run-*")):
+        m = re.fullmatch(rf"run-({TOKEN_RE})", d.name)
+        if not m or not d.is_dir():
+            continue
+        token = m.group(1)
+        try:
+            created = load_state(d).get("created", [])
+        except Exception:
+            created = []
+        # git bisect run first, so it cannot start another step; the step's
+        # own test group is read afterwards (a dying step may have stopped it)
+        for name in ("bisect.pgid", "child.pgid"):
+            reap_recorded(d / name)
+        _quietly(remove_worktree, repo, worktrees / f"bisect-{token}")
+        _quietly(remove_venvs, venv_root, token, created)
+        _quietly(shutil.rmtree, d, ignore_errors=True)
+    for f in state_home.glob("*.log"):
+        if re.fullmatch(rf"{TOKEN_RE}\.log", f.name):
+            try:
+                if time.time() - f.stat().st_mtime > LOG_KEEP_DAYS * 86400:
+                    f.unlink()
+            except OSError:
+                pass
+    _quietly(git, "worktree", "prune", cwd=repo, check=False)
+
+
+def parse_bisect_log(text: str) -> tuple[str | None, list[str]]:
+    """(first bad commit, candidates when only skipped commits are left).
+    git 2.4x writes `# first bad commit: [sha]`; newer git quotes the term:
+    `# first 'bad' commit: [sha]`."""
+    found = re.findall(r"^# first '?bad'? commit: \[([0-9a-f]{40})\]", text, re.M)
+    if found:
+        return found[-1], []
+    cands = re.findall(r"^# possible first '?bad'? commit: \[([0-9a-f]{40})\]", text, re.M)
+    return None, list(dict.fromkeys(cands))
+
+
+def confirm_culprit(results: list, culprit: str, parent: str, good: str,
+                    bad: str) -> str | None:
+    """None when the step verdicts prove culprit bad and its first parent
+    good; otherwise what is missing."""
+    v = {r.get("sha"): r.get("verdict") for r in results}
+    if culprit != bad and v.get(culprit) != "bad":
+        return f"no step judged {culprit[:10]} bad (verdict {v.get(culprit)})"
+    if parent != good and v.get(parent) != "good":
+        return f"no step judged its parent {parent[:10]} good (verdict {v.get(parent)})"
+    return None
+
+
+def code_caused(code, reason) -> bool:
+    """True for an outcome caused by the code, which a rerun cannot change:
+    a culprit, the test passing at bad, failing at good, or new since good.
+    A failed install, a timeout, the time limit, a missing program, a usage
+    error or a crash is a machine or budget outcome: False."""
+    if code == 0:
+        return True
+    return code == 1 and isinstance(reason, str) and reason.startswith(CODE_REASONS)
+
+
+def is_result(e: dict) -> bool:
+    kind = e.get("kind")
+    if kind in ("result", "attempt"):
+        return kind == "result"
+    return code_caused(e.get("exit"), e.get("reason"))  # an entry from before kinds
+
+
+def history_find(path: Path, bad: str, test: str) -> tuple[dict | None, int]:
+    """(the latest stored result for this key, or None; the number of
+    attempts stored for it). Only a result refuses a rerun."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return None, 0
+    found, attempts = None, 0
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("bad") == bad and e.get("test") == test:
+            if is_result(e):
+                found = e
+            else:
+                attempts += 1
+    return found, attempts
+
+
+def history_append(path: Path, entry: dict) -> None:
+    with open(path, "a") as f:
+        f.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def cleanup(c: dict) -> None:
+    """Every action guarded on its own: an error here never changes the exit
+    code or the printed result, and never skips a later action."""
+    log = c.get("log")
+
+    def note(msg: str) -> None:
+        try:
+            log.write(msg + "\n")
+        except Exception:
+            pass
+
+    def guard(what: str, fn, *a, **kw) -> None:
+        try:
+            fn(*a, **kw)
+        except BaseException as e:
+            note(f"# cleanup: {what} failed: {type(e).__name__}: {e}")
+
+    def stop_child() -> None:
+        child = _CHILD[0]
+        if child is not None and child.poll() is None:
+            kill_group(child.pid)
+
+    def stop_step_group() -> None:
+        pf = c["sd"] / "child.pgid"
+        if pf.is_file():  # a step's test or install, in a group of its own
+            pgid = read_pgid(pf)[0]
+            if pgid > 1 and pgid != os.getpgrp():
+                kill_group(pgid)
+
+    def venvs() -> None:
+        sd = c["sd"]
+        created = load_state(sd).get("created", []) if (sd / "state.json").is_file() else []
+        remove_venvs(c["venv_root"], c["token"], created)
+
+    guard("stop child", stop_child)
+    guard("stop step group", stop_step_group)
+    if c.get("bisecting"):
+        guard("git bisect reset", git, "bisect", "reset", "--quiet", cwd=c["wt"], check=False)
+    guard("remove worktree", remove_worktree, c["repo"], c["wt"])
+    guard("git worktree prune", git, "worktree", "prune", cwd=c["repo"], check=False)
+    guard("remove venvs", venvs)
+    guard("remove venvs (by name)", remove_venvs, c["venv_root"], c["token"], [])
+    guard("remove run folder", shutil.rmtree, c["sd"], ignore_errors=True)
+    note("# cleaned up: bisect reset, worktree removed, venvs removed")
+    if log is not None:
+        guard("close log", log.close)
+    guard("release lock", c["lock"].close)
+
+
+def precheck_reason(where: str, verdict: str) -> str:
+    return where + {"good": ": the test passes", "bad": ": the test fails",
+                    "skip": ": the test timed out",
+                    "install-failed": ": dependency install failed"}[verdict]
+
+
+def bisect(args: dict, c: dict, result: dict) -> int:
+    """The run itself. Returns 0 with result filled, or raises Fail."""
+    repo, wt, sd, log = c["repo"], c["wt"], c["sd"], c["log"]
+    # one deadline for the whole run: fetch, pre-checks, installs, git bisect run
+    budget = {"deadline": time.time() + args["max_total"], "max_total": args["max_total"]}
+    log.write(f"# factory-bisect {shlex.join(c['argv'])}\n# repo {repo}\n")
+    good, bad = resolve(repo, args["good"]), resolve(repo, args["bad"])
+    if not good or not bad:
+        log.write("# a SHA is not local: git fetch origin develop\n")
+        log.flush()
+        r = git("fetch", "origin", "develop", "--quiet", cwd=repo, check=False,
+                timeout=limit(budget, FETCH_TIMEOUT))
+        if r.returncode != 0:
+            raise Fail(5, f"git fetch origin develop failed: {r.stderr.strip()[-200:]}; "
+                          "run again later")
+        good, bad = resolve(repo, args["good"]), resolve(repo, args["bad"])
+        if not good or not bad:
+            raise usage(f"unknown commit: {args['good'] if not good else args['bad']}")
+    if good == bad:
+        raise usage("good and bad are the same commit")
+    if git("merge-base", "--is-ancestor", good, bad, cwd=repo, check=False).returncode != 0:
+        raise usage("good is not an ancestor of bad")
+    line = git("rev-list", "--first-parent", bad, cwd=repo).stdout.split()
+    if good not in line:
+        raise usage("good is not on the first-parent line of bad (pass develop SHAs)")
+    test_s = shlex.join(args["test"])
+    result.update(good=good, bad=bad, side=args["side"], test=test_s)
+
+    uv = shutil.which("uv") or ""
+    if args["side"] == "backend" and not uv:
+        raise Fail(1, "uv not found on PATH; the backend venv cannot be built")
+    prev, attempts = history_find(c["history"], bad, test_s)
+    result["previous_attempts"] = attempts
+    if prev is not None and not args["force"]:
+        result["previous"] = prev
+        raise Fail(1, f"already bisected: bad {bad[:10]} with this test command "
+                      f"(exit {prev.get('exit')}, {prev.get('ts')}); "
+                      "never rerun it; pass --force only on purpose")
+    c["record"] = True
+
+    ci = read_ci_env(repo, bad) if args["side"] == "backend" else {}
+    if ci:
+        log.write(f"# CI unit-job env from {WORKFLOW} at bad: {', '.join(sorted(ci))}\n")
+    sd.mkdir(parents=True)  # the run record the sweep trusts: before any resource
+    st = {"token": c["token"], "worktree": str(wt), "log": str(c["log_path"]),
+          "side": args["side"], "test": args["test"], "timeout": args["timeout"],
+          "max_steps": args["max_steps"], "venv_root": str(c["venv_root"]),
+          "node_bin": c["node_bin"], "uv": uv, "steps": 0, "parent": os.getpid(),
+          "ci_env": ci, "builds": 0, "venvs": {}, "created": [], "skipped": [], "results": [],
+          "deadline": budget["deadline"], "max_total": args["max_total"]}
+    save_state(sd, st)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "--quiet", "--detach", str(wt), bad, cwd=repo)
+
+    # ---- pre-check at bad: the test must fail there
+    log.write(f"\n## pre-check at bad {bad}\n")
+    try:
+        v, rc, tail = check_at(st, sd, wt, log)
+    except ProgramMissing as e:
+        raise Fail(2, f"program not found at bad: {e.prog!r} (test command or installer); "
+                      "fix the --test command or install it") from None
+    if over(st):
+        raise Fail(1, time_limit(st))
+    if args["side"] == "backend" and rc in PYTEST_NOT_RUN:
+        raise Fail(2, f"pytest exit {rc} at bad: {PYTEST_NOT_RUN[rc]}; fix the --test "
+                      "command (form: python -P -m pytest -q -p no:cacheprovider "
+                      f"-c backend/pytest.ini <ids>). pytest said: {tail or '(nothing)'}")
+    if v != "bad":
+        raise Fail(1, precheck_reason("not reproducible at bad", v))
+
+    # ---- a test file that did not exist at good: bisect cannot apply
+    for p in test_paths(args["test"], wt):
+        if git("cat-file", "-e", f"{good}:{p}", cwd=repo, check=False).returncode != 0:
+            result["added_in"] = added_in(repo, good, bad, p)
+            raise Fail(1, f"new test since good: {p} did not exist at good, so bisect "
+                          "cannot apply; file the issue without a culprit (added_in names "
+                          "the commit that added it)")
+
+    # ---- pre-check at good: the test must pass there
+    git("checkout", "--quiet", "--detach", good, cwd=wt)
+    log.write(f"\n## pre-check at good {good}\n")
+    st = load_state(sd)
+    try:
+        v, rc, tail = check_at(st, sd, wt, log)
+    except ProgramMissing as e:
+        raise Fail(2, f"program not found at good: {e.prog!r}") from None
+    if over(st):
+        raise Fail(1, time_limit(st))
+    if args["side"] == "backend" and rc in PYTEST_NOT_RUN:
+        for a in test_args(args["test"]):
+            if "::" in a:
+                p = a.split("::", 1)[0]
+                name = a.split("::")[-1].split("[")[0]
+                for base in ("", "backend/"):
+                    info = added_in(repo, good, bad, base + p, name)
+                    if info:
+                        result["added_in"] = info
+                        break
+                if result.get("added_in"):
+                    break
+        raise Fail(1, f"new test since good: pytest exit {rc} at good ({PYTEST_NOT_RUN[rc]}): "
+                      "the test did not exist at good, so bisect cannot apply; file the "
+                      "issue without a culprit")
+    if v != "good":
+        raise Fail(1, precheck_reason("already failing at good", v))
+
+    # ---- git bisect run, in the time left before the --max-total deadline
+    st = load_state(sd)
+    if over(st):
+        raise Fail(1, time_limit(st))
+    log.write("\n## git bisect run (first parent)\n")
+    log.flush()
+    git("bisect", "start", "--first-parent", bad, good, cwd=wt)
+    c["bisecting"] = True
+    rc = run_tracked(["git", "bisect", "run", sys.executable, str(SELF), "_step", str(sd)],
+                     wt, base_env(st), limit(st, args["max_total"]), log, sd / "bisect.pgid")
+    bl = git("bisect", "log", cwd=wt, check=False).stdout
+    log.write("\n## git bisect log\n" + bl)
+    st = load_state(sd)
+    result.update(steps=st.get("steps", 0), skipped=len(st.get("skipped", [])),
+                  skipped_shas=st.get("skipped", []))
+    crash = read_mark(sd, st, "crash")
+    if crash:
+        raise RuntimeError(f"bisect step crashed: {crash}")
+    if rc is None:
+        raise Fail(1, time_limit(st))
+    abort = read_mark(sd, st, "abort")
+    if abort:
+        raise Fail(1, abort)
+    culprit, cands = parse_bisect_log(bl)
+    if not culprit:
+        if cands:
+            result["candidates"] = cands
+            raise Fail(1, "no single culprit: skipped commits left these candidates")
+        raise Fail(1, f"no culprit (git bisect run exit {rc})")
+    if rc != 0:
+        raise RuntimeError(f"git bisect run exited {rc} yet logged culprit {culprit}")
+    parent = git("rev-parse", f"{culprit}^1", cwd=repo).stdout.strip()
+    problem = confirm_culprit(st.get("results", []), culprit, parent, good, bad)
+    if problem:
+        raise RuntimeError(f"culprit {culprit[:10]} not confirmed by the steps: {problem}")
+    info = commit_info(repo, culprit)
+    result.update(culprit=culprit, subject=info["subject"], pr=info["pr"])
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, on_signal)
+    if argv[:1] == ["_step"]:
+        return step_entry(argv)
+    args = parse_args(argv)
+
+    F = load_helper()
+    repo = Path(os.environ.get("FACTORY_BISECT_REPO") or F.REPO)
+    worktrees = (repo / ".claude" / "worktrees") if os.environ.get("FACTORY_BISECT_REPO") \
+        else F.WORKTREES
+    fac = os.environ.get("FACTORY_BISECT_FACTORY")
+    factory_home = Path(fac) if fac else F.FACTORY
+    venv_root = factory_home / "venvs" if fac else F.VENVS
+    state_home = factory_home / "bisect"
+    node_bin = os.environ.get("FACTORY_BISECT_NODE_BIN", NODE24_BIN)
+    node_bin = node_bin if node_bin and Path(node_bin).is_dir() else ""
+    state_home.mkdir(parents=True, exist_ok=True)
+
+    lock = open(state_home / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise Fail(3, "another factory-bisect is running on this Mac; run again later") from None
+    sweep_stale(worktrees, venv_root, state_home, repo)
+
+    token = secrets.token_hex(4)
+    log_path = state_home / f"{token}.log"
+    c = {"argv": argv, "repo": repo, "token": token, "log_path": log_path,
+         "sd": state_home / f"run-{token}", "wt": worktrees / f"bisect-{token}",
+         "venv_root": venv_root, "node_bin": node_bin, "lock": lock,
+         "history": factory_home / HISTORY, "record": False, "bisecting": False,
+         "log": None}
+    result: dict = {"culprit": None, "pr": None, "subject": None, "steps": 0, "skipped": 0,
+                    "log": str(log_path)}
+    code, reason, err = 6, None, None
+    try:
+        try:
+            c["log"] = open(log_path, "a")
+            code = bisect(args, c, result)
+        except Fail as e:
+            code, reason = e.code, e.reason
+        except Terminated:
+            code, err = 143, "factory-bisect: stopped by a signal; cleaned up"
+        except Exception as e:
+            code, reason = 6, f"internal error: {type(e).__name__}: {e}"
+            err = ("factory-bisect: INTERNAL ERROR (a bug: stop and report it; never retry it)\n"
+                   + traceback.format_exc())
+        quiet_signals()  # from here on: report, remember, clean up; never cut short
+        record = c["record"] and code in RECORDED
+        kind = "result" if code_caused(code, reason) else "attempt"
+        result["remembered"] = record and kind == "result"
+        if code == 1:
+            result["reason"] = reason
+            print(json.dumps(result, indent=2))
+        elif code == 0:
+            print(json.dumps(result, indent=2))
+        elif err:
+            print(err.rstrip(), file=sys.stderr)
+        else:
+            print(f"factory-bisect: {reason}", file=sys.stderr)
+        sys.stdout.flush()
+        if reason and c["log"] is not None:
+            _quietly(c["log"].write, f"# result: exit {code}: {reason}\n")
+        if record:
+            entry = {k: result.get(k) for k in ("bad", "good", "side", "test", "culprit", "pr",
+                                                "subject", "steps", "skipped", "candidates",
+                                                "added_in", "log")}
+            entry.update(exit=code, reason=reason, kind=kind,
+                         ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+            try:
+                history_append(c["history"], entry)
+            except Exception as e:
+                print(f"factory-bisect: warning: could not write {c['history']}: {e}",
+                      file=sys.stderr)
+    finally:
+        quiet_signals()
+        cleanup(c)
+    return code
+
+
+def run() -> None:
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print(f"factory-bisect: {e.reason}", file=sys.stderr)
+        sys.exit(e.code)
+    except Terminated:
+        print("factory-bisect: stopped by a signal; cleaned up", file=sys.stderr)
+        sys.exit(143)
+    except SystemExit:
+        raise
+    except Exception:
+        print("factory-bisect: INTERNAL ERROR (a bug: stop and report it; never retry it)",
+              file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(6)
+
+
+if __name__ == "__main__":
+    run()

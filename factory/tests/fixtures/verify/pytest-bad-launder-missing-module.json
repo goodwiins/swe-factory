@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_bad_launder_missing_module": {
+   "status": "wrong-fail",
+   "when": "call",
+   "exc": "Failed",
+   "why": "missing symbol behind the failure: ModuleNotFoundError",
+   "line": "crashed"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

@@ -1,0 +1,17 @@
+{
+ "exit": 2,
+ "tests": {},
+ "collect_errors": [
+  {
+   "nodeid": "tests/api/threads/test_get_thread_soft_deleted_parent.py",
+   "line": "E   RuntimeError: factory verify: network call to 57.150.192.193 blocked"
+  }
+ ],
+ "blocked": [
+  {
+   "test": null,
+   "host": "57.150.192.193"
+  }
+ ],
+ "foreign_modules": []
+}

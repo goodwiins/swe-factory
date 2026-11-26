@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Run the factory test suite from this checkout without touching ~/.claude.
+#
+#   ./run-tests.sh                 the whole suite
+#   ./run-tests.sh -k guard -x     extra arguments go to pytest
+#
+# The helper derives every path from $HOME (~/.claude/factory/jobs, verify/,
+# venvs/, ~/.config/nous-factory/...), and the tests find bin/, lib/, agents/,
+# skills/ and settings.json relative to their own folder. So the script lays
+# the repo out as a throwaway ~/.claude under a new temp folder, points HOME
+# there and runs pytest on that copy. Nothing under the real home is read or
+# written, except the uv cache.
+#
+# Live tests (real sandbox, worktrees, processes) stay skipped unless you set
+# FACTORY_LIVE=1, and then also set FACTORY_LIVE_TMP / FACTORY_LIVE_TMP_S5.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")" && pwd)"
+real_home="$HOME"
+run="$(mktemp -d "${TMPDIR:-/tmp}/swe-factory-tests.XXXXXX")"
+# The helper takes the owner account name from the home folder name; one
+# test skips (and the mode-parity test then miscounts) when it is short.
+home="$run/factorytester"
+stage="$home/.claude"
+mkdir -p "$stage"
+
+cp -R "$repo/factory" "$repo/agents" "$repo/skills" "$stage/"
+# Tests read ~/.claude/settings.json for the hook entries.
+cp "$repo/settings/factory-hooks.json" "$stage/settings.json"
+# The helper runs some git calls in ~/development/RAG_system (for example
+# `git config user.email`); an empty repo stands in for the real checkout.
+mkdir -p "$home/development/RAG_system"
+git init -q "$home/development/RAG_system"
+
+echo "test home: $home"
+
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$real_home/.cache/uv}"
+export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$real_home/.local/share/uv/python}"
+export GIT_AUTHOR_NAME="factory-tests" GIT_AUTHOR_EMAIL="factory-tests@example.invalid"
+export GIT_COMMITTER_NAME="factory-tests" GIT_COMMITTER_EMAIL="factory-tests@example.invalid"
+export GIT_CONFIG_NOSYSTEM=1
+export PYTHONDONTWRITEBYTECODE=1
+export HOME="$home"
+
+uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
+cd "$stage/factory/tests"
+# --continue-on-collection-errors: test_verify_r31.py and test_verify_min.py
+# need a fixture that is not exported (see README); their collection errors
+# are still reported and still fail the run, but the other files run.
+exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
+  --continue-on-collection-errors "$@"

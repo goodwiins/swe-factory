@@ -1,0 +1,155 @@
+{
+ "exit": 0,
+ "tests": {
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_temperature_default_is_zero": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_seed_default_is_42": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_max_tokens_default": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_system_prompt_default_is_none": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMRequestDefaults::test_response_format_default_is_none": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMResponse::test_total_tokens_property": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestLLMResponse::test_total_tokens_defaults_to_zero": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestProviderConfig::test_minimal_config": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestProviderConfig::test_full_config": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_complete_passes_correct_params": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_complete_with_system_prompt": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_is_model_available": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestClaudeProvider::test_is_model_available_no_key": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_complete_passes_correct_params": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_complete_with_system_prompt": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_is_model_available": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOpenAIProvider::test_is_model_available_no_key": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_complete_sends_correct_payload": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_default_base_url": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_is_model_available_success": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  },
+  "tests/unit/services/test_llm_providers.py::TestOllamaProvider::test_is_model_available_model_not_found": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

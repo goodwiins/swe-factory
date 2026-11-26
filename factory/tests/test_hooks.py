@@ -1,0 +1,2495 @@
+"""Tests for the factory worktree hooks: factory-edit-check (PostToolUse) and
+factory-related-tests (SubagentStop). Synthetic hook JSON on stdin, throwaway
+git repos shaped like factory worktrees, fake uvx/eslint/vitest/venv python.
+The hooks run under /usr/bin/python3 (3.9) exactly as settings.json runs them.
+
+Set FACTORY_TEST_TMP to keep the throwaway trees somewhere other than tmp_path.
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parent.parent / "bin"
+EDIT = BIN / "factory-edit-check"
+RELATED = BIN / "factory-related-tests"
+SETTINGS = Path(__file__).resolve().parent.parent.parent / "settings.json"
+PY39 = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+JOB = "2026-11-24-demo-job"
+REPO = Path.home() / "development" / "RAG_system"
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def root(tmp_path):
+    base = os.environ.get("FACTORY_TEST_TMP")
+    if not base:
+        return tmp_path
+    d = Path(base) / uuid.uuid4().hex[:10]
+    d.mkdir(parents=True)
+    return d
+
+
+def write_exe(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!{PY39}\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def run_hook(script: Path, payload, env: dict, timeout=60):
+    data = payload if isinstance(payload, str) else json.dumps(payload)
+    full = dict(os.environ)
+    full.update(env)
+    return subprocess.run([PY39, "-I", str(script)], input=data, text=True,
+                          capture_output=True, env=full, timeout=timeout)
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                           "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+# =============================================================== edit check
+
+FAKE_UVX = r'''
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ["FAKE_ULOG"]
+with open(log, "a") as f:
+    f.write(json.dumps(args) + "\n")
+offline = "--offline" in args
+spec = args[args.index("--from") + 1]
+tool = spec.split("==")[0]
+rest = args[args.index("--from") + 3:]
+if tool in os.environ.get("FAKE_UNAVAILABLE", "").split(","):
+    print("error: no solution found (network disabled)", file=sys.stderr); sys.exit(1)
+if rest and rest[0] in ("--version", "--version-number"):
+    print("1.0"); sys.exit(0)
+if os.environ.get("FAKE_UVX_SLEEP"):
+    import time
+    open(os.environ["FAKE_PIDFILE"], "w").write(str(os.getpid()))
+    time.sleep(float(os.environ["FAKE_UVX_SLEEP"]))
+rc = int(os.environ.get("FAKE_%s_RC" % tool.upper(), "0"))
+if tool == "ruff" and rc == 1:
+    print("backend/src/x.py:1:8: F401 [*] `os` imported but unused")
+    print("Found 1 error.")
+if tool == "black" and rc == 1:
+    print("--- backend/src/x.py\n+++ backend/src/x.py\n@@ -1 +1 @@\n-x=1\n+x = 1")
+if tool == "isort" and rc == 1:
+    print("ERROR: imports are incorrectly sorted", file=sys.stderr)
+if rc == 2:
+    print("ruff failed: bad config", file=sys.stderr)
+sys.exit(rc)
+'''
+
+
+@pytest.fixture
+def ewt(root):
+    """A factory worktree (no git needed for the edit check) + fake uvx."""
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    (wt / "backend" / "src").mkdir(parents=True)
+    (wt / "backend" / "src" / "x.py").write_text("import os\n")
+    (wt / "frontend" / "src" / "types" / "generated").mkdir(parents=True)
+    (wt / "frontend" / "src" / "a.ts").write_text("export const a = 1\n")
+    (wt / "frontend" / "src" / "types" / "generated" / "g.ts").write_text("x\n")
+    uvx = write_exe(root / "fakebin" / "uvx", FAKE_UVX)
+    log = root / "uvx.log"
+    home = root / "home"
+    (home / "jobs" / JOB).mkdir(parents=True, exist_ok=True)
+    env = {"FACTORY_UVX": str(uvx), "FAKE_ULOG": str(log), "FACTORY_HOME": str(home),
+           "FAKE_LOG": str(root / "eslint.log")}
+    return {"wt": wt, "env": env, "log": log, "root": root, "home": home, "elog": root / "eslint.log"}
+
+
+def edit_payload(path, tool="Edit"):
+    return {"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": tool,
+            "cwd": "/tmp", "tool_input": {"file_path": str(path), "old_string": "a", "new_string": "b"},
+            "tool_response": {"filePath": str(path)}, "tool_use_id": "toolu_1"}
+
+
+def test_edit_outside_factory_worktree_is_silent(ewt, root):
+    other = root / "repo" / ".claude" / "worktrees" / "fix-something" / "backend" / "x.py"
+    other.parent.mkdir(parents=True)
+    other.write_text("import os\n")
+    for p in (other, Path("/etc/hosts"), root / "repo" / "backend" / "x.py"):
+        r = run_hook(EDIT, edit_payload(p), ewt["env"])
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert not ewt["log"].exists()
+
+
+def test_edit_garbage_and_missing_fields(ewt):
+    for payload in ("", "not json", "[]", {"tool_input": {}}, {"tool_input": "x"},
+                    {"tool_input": {"file_path": 3}}, {"tool_input": {"notebook_path": "/a"}}):
+        r = run_hook(EDIT, payload, ewt["env"])
+        assert r.returncode == 0 and r.stdout == ""
+
+
+def test_edit_fast_path_under_budget(ewt, monkeypatch):
+    """Python work for a non-factory path is far under 100 ms."""
+    mod = load("edit_check_fast", EDIT)
+    payload = json.dumps(edit_payload("/Users/x/development/RAG_system/backend/src/a.py"))
+    t0 = time.perf_counter()
+    for _ in range(50):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+        assert mod.main() == 0
+    assert (time.perf_counter() - t0) / 50 < 0.01
+
+
+def test_edit_clean_python_passes_and_runs_pinned_tools_from_root(ewt):
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py", "Write"), ewt["env"])
+    assert r.returncode == 0, r.stderr
+    calls = [json.loads(ln) for ln in ewt["log"].read_text().splitlines()]
+    froms = {c[c.index("--from") + 1] for c in calls}
+    assert froms == {"ruff==0.15.15", "black==26.5.1", "isort==5.13.2"}
+    real = [c for c in calls if c[-1] == "backend/src/x.py"]
+    assert len(real) == 3 and all("--offline" in c for c in real)
+    assert any(c[-4:] == ["check", "--no-cache", "--output-format=concise", "backend/src/x.py"] for c in real)
+    assert any("--check-only" in c for c in real) and any("--check" in c for c in real)
+
+
+def test_edit_ruff_finding_blocks_with_short_message(ewt):
+    env = dict(ewt["env"], FAKE_RUFF_RC="1", FAKE_BLACK_RC="1")
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
+    assert r.returncode == 2
+    err = r.stderr
+    assert "backend/src/x.py" in err and "F401" in err and "1:8" in err
+    assert "ruff check --fix backend/src/x.py" in err
+    assert "black: would reformat backend/src/x.py" in err and "black==26.5.1 black backend/src/x.py" in err
+    assert len(err.strip().splitlines()) <= 40
+    # N5 (live test): the printed fix commands use the uv cache like the checks
+    assert "uvx --offline --from ruff==0.15.15 ruff check --fix backend/src/x.py" in err
+    assert "uvx --offline --from black==26.5.1 black backend/src/x.py" in err
+    assert "uvx --from" not in err
+
+
+def test_edit_isort_finding_blocks(ewt):
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), dict(ewt["env"], FAKE_ISORT_RC="1"))
+    assert r.returncode == 2 and "isort" in r.stderr and "isort==5.13.2 isort backend/src/x.py" in r.stderr
+    assert "uvx --offline --from isort==5.13.2 isort backend/src/x.py" in r.stderr
+
+
+def test_edit_unavailable_tool_never_blocks_and_never_downloads(ewt):
+    env = dict(ewt["env"], FAKE_UNAVAILABLE="ruff,black,isort", FAKE_RUFF_RC="1")
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
+    assert r.returncode == 0
+    assert "ruff==0.15.15 not in the uv cache" in r.stderr and "not blocking" in r.stderr
+    assert "online download skipped" in r.stderr
+    calls = [json.loads(ln) for ln in ewt["log"].read_text().splitlines()]
+    assert len(calls) == 3 and all("--offline" in c for c in calls)  # probes only, no download
+
+
+def test_edit_tool_crash_and_missing_uvx_never_block(ewt):
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), dict(ewt["env"], FAKE_RUFF_RC="2"))
+    assert r.returncode == 0 and "ruff exited 2" in r.stderr
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"),
+                 dict(ewt["env"], FACTORY_UVX=str(ewt["root"] / "nope")))
+    assert r.returncode == 0 and "uvx not found" in r.stderr
+
+
+def test_edit_deleted_file_and_other_suffix_ignored(ewt):
+    (ewt["wt"] / "README.md").write_text("x")
+    for p in (ewt["wt"] / "backend" / "src" / "gone.py", ewt["wt"] / "README.md"):
+        r = run_hook(EDIT, edit_payload(p), dict(ewt["env"], FAKE_RUFF_RC="1"))
+        assert r.returncode == 0 and r.stderr == ""
+
+
+FAKE_ESLINT = r'''
+import json, os, sys
+open(os.environ["FAKE_LOG"], "a").write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "path": os.environ["PATH"].split(":")[0]}) + "\n")
+errs = int(os.environ.get("FAKE_ERRORS", "0")); warns = int(os.environ.get("FAKE_WARNINGS", "0"))
+msgs = [{"ruleId": "no-unused-vars", "severity": 2, "message": "'b' is unused", "line": 3, "column": 7}] * errs
+msgs += [{"ruleId": "react-hooks/exhaustive-deps", "severity": 1, "message": "missing dep", "line": 9, "column": 1}] * warns
+files = [a for a in sys.argv[1:] if not a.startswith("--") and a != "json"]
+print(json.dumps([{"filePath": os.path.abspath(f), "messages": msgs, "errorCount": errs, "warningCount": warns} for f in files]))
+sys.exit(1 if errs else 0)
+'''
+
+
+def test_eslint_without_node_modules_is_silent(ewt):
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "frontend" / "src" / "a.ts"), ewt["env"])
+    assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_eslint_errors_block_and_warnings_follow_baseline(ewt):
+    write_exe(ewt["wt"] / "frontend" / "node_modules" / ".bin" / "eslint", FAKE_ESLINT)
+    (ewt["wt"] / "frontend" / "quality-baseline.json").write_text(
+        json.dumps({"eslint": {"errors": 0, "warnings": 2, "byFile": {"src/a.ts": {"errors": 0, "warnings": 2}}}}))
+    target = ewt["wt"] / "frontend" / "src" / "a.ts"
+    r = run_hook(EDIT, edit_payload(target), dict(ewt["env"], FAKE_ERRORS="1"))
+    assert r.returncode == 2 and "frontend/src/a.ts:3:7 no-unused-vars" in r.stderr
+    assert f"rerun `cd {ewt['wt'] / 'frontend'} && node_modules/.bin/eslint src/a.ts`" in r.stderr
+    call = json.loads(ewt["elog"].read_text().splitlines()[-1])
+    assert call["argv"] == ["--format", "json", "--no-warn-ignored", "src/a.ts"]
+    assert call["cwd"].endswith("/frontend") and call["path"] == "/opt/homebrew/opt/node@24/bin"
+    r = run_hook(EDIT, edit_payload(target), dict(ewt["env"], FAKE_WARNINGS="2"))
+    assert r.returncode == 0, r.stderr
+    r = run_hook(EDIT, edit_payload(target), dict(ewt["env"], FAKE_WARNINGS="3"))
+    assert r.returncode == 2 and "baseline allows 2" in r.stderr
+
+
+def test_eslint_skips_generated_and_non_frontend(ewt):
+    write_exe(ewt["wt"] / "frontend" / "node_modules" / ".bin" / "eslint", FAKE_ESLINT)
+    (ewt["wt"] / "scripts").mkdir()
+    (ewt["wt"] / "scripts" / "b.ts").write_text("x")
+    for p in (ewt["wt"] / "frontend" / "src" / "types" / "generated" / "g.ts", ewt["wt"] / "scripts" / "b.ts"):
+        r = run_hook(EDIT, edit_payload(p), dict(ewt["env"], FAKE_ERRORS="1"))
+        assert r.returncode == 0
+    assert not ewt["elog"].exists()
+
+
+def test_eslint_only_where_ci_lints(ewt):
+    """CI lints `eslint app src` only; e2e/, cli/, config files are never
+    baselined, so linting them would block on pre-existing warnings."""
+    write_exe(ewt["wt"] / "frontend" / "node_modules" / ".bin" / "eslint", FAKE_ESLINT)
+    (ewt["wt"] / "frontend" / "quality-baseline.json").write_text(json.dumps({"eslint": {"byFile": {}}}))
+    for rel in ("frontend/e2e/x.spec.ts", "frontend/cli/run.ts", "frontend/vitest.config.ts",
+                "frontend/.design-sync/a.mjs"):
+        p = ewt["wt"] / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x\n")
+        r = run_hook(EDIT, edit_payload(p), dict(ewt["env"], FAKE_WARNINGS="2", FAKE_ERRORS="1"))
+        assert (r.returncode, r.stderr) == (0, ""), rel
+    assert not ewt["elog"].exists()
+    page = ewt["wt"] / "frontend" / "app" / "page.tsx"
+    page.parent.mkdir(parents=True)
+    page.write_text("x\n")
+    r = run_hook(EDIT, edit_payload(page), dict(ewt["env"], FAKE_WARNINGS="1"))
+    assert r.returncode == 2 and "frontend/app/page.tsx" in r.stderr and "baseline allows 0" in r.stderr
+
+
+def test_node_tool_prefers_frontend_then_hoisted_root(root):
+    mod = load("edit_check_node_tool", EDIT)
+    wt = root / "wt"
+    write_exe(wt / "frontend" / "node_modules" / ".bin" / "katex", "")
+    assert mod.node_tool(str(wt), "eslint") is None
+    write_exe(wt / "node_modules" / ".bin" / "eslint", "")
+    assert mod.node_tool(str(wt), "eslint") == str(wt / "node_modules" / ".bin" / "eslint")
+    write_exe(wt / "frontend" / "node_modules" / ".bin" / "eslint", "")
+    assert mod.node_tool(str(wt), "eslint") == str(wt / "frontend" / "node_modules" / ".bin" / "eslint")
+
+
+def test_eslint_from_hoisted_root_node_modules(ewt):
+    """The repo's .npmrc sets pnpm node-linker=hoisted: eslint lives in
+    <worktree>/node_modules/.bin and frontend/node_modules/.bin holds only katex."""
+    write_exe(ewt["wt"] / "frontend" / "node_modules" / ".bin" / "katex", "")
+    write_exe(ewt["wt"] / "node_modules" / ".bin" / "eslint", FAKE_ESLINT)
+    target = ewt["wt"] / "frontend" / "src" / "a.ts"
+    r = run_hook(EDIT, edit_payload(target), dict(ewt["env"], FAKE_ERRORS="1"))
+    assert r.returncode == 2 and "frontend/src/a.ts:3:7 no-unused-vars" in r.stderr
+    assert f"rerun `cd {ewt['wt'] / 'frontend'} && ../node_modules/.bin/eslint src/a.ts`" in r.stderr
+    (call,) = calls(ewt["elog"])
+    assert call["argv"] == ["--format", "json", "--no-warn-ignored", "src/a.ts"]
+    assert call["cwd"].endswith("/frontend") and call["path"] == "/opt/homebrew/opt/node@24/bin"
+    r = run_hook(EDIT, edit_payload(target), ewt["env"])
+    assert (r.returncode, r.stderr) == (0, "")
+    assert len(calls(ewt["elog"])) == 2
+
+
+def test_eslint_in_neither_node_modules_is_silent(ewt):
+    write_exe(ewt["wt"] / "frontend" / "node_modules" / ".bin" / "katex", "")
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "frontend" / "src" / "a.ts"), dict(ewt["env"], FAKE_ERRORS="1"))
+    assert (r.returncode, r.stderr) == (0, "")
+    assert not ewt["elog"].exists()
+
+
+def _real_tools_available() -> bool:
+    try:
+        return all(subprocess.run(["uvx", "--offline", "--from", spec, tool, flag], capture_output=True,
+                                  timeout=30).returncode == 0
+                   for spec, tool, flag in (("ruff==0.15.15", "ruff", "--version"),
+                                            ("black==26.5.1", "black", "--version"),
+                                            ("isort==5.13.2", "isort", "--version-number")))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@pytest.mark.skipif(not _real_tools_available(), reason="pinned ruff/black/isort not in the uv cache")
+def test_edit_real_pinned_tools(root):
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    (wt / "backend" / "src").mkdir(parents=True)
+    try:
+        pyproject = subprocess.run(["git", "show", "origin/develop:pyproject.toml"], cwd=REPO,
+                                   capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pyproject = '[tool.black]\nline-length = 88\n[tool.isort]\nprofile = "black"\n[tool.ruff]\nline-length = 88\n'
+    (wt / "pyproject.toml").write_text(pyproject)
+    bad = wt / "backend" / "src" / "bad.py"
+    # the repo config ignores F401; F821 (undefined name) is enforced
+    bad.write_text("import sys\nimport os\nx=1\nprint(undefined_name)\n")
+    r = run_hook(EDIT, edit_payload(bad), {}, timeout=200)
+    assert r.returncode == 2, r.stderr
+    assert "F821" in r.stderr and "black:" in r.stderr and "isort:" in r.stderr
+    assert len(r.stderr.strip().splitlines()) <= 40
+    good = wt / "backend" / "src" / "good.py"
+    good.write_text("import os\n\nx = os.sep\n")
+    r = run_hook(EDIT, edit_payload(good), {}, timeout=200)
+    assert r.returncode == 0, r.stderr
+
+
+# =============================================================== related tests
+
+FAKE_PY = r'''
+import json, os, sys
+open(os.environ["FAKE_LOG"], "a").write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": os.environ.get("ENVIRONMENT")}) + "\n")
+if os.environ.get("FAKE_DETACH"):
+    import subprocess
+    # a helper in its own session that inherits (and holds) our stdout pipe
+    d = subprocess.Popen(["/bin/sleep", os.environ["FAKE_DETACH"]], start_new_session=True)
+    open(os.environ["FAKE_DPIDFILE"], "w").write(str(d.pid))
+if os.environ.get("FAKE_SLEEP"):
+    import subprocess, time
+    g = subprocess.Popen(["/bin/sleep", os.environ["FAKE_SLEEP"]])
+    open(os.environ["FAKE_PIDFILE"], "w").write(f"{os.getpid()} {g.pid}\n")
+    time.sleep(float(os.environ["FAKE_SLEEP"]))
+rc = int(os.environ.get("FAKE_PYTEST_RC", "0"))
+for i in range(60):
+    print(f"line {i}")
+if rc == 1:
+    print("FAILED backend/tests/unit/services/test_foo.py::test_bar - assert 1 == 2")
+    print("1 failed in 0.1s")
+sys.exit(rc)
+'''
+
+FAKE_VITEST = r'''
+import json, os, sys
+open(os.environ["FAKE_VLOG"], "a").write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "ci": os.environ.get("CI")}) + "\n")
+rc = int(os.environ.get("FAKE_VITEST_RC", "0"))
+if rc:
+    print(" FAIL  src/a.test.ts > adds")
+sys.exit(rc)
+'''
+
+BUILDER_PROMPT = """Job folder: {folder}
+Worktree: {wt}
+Branch: factory/{job}
+Round: 1
+Port: 4450
+Job id: {job}
+Backend venv: build a throwaway venv at ~/.claude/factory/venvs/{job} with uv, and run pytest with -P from the worktree root."""
+
+REVIEWER_PROMPT = """Job folder: {folder}
+Job id: {job}
+Worktree: {wt}
+Branch: factory/{job}
+Round: 1
+Base ref: origin/develop
+Head: abc
+Base SHA: def"""
+
+
+@pytest.fixture
+def job(root):
+    home = root / "home"
+    folder = home / "jobs" / JOB
+    folder.mkdir(parents=True)
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    wt.mkdir(parents=True)
+    git(wt, "init", "-q", "-b", "develop")
+    files = {
+        ".gitignore": "node_modules/\n",
+        "backend/pytest.ini": "[pytest]\n",
+        "backend/src/__init__.py": "",
+        "backend/src/services/__init__.py": "",
+        "backend/src/services/foo.py": "X = 1\n",
+        "backend/src/services/other.py": "Y = 1\n",
+        "backend/tests/unit/services/test_foo.py": "from src.services.foo import X\n",
+        "backend/tests/unit/test_uses_foo.py": "import src.services.foo\n",
+        "backend/tests/unit/test_from_pkg.py": "from src.services import (\n    other,\n    foo,\n)\n",
+        "backend/tests/unit/test_patch.py": "patch('src.services.foo.X')\n",
+        "backend/tests/unit/test_unrelated.py": "from src.services.other import Y\nfrom src.services.foobar import Z\n",
+        "backend/tests/standalone/test_foo.py": "from src.services.foo import X\n",
+        "frontend/src/a.ts": "export const a = 1\n",
+        "frontend/src/a.test.ts": "import { a } from './a'\n",
+        "docs/readme.md": "x\n",
+    }
+    for rel, body in files.items():
+        p = wt / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "base")
+    git(wt, "update-ref", "refs/remotes/origin/develop", "HEAD")
+    (folder / "job.json").write_text(json.dumps({"worktree": str(wt), "id": JOB}))
+    (folder / "build.md").write_text("STATUS: READY\nCOMMIT: x\n")
+    tdir = root / "transcripts"
+    tdir.mkdir()
+    transcript = tdir / "agent-abc.jsonl"
+
+    def set_prompt(text, content_list=False):
+        content = [{"type": "text", "text": text}] if content_list else text
+        recs = [{"type": "user", "message": {"role": "user", "content": content}},
+                {"type": "user", "isMeta": True, "message": {"role": "user", "content": "<system-reminder>x"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": []}}]
+        transcript.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+
+    set_prompt(BUILDER_PROMPT.format(folder=folder, wt=wt, job=JOB))
+    venv_py = write_exe(home / "venvs" / JOB / "bin" / "python", FAKE_PY)
+    log, vlog = root / "py.log", root / "vitest.log"
+    uvx = write_exe(root / "fakebin" / "uvx", FAKE_UVX)
+    ulog = root / "uvx.log"
+    env = {"FACTORY_HOME": str(home), "FAKE_LOG": str(log), "FAKE_VLOG": str(vlog),
+           "FACTORY_UVX": str(uvx), "FAKE_ULOG": str(ulog)}
+    return {"root": root, "home": home, "folder": folder, "wt": wt, "transcript": transcript,
+            "set_prompt": set_prompt, "venv_py": venv_py, "log": log, "vlog": vlog, "env": env,
+            "ulog": ulog}
+
+
+def stop_payload(j, agent_type="factory-builder", agent_id="a1", **kw):
+    p = {"session_id": "s", "transcript_path": "/x/main.jsonl", "cwd": str(REPO),
+         "hook_event_name": "SubagentStop", "stop_hook_active": False, "agent_id": agent_id,
+         "agent_transcript_path": str(j["transcript"]), "last_assistant_message": "done"}
+    if agent_type is not None:
+        p["agent_type"] = agent_type
+    p.update(kw)
+    return p
+
+
+def calls(path: Path):
+    return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
+
+
+def report(j):
+    return (j["folder"] / "related-tests.md").read_text()
+
+
+def change_foo(j):
+    (j["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 2\n")
+
+
+def test_related_ignores_other_agents(job):
+    change_foo(job)
+    for t in ("factory-reviewer-code", "Explore", "general-purpose"):
+        r = run_hook(RELATED, stop_payload(job, agent_type=t), job["env"])
+        assert (r.returncode, r.stdout) == (0, "")
+    assert not (job["folder"] / "related-tests.md").exists() and not job["log"].exists()
+
+
+def test_related_green_maps_backend_tests(job):
+    change_foo(job)
+    # a committed change and an untracked new test count too
+    (job["wt"] / "backend" / "src" / "services" / "other.py").write_text("Y = 2\n")
+    git(job["wt"], "commit", "-qam", "round 1")
+    (job["wt"] / "backend" / "tests" / "unit" / "test_new.py").write_text("def test_x():\n    pass\n")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.returncode == 0 and r.stdout == "", r.stderr
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: GREEN"
+    (call,) = calls(job["log"])
+    argv = call["argv"]
+    assert argv[:12] == ["-P", "-m", "pytest", "-c", "backend/pytest.ini", "-m",
+                         "unit or not (integration or e2e or slow)", "-q", "-x", "-p", "no:cacheprovider", "--color=no"]
+    tests = argv[12:]
+    assert tests[0] == "backend/tests/unit/test_new.py"  # changed tests first
+    assert tests[1] == "backend/tests/unit/services/test_foo.py"  # then name matches
+    assert set(tests) == {"backend/tests/unit/test_new.py", "backend/tests/unit/services/test_foo.py",
+                          "backend/tests/unit/test_uses_foo.py", "backend/tests/unit/test_from_pkg.py",
+                          "backend/tests/unit/test_patch.py", "backend/tests/unit/test_unrelated.py"}
+    assert call["cwd"] == str(job["wt"]) and call["env"] == "testing"
+    assert "backend/tests/standalone/test_foo.py" not in tests
+    assert str(job["wt"]) not in rep and str(job["home"]) not in rep and "<worktree>" in rep and "Exit: 0" in rep
+
+
+def test_related_importer_regex_precision(job):
+    change_foo(job)
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.returncode == 0
+    tests = calls(job["log"])[0]["argv"][12:]
+    assert "backend/tests/unit/test_unrelated.py" not in tests  # src.services.foobar is not foo
+
+
+def test_related_red_blocks_three_times_then_allows(job):
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    for n in (1, 2, 3):
+        r = run_hook(RELATED, stop_payload(job, stop_hook_active=n > 1), env)
+        assert r.returncode == 0
+        out = json.loads(r.stdout)
+        assert out["decision"] == "block"
+        assert "FAILED backend/tests/unit/services/test_foo.py::test_bar" in out["reason"]
+        assert f"block {n} of 3" in out["reason"]
+        assert "line 59" in out["reason"] and "line 10\n" not in out["reason"]  # last 40 lines only
+        assert report(job).splitlines()[0] == "RELATED: RED"
+    r = run_hook(RELATED, stop_payload(job, stop_hook_active=True), env)
+    assert (r.returncode, r.stdout) == (0, "")
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: RED" and "Exit: 1" in rep
+    assert "Block cap reached (3 per builder agent in round 1)" in rep
+    # another builder agent has its own budget
+    r = run_hook(RELATED, stop_payload(job, agent_id="a2"), env)
+    assert json.loads(r.stdout)["decision"] == "block"
+
+
+def set_round(j, rnd, max_rounds=3):
+    data = json.loads((j["folder"] / "job.json").read_text())
+    data.update(round=rnd, max_rounds=max_rounds)
+    (j["folder"] / "job.json").write_text(json.dumps(data))
+
+
+def test_related_commit_does_not_reset_block_cap(job):
+    """Regression: the cap was keyed on HEAD, so a builder that committed got
+    3 fresh blocks after every commit (7 blocks in 7 stops)."""
+    set_round(job, 1)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    decisions = []
+    for i in range(7):
+        change_foo(job)
+        (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text(f"X = {i + 2}\n")
+        r = run_hook(RELATED, stop_payload(job), env)
+        decisions.append(bool(r.stdout))
+        git(job["wt"], "commit", "-qam", f"builder commit {i}")
+    assert decisions == [True, True, True, False, False, False, False]
+    # the orchestrator moving the round gives the builder a new round budget
+    set_round(job, 2)
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert json.loads(r.stdout)["decision"] == "block"
+
+
+def test_related_round_cap_six_whatever_the_agent(job):
+    set_round(job, 1)
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    blocked = [bool(run_hook(RELATED, stop_payload(job, agent_id=f"x{i}"), env).stdout) for i in range(8)]
+    assert blocked == [True] * 6 + [False] * 2
+    assert "Block cap reached (6 per job round (round 1))" in report(job)
+
+
+def test_related_lifetime_cap_per_agent(job):
+    set_round(job, 1, max_rounds=1)
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    for rnd in (1, 2):
+        set_round(job, rnd, max_rounds=1)
+        outs = [bool(run_hook(RELATED, stop_payload(job), env).stdout) for _ in range(4)]
+        assert outs == ([True, True, True, False] if rnd == 1 else [False] * 4)
+    assert "3 per builder agent for the whole job" in report(job)
+    state = json.loads((job["folder"] / "related-tests.state.json").read_text())
+    assert state["agents"]["a1"]["blocks"] == 3
+
+
+def test_related_skips_blocked_build(job):
+    change_foo(job)
+    (job["folder"] / "build.md").write_text("STATUS: BLOCKED\n\n## Blocked\nx\n")
+    r = run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert (r.returncode, r.stdout) == (0, "")
+    assert report(job).splitlines()[0] == "RELATED: SKIPPED build.md is STATUS: BLOCKED"
+    assert not job["log"].exists()
+
+
+def test_related_transcript_fallback_without_agent_type(job):
+    change_foo(job)
+    r = run_hook(RELATED, stop_payload(job, agent_type=None), job["env"])
+    assert r.returncode == 0 and report(job).startswith("RELATED: GREEN")
+    (job["folder"] / "related-tests.md").unlink()
+    job["set_prompt"](REVIEWER_PROMPT.format(folder=job["folder"], wt=job["wt"], job=JOB))
+    r = run_hook(RELATED, stop_payload(job, agent_type=None), job["env"])
+    assert (r.returncode, r.stdout) == (0, "")
+    assert not (job["folder"] / "related-tests.md").exists()
+
+
+def test_related_content_block_prompt_and_meta_sidecar(job):
+    change_foo(job)
+    job["set_prompt"](BUILDER_PROMPT.format(folder=job["folder"], wt=job["wt"], job=JOB), content_list=True)
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert report(job).startswith("RELATED: GREEN")
+    (job["folder"] / "related-tests.md").unlink()
+    (job["transcript"].parent / "agent-abc.meta.json").write_text(json.dumps({"agentType": "general-purpose"}))
+    r = run_hook(RELATED, stop_payload(job, agent_type=None), job["env"])
+    assert r.stdout == "" and not (job["folder"] / "related-tests.md").exists()
+
+
+def test_related_missing_venv_asks_once(job):
+    change_foo(job)
+    shutil.rmtree(job["home"] / "venvs")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and str(job["home"] / "venvs" / JOB) in out["reason"]
+    assert "Backend venv:" not in out["reason"] and "throwaway venv" in out["reason"]
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.stdout == ""
+    assert report(job).splitlines()[0] == "RELATED: SKIPPED backend: no job venv"
+
+
+def test_related_frontend_vitest_and_missing_node_modules(job):
+    (job["wt"] / "frontend" / "src" / "a.ts").write_text("export const a = 2\n")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    out = json.loads(r.stdout)
+    # No `PATH=... pnpm` prefix: node@24's own pnpm by absolute path if it has
+    # one, else the repo's pinned pnpm through corepack.
+    node24_pnpm = "/opt/homebrew/opt/node@24/bin/pnpm"
+    pnpm = node24_pnpm if os.path.exists(node24_pnpm) else "corepack pnpm@10.18.2"
+    assert (f"- frontend dependencies: {pnpm} --dir {job['wt']} install --frozen-lockfile "
+            "--prefer-offline  (one Bash call, no cd;") in out["reason"]
+    assert "PATH=" not in out["reason"] and "$PATH" not in out["reason"]
+    assert "cd " not in out["reason"] and f"factory-related-tests --check {JOB}" in out["reason"]
+    write_exe(job["wt"] / "frontend" / "node_modules" / ".bin" / "vitest", FAKE_VITEST)
+    r = run_hook(RELATED, stop_payload(job, agent_id="a9"), job["env"])
+    assert r.stdout == "" and report(job).startswith("RELATED: GREEN")
+    assert ("<worktree>/frontend/node_modules/.bin/vitest related <worktree>/frontend/src/a.ts --run "
+            "--passWithNoTests --root <worktree>/frontend") in report(job)
+    (call,) = calls(job["vlog"])
+    assert call["argv"] == ["related", "src/a.ts", "--run", "--passWithNoTests"]
+    assert call["cwd"] == str(job["wt"] / "frontend") and call["ci"] == "1"
+    assert not job["log"].exists()  # no backend change, no pytest
+    r = run_hook(RELATED, stop_payload(job, agent_id="a9"), dict(job["env"], FAKE_VITEST_RC="1"))
+    out = json.loads(r.stdout)
+    assert "FAIL src/a.test.ts > adds" in out["reason"]
+
+
+def test_related_caps_at_40_tests(job):
+    d = job["wt"] / "backend" / "tests" / "unit" / "many"
+    d.mkdir()
+    for i in range(45):
+        (d / f"test_m{i:02d}.py").write_text("def test_x():\n    pass\n")
+    run_hook(RELATED, stop_payload(job), job["env"])
+    tests = calls(job["log"])[0]["argv"][12:]
+    assert len(tests) == 40
+    assert "capped at 40 test files; dropped 5" in report(job)
+
+
+def test_related_impact_map(job):
+    (job["wt"] / "backend" / "alembic" / "versions").mkdir(parents=True)
+    (job["wt"] / "backend" / "alembic" / "versions" / "abc.py").write_text("x = 1\n")
+    (job["home"] / "impact-map.json").write_text(json.dumps({
+        "backend/alembic/versions/*.py": ["backend/tests/unit/test_patch.py", "backend/tests/missing.py"]}))
+    run_hook(RELATED, stop_payload(job), job["env"])
+    assert calls(job["log"])[0]["argv"][12:] == ["backend/tests/unit/test_patch.py"]
+    assert "backend/tests/missing.py does not exist" in report(job)
+
+
+def test_related_nothing_to_run(job):
+    (job["wt"] / "docs" / "readme.md").write_text("y\n")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.stdout == "" and report(job).startswith("RELATED: SKIPPED no changed file maps to a test")
+
+
+def test_related_rejects_job_folder_outside_jobs(job):
+    change_foo(job)
+    evil = job["root"] / "elsewhere"
+    evil.mkdir()
+    job["set_prompt"](BUILDER_PROMPT.format(folder=evil, wt=job["wt"], job=JOB))
+    run_hook(RELATED, stop_payload(job), job["env"])
+    assert not (evil / "related-tests.md").exists()
+    assert report(job).startswith("RELATED: GREEN")
+
+
+def test_related_requires_factory_worktree(job):
+    job["set_prompt"](BUILDER_PROMPT.format(folder=job["folder"], wt=job["root"] / "repo", job=JOB))
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.returncode == 0 and r.stdout == "" and "no existing factory worktree" in r.stderr
+
+
+def test_related_internal_error_allows_stop(job):
+    r = run_hook(RELATED, stop_payload(job, agent_id={"x": 1}, agent_transcript_path=3), job["env"])
+    assert r.returncode == 0 and r.stdout == ""
+
+
+# =============================================================== settings.json
+
+
+def hook_command(event: str, needle: str) -> dict:
+    settings = json.loads(SETTINGS.read_text())
+    for group in settings["hooks"][event]:
+        for h in group["hooks"]:
+            if needle in h["command"]:
+                return {"matcher": group.get("matcher"), **h}
+    raise AssertionError(f"no {event} hook with {needle}")
+
+
+def test_settings_keep_existing_hooks_and_add_ours():
+    settings = json.loads(SETTINGS.read_text())
+    pre = json.dumps(settings["hooks"]["PreToolUse"])
+    assert "gh-guard" in pre and "linear-guard" in pre and "rtk hook claude" in pre
+    e = hook_command("PostToolUse", "factory-edit-check")
+    assert e["matcher"] == "Edit|Write|MultiEdit" and e["timeout"] >= 125
+    s = hook_command("SubagentStop", "factory-related-tests")
+    assert s["matcher"] is None and s["timeout"] == 900
+
+
+@pytest.fixture
+def fake_home(root):
+    home = root / "fakehome"
+    (home / ".claude" / "factory" / "bin").mkdir(parents=True)
+    for name in ("factory-edit-check", "factory-related-tests"):
+        os.symlink(BIN / name, home / ".claude" / "factory" / "bin" / name)
+    return home
+
+
+def sh(command: str, payload: dict, env: dict):
+    full = dict(os.environ)
+    full.update(env)
+    return subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), text=True,
+                          capture_output=True, env=full, timeout=120)
+
+
+def test_settings_edit_prefilter(ewt, fake_home):
+    cmd = hook_command("PostToolUse", "factory-edit-check")["command"]
+    env = dict(ewt["env"], HOME=str(fake_home), FAKE_RUFF_RC="1")
+    t0 = time.perf_counter()
+    r = sh(cmd, edit_payload("/Users/x/development/RAG_system/backend/src/a.py"), env)
+    assert (r.returncode, r.stderr) == (0, "") and time.perf_counter() - t0 < 1
+    assert not ewt["log"].exists()  # python never started
+    r = sh(cmd, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
+    assert r.returncode == 2 and "F401" in r.stderr  # exit 2 survives the wrapper
+    (fake_home / ".claude" / "factory" / "bin" / "factory-edit-check").unlink()
+    r = sh(cmd, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
+    assert r.returncode == 0
+
+
+def test_settings_stop_prefilter(job, fake_home):
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    env = dict(job["env"], HOME=str(fake_home), FAKE_PYTEST_RC="1")
+    r = sh(cmd, stop_payload(job, agent_type="Explore"), env)
+    assert (r.returncode, r.stdout) == (0, "") and not job["log"].exists()
+    r = sh(cmd, stop_payload(job), env)
+    assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "block"
+    r = sh(cmd, stop_payload(job, agent_type=None, agent_id="a5"), env)
+    assert json.loads(r.stdout)["decision"] == "block"  # no agent_type: python decides
+    (fake_home / ".claude" / "factory" / "bin" / "factory-related-tests").unlink()
+    r = sh(cmd, stop_payload(job, agent_id="a6"), env)
+    assert (r.returncode, r.stdout) == (0, "")
+
+
+# =============================================================== fix round: change set
+
+
+def test_related_uncommitted_merge_diffs_against_merge_head(job):
+    """Regression: during conflict rework (`git merge --no-commit
+    origin/develop`) HEAD has not moved, so the merge-base diff held all of
+    develop's delta: develop's tests ran and blocked the builder."""
+    change_foo(job)
+    git(job["wt"], "commit", "-qam", "round 1")
+    git(job["wt"], "checkout", "-q", "-b", "newdevelop", "HEAD~1")
+    for i in range(5):
+        (job["wt"] / "backend" / "src" / "services" / f"m{i}.py").write_text("Z = 1\n")
+        (job["wt"] / "backend" / "tests" / "unit" / f"test_m{i}.py").write_text(
+            f"from src.services.m{i} import Z\n")
+    git(job["wt"], "add", "-A")
+    git(job["wt"], "commit", "-qm", "develop moves on")
+    git(job["wt"], "update-ref", "refs/remotes/origin/develop", "HEAD")
+    git(job["wt"], "checkout", "-q", "develop")
+    git(job["wt"], "merge", "--no-commit", "--no-ff", "origin/develop")
+    r = run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1"))
+    rep = report(job)
+    assert "(MERGE_HEAD (uncommitted merge))" in rep and "Changed files: 1 " in rep
+    tests = calls(job["log"])[0]["argv"][12:]
+    assert not any("test_m" in t for t in tests)
+    assert "backend/tests/unit/services/test_foo.py" in tests
+    assert json.loads(r.stdout)["decision"] == "block"  # the job's own red test still blocks
+    ulog = [json.loads(ln) for ln in job["ulog"].read_text().splitlines()]
+    linted = {a for c in ulog for a in c if a.endswith(".py")}
+    assert linted == {"backend/src/services/foo.py"}
+
+
+def test_related_git_diff_failure_is_named(job):
+    change_foo(job)
+    git(job["wt"], "update-ref", "-d", "refs/remotes/origin/develop")
+    data = json.loads((job["folder"] / "job.json").read_text())
+    data["base_sha"] = "deadbeef" * 5
+    (job["folder"] / "job.json").write_text(json.dumps(data))
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.stdout == ""
+    lines = report(job).splitlines()
+    assert lines[:2] == ["RELATED: SKIPPED git diff failed", "LINT: SKIPPED git diff failed"]
+
+
+def test_related_runs_root_scripts_tests(job):
+    """CI runs tests/unit/scripts/ for scripts/ changes; backend/tests mapping
+    never sees them."""
+    (job["wt"] / "scripts" / "ci").mkdir(parents=True)
+    (job["wt"] / "scripts" / "ci" / "check.py").write_text("A = 1\n")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.stdout == "" and report(job).startswith("RELATED: GREEN")
+    (call,) = calls(job["log"])
+    assert call["argv"] == ["-m", "pytest", "tests/unit/scripts/", "--confcutdir=tests/unit/scripts", "-q", "-x",
+                            "-p", "no:cacheprovider", "--color=no"]
+    assert call["cwd"] == str(job["wt"])
+    assert "## scripts" in report(job)
+    # --no-cov only when the venv has pytest-cov (CI passes it; without the plugin it is a usage error)
+    (job["home"] / "venvs" / JOB / "lib" / "python3.11" / "site-packages" / "pytest_cov").mkdir(parents=True)
+    run_hook(RELATED, stop_payload(job, agent_id="a2"), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert calls(job["log"])[-1]["argv"][-1] == "--no-cov"
+    assert report(job).startswith("RELATED: RED")
+
+
+# =============================================================== fix round: lint backstop
+
+
+def test_related_lint_backstop_blocks_shell_written_python(job):
+    """Regression: a builder writing through the shell never fires the
+    PostToolUse hook; the stop hook now lints every changed .py file."""
+    change_foo(job)
+    (job["wt"] / "backend" / "src" / "services" / "new.py").write_text("import os\n")
+    env = dict(job["env"], FAKE_RUFF_RC="1")
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and "Lint:" in out["reason"] and "F401" in out["reason"]
+    assert "block 1 of 3" in out["reason"]
+    lines = report(job).splitlines()
+    assert lines[0] == "RELATED: GREEN" and lines[1] == "LINT: FINDINGS ruff"
+    ulog = [json.loads(ln) for ln in job["ulog"].read_text().splitlines()]
+    ruff = [c for c in ulog if "check" in c]
+    assert ruff and ruff[0][-2:] == ["backend/src/services/foo.py", "backend/src/services/new.py"]
+    # same block cap as red tests
+    for n in (2, 3):
+        assert f"block {n} of 3" in json.loads(run_hook(RELATED, stop_payload(job), env).stdout)["reason"]
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert r.stdout == "" and "the stop was allowed with lint findings" in report(job)
+
+
+def test_related_lint_clean_and_unavailable_lines(job):
+    change_foo(job)
+    run_hook(RELATED, stop_payload(job), job["env"])
+    assert report(job).splitlines()[1] == "LINT: CLEAN 1 python, 0 frontend file(s)"
+    run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_UNAVAILABLE="black"))
+    line = report(job).splitlines()[1]
+    assert line.startswith("LINT: SKIPPED black==26.5.1 unavailable")
+    ulog = [json.loads(ln) for ln in job["ulog"].read_text().splitlines()]
+    assert any("--offline" not in c for c in ulog)  # the stop hook may download a missing pin
+
+
+def test_related_lint_eslint_only_app_and_src(job):
+    write_exe(job["wt"] / "frontend" / "node_modules" / ".bin" / "vitest", FAKE_VITEST)
+    write_exe(job["wt"] / "frontend" / "node_modules" / ".bin" / "eslint", FAKE_ESLINT)
+    (job["wt"] / "frontend" / "src" / "a.ts").write_text("export const a = 2\n")
+    (job["wt"] / "frontend" / "e2e").mkdir()
+    (job["wt"] / "frontend" / "e2e" / "x.spec.ts").write_text("x\n")
+    elog = job["root"] / "eslint.log"
+    env = dict(job["env"], FAKE_ERRORS="1")
+    env["FAKE_LOG"] = str(elog)  # the fake eslint logs here; no backend test runs
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert "frontend/src/a.ts:3:7 no-unused-vars" in out["reason"]
+    assert "e2e" not in "".join(json.loads(ln)["argv"][-1] for ln in elog.read_text().splitlines())
+    (call,) = [json.loads(ln) for ln in elog.read_text().splitlines()]
+    assert call["argv"] == ["--format", "json", "--no-warn-ignored", "src/a.ts"]
+    assert report(job).splitlines()[1] == "LINT: FINDINGS eslint"
+
+
+def test_related_hoisted_root_node_modules_runs_vitest_and_eslint(job):
+    """The repo's .npmrc sets pnpm node-linker=hoisted: vitest and eslint live in
+    <worktree>/node_modules/.bin and frontend/node_modules/.bin holds only katex.
+    No pnpm-install ask; vitest related runs from frontend/ and its result counts."""
+    write_exe(job["wt"] / "frontend" / "node_modules" / ".bin" / "katex", "")
+    write_exe(job["wt"] / "node_modules" / ".bin" / "vitest", FAKE_VITEST)
+    write_exe(job["wt"] / "node_modules" / ".bin" / "eslint", FAKE_ESLINT)
+    (job["wt"] / "frontend" / "src" / "a.ts").write_text("export const a = 2\n")
+    elog = job["root"] / "eslint.log"
+    env = dict(job["env"], FAKE_LOG=str(elog))
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert r.stdout == "", r.stdout
+    rep = report(job)
+    assert rep.splitlines()[:2] == ["RELATED: GREEN", "LINT: CLEAN 0 python, 1 frontend file(s)"]
+    assert ("<worktree>/node_modules/.bin/vitest related <worktree>/frontend/src/a.ts --run --passWithNoTests "
+            "--root <worktree>/frontend") in rep
+    (call,) = calls(job["vlog"])
+    assert call["argv"] == ["related", "src/a.ts", "--run", "--passWithNoTests"]
+    assert call["cwd"] == str(job["wt"] / "frontend") and call["ci"] == "1"
+    (ecall,) = calls(elog)
+    assert ecall["argv"] == ["--format", "json", "--no-warn-ignored", "src/a.ts"]
+    assert ecall["cwd"] == str(job["wt"] / "frontend")
+    assert not job["log"].exists()  # no backend change, no pytest
+    r = run_hook(RELATED, stop_payload(job), dict(env, FAKE_VITEST_RC="1"))
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and "FAIL src/a.test.ts > adds" in out["reason"]
+    assert report(job).splitlines()[0] == "RELATED: RED"
+    # a new tree (an unchanged RED tree would be answered from the report)
+    (job["wt"] / "frontend" / "src" / "a.ts").write_text("export const a = 3\n")
+    r = run_hook(RELATED, stop_payload(job), dict(env, FAKE_ERRORS="1"))
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block"
+    # factory-edit-check's `cd <dir> && eslint` fix hint is replaced by the standalone rerun
+    assert "frontend/src/a.ts" in out["reason"] and "cd " not in out["reason"]
+    assert f"  fix: edit the lines above, then rerun the check: ~/.claude/factory/bin/factory-related-tests --check {JOB}" \
+        in out["reason"]
+    assert report(job).splitlines()[:2] == ["RELATED: GREEN", "LINT: FINDINGS eslint"]
+
+
+def test_related_no_node_modules_anywhere_asks_then_skips(job):
+    write_exe(job["wt"] / "frontend" / "node_modules" / ".bin" / "katex", "")
+    (job["wt"] / "frontend" / "src" / "a.ts").write_text("export const a = 2\n")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and "install --frozen-lockfile" in out["reason"] and "cd " not in out["reason"]
+    assert report(job).splitlines()[0] == "RELATED: SKIPPED asked the builder for node_modules"
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.stdout == ""
+    lines = report(job).splitlines()
+    assert lines[0] == "RELATED: SKIPPED frontend: node_modules not found in frontend/ or the worktree root"
+    assert lines[1] == "LINT: SKIPPED node_modules not found in frontend/ or the worktree root; eslint skipped"
+    assert not job["vlog"].exists()
+
+
+# =============================================================== fix round: cancellation
+
+
+def gone(pid: int, wait: float = 6.0) -> bool:
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not st or st.startswith("Z"):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def wait_file(path: Path, wait: float = 20.0) -> str:
+    end = time.time() + wait
+    while time.time() < end:
+        if path.exists() and path.read_text().strip():
+            return path.read_text().strip()
+        time.sleep(0.05)
+    raise AssertionError(f"{path} never appeared")
+
+
+def cleanup(*pids):
+    import signal
+
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def records(folder: Path) -> list:
+    d = folder / "hook-groups"
+    return [json.loads(p.read_text()) for p in d.glob("*.json")] if d.exists() else []
+
+
+def start_wrapped(cmd: str, payload: dict, env: dict, root: Path):
+    full = dict(os.environ)
+    full.update(env)
+    inp = root / f"payload-{uuid.uuid4().hex[:6]}.json"
+    inp.write_text(json.dumps(payload))
+    return subprocess.Popen(["/bin/sh", "-c", cmd], stdin=open(inp), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=full, start_new_session=True)
+
+
+@pytest.mark.parametrize("how", ["sigterm-pid", "sigterm-group", "sighup-pid", "sigint-pid"])
+def test_related_cancel_kills_test_groups_and_writes_nothing(job, fake_home, how):
+    """Regression: a cancelled hook left pytest (and the hook) running and
+    later wrote the report and a block count nobody received."""
+    import signal
+
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    env = dict(job["env"], HOME=str(fake_home), FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile), FAKE_PYTEST_RC="1")
+    p = start_wrapped(cmd, stop_payload(job), env, job["root"])
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        recs = records(job["folder"])
+        assert any(r["owner"] == p.pid for r in recs)  # the wrapper exec'd python: same pid
+        assert any(g["pgid"] == pids[0] for r in recs for g in r["groups"])
+        mk = json.loads((job["folder"] / "related-tests.running").read_text())
+        assert mk["pid"] == p.pid and mk["mode"] == "stop"
+        sig = {"sighup-pid": signal.SIGHUP, "sigint-pid": signal.SIGINT}.get(how, signal.SIGTERM)
+        if how == "sigterm-group":
+            os.killpg(p.pid, sig)
+        else:
+            os.kill(p.pid, sig)
+        out, _ = p.communicate(timeout=10)
+        assert p.returncode == 0 and out == b""
+        assert gone(pids[0]) and gone(pids[1])  # pytest and its grandchild
+        assert not (job["folder"] / "related-tests.md").exists()
+        assert not (job["folder"] / "related-tests.state.json").exists()
+        assert records(job["folder"]) == []
+        assert not (job["folder"] / "related-tests.running").exists()  # signal path removes the marker
+    finally:
+        cleanup(*pids)
+        if p.poll() is None:
+            p.kill()
+
+
+def watchdogs(hook_pid: int) -> list:
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    return [int(ln.split(None, 1)[0]) for ln in out.splitlines()
+            if f"--watchdog {hook_pid} " in ln and "factory-edit-check" in ln]
+
+
+def test_related_sigkilled_hook_groups_killed_by_watchdog(job, fake_home):
+    """Regression (fix round 2): a SIGKILLed hook left its test groups running
+    until the next hook start. The watchdog reaps them at once, even while
+    the dead hook is still an unreaped zombie."""
+    import signal
+
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    env = dict(job["env"], HOME=str(fake_home), FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile))
+    p = start_wrapped(cmd, stop_payload(job), env, job["root"])
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        (wd,) = watchdogs(p.pid)
+        assert (job["folder"] / "related-tests.running").exists()
+        os.kill(p.pid, signal.SIGKILL)  # not reaped yet: the hook is a zombie
+        assert gone(pids[0], wait=5) and gone(pids[1])
+        assert gone(wd, wait=5)
+        assert records(job["folder"]) == []
+        assert not (job["folder"] / "related-tests.running").exists()  # the watchdog removed it
+        assert not (job["folder"] / "related-tests.md").exists()
+        p.wait(timeout=5)
+    finally:
+        cleanup(*pids)
+        if p.poll() is None:
+            p.kill()
+
+
+def test_related_sigkilled_hook_and_watchdog_reaped_next_start(job, fake_home):
+    """Fallback when the watchdog dies too: the next hook start reaps."""
+    import signal
+
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    env = dict(job["env"], HOME=str(fake_home), FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile))
+    p = start_wrapped(cmd, stop_payload(job), env, job["root"])
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        for wd in watchdogs(p.pid):
+            os.kill(wd, signal.SIGKILL)
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait(timeout=5)
+        time.sleep(0.6)
+        assert not gone(pids[0], wait=0.3)  # nobody left to clean up
+        assert records(job["folder"])
+        r = run_hook(RELATED, stop_payload(job, agent_id="a2"), job["env"])
+        assert r.returncode == 0
+        assert gone(pids[0]) and gone(pids[1])
+        assert records(job["folder"]) == []
+    finally:
+        cleanup(*pids)
+
+
+def test_watchdog_exits_with_the_hook_and_holds_no_pipe(ewt, fake_home):
+    """A normal run: the watchdog never holds the hook's stdout/stderr (the
+    run returns at once) and is gone right after the hook exits."""
+    cmd = hook_command("PostToolUse", "factory-edit-check")["command"]
+    env = dict(ewt["env"], HOME=str(fake_home), FAKE_UVX_SLEEP="2", FAKE_PIDFILE=str(ewt["root"] / "upid"))
+    p = start_wrapped(cmd, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env, ewt["root"])
+    try:
+        wait_file(ewt["root"] / "upid")
+        (wd,) = watchdogs(p.pid)
+        t0 = time.time()
+        p.communicate(timeout=30)  # EOF on both pipes: the watchdog does not hold them
+        assert p.returncode == 0 and time.time() - t0 < 10
+        assert gone(wd, wait=3)
+        assert records(ewt["home"] / "jobs" / JOB) == []
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_related_parent_death_cancels(job, fake_home):
+    """Claude Code itself dying (SIGKILL): the hook is reparented and stops."""
+    import signal
+
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    env = dict(os.environ, **job["env"], HOME=str(fake_home), FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile))
+    inp = job["root"] / "payload.json"
+    inp.write_text(json.dumps(stop_payload(job)))
+    launcher = subprocess.Popen([PY39, "-c", "import subprocess, sys, time\n"
+                                 "subprocess.Popen(['/bin/sh', '-c', sys.argv[1]], stdin=open(sys.argv[2]))\n"
+                                 "time.sleep(120)", cmd, str(inp)], env=env, start_new_session=True)
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        os.kill(launcher.pid, signal.SIGKILL)
+        launcher.wait(timeout=5)
+        assert gone(pids[0], wait=10) and gone(pids[1])
+        assert not (job["folder"] / "related-tests.md").exists()
+    finally:
+        cleanup(*pids)
+
+
+def test_related_budget_timeout_kills_grandchildren(job):
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    env = dict(job["env"], FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile), FACTORY_RELATED_BUDGET="3")
+    t0 = time.time()
+    r = run_hook(RELATED, stop_payload(job), env)
+    pids = [int(x) for x in pidfile.read_text().split()]
+    try:
+        assert time.time() - t0 < 15 and r.stdout == ""
+        assert gone(pids[0]) and gone(pids[1])
+        assert report(job).startswith("RELATED: SKIPPED backend: timed out")
+        assert records(job["folder"]) == []
+    finally:
+        cleanup(*pids)
+
+
+def test_edit_cancel_kills_tool_group(ewt, fake_home):
+    import signal
+
+    cmd = hook_command("PostToolUse", "factory-edit-check")["command"]
+    pidfile = ewt["root"] / "upid"
+    env = dict(ewt["env"], HOME=str(fake_home), FAKE_UVX_SLEEP="60", FAKE_PIDFILE=str(pidfile))
+    p = start_wrapped(cmd, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env, ewt["root"])
+    pid = 0
+    try:
+        pid = int(wait_file(pidfile))
+        folder = ewt["home"] / "jobs" / JOB
+        assert any(r["owner"] == p.pid for r in records(folder))
+        os.kill(p.pid, signal.SIGTERM)
+        p.communicate(timeout=10)
+        assert p.returncode == 0 and gone(pid)
+        assert records(folder) == []
+    finally:
+        cleanup(pid)
+        if p.poll() is None:
+            p.kill()
+
+
+def test_edit_deadline_bounds_worst_case(ewt):
+    """Regression: probes (60 s + 60 s) plus the run could exceed the 150 s
+    settings timeout. Now one deadline covers everything."""
+    pidfile = ewt["root"] / "upid"
+    env = dict(ewt["env"], FAKE_UVX_SLEEP="60", FAKE_PIDFILE=str(pidfile), FACTORY_EDIT_DEADLINE="2")
+    t0 = time.time()
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
+    try:
+        assert time.time() - t0 < 8
+        assert r.returncode == 0 and "timed out" in r.stderr
+        assert gone(int(pidfile.read_text()))
+    finally:
+        cleanup(int(pidfile.read_text()))
+
+
+def test_settings_timeout_above_edit_deadline():
+    mod = load("edit_check_deadline", EDIT)
+    assert hook_command("PostToolUse", "factory-edit-check")["timeout"] >= mod.edit_deadline() + 20
+    assert mod.PROBE_OFFLINE <= 5
+
+
+def test_reap_only_kills_matching_groups(ewt, fake_home):
+    """Stale records (owner dead) are reaped, but only groups whose leader
+    start time matches the record; a live owner's record is left alone."""
+    folder = ewt["home"] / "jobs" / JOB
+    rdir = folder / "hook-groups"
+    rdir.mkdir(parents=True, exist_ok=True)
+    dead = subprocess.Popen(["/usr/bin/true"])
+    dead.wait()
+    ours = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    reused = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    live_owner = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        now = time.time()
+        (rdir / "related-tests-1.json").write_text(json.dumps(
+            {"owner": dead.pid, "groups": [{"pgid": ours.pid, "t": now}, {"pgid": reused.pid, "t": now - 600}]}))
+        (rdir / "edit-check-2.json").write_text(json.dumps(
+            {"owner": os.getpid(), "groups": [{"pgid": live_owner.pid, "t": now}]}))
+        r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), ewt["env"])
+        assert r.returncode == 0
+        assert ours.wait(timeout=5) == -9
+        assert reused.poll() is None and live_owner.poll() is None
+        assert not (rdir / "related-tests-1.json").exists() and (rdir / "edit-check-2.json").exists()
+    finally:
+        for proc in (ours, reused, live_owner):
+            proc.kill()
+            proc.wait()
+
+
+def test_settings_wrapper_passes_odd_payload_bytes(ewt, fake_home):
+    """The heredoc wrapper must hand python the payload unchanged: backslashes,
+    $vars, backticks and a line equal to the heredoc delimiter."""
+    cmd = hook_command("PostToolUse", "factory-edit-check")["command"]
+    payload = edit_payload(ewt["wt"] / "backend" / "src" / "x.py")
+    payload["tool_input"]["new_string"] = "a\\nb $HOME `id` \\\\ \"q\"\nFACTORY_HOOK_INPUT\n$(echo hi)"
+    r = sh(cmd, payload, dict(ewt["env"], HOME=str(fake_home), FAKE_RUFF_RC="1"))
+    assert r.returncode == 2 and "F401" in r.stderr
+
+
+# =============================================================== fix round 2
+
+
+def write_live_job(j, rnd, max_rounds=3, base_sha="0" * 40):
+    """The shape the live factory helper writes: round, max_rounds and
+    base_sha only under `cache`."""
+    data = {"worktree": str(j["wt"]), "folder": str(j["folder"]), "port": 4450, "id": JOB,
+            "cache": {"id": JOB, "round": rnd, "max_rounds": max_rounds, "base_sha": base_sha,
+                      "phase": "build", "schema": 2},
+            "cache_at": 1764000000}
+    (j["folder"] / "job.json").write_text(json.dumps(data))
+
+
+def test_related_round_budget_from_live_job_json_cache(job):
+    """Regression (fix round 2): round/max_rounds were read only from the top
+    level, so on live job.json (round under cache) a resumed builder (one
+    `Round: 1` prompt) shared one budget of 3 blocks across every round."""
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    write_live_job(job, 1)
+    outs = [bool(run_hook(RELATED, stop_payload(job), env).stdout) for _ in range(4)]
+    assert outs == [True, True, True, False]
+    assert "Round: 1" in report(job)
+    write_live_job(job, 2)  # the orchestrator moves the round; same agent id, same prompt
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and "round 2" in out["reason"]
+    assert "Round: 2" in report(job)
+    # max_rounds from cache: 4 rounds x 3 = 12 lifetime blocks, so round 4 still blocks
+    for rnd in (2, 3):
+        write_live_job(job, rnd, max_rounds=4)
+        while run_hook(RELATED, stop_payload(job), env).stdout:
+            pass
+    write_live_job(job, 4, max_rounds=4)
+    assert json.loads(run_hook(RELATED, stop_payload(job), env).stdout)["decision"] == "block"
+    state = json.loads((job["folder"] / "related-tests.state.json").read_text())
+    assert sorted(state["rounds"]) == ["1", "2", "3", "4"]
+    assert state["agents"]["a1"]["blocks"] == 10
+
+
+def test_related_top_level_round_wins_over_cache(job):
+    change_foo(job)
+    data = {"worktree": str(job["wt"]), "id": JOB, "round": 5, "max_rounds": 6,
+            "cache": {"round": 1, "max_rounds": 3}}
+    (job["folder"] / "job.json").write_text(json.dumps(data))
+    r = run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert "round 5" in json.loads(r.stdout)["reason"] and "Round: 5" in report(job)
+
+
+def test_related_git_warnings_on_stderr_are_not_parsed(job):
+    """Regression (fix round 2): git stderr was merged into the parsed output;
+    core.autocrlf's CRLF warning ate the first changed file name."""
+    git(job["wt"], "config", "core.autocrlf", "input")
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_bytes(b"X = 2\r\n")
+    (job["wt"] / "backend" / "src" / "services" / "other.py").write_text("Y = 2\n")
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.returncode == 0, r.stderr
+    rep = report(job)
+    assert "Changed files: 2" in rep and rep.splitlines()[0] == "RELATED: GREEN"
+    assert "backend/tests/unit/services/test_foo.py" in calls(job["log"])[0]["argv"]
+    assert re.search(r"^Base: [0-9a-f]{40} ", rep, re.M)
+
+
+def test_related_pipe_held_by_detached_helper_does_not_hang(job):
+    """Regression (fix round 2): a test that exits 0 but leaves a process in
+    its own session holding stdout kept the hook waiting until that process
+    exited, and was then reported as timed out."""
+    change_foo(job)
+    dpid = job["root"] / "dpid"
+    env = dict(job["env"], FAKE_DETACH="30", FAKE_DPIDFILE=str(dpid), FACTORY_RELATED_BUDGET="20")
+    t0 = time.time()
+    r = run_hook(RELATED, stop_payload(job), env)
+    took = time.time() - t0
+    cleanup(int(dpid.read_text()))
+    assert r.returncode == 0 and r.stdout == ""
+    assert took < 12, took
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: GREEN" and "Exit: 0" in rep
+    assert records(job["folder"]) == []
+
+
+def test_related_timeout_kill_drain_is_bounded(job):
+    """After the budget kills the group, reading the pipes is bounded too, even
+    when a detached helper still holds them."""
+    change_foo(job)
+    pidfile, dpid = job["root"] / "pids", job["root"] / "dpid"
+    env = dict(job["env"], FAKE_DETACH="60", FAKE_DPIDFILE=str(dpid), FAKE_SLEEP="60",
+               FAKE_PIDFILE=str(pidfile), FACTORY_RELATED_BUDGET="3")
+    t0 = time.time()
+    r = run_hook(RELATED, stop_payload(job), env)
+    took = time.time() - t0
+    pids = [int(x) for x in pidfile.read_text().split()] + [int(dpid.read_text())]
+    try:
+        assert took < 3 + 5 + 6, took
+        assert r.returncode == 0 and report(job).startswith("RELATED: SKIPPED backend: timed out")
+        assert gone(pids[0]) and gone(pids[1])
+    finally:
+        cleanup(*pids)
+
+
+def test_procs_run_keeps_partial_output_when_pipe_held(ewt):
+    """Unit level: the exited command's real exit code and what it printed
+    survive; stderr is separate unless merged."""
+    mod = load("edit_check_procs", EDIT)
+    procs = mod.Procs(None, "t")
+    dpid = ewt["root"] / "dpid"
+    helper = write_exe(ewt["root"] / "detach", "import subprocess, sys\n"
+                       "d = subprocess.Popen(['/bin/sleep', '20'], start_new_session=True)\n"
+                       "open(sys.argv[1], 'w').write(str(d.pid))\n")
+    t0 = time.time()
+    rc, out, err = procs.run(["/bin/sh", "-c", f"echo hello; echo warn >&2; {helper} {dpid}; exit 3"],
+                             str(ewt["root"]), 30)
+    took = time.time() - t0
+    cleanup(int(dpid.read_text()))
+    assert took < 10, took
+    assert rc == 3 and out.strip() == "hello" and err.startswith("warn")
+    assert "reading stopped" in err
+
+
+# =============================================================== fix round 4 (live test)
+
+
+def run_check(*args, env: dict, timeout=60):
+    full = dict(os.environ)
+    full.update(env)
+    return subprocess.run([PY39, "-I", str(RELATED), *args], capture_output=True, text=True,
+                          env=full, timeout=timeout, stdin=subprocess.DEVNULL)
+
+
+def marker(j) -> Path:
+    return j["folder"] / "related-tests.running"
+
+
+def pytest_calls(j) -> int:
+    return len(calls(j["log"]))
+
+
+def bump_build_md(j):
+    """build.md rewritten after the last report (a builder's new hand-back)."""
+    time.sleep(0.02)
+    (j["folder"] / "build.md").write_text("STATUS: READY\nCOMMIT: x\n")
+
+
+def handback_payload(j, agent_id="a1", agent_type="factory-builder", nested=False, **kw):
+    """PreToolUse on SubagentHandback inside a subagent: transcript_path is the
+    main session's; the subagent's own transcript sits in <session>/subagents/."""
+    proj = j["root"] / "proj"
+    main = proj / "sess-1.jsonl"
+    sub = proj / "sess-1" / "subagents" / ("workflows/run-1" if nested else "")
+    sub.mkdir(parents=True, exist_ok=True)
+    main.write_text("")
+    shutil.copy(j["transcript"], sub / f"agent-{agent_id}.jsonl")
+    p = {"session_id": "s", "transcript_path": str(main), "cwd": str(REPO), "permission_mode": "auto",
+         "hook_event_name": "PreToolUse", "tool_name": "SubagentHandback",
+         "tool_input": {"message": "STATUS: READY"}, "tool_use_id": "toolu_9", "agent_id": agent_id}
+    if agent_type is not None:
+        p["agent_type"] = agent_type
+    p.update(kw)
+    return p
+
+
+# ---- N3: a full revert is a pass
+
+
+def test_related_full_revert_reports_skipped_no_changes(job):
+    """Live test N3: after a block the builder restored the file exactly; the
+    report said `SKIPPED no changed file maps to a test` with an empty
+    `Changed:` heading. Now: `RELATED: SKIPPED no changes`, no heading, and
+    --check counts it as a pass."""
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    assert json.loads(run_hook(RELATED, stop_payload(job), env).stdout)["decision"] == "block"
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 1\n")  # exact revert
+    r = run_hook(RELATED, stop_payload(job, stop_hook_active=True), env)
+    assert (r.returncode, r.stdout) == (0, "")
+    rep = report(job)
+    assert rep.splitlines()[:2] == ["RELATED: SKIPPED no changes", "LINT: CLEAN 0 python, 0 frontend file(s)"]
+    assert "Changed:" not in rep and "Changed files: 0 " in rep
+    assert pytest_calls(job) == 1  # nothing ran for the revert
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "RELATED: SKIPPED no changes"
+
+
+# ---- --check: usage
+
+
+def test_check_usage_and_bad_jobs(job):
+    r = run_check("--help", env=job["env"])
+    assert r.returncode == 0 and "--check <job-id>" in r.stdout and "exit 3" in r.stdout
+    for args in (("--check",), ("--check", JOB, "x"), ("--bogus", JOB), ("--check", "../etc"),
+                 ("--check", "2026-11-24-no-such-job")):
+        r = run_check(*args, env=job["env"])
+        assert r.returncode == 2, (args, r.stdout, r.stderr)
+        assert "usage: factory-related-tests --check <job-id>" in r.stderr
+    data = json.loads((job["folder"] / "job.json").read_text())
+    data["worktree"] = str(job["root"] / "repo" / ".claude" / "worktrees" / "factory-2026-11-24-other-job")
+    (job["folder"] / "job.json").write_text(json.dumps(data))
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 2 and "no existing factory worktree" in r.stderr
+    assert not job["log"].exists()
+
+
+# ---- --check: runs the same checks, without any block
+
+
+def test_check_green_red_and_no_block_state(job):
+    change_foo(job)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.splitlines()
+    assert out[:2] == ["RELATED: GREEN", "LINT: CLEAN 1 python, 0 frontend file(s)"]
+    assert "How: ran the checks" in r.stdout and "{" not in r.stdout  # no hook JSON
+    rep = report(job)
+    assert "Mode: check" in rep and re.search(r"^Tree: diff=[0-9a-f]{24} untracked=[0-9a-f]{24}$", rep, re.M)
+    (call,) = calls(job["log"])
+    assert "backend/tests/unit/services/test_foo.py" in call["argv"]
+    # red: exit 1, the failing test printed, no block counted anywhere
+    change_foo(job)
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 3\n")
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert r.returncode == 1
+    assert r.stdout.splitlines()[0] == "RELATED: RED"
+    assert "FAILED backend/tests/unit/services/test_foo.py::test_bar" in r.stdout
+    assert "Block cap" not in report(job) and "Failure tail:" in report(job)
+    assert not (job["folder"] / "related-tests.state.json").exists()
+    assert not marker(job).exists() and records(job["folder"]) == []
+    # lint findings alone are exit 1 too
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 4\n")
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_RUFF_RC="1"))
+    assert r.returncode == 1 and r.stdout.splitlines()[:2] == ["RELATED: GREEN", "LINT: FINDINGS ruff"]
+
+
+def test_check_missing_venv_is_skipped_not_asked(job):
+    change_foo(job)
+    shutil.rmtree(job["home"] / "venvs")
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: SKIPPED backend: no job venv"
+    assert not (job["folder"] / "related-tests.state.json").exists()
+
+
+def test_check_blocked_build_is_skipped(job):
+    change_foo(job)
+    (job["folder"] / "build.md").write_text("STATUS: BLOCKED\n")
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert r.returncode == 0 and r.stdout.startswith("RELATED: SKIPPED build.md is STATUS: BLOCKED")
+
+
+# ---- --check: reuse of a hook's report
+
+
+def test_check_reuses_fresh_hook_report(job):
+    """F1: the hook's RED report for this exact tree, newer than build.md,
+    stands; --check does not run the tests again and exits 1."""
+    change_foo(job)
+    r = run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert json.loads(r.stdout)["decision"] == "block"
+    r = run_check("--check", JOB, env=job["env"])  # would be GREEN if it ran
+    assert r.returncode == 1, r.stdout
+    assert "reused the stop run's report" in r.stdout and pytest_calls(job) == 1
+    assert "FAILED backend/tests/unit/services/test_foo.py::test_bar" in r.stdout
+    # build.md rewritten after the report: the report is stale, --check runs
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0 and "How: ran the checks" in r.stdout and pytest_calls(job) == 2
+    # its own report is reused next time
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert r.returncode == 0 and "reused the check run's report" in r.stdout and pytest_calls(job) == 2
+
+
+def test_check_reruns_when_tree_changed_after_hook_report(job):
+    """The tree moved after the hook's report (a tracked edit, then an
+    untracked file's bytes): the report is not reused."""
+    change_foo(job)
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert r.stdout == "" and report(job).startswith("RELATED: GREEN")
+    tree1 = re.search(r"^Tree: (.+)$", report(job), re.M).group(1)
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 99\n")
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert r.returncode == 1 and "How: ran the checks" in r.stdout and pytest_calls(job) == 2
+    tree2 = re.search(r"^Tree: (.+)$", report(job), re.M).group(1)
+    assert tree1.split()[0] != tree2.split()[0] and tree1.split()[1] == tree2.split()[1]
+    # untracked file: same name, new bytes -> rerun
+    new = job["wt"] / "backend" / "tests" / "unit" / "test_new.py"
+    new.write_text("def test_a():\n    pass\n")
+    assert run_check("--check", JOB, env=job["env"]).returncode == 0 and pytest_calls(job) == 3
+    assert "reused" in run_check("--check", JOB, env=job["env"]).stdout and pytest_calls(job) == 3
+    new.write_text("def test_b():\n    pass\n")
+    r = run_check("--check", JOB, env=job["env"])
+    assert "How: ran the checks" in r.stdout and pytest_calls(job) == 4
+    # a commit with the same content still moves the fingerprint (HEAD is in it)
+    git(job["wt"], "add", "-A")
+    git(job["wt"], "commit", "-qm", "round")
+    r = run_check("--check", JOB, env=job["env"])
+    assert "How: ran the checks" in r.stdout and pytest_calls(job) == 5
+
+
+def test_check_does_not_reuse_environment_dependent_reports(job):
+    """A SKIPPED report for a missing venv depends on more than the tree."""
+    change_foo(job)
+    venv = job["home"] / "venvs"
+    shutil.move(str(venv), str(job["root"] / "venvs-away"))
+    run_hook(RELATED, stop_payload(job), job["env"])  # asks for the venv
+    assert report(job).startswith("RELATED: SKIPPED asked the builder for venv")
+    shutil.move(str(job["root"] / "venvs-away"), str(venv))
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert r.returncode == 1 and "How: ran the checks" in r.stdout
+
+
+# ---- --check: a hook still running (N2)
+
+
+def test_check_waits_for_running_hook_then_reuses_its_report(job, fake_home):
+    """N2: the hand-back reached the orchestrator while the stop hook was
+    still running pytest. --check waits for the marker's owner, then reuses
+    the report it wrote (RED), without running pytest itself."""
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    henv = dict(job["env"], HOME=str(fake_home), FAKE_SLEEP="3", FAKE_PIDFILE=str(pidfile), FAKE_PYTEST_RC="1")
+    p = start_wrapped(cmd, stop_payload(job), henv, job["root"])
+    c = None
+    try:
+        wait_file(pidfile)
+        assert json.loads(marker(job).read_text())["pid"] == p.pid
+        full = dict(os.environ, **job["env"])  # --check alone would be GREEN
+        c = subprocess.Popen([PY39, "-I", str(RELATED), "--check", JOB], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=full, stdin=subprocess.DEVNULL)
+        time.sleep(1.0)
+        assert c.poll() is None  # still waiting for the hook
+        hout, _ = p.communicate(timeout=30)
+        assert json.loads(hout)["decision"] == "block"
+        out, err = c.communicate(timeout=30)
+        assert c.returncode == 1, out + err
+        assert "reused the stop run's report" in out and "waited" in out
+        assert pytest_calls(job) == 1
+        assert not marker(job).exists()
+    finally:
+        cleanup(*[int(x) for x in pidfile.read_text().split()] if pidfile.exists() else [])
+        for proc in (p, c):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+
+
+def test_check_runs_itself_when_hook_report_is_for_another_tree(job, fake_home):
+    """The hook finishes while --check waits, but the builder changed the tree
+    after the hook took its fingerprint: --check runs the tests itself."""
+    cmd = hook_command("SubagentStop", "factory-related-tests")["command"]
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    henv = dict(job["env"], HOME=str(fake_home), FAKE_SLEEP="2", FAKE_PIDFILE=str(pidfile))
+    p = start_wrapped(cmd, stop_payload(job), henv, job["root"])
+    try:
+        wait_file(pidfile)
+        (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 7\n")  # after the fingerprint
+        r = run_check("--check", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"))
+        p.communicate(timeout=30)
+        assert r.returncode == 1 and "How: ran the checks" in r.stdout and "waited" in r.stdout
+        assert pytest_calls(job) == 2
+    finally:
+        cleanup(*[int(x) for x in pidfile.read_text().split()])
+        if p.poll() is None:
+            p.kill()
+
+
+def test_check_exit_3_when_run_stays_in_progress(job):
+    change_foo(job)
+    owner = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
+    try:
+        time.sleep(0.2)
+        marker(job).write_text(json.dumps({"pid": owner.pid, "start": time.time(), "mode": "stop"}))
+        t0 = time.time()
+        r = run_check("--check", JOB, env=dict(job["env"], FACTORY_RELATED_BUDGET="1"))
+        assert r.returncode == 3 and "another run is in progress" in r.stderr
+        assert time.time() - t0 < 8
+        assert not job["log"].exists()
+        assert json.loads(marker(job).read_text())["pid"] == owner.pid  # not ours: left alone
+    finally:
+        owner.kill()
+        owner.wait()
+
+
+def test_check_ignores_dead_and_reused_pid_markers(job):
+    change_foo(job)
+    dead = subprocess.Popen(["/usr/bin/true"])
+    dead.wait()
+    marker(job).write_text(json.dumps({"pid": dead.pid, "start": time.time(), "mode": "stop"}))
+    r = run_check("--check", JOB, env=dict(job["env"], FACTORY_RELATED_BUDGET="5"))
+    assert r.returncode == 0 and "waited" not in r.stdout and not marker(job).exists()
+    # a live pid that started well after the marker was written is a reused pid
+    other = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
+    try:
+        marker(job).write_text(json.dumps({"pid": other.pid, "start": time.time() - 100, "mode": "stop"}))
+        (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 5\n")
+        r = run_check("--check", JOB, env=dict(job["env"], FACTORY_RELATED_BUDGET="5"))
+        assert r.returncode == 0 and "waited" not in r.stdout
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_check_sigterm_exits_4_and_cleans_up(job):
+    import signal
+
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    full = dict(os.environ, **job["env"], FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile))
+    c = subprocess.Popen([PY39, "-I", str(RELATED), "--check", JOB], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, env=full, stdin=subprocess.DEVNULL)
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        assert json.loads(marker(job).read_text())["mode"] == "check"
+        c.send_signal(signal.SIGTERM)
+        c.communicate(timeout=10)
+        assert c.returncode == 4
+        assert gone(pids[0]) and gone(pids[1])
+        assert not marker(job).exists() and records(job["folder"]) == []
+        assert not (job["folder"] / "related-tests.md").exists()
+    finally:
+        cleanup(*pids)
+        if c.poll() is None:
+            c.kill()
+
+
+# ---- PreToolUse on SubagentHandback (F1)
+
+
+def test_handback_denied_while_red_then_allowed(job):
+    """F1: a builder that hands back first never receives the SubagentStop
+    block. The hand-back itself is now denied with the failing tests."""
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    r = run_hook(RELATED, handback_payload(job), env)
+    assert r.returncode == 0, r.stderr
+    hso = json.loads(r.stdout)["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PreToolUse" and hso["permissionDecision"] == "deny"
+    reason = hso["permissionDecisionReason"]
+    assert "FAILED backend/tests/unit/services/test_foo.py::test_bar" in reason
+    assert "cannot hand back yet" in reason and "then hand back again" in reason and "block 1 of 3" in reason
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: RED" and "Mode: handback" in rep
+    assert not marker(job).exists()
+    # the stop hook shares the budget (same agent id)
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert "block 2 of 3" in json.loads(r.stdout)["reason"]
+    # fixed (a new tree): the hand-back passes silently
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 3\n")
+    r = run_hook(RELATED, handback_payload(job), job["env"])
+    assert (r.returncode, r.stdout) == (0, "")
+    assert report(job).startswith("RELATED: GREEN")
+
+
+def test_handback_cap_then_allowed(job):
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    outs = [bool(run_hook(RELATED, handback_payload(job), env).stdout) for _ in range(4)]
+    assert outs == [True, True, True, False]
+    assert "the hand-back was allowed with RED tests" in report(job)
+    # the orchestrator's gate still sees it
+    assert run_check("--check", JOB, env=job["env"]).returncode == 1
+
+
+def test_stop_after_passing_handback_keeps_its_report(job):
+    """The hand-back check of this tree passed: the SubagentStop that follows
+    does not run everything again. A changed tree runs again."""
+    change_foo(job)
+    assert run_hook(RELATED, handback_payload(job), job["env"]).stdout == ""
+    assert pytest_calls(job) == 1
+    r = run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert (r.returncode, r.stdout) == (0, "") and pytest_calls(job) == 1
+    assert "Mode: handback" in report(job) and "report kept" in r.stderr
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 8\n")
+    r = run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert json.loads(r.stdout)["decision"] == "block" and pytest_calls(job) == 2
+    # a stop after a stop never reuses a passing report (unchanged behaviour)
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 9\n")
+    r = run_hook(RELATED, stop_payload(job, agent_id="a7"), job["env"])
+    assert r.stdout == "" and pytest_calls(job) == 3 and "Mode: stop" in report(job)
+    r = run_hook(RELATED, stop_payload(job, agent_id="a7"), dict(job["env"], FAKE_PYTEST_RC="1"))
+    assert json.loads(r.stdout)["decision"] == "block" and pytest_calls(job) == 4
+
+
+def test_handback_finds_nested_transcript_and_ignores_others(job):
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    r = run_hook(RELATED, handback_payload(job, agent_id="w1", nested=True), env)
+    assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    n = pytest_calls(job)
+    for payload in (handback_payload(job, agent_type="Explore"), handback_payload(job, agent_type=None),
+                    handback_payload(job, agent_id="a8", transcript_path="/nonexistent/x.jsonl"),
+                    dict(handback_payload(job), tool_name="Bash")):
+        r = run_hook(RELATED, payload, env)
+        assert (r.returncode, r.stdout) == (0, ""), payload
+    assert pytest_calls(job) == n
+    # a reviewer's hand-back (transcript_path fallback finds a reviewer prompt)
+    job["set_prompt"](REVIEWER_PROMPT.format(folder=job["folder"], wt=job["wt"], job=JOB))
+    r = run_hook(RELATED, handback_payload(job, agent_id="r1", agent_type=None), env)
+    assert r.stdout == "" and pytest_calls(job) == n
+
+
+def test_settings_handback_hook_and_allow_rule(job, fake_home):
+    h = hook_command("PreToolUse", "factory-related-tests")
+    assert h["matcher"] == "SubagentHandback" and h["timeout"] == 900
+    settings = json.loads(SETTINGS.read_text())
+    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in settings["permissions"]["allow"]
+    pre = json.dumps(settings["hooks"]["PreToolUse"])
+    assert "gh-guard" in pre and "linear-guard" in pre  # existing groups kept
+    change_foo(job)
+    env = dict(job["env"], HOME=str(fake_home), FAKE_PYTEST_RC="1")
+    r = sh(h["command"], handback_payload(job, agent_type="Explore"), env)
+    assert (r.returncode, r.stdout) == (0, "") and not job["log"].exists()
+    r = sh(h["command"], handback_payload(job, agent_type=None), env)  # main session: no agent_type
+    assert (r.returncode, r.stdout) == (0, "") and not job["log"].exists()
+    r = sh(h["command"], handback_payload(job), env)
+    assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# =============================================================== fix round 5 (review of round 4)
+
+CHANGES = Path(__file__).resolve().parents[3] / "changes-hooks.md"
+
+
+def ulog_lines(j) -> int:
+    return len(j["ulog"].read_text().splitlines()) if j["ulog"].exists() else 0
+
+
+# ---- 1: deletions are changes; a deleted backend module maps to its importers
+
+
+def test_related_deleted_module_maps_to_its_importers(job):
+    """Review 4 P5: with other.py deleted (two tests import it) the report
+    said `RELATED: SKIPPED no changes`, nothing ran and --check exited 0."""
+    (job["wt"] / "backend" / "src" / "services" / "other.py").unlink()
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert json.loads(r.stdout)["decision"] == "block", r.stderr
+    importers = {"backend/tests/unit/test_unrelated.py", "backend/tests/unit/test_from_pkg.py"}
+    assert set(calls(job["log"])[0]["argv"][12:]) == importers
+    lines = report(job).splitlines()
+    assert lines[:2] == ["RELATED: RED", "LINT: CLEAN 0 python, 0 frontend file(s)"]  # nothing left to lint
+    assert "Changed files: 1 (frontend sources 0; deleted 1)" in report(job)  # REPORT2 N4: deletions count
+    assert run_check("--check", JOB, env=env).returncode == 1
+    # a committed deletion maps the same way
+    git(job["wt"], "commit", "-qam", "drop other")
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 1 and "How: ran the checks" in r.stdout
+    assert set(calls(job["log"])[-1]["argv"][12:]) == importers
+
+
+def test_related_deleted_unmapped_file_is_not_no_changes(job):
+    """`no changes` only when the raw diff and the untracked list are both
+    empty; a deletion that maps to no test keeps the old label."""
+    (job["wt"] / "docs" / "readme.md").unlink()
+    r = run_hook(RELATED, stop_payload(job), job["env"])
+    assert (r.returncode, r.stdout) == (0, "")
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+    assert "- docs/readme.md (deleted)" in rep and not job["log"].exists()
+    mod = load("frt_r5_del", RELATED)
+
+    class Plain:  # git without process groups or a watchdog tied to pytest
+        def run(self, cmd, cwd, timeout, env=None, merge_stderr=False):
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            return r.returncode, r.stdout, r.stderr
+
+    mod.PROCS = Plain()
+    assert mod.changed_files(str(job["wt"]), "HEAD") == ([], ["docs/readme.md"])
+    git(job["wt"], "checkout", "--", "docs/readme.md")
+    assert mod.changed_files(str(job["wt"]), "HEAD") == ([], [])
+
+
+# ---- 3: a repeat call on an unchanged failing tree reuses the report
+
+
+def test_repeat_handback_on_unchanged_red_tree_reuses_report(job):
+    """Review 4 P13: four hand-backs on one RED tree ran pytest four times,
+    and the stop after the cap-allowed hand-back ran it a fifth time."""
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    reasons = []
+    for n in (1, 2, 3):
+        r = run_hook(RELATED, handback_payload(job), env)
+        hso = json.loads(r.stdout)["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "deny"
+        reason = hso["permissionDecisionReason"]
+        assert f"block {n} of 3" in reason and "then hand back again" in reason
+        assert "FAILED backend/tests/unit/services/test_foo.py::test_bar" in reason
+        assert "--- backend (exit 1), last 40 lines ---" in reason and "line 59" in reason
+        assert pytest_calls(job) == 1  # only the first call ran the checks
+        reasons.append(reason)
+    assert "Nothing changed since the last check" not in reasons[0]
+    assert "Nothing changed since the last check" in reasons[1] and "Nothing changed" in reasons[2]
+    state = json.loads((job["folder"] / "related-tests.state.json").read_text())
+    assert state["rounds"]["1"]["agents"]["a1"]["blocks"] == 3 and state["rounds"]["1"]["total"] == 3
+    # the cap: allowed from the report, still without running anything
+    r = run_hook(RELATED, handback_payload(job), env)
+    assert (r.returncode, r.stdout) == (0, "") and pytest_calls(job) == 1
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: RED"
+    assert "Block cap reached (3 per builder agent in round 1): the hand-back was allowed with RED tests" in rep
+    # the stop that follows keeps the cap-allowed hand-back report
+    r = run_hook(RELATED, stop_payload(job, stop_hook_active=True), env)
+    assert (r.returncode, r.stdout) == (0, "") and pytest_calls(job) == 1
+    assert "Mode: handback" in report(job) and report(job).count("Block cap reached") == 1
+    # no report delivered (the builder ended after the denials): --check still gates
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 1 and "reused the handback run's report" in r.stdout and pytest_calls(job) == 1
+    # build.md rewritten after the report: a new builder's call runs again
+    bump_build_md(job)
+    r = run_hook(RELATED, handback_payload(job, agent_id="a2"), env)
+    assert "Nothing changed" not in json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert pytest_calls(job) == 2
+
+
+def test_repeat_stop_on_unchanged_lint_findings_reuses_report(job):
+    change_foo(job)
+    env = dict(job["env"], FAKE_RUFF_RC="1")
+    assert json.loads(run_hook(RELATED, stop_payload(job), env).stdout)["decision"] == "block"
+    n_uvx, n_py = ulog_lines(job), pytest_calls(job)
+    reason = json.loads(run_hook(RELATED, stop_payload(job), env).stdout)["reason"]
+    assert "block 2 of 3" in reason and "Lint:" in reason and "F401" in reason
+    assert "Nothing changed since the last check" in reason
+    assert (ulog_lines(job), pytest_calls(job)) == (n_uvx, n_py)
+    # a new tree runs again
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 5\n")
+    run_hook(RELATED, stop_payload(job), env)
+    assert pytest_calls(job) == n_py + 1
+
+
+def test_repeat_call_never_reuses_environment_dependent_reports(job):
+    """An ask (line 1 SKIPPED) with lint findings is not answered from the
+    report: once the venv exists the tests must run."""
+    change_foo(job)
+    venv = job["home"] / "venvs"
+    shutil.move(str(venv), str(job["root"] / "venvs-away"))
+    env = dict(job["env"], FAKE_RUFF_RC="1", FAKE_PYTEST_RC="1")
+    run_hook(RELATED, stop_payload(job), env)
+    assert report(job).splitlines()[:2] == ["RELATED: SKIPPED asked the builder for venv", "LINT: FINDINGS ruff"]
+    shutil.move(str(job["root"] / "venvs-away"), str(venv))
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert json.loads(r.stdout)["decision"] == "block" and pytest_calls(job) == 1
+    assert report(job).splitlines()[0] == "RELATED: RED"
+
+
+def test_repeat_call_after_round_moved_runs_again(job):
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    set_round(job, 1)
+    run_hook(RELATED, stop_payload(job), env)
+    set_round(job, 2)
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert "round 2" in json.loads(r.stdout)["reason"] and pytest_calls(job) == 2
+    assert "Round: 2" in report(job)
+
+
+# ---- 4: --check fails closed
+
+
+def test_check_exit_fails_closed():
+    mod = load("frt_r5_exit", RELATED)
+    clean = "LINT: CLEAN 1 python, 0 frontend file(s)"
+    cases = [
+        (("RELATED: GREEN", clean), 0),
+        (("RELATED: SKIPPED no changes", "LINT: CLEAN 0 python, 0 frontend file(s)"), 0),
+        # round 6: a pin uv could not provide is a lint tool that did not run (exit 1);
+        # only a missing uvx / node_modules passes, like line 1's missing venv
+        (("RELATED: SKIPPED backend: no job venv", "LINT: SKIPPED black==26.5.1 unavailable"), 0),
+        (("RELATED: SKIPPED backend: no job venv", "LINT: SKIPPED uvx not found; python lint skipped"), 0),
+        (("RELATED: SKIPPED build.md is STATUS: BLOCKED", "LINT: SKIPPED build.md is STATUS: BLOCKED"), 0),
+        (("RELATED: RED", clean), 1),
+        (("RELATED: GREEN", "LINT: FINDINGS ruff"), 1),
+        (("RELATED: SKIPPED backend: timed out or did not start", clean), 1),
+        (("RELATED: SKIPPED frontend: x; scripts: timed out or did not start", clean), 1),
+        (("RELATED: SKIPPED git diff failed", "LINT: SKIPPED git diff failed"), 1),
+        (("", ""), 2),
+        (("RELATED: GREEN", ""), 2),
+        (("RELATED: GREEN", "LINT: WHAT"), 2),
+        (("RELATED: GREENISH", clean), 2),
+        (("RELATED: SKIPPED", clean), 2),
+        (("garbled", clean), 2),
+        (("RELATED: REDUX", clean), 2),
+    ]
+    for (first, lint), want in cases:
+        assert mod.check_exit(first, lint) == want, (first, lint)
+
+
+def test_check_summary_uses_checked_lines_not_the_file(tmp_path, capsys):
+    """summary() no longer reads the report again: a run that replaced it
+    after fresh_report() cannot change the exit code."""
+    mod = load("frt_r5_sum", RELATED)
+    (tmp_path / "related-tests.md").write_text("RELATED: GREEN\nLINT: CLEAN 0 python, 0 frontend file(s)\n")
+    text = "RELATED: RED\nLINT: CLEAN 1 python, 0 frontend file(s)\nFAILED backend/tests/x.py::t - boom\n"
+    assert mod.summary(str(tmp_path), JOB, "reused", "RELATED: RED", "LINT: CLEAN 1 python, 0 frontend file(s)",
+                       text) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "RELATED: RED" and "- FAILED backend/tests/x.py::t" in out
+    assert mod.summary(str(tmp_path / "missing"), JOB, "x", "RELATED: ???", "LINT: CLEAN 0 python", "") == 2
+    assert "treated as a failure (exit 2)" in capsys.readouterr().out
+
+
+def test_check_timeout_and_git_diff_failure_exit_1(job):
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    env = dict(job["env"], FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile), FACTORY_RELATED_BUDGET="3")
+    r = run_check("--check", JOB, env=env)
+    pids = [int(x) for x in pidfile.read_text().split()] if pidfile.exists() else []
+    try:
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert r.stdout.splitlines()[0] == "RELATED: SKIPPED backend: timed out or did not start"
+        assert gone(pids[0]) and gone(pids[1])
+    finally:
+        cleanup(*pids)
+    git(job["wt"], "update-ref", "-d", "refs/remotes/origin/develop")
+    data = json.loads((job["folder"] / "job.json").read_text())
+    data["base_sha"] = "deadbeef" * 5
+    (job["folder"] / "job.json").write_text(json.dumps(data))
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: SKIPPED git diff failed"
+    assert not marker(job).exists()
+
+
+# ---- 2 and 5: the proposed text (staging copy only; the installed tests have no change log)
+
+
+@pytest.mark.skipif(not CHANGES.exists(), reason="change log not next to the staging copy")
+def test_round5_proposed_text():
+    text = CHANGES.read_text()
+    assert "## Fix round 5" in text
+    r5 = " ".join(text.split("## Fix round 5", 1)[1].split())  # phrases may wrap
+    # 2: the documented limits, and what to do when no report was delivered
+    assert "Provided only in auto mode" in r5 and "up to three times" in r5
+    assert "no report was delivered" in r5 and "still read `<folder>/build.md`" in r5
+    # 1: the corrected meaning of `no changes`
+    assert "means an empty diff (a full revert)" not in r5
+    assert "the raw `git diff --name-only <base>` output and the untracked list are both empty" in r5
+    # 5: step 4 covers exits 2 and 4; the builder sentence, verbatim
+    assert "exit 2 or 4: as in step 3" in r5
+    assert ("The same check runs when you call SubagentHandback; a refused hand-back means fix the "
+            "listed failures first, then hand back again.") in r5
+
+
+# =============================================================== fix round 6 (review of round 5)
+
+
+class ScriptedGit:
+    """PROCS stand-in: answers each git subcommand from a table; (rc, stdout)."""
+
+    def __init__(self, answers: dict):
+        self.answers = answers
+        self.calls = []
+
+    def run(self, cmd, cwd, timeout, env=None, merge_stderr=False):
+        sub = cmd[3]  # git -c core.quotepath=off <sub> ...
+        self.calls.append(sub)
+        rc, out = self.answers[sub]
+        return rc, out, ("fatal: boom" if rc not in (0, 1) else "")
+
+
+class PlainProcs:
+    """PROCS stand-in: real commands, no process groups or watchdog."""
+
+    def run(self, cmd, cwd, timeout, env=None, merge_stderr=False):
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+
+
+# ---- 1: --check fails closed on git trouble
+
+
+def test_base_commit_tells_git_failure_from_no_merge_base():
+    """Review 5 T2: with git failing and no base_sha, base_commit() returned
+    None, the report said `no merge-base` and --check exited 0."""
+    mod = load("frt_r6_base", RELATED)
+    sha, other = "a" * 40, "b" * 40
+    mb = "git merge-base origin/develop HEAD"
+    mh = "git rev-parse -q --verify MERGE_HEAD^{commit}"
+    cases = [
+        # (MERGE_HEAD probe, merge-base, job.json) -> result
+        ((1, ""), (1, ""), {}, (None, mod.NO_MERGE_BASE)),
+        ((1, ""), (128, ""), {}, (None, f"git failed: {mb} (exit 128)")),
+        ((1, ""), (None, ""), {}, (None, f"git failed: {mb} (did not run)")),
+        ((128, ""), None, {"base_sha": sha}, (None, f"git failed: {mh} (exit 128)")),
+        ((None, ""), None, {}, (None, f"git failed: {mh} (did not run)")),
+        ((1, ""), (128, ""), {"cache": {"base_sha": sha}}, (sha, f"job.json base_sha; git failed: {mb} (exit 128)")),
+        ((1, ""), (1, ""), {"cache": {"base_sha": sha}}, (sha, "job.json base_sha")),
+        ((1, ""), (0, other + "\n"), {}, (other, "merge-base(origin/develop, HEAD)")),
+        ((0, other + "\n"), None, {}, (other, "MERGE_HEAD (uncommitted merge)")),
+    ]
+    for probe, base, job, want in cases:
+        answers = {"rev-parse": probe}
+        if base is not None:
+            answers["merge-base"] = base
+        mod.PROCS = ScriptedGit(answers)
+        assert mod.base_commit("/nowhere", job) == want, (probe, base, job)
+        if base is None:
+            assert mod.PROCS.calls == ["rev-parse"]  # a failed or found MERGE_HEAD stops there
+    clean = "LINT: CLEAN 1 python, 0 frontend file(s)"
+    for why in (f"git failed: {mb} (exit 128)", f"git failed: {mh} (did not run)", mod.NO_MERGE_BASE):
+        assert mod.check_exit(f"RELATED: SKIPPED {why}", f"LINT: SKIPPED {why}") == 1, why
+        assert mod.check_exit(f"RELATED: SKIPPED {why}", clean) == 1, why
+
+
+def test_check_git_failure_and_no_merge_base_exit_1(job):
+    change_foo(job)
+    # origin/develop missing: merge-base exits 128, no base_sha in job.json
+    git(job["wt"], "update-ref", "-d", "refs/remotes/origin/develop")
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[:2] == [
+        "RELATED: SKIPPED git failed: git merge-base origin/develop HEAD (exit 128)",
+        "LINT: SKIPPED git failed: git merge-base origin/develop HEAD (exit 128)"]
+    # unrelated history: merge-base answers "none" (exit 1)
+    empty_tree = git(job["wt"], "hash-object", "-t", "tree", "-w", "/dev/null")
+    orphan = git(job["wt"], "commit-tree", empty_tree, "-m", "orphan")
+    git(job["wt"], "update-ref", "refs/remotes/origin/develop", orphan)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == \
+        "RELATED: SKIPPED no merge-base with origin/develop and no base_sha in job.json"
+    # git not on PATH at all
+    nogit = job["root"] / "empty-path"
+    nogit.mkdir()
+    r = run_check("--check", JOB, env=dict(job["env"], PATH=str(nogit)))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == \
+        "RELATED: SKIPPED git failed: git rev-parse -q --verify MERGE_HEAD^{commit} (did not run)"
+    assert pytest_calls(job) == 0 and not marker(job).exists()
+
+
+# ---- 2: a deleted frontend source runs the tests that import it
+
+
+FRONT_FILES = {
+    "frontend/src/lib/util.ts": "export const u = 1\n",
+    "frontend/src/lib/util.test.ts": "import { u } from './util.js'\n",
+    "frontend/src/components/card/index.tsx": "export default function Card() { return null }\n",
+    "frontend/app/page.spec.tsx": "import Card from '@/components/card'\n",
+    "frontend/src/components/other.test.tsx": 'vi.mock("../lib/util")\nimport C from "@/components/card/index"\n',
+    "frontend/src/utility.ts": "export const x = 1\n",
+    "frontend/src/unrelated.test.ts": "import { x } from './utility'\n",
+    "frontend/src/lonely.ts": "export const l = 1\n",
+}
+
+
+def front_job(j):
+    for rel, body in FRONT_FILES.items():
+        p = j["wt"] / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
+    git(j["wt"], "add", "-A")
+    git(j["wt"], "commit", "-qm", "frontend files")
+    git(j["wt"], "update-ref", "refs/remotes/origin/develop", "HEAD")
+    write_exe(j["wt"] / "frontend" / "node_modules" / ".bin" / "vitest", FAKE_VITEST)
+
+
+def test_related_deleted_frontend_source_runs_its_importing_tests(job):
+    """Review 5 T4: a deleted frontend module that a test imports gave
+    `RELATED: SKIPPED no changed file maps to a test`, vitest never ran and
+    --check exited 0."""
+    front_job(job)
+    (job["wt"] / "frontend" / "src" / "lib" / "util.ts").unlink()
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_VITEST_RC="1"))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "RELATED: RED" and "- FAIL src/a.test.ts > adds" in r.stdout
+    (call,) = calls(job["vlog"])
+    assert call["argv"][0] == "run" and call["argv"][-1] == "--passWithNoTests"
+    # './util.js' (an extension) and '../lib/util' (vi.mock); './utility' is not 'util'
+    assert set(call["argv"][1:-1]) == {"src/lib/util.test.ts", "src/components/other.test.tsx"}
+    assert call["cwd"] == str(job["wt"] / "frontend") and call["ci"] == "1"
+    rep = report(job)
+    assert "## frontend-deleted" in rep and "<worktree>/frontend/node_modules/.bin/vitest run <worktree>/frontend/src/" in rep
+    assert "Changed files: 1 (frontend sources 0; deleted 1)" in rep and pytest_calls(job) == 0
+    # the hook blocks on it too, and the deny reason carries the tail
+    out = json.loads(run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_VITEST_RC="1")).stdout)
+    assert out["decision"] == "block" and "--- frontend-deleted (exit 1)" in out["reason"]
+    # green once the tests pass
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout
+    # an index file: '@/components/card' and '@/components/card/index'
+    git(job["wt"], "checkout", "--", "frontend/src/lib/util.ts")
+    (job["wt"] / "frontend" / "src" / "components" / "card" / "index.tsx").unlink()
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert set(calls(job["vlog"])[-1]["argv"][1:-1]) == {"app/page.spec.tsx", "src/components/other.test.tsx"}
+
+
+def test_related_deleted_frontend_source_without_importers_says_so(job):
+    front_job(job)
+    (job["wt"] / "frontend" / "src" / "lonely.ts").unlink()
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[:2] == ["RELATED: SKIPPED deleted frontend source(s) not mapped: frontend/src/lonely.ts",
+                                         "LINT: CLEAN 0 python, 0 frontend file(s)"]
+    assert not job["vlog"].exists()
+    assert "- frontend/src/lonely.ts (deleted)" in report(job)
+    # a deleted test file is not a source: nothing maps, the old label stays
+    git(job["wt"], "checkout", "--", "frontend/src/lonely.ts")
+    (job["wt"] / "frontend" / "src" / "unrelated.test.ts").unlink()
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+    # mapped and unmapped together: the mapped tests run, line 1 names the rest
+    git(job["wt"], "checkout", "--", "frontend/src/unrelated.test.ts")
+    for rel in ("frontend/src/lonely.ts", "frontend/src/utility.ts"):
+        (job["wt"] / rel).unlink()
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "RELATED: SKIPPED deleted frontend source(s) not mapped: frontend/src/lonely.ts"
+    assert calls(job["vlog"])[-1]["argv"][1:-1] == ["src/unrelated.test.ts"]
+
+
+def test_import_stem_and_specifiers():
+    mod = load("frt_r6_stem", RELATED)
+    for path, stem in (("frontend/src/lib/util.ts", "util"), ("./util.js", "util"), ("@/lib/util", "util"),
+                       ("frontend/src/components/card/index.tsx", "card"), ("@/components/card/index", "card"),
+                       ("frontend/src/x.d.ts", "x.d"), ("react", "react"), ("", "")):
+        assert mod.import_stem(path) == stem, path
+    body = ("import a from './a'\nimport './b.css'\nexport * from \"../c\"\nconst d = await import('./d')\n"
+            "require( './e' )\nvi.mock('@/f', () => ({}))\nvi.importActual('./g')\n")
+    assert [m.group(2) for m in mod.IMPORT_SPEC_RE.finditer(body)] == \
+        ["./a", "./b.css", "../c", "./d", "./e", "@/f", "./g"]
+
+
+# ---- 3: the tree fingerprint never opens a device or a FIFO
+
+
+def test_tree_fingerprint_lstats_untracked_names(job):
+    """Review 5 T9/T8: an untracked `zero.bin -> /dev/zero` made --check read
+    forever; a symlink to a file outside the worktree hashed that file."""
+    import threading
+
+    wt = job["wt"]
+    mod = load("frt_r6_fp", RELATED)
+    mod.PROCS = PlainProcs()
+    outside = job["root"] / "outside.txt"
+    outside.write_text("one\n")
+    os.symlink(str(outside), str(wt / "data.link"))
+    (wt / "new.txt").write_text("a\n")
+    fp1 = mod.tree_fingerprint(str(wt))
+    outside.write_text("two\n")  # the link's target text is unchanged
+    assert mod.tree_fingerprint(str(wt)) == fp1
+    os.unlink(str(wt / "data.link"))
+    os.symlink(str(outside) + ".x", str(wt / "data.link"))  # a new target text
+    fp2 = mod.tree_fingerprint(str(wt))
+    assert fp2 != fp1
+    (wt / "new.txt").write_text("b\n")  # a regular file's bytes still count
+    assert mod.tree_fingerprint(str(wt)) != fp2
+    # devices and FIFOs, directly and through links
+    os.mkfifo(str(wt / "pipe.fifo"))
+    os.symlink("pipe.fifo", str(wt / "pipe.link"))
+    os.symlink("/dev/zero", str(wt / "zero.bin"))
+    assert "zero.bin" in git(wt, "ls-files", "--others", "--exclude-standard")
+    got = []
+    t = threading.Thread(target=lambda: got.append(mod.tree_fingerprint(str(wt))), daemon=True)
+    t.start()
+    t.join(20)
+    assert got and re.fullmatch(r"diff=[0-9a-f]{24} untracked=[0-9a-f]{24}", got[0]), "tree_fingerprint hung"
+
+
+def test_check_with_device_and_fifo_links_finishes(job):
+    wt = job["wt"]
+    change_foo(job)
+    os.mkfifo(str(job["root"] / "fifo"))
+    os.symlink("/dev/zero", str(wt / "zero.bin"))
+    os.symlink(str(job["root"] / "fifo"), str(wt / "pipe.link"))
+    # a FIFO behind a test file name: the importer scan must not open it either
+    os.symlink(str(job["root"] / "fifo"), str(wt / "backend" / "tests" / "unit" / "test_pipe.py"))
+    t0 = time.monotonic()
+    r = run_check("--check", JOB, env=job["env"], timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "RELATED: GREEN" and time.monotonic() - t0 < 30
+    assert re.search(r"^Tree: diff=[0-9a-f]{24} untracked=[0-9a-f]{24}$", report(job), re.M)
+    assert "backend/tests/unit/services/test_foo.py" in calls(job["log"])[0]["argv"]
+
+
+# ---- 4: a shared library older than the script is refused, not half-used
+
+
+def old_bin(j) -> Path:
+    """factory-related-tests next to a round-3 factory-edit-check (Procs
+    without on_cancel / exit_code), the live state the review found."""
+    d = j["root"] / "oldbin"
+    d.mkdir()
+    shutil.copy(RELATED, d / "factory-related-tests")
+    text = EDIT.read_text()
+    old = "".join(ln for ln in text.splitlines(keepends=True)
+                  if "self.on_cancel = []" not in ln and "self.exit_code = 0" not in ln)
+    assert old != text
+    (d / "factory-edit-check").write_text(old)
+    return d
+
+
+def test_old_shared_library_is_refused_with_a_clear_note(job):
+    """Review 5 (install notes): the staged script next to the live round-3
+    factory-edit-check failed with AttributeError and checked nothing."""
+    d = old_bin(job)
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    want = ("factory-edit-check is older than this script (it has no Procs.on_cancel, Procs.exit_code): "
+            "install factory-edit-check and factory-related-tests together")
+    r = run_hook(d / "factory-related-tests", stop_payload(job), env)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    assert want in r.stderr and "AttributeError" not in r.stderr and "nothing checked" in r.stderr
+    assert pytest_calls(job) == 0 and not (job["folder"] / "related-tests.md").exists()
+    r = subprocess.run([PY39, "-I", str(d / "factory-related-tests"), "--check", JOB], capture_output=True,
+                       text=True, env=dict(os.environ, **env), timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode == 2 and want in r.stderr and r.stdout == "", r.stderr
+    assert pytest_calls(job) == 0 and not marker(job).exists()
+    # a missing library is named as missing
+    (d / "factory-edit-check").unlink()
+    r = subprocess.run([PY39, "-I", str(d / "factory-related-tests"), "--check", JOB], capture_output=True,
+                       text=True, env=dict(os.environ, **env), timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode == 2 and "is missing next to this script" in r.stderr
+    # the staged pair fits
+    lib, why = load("frt_r6_lib", RELATED).load_lib()
+    assert lib is not None and why is None
+
+
+# ---- 5: a lint tool that failed does not pass --check
+
+
+def test_check_exit_lint_tool_failures():
+    """Review 5 T3: check_exit('RELATED: GREEN', 'LINT: SKIPPED ruff timed
+    out after 60s') returned 0."""
+    mod = load("frt_r6_lint", RELATED)
+    nm = "node_modules not found in frontend/ or the worktree root; eslint skipped"
+    cases = [
+        ("LINT: SKIPPED uvx timed out after 60s", 1),
+        ("LINT: SKIPPED eslint did not run", 1),
+        ("LINT: SKIPPED ruff did not run", 1),
+        ("LINT: SKIPPED cannot start /x/uvx: [Errno 2] No such file or directory", 1),
+        ("LINT: SKIPPED ruff exited 2: bad config", 1),
+        ("LINT: SKIPPED eslint printed no JSON report", 1),
+        ("LINT: SKIPPED ruff: no time left in the hook deadline", 1),
+        ("LINT: SKIPPED black==26.5.1 not in the uv cache and no time left to download it", 1),
+        ("LINT: SKIPPED black==26.5.1 unavailable (error: no solution found)", 0),
+        ("LINT: SKIPPED uvx not found; python lint skipped; eslint timed out after 60s", 1),
+        ("LINT: SKIPPED ", 1),
+        ("LINT: SKIPPED uvx not found; python lint skipped", 0),
+        (f"LINT: SKIPPED {nm}", 0),
+        (f"LINT: SKIPPED uvx not found; python lint skipped; {nm}", 0),
+        ("LINT: CLEAN 1 python, 0 frontend file(s)", 0),
+    ]
+    for lint, want in cases:
+        for first in ("RELATED: GREEN", "RELATED: SKIPPED backend: no job venv"):
+            assert mod.check_exit(first, lint) == want, (first, lint)
+
+
+def test_lint_env_notes_match_the_library(root, monkeypatch):
+    """The two notes that still pass are the ones factory-edit-check writes."""
+    mod = load("frt_r6_notes", RELATED)
+    lib = load("fec_r6_notes", EDIT)
+    monkeypatch.setenv("FACTORY_UVX", str(root / "no-uvx"))
+    assert lib.check_python(None, str(root), ["x.py"], time.monotonic() + 5) == ([], [mod.LINT_ENV_NOTES[0]])
+    assert lib.check_frontend(None, str(root), ["frontend/src/a.ts"], time.monotonic() + 5) == \
+        ([], [mod.LINT_ENV_NOTES[1]])
+
+
+def test_check_lint_tool_failure_exit_1_and_missing_uvx_exit_0(job):
+    change_foo(job)
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_UNAVAILABLE="black"))
+    assert r.returncode == 0, r.stdout + r.stderr  # a pin uv cannot provide is machine state (round 7)
+    assert r.stdout.splitlines()[0] == "RELATED: GREEN"
+    assert r.stdout.splitlines()[1].startswith("LINT: SKIPPED black==26.5.1 unavailable")
+    # every lint tool hangs: the budget kills them, and the gate fails
+    pidfile = job["root"] / "upid"
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_UVX_SLEEP="30", FAKE_PIDFILE=str(pidfile),
+                                           FACTORY_RELATED_BUDGET="3"))
+    pid = int(pidfile.read_text()) if pidfile.exists() else 0
+    try:
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert r.stdout.splitlines()[0] == "RELATED: GREEN" and "timed out" in r.stdout.splitlines()[1]
+        assert pid and gone(pid)
+    finally:
+        if pid > 0:  # never kill(0): that is our own process group
+            cleanup(pid)
+    # no uvx at all: nothing to lint with, like a missing venv: still exit 0
+    r = run_check("--check", JOB, env=dict(job["env"], FACTORY_UVX=str(job["root"] / "no-uvx")))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[:2] == ["RELATED: GREEN", "LINT: SKIPPED uvx not found; python lint skipped"]
+
+
+# ---- 4: the install notes (staging copy only)
+
+
+@pytest.mark.skipif(not CHANGES.exists(), reason="change log not next to the staging copy")
+def test_round6_install_notes():
+    text = CHANGES.read_text()
+    head = "\n## Install (live state = round 3)\n"  # the heading, not a mention of it
+    assert "\n## Fix round 6\n" in text and head in text
+    inst = text.split(head, 1)[1]
+    flat = " ".join(inst.split())
+    for f in ("factory-edit-check", "factory-related-tests", "test_hooks.py"):
+        assert f"stage-l12/factory/bin/{f}" in inst or f"stage-l12/factory/tests/{f}" in inst, f
+    assert "chmod 755" in inst and "together" in flat
+    assert '"Bash(~/.claude/factory/bin/factory-related-tests:*)"' in inst
+    settings = json.loads(SETTINGS.read_text())
+    (group,) = [g for g in settings["hooks"]["PreToolUse"] if g.get("matcher") == "SubagentHandback"]
+    assert json.dumps(group, indent=2) in inst  # the exact staged JSON
+    assert "Final text to apply (round 6)" in flat
+    r6 = text.split("\n## Fix round 6\n", 1)[1].split(head, 1)[0]
+    assert "### Final text to apply (round 6)" in r6
+    for marker_text in ("**A.", "**B.", "**C.", "**D."):
+        assert marker_text in r6, marker_text
+
+
+def test_unavailable_pin_passes_but_other_lint_failures_do_not():
+    """Owner-side change after round 6: a pin uv cannot provide offline is the
+    machine's state (exit 0, note carried into the PR); a hang still fails."""
+    mod = load("related_tests_r7", RELATED)
+    assert mod.check_exit("RELATED: GREEN", "LINT: SKIPPED black==26.5.1 unavailable (error: no solution found)") == 0
+    assert mod.check_exit("RELATED: GREEN", "LINT: SKIPPED ruff==0.15.15 unavailable; isort==5.13.2 unavailable (x (y))") == 0
+    assert mod.check_exit("RELATED: GREEN", "LINT: SKIPPED black==26.5.1 unavailable; ruff timed out after 60s") == 1
+    assert mod.check_exit("RELATED: GREEN", "LINT: SKIPPED ruff timed out after 60s") == 1
+
+
+# =============================================================== round 8: builder test reruns
+
+CHECK_LINE = f"~/.claude/factory/bin/factory-related-tests --check {JOB}"
+
+
+def no_chain(text: str) -> None:
+    """A rerun a builder copies must be one standalone command (REPORT2 N1:
+    the auto mode classifier refused `cd ... && pytest ...; git status`)."""
+    assert "cd " not in text and " && " not in text and "rerun the command(s) in" not in text
+
+
+def test_deny_reason_gives_check_and_standalone_backend_rerun(job):
+    change_foo(job)
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    wt, py = str(job["wt"]), str(job["venv_py"])
+    want = (f"{py} -P -m pytest -c {wt}/backend/pytest.ini --rootdir={wt}/backend "
+            "-m 'unit or not (integration or e2e or slow)' -q -x -p no:cacheprovider --color=no "
+            f"{wt}/backend/tests/unit/services/test_foo.py")
+    r1 = json.loads(run_hook(RELATED, handback_payload(job), env).stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    # the repeat call on the unchanged tree answers from the report, with the paths put back
+    r2 = json.loads(run_hook(RELATED, handback_payload(job), env).stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "Nothing changed since the last check" in r2
+    for reason in (r1, r2):
+        no_chain(reason)
+        assert f"\n  {CHECK_LINE}   (the whole check" in reason
+        assert "one Bash call each, with nothing chained (no cd, no &&, no ;, no |)" in reason
+        assert "or only the failing tests:\n  " + want in reason
+        assert "then hand back again" in reason
+    rep = report(job)
+    assert want.replace(py, "<venv>/bin/python").replace(wt, "<worktree>") in rep
+    assert wt not in rep and str(job["home"]) not in rep
+
+
+def test_shown_backend_command_runs_from_another_directory(job):
+    """The printed form is runnable as is: same interpreter and options, and
+    absolute paths, so no `cd` is needed (the live run of this form against a
+    real worktree is in the round-8 change log)."""
+    import shlex
+
+    change_foo(job)
+    reason = json.loads(run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1")).stdout)["reason"]
+    line = next(ln for ln in reason.splitlines() if ln.startswith(f"  {job['venv_py']} "))
+    hook_call = calls(job["log"])[-1]
+    elsewhere = job["root"] / "elsewhere"
+    elsewhere.mkdir()
+    full = dict(os.environ, **job["env"])
+    subprocess.run(shlex.split(line), cwd=elsewhere, env=full, capture_output=True, timeout=30)
+    rerun = calls(job["log"])[-1]
+    assert rerun["cwd"] == str(elsewhere)
+    wt = str(job["wt"])
+    assert rerun["argv"][:6] == ["-P", "-m", "pytest", "-c", f"{wt}/backend/pytest.ini", f"--rootdir={wt}/backend"]
+    assert rerun["argv"][6:13] == hook_call["argv"][5:12]  # -m <mark> -q -x -p no:cacheprovider --color=no
+    assert rerun["argv"][13:] == [f"{wt}/{t}" for t in hook_call["argv"][12:]]
+
+
+def test_deny_reason_frontend_rerun_is_standalone_vitest(job):
+    write_exe(job["wt"] / "node_modules" / ".bin" / "vitest", FAKE_VITEST)
+    (job["wt"] / "frontend" / "src" / "a.ts").write_text("export const a = 2\n")
+    out = json.loads(run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_VITEST_RC="1")).stdout)
+    wt = str(job["wt"])
+    no_chain(out["reason"])
+    assert (f"  {wt}/node_modules/.bin/vitest related {wt}/frontend/src/a.ts --run --passWithNoTests "
+            f"--root {wt}/frontend") in out["reason"]
+    assert CHECK_LINE in out["reason"]
+    (call,) = calls(job["vlog"])  # the hook itself still runs from frontend/ with relative paths
+    assert call["argv"] == ["related", "src/a.ts", "--run", "--passWithNoTests"]
+    assert call["cwd"] == str(job["wt"] / "frontend")
+
+
+def test_scripts_side_has_no_standalone_rerun(job):
+    """tests/unit/scripts read paths relative to the worktree root
+    (Path("scripts/nous")); from the main checkout they would read its files.
+    The reason names only --check for them; the report says where they ran."""
+    (job["wt"] / "scripts" / "ci").mkdir(parents=True)
+    (job["wt"] / "scripts" / "ci" / "check.py").write_text("A = 1\n")
+    out = json.loads(run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_PYTEST_RC="1")).stdout)
+    no_chain(out["reason"])
+    assert CHECK_LINE in out["reason"] and "or only the failing tests" not in out["reason"]
+    assert "tests/unit/scripts/" not in out["reason"].split("--- scripts", 1)[0]
+    rep = report(job)
+    assert "(in <worktree>) <venv>/bin/python -m pytest tests/unit/scripts/ --confcutdir=tests/unit/scripts" in rep
+    assert calls(job["log"])[-1]["cwd"] == str(job["wt"])
+
+
+def test_lint_only_block_points_at_check_without_cd(job):
+    change_foo(job)
+    out = json.loads(run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_RUFF_RC="1")).stdout)
+    assert "F401" in out["reason"]
+    no_chain(out["reason"])
+    assert f"  fix: edit the lines above, then rerun the check: {CHECK_LINE}" in out["reason"]
+    assert out["reason"].count("fix: edit the lines above, then rerun the check") == 1
+    # factory-edit-check's own hint stays in the report (for the orchestrator)
+    assert "fix: cd " in report(job)
+
+
+def test_changed_files_total_counts_deletions(job):
+    """REPORT2 N4: a deletion-only change said `Changed files: 0 (...; deleted 1)`."""
+    (job["wt"] / "docs" / "readme.md").unlink()
+    change_foo(job)
+    run_hook(RELATED, stop_payload(job), job["env"])
+    assert "Changed files: 2 (frontend sources 0; deleted 1)" in report(job)
+
+
+def test_settings_allow_the_check_in_both_spellings_and_no_per_job_interpreter():
+    """Auto mode drops per-job interpreter and wildcard-path allow rules
+    (debug log: `Ignoring dangerous permission ... (bypasses classifier)`),
+    and a `~/` rule matches only the `~/` spelling; the check rule survives."""
+    settings = json.loads(SETTINGS.read_text())
+    allow = settings["permissions"]["allow"]
+    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in allow
+    assert f"Bash({Path.home()}/.claude/factory/bin/factory-related-tests --check *)" in allow
+    assert not [r for r in allow if "/venvs/" in r or "node_modules/.bin" in r]
+    auto = settings["autoMode"]["allow"]
+    assert auto[0] == "$defaults"
+    (entry,) = [a for a in auto if a.startswith("Factory Builder Test Reruns:")]
+    for s in ("-P -m pytest", "vitest", "eslint --flag v10_config_lookup_from_file", "python -c", "node -e",
+              "--basetemp", "chained"):
+        assert s in entry, s
+
+
+BUILDER_MD = SETTINGS.parent / "agents" / "factory-builder.md"
+
+
+@pytest.mark.skipif(not BUILDER_MD.exists(), reason="builder agent file not next to settings.json")
+def test_builder_guidance_matches_the_deny_reason():
+    text = BUILDER_MD.read_text()
+    rerun = text.split("\n## Rerun tests\n", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(rerun.split())
+    mod = load("related_tests_r8", RELATED)
+    assert f"`{mod.CHECK_CMD.format(job='<job-id>')}`" in rerun
+    for s in ("One command per Bash call", "no `cd`", "`git -C <worktree> status --porcelain`",
+              "-P -m pytest -c <worktree>/backend/pytest.ini --rootdir=<worktree>/backend",
+              "--root <worktree>/frontend", "eslint --flag v10_config_lookup_from_file",
+              "`tests/unit/scripts/`", "NOT RUN (<the exact refusal text>)", "do not try other forms",
+              "Bash tool's `timeout: 600000`", "Exit 2 means no such job, or an unknown result: report it, "
+              "do not retry.", "Exit 4 means it was stopped by a signal or timeout: run it once more.",
+              "If a standalone form is refused, run "
+              f"`{mod.CHECK_CMD.format(job='<job-id>')}` instead. If that is refused too",
+              "eslint started outside `frontend/` finds no config and fails",
+              "`--check` (which runs from the worktree root, like the hooks) is the result of record"):
+        assert s in flat, s
+    assert "do not retry it in another form" not in flat

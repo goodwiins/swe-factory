@@ -1,0 +1,17 @@
+{
+ "files": {
+  "_verify.ts": {
+   "dest": "frontend/e2e/verify/_verify.ts",
+   "sha256": "537ad482910c233310dee50c1468a773c86b91af27509339e360fde4cf8dfc46"
+  },
+  "playwright.verify.config.ts": {
+   "dest": "frontend/playwright.verify.config.ts",
+   "sha256": "39929a37d606554f9c022a8f4c47fe9dec0a864bc5b34b0be78696d7f4346a95"
+  },
+  "verify-ready.txt": {
+   "dest": "frontend/public/verify-ready.txt",
+   "sha256": "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
+  }
+ },
+ "note": "Helper templates of VERIFIER-SPEC 6.3. The helper copies each file to repro/<dest> for a playwright proof and refuses a run whose copy no longer has this sha256. Edit a template only together with its sha256 here; tests/test_verify_lib.py checks both."
+}
