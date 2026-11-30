@@ -214,3 +214,45 @@ def test_page_titles_name_the_view_and_what_needs_you() -> None:
     assert _call("titleFor({view: 'jobs'}, {rows: []})") == "Jobs · Factory"
     assert _call("titleFor({view: 'job', id: '2026-01-02-x'}, {})") == "2026-01-02-x · Factory"
     assert _call("titleFor({view: 'health'}, {})") == "Health · Factory"
+
+
+# ------------------------------------------------------ copy for agent --
+
+
+def _brief(detail: dict) -> str:
+    out: str = _call(f"agentBrief({json.dumps(detail)})")
+    return out
+
+
+def test_job_page_has_a_copy_for_agent_button(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    out = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+    assert "Copy for agent" in out["text"]
+    assert 'aria-live="polite"' in out["html"]
+
+
+def test_agent_brief_carries_the_job_facts(running: Running) -> None:
+    brief = _brief(running.get(f"/api/jobs/{PR_OPEN}").json())
+    assert brief.startswith(f"Factory job {PR_OPEN}\n")
+    assert "round 2 of 3" in brief
+    assert "https://github.com/goodwiins/NOUS-Research-Assistant/pull/42" in brief
+    assert "GOO-1002" in brief
+    assert "Round 2: code PASS" in brief
+    assert "round-2/review-code" in brief
+
+
+def test_agent_brief_marks_mismatch_and_verify(running: Running) -> None:
+    brief = _brief(running.get(f"/api/jobs/{ACTIVE}").json())
+    assert "security CHANGES (file says PASS: mismatch)" in brief
+    assert "Round 1 verify (gate): CHANGES" in brief and "diff-finding yes" in brief
+
+
+def test_agent_brief_quotes_linear_text_and_hides_secrets(running: Running) -> None:
+    brief = _brief(running.get(f"/api/jobs/{ESCALATED}").json())
+    assert 'Hold (from Linear): "waiting on the owner"' in brief
+    for detail_id in (ACTIVE, PR_OPEN, ESCALATED):
+        text = _brief(running.get(f"/api/jobs/{detail_id}").json())
+        for secret in ("wt-fixture-token-7c1e", "lease-session-fixture-93ab", "docs-fixture-value-41d2"):
+            assert secret not in text
+        # A brief describes; it never hands the agent an owner command.
+        assert "factory/bin" not in text and "F " not in text

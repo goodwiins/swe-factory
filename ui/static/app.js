@@ -488,6 +488,84 @@
     return groups.filter(([, items]) => items.length).map(([name, items]) => h("div", { class: "group" }, h("h3", null, name), items));
   }
 
+  // A plain-text brief of the job to paste into an agent session. It
+  // describes only what the page shows; Linear text is quoted as data, and
+  // it never names a command to run.
+  function agentBrief(d) {
+    const r = d.row || {};
+    const q = (v) => JSON.stringify(String(v));
+    const lines = ["Factory job " + d.id];
+    if (r.title) lines.push("Title (from Linear): " + q(r.title));
+    if (r.group === "cached") {
+      lines.push(
+        "Phase: " + dash(r.phase) + (r.kind ? " (" + r.kind + ")" : "") +
+          "; round " + dash(r.round) + " of " + dash(r.max_rounds) +
+          (r.home ? "; home " + r.home : ""),
+      );
+      if (r.hold) lines.push("Hold (from Linear): " + q(r.hold));
+      lines.push("PR: " + (r.pr ? "#" + r.pr + (r.pr_url ? " " + r.pr_url : "") : "none"));
+      if (r.linear) lines.push("Linear: " + r.linear + (r.linear_url ? " " + r.linear_url : ""));
+    } else if (r.group === "unreadable") {
+      lines.push("job.json is unreadable on this Mac.");
+    } else if (r.group === "no-cache") {
+      lines.push("No job.json cache on this Mac.");
+    }
+    if ((d.rounds || []).length) {
+      lines.push("", "Reviews (job.json verdict per lens):");
+      for (const rd of d.rounds) {
+        const parts = rd.reviews.map(
+          (x) =>
+            x.lens + " " + (x.state || (x.file ? x.file + " (file only)" : "-")) +
+            (x.mismatch ? " (file says " + x.file + ": mismatch)" : ""),
+        );
+        lines.push("- Round " + rd.round + ": " + (parts.join(", ") || "no reviews"));
+        const v = rd.verify;
+        if (v) {
+          lines.push(
+            "- Round " + rd.round + " verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): " +
+              dash(v.verdict) + ", why " + dash(v.why) + ", mode " + dash(v.mode) +
+              ", diff-finding " + (v.diff_finding ? "yes" : "no"),
+          );
+        }
+      }
+    }
+    const arts = d.artifacts || [];
+    const present = arts.filter((a) => a.present).map((a) => a.key);
+    const missing = arts.filter((a) => !a.present).map((a) => a.key);
+    lines.push("", "Artifacts written: " + (present.join(", ") || "none"));
+    if (missing.length) lines.push("Not written yet: " + missing.join(", "));
+    lines.push("", "(Read-only snapshot from the factory UI at " + new Date().toISOString() + ".)");
+    return lines.join("\n");
+  }
+
+  function copyForAgent(d) {
+    const status = h("span", { class: "note", "aria-live": "polite" });
+    const b = h("button", { type: "button", title: "Copies a plain-text brief of this job for an agent session" }, "Copy for agent");
+    const wrap = h("div", { class: "controls copy" }, b, " ", status);
+    b.addEventListener("click", () => {
+      const text = agentBrief(d);
+      const clip = root.navigator && root.navigator.clipboard;
+      const fallback = () => {
+        // No clipboard access: show the brief, selected, to copy by hand.
+        status.textContent = "Copy blocked by the browser: the brief is selected below, press Cmd+C.";
+        const box = h("textarea", { class: "brief", readonly: true, rows: 12, "aria-label": "Brief for an agent" }, text);
+        const old = wrap.querySelector ? wrap.querySelector("textarea") : null;
+        if (old) old.remove();
+        wrap.appendChild(box);
+        box.focus();
+        box.select();
+      };
+      if (!clip || typeof clip.writeText !== "function") return fallback();
+      clip.writeText(text).then(() => {
+        status.textContent = "Copied.";
+        root.setTimeout(() => {
+          status.textContent = "";
+        }, 2500);
+      }, fallback);
+    });
+    return wrap;
+  }
+
   function jobView(data) {
     const d = data.detail;
     const r = d.row || {};
@@ -512,6 +590,7 @@
       r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
       r.group === "no-cache" ? h("p", { class: "note" }, "not in cache") : null,
       r.group === "cached" ? jobFacts(r) : null,
+      copyForAgent(d),
       h("h2", null, "Rounds"),
       d.rounds.length ? roundsMatrix(d.rounds) : h("p", { class: "note" }, "no rounds yet"),
       h("h2", null, "Artifacts"),
@@ -1000,7 +1079,7 @@
     }, FILE_REFRESH_MS);
   }
 
-  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, titleFor, _state: state, _drawJob: drawJob, _load: load };
+  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, titleFor, agentBrief, _state: state, _drawJob: drawJob, _load: load };
   if (root.location && root.document.readyState) {
     if (root.document.readyState === "loading") {
       root.document.addEventListener("DOMContentLoaded", start);
