@@ -42,6 +42,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
+# The mirror of ~/.claude lives under payload/; the repo root holds the
+# Claude Code plugin (.claude-plugin/, hooks/, skills/, scripts/).
+PAYLOAD = REPO / "payload"
 HOME = Path.home()
 MANIFEST = REPO / "MANIFEST.tsv"
 TRASH = REPO / ".export-trash"
@@ -217,7 +220,7 @@ def render(row):
 
 def repo_files():
     for root in MANAGED:
-        base = REPO / root
+        base = PAYLOAD / root
         if not base.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
@@ -225,7 +228,7 @@ def repo_files():
             for name in filenames:
                 if name in IGNORED_PARTS:
                     continue
-                yield str((Path(dirpath) / name).relative_to(REPO))
+                yield str((Path(dirpath) / name).relative_to(PAYLOAD))
 
 
 def excluded(path: str, patterns) -> bool:
@@ -314,7 +317,7 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return 2
     for r, data, mode in rendered:
-        dst = REPO / r["repo_path"]
+        dst = PAYLOAD / r["repo_path"]
         if dst.is_file() and dst.read_bytes() == data:
             if stat.S_IMODE(dst.stat().st_mode) == mode:
                 unchanged.append(r["repo_path"])
@@ -333,7 +336,7 @@ def main(argv=None) -> int:
         for p in extra:
             to = moved / p
             to.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(REPO / p), str(to))
+            shutil.move(str(PAYLOAD / p), str(to))
 
     verb = "differ" if args.check else "written"
     print(f"manifest: {len(wanted)} files to export, "

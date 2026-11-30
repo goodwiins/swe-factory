@@ -236,9 +236,10 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/test_sandbox_guard.py	factory/tests/test_sandbox_guard.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_up.py	factory/tests/test_up.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/fixtures/parallel/past-sets.json	factory/tests/fixtures/parallel/past-sets.json	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
-~/.claude/factory/bin/factory-up.pre-parallel	-	exclude	*.pre-* backup
-~/.claude/factory/bin/factory.pre-parallel	-	exclude	*.pre-* backup
-~/.claude/factory/bin/factory.pre-ro	-	exclude	*.pre-* backup
+~/.claude/factory/bin/factory-up.pre-parallel	factory/bin/factory-up.pre-parallel	copy	test reference (parity tests diff against it); clean
+~/.claude/factory/bin/factory.pre-parallel	factory/bin/factory.pre-parallel	copy	test reference (parity tests diff against it); clean
+~/.claude/factory/bin/factory.pre-ro	factory/bin/factory.pre-ro	copy	test reference (parity tests diff against it); clean
 ~/.claude/factory/git.lock	-	exclude	state file
 ~/.claude/factory/parallel-log.jsonl	-	exclude	state file
 ~/.claude/factory/parallel.lock	-	exclude	state file
+~/.claude/factory/up-answers.json	-	exclude	factory-up runtime state

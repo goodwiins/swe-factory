@@ -9,40 +9,45 @@ __pycache__/
 .DS_Store
 
 # factory runtime state: never committed (it lives in ~/.claude/factory only)
-factory/jobs/
-factory/verify/
-factory/verify-private/
-factory/verify-backtest/
-factory/verify-stage0/
-factory/usage/
-factory/staging/
-factory/logs/
-factory/venvs/
-factory/cache/
-factory/canary/
-factory/review/
-factory/trash/
-factory/owner-answers-*/
-factory/backup-*/
-factory/agents-backup-*/
-factory/*.jsonl
-factory/usage.json
-factory/usage.json.*.tmp
-factory/factory-targets.json
-factory/factory-targets.json.tmp
-factory/verify.mode
-factory/parallel.mode
-factory/xmodel.off
-factory/scan-cursor.txt
-factory/up-state.json
-factory/review-digest.md
-factory/owner-answer-plan-*.md
-factory/tests/nonexistent-home/
-factory/parallel-stage0/
+payload/factory/jobs/
+payload/factory/verify/
+payload/factory/verify-private/
+payload/factory/verify-backtest/
+payload/factory/verify-stage0/
+payload/factory/usage/
+payload/factory/staging/
+payload/factory/logs/
+payload/factory/venvs/
+payload/factory/cache/
+payload/factory/canary/
+payload/factory/review/
+payload/factory/trash/
+payload/factory/owner-answers-*/
+payload/factory/backup-*/
+payload/factory/agents-backup-*/
+payload/factory/*.jsonl
+payload/factory/usage.json
+payload/factory/usage.json.*.tmp
+payload/factory/factory-targets.json
+payload/factory/factory-targets.json.tmp
+payload/factory/verify.mode
+payload/factory/parallel.mode
+payload/factory/xmodel.off
+payload/factory/scan-cursor.txt
+payload/factory/up-state.json
+payload/factory/up-answers.json
+payload/factory/review-digest.md
+payload/factory/owner-answer-plan-*.md
+payload/factory/tests/nonexistent-home/
+payload/factory/parallel-stage0/
 # real job output (excluded in MANIFEST.tsv); a hand copy must not be committed
-factory/tests/fixtures/verify/draft-a6-goo715-r3.md
+payload/factory/tests/fixtures/verify/draft-a6-goo715-r3.md
 *.bak
 *.pre-*
+# test references the parity tests diff against (MANIFEST copy rows)
+!payload/factory/bin/factory.pre-parallel
+!payload/factory/bin/factory.pre-ro
+!payload/factory/bin/factory-up.pre-parallel
 
 # secrets never belong here
 *.key

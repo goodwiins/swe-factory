@@ -25,34 +25,68 @@ parsing, the commit and push gates, the privacy scan on every PR write, and
 cleanup. The skills (`skills/swe-factory`, `skills/swe-review`) own the flow and
 call the helper.
 
-This repo is an **export** of the live install. The live copy under `~/.claude`
-is what runs. You change the live copy, then export it here.
+## Install (Claude Code plugin)
+
+This repo is a Claude Code plugin and its own marketplace (private: run
+`gh auth setup-git` first).
+
+```bash
+claude plugin marketplace add goodwiins/swe-factory
+claude plugin install swe-factory@swe-factory
+```
+
+Or in one step: `/plugin install swe-factory --marketplace goodwiins/swe-factory`.
+
+The factory's guards, allow rules and docs name fixed paths under `~/.claude`,
+so the plugin does not run code from its versioned cache folder. Its
+SessionStart hook (`scripts/factory-sync`) installs `payload/` at the live
+paths, as `payload.lock.json` lists them, and never overwrites a file that
+differs from what it last installed (it reports a conflict instead). The
+plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
+`/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
+(check the install). A Mac that ran the hand install moves over with
+[CUTOVER.md](CUTOVER.md).
+
+Releasing: change files, bump `version` in `.claude-plugin/plugin.json`, run
+`python3 scripts/build-plugin` (regenerates `payload.lock.json` and
+`hooks/hooks.json`), merge, tag `v<version>`.
+
+Until the cutover, the live copy under `~/.claude` is what runs and
+`export.py` copies it here; after it, this repo is the source of truth.
 
 ## Layout
 
 | repo path | live path | what |
 |---|---|---|
-| `factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `statusline-tap`, `sheets.py` |
-| `factory/lib/` | `~/.claude/factory/lib/` | verifier support: pytest plugin, import check, Node network guard, Playwright templates |
-| `factory/tests/` | `~/.claude/factory/tests/` | the test suite and its fixtures |
-| `factory/policy.md`, `factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |
-| `docs/` | `~/.claude/factory/*.md` | design docs: VERIFIER-SPEC (current, v1.0, draft), PARALLEL-SPEC/PLAN, LINEAR-STATE-DESIGN, PIPELINE-BRIEF, GAPS |
-| `agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
-| `skills/<name>/SKILL.md` | see below | `swe-factory`, `swe-review`, `nous-merge-loop` |
-| `settings/factory-hooks.json` | `~/.claude/settings.json` | only the factory hook entries and the `statusLine` |
+| `.claude-plugin/` | | `plugin.json` and `marketplace.json` |
+| `hooks/hooks.json` | | generated: the factory hooks plus the SessionStart sync |
+| `scripts/factory-sync`, `scripts/build-plugin` | | the install and the build of `payload.lock.json` |
+| `skills/` | | the plugin's own skills: `factory-ui`, `factory-setup` |
+| `ui/` | `~/.claude/factory/ui/` | the local read-only web UI |
+| `tests/plugin/` | | tests for the sync and the build |
+| `payload/factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `statusline-tap`, `sheets.py` |
+| `payload/factory/lib/` | `~/.claude/factory/lib/` | verifier support: pytest plugin, import check, Node network guard, Playwright templates |
+| `payload/factory/tests/` | `~/.claude/factory/tests/` | the test suite and its fixtures |
+| `payload/factory/policy.md`, `payload/factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |
+| `payload/docs/` | `~/.claude/factory/*.md` | design docs: VERIFIER-SPEC (current, v1.0, draft), PARALLEL-SPEC/PLAN, LINEAR-STATE-DESIGN, PIPELINE-BRIEF, GAPS |
+| `payload/agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
+| `payload/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` | `swe-factory`, `swe-review`, `nous-merge-loop` |
+| `payload/settings/factory-hooks.json` | `~/.claude/settings.json` | only the factory hook entries and the `statusLine` |
 | `MANIFEST.tsv` | | every exported file and every excluded path, with the reason |
 | `export.py` | | the export and drift check |
 | `run-tests.sh` | | runs the suite from this checkout |
 
-The repo root mirrors `~/.claude`. The tests find `agents/`, `skills/` and
-`factory/lib` relative to `factory/bin`, so this layout must stay as it is.
+`payload/` mirrors `~/.claude`. The tests find `agents/`, `skills/` and
+`factory/lib` relative to `factory/bin`, so the layout inside `payload/` must
+stay as it is. The repo root holds no `agents/` folder on purpose: plugin
+agents would load as `swe-factory:factory-*` twins of the installed ones.
 
 ### Skills also live in claude-shared
 
-`swe-factory` and `swe-review` are canonical in the separate `claude-shared`
-repo (`~/.claude/skills/<name>` points there). The copies here are snapshots
-taken by `export.py`, so they can lag behind. Edit them in `claude-shared`, not
-here. `nous-merge-loop` lives only in `~/.claude/skills/`.
+Until the cutover, `swe-factory` and `swe-review` are canonical in the
+separate `claude-shared` repo (`~/.claude/skills/<name>` points there) and
+the copies here are snapshots taken by `export.py`. The cutover removes those
+links; from then on the copies in `payload/skills/` are canonical.
 
 ### Runtime state is never committed
 
@@ -114,32 +148,22 @@ A typical update:
 git diff --stat && git add -A && git commit -m "Sync from live"
 ```
 
-## Install the hooks
+## Install the hooks by hand (without the plugin)
 
-`settings/factory-hooks.json` has the same shape as `settings.json`. Merge it
-into `~/.claude/settings.json` by hand:
-
-- For each event under `hooks` (`PreToolUse`, `PostToolUse`, `SubagentStop`),
-  append the groups to that event's list. Keep your own groups. The factory
-  groups can follow any existing ones.
-- Copy `statusLine` only if you have no status line of your own.
-  `statusline-tap` records the rate-limit usage for the factory's budget gate
-  and then runs your real status line. Read its header before you wire it in.
-- Every command reaches the helper through `$HOME/.claude/factory/bin/`, so
-  `factory/` must be installed at `~/.claude/factory/` first. The
-  linear-guard, related-tests and edit-check hooks exit 0 when their script is
-  missing. The gh-guard hook does not check, so do not merge it before
-  `factory/bin/gh-guard` is in place.
-
-The live `settings.json` also has permission and auto-mode allow rules for the
-factory, such as `Bash(~/.claude/factory/bin/factory:*)`. They are not part of
-this extract.
+Prefer the plugin: its `hooks/hooks.json` is these entries. By hand, merge
+`payload/settings/factory-hooks.json` into `~/.claude/settings.json` after
+`payload/factory/` is at `~/.claude/factory/`: the linear-guard,
+related-tests and edit-check hooks exit 0 when their script is missing. The
+live `settings.json` also has permission and auto-mode allow rules for the
+factory, such as `Bash(~/.claude/factory/bin/factory:*)`; they are not part
+of this extract (see `skills/factory-setup`).
 
 ## Tests
 
 ```bash
 ./run-tests.sh                 # whole suite, about 10 minutes
 ./run-tests.sh -k guard -x     # extra arguments go to pytest
+uv run --no-project --with pytest python -m pytest tests/plugin   # the plugin's sync and build
 ```
 
 The helper derives every path from `$HOME`, for example
@@ -151,9 +175,9 @@ points the helper at the real `~/.claude/factory`.
 
 `run-tests.sh` does this:
 
-1. Copies `factory/`, `agents/` and `skills/` into a fresh temp folder laid out
-   as `~/.claude`.
-2. Writes `settings/factory-hooks.json` there as `settings.json`.
+1. Copies `payload/factory/`, `payload/agents/` and `payload/skills/` into a
+   fresh temp folder laid out as `~/.claude`.
+2. Writes `payload/settings/factory-hooks.json` there as `settings.json`.
 3. Adds an empty git repo as `development/RAG_system`.
 4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
    in the copy.

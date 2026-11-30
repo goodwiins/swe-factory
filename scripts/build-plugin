@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Build the plugin's generated files from the repo.
+
+    python3 scripts/build-plugin           write payload.lock.json and hooks/hooks.json
+    python3 scripts/build-plugin --check   change nothing; exit 1 when either is stale
+
+payload.lock.json lists every file factory-sync installs: the MANIFEST.tsv
+rows that are exported (copy, redact, scrub), each at its live path, plus
+ui/ under ~/.claude/factory/ui/. Each entry has the file's sha256 and mode.
+
+hooks/hooks.json is the factory's hook entries (payload/settings/
+factory-hooks.json, the same entries the tests check) with the plugin's
+SessionStart sync first. The statusLine is not a plugin part; see
+skills/factory-setup.
+
+Python 3.9 standard library only.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+PAYLOAD = REPO / "payload"
+LOCK = REPO / "payload.lock.json"
+HOOKS = REPO / "hooks" / "hooks.json"
+EXPORTED = ("copy", "redact", "scrub")
+SYNC_HOOK = {
+    "hooks": [{
+        "type": "command",
+        "command": '/usr/bin/python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/factory-sync" --session-start',
+        "timeout": 60,
+        "statusMessage": "Installing the swe-factory payload",
+    }]
+}
+
+
+def live_dst(source: str) -> str:
+    """The install path, relative to the home folder, of a MANIFEST source."""
+    if source.startswith("~/.claude/"):
+        return source[2:]
+    if source.startswith("~/claude-shared/skills/"):
+        # The live skill folder links into claude-shared; the plugin installs
+        # the skill itself at the path the live install uses.
+        return ".claude/skills/" + source[len("~/claude-shared/skills/"):]
+    raise SystemExit(f"build-plugin: no install path for {source}")
+
+
+def mode_of(p: Path) -> int:
+    return 0o755 if os.stat(p).st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH) else 0o644
+
+
+def entry(src: Path, dst: str) -> dict:
+    return {
+        "src": src.relative_to(REPO).as_posix(),
+        "dst": dst,
+        "sha256": hashlib.sha256(src.read_bytes()).hexdigest(),
+        "mode": mode_of(src),
+    }
+
+
+def build_lock() -> dict:
+    files = []
+    with open(REPO / "MANIFEST.tsv", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            if row["action"] not in EXPORTED:
+                continue
+            files.append(entry(PAYLOAD / row["repo_path"], live_dst(row["source"])))
+    # Only what git tracks under ui/: never a local venv, cache or log.
+    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", "--", "ui"],
+                         capture_output=True, check=True).stdout.decode()
+    for rel in sorted(filter(None, out.split("\0"))):
+        p = REPO / rel
+        files.append(entry(p, ".claude/factory/ui/" + p.relative_to(REPO / "ui").as_posix()))
+    version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
+    return {"version": version, "files": sorted(files, key=lambda e: e["dst"])}
+
+
+def build_hooks() -> dict:
+    src = json.loads((PAYLOAD / "settings" / "factory-hooks.json").read_text())
+    hooks = dict(src["hooks"])
+    hooks["SessionStart"] = [SYNC_HOOK] + list(hooks.get("SessionStart", []))
+    return {"description": "SWE factory: payload sync, PR/Linear write guards, builder test gates",
+            "hooks": hooks}
+
+
+def render(obj: dict) -> str:
+    return json.dumps(obj, indent=2, sort_keys=False) + "\n"
+
+
+def main() -> int:
+    check = "--check" in sys.argv[1:]
+    outputs = {LOCK: render(build_lock()), HOOKS: render(build_hooks())}
+    stale = [p for p, text in outputs.items() if not p.exists() or p.read_text() != text]
+    if check:
+        for p in stale:
+            print(f"stale: {p.relative_to(REPO)} (run scripts/build-plugin)")
+        return 1 if stale else 0
+    for p, text in outputs.items():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    print(f"wrote {LOCK.relative_to(REPO)} ({len(json.loads(outputs[LOCK])['files'])} files), "
+          f"{HOOKS.relative_to(REPO)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
