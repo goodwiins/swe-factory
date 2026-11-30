@@ -1,0 +1,320 @@
+"""The live Jobs view: `F --read-only list` over this Mac's job.json cache."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import (
+    ACTIVE,
+    BROKEN,
+    ESCALATED,
+    LIST_TEXT,
+    MERGED,
+    NO_CACHE,
+    PR_OPEN,
+    Factory,
+    FakeClock,
+    Running,
+    start,
+)
+from dom import render
+from factory_ui import runner
+from factory_ui.readers import live
+
+ELSEWHERE = "2026-01-20-example-elsewhere"
+
+
+def _line(job: str, phase: str, rnd: str, pr: str, home: str, lease: str) -> str:
+    return f"{job:52} {phase:10} round={rnd} pr={pr} home={home} lease={lease}\n"
+
+
+def _list_calls(factory: Factory) -> list[dict]:
+    return [c for c in factory.calls() if c["name"] == "list"]
+
+
+# ------------------------------------------------------------- parsing --
+
+
+def test_parse_list_reads_every_field() -> None:
+    out = live.parse_list(LIST_TEXT)
+    assert out["skipped"] == 0
+    rows = {r["id"]: r for r in out["rows"]}
+    assert list(rows) == [ACTIVE, PR_OPEN, ESCALATED, MERGED]
+    assert rows[ACTIVE] == {
+        "id": ACTIVE,
+        "phase": "review",
+        "round": 1,
+        "pr": None,
+        "home": "mac-a",
+        "lease_state": "other",
+    }
+    assert rows[PR_OPEN]["pr"] == 42
+    assert rows[PR_OPEN]["lease_state"] is None
+
+
+def test_parse_list_handles_long_ids_and_none_round() -> None:
+    long_id = "2026-11-23-fix-the-cloudwatch-alarms-in-infrastructure"
+    assert len(long_id) > 52
+    text = f"{long_id} escalated  round=None pr=- home=- lease=-\n"
+    (row,) = live.parse_list(text)["rows"]
+    assert row == {
+        "id": long_id,
+        "phase": "escalated",
+        "round": None,
+        "pr": None,
+        "home": None,
+        "lease_state": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "STALE (offline: no route); showing this Mac's cache",
+        "../../etc/passwd review round=1 pr=- home=x lease=-",
+        f"{ELSEWHERE} review round=1 pr=- home=x",
+        f"{ELSEWHERE} review round=1 pr=- home=x lease=-  extra=1",
+        f"{ELSEWHERE} review round=abc pr=- home=x lease=-",
+        f"{ELSEWHERE} review round=1 pr=4x2 home=x lease=-",
+        f"{ELSEWHERE} review round=1 pr=- home=x lease=held",
+        f"{ELSEWHERE} <b>x</b> round=1 pr=- home=x lease=-",
+        f"{ELSEWHERE} review round=1 pr=- home=<img> lease=-",
+        f"{ELSEWHERE} review pr=- round=1 home=x lease=-",
+        "",
+    ],
+)
+def test_parse_list_skips_lines_it_cannot_trust(line: str) -> None:
+    # The bad lines use an id not in LIST_TEXT, so only the shape check can
+    # skip them (not the repeated-id rule).
+    out = live.parse_list(LIST_TEXT + line + "\n")
+    assert [r["id"] for r in out["rows"]] == [ACTIVE, PR_OPEN, ESCALATED, MERGED]
+    assert out["skipped"] == (1 if line else 0)
+
+
+def test_parse_list_keeps_the_first_of_a_repeated_id() -> None:
+    text = LIST_TEXT + _line(ACTIVE, "merged", "9", "9", "x", "-")
+    out = live.parse_list(text)
+    rows = [r for r in out["rows"] if r["id"] == ACTIVE]
+    assert len(rows) == 1 and rows[0]["phase"] == "review"
+    assert out["skipped"] == 1
+
+
+# ----------------------------------------------------------- /api/jobs --
+
+
+def test_jobs_come_live_through_read_only_list(running: Running) -> None:
+    data = running.get("/api/jobs").json()
+    assert data["source"] == "live"
+    assert data["command"]["status"] == "answer"
+    assert data["command"]["as_of"]
+    rows = {r["id"]: r for r in data["rows"]}
+    assert rows[ACTIVE]["live"] is True
+    assert rows[ACTIVE]["lease_state"] == "other"
+    (call,) = _list_calls(running.factory)
+    assert call["read_only"] is True
+    assert call["argv"][1:] == ["--read-only", "list"]
+
+
+def test_live_values_win_over_the_cache(factory: Factory) -> None:
+    factory.set_control(
+        "list",
+        raw=_line(ACTIVE, "approve", "2", "77", "mac-c", "free")
+        + _line(PR_OPEN, "merged", "2", "42", "mac-b", "-"),
+    )
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        a = rows[ACTIVE]
+        assert (a["phase"], a["round"], a["pr"], a["home"]) == ("approve", 2, 77, "mac-c")
+        assert a["lease_state"] == "free"
+        assert a["group"] == "cached" and a["live"] is True
+        # Fields F list does not print stay from the cache.
+        assert a["max_rounds"] == 3 and a["linear"] == "GOO-1001"
+        assert len(a["title"]) == 100
+        assert 240 <= a["cache_age_s"] <= 360
+        assert rows[PR_OPEN]["phase"] == "merged"
+        # A cached job Linear no longer lists keeps its cached values.
+        assert rows[ESCALATED]["live"] is False
+        assert rows[ESCALATED]["phase"] == "escalated"
+
+
+def test_jobs_only_in_linear_are_listed(factory: Factory) -> None:
+    factory.set_control(
+        "list",
+        raw=LIST_TEXT
+        + _line(ELSEWHERE, "build", "1", "-", "mac-b", "remote")
+        + _line(NO_CACHE, "spec", "0", "-", "mini", "-"),
+    )
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        e = rows[ELSEWHERE]
+        assert e["group"] == "live-only" and e["on_disk"] is False
+        assert (e["phase"], e["round"], e["home"], e["lease_state"]) == (
+            "build",
+            1,
+            "mac-b",
+            "remote",
+        )
+        n = rows[NO_CACHE]
+        assert n["group"] == "live-only" and n["on_disk"] is True
+        assert n["phase"] == "spec"
+        assert rows[BROKEN]["group"] == "unreadable"
+        # The detail page still reads files: a job not on this Mac is 404.
+        assert running.get(f"/api/jobs/{ELSEWHERE}").status == 404
+        assert running.get(f"/api/jobs/{NO_CACHE}").status == 200
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"raw": "STALE (offline: no route); showing this Mac's cache\n", "exit": 4},
+        {"raw": "", "stderr": "read-only: list changes state\n", "exit": 2},
+        {"raw": LIST_TEXT, "stderr": "Traceback\n", "exit": 6},
+        {"raw": LIST_TEXT, "exit": 1},
+    ],
+)
+def test_a_failed_list_falls_back_to_the_cache(factory: Factory, spec: dict) -> None:
+    factory.set_control("list", **spec)
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+        assert data["source"] == "cache"
+        assert data["command"]["status"] != "answer"
+        assert data["command"]["exit"] == spec["exit"]
+        rows = {r["id"]: r for r in data["rows"]}
+        assert rows[ACTIVE]["group"] == "cached"
+        assert rows[ACTIVE]["phase"] == "review"
+        assert "live" not in rows[ACTIVE]
+        assert rows[NO_CACHE]["group"] == "no-cache"
+
+
+def test_a_list_timeout_falls_back_to_the_cache(factory: Factory) -> None:
+    factory.set_control("list", raw=LIST_TEXT, sleep=3)
+    r = runner.Runner(factory.root)
+    r._timeouts["list"] = 0.5
+    for running in start(factory, r):
+        data = running.get("/api/jobs").json()
+        assert data["source"] == "cache"
+        assert data["command"]["status"] == "timeout"
+
+
+def test_list_runs_at_most_once_a_minute(factory: Factory, clock: FakeClock) -> None:
+    r = runner.Runner(factory.root, clock=clock)
+    for running in start(factory, r):
+        for t in (0, 1, 30, 59.9):
+            clock.t = 1000 + t
+            running.get("/api/jobs")
+            running.get("/api/jobs?refresh=1")
+        assert len(_list_calls(factory)) == 1
+        clock.t = 1060
+        running.get("/api/jobs?refresh=1")
+        assert len(_list_calls(factory)) == 2
+
+
+def test_other_views_never_run_list(running: Running) -> None:
+    for path in ("/api/verifier", "/api/parallel", f"/api/jobs/{ACTIVE}"):
+        assert running.get(path).status == 200
+    assert _list_calls(running.factory) == []
+
+
+# --------------------------------------------------------------- views --
+
+
+def test_rendered_live_view(factory: Factory, tmp_path: Path) -> None:
+    factory.set_control(
+        "list", raw=LIST_TEXT + _line(ELSEWHERE, "build", "1", "-", "mac-b", "remote")
+    )
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+    out = render("jobs", data, tmp_path)
+    text, html = out["text"], out["html"]
+    assert "Live from Linear" in text
+    assert "Refresh" in text
+    assert "other" in text and "remote" in text
+    assert ELSEWHERE in text and "not on this Mac" in text
+    # No link to a detail page this Mac cannot show.
+    assert f'href="#/jobs/{ELSEWHERE}"' not in html
+    assert f'href="#/jobs/{ACTIVE}"' in html
+    # Every cached fixture job is in the live list.
+    assert "cache only" not in text
+
+
+def test_rendered_cache_only_marker(factory: Factory, tmp_path: Path) -> None:
+    factory.set_control("list", raw=_line(ACTIVE, "review", "1", "-", "mac-a", "other"))
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+    out = render("jobs", data, tmp_path)
+    # PR_OPEN, ESCALATED and MERGED are cached but not in the live list.
+    assert out["text"].count("cache only") == 3
+
+
+def test_rendered_fallback_view(factory: Factory, tmp_path: Path) -> None:
+    factory.set_control(
+        "list", raw="STALE (offline: no route); showing this Mac's cache\n", exit=4
+    )
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+    out = render("jobs", data, tmp_path)
+    text = out["text"]
+    assert "Live from Linear" not in text
+    assert "this Mac's cache" in text
+    assert "exit 4" in text
+    assert "Refresh" in text
+
+
+# ------------------------------------------------- review round fixes --
+
+
+def test_live_none_values_replace_cached_ones(factory: Factory) -> None:
+    factory.set_control(
+        "list", raw=LIST_TEXT.replace("round=2 pr=42", "round=None pr=-")
+    )
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        assert rows[PR_OPEN]["pr"] is None and rows[PR_OPEN]["round"] is None
+        assert rows[PR_OPEN]["pr_url"] is None
+
+
+def test_output_of_an_unknown_shape_is_not_an_answer(factory: Factory) -> None:
+    factory.set_control("list", raw="jobs: 4\nno table here\n", exit=0)
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+        assert data["source"] == "cache"
+        assert data["command"]["error"] == "list output not understood"
+
+
+def test_empty_list_is_an_answer(factory: Factory) -> None:
+    factory.set_control("list", raw="", exit=0)
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+        assert data["source"] == "live"
+        assert all(r.get("live") is not True for r in data["rows"])
+
+
+def test_offline_reason_is_shown_without_paths(factory: Factory, tmp_path: Path) -> None:
+    stale = (
+        "STALE (offline: Linear 401 reading /Users/someone/.config/k\x1b[31m); "
+        "showing this Mac's cache\n"
+    )
+    factory.set_control("list", raw=stale + LIST_TEXT, exit=4)
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+    assert data["source"] == "cache"
+    assert data["command"]["error"] == "offline: Linear 401 reading <path>"
+    text = render("jobs", data, tmp_path)["text"]
+    assert "offline: Linear 401 reading <path>" in text
+    assert "/Users/someone" not in text and "\x1b" not in text
+
+
+def test_unreadable_job_linear_lists_shows_live_values(
+    factory: Factory, tmp_path: Path
+) -> None:
+    factory.set_control(
+        "list", raw=LIST_TEXT + _line(BROKEN, "build", "2", "-", "mac-a", "free")
+    )
+    for running in start(factory):
+        data = running.get("/api/jobs").json()
+    b = {r["id"]: r for r in data["rows"]}[BROKEN]
+    assert b["group"] == "live-only" and b["unreadable"] is True and b["on_disk"] is True
+    assert (b["phase"], b["round"]) == ("build", 2)
+    text = render("jobs", data, tmp_path)["text"]
+    assert "job.json unreadable on this Mac" in text

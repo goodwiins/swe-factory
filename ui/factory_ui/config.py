@@ -12,6 +12,10 @@ FACTORY_ROOT = Path.home() / ".claude" / "factory"
 HOST = "127.0.0.1"
 DEFAULT_PORT = 9417
 
+# Link bases for a job's PR (the helper's GH_REPO) and its Linear issue.
+PR_URL = "https://github.com/goodwiins/NOUS-Research-Assistant/pull/"
+LINEAR_ISSUE_URL = "https://linear.app/goodwiinz/issue/"
+
 # Copied from the helper (VERIFY_DENY_PORTS): local services no test may reach.
 VERIFY_DENY_PORTS = (
     *range(3000, 3011),
@@ -71,4 +75,6 @@ class Policy:
 COMMANDS = {
     "doctor": Policy(ttl=300, min_interval=60, timeout=120, serve_stale=True),
     "budget": Policy(ttl=15, min_interval=10, timeout=10, serve_stale=False),
+    # Reads Linear: at most once a minute, whatever the tabs or clicks.
+    "list": Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True),
 }

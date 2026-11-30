@@ -1,8 +1,9 @@
-"""The only module that starts a process: two fixed helper commands.
+"""The only module that starts a process: three fixed helper commands.
 
-Both are read-only in the helper's code (see README.md, "Allowlist"). The
-command name comes from the server's route table, never from request text,
-and run() refuses any other name before it spawns anything.
+Each runs under the helper's `--read-only` flag, which refuses every write
+(see README.md, "Allowlist"). The command name comes from the server's
+route table, never from request text, and run() refuses any other name
+before it spawns anything.
 """
 
 from __future__ import annotations
@@ -19,12 +20,22 @@ from typing import IO, Any
 
 from . import config
 from .cache import CommandCache
-from .readers import loads
+from .readers import live, loads
 
-_F = str(config.FACTORY_ROOT / "bin" / "factory")
-ALLOWED: dict[str, tuple[str, str]] = {
-    "doctor": (_F, "doctor"),
-    "budget": (_F, "budget"),
+# The arguments after the helper's path. Every one starts with --read-only:
+# the helper then refuses any write, so a command that would change state
+# exits 2 instead.
+ALLOWED: dict[str, tuple[str, ...]] = {
+    "doctor": ("--read-only", "doctor"),
+    "budget": ("--read-only", "budget"),
+    "list": ("--read-only", "list"),
+}
+# The exits that carry an answer. F list exits 4 when Linear is down and it
+# printed this Mac's cache instead: the server reads that cache itself.
+ANSWER_EXITS: dict[str, tuple[int, ...]] = {
+    "doctor": (0, 1),
+    "budget": (0, 1),
+    "list": (0,),
 }
 
 CHILD_ENV_NAMES = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
@@ -32,11 +43,11 @@ SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 TERM_GRACE = 5
 
 
-def argv_for(name: str, root: Path) -> tuple[str, str]:
+def argv_for(name: str, root: Path) -> tuple[str, ...]:
     """The fixed argv of an allowed command, with the helper under `root`."""
     if name not in ALLOWED:
         raise ValueError(f"command not allowed: {name!r}")
-    return (str(root / "bin" / "factory"), ALLOWED[name][1])
+    return (str(root / "bin" / "factory"), *ALLOWED[name])
 
 
 def child_env(name: str, session_id: str | None) -> dict[str, str]:
@@ -53,12 +64,31 @@ def child_env(name: str, session_id: str | None) -> dict[str, str]:
     return env
 
 
-def _status(code: int) -> str:
-    if code in (0, 1):
+def _status(name: str, code: int) -> str:
+    if code in ANSWER_EXITS[name]:
         return "answer"
     if code == 6:
         return "helper bug"
     return "error"
+
+
+def _parse(name: str, text: str) -> dict[str, Any]:
+    """The command's output as a dict. F list prints text lines; the others
+    print one JSON object. Raises ValueError with the reason."""
+    if name == "list":
+        parsed = live.parse_list(text)
+        if not parsed["rows"] and parsed["skipped"]:
+            # Lines, none of the known shape: the format drifted. Not an
+            # answer, so the view falls back to the cache and says why.
+            raise ValueError("list output not understood")
+        return parsed
+    try:
+        data = loads(text)
+    except ValueError:
+        raise ValueError("output is not JSON") from None
+    if not isinstance(data, dict):
+        raise ValueError("output is not a JSON object")
+    return data
 
 
 def run(
@@ -121,16 +151,19 @@ def run(
     if stdout.over:
         out["error"] = "output larger than 1 MB"
         return out
-    try:
-        data = loads(stdout.text())
-    except ValueError:
-        out["error"] = "output is not JSON"
+    if name == "list" and proc.returncode not in ANSWER_EXITS[name]:
+        # Offline (exit 4) the helper says why on its first stdout line,
+        # `STALE (offline: <reason>); ...`; the cache it prints after it is
+        # read from the files by the server instead.
+        out["error"] = live.stale_reason(stdout.text())
         return out
-    if not isinstance(data, dict):
-        out["error"] = "output is not a JSON object"
+    try:
+        data = _parse(name, stdout.text())
+    except ValueError as e:
+        out["error"] = str(e)
         return out
     out["data"] = data
-    out["status"] = _status(proc.returncode)
+    out["status"] = _status(name, proc.returncode)
     return out
 
 

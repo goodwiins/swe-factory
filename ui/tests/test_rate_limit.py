@@ -12,7 +12,7 @@ from factory_ui import config, runner
 
 
 def _runs(factory: Factory, name: str) -> int:
-    return sum(1 for c in factory.calls() if c["argv"][1] == name)
+    return sum(1 for c in factory.calls() if c["name"] == name)
 
 
 def test_doctor_runs_once_per_minute_and_cache_holds(
@@ -124,6 +124,9 @@ def test_policies_match_the_spec() -> None:
     d, b = config.COMMANDS["doctor"], config.COMMANDS["budget"]
     assert (d.ttl, d.min_interval, d.timeout, d.serve_stale) == (300, 60, 120, True)
     assert (b.ttl, b.min_interval, b.timeout) == (15, 10, 10)
+    # F list reads Linear: at most once a minute (the owner's brief).
+    lst = config.COMMANDS["list"]
+    assert (lst.ttl, lst.min_interval, lst.timeout, lst.serve_stale) == (60, 60, 30, True)
 
 
 def test_failures_are_cached(factory: Factory, clock: FakeClock) -> None:
