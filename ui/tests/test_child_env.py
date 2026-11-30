@@ -31,8 +31,8 @@ def test_child_env_has_only_allowed_names(
     for running in start(factory):
         for path in ALL_ROUTES:
             bodies.append(running.get(path).body)
-    calls = {c["argv"][1]: c for c in factory.calls()}
-    assert set(calls) == {"doctor", "budget"}
+    calls = {c["name"]: c for c in factory.calls()}
+    assert set(calls) == {"doctor", "budget", "list"}
     # The macOS loader adds __CF_USER_TEXT_ENCODING to every process.
     platform_added = {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"}
     doctor_env = set(calls["doctor"]["env"]) - platform_added
@@ -42,6 +42,8 @@ def test_child_env_has_only_allowed_names(
     assert budget_env <= BASE_NAMES | {"CLAUDE_CODE_SESSION_ID"}
     assert calls["budget"]["session"] == NEWEST_SESSION
     assert calls["doctor"]["session"] is None
+    assert set(calls["list"]["env"]) - platform_added <= BASE_NAMES
+    assert calls["list"]["session"] is None
     for c in calls.values():
         assert c["stdin_tty"] is False
     for body in bodies:

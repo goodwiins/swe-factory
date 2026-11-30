@@ -3,8 +3,12 @@ table, and no request text ever reaching a path or a command."""
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
+import os
 import re
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -12,11 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from . import config, paths, sources
+from . import config, links, paths, sources
 from .readers import budget, health, jobs, parallel, verifier
 from .runner import Runner
 
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+PKG_DIR = Path(__file__).resolve().parent
+STATIC_DIR = PKG_DIR.parent / "static"
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -49,6 +54,20 @@ def _load_static() -> dict[str, tuple[bytes, str]]:
     return out
 
 
+def code_version(pkg: Path, static: Path) -> str:
+    """12 hex characters naming this server's code: a hash over every .py
+    file of the package and every static file the server serves. An open
+    page compares it on each response and reloads when it changes."""
+    h = hashlib.sha256()
+    files = sorted(pkg.rglob("*.py")) + sorted(
+        p for p in static.iterdir() if p.is_file() and p.suffix in CONTENT_TYPES
+    )
+    for p in files:
+        h.update(str(p.relative_to(p.parent.parent)).encode() + b"\0")
+        h.update(p.read_bytes() + b"\0")
+    return h.hexdigest()[:12]
+
+
 class App:
     """Routes to views. Every view reads under `root` only."""
 
@@ -56,6 +75,7 @@ class App:
         self.root = root
         self.runner = runner or Runner(root)
         self.static = _load_static()
+        self.version = code_version(PKG_DIR, STATIC_DIR)
 
     def route(self, path: str, query: str) -> tuple[int, Any]:
         """(status, body): body is a JSON-able value or (bytes, type)."""
@@ -67,7 +87,7 @@ class App:
             found = self.static.get(m.group(1))
             return (200, found) if found else (404, {"error": "not found"})
         if path == "/api/jobs":
-            return 200, {"rows": sources.jobs_rows(self.root), "now": time.time()}
+            return 200, self.jobs(refresh)
         if path == "/api/verifier":
             return 200, self.verifier()
         if path == "/api/budget":
@@ -81,7 +101,9 @@ class App:
             job = paths.listed_job(self.root, m.group(1))
             if job is None:
                 return 404, {"error": "no such job"}
-            return 200, jobs.job_detail(self.root, job)
+            detail = jobs.job_detail(self.root, job)
+            detail["row"] = links.add(detail["row"])
+            return 200, detail
         m = _ARTIFACT.match(path)
         if m:
             job = paths.listed_job(self.root, m.group(1))
@@ -90,6 +112,23 @@ class App:
             text = jobs.artifact(self.root, job, m.group(2))
             return (200, text) if text else (404, {"error": "not written yet"})
         return 404, {"error": "not found"}
+
+    def jobs(self, refresh: bool) -> dict[str, Any]:
+        """The job.json rows with `F --read-only list` on top; when the list
+        has no answer (Linear down, timeout, helper bug) the files alone, and
+        the command status says why."""
+        res = self.runner.get("list", refresh)
+        data = res.get("data") if res.get("status") == "answer" else None
+        live_rows = data.get("rows") if isinstance(data, dict) else None
+        return {
+            "rows": [
+                links.add(r) for r in sources.jobs_rows(self.root, live_rows=live_rows)
+            ],
+            "now": time.time(),
+            "source": "cache" if live_rows is None else "live",
+            "skipped": data.get("skipped", 0) if live_rows is not None else 0,
+            "command": _command(res),
+        }
 
     def verifier(self) -> dict[str, Any]:
         mode, since = verifier.verify_mode(self.root)
@@ -208,6 +247,7 @@ class Handler(BaseHTTPRequestHandler):
         # Every response, the server's own error pages included.
         for k, v in SECURITY_HEADERS:
             self.send_header(k, v)
+        self.send_header("X-Factory-UI-Version", self.server.app.version)
         super().end_headers()
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -228,10 +268,25 @@ def _printable(text: str) -> str:
 
 class FactoryServer(ThreadingHTTPServer):
     daemon_threads = True
-    # False: SO_REUSEADDR on macOS lets a second server bind a port another
-    # process already holds on 0.0.0.0, so a busy port would not be refused.
-    allow_reuse_address = False
+    # SO_REUSEADDR, so a restart (run.sh --reload) binds at once although the
+    # old server's closed connections still sit in TIME_WAIT. On macOS it
+    # would also let the server bind a port another process holds on
+    # 0.0.0.0, so server_bind first refuses any port where something answers.
+    allow_reuse_address = True
     request_queue_size = 64  # several tabs refreshing at once
+
+    def server_bind(self) -> None:
+        host, port = self.server_address[:2]
+        if port:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.settimeout(0.5)
+            try:
+                answered = probe.connect_ex((host, port)) == 0
+            finally:
+                probe.close()
+            if answered:
+                raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+        super().server_bind()
 
     def __init__(self, port: int, app: App) -> None:
         self.app = app

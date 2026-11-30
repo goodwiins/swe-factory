@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import socket
+import threading
 
 import pytest
-from conftest import ALL_ROUTES, Factory, Running, start
+from conftest import ALL_ROUTES, Factory, Running, raw_request, start
 from factory_ui import __main__ as cli
 from factory_ui import config, server
 
@@ -120,6 +121,21 @@ def test_port_held_on_any_address_is_refused(factory: Factory) -> None:
             server.make_server(factory.root, port).server_close()
     finally:
         busy.close()
+
+
+def test_port_rebinds_at_once_after_a_restart(factory: Factory) -> None:
+    """Connections the old server closed sit in TIME_WAIT; a new server on
+    the same port must still start at once (run.sh --reload)."""
+    srv = server.make_server(factory.root, 0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    for _ in range(3):
+        assert raw_request(port, "/api/parallel").status == 200
+    srv.shutdown()
+    srv.server_close()
+    again = server.make_server(factory.root, port)
+    again.server_close()
 
 
 def test_malformed_request_line_gets_400_with_headers(running: Running) -> None:

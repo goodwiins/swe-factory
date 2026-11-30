@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from conftest import PKG_ROOT, Running
-from factory_ui import paths, sources
+from factory_ui import paths, runner, sources
 from factory_ui.readers import jobs as jobs_reader
 from factory_ui.readers import verifier as verifier_reader
 
@@ -44,7 +44,9 @@ def test_routes_use_only_the_sources(
     def boom(*a: Any, **k: Any) -> Any:
         raise AssertionError("a file reader was called")
 
-    monkeypatch.setattr(sources, "jobs_rows", lambda root: [dict(CANNED_ROW)])
+    monkeypatch.setattr(
+        sources, "jobs_rows", lambda root, **k: [dict(CANNED_ROW)]
+    )
     monkeypatch.setattr(sources, "backtests_block", lambda root: dict(CANNED_BLOCK))
     monkeypatch.setattr(jobs_reader, "read_jobs", boom)
     monkeypatch.setattr(verifier_reader, "count_backtests", boom)
@@ -59,7 +61,7 @@ def test_routes_use_only_the_sources(
     monkeypatch.setattr(paths, "safe_read", spy)
     jobs = running.get("/api/jobs")
     assert jobs.status == 200
-    assert jobs.json()["rows"] == [CANNED_ROW]
+    assert jobs.json()["rows"] == [{**CANNED_ROW, "pr_url": None, "linear_url": None}]
     ver = running.get("/api/verifier")
     assert ver.status == 200
     body = ver.json()
@@ -107,6 +109,9 @@ def test_sources_default_to_the_file_readers(running: Running) -> None:
     assert len(listing["rows"]) == 6 and listing["skipped"] == 2
 
 
-def test_runner_names_no_list_stats_or_show() -> None:
+def test_runner_names_no_stats_or_show() -> None:
+    """`F stats` and `F show` stay unrun; `list` runs only under the
+    helper's --read-only flag."""
     text = (PKG_ROOT / "factory_ui" / "runner.py").read_text()
-    assert not re.search(r'"(list|stats|show)"', text)
+    assert not re.search(r'"(stats|show)"', text)
+    assert runner.ALLOWED["list"] == ("--read-only", "list")
