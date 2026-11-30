@@ -12,22 +12,20 @@ jobs:
   plugin:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         # 3.9 is /usr/bin/python3 on macOS, which the SessionStart hook runs.
+        # uv supplies it: actions/setup-python has no 3.9 for current Ubuntu.
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@v6
       - name: Generated files are current
-        run: python -I scripts/build-plugin --check
+        run: uv run --no-project --python ${{ matrix.python }} python -I scripts/build-plugin --check
       - name: Plugin tests
-        run: |
-          python -m pip install --quiet pytest
-          python -m pytest tests/plugin -q -p no:cacheprovider
+        run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
 
   version-bump:
     if: github.event_name == 'pull_request'
