@@ -52,6 +52,9 @@ def live_dst(source: str) -> str:
     raise SystemExit(f"build-plugin: no install path for {source}")
 
 
+UI_DEV_ONLY = ("ui/tests/",)
+
+
 def mode_of(p: Path) -> int:
     return 0o755 if os.stat(p).st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH) else 0o644
 
@@ -72,11 +75,17 @@ def build_lock() -> dict:
             if row["action"] not in EXPORTED:
                 continue
             files.append(entry(PAYLOAD / row["repo_path"], live_dst(row["source"])))
-    # Only what git tracks under ui/: never a local venv, cache or log.
+    # Only what git tracks under ui/ (never a local venv, cache or log), and
+    # not its tests: the UI never runs them, and a test-only change must not
+    # change the payload.
     out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", "--", "ui"],
                          capture_output=True, check=True).stdout.decode()
     for rel in sorted(filter(None, out.split("\0"))):
+        if rel.startswith(UI_DEV_ONLY):
+            continue
         p = REPO / rel
+        if not p.is_file():
+            raise SystemExit(f"build-plugin: {rel} is tracked but missing: git rm it or restore it")
         files.append(entry(p, ".claude/factory/ui/" + p.relative_to(REPO / "ui").as_posix()))
     version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
     return {"version": version, "files": sorted(files, key=lambda e: e["dst"])}

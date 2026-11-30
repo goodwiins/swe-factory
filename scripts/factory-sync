@@ -320,6 +320,8 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
     orphans = list(p["orphans"])
     done = {"written": 0, "chmod": 0, "removed": 0}
     writes = list(p["write"])
+    forcing: set[str] = set()
+    forced: list[str] = []
     if force:
         by_dst = {e["dst"]: e for e in lock["files"]}
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -332,6 +334,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                 errors[dst] = f"backup failed: {err.strerror or type(err).__name__}"
                 continue
             writes.append(by_dst[dst])
+            forcing.add(dst)
             del conflicts[dst]
     try:
         for e in writes:
@@ -346,6 +349,8 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                 continue
             files[dst] = e["sha256"]
             done["written"] += 1
+            if dst in forcing:
+                forced.append(dst)
         for e in p["chmod"]:
             dst = e["dst"]
             try:
@@ -374,7 +379,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                "conflicts": sorted(conflicts), "errors": dict(sorted(errors.items())),
                "orphans": sorted(orphans), "at": int(time.time())}
         save_state(h, new)
-    return {**done, "conflicts": sorted(conflicts), "errors": errors,
+    return {**done, "forced": sorted(forced), "conflicts": sorted(conflicts), "errors": errors,
             "orphans": sorted(orphans), "version": lock["version"]}
 
 
@@ -509,10 +514,16 @@ def force(paths: list[str]) -> int:
             print("factory-sync: another sync is running", file=sys.stderr)
             return 1
         res = apply(h, lock, lock_sha, payload, force=set(paths))
+    replaced = [p for p in paths if p in res["forced"]]
     left = [p for p in paths if p in res["conflicts"] or p in res["errors"]]
-    print(f"replaced {len(paths) - len(left)}; still not replaced: {', '.join(left) or 'none'}")
-    if any(p not in left for p in paths):
+    other = [p for p in paths if p not in replaced and p not in left]
+    print(f"replaced {len(replaced)}: {', '.join(replaced) or 'none'}")
+    if replaced:
         print("old copies: ~/.claude/factory/.plugin-sync-bak/")
+    if other:
+        print(f"not a conflict, nothing to force: {', '.join(other)}")
+    if left:
+        print(f"still not replaced: {', '.join(left)}")
     return 1 if left else 0
 
 

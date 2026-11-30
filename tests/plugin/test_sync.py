@@ -402,3 +402,12 @@ def test_force_never_writes_through_a_symlink(env, tmp_path: Path) -> None:
     res = run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
     assert res.returncode == 1
     assert outside.read_text() == "outside\n"
+
+
+def test_force_on_a_file_that_is_no_conflict_replaces_nothing(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    res = run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
+    assert res.returncode == 0
+    assert "replaced 0" in res.stdout and "not a conflict" in res.stdout
+    assert not (home / ".claude/factory/.plugin-sync-bak").exists()

@@ -52,6 +52,7 @@ def test_lock_covers_every_exported_file_and_the_ui() -> None:
                  ".claude/factory/ui/run.sh", ".claude/factory/ui/factory_ui/server.py"):
         assert must in dsts
     assert all(d.startswith((".claude/factory/", ".claude/agents/", ".claude/skills/")) for d in dsts)
+    assert not any(d.startswith(".claude/factory/ui/tests/") for d in dsts)
     modes = {e["dst"]: e["mode"] for e in lock["files"]}
     assert modes[".claude/factory/bin/factory"] == 0o755
     assert modes[".claude/factory/ui/run.sh"] == 0o755

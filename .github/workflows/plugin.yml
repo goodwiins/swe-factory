@@ -34,29 +34,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: A changed payload needs a new version
+      - name: A change to what the plugin ships needs a new version
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           python3 -I - <<'EOF'
           import json, os, subprocess, sys
           base = os.environ["BASE"]
-          def at_base(path):
-              r = subprocess.run(["git", "show", f"{base}:{path}"], capture_output=True)
-              return json.loads(r.stdout) if r.returncode == 0 else None
-          old_lock = at_base("payload.lock.json")
-          old_plugin = at_base(".claude-plugin/plugin.json")
-          new_lock = json.load(open("payload.lock.json"))
-          new_plugin = json.load(open(".claude-plugin/plugin.json"))
-          if old_lock is None or old_plugin is None:
-              print("no lock on the base branch: first release")
+          # Claude Code updates an installed plugin only when its version
+          # changes: every file it ships counts, not only the payload.
+          SHIPPED = ("payload.lock.json", "hooks/", "scripts/", "skills/", ".claude-plugin/")
+          r = subprocess.run(["git", "show", f"{base}:.claude-plugin/plugin.json"], capture_output=True)
+          if r.returncode != 0:
+              print("no plugin.json on the base branch: first release")
               sys.exit(0)
-          if old_lock["files"] == new_lock["files"]:
-              print("payload unchanged")
+          old_version = json.loads(r.stdout).get("version")
+          new_version = json.load(open(".claude-plugin/plugin.json")).get("version")
+          names = subprocess.run(["git", "diff", "--name-only", base, "HEAD"],
+                                 capture_output=True, text=True, check=True).stdout.split()
+          changed = [n for n in names if n.startswith(SHIPPED)]
+          if not changed:
+              print("nothing the plugin ships changed")
               sys.exit(0)
-          if old_plugin.get("version") == new_plugin.get("version"):
-              print(f"payload.lock.json changed but .claude-plugin/plugin.json is still "
-                    f"{new_plugin.get('version')}: bump the version, then run scripts/build-plugin")
+          if old_version == new_version:
+              print(f"these shipped files changed but .claude-plugin/plugin.json is still "
+                    f"{new_version}: {', '.join(changed)}. Bump the version, then run "
+                    f"scripts/build-plugin")
               sys.exit(1)
-          print(f"payload changed, version {old_plugin.get('version')} -> {new_plugin.get('version')}")
+          print(f"shipped files changed, version {old_version} -> {new_version}")
           EOF

@@ -4,8 +4,10 @@ Owner steps, once per Mac (mini, then mbp). After the cutover the repo is the
 source of truth: changes land as PRs here and reach `~/.claude` through a
 plugin update, not by copying files into `~/.claude/factory` by hand.
 
-Do it while no factory job is mid-step: the loops (`factory`, `factory-2`,
-`merge`, `review` in herdr) idle between ticks. The helper's state (jobs,
+The loops are paused for the whole cutover (step 1 to step 5): between
+step 2 and step 5 every factory hook is registered twice, once in
+`settings.json` and once by the plugin, so a builder's test gate would run
+twice and send a job back twice for one failure. The helper's state (jobs,
 verify records, usage, modes, owner answers) stays where it is; only code
 files are touched.
 
@@ -18,7 +20,18 @@ files are touched.
   repo (`/usr/bin/python3 export.py --check` says `in sync`). Otherwise the
   sync reports those files as conflicts and leaves them alone.
 
-## 1. Back up
+## 1. Pause the loops, back up
+
+Wait until no factory job is mid-step (the loops `factory`, `factory-2`,
+`merge` and `review` in herdr idle between ticks). Stop the watchdog so it
+does not restart them, then stop the `/loop` in each of those herdr agents
+(interrupt it; leave the agents open):
+
+```bash
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.swe-factory.up.plist
+```
+
+Then back up:
 
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); mkdir -p ~/factory-cutover-$ts
@@ -40,8 +53,9 @@ Optional, for updates on every session start: `/plugin` > Marketplaces >
 swe-factory > enable auto-update. Background updates need a git credential
 that never prompts.
 
-Until step 5 every guard runs twice (once from `settings.json`, once from
-the plugin). That is harmless, only slower.
+Until step 5 every factory hook runs twice (once from `settings.json`,
+once from the plugin). That is why the loops stay paused: start no factory
+job, review or merge loop by hand until step 5 is done.
 
 ## 3. First session: adopt the payload
 
@@ -68,12 +82,17 @@ plugin="$(ls -d ~/.claude/plugins/cache/*/swe-factory/*/ | sort -V | tail -1)"
 
 `~/.claude/skills/swe-factory` and `swe-review` link into `~/claude-shared`.
 The sync never writes through a link. Remove the links themselves (no
-`-r`), then run the sync at once so the skills are never missing:
+`-r`), then run the sync at once so the skills are never missing. The block
+finds the plugin again (this may be a new shell) and removes nothing when
+it cannot:
 
 ```bash
-rm ~/.claude/skills/swe-factory ~/.claude/skills/swe-review
-/usr/bin/python3 -I "${plugin}scripts/factory-sync" --session-start
-/usr/bin/python3 -I "${plugin}scripts/factory-sync" --status
+plugin="$(ls -d ~/.claude/plugins/cache/*/swe-factory/*/ | sort -V | tail -1)"
+test -f "${plugin}scripts/factory-sync" \
+  && rm ~/.claude/skills/swe-factory ~/.claude/skills/swe-review \
+  && /usr/bin/python3 -I "${plugin}scripts/factory-sync" --session-start \
+  && /usr/bin/python3 -I "${plugin}scripts/factory-sync" --status \
+  || echo "stopped: plugin not found or a step failed"
 ```
 
 `--status` must now show 0 conflicts and 0 errors. From now on edit those
@@ -89,7 +108,11 @@ Keep `statusLine`, the `permissions` allow rules and every other hook.
 
 Then check, in a new session: `/hooks` lists each factory hook once, with
 the plugin as its source. Run `~/.claude/factory/bin/factory doctor`, and
-let `factory-up` re-prompt the loops (or restart them).
+start the watchdog again; it re-prompts the loops:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.swe-factory.up.plist
+```
 
 ## Rollback
 
@@ -103,6 +126,8 @@ rm -rf ~/.claude/skills/swe-factory ~/.claude/skills/swe-review
 ln -s ~/claude-shared/skills/swe-factory ~/.claude/skills/swe-factory
 ln -s ~/claude-shared/skills/swe-review ~/.claude/skills/swe-review
 rm -f ~/.claude/factory/.plugin-sync.json ~/.claude/factory/.plugin-sync.lock
+# If the watchdog is still stopped from step 1:
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.swe-factory.up.plist
 ```
 
 Files the plugin added that the backup did not hold (for example
