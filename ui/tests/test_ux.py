@@ -1,0 +1,216 @@
+"""UX of the views: grouping, filters, search, round matrix, relative
+times and page titles. Rendered under node with the DOM harness."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import ACTIVE, ESCALATED, MERGED, PR_OPEN, PKG_ROOT, Running
+from dom import render
+
+NODE = shutil.which("node")
+
+
+def _row(job: str, phase: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "id": job,
+        "group": "cached",
+        "phase": phase,
+        "round": 1,
+        "max_rounds": 3,
+        "pr": kw.pop("pr", None),
+        "home": "mini",
+        "title": kw.pop("title", "title of " + job),
+        "linear": kw.pop("linear", None),
+        "age_s": 60,
+        "cache_age_s": 60,
+        "live": True,
+        "lease_state": None,
+        **kw,
+    }
+
+
+ROWS = [
+    _row("2026-01-01-old-build", "build"),
+    _row("2026-01-05-new-build", "review"),
+    _row("2026-01-02-needs-owner", "escalated", kind="POLICY"),
+    _row("2026-01-03-on-hold", "build", hold="waiting on the owner"),
+    _row("2026-01-04-open-pr", "pr-open", pr=77, linear="GOO-9"),
+    _row("2026-01-06-shipped", "merged", pr=70),
+    _row("2026-01-07-dropped", "abandoned"),
+]
+
+
+def _jobs(tmp_path: Path, ui: dict | None = None, rows: list | None = None) -> dict:
+    data = {"rows": ROWS if rows is None else rows, "source": "live", "command": {}}
+    if ui is not None:
+        data["ui"] = ui
+    return render("jobs", data, tmp_path)
+
+
+# ---------------------------------------------------------------- jobs --
+
+
+def test_jobs_are_grouped_by_what_they_need(tmp_path: Path) -> None:
+    html = _jobs(tmp_path)["html"]
+    heads = [html.index("<h2>" + x) for x in ("Needs you", "In flight", "PR open", "Done")]
+    assert heads == sorted(heads)
+    # The owner's jobs: escalated and on hold, both under "Needs you".
+    needs = html[heads[0] : heads[1]]
+    assert "2026-01-02-needs-owner" in needs and "2026-01-03-on-hold" in needs
+    # Done is folded away by default.
+    assert '<details class="done">' in html
+    assert "Done (2)" in html
+
+
+def test_newest_job_first_in_a_group(tmp_path: Path) -> None:
+    html = _jobs(tmp_path)["html"]
+    assert html.index("2026-01-05-new-build") < html.index("2026-01-01-old-build")
+
+
+def test_filter_chips_carry_counts_and_state(tmp_path: Path) -> None:
+    out = _jobs(tmp_path)
+    for label in ("All 7", "Needs you 2", "In flight 2", "PR open 1", "Done 2"):
+        assert label in out["text"], label
+    assert 'aria-pressed="true"' in out["html"]
+    out = _jobs(tmp_path, {"filter": "pr"})
+    assert "2026-01-04-open-pr" in out["text"]
+    assert "2026-01-01-old-build" not in out["text"]
+    # A single group shows flat, Done included.
+    out = _jobs(tmp_path, {"filter": "done"})
+    assert "2026-01-06-shipped" in out["text"] and "<details" not in out["html"]
+
+
+@pytest.mark.parametrize(
+    ("query", "want"),
+    [
+        ("open-pr", "2026-01-04-open-pr"),
+        ("GOO-9", "2026-01-04-open-pr"),
+        ("#77", "2026-01-04-open-pr"),
+        ("title of 2026-01-05", "2026-01-05-new-build"),
+        ("REVIEW", "2026-01-05-new-build"),
+    ],
+)
+def test_search_matches_id_title_linear_pr_and_phase(
+    tmp_path: Path, query: str, want: str
+) -> None:
+    text = _jobs(tmp_path, {"query": query})["text"]
+    ids = [r["id"] for r in ROWS if r["id"] in text]
+    assert ids == [want]
+
+
+def test_search_box_keeps_its_value_and_has_a_shortcut_hint(tmp_path: Path) -> None:
+    html = _jobs(tmp_path, {"query": "GOO-9"})["html"]
+    assert 'id="job-search"' in html and 'value="GOO-9"' in html
+    assert 'type="search"' in html
+    assert "aria-label" in html
+
+
+def test_no_match_says_so_and_offers_a_clear(tmp_path: Path) -> None:
+    out = _jobs(tmp_path, {"query": "zzz-nothing"})
+    assert "No jobs match" in out["text"] and "zzz-nothing" in out["text"]
+    assert "Clear filter" in out["text"]
+
+
+def test_no_jobs_at_all(tmp_path: Path) -> None:
+    out = _jobs(tmp_path, rows=[])
+    assert "No jobs yet" in out["text"]
+
+
+def test_rendered_fixture_jobs_keep_their_groups(running: Running, tmp_path: Path) -> None:
+    data = running.get("/api/jobs").json()
+    html = render("jobs", data, tmp_path)["html"]
+    assert html.index(ESCALATED) < html.index(ACTIVE) < html.index(PR_OPEN) < html.index(MERGED)
+
+
+# ----------------------------------------------------------------- job --
+
+
+def test_rounds_are_one_matrix_with_mismatches_marked(
+    running: Running, tmp_path: Path
+) -> None:
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    out = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+    html, text = out["html"], out["text"]
+    assert "<th>Round 1</th>" in html
+    assert html.count("<th>Lens</th>") == 1
+    # security: job.json says CHANGES, the file says PASS.
+    assert "mismatch" in text and "file: PASS" in text
+
+
+def test_artifacts_are_grouped_by_round(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+    out = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+    html = out["html"]
+    assert html.index("Job files") < html.index("<h3>Round 1</h3>") < html.index("<h3>Round 2</h3>")
+    round2 = html[html.index("<h3>Round 2</h3>") :]
+    assert "review-code" in round2
+
+
+def test_job_header_reads_as_facts(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+    text = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["text"]
+    assert "round 2 of 3" in text
+    assert "#42" in text
+
+
+def test_job_json_fields_are_folded(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
+    i = html.index("job.json fields")
+    assert html.rfind("<details", 0, i) > html.rfind("</details>", 0, i)
+
+
+# -------------------------------------------------------- times, titles --
+
+
+def test_command_freshness_is_relative(running: Running, tmp_path: Path) -> None:
+    data = running.get("/api/budget").json()
+    text = render("budget", data, tmp_path)["text"]
+    assert "updated" in text and "ago" in text
+    assert "refresh available" in text
+
+
+def test_budget_wake_says_how_long(running: Running, tmp_path: Path) -> None:
+    data = running.get("/api/budget").json()
+    data["answer"] = {"go": False, "why": "x", "wake_at": time.time() + 2 * 86400 + 3600}
+    text = render("budget", data, tmp_path)["text"]
+    assert "in 2d 1h" in text or "in 2d 0h" in text
+
+
+def test_backtest_jobs_link_to_their_page(running: Running, tmp_path: Path) -> None:
+    data = running.get("/api/verifier").json()
+    hrefs = render("verifier", data, tmp_path)["hrefs"]
+    jobs = {r["job"] for r in data["rows"] if r.get("job")}
+    assert jobs and all(f"#/jobs/{j}" in hrefs for j in jobs)
+
+
+def _call(expr: str) -> Any:
+    if NODE is None:
+        pytest.skip("node is not installed")
+    assert NODE is not None
+    script = (
+        "const vm = require('vm'); const fs = require('fs');"
+        "const ctx = {}; ctx.globalThis = ctx; vm.createContext(ctx);"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(PKG_ROOT / 'static' / 'app.js'))}, 'utf8'), ctx);"
+        f"console.log(JSON.stringify(ctx.FactoryUI.{expr}));"
+    )
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_page_titles_name_the_view_and_what_needs_you() -> None:
+    rows = json.dumps(ROWS)
+    assert _call(f"titleFor({{view: 'jobs'}}, {{rows: {rows}}})") == "Jobs (2 need you) · Factory"
+    one = json.dumps(ROWS[2:3])
+    assert _call(f"titleFor({{view: 'jobs'}}, {{rows: {one}}})") == "Jobs (1 needs you) · Factory"
+    assert _call("titleFor({view: 'jobs'}, {rows: []})") == "Jobs · Factory"
+    assert _call("titleFor({view: 'job', id: '2026-01-02-x'}, {})") == "2026-01-02-x · Factory"
+    assert _call("titleFor({view: 'health'}, {})") == "Health · Factory"

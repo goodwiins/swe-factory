@@ -43,7 +43,7 @@ def test_budget_shapes_render_as_answers(
     text = render("budget", data, tmp_path)["text"]
     assert ("GO" if go else "WAIT") in text
     assert out["why"] in text
-    assert "next refresh possible at" in text
+    assert "refresh available" in text
     if not go:
         assert "wake at" in text
 
@@ -100,7 +100,7 @@ def test_doctor_answers_and_problems_first(factory: Factory, tmp_path: Path) -> 
     text = out["text"]
     assert text.index("Problems") < text.index("Leftovers")
     assert "Linear: HTTP 503" in text
-    assert "next refresh possible at" in text
+    assert "refresh available" in text
     assert DOCTOR_OK["host"] in text
 
 

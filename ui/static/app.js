@@ -43,6 +43,13 @@
     return new Date(epoch * 1000).toLocaleString();
   }
 
+  function untilText(epoch) {
+    const left = epoch - Date.now() / 1000;
+    return left > 0 ? "in " + fmtAge(left) : "passed";
+  }
+
+  const JOB_ID = /^[0-9a-z-]+$/;
+
   function compact(v) {
     if (v === null || v === undefined) return "-";
     return typeof v === "object" ? JSON.stringify(v) : String(v);
@@ -88,14 +95,23 @@
     );
   }
 
+  function nowS() {
+    return Date.now() / 1000;
+  }
+
+  // "updated 2m ago · refresh available in 40s"; the exact times sit in
+  // the tooltip.
   function asOf(cmd) {
+    if (!cmd.as_of) return h("p", { class: "asof" }, "not read yet");
+    const now = nowS();
+    const wait = cmd.next_refresh_at ? cmd.next_refresh_at - now : 0;
     return h(
       "p",
-      { class: "asof" },
-      "as of " +
-        fmtTime(cmd.as_of) +
-        ", next refresh possible at " +
-        fmtTime(cmd.next_refresh_at),
+      {
+        class: "asof",
+        title: "read at " + fmtTime(cmd.as_of) + "; next refresh possible at " + fmtTime(cmd.next_refresh_at),
+      },
+      "updated " + fmtAge(now - cmd.as_of) + " ago · refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now"),
     );
   }
 
@@ -112,7 +128,14 @@
 
   function refreshButton(actions) {
     const b = h("button", { type: "button" }, "Refresh");
-    if (actions && actions.refresh) b.addEventListener("click", actions.refresh);
+    if (actions && actions.refresh) {
+      b.addEventListener("click", () => {
+        // The view redraws when the answer lands.
+        b.disabled = true;
+        b.textContent = "Refreshing…";
+        actions.refresh();
+      });
+    }
     return h("div", { class: "controls" }, b);
   }
 
@@ -191,40 +214,160 @@
     ];
   }
 
+  // What a job needs, in the order the list shows it.
+  const BUCKETS = [
+    ["needs", "Needs you"],
+    ["flight", "In flight"],
+    ["pr", "PR open"],
+    ["done", "Done"],
+  ];
+  const DONE_PHASES = ["merged", "closed", "abandoned"];
+
+  function bucketOf(r) {
+    if (DONE_PHASES.includes(r.phase)) return "done";
+    if (r.phase === "escalated" || r.hold) return "needs";
+    if (r.phase === "pr-open") return "pr";
+    return "flight";
+  }
+
+  function listed(rows) {
+    return (rows || []).filter((r) => r.group === "cached" || r.group === "live-only");
+  }
+
+  function needsYou(rows) {
+    return listed(rows).filter((r) => bucketOf(r) === "needs").length;
+  }
+
+  function matches(r, query) {
+    if (!query) return true;
+    const hay = [r.id, r.title, r.linear, r.pr ? "#" + r.pr : "", r.phase, r.home, r.kind, r.hold]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(query.toLowerCase());
+  }
+
+  function jobsTable(rows, isLive) {
+    return table(
+      ["Job", "Phase", "Round", "PR", "Home", "Age", "Linear", isLive ? "Lease" : "Lease (from cache)", "Cache age"],
+      rows.map((r) => [
+        jobCell(r, isLive),
+        h(
+          "div",
+          null,
+          badge(r.phase),
+          r.phase === "escalated" && r.kind ? " " + r.kind : null,
+          r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+        ),
+        dash(r.round) + "/" + dash(r.max_rounds),
+        prLink(r),
+        dash(r.home),
+        fmtAge(r.age_s),
+        linearLink(r),
+        leaseCell(r),
+        fmtAge(r.cache_age_s),
+      ]),
+    );
+  }
+
+  function jobsFilterBar(ui, counts, total, actions) {
+    const chip = (key, label, n) => {
+      const b = h(
+        "button",
+        { type: "button", class: "chip", "aria-pressed": ui.filter === key ? "true" : "false" },
+        label,
+        " ",
+        h("span", { class: "count" }, String(n)),
+      );
+      if (actions.filter) b.addEventListener("click", () => actions.filter(key));
+      return b;
+    };
+    const search = h("input", {
+      type: "search",
+      id: "job-search",
+      value: ui.query,
+      placeholder: "Search jobs (press /)",
+      title: "Matches id, title, Linear id, #PR, phase, home and hold",
+      "aria-label": "Search jobs",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    if (actions.query) {
+      search.addEventListener("input", () => actions.query(search.value));
+      search.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && search.value) {
+          e.preventDefault();
+          actions.query("");
+        }
+      });
+    }
+    return h(
+      "div",
+      { class: "filters", role: "group", "aria-label": "Filter jobs" },
+      chip("all", "All", total),
+      BUCKETS.map(([k, label]) => chip(k, label, counts[k])),
+      search,
+    );
+  }
+
   function jobsView(data) {
     const rows = data.rows || [];
     const isLive = data.source === "live";
-    const shown = rows.filter((r) => r.group === "cached" || r.group === "live-only");
+    const actions = data.actions || {};
+    const ui = { filter: "all", query: "", doneOpen: false, ...(data.ui || {}) };
+    const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
     const cmd = data.command || {};
+
+    // Newest first: a job id starts with its date.
+    const found = all.filter((r) => matches(r, ui.query)).sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const groups = {};
+    for (const [k] of BUCKETS) groups[k] = [];
+    for (const r of found) groups[bucketOf(r)].push(r);
+    const counts = {};
+    for (const [k] of BUCKETS) counts[k] = groups[k].length;
+    const visible = ui.filter === "all" ? found : groups[ui.filter] || [];
+
+    let body;
+    if (!all.length) {
+      body = h("p", { class: "empty" }, "No jobs yet.");
+    } else if (!visible.length) {
+      const label = (BUCKETS.find(([k]) => k === ui.filter) || [])[1];
+      const clear = h("button", { type: "button" }, "Clear filter");
+      if (actions.clear) clear.addEventListener("click", actions.clear);
+      body = h(
+        "p",
+        { class: "empty" },
+        "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (label ? " in " + label : "") + ". ",
+        clear,
+      );
+    } else if (ui.filter !== "all") {
+      body = jobsTable(visible, isLive);
+    } else {
+      body = BUCKETS.filter(([k]) => groups[k].length).map(([k, label]) => {
+        const heading = h("h2", null, label + " (" + groups[k].length + ")");
+        if (k !== "done") return h("div", { class: "group" }, heading, jobsTable(groups[k], isLive));
+        // Finished jobs stay folded unless asked for or searched.
+        const d = h(
+          "details",
+          { class: "done", open: ui.doneOpen || Boolean(ui.query) },
+          h("summary", null, heading),
+          jobsTable(groups[k], isLive),
+        );
+        if (actions.doneOpen) d.addEventListener("toggle", () => actions.doneOpen(d.open));
+        return d;
+      });
+    }
+
     return h(
       "section",
       null,
       h("h1", null, "Jobs"),
       jobsSource(data),
-      cmd.as_of ? asOf(cmd) : null,
-      refreshButton(data.actions),
-      table(
-        ["Job", "Phase", "Round", "PR", "Home", "Age", "Linear", isLive ? "Lease" : "Lease (from cache)", "Cache age"],
-        shown.map((r) => [
-          jobCell(r, isLive),
-          h(
-            "div",
-            null,
-            badge(r.phase),
-            r.phase === "escalated" && r.kind ? " " + r.kind : null,
-            r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
-          ),
-          dash(r.round) + "/" + dash(r.max_rounds),
-          prLink(r),
-          dash(r.home),
-          fmtAge(r.age_s),
-          linearLink(r),
-          leaseCell(r),
-          fmtAge(r.cache_age_s),
-        ]),
-      ),
+      h("div", { class: "toolbar" }, cmd.as_of ? asOf(cmd) : null, refreshButton(data.actions)),
+      all.length ? jobsFilterBar(ui, counts, found.length, actions) : null,
+      body,
       noCache.length
         ? [
             h("h2", null, "Jobs not in cache"),
@@ -240,19 +383,19 @@
     );
   }
 
-  function verifyLine(v) {
+  function verifyLine(v, round) {
     if (!v) return null;
     return h(
       "p",
       null,
-      "Verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): ",
+      "Round " + round + " verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): ",
       badge(v.verdict),
       " why: " + dash(v.why) + ", mode: " + dash(v.mode) + ", diff-finding: " + (v.diff_finding ? "yes " : "no"),
       v.diff_finding ? h("span", { class: "badge v-warn" }, "diff-finding") : null,
     );
   }
 
-  function artifactBlock(a, data) {
+  function artifactBlock(a, data, label) {
     const actions = data.actions || {};
     const open = (data.open || []).includes(a.key);
     const raw = (data.raw || []).includes(a.key);
@@ -261,7 +404,7 @@
       return h(
         "div",
         { class: "artifact" },
-        h("strong", null, a.key),
+        h("strong", null, label),
         h("span", { class: "missing" }, " not written yet"),
       );
     }
@@ -273,64 +416,107 @@
         ? [h("div", { class: "controls" }, toggle), raw ? root.FactoryRender.raw(loaded.text) : root.FactoryRender.markdown(loaded.text)]
         : h("p", { class: "note" }, "loading");
     }
-    const details = h("details", { class: "artifact", open: open }, h("summary", null, a.key), body);
+    const details = h("details", { class: "artifact", open: open }, h("summary", null, label), body);
     if (actions.open) {
       details.addEventListener("toggle", () => actions.open(a.key, details.open));
     }
     return details;
   }
 
+  // The job's facts in one line: phase, round, PR, Linear, home, ages.
+  function jobFacts(r) {
+    const items = [
+      [badge(r.phase), r.phase === "escalated" && r.kind ? " " + r.kind : null],
+      "round " + dash(r.round) + " of " + dash(r.max_rounds),
+      r.pr ? ["PR ", prLink(r)] : "no PR",
+      r.linear ? linearLink(r) : null,
+      r.home ? "home " + r.home : null,
+      r.age_s !== null && r.age_s !== undefined ? "started " + fmtAge(r.age_s) + " ago" : null,
+      r.cache_age_s !== null && r.cache_age_s !== undefined ? "cache " + fmtAge(r.cache_age_s) + " old" : null,
+    ].filter(Boolean);
+    const out = [];
+    items.forEach((x, i) => {
+      if (i) out.push(h("span", { class: "sep", "aria-hidden": "true" }, "·"));
+      out.push(h("span", null, x));
+    });
+    return [h("p", { class: "facts" }, out), r.hold ? h("p", { class: "hold" }, "hold: " + r.hold) : null];
+  }
+
+  // One row per lens, one column per round. A cell shows what job.json
+  // recorded; the file's line 1 shows only where it differs.
+  function roundsMatrix(rounds) {
+    const lenses = [];
+    for (const rd of rounds) for (const x of rd.reviews) if (!lenses.includes(x.lens)) lenses.push(x.lens);
+    lenses.sort();
+    const cell = (rd, lens) => {
+      const x = rd.reviews.find((y) => y.lens === lens);
+      if (!x) return "";
+      if (x.mismatch) {
+        return h(
+          "span",
+          { class: "cell" },
+          badge(x.state),
+          " ",
+          h("span", { class: "badge v-warn" }, "mismatch"),
+          h("span", { class: "note" }, " file: " + x.file),
+        );
+      }
+      if (x.state) return badge(x.state);
+      if (x.file) return h("span", { class: "cell" }, badge(x.file), h("span", { class: "note" }, " (file only)"));
+      return "-";
+    };
+    return [
+      lenses.length
+        ? table(
+            ["Lens", ...rounds.map((rd) => "Round " + rd.round)],
+            lenses.map((lens) => [lens, ...rounds.map((rd) => cell(rd, lens))]),
+          )
+        : null,
+      rounds.map((rd) => verifyLine(rd.verify, rd.round)),
+    ];
+  }
+
+  function artifactGroups(artifacts, data) {
+    const groups = [["Job files", []]];
+    for (const a of artifacts) {
+      const m = /^round-([0-9]+)\/(.+)$/.exec(a.key);
+      const name = m ? "Round " + m[1] : "Job files";
+      let g = groups.find(([n]) => n === name);
+      if (!g) groups.push((g = [name, []]));
+      g[1].push(artifactBlock(a, data, m ? m[2] : a.key));
+    }
+    return groups.filter(([, items]) => items.length).map(([name, items]) => h("div", { class: "group" }, h("h3", null, name), items));
+  }
+
   function jobView(data) {
     const d = data.detail;
     const r = d.row || {};
-    return h(
-      "section",
-      null,
-      h("p", null, h("a", { href: "#/jobs" }, "All jobs")),
-      h("h1", null, d.id),
-      r.title ? h("p", { class: "title" }, r.title) : null,
-      r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
-      r.group === "no-cache" ? h("p", { class: "note" }, "not in cache") : null,
-      r.group === "cached"
-        ? h(
-            "p",
-            null,
-            badge(r.phase),
-            " round " + dash(r.round) + "/" + dash(r.max_rounds) + ", PR ",
-            prLink(r),
-            ", home " + dash(r.home) + ", age " + fmtAge(r.age_s) + ", ",
-            linearLink(r),
-            ", cache age " + fmtAge(r.cache_age_s),
-          )
-        : null,
-      h("h2", null, "Rounds"),
-      d.rounds.length
-        ? d.rounds.map((rd) =>
-            h(
-              "div",
-              null,
-              h("h3", null, "Round " + rd.round),
-              table(
-                ["Lens", "Recorded (job.json)", "File line 1", ""],
-                rd.reviews.map((x) => [
-                  x.lens,
-                  x.state ? badge(x.state) : "-",
-                  x.file ? badge(x.file) : "-",
-                  x.mismatch ? h("span", { class: "badge v-warn" }, "mismatch") : "",
-                ]),
-              ),
-              verifyLine(rd.verify),
-            ),
-          )
-        : h("p", { class: "note" }, "no rounds yet"),
-      h("h2", null, "Artifacts"),
-      d.artifacts.map((a) => artifactBlock(a, data)),
-      h("h2", null, "job.json summary"),
+    const actions = data.actions || {};
+    const fields = h(
+      "details",
+      { class: "fold", open: Boolean(data.fieldsOpen) },
+      h("summary", null, "job.json fields"),
       h("p", { class: "note" }, "write_token, lease.session and docs are not shown."),
       h("h3", null, "This Mac's fields"),
       keyValues(d.summary.local),
       h("h3", null, "Cache (cache_at " + fmtTime(d.summary.cache_at) + ")"),
       keyValues(d.summary.cache),
+    );
+    if (actions.fields) fields.addEventListener("toggle", () => actions.fields(fields.open));
+    return h(
+      "section",
+      null,
+      h("p", { class: "crumb" }, h("a", { href: "#/jobs" }, "← All jobs")),
+      h("h1", null, d.id),
+      r.title ? h("p", { class: "title lead" }, r.title) : null,
+      r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
+      r.group === "no-cache" ? h("p", { class: "note" }, "not in cache") : null,
+      r.group === "cached" ? jobFacts(r) : null,
+      h("h2", null, "Rounds"),
+      d.rounds.length ? roundsMatrix(d.rounds) : h("p", { class: "note" }, "no rounds yet"),
+      h("h2", null, "Artifacts"),
+      artifactGroups(d.artifacts, data),
+      fields,
     );
   }
 
@@ -375,7 +561,7 @@
       table(
         ["Job", "Verdict", "Why", "Flags", "Expect", "Match", "Owner verdict", "Owner note", "At", "Proof"],
         (data.rows || []).map((r) => [
-          dash(r.job),
+          typeof r.job === "string" && JOB_ID.test(r.job) ? h("a", { href: "#/jobs/" + r.job }, r.job) : dash(r.job),
           badge(r.verdict),
           dash(r.why),
           flagsCell(r),
@@ -430,7 +616,7 @@
         ? [
             h("p", { class: "go" }, h("span", { class: "badge " + (a.go ? "v-pass" : "v-changes") }, a.go ? "GO" : "WAIT")),
             h("p", null, "why: " + dash(a.why)),
-            a.wake_at ? h("p", null, "wake at " + fmtTime(a.wake_at)) : null,
+            a.wake_at ? h("p", null, "wake at " + fmtTime(a.wake_at) + " (" + untilText(a.wake_at) + ")") : null,
             h("p", null, "reading: " + dash(a.reading) + (a.stale ? " (stale)" : "")),
             a.limits_error ? h("p", { class: "error" }, a.limits_error) : null,
           ]
@@ -561,7 +747,29 @@
     ["health", "Health"],
     ["parallel", "Parallel"],
   ];
-  const state = { route: null, job: null, seq: 0 };
+  const state = {
+    route: null,
+    job: null,
+    seq: 0,
+    jobs: null, // the last /api/jobs answer, redrawn on filter and search
+    jobsUi: { filter: "all", query: "", doneOpen: false },
+    fieldsOpen: false,
+  };
+
+  function titleFor(route, data) {
+    if (!route) return "Factory";
+    if (route.view === "job") return route.id + " · Factory";
+    if (route.view === "jobs") {
+      const n = needsYou((data && data.rows) || []);
+      return "Jobs" + (n ? " (" + n + (n === 1 ? " needs" : " need") + " you)" : "") + " · Factory";
+    }
+    const nav = NAV.find(([k]) => k === route.view);
+    return (nav ? nav[1] : route.view) + " · Factory";
+  }
+
+  function setTitle(data) {
+    root.document.title = titleFor(state.route, data);
+  }
 
   function parseRoute(hash) {
     const m = /^#\/(jobs|verifier|budget|health|parallel)(?:\/([0-9a-z-]+))?$/.exec(hash || "");
@@ -593,8 +801,20 @@
     });
   }
 
+  // A redraw keeps the focused field (by id) and its caret, so a refresh
+  // never steals the search box from the user.
   function mount(node) {
-    root.document.getElementById("app").replaceChildren(node);
+    const doc = root.document;
+    const active = doc.activeElement;
+    const keep = active && active.id ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
+    doc.getElementById("app").replaceChildren(node);
+    if (!keep) return;
+    const again = doc.getElementById(keep.id);
+    if (!again || typeof again.focus !== "function") return;
+    again.focus();
+    if (typeof keep.start === "number" && typeof again.setSelectionRange === "function") {
+      again.setSelectionRange(keep.start, keep.end);
+    }
   }
 
   function showError(message) {
@@ -608,8 +828,40 @@
     );
   }
 
+  function jobsActions() {
+    const ui = state.jobsUi;
+    return {
+      refresh: () => load(true),
+      filter(key) {
+        ui.filter = ui.filter === key && key !== "all" ? "all" : key;
+        drawJobs();
+      },
+      query(q) {
+        ui.query = q;
+        drawJobs();
+      },
+      clear() {
+        ui.filter = "all";
+        ui.query = "";
+        drawJobs();
+      },
+      doneOpen(open) {
+        ui.doneOpen = open;
+      },
+    };
+  }
+
+  function drawJobs() {
+    if (!state.jobs || !state.route || state.route.view !== "jobs") return;
+    mount(views.jobs({ ...state.jobs, ui: { ...state.jobsUi }, actions: jobsActions() }));
+    setTitle(state.jobs);
+  }
+
   function jobActions() {
     return {
+      fields(open) {
+        state.fieldsOpen = open;
+      },
       open(key, isOpen) {
         const ui = state.job;
         if (!ui || ui.open.has(key) === isOpen) return;
@@ -644,9 +896,11 @@
         texts: ui.texts,
         open: [...ui.open],
         raw: [...ui.raw],
+        fieldsOpen: state.fieldsOpen,
         actions: jobActions(),
       }),
     );
+    setTitle(null);
   }
 
   function loadArtifact(key) {
@@ -691,8 +945,13 @@
         const data = res.body;
         const view = Object.hasOwn(views, route.view) ? views[route.view] : null;
         if (typeof view !== "function") return showError("not found");
+        if (route.view === "jobs") {
+          state.jobs = data;
+          return drawJobs();
+        }
         data.actions = { refresh: () => load(true) };
         mount(view(data));
+        setTitle(data);
       })
       .catch(() => {
         if (seq === state.seq) showError("could not reach the server");
@@ -707,13 +966,33 @@
       root.location.hash = "#/jobs";
       return;
     }
+    const moved = !state.route || state.route.view !== route.view || state.route.id !== route.id;
     state.route = route;
     renderNav();
+    if (moved) {
+      // Back on Jobs: show the last list at once while it reloads.
+      if (route.view === "jobs" && state.jobs) drawJobs();
+      else {
+        mount(h("p", { class: "note loading" }, "Loading…"));
+        setTitle(null);
+      }
+    }
     load(false);
   }
 
   function start() {
     root.addEventListener("hashchange", onHash);
+    // "/" jumps to the job search, as in most list tools.
+    root.document.addEventListener("keydown", (e) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      const box = root.document.getElementById("job-search");
+      if (!box) return;
+      e.preventDefault();
+      box.focus();
+      box.select();
+    });
     onHash();
     root.setInterval(() => {
       if (root.document.visibilityState !== "visible" || !state.route) return;
@@ -721,7 +1000,7 @@
     }, FILE_REFRESH_MS);
   }
 
-  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, _state: state, _drawJob: drawJob, _load: load };
+  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, titleFor, _state: state, _drawJob: drawJob, _load: load };
   if (root.location && root.document.readyState) {
     if (root.document.readyState === "loading") {
       root.document.addEventListener("DOMContentLoaded", start);
