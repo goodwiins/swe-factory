@@ -101,6 +101,12 @@ def main() -> int:
     if check:
         for p in stale:
             print(f"stale: {p.relative_to(REPO)} (run scripts/build-plugin)")
+            if p == LOCK and p.exists():
+                old = {e["dst"]: e for e in json.loads(p.read_text()).get("files", [])}
+                new = {e["dst"]: e for e in json.loads(outputs[LOCK])["files"]}
+                for dst in sorted(set(old) | set(new)):
+                    if old.get(dst) != new.get(dst):
+                        print(f"  {dst}: {old.get(dst)} -> {new.get(dst)}")
         return 1 if stale else 0
     for p, text in outputs.items():
         p.parent.mkdir(parents=True, exist_ok=True)
