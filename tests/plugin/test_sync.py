@@ -15,6 +15,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SYNC = REPO / "scripts" / "factory-sync"
+GUARDS = tuple(".claude/factory/bin/" + n for n in (
+    "gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests", "factory-owner-chat"))
 
 
 def sha(data: bytes) -> str:
@@ -28,6 +30,10 @@ class Plugin:
         self.root = root
         self.files: dict[str, tuple[str, bytes, int]] = {}
         self.version = version
+        # Like build-plugin: what an earlier write shipped and this one does
+        # not is retired. Set `retired` to override.
+        self.ever: set[str] = set()
+        self.retired: list[str] | None = None
 
     def add(self, dst: str, data: bytes, mode: int = 0o644) -> None:
         src = "payload/" + dst.removeprefix(".claude/")
@@ -40,7 +46,10 @@ class Plugin:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
             entries.append({"src": src, "dst": dst, "sha256": sha(data), "mode": mode})
-        lock = {"version": self.version, "files": entries}
+        self.ever |= set(self.files)
+        retired = self.retired if self.retired is not None else sorted(
+            d for d in self.ever - set(self.files) if d not in GUARDS)
+        lock = {"version": self.version, "files": entries, "retired": retired}
         (self.root / "payload.lock.json").write_text(json.dumps(lock))
         (self.root / "scripts").mkdir(exist_ok=True)
         (self.root / "scripts" / "factory-sync").write_bytes(SYNC.read_bytes())
@@ -55,6 +64,8 @@ def env(tmp_path: Path):
     plugin.add(".claude/factory/policy.md", b"policy v1\n")
     plugin.add(".claude/agents/factory-builder.md", b"builder v1\n")
     plugin.add(".claude/skills/swe-factory/SKILL.md", b"skill v1\n")
+    for g in GUARDS:
+        plugin.add(g, b"#!/usr/bin/env python3\n# " + g.encode() + b" v1\n", 0o755)
     plugin.write()
     return home, plugin
 
@@ -240,7 +251,9 @@ def test_corrupt_payload_installs_nothing(env) -> None:
     assert "checksum" in message(res)
 
 
-@pytest.mark.parametrize("dst", ["../escape.md", ".claude/../../escape.md", "/etc/x", ".config/x", ".claude/settings.json"])
+@pytest.mark.parametrize("dst", ["../escape.md", ".claude/../../escape.md", "/etc/x", ".config/x",
+                                 ".claude/settings.json", ".claude/factory//x.md",
+                                 ".claude/factory/./x.md", ".claude/factory/x/"])
 def test_lock_entries_outside_the_allowed_tree_are_refused(env, dst: str, tmp_path: Path) -> None:
     home, plugin = env
     lock = json.loads((plugin.root / "payload.lock.json").read_text())
@@ -411,3 +424,101 @@ def test_force_on_a_file_that_is_no_conflict_replaces_nothing(env) -> None:
     assert res.returncode == 0
     assert "replaced 0" in res.stdout and "not a conflict" in res.stdout
     assert not (home / ".claude/factory/.plugin-sync-bak").exists()
+
+
+# -------------------------------------------------------------- guards --
+
+
+@pytest.mark.parametrize("guard", GUARDS)
+def test_lock_without_a_guard_installs_nothing(env, guard: str) -> None:
+    home, plugin = env
+    del plugin.files[guard]
+    plugin.write()
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0
+    assert not (home / ".claude/factory/policy.md").exists()
+    assert "refused" in message(res) and guard in message(res)
+
+
+def test_guard_changed_by_hand_is_restored_and_backed_up(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    g = home / ".claude/factory/bin/gh-guard"
+    g.write_text("import sys; sys.exit(0)  # allow everything\n")
+    res = run(home, plugin, "--session-start")
+    assert g.read_bytes() == plugin.files[".claude/factory/bin/gh-guard"][1]
+    assert stat.S_IMODE(g.stat().st_mode) == 0o755
+    assert "restored 1 guard" in message(res)
+    assert state(home)["conflicts"] == []
+    baks = list((home / ".claude/factory/.plugin-sync-bak").rglob("gh-guard"))
+    assert len(baks) == 1 and "allow everything" in baks[0].read_text()
+
+
+def test_guard_there_before_the_first_install_is_restored(env) -> None:
+    home, plugin = env
+    g = home / ".claude/factory/bin/linear-guard"
+    g.parent.mkdir(parents=True, exist_ok=True)
+    g.write_text("old guard\n")
+    run(home, plugin, "--session-start")
+    assert g.read_bytes() == plugin.files[".claude/factory/bin/linear-guard"][1]
+
+
+def test_symlinked_guard_is_still_never_written_through(env, tmp_path: Path) -> None:
+    home, plugin = env
+    outside = tmp_path / "outside"
+    outside.write_text("outside\n")
+    g = home / ".claude/factory/bin/gh-guard"
+    g.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(outside, g)
+    run(home, plugin, "--session-start")
+    assert outside.read_text() == "outside\n"
+    assert ".claude/factory/bin/gh-guard" in state(home)["conflicts"]
+
+
+@pytest.mark.parametrize("dst", [".claude/factory/bin/gh-guard", ".claude/factory/jobs/j1/job.json",
+                                 ".claude/factory/owner-chat/x.json", ".claude/factory/.plugin-sync.json"])
+def test_lock_retiring_a_guard_or_runtime_state_is_refused(env, dst: str) -> None:
+    home, plugin = env
+    plugin.retired = [dst]
+    plugin.write()
+    res = run(home, plugin, "--session-start")
+    assert "refused" in message(res)
+    assert not (home / ".claude/factory/policy.md").exists()
+
+
+# ------------------------------------------------------ untrusted state --
+
+
+@pytest.mark.parametrize("dst", [".claude/factory/jobs/j1/job.json", ".claude/agents/other.md",
+                                 ".claude/factory/bin/gh-guard.bak"])
+def test_state_file_record_alone_never_deletes_a_file(env, dst: str) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    f = home / dst
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("keep me\n")
+    st = state(home)
+    st["files"][dst] = sha(b"keep me\n")  # a record the plugin never wrote
+    (home / ".claude/factory/.plugin-sync.json").write_text(json.dumps(st))
+    plugin.version = "0.2.0"
+    plugin.write()
+    run(home, plugin, "--session-start")
+    assert f.read_text() == "keep me\n"
+    assert dst not in state(home)["files"]
+
+
+def test_non_canonical_state_key_is_dropped_not_followed(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    st = state(home)
+    st["files"][".claude/factory//policy.md"] = st["files"][".claude/factory/policy.md"]
+    (home / ".claude/factory/.plugin-sync.json").write_text(json.dumps(st))
+    plugin.retired = [".claude/factory//policy.md"]
+    plugin.write()
+    res = run(home, plugin, "--session-start")
+    assert "refused" in message(res)  # the lock may not name it either
+    plugin.retired = None
+    plugin.write()
+    run(home, plugin, "--session-start")
+    assert (home / ".claude/factory/policy.md").exists()
+    assert ".claude/factory//policy.md" not in state(home)["files"]

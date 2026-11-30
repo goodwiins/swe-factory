@@ -40,7 +40,44 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     src = json.loads((REPO / "payload" / "settings" / "factory-hooks.json").read_text())["hooks"]
     for event, entries in src.items():
         for e in entries:
+            cmds = " ".join(k["command"] for k in e["hooks"])
+            if "gh-guard" in cmds or "linear-guard" in cmds:
+                continue  # rewritten by build-plugin; checked below
             assert e in hooks[event]
+    # Every guard and gate is wired, and the write guards fail closed: they
+    # run isolated, with the plugin's own copy when ~/.claude has none.
+    text = json.dumps(hooks)
+    for name in ("gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests",
+                 "factory-owner-chat"):
+        assert f"$HOME/.claude/factory/bin/{name}" in text, name
+    guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
+              if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
+    assert len(guards) == 3
+    for cmd in guards:
+        assert '/usr/bin/python3 -I "$f"' in cmd
+        assert '|| f="${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/' in cmd
+        # No fail-open branch for a missing guard, no PATH python3.
+        assert '[ -f "$f" ] || exit 0' not in cmd and "cat >/dev/null" not in cmd
+        assert " python3 " not in cmd
+
+
+def test_real_lock_installs_cleanly_into_an_empty_home(tmp_path: Path) -> None:
+    # The shipped lock through the shipped sync: nothing refused, no
+    # conflict, no error, every file in place.
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
+    res = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--session-start"],
+                         capture_output=True, text=True, env=env, timeout=120,
+                         stdin=subprocess.DEVNULL)
+    assert res.returncode == 0, res.stderr
+    msg = json.loads(res.stdout)["systemMessage"]
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    assert f"({len(lock['files'])} file(s))" in msg, msg
+    assert "differ" not in msg and "could not" not in msg and "refused" not in msg, msg
+    st = json.loads((home / ".claude/factory/.plugin-sync.json").read_text())
+    assert st["conflicts"] == [] and st["errors"] == {}
+    assert len(st["files"]) == len(lock["files"])
 
 
 def test_lock_covers_every_exported_file_and_the_ui() -> None:
@@ -65,3 +102,15 @@ def test_lock_covers_every_exported_file_and_the_ui() -> None:
         assert parts[2] not in state_dirs, d
         if len(parts) == 3:  # a file directly in ~/.claude/factory/
             assert not d.endswith((".jsonl", ".mode", ".lock", ".json")) or d.endswith("xreview-schema.json"), d
+
+
+def test_export_refuses_once_the_plugin_manages_the_live_files(tmp_path: Path) -> None:
+    (tmp_path / ".claude" / "factory").mkdir(parents=True)
+    (tmp_path / ".claude" / "factory" / ".plugin-sync.json").write_text("{}")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    res = subprocess.run([sys.executable, "-I", str(REPO / "export.py")],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 2 and "repo is the source" in res.stderr
+    res = subprocess.run([sys.executable, "-I", str(REPO / "export.py"), "--check"],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert "repo is the source" not in res.stderr

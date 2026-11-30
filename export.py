@@ -27,6 +27,11 @@ File modes follow the live file. A repo file under factory/, docs/, agents/,
 skills/ or settings/ that the manifest no longer lists moves to
 .export-trash/<timestamp>/ (ignored by git). Nothing is deleted.
 
+After the plugin cutover (CUTOVER.md) the repo is the source and the
+plugin installs the live files: once ~/.claude/factory/.plugin-sync.json
+exists, a plain export would copy live files back over the repo, so it
+refuses. --check still runs (it reports where live and repo differ).
+
 Python 3.9 standard library only. The script only reads the live folders.
 """
 import argparse
@@ -290,6 +295,11 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true",
                     help="change nothing; exit 1 when the repo differs from live")
     args = ap.parse_args(argv)
+    if not args.check and live("~/.claude/factory/.plugin-sync.json").exists():
+        print("export: the swe-factory plugin manages the live files on this Mac "
+              "(~/.claude/factory/.plugin-sync.json exists), so the repo is the source: "
+              "change the repo, not the live copy. --check still works.", file=sys.stderr)
+        return 2
     try:
         rows = read_manifest()
     except (ManifestError, KeyError) as e:

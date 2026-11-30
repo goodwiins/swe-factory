@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$HOME/.claude/factory/bin/gh-guard\"; if [ -f \"$f\" ]; then python3 \"$f\"; else cat >/dev/null; fi",
+            "command": "f=\"$HOME/.claude/factory/bin/gh-guard\"; [ -f \"$f\" ] || f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; /usr/bin/python3 -I \"$f\"",
             "timeout": 10,
             "statusMessage": "Checking factory PR write"
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"$HOME/.claude/factory/bin/gh-guard\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | python3 \"$f\"",
+            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"$HOME/.claude/factory/bin/gh-guard\"; [ -f \"$f\" ] || f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\"",
             "timeout": 10,
             "statusMessage": "Checking owner-chat and transcript write"
           }
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"$HOME/.claude/factory/bin/linear-guard\"; if [ -f \"$f\" ]; then python3 \"$f\"; else cat >/dev/null; exit 0; fi",
+            "command": "f=\"$HOME/.claude/factory/bin/linear-guard\"; [ -f \"$f\" ] || f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/linear-guard\"; /usr/bin/python3 -I \"$f\"",
             "timeout": 10,
             "statusMessage": "Checking Linear write"
           }

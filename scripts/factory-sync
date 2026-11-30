@@ -21,8 +21,15 @@ Rules:
   the last sync wrote (its hash is in .plugin-sync.json). A file that
   differs any other way was changed by hand: it is left alone and reported
   as a conflict at every session start until the owner resolves it.
-- A file the plugin no longer ships is removed when it still holds what the
-  last sync wrote; changed by hand, it is kept and reported as an orphan.
+- The guards and gates (REQUIRED) must be in the lock, or nothing is
+  installed. A guard that differs from the plugin is not a conflict: it is
+  backed up and replaced, because a guard that lets everything through must
+  not survive a session start.
+- A file the plugin no longer ships is removed only when the lock lists it
+  under "retired" (build-plugin carries that list from lock to lock) and it
+  still holds what the last sync wrote; changed by hand, it is kept and
+  reported as an orphan. The state file alone never causes a delete, and the
+  guards and runtime state (PROTECTED) are never deleted.
 - One file that cannot be written (permissions, a folder in its place) is
   reported as an error; the others still install and the state is saved.
 - --force backs up each file it replaces under
@@ -31,8 +38,9 @@ Rules:
 - Nothing is written through a symlink: a symlinked target or folder below
   ~/.claude is a conflict. The check runs again right before each write.
 - Every payload file must match its lock checksum, and every destination
-  must be under ~/.claude/factory/, ~/.claude/agents/ or ~/.claude/skills/;
-  otherwise nothing at all is installed.
+  must be a canonical relative path under ~/.claude/factory/,
+  ~/.claude/agents/ or ~/.claude/skills/; otherwise nothing at all is
+  installed.
 - Writes are atomic (temp file in the same folder, then rename), one sync
   at a time (flock).
 - In hook mode the script always exits 0: it never blocks a session. It
@@ -60,6 +68,14 @@ LOCK_FILE = PLUGIN / "payload.lock.json"
 ALLOWED_ROOTS = (".claude/factory/", ".claude/agents/", ".claude/skills/")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 WAIT_SECONDS = 30
+# The write guards and the builder gates. A lock without one of them is
+# refused; one changed by hand is restored (the old copy backed up); none is
+# ever removed as an orphan.
+REQUIRED = tuple(".claude/factory/bin/" + n for n in (
+    "gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests", "factory-owner-chat"))
+# Runtime state the sync never removes, whatever the lock or state file say.
+PROTECTED = (".claude/factory/jobs/", ".claude/factory/owner-chat/", ".claude/factory/verify",
+             ".claude/factory/usage/", ".claude/factory/.plugin-sync")
 
 
 class Refused(Exception):
@@ -98,6 +114,12 @@ def load_lock() -> tuple[dict, str]:
         lock = json.loads(raw)
     except (OSError, ValueError) as e:
         raise Refused(f"payload.lock.json unreadable ({type(e).__name__})") from None
+    validate_lock(lock)
+    return lock, sha_bytes(raw)
+
+
+def validate_lock(lock: object) -> None:
+    """Refuse a lock the sync must not act on (build-plugin runs this too)."""
     if not isinstance(lock, dict) or not isinstance(lock.get("files"), list):
         raise Refused("payload.lock.json has no file list")
     version = lock.get("version")
@@ -109,21 +131,42 @@ def load_lock() -> tuple[dict, str]:
         if e["dst"] in seen:
             raise Refused(f"refused: {e['dst']} listed twice")
         seen.add(e["dst"])
-    return lock, sha_bytes(raw)
+    missing = [d for d in REQUIRED if d not in seen]
+    if missing:
+        raise Refused(f"refused: the lock leaves out the guard(s) {', '.join(missing)}")
+    retired = lock.setdefault("retired", [])
+    if not isinstance(retired, list):
+        raise Refused("refused: retired is not a list")
+    for dst in retired:
+        check_path("retired", dst)
+        if dst in seen or not removable(dst):
+            raise Refused(f"refused: retired {dst} is shipped, a guard or runtime state")
+
+
+def check_path(name: str, value: object) -> None:
+    """A relative, canonical POSIX path (no '..', './', '//' or trailing
+    '/'); a destination must also be under an allowed root."""
+    if not isinstance(value, str) or not value:
+        raise Refused(f"refused: an entry has no {name}")
+    p = PurePosixPath(value)
+    if (p.is_absolute() or ".." in p.parts or str(p) != value or "\\" in value
+            or "\0" in value):
+        raise Refused(f"refused: {name} {value!r}")
+    if name != "src" and not value.startswith(ALLOWED_ROOTS):
+        raise Refused(f"refused: {value} is outside {', '.join(ALLOWED_ROOTS)}")
+
+
+def removable(dst: str) -> bool:
+    """May the sync ever delete this path? Never a guard or runtime state."""
+    return dst not in REQUIRED and not dst.startswith(PROTECTED)
 
 
 def check_entry(e: object) -> None:
     if not isinstance(e, dict):
         raise Refused("refused: a lock entry is not an object")
     src, dst, digest, mode = e.get("src"), e.get("dst"), e.get("sha256"), e.get("mode")
-    for name, value in (("src", src), ("dst", dst)):
-        if not isinstance(value, str) or not value:
-            raise Refused(f"refused: an entry has no {name}")
-        p = PurePosixPath(value)
-        if p.is_absolute() or ".." in p.parts or "\\" in value or "\0" in value:
-            raise Refused(f"refused: {name} {value!r}")
-    if not dst.startswith(ALLOWED_ROOTS):
-        raise Refused(f"refused: {dst} is outside {', '.join(ALLOWED_ROOTS)}")
+    check_path("src", src)
+    check_path("dst", dst)
     if not isinstance(digest, str) or not SHA_RE.fullmatch(digest):
         raise Refused(f"refused: {dst} has no sha256")
     if isinstance(mode, bool) or not isinstance(mode, int) or not 0 <= mode <= 0o777:
@@ -232,10 +275,11 @@ def symlink_on_path(h: Path, dst: str) -> bool:
 
 def safe_record(dst: object) -> bool:
     """A state-file key the sync may act on (the state file is not trusted)."""
-    if not isinstance(dst, str) or not dst.startswith(ALLOWED_ROOTS):
+    try:
+        check_path("dst", dst)
+    except Refused:
         return False
-    p = PurePosixPath(dst)
-    return not p.is_absolute() and ".." not in p.parts and "\\" not in dst and "\0" not in dst
+    return True
 
 
 def look(h: Path, dst: str) -> tuple[str, str | None, int | None]:
@@ -254,7 +298,7 @@ def look(h: Path, dst: str) -> tuple[str, str | None, int | None]:
 def plan(h: Path, lock: dict, st: dict) -> dict:
     """What a sync would do, without changing anything."""
     out = {"write": [], "chmod": [], "ok": {}, "conflicts": {}, "errors": {},
-           "remove": [], "drop": [], "orphans": []}
+           "remove": [], "drop": [], "orphans": [], "restore": []}
     recorded = st.get("files", {})
     for e in lock["files"]:
         dst = e["dst"]
@@ -273,13 +317,21 @@ def plan(h: Path, lock: dict, st: dict) -> dict:
                 out["chmod"].append(e)
         elif kind == "missing" or recorded.get(dst) == cur:
             out["write"].append(e)
+        elif dst in REQUIRED:
+            # A guard that differs could let a write through: put the
+            # plugin's copy back and keep the old one as a backup.
+            out["restore"].append(e)
         else:
             out["conflicts"][dst] = "changed by hand, or not written by this plugin"
     shipped = {e["dst"] for e in lock["files"]}
+    retired = set(lock.get("retired", []))
     for dst, was in sorted(recorded.items()):
         if dst in shipped:
             continue
-        if not safe_record(dst):
+        # The state file is not trusted: only a path the lock itself says
+        # the plugin stopped shipping is ever deleted. Any other record is
+        # forgotten and its file left alone.
+        if not safe_record(dst) or dst not in retired or not removable(dst):
             out["drop"].append(dst)
             continue
         try:
@@ -297,7 +349,7 @@ def plan(h: Path, lock: dict, st: dict) -> dict:
 
 
 def busy(p: dict) -> bool:
-    return bool(p["write"] or p["chmod"] or p["remove"] or p["drop"])
+    return bool(p["write"] or p["chmod"] or p["remove"] or p["drop"] or p["restore"])
 
 
 def backup(h: Path, dst: str, stamp: str) -> None:
@@ -322,9 +374,19 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
     writes = list(p["write"])
     forcing: set[str] = set()
     forced: list[str] = []
+    restoring: set[str] = set()
+    restored: list[str] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for e in p["restore"]:
+        try:
+            backup(h, e["dst"], stamp)
+        except OSError as err:
+            errors[e["dst"]] = f"guard differs; backup failed: {err.strerror or type(err).__name__}"
+            continue
+        writes.append(e)
+        restoring.add(e["dst"])
     if force:
         by_dst = {e["dst"]: e for e in lock["files"]}
-        stamp = time.strftime("%Y%m%d-%H%M%S")
         for dst in sorted(force & set(conflicts)):
             if symlink_on_path(h, dst):
                 continue  # never write through a link, even when forced
@@ -351,6 +413,8 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
             done["written"] += 1
             if dst in forcing:
                 forced.append(dst)
+            if dst in restoring:
+                restored.append(dst)
         for e in p["chmod"]:
             dst = e["dst"]
             try:
@@ -379,7 +443,8 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                "conflicts": sorted(conflicts), "errors": dict(sorted(errors.items())),
                "orphans": sorted(orphans), "at": int(time.time())}
         save_state(h, new)
-    return {**done, "forced": sorted(forced), "conflicts": sorted(conflicts), "errors": errors,
+    return {**done, "forced": sorted(forced), "restored": sorted(restored),
+            "conflicts": sorted(conflicts), "errors": errors,
             "orphans": sorted(orphans), "version": lock["version"]}
 
 
@@ -412,6 +477,10 @@ def report(res: dict) -> list[str]:
         parts.append(f"installed {res['version']} ({res['written']} file(s))")
     if res.get("chmod"):
         parts.append(f"fixed the mode of {res['chmod']} file(s)")
+    if res.get("restored"):
+        parts.append(f"restored {len(res['restored'])} guard(s) that differed from the plugin "
+                     f"(old copies under ~/.claude/factory/.plugin-sync-bak/): "
+                     f"{listing(res['restored'])}")
     if res.get("removed"):
         parts.append(f"removed {res['removed']} file(s) the plugin no longer ships")
     if res["conflicts"]:
@@ -475,6 +544,11 @@ def status() -> int:
     print(f"plugin version:    {lock['version']} ({len(lock['files'])} files)")
     print(f"installed version: {st.get('version') or '-'}")
     print(f"to install:        {len(p['write'])}  (mode fixes: {len(p['chmod'])}, to remove: {len(p['remove'])})")
+    if p["restore"]:
+        print(f"guards to restore: {len(p['restore'])}  (they differ from the plugin; the next "
+              f"sync backs them up and puts the plugin's copy back)")
+        for e in p["restore"]:
+            print(f"  {e['dst']}")
     print(f"conflicts:         {len(p['conflicts'])}")
     for dst, why in sorted(p["conflicts"].items()):
         print(f"  {dst}  ({why})")

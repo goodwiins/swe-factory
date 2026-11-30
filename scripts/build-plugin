@@ -7,6 +7,10 @@
 payload.lock.json lists every file factory-sync installs: the MANIFEST.tsv
 rows that are exported (copy, redact, scrub), each at its live path, plus
 ui/ under ~/.claude/factory/ui/. Each entry has the file's sha256 and mode.
+"retired" lists what earlier locks shipped and this one does not: the only
+paths factory-sync may delete. It is carried from the current
+payload.lock.json, so never hand-edit or delete that file. The new lock is
+checked with factory-sync's own rules before it is written.
 
 hooks/hooks.json is the factory's hook entries (payload/settings/
 factory-hooks.json, the same entries the tests check) with the plugin's
@@ -17,8 +21,11 @@ Python 3.9 standard library only.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import stat
@@ -88,12 +95,78 @@ def build_lock() -> dict:
             raise SystemExit(f"build-plugin: {rel} is tracked but missing: git rm it or restore it")
         files.append(entry(p, ".claude/factory/ui/" + p.relative_to(REPO / "ui").as_posix()))
     version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
-    return {"version": version, "files": sorted(files, key=lambda e: e["dst"])}
+    lock = {"version": version, "files": sorted(files, key=lambda e: e["dst"])}
+    lock["retired"] = retired(lock)
+    validate(lock)
+    return lock
+
+
+def sync_module():
+    """scripts/factory-sync, loaded as a module (it has no .py suffix)."""
+    path = str(REPO / "scripts" / "factory-sync")
+    loader = importlib.machinery.SourceFileLoader("factory_sync", path)
+    spec = importlib.util.spec_from_loader("factory_sync", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def retired(lock: dict) -> list:
+    """Every path an earlier lock shipped that this one does not, except what
+    the sync must never delete (guards, runtime state)."""
+    try:
+        old = json.loads(LOCK.read_text())
+    except FileNotFoundError:
+        old = {}
+    shipped = {e["dst"] for e in lock["files"]}
+    was = set(old.get("retired", [])) | {e["dst"] for e in old.get("files", [])}
+    sync = sync_module()
+    return sorted(d for d in was - shipped if sync.removable(d))
+
+
+def validate(lock: dict) -> None:
+    sync = sync_module()
+    try:
+        sync.validate_lock(copy.deepcopy(lock))
+    except sync.Refused as e:
+        raise SystemExit(f"build-plugin: factory-sync would refuse this lock: {e}") from None
+
+
+# The live settings.json runs the write guards with a bare `python3` (a
+# PYTHONPATH can then shadow the stdlib and make a guard allow everything)
+# and lets the call through when the guard script is missing. In the plugin
+# they run isolated (`/usr/bin/python3 -I`) and fall back to the plugin's own
+# copy, so a missing ~/.claude copy blocks nothing silently: with both
+# missing, python3 exits 2 and the tool call is blocked. Each rewrite must
+# match exactly once, or the build stops.
+PLUGIN_GUARD = '"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/'
+GUARD_REWRITES = [
+    ('f="$HOME/.claude/factory/bin/gh-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; fi',
+     'f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || f=' + PLUGIN_GUARD + 'gh-guard"; '
+     '/usr/bin/python3 -I "$f"'),
+    ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"',
+     'f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || f=' + PLUGIN_GUARD + 'gh-guard"; '
+     'printf "%s" "$input" | /usr/bin/python3 -I "$f"'),
+    ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; exit 0; fi',
+     'f="$HOME/.claude/factory/bin/linear-guard"; [ -f "$f" ] || f=' + PLUGIN_GUARD + 'linear-guard"; '
+     '/usr/bin/python3 -I "$f"'),
+]
+
+
+def harden_guards(hooks: dict) -> dict:
+    text = json.dumps(hooks)
+    for old, new in GUARD_REWRITES:
+        o, n = json.dumps(old)[1:-1], json.dumps(new)[1:-1]
+        if text.count(o) != 1:
+            raise SystemExit(f"build-plugin: guard hook not found exactly once "
+                             f"(the source hook changed; update GUARD_REWRITES): {old[:60]}...")
+        text = text.replace(o, n)
+    return json.loads(text)
 
 
 def build_hooks() -> dict:
     src = json.loads((PAYLOAD / "settings" / "factory-hooks.json").read_text())
-    hooks = dict(src["hooks"])
+    hooks = harden_guards(dict(src["hooks"]))
     hooks["SessionStart"] = [SYNC_HOOK] + list(hooks.get("SessionStart", []))
     return {"description": "SWE factory: payload sync, PR/Linear write guards, builder test gates",
             "hooks": hooks}
@@ -116,6 +189,9 @@ def main() -> int:
                 for dst in sorted(set(old) | set(new)):
                     if old.get(dst) != new.get(dst):
                         print(f"  {dst}: {old.get(dst)} -> {new.get(dst)}")
+                was, now = json.loads(p.read_text()).get("retired"), json.loads(outputs[LOCK])["retired"]
+                if was != now:
+                    print(f"  retired: {was} -> {now}")
         return 1 if stale else 0
     for p, text in outputs.items():
         p.parent.mkdir(parents=True, exist_ok=True)
