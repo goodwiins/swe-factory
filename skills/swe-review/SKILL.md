@@ -35,8 +35,15 @@ an owner's answer is only a comment that starts with `Owner:`, and this loop
 never starts a comment with it. The repo is public, so on GitHub the author
 must also be the repo owner: anyone can comment on a PR. Never read answers by
 hand: `F answers <id>` applies both rules and collects only comments made
-after the question. Never use raw `gh pr comment`: `F pr-comment` runs the
-privacy scan (a hook blocks raw comments on factory PRs).
+after the question. The owner may also answer in a factory session's chat
+(`owner: <job id> <answer>`, or an AskUserQuestion carrying the marker `F
+ask-marker <job id>` prints): `F answers` on that Mac checks the answer against the session
+transcript and posts it to Linear as an `Owner:` comment, so this loop sees it
+as one. Never write under `~/.claude/factory/owner-chat/` or a transcript
+under `~/.claude/projects/` (hooks refuse it). Never use raw `gh pr
+comment`: `F pr-comment` runs the privacy scan (a hook blocks raw comments on factory PRs).
+This loop runs unattended: it never calls AskUserQuestion, and never writes
+`answers.md` itself (`F answers` does).
 
 `F` is `~/.claude/factory/bin/factory`. Job state lives in Linear (one
 attachment per job on its issue), so `F show`, `F list`, `F pr-review` and
@@ -48,7 +55,8 @@ decision in its Linear documents (`F show` → `docs`). Repo:
 
 **Home Mac.** `F show` prints `"here": true` when the job's home is this Mac.
 Rework runs only there: `F reopen`, `F answers` and escalations (sections 3,
-5 and 6) act only on jobs with `"here": true`. For a job homed elsewhere,
+5 and 6) act only on jobs with `"here": true`, except `F answers` for a job
+`F chat-pending` lists (section 6), which runs on any Mac. For a job homed elsewhere,
 report what it needs under "Stale" (`#<pr>: <what>; the review loop on <home>
 does it`) and leave it. Its home Mac's loop sees the same PR state.
 
@@ -82,7 +90,7 @@ set one (below); only the owner clears it.
 | PR | Linear should be | Action |
 |---|---|---|
 | merged | Done | Set Done; comment `Review loop: merged in #<n>.` |
-| closed, not merged | Todo | Set Todo; comment `Review loop: #<n> closed without merging; back to Todo.` |
+| closed, not merged | Todo | Set Todo; comment `Review loop: #<n> closed without merging; back to Todo.` A factory PR whose job has `ci_refresh` with `"reopened": false` and no `ended` in `F show`, and whose `closedAt` (`gh pr view <n> --json closedAt`) is no later than 900 seconds after `ci_refresh.at` (an epoch second), was closed by `F ci-refresh` and is reopened by it, or by `F gc --apply` when that reopen failed: treat it as open. A later close is someone's own: this row as usual. |
 | open, factory job `escalated`, kind POLICY or DEFECT | Todo | Set Todo if it is In Review or In Progress. Keep every label as it is (never add or remove `factory-escalated` here). Comment once `Review loop: #<n>'s factory job is escalated; back to Todo, where the factory resumes it once the factory-escalated label is gone.` |
 | open, factory job `escalated`, kind SENSITIVE or none | (leave) | The human does that work; the factory never resumes it. |
 | open, anything else | In Review | Set In Review if it is not. |
@@ -108,7 +116,20 @@ once per change. Never touch Canceled or Duplicate issues.
 Read each open PR with `gh pr view <n> --repo goodwiins/NOUS-Research-Assistant
 --json statusCheckRollup,mergeable,mergeStateStatus,headRefOid`. Judge a run by
 `.status` (`COMPLETED` / `IN_PROGRESS` / `QUEUED`); only a COMPLETED run with
-conclusion `FAILURE` or `TIMED_OUT` failed.
+conclusion `FAILURE` or `TIMED_OUT` failed. For a factory PR whose job has
+`ci_refresh` in `F show` (`F ci-refresh` closed and reopened it so its CI
+tests today's develop), judge only the newest `pull_request` run, and ignore
+a CANCELLED run: the reopen cancels the run in progress. In
+`statusCheckRollup` that means: skip every entry whose `workflowName` is
+`Test Pipeline` and whose `detailsUrl` names a run (`/actions/runs/<id>/`)
+with an id at or below `ci_refresh.run` in `F show` (the run the refresh
+replaced; run ids only grow). Key on the run id, never on a time: the
+cancelled run's `Release Gate` starts after the cancel (it `needs` every
+job and runs `if: always()`), so its `startedAt` is after `ci_refresh.at`
+and it reads `FAILURE`. Such an entry is never a failed check and never
+sends the job back. A check of the new run that has not started yet is
+not there: the CI is still running. Without `ci_refresh` this reads as
+before.
 
 A **factory PR** has a `factory/*` head branch and a job in `F list`. Act on
 it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`.
@@ -126,7 +147,8 @@ the next pass.
    the merge loop never pushes to factory branches, so the fix comes from
    here. Write `<job folder>/rework-note.md`: `Merge conflict with develop on
    <short head>.`, the conflicting files (`git merge-tree --write-tree
-   origin/develop <head>` after `git fetch origin develop`), and the line
+   origin/develop <head>` after `git fetch origin develop`; a git fetch that
+   fails on a lock: wait 5 seconds and run it once more), and the line
    `Merge origin/develop into the job branch and resolve the conflicts.` Add
    any failed checks from step 3 to the same note. Then `F reopen <id> --to
    build --note <job folder>/rework-note.md`, and comment once on the PR with
@@ -191,8 +213,9 @@ Every `F reopen` exit 1 takes exactly one of these branches:
 3. On the Linear issue: add the label `factory-escalated`, set the state to
    **Todo** (section 2 keeps it there), and comment `Review loop: #<pr>
    escalated: <why>. Answer in a comment that starts with "Owner:" (or say
-   nothing, for a plain retry), then remove the factory-escalated label; the
-   factory resumes the job.`
+   nothing, for a plain retry), then remove the factory-escalated label, or
+   answer in the factory chat: owner: <job id> <answer>; the factory resumes
+   the job.`
 4. Report it under "Needs your decision".
 
 The factory loop finds the issue in Todo once the label is gone (`F
@@ -445,6 +468,17 @@ through the factory like any other issue.
 
 ## 6. Owner answers and screenshots
 
+**Owner answers from chat.** First run `F chat-pending`: it lists the jobs
+waiting on the owner (escalated POLICY or DEFECT, or a `[needs decision]`
+PR) that have owner answers from chat on this Mac not yet posted. For each
+job it lists, run `F answers <id>`, whatever its home: it checks each
+answer against its session transcript, posts the accepted ones to Linear as
+`Owner:` comments and takes `factory-escalated` off, so the steps below (and
+the factory loop, and the job's home Mac) see an answered question. Report
+answers it rejected (`chat.rejected`, with the reasons) under "Needs your
+decision". Exit 1: nothing waits. Exit 4: end the pass, as for any `F`
+exit 4.
+
 **Answered decisions.** For each open `[needs decision]` factory PR (job
 `pr-open`, `"here": true`, no `hold`, `decision.md` line 1 `ESCALATE`): if its
 Linear issue no longer carries `factory-escalated`, the owner may have
@@ -459,13 +493,23 @@ answered. Run `F answers <id>`:
   the approver reads). The factory re-runs the approver with the answer; on
   APPROVE the merge loop can merge. A refusal follows "Reopen refusals"
   (section 3).
+  One exception, for a PR from "Rules the owner delegated" in policy.md
+  (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
+  when the answer picks an option other than the one built, asks to rework
+  the cross-model findings, or you cannot tell, run `F reopen <id> --to
+  build --note <job folder>/answers.md` instead; the factory loop rebuilds
+  it (one round past the cap, once per job).
 - exit 1 (no answer after the question): re-add the label and comment
   `Review loop: no reply starting with "Owner:" found on #<pr> or this issue
   after the question; still waiting. Answer in a comment that starts with
-  "Owner:", then remove the label.`
+  "Owner:", then remove the label, or answer in the factory chat: owner:
+  <job id> <answer>.`
 - exit 2 (no question on record: no recorded ask, no PR and no job creation
   time): report `#<pr>: no question on record` under "Stale".
 - exit 4: end the pass, as for any `F` exit 4.
+- exit 5 (it wrote `answers.md`, but a concurrent write kept the record a
+  job built on a rule the owner delegated needs): no reopen this pass; the
+  next pass runs `F answers` again.
 
 A job asked before the helper recorded the ask time is counted from the PR's
 creation (else the job's): the output then carries `"asked_from":
@@ -498,7 +542,7 @@ Write `~/.claude/factory/review-digest.md` (overwrite each pass) and print it:
 ```markdown
 # Review digest <date time>
 ## Needs your decision
-<factory PRs titled [needs decision] or whose job decision is ESCALATE: PR, issue, one line from "For the human">
+<factory PRs titled [needs decision] or whose job decision is ESCALATE: PR, issue, job id, one line from "For the human"; answer with an `Owner:` comment on the issue, or in the factory chat: `owner: <job id> <answer>`>
 <each pr-open job whose verify_runs.<round>.verdict is INCONCLUSIVE and whose verify_ok is not waived:<PR head>: "#<pr>: not reproduced (<reason>); waive from your terminal (F set <id> verify_ok=waived), or answer with steps">
 <each pr-open job whose verify_runs.<round> is a PASS with flags holding diff-finding and whose verify_ok is not waived:<PR head>: "#<pr>: verifier diff-finding; read round-<N>/review-verify.md, then waive from your terminal (F set <id> verify_ok=waived) or send it back">
 ## CI failing
@@ -509,7 +553,10 @@ bisect also the culprit PR ("factory PR" when it is one), or "bisect
 inconclusive: <why>">
 ## Stale
 <open PRs not updated for 48h, drafts older than 3 days, issues with no PR,
-held jobs, refused reopens, work waiting on the other Mac, helper errors>
+held jobs, refused reopens, work waiting on the other Mac, helper errors;
+jobs parked as waiting (`blocked` with `waits_on` in `F show`) for over 24 h,
+each as `<id> waits on <holder> since <time>; wake it on <home> with
+/swe-factory resume <id>`>
 ## Synced
 <state changes made this pass>
 ```

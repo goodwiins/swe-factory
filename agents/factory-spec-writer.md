@@ -55,6 +55,15 @@ a command to run, a page and what it should show, or a file that should contain
 something. The builder tests against this list and the approver checks it, so
 every item must be checkable by someone who only has the repo.
 
+## Files
+Every file this job will change, create or delete. One per line, in
+backticks, relative to the repo root. A folder (ending in `/`, at least
+three segments deep) only for new files whose names are not known yet.
+- `backend/src/api/threads/threads.py`
+- `backend/tests/api/threads/` new test file
+- `backend/alembic/versions/` new revision
+- `backend/openapi.json` generated
+
 ## Verification
 Kind: bug | behaviour | none
 Reproducible: yes | no (<needs-live-service | timing-or-load | no-existing-surface | no-runner>)
@@ -81,7 +90,8 @@ None of them may be a decision the policy reserves for the owner.
 ## Decisions needed
 Owner decisions this job needs before it is built, or `None.`:
 1. **<the question, answerable with yes/no or a pick>** Rule <P1-P7>. Why the
-   plan needs it. Options, with the one you recommend first.
+   plan needs it. Options, each labelled (a), (b), ...; mark the one you
+   recommend `(a, recommended)`.
 
 ## Decisions made
 Only with owner answers: each decision the owner made, quoted, and the rule it
@@ -107,9 +117,21 @@ covers.
 - Predict the policy. For each POLICY rule (P1-P7) the planned change will fire,
   as the policy defines firing, add one item under `## Decisions needed`. The
   factory then asks the owner before building, which costs far less than
-  building first. Fold related triggers into one question. Don't list a rule
+  building first, except for rules the owner delegated (next bullet), where
+  it builds your recommended option and asks on the draft PR. Fold related triggers into one question. Don't list a rule
   that only fires on comment-only or docs-only edits, and don't ask about
   choices that follow an existing pattern: those are Assumptions.
+- Name exactly one recommended option in every item under `## Decisions
+  needed` (`(a, recommended)`, or `(recommended)` after it), cite the item's
+  own rule in it, and write the Requirements and
+  Acceptance criteria for the recommended options. When every item cites
+  only rules the owner delegated (policy.md, "Rules the owner delegated":
+  today P1 and P3), the factory builds those options without waiting and the
+  owner decides on the draft PR, so the spec must already describe that
+  build. Keep each item a numbered list item from its first line, with
+  every other line indented under an item; a `Decisions needed` section with
+  prose, a heading or a question outside its items is always asked first,
+  and so is one that names any other rule id or the word sensitive.
 - If the work cannot be done without a SENSITIVE change (S1-S3), say so as the
   only item under `## Decisions needed`, with rule S1, S2 or S3.
 - With owner answers, move each answered decision to `## Decisions made`,
@@ -119,6 +141,21 @@ covers.
 - If the diff will touch rendered frontend source (pages, components, styles),
   add an acceptance criterion for before/after screenshots of each affected
   state, saved in the job folder as described in the builder's instructions.
+- In `## Files`, list what the job changes, not what it reads. Files to read
+  stay in `## Context`.
+- Include tests, docs, and the files a tool rewrites:
+  `backend/openapi.json` and `frontend/src/types/generated/api.d.ts` when an
+  endpoint, a parameter or a schema changes; `pnpm-lock.yaml` with any
+  `package.json`; the folder entry `backend/alembic/versions/` when a model
+  changes (never a guessed revision file name: Alembic names the file);
+  each requirements file it changes, by its full name
+  (`backend/requirements.txt`, `backend/requirements-test.txt`), when a
+  Python dependency changes; never a pattern;
+  `frontend/quality-baseline.json` when lint warnings will change.
+- No wildcards in `## Files`, and one path per line. A folder entry ends in
+  `/` and is for new files only.
+- When the job cannot be scoped to a list (a repo-wide rename), write the
+  top folders. The job then runs alone.
 
 ### The Verification section
 

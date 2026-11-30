@@ -89,12 +89,6 @@ REDACT = {
     "factory/tests/test_factory.py": [
         ("real session id", SESSION_ID, _fake_session),
     ],
-    "factory/tests/test_verify_s2.py": [
-        ("scratch default for FACTORY_LIVE_TMP", _LIVE_TMP, _live_tmp),
-    ],
-    "factory/tests/test_verify_s5.py": [
-        ("scratch default for FACTORY_LIVE_TMP_S5", _LIVE_TMP, _live_tmp),
-    ],
     "factory/tests/test_verify_s4.py": [
         ("home path in FRONTEND_SRC",
          re.compile(r'^FRONTEND_SRC = Path\("%s/development/RAG_system"\)$'

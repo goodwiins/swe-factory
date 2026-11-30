@@ -112,7 +112,12 @@ def jobs(tmp_path, monkeypatch):
     for name, rel in (("VERIFY_DIR", "verify"), ("VERIFY_PRIV", "verify-private"),
                       ("VERIFY_LIB", "lib"), ("VERIFY_MODE_FILE", "verify.mode"),
                       ("VERIFY_BACKTEST", "verify-backtest.jsonl"),
-                      ("VERIFY_TIKTOKEN_CACHE", "cache/tiktoken")):
+                      ("VERIFY_TIKTOKEN_CACHE", "cache/tiktoken"),
+                      # Parallel jobs: no parallel.mode here, so the mode is off.
+                      ("PAR_MODE_FILE", "parallel.mode"), ("PAR_LOG", "parallel-log.jsonl"),
+                      ("PAR_LOCK", "parallel.lock"), ("PAR_GIT_LOCK", "git.lock"),
+                      # The ci-stale gate: no ci-stale.mode here, so it is off.
+                      ("CI_STALE_MODE_FILE", "ci-stale.mode"), ("CI_STALE_LOG", "ci-stale-log.jsonl")):
         monkeypatch.setattr(F, name, tmp_path / rel, raising=False)
     monkeypatch.setattr(F, "STORE", FakeLinear())
     monkeypatch.setattr(F, "SETTLE", 0)
@@ -720,8 +725,13 @@ def test_guard_uses_current_branch_without_selector(guard, monkeypatch):
     assert G.verdict("gh pr create --title t --body b", "/repo")
 
 
-def test_cli_prints_help():
-    res = subprocess.run(["python3", str(BIN / "factory")], capture_output=True, text=True)
+def test_cli_prints_help(tmp_path):
+    # Close-out round: the helper runs as a real process, so its PATH has the
+    # sandbox fake bin first, checked before the run (sandbox_guard).
+    import sandbox_guard
+    env = sandbox_guard.env_with(sandbox_guard.make_fake_bin(tmp_path / "fakebin"))
+    assert sandbox_guard.problems(env) == []
+    res = subprocess.run(["python3", str(BIN / "factory")], capture_output=True, text=True, env=env)
     assert res.returncode == 0 and "pr-comment" in res.stdout
 
 

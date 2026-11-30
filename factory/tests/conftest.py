@@ -1,6 +1,7 @@
 """Shared pytest settings for the factory tests."""
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -12,10 +13,55 @@ import pytest
 # whose folders still resolve under the real factory folder fails before its
 # body runs, and again after it if the body pointed them back.
 REAL_FACTORY = os.path.realpath(os.path.expanduser("~/.claude/factory"))
-GUARDED = ("VERIFY_DIR", "VERIFY_PRIV", "JOBS")
+# Parallel jobs step 1: the mode file, the log and the two lock files are
+# computed at import too, so a test that skips the jobs fixture would write
+# the live ones; they are moved and guarded like the verify folders.
+GUARDED = ("VERIFY_DIR", "VERIFY_PRIV", "JOBS", "PAR_MODE_FILE", "PAR_LOG", "PAR_LOCK", "PAR_GIT_LOCK",
+           "CI_STALE_MODE_FILE", "CI_STALE_LOG")
 DEFAULTS = {"JOBS": "jobs", "VERIFY_DIR": "verify", "VERIFY_PRIV": "verify-private",
             "VERIFY_MODE_FILE": "verify.mode", "VERIFY_BACKTEST": "verify-backtest.jsonl",
-            "VERIFY_TIKTOKEN_CACHE": "cache/tiktoken", "VENVS": "venvs"}
+            "VERIFY_TIKTOKEN_CACHE": "cache/tiktoken", "VENVS": "venvs",
+            "PAR_MODE_FILE": "parallel.mode", "PAR_LOG": "parallel-log.jsonl",
+            "PAR_LOCK": "parallel.lock", "PAR_GIT_LOCK": "git.lock",
+            # Step 5: the ci-stale mode file and its log (design review D-d).
+            "CI_STALE_MODE_FILE": "ci-stale.mode", "CI_STALE_LOG": "ci-stale-log.jsonl"}
+
+# Fix round 1 of the parallel-install review: gh-guard, linear-guard and the
+# owner-chat hook compute LOG from the real home at import
+# (~/.claude/factory/logs/...). A test that ran a guard's main() in-process
+# without its own patch appended rows to the live log. load_module does not
+# register those modules in sys.modules, so they are found through the
+# globals of the loaded test modules: every module held there whose LOG
+# resolves under the real ~/.claude starts each test with LOG under pytest's
+# tmp folder, and a test that points one back fails.
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+REAL_CLAUDE = os.path.realpath(os.path.expanduser("~/.claude"))
+
+
+def under_real_claude(p) -> bool:
+    try:
+        r = os.path.realpath(os.path.expanduser(os.fspath(p)))
+    except TypeError:
+        return False
+    return r == REAL_CLAUDE or r.startswith(REAL_CLAUDE + os.sep)
+
+
+def log_modules() -> list:
+    """Every module with a LOG that a loaded test module (a file in this
+    folder) holds in its globals, each once."""
+    seen = {}
+    for m in list(sys.modules.values()):
+        f = getattr(m, "__file__", None)
+        if not f or os.path.dirname(os.path.abspath(f)) != TESTS_DIR:
+            continue
+        for v in list(vars(m).values()):
+            if isinstance(v, types.ModuleType) and id(v) not in seen and hasattr(v, "LOG"):
+                seen[id(v)] = v
+    return list(seen.values())
+
+
+def live_logs() -> list:
+    return [f"{m.__name__}.LOG={m.LOG}" for m in log_modules() if under_real_claude(m.LOG)]
 
 
 def pytest_configure(config):
@@ -67,6 +113,23 @@ def _factory_paths_off_the_live_home(request, tmp_path_factory):
             setattr(mod, n, v)
 
 
+
+@pytest.fixture(autouse=True)
+def _guard_logs_off_the_live_home(tmp_path_factory):
+    """Autouse, every test (live ones too): each guard LOG that still points
+    under the real ~/.claude gets a scratch file. Set directly, like the
+    helper's folders above, so a test's own monkeypatch comes back to it;
+    restored after the test."""
+    saved = [(m, m.LOG) for m in log_modules() if under_real_claude(m.LOG)]
+    root = Path(tmp_path_factory.mktemp("guard-logs")) if saved else None
+    for i, (m, old) in enumerate(saved):
+        m.LOG = root / str(i) / os.path.basename(os.fspath(old))
+    try:
+        yield
+    finally:
+        for m, old in saved:
+            m.LOG = old
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
     mod = _helper()
@@ -74,9 +137,15 @@ def pytest_runtest_call(item):
     if guard and live_paths(mod):
         pytest.fail("a non-live test points the helper at the live ~/.claude/factory: "
                     + ", ".join(live_paths(mod)), pytrace=False)
+    if live_logs():
+        pytest.fail("a test points a guard log at the live ~/.claude: " + ", ".join(live_logs()),
+                    pytrace=False)
     try:
         return (yield)
     finally:
         if guard and live_paths(mod):
             pytest.fail("a non-live test pointed the helper at the live ~/.claude/factory: "
                         + ", ".join(live_paths(mod)), pytrace=False)
+        if live_logs():
+            pytest.fail("a test pointed a guard log at the live ~/.claude: " + ", ".join(live_logs()),
+                        pytrace=False)

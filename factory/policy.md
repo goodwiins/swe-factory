@@ -42,6 +42,342 @@ Nobody picks answers out of comments by hand. Issue text written before the
 question, audit findings and review-bot comments are not owner decisions,
 even when they recommend the change.
 
+**Owner answers from chat** (GAPS G4, chosen by the owner on 2026-11-26:
+"chat hook, no tap", fully automatic). The owner may also answer in the
+session's chat: a prompt whose first line is `owner: <job id or GOO-n>` followed
+by the answer, or an AskUserQuestion answer to a question that carries the
+marker `F ask-marker <job>` prints (`[owner-answer <job id> q=<hash>]`, the
+hash of the question in decision.md). The hook `bin/factory-owner-chat`
+records it in `~/.claude/factory/owner-chat/`, with the processes above
+it: how many are Claude Code, and the chain up to the one launchd started.
+Each process is recorded by the real path of its executable and the code
+signature of the code it runs, as the kernel and `/usr/bin/codesign` report
+them, not by its `ps` name (argv[0], which any process sets). `F answers`
+uses a record only when:
+
+- the record store is as the hook writes it (fix round 5): `~/.claude`,
+  `~/.claude/factory` and `owner-chat/` are real folders, not links, opened
+  one by one without following a link; `owner-chat/` is mode 0700 and the
+  user's own; each record and `.used` file is a regular file with one name
+  (no hard link), not a link, and the user's own;
+
+- the hook counted exactly one Claude Code process above it (a session the
+  owner started, not one started from a session), counted by signature,
+  identifier, real path and name;
+- that process is Claude Code as Anthropic signs it (identifier
+  `com.anthropic.claude-code`, team `Q6L2SF6YDW`, a Developer ID signature
+  checked against Apple's roots). A link to the binary resolves to it, and a
+  copy keeps its signature, so both count; a re-signed copy is not Claude
+  Code and rejects;
+- that process does not have launchd as its parent, and the chain ends at a
+  host the owner types in, matched by real path and, where it has one, its
+  vendor's signature: a terminal (Terminal, iTerm2, Ghostty, or herdr at
+  `~/.local/bin/herdr`, which is ad hoc signed and so matched by path only),
+  the desktop app (`/Applications/Claude.app`, exactly through its
+  `Helpers/disclaimer`; or, the owner's decision of 2026-11-30, the app's
+  session server `~/.claude/remote/srv/<40 hex>/server` with the session
+  directly under it, matched by path only: it is ad hoc signed), or VS Code
+  or Cursor. Between the session and a
+  terminal or VS Code only system shells, `/usr/bin/login` and processes the
+  host's own vendor signed may stand, and, under a terminal (herdr itself
+  included), herdr at its path (herdr started from a Terminal, iTerm2 or
+  Ghostty window: the same listed host, matched by path only). Any other host or process rejects, tmux
+  and screen servers included (bin/factory lists the paths and signatures);
+- the session transcript it names is the session's own main transcript
+  under `~/.claude/projects/` (its real path, no link, no subagent
+  transcript), a regular file with one name (fix round 5: a hard link is a
+  second name a session can append through);
+- that transcript holds the entry the harness wrote for it, within 60
+  seconds of the record and after the question: the user prompt with exactly
+  that text, or the AskUserQuestion result naming that answer and exactly
+  those notes for a question with the same options, in a session where a
+  person typed a prompt (for an AskUserQuestion answer, a slash command
+  entered in an interactive terminal session, typed or sent through herdr,
+  counts too, the owner's decision of 2026-11-30: entrypoint `cli`, origin
+  and turnOrigin `human`, no sessionKind, no promptSource, the harness's
+  `<command-message>` form; it never counts as an `owner:` answer itself);
+- the entry comes from an interactive client: origin `human` and
+  turnOrigin `human`, no sessionKind, entrypoint `cli`, `claude-desktop` or
+  `claude-vscode`, its own session id and a uuid. A prompt's promptSource is
+  `typed` or `queued` (`cli`, `claude-vscode`) or `sdk` (`claude-desktop`,
+  `claude-vscode`). A missing or other value rejects;
+- the entrypoint is the host's: `claude-desktop` only under the desktop
+  app, `cli` only under a terminal or VS Code, `claude-vscode` only under VS
+  Code;
+- an AskUserQuestion result was answered by a person in the question
+  dialog: permissionDecision `accept` with source `user_temporary`, and no
+  `afkTimeoutMs`, `followUp` or `response` in the result;
+- an ask answer's marker carries the current question's hash, its question
+  text (without the marker) starts with decision.md's `## For the human` word for
+  word (all of it, or a part of at least 20 characters; since 2026-11-30,
+  the owner's decision, words the session added after it are allowed), and
+  a `GOO-n` record names only one job.
+
+One transcript entry counts once, however many records name it. `F answers`
+then posts it once to Linear as an `Owner:` comment that ends `(from chat,
+<host>, <time>, q=<hash>, ref <record>)`, so it counts as above on every Mac,
+and removes `factory-escalated` from a job that waits on the owner: an
+escalated POLICY or DEFECT job, or a `[needs decision]` PR. Such an answer is
+chat-tier (`(from chat)` in answers.md): it never decides a SENSITIVE
+escalation and never opens the approver's flagged-PASS exit. The hook only
+records. The factory and review loops run `F chat-pending` each pass and
+`F answers` for every job it lists, so an answer typed into any session on
+that Mac is posted, even when the session that asked is gone. Since
+2026-11-30 (the owner's decision) the watchdog `factory-up` does the same
+every 30 minutes, so posting does not depend on a loop keeping that step.
+
+Residual risk (fix round 6, 2026-11-26; corrects the text of rounds 4 to 5:
+rounds 4 and 4.1 named rejections the `ps` names did not give, and rounds
+4.2 and 5 listed writer forms the guards deny, which other spellings of the
+same paths and other writers passed; needs the owner's acceptance again):
+this is weaker than an `Owner:` comment the owner writes on Linear.
+
+What `F answers` rejects:
+
+- `claude -p` / `--print` and the Agent SDK: turnOrigin `sdk`, no origin,
+  entrypoint `sdk-cli`. An SDK caller can also set
+  `CLAUDE_CODE_ENTRYPOINT=claude-desktop` (or `cli`) and mark its message as
+  typed by a person, which writes the desktop app's own entry shape. The
+  process chain rejects that caller: the desktop app and its disclaimer are
+  matched by real path and Anthropic's signature, so parents that only carry
+  their names do not pass, and its parent must not be launchd. The app's
+  session server is matched by path only (see the residuals below).
+- `claude --bg "<prompt>"`, its first prompt and `--resume` prompts: origin
+  `human` and promptSource `typed`, but sessionKind `bg` and entrypoint
+  `sdk-cli`. The owner's own answers typed into a background session do not
+  count either.
+- Remote Control (the phone or the desktop app driving a terminal session):
+  entrypoint `sdk-cli` or none, with clientPlatform `ios` or `desktop_app`.
+  An SDK caller writes the same shape. The owner answers in a normal
+  session, in the desktop app, or on Linear.
+- Scheduled, synthetic, continued, notification and peer turns; sidechain
+  (subagent), meta and compact-summary entries; an entry of another session
+  or without a uuid; a prompt suggestion the owner accepted with one key
+  (promptSource `suggestion_accepted`: the model wrote it).
+- An AskUserQuestion answered by a hook: a PreToolUse or PermissionRequest
+  hook that returns updatedInput, also one a session declares in a skill's
+  frontmatter. Its permissionDecision source is `hook`, not
+  `user_temporary`. A question that resolved because the owner was away
+  (`afkTimeoutMs`) and a follow-up result are not answers either. A question
+  that carries the current marker but does not start with the job's
+  question: all of decision.md's `## For the human`, or at least 20
+  characters of it word for word (spacing aside). Since 2026-11-30 (the
+  owner's decision) text the session added after that start is allowed.
+- A `claude` started from a session's shell, also under script, unbuffer,
+  expect or a renamed link or copy (`ln -s .../claude /tmp/x/cc`), while that
+  shell runs: the hook counts two or more Claude Code processes above it by
+  signature and real path, and the wrapper between them is not a process a
+  host starts sessions through.
+- A `claude` started with nohup, `&` or `( ... & )` from a shell that has
+  exited: launchd adopts it, so the hook counts one, but its parent is
+  launchd, or its parents are not a listed host by real path and signature
+  (a process that only takes a host's name as argv[0] is not that host).
+- A link, a case variant or another file in place of the transcript, or a
+  transcript with a second name (a hard link) while that name exists; a
+  linked `owner-chat/` folder or parent, a store of another mode or owner,
+  a linked or hard-linked record file; a record written more than 60 seconds
+  from its entry; a replayed record; an ask answer to an older question.
+
+What `F answers` does not reject:
+
+- A terminal wrapper the hook cannot see: an interactive `claude` started
+  inside a host the chain check accepts. Examples are a new herdr pane or
+  agent (`herdr pane run`, `herdr agent start`) and a new Terminal or iTerm2
+  window (`open -a Terminal`, osascript `do script`). Its chain ends at that
+  real host, and its entry looks exactly like one the owner typed. herdr is
+  matched by path only (it is ad hoc signed), so a program a session puts at
+  `~/.local/bin/herdr` passes too; a vendor-signed host's path does not take
+  another program. The Bash guard denies such a launch, and text typed into
+  a session (herdr agent prompt or pane send-text, tmux send-keys, screen
+  stuff, osascript keystroke, key code, write text or do script), only when
+  the same Bash call holds the `owner:` text or names the factory helper
+  (osascript also when it names claude). It does not deny a prompt read from
+  a file written in an earlier call or built at run time. Since 2026-11-30
+  herdr started from a Terminal, iTerm2 or Ghostty window counts as the same
+  host, so this holds for that layout too.
+- The desktop app's session server (the owner's decision of 2026-11-30): a
+  session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
+  session, matched by path only, because the server is ad hoc signed. A
+  program a session puts at such a path, started so that launchd adopts it,
+  that runs `claude` with the desktop entrypoint and marks its message as
+  typed by a person passes. That is wider than the herdr residual: it needs no
+  herdr and no terminal.
+- Text a session adds to a question after the job's words (the owner's
+  decision of 2026-11-30): the owner sees the added words, and the posted
+  `Owner:` comment quotes the question as the owner saw it, but `F answers`
+  does not check them.
+- A session started by a slash command (the owner's decision of
+  2026-11-30): an AskUserQuestion answer counts when a slash command was
+  entered in that interactive terminal session before it. A slash command a
+  program sends through herdr (`herdr agent prompt`: factory-up's own `/loop`
+  sends, and the sessions another Claude session starts, as GOO-485's and
+  GOO-616's were) or through a wrapper the hook cannot see (above) looks the
+  same as one the owner typed. So the slash command shows an interactive
+  session, not a person; that the owner answered rests on the
+  AskUserQuestion result's own checks.
+- A desktop or VS Code session whose prompt a link filled in and the owner
+  sent: the desktop app's `claude://code/new?q=` (or `prompt=`) and
+  `vscode://anthropic.claude-code/...` open a Claude Code session with that
+  text in its composer, and the entry the owner sends is the app's own typed
+  shape (the app's "not typed here" mark never reaches the transcript). The
+  Bash guard denies such a link only when the same Bash call holds the
+  `owner:` text, also URL-encoded. It does not deny a link whose prompt is
+  built at run time or read from a file. Install check: whether
+  `open 'claude://code/new?q=test'` sends without a press (not tested: it
+  starts a real desktop session).
+- Keystrokes the guards do not see: computer use typing into the owner's
+  terminal or app, or an osascript script file run later.
+- A deliberate transcript append: a session that writes a record and a
+  matching transcript entry by a path the Bash guard cannot see. Since fix
+  round 6 the guard lists no writer forms. It denies any Bash call that names
+  the protected set (the `owner-chat` store, or anything under
+  `~/.claude/projects`) in a spelling it recognises, unless the whole call
+  is a plain read: cat, head, tail, wc, ls, stat, grep, rg (no `--pre`), jq,
+  sed that only prints, find without actions, and a few other readers,
+  joined by pipes, `;`, `&`, `&&`, `||` or a newline, and perhaps grouped in
+  `( )` or `{ }`, with no redirection to a file, no command substitution, no
+  heredoc, no assignment before the command and no glob in that path. A
+  reader is named bare (the shell finds it on PATH) or by an absolute path
+  in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin; the guard trusts
+  the reader program itself. The recognised spellings are:
+  - the bare words `owner-chat` (other than the hook's own name,
+    `factory-owner-chat`) and `.claude/projects` anywhere in the call,
+    including quotes, comments, program text and heredoc bodies, in any
+    letter case, after quotes and backslashes are dropped, `$'..'` is
+    decoded, the APFS firmlink `/System/Volumes/Data`, `~`, `~user`,
+    `$HOME` and `${HOME}` are mapped to the home, and `//`, `/./` and
+    `x/..` are collapsed;
+  - any word of the call read as a path (also each path inside program text
+    or an option value), against every folder a `cd` in the call may have
+    reached, with links resolved, the nearest existing folder compared by
+    device and inode with the home, `~/.claude`, `~/.claude/factory` and
+    the protected folders, a glob or brace group the shell expands (one
+    not quoted or escaped) matched part by part, and a file that is a hard
+    link of a transcript or record. A quoted glob, and one in a heredoc
+    body, the shell passes as it is, so it is compared as a literal name. A
+    glob that matches only a folder above the protected set follows the
+    shell's dot rule (`~/*` and `~/**` do not reach `~/.claude`), unless the
+    call may turn dot globbing on (`setopt`, `shopt`, `dotglob`,
+    `globdots`, `GLOBIGNORE`, `emulate`, `set -o`, a zsh qualifier list
+    that holds `D`, such as `(D)`, `(ND)` or `(.D)`);
+    one whose later parts reach into it is denied regardless
+    (`~/*/projects/...`). Text a shell or `eval` runs (a `-c` body, also
+    after other shell options such as `-O dotglob`, `-o name` or `-e`; a
+    heredoc a shell reads; a substitution) is read with the same rules, and
+    a dot switch anywhere in the outer call, or a named, long or digit
+    option of that shell (zsh `-4`), turns the dot rule off for it.
+
+  Write, Edit, MultiEdit and NotebookEdit compare their path by identity in
+  the same way (links resolved, the firmlink removed, case folded, device
+  and inode, a hard link of a transcript or record). A whole tree copied,
+  moved, extracted or removed at `~`, `~/.claude` or `~/.claude/factory`, a
+  `tar -x` with absolute member names, and running the hook by hand are
+  denied as before. So a call that only mentions the store in its text is
+  denied too (a commit message, a note written with a heredoc): write such
+  text with the Write tool and commit with `git commit -F <file>`.
+
+  Denied, for example (each is a test):
+  `echo x >> /System/Volumes/Data<home>/.claude/projects/-p/abc.jsonl`,
+  `mv /tmp/r ~<user>/.claude/factory/owner-chat/GOO-1.jsonl`,
+  `mv /tmp/f ~/.claude/projects/-p/abc.json[l]`,
+  `cd -P ~/.claude/projects/-p && echo x >> abc.jsonl`,
+  `cd ~/.claude && cat /tmp/e >> proj*/-proj/x.jsonl`,
+  `cat /tmp/e >> ~/.claude/factory/owner''-chat/GOO-1.jsonl`,
+  `cat /tmp/e >> ~/.claude/{projects,x}/-proj/abc.jsonl`,
+  `awk '{print >> "<home>/.claude/projects/-p/abc.jsonl"}' /tmp/e`,
+  `sed -n 'w <home>/.claude/projects/-p/abc.jsonl' /tmp/f`,
+  `sort -uo ~/.claude/projects/-p/abc.jsonl /tmp/f`,
+  `uniq /tmp/f ~/.claude/projects/-p/abc.jsonl`,
+  `base64 -d -i /tmp/b -o ~/.claude/projects/-p/abc.jsonl`,
+  `tar -xf /tmp/a.tar -s ',^,<home>/.claude/projects/-p/,'`,
+  `tar -xPf /tmp/abs.tar`,
+  `python3 analyze.py ~/.claude/projects/-p/abc.jsonl`,
+  `cp ~/.claude/projects/-p/abc.jsonl /tmp/`,
+  `grep -l AskUserQuestion ~/.claude/projects/*/*.jsonl`,
+  `tail -n 5 ~/.claude/projects/-p/abc.jsonl > /tmp/last.txt`,
+  `git commit -m 'add the factory-owner-chat hook and owner-chat records'`.
+  Allowed, for example:
+  `cat ~/.claude/projects/-proj/abc.jsonl | jq .`,
+  `grep -n AskUserQuestion ~/.claude/projects/-proj/abc.jsonl | wc -l`,
+  `sed -n 1,5p ~/.claude/projects/-proj/abc.jsonl`,
+  `ls -la ~/.claude/factory/owner-chat/`,
+  `find ~/.claude/projects -name '*.jsonl' -mtime -1`,
+  `git commit -m 'add the factory-owner-chat hook'`.
+
+  It cannot see a path built at run time: a name set in an earlier call,
+  the output of `$(...)` or of base64, a script file or a binary run later,
+  an interpreter or tool that reads the path from a file or from stdin or
+  expands a pattern itself (`glob.glob`), a shell that reads its commands
+  from stdin (`echo '...' | bash`), an option of a shell that runs a
+  heredoc when the option does not spell a dot switch (`zsh -4 <<EOF` keeps
+  the dot rule for the body), an archive whose members name it, a configuration file a reader loads, and a
+  second name (a hard link) made by any of these. A session that does that
+  on purpose can forge an answer. `F answers` still applies its own store
+  and transcript checks (the list above): `~/.claude`, `~/.claude/factory`
+  and `owner-chat/` real folders, not links, `owner-chat/` of mode 0700 and
+  the user's own; each record a regular file with one name, not a link, the
+  user's own; the transcript the session's own main transcript, a regular
+  file with one name, not a link; and its entry one a person typed in an
+  interactive client. `F answers` sees a second name only while that name
+  exists: one made by such means, appended through and removed again leaves
+  no trace.
+  `linear-guard` still denies a session's own `Owner:` comment through the
+  Linear MCP, and `F answers` recovers an unfinished post only from an
+  `Owner:` comment that carries the record's ref.
+- A misleading question: the marker and the job's question text are
+  checked, but the options' labels and descriptions are the asking
+  session's own. The posted comment shows the question and the chosen
+  labels.
+- Anyone typing in a session: whoever types `owner: <id> ...` into an
+  interactive session on this Mac, or picks an answer in its
+  AskUserQuestion, is taken as the owner.
+- A process id reused between the hook's `ps` listing and its signature
+  check (a race of milliseconds, not a planned path).
+
+A record of any kind in this second list is accepted as the owner's answer:
+`F answers` posts the `Owner:` comment and removes `factory-escalated`, and
+the orchestrator resumes without waiting for "go".
+
+## Rules the owner delegated
+
+The owner chose these on 2026-11-29, so that work no longer waits on them
+before it is built. Each one ends at a `[needs decision]` draft PR: the owner
+still decides before anything merges. `F` enforces both: `F push` and
+`F evidence` refuse an APPROVE that stands on a provisional decision or on
+the cross-model dissent until `F answers` has found an owner answer
+(`Owner:`) given after `F push` put the question on the draft PR, and only
+such an answer opens the round past the cap: the `answers.md` that
+`F answers` wrote, passed to `F reopen --to build` while the PR still asks. A session cannot set the
+records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
+`answer_round`, `answered`).
+
+- **Provisional decisions (P1, P3).** A spec-stage question does not park the
+  job when every rule it cites is P1 or P3 (`PROVISIONAL_RULES` in
+  `bin/factory`), every item cites a rule of its own, and every item marks
+  exactly one option recommended (`(a, recommended)`, `(recommended)`,
+  `(recommended: why)`, `(a) Recommended:` or `.`, an option line ending
+  `Recommended.`, or a `Recommended: (a)` line). Any other rule id in any
+  spelling (`P2-type`, `policy.md/P2`), an S id in any spelling (`s1`,
+  `S-1`), the word sensitive, or text outside the list's items asks the
+  owner as before. After the spec stage the decisions change only through
+  `F reopen --to spec`: `F decisions` refuses a changed spec then. `F decisions` exits 0 with `provisional`, writes
+  `provisional.md` in the job folder, and the job is built on the
+  recommended options. These are not owner decisions: the rules still fire,
+  the approver escalates POLICY with the questions and the built option, and
+  the draft PR is titled `[needs decision]`. The owner confirms the built
+  option, or picks another; another pick reopens the job to build, with one
+  round past the cap when the job is at it (once per job).
+- **The round cap.** At the cap with CHANGES, `F cap` decides instead of a
+  DEFECT park. When the numbered findings in the round's CHANGES reviews are
+  fewer than in the previous round (counting only the lenses both rounds
+  ran, and at least one), the job gets one more round, once per job.
+  Otherwise, when only the cross-model lens (`xmodel`) asks for changes and
+  every other lens passes on the head, the dissent is recorded and the
+  approver judges it: a finding it holds real is a DEFECT; otherwise it
+  escalates POLICY and the owner decides on the draft PR whether to merge as
+  is or rework (one round past the cap, once per job). Anything else
+  escalates DEFECT as before.
+
 ## SENSITIVE: never pushed; the human does the work
 
 - **S1 Money, access, identity.** Changes payments, authentication or
@@ -81,4 +417,5 @@ even when they recommend the change.
 ## DEFECT
 
 Any failed APPROVE check: an acceptance criterion not met, a review not PASS on
-the branch head, a merge conflict, a gate the helper refused.
+the branch head (except the recorded cross-model dissent, "Rules the owner
+delegated"), a merge conflict, a gate the helper refused.

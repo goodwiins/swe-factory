@@ -40,9 +40,11 @@ PIN = {"kind": "bug", "reproducible": "yes", "reason": None, "proof": "pytest",
 
 # Where the helper would write on this Mac if a test lost its redirects
 # (read at import, before any fixture patches them).
+# Parallel jobs step 1: the parallel mode file, log and lock files too.
 LIVE_VERIFY = tuple(getattr(F, n) for n in (
     "VERIFY_MODE_FILE", "VERIFY_DIR", "VERIFY_PRIV", "VERIFY_LIB",
-    "VERIFY_BACKTEST", "VERIFY_TIKTOKEN_CACHE"))
+    "VERIFY_BACKTEST", "VERIFY_TIKTOKEN_CACHE",
+    "PAR_MODE_FILE", "PAR_LOG", "PAR_LOCK", "PAR_GIT_LOCK") if hasattr(F, n))
 
 
 # 1.4 minors (N4 guard): the snapshot key that holds the real jobs seen

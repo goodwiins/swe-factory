@@ -38,6 +38,21 @@ It also denies, for any PR:
   rests on;
 - curl/wget writes to api.github.com, and python/node/ruby/perl code that runs
   a gh text write or writes to api.github.com;
+- owner answers from chat (fix round 6, fail closed): any command that names
+  the protected set (~/.claude/factory/owner-chat/ and ~/.claude/projects/) in
+  a spelling the guard recognises, unless the whole command is a plain read
+  (PLAIN_READERS, no redirection to a file, no substitution, no heredoc, no
+  prefix assignment, no glob in the protected part). Spellings: the bare words
+  `owner-chat` (not the hook name `factory-owner-chat`) and `.claude/projects`
+  anywhere, after quotes and backslashes are dropped, `$'..'` decoded, the
+  firmlink, `~`, `~user`, `$HOME`/`${HOME}` mapped, `//`, `/./`, `x/..`
+  collapsed and case folded; and every word read as a path, resolved, its
+  nearest existing folder compared by (st_dev, st_ino) with the protected
+  folders, globs matched part by part, hard links of a transcript or record.
+  Also whole-tree copies, moves, extracts or removes at ~, ~/.claude or
+  ~/.claude/factory, `tar -x` with absolute names, and running
+  bin/factory-owner-chat by hand. The Write, Edit, MultiEdit and NotebookEdit
+  tools compare their path by identity the same way;
 - the Linear side doors: curl/wget writes to api.linear.app, interpreter code
   that names api.linear.app, and any command that names the Linear key file
   (`linear.key`, `~/.config/nous-factory/` other than `host`). Only the
@@ -48,7 +63,8 @@ Stated limit: the guard reads the command line only. A script written to a
 file and run later (`cat > x.py <<EOF ... EOF; python3 x.py`, `bash x.sh`, a
 Makefile target) is out of its reach; so are names built at run time from
 pieces it cannot see. The privacy scan in `F push` and the owner check in the
-helper stay the real gates.
+helper stay the real gates; for chat answers, `F answers`' own store and
+transcript checks (policy.md, residual risk).
 
 It reads gh wherever it sits in a command: after `cd`, wrappers (`rtk
 bypass`, `timeout`, `env`), `bash -c`, `eval`, `ssh`, loops, line
@@ -62,13 +78,20 @@ Runs under /usr/bin/python3 (3.9).
 """
 from __future__ import annotations
 
+import codecs
+import fnmatch
+import glob as _glob
 import json
+import os
+import pwd
 import re
 import shlex
+import stat as _st
 import subprocess
 import sys
 import time
 import unicodedata
+import urllib.parse
 from pathlib import Path
 
 FACTORY = Path.home() / ".claude" / "factory"
@@ -131,7 +154,7 @@ ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(|"
                       r"environ\s*\[[^\]]*\]\s*=|ENV\s*\[[^\]]*\]\s*=|env\s*\[[^\]]*\]\s*=")
 UNSETTERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osascript",
-                "empty", "pty", "ptyrun", "zellij"}
+                "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
 PTY_CODE = re.compile(r"\bpty\b|openpty|forkpty|\bspawn\b|node-pty|\bPTY\b|\btty\b")
 # The factory helper by path, or the `F` the skills call it.
 HELPER = re.compile(r"factory/bin/factory(?![\w-])|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
@@ -167,6 +190,7 @@ RISKY = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|edit|review|close|reop
                    r"|\bgh\b.*?\bapi\b.*?(?:\s-[XfF]|--method|--field|--raw-field|--input)"
                    r"|\bgraphql\b|\bgit\b.*?\b(?:push|send-pack)\b|factory/bin/factory"
                    r"|api\.github\.com|api\.linear\.app|linear\.key"
+                   r"|owner-chat|\.claude/projects/"
                    r"|" + OWNER_ENV_RE.pattern, re.S)
 CODE_GH_TEXT = re.compile(r"\bgh\b.{0,80}?\b(?:pr|issue)\b.{0,40}?"
                           r"\b(?:comment|create|edit|review|close|reopen|merge)\b", re.S)
@@ -727,7 +751,10 @@ def text_shape(argv: list[str]) -> bool:
     return False
 
 
-def chdir(cur: str | None, dest: str | None) -> str | None:
+def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None) -> str | None:
+    if argv is not None:  # review 5.1: cd -P DIR, cd -- DIR
+        _, d = chat_cd(argv)
+        dest = None if d is None else d or "$"
     if dest is None:
         return str(Path.home())
     if unreadable(dest) or dest.startswith("~") and dest != "~" and not dest.startswith("~/"):
@@ -760,6 +787,39 @@ def command_word(argv: list[str]) -> int:
     return i
 
 
+SHELL_OPT_ARG = {"--rcfile", "--init-file"}  # bash long options that take a word
+
+
+def shell_c_body(argv: list[str], k: int) -> tuple[int | None, bool]:
+    """Fix round 6.2: (index of the -c body of the shell argv[k] or None,
+    whether its options may turn dot globbing on). Shell options before the
+    body are skipped with their words (`-O dotglob`, `-o name`, `+O`,
+    `-eo pipefail`, `--rcfile f`), so `bash -O dotglob -c BODY` and
+    `sh -e -c BODY` are read too. The body is the first word that is not an
+    option, as in bash and zsh. Named (-o/-O), long and digit options (zsh
+    `-4` is GLOB_DOTS; zsh ignores case and `_` in option names) count as
+    dot globbing on (fail closed)."""
+    j, has_c, dot = k + 1, False, False
+    while j < len(argv):
+        a = argv[j]
+        if a in ("--", "-"):
+            j += 1
+            break
+        if a.startswith("--"):
+            dot = True
+            j += 2 if a in SHELL_OPT_ARG else 1
+            continue
+        if re.fullmatch(r"[-+][a-zA-Z0-9]+", a):
+            letters = a[1:]
+            has_c = has_c or (a[0] == "-" and "c" in letters)
+            named = letters.count("o") + letters.count("O")
+            dot = dot or bool(named) or bool(re.search(r"\d", letters))
+            j += 1 + named
+            continue
+        break
+    return (j if has_c and j < len(argv) else None), dot
+
+
 def runs_helper(text: str, depth: int = 0) -> bool:
     """Does shell text (an ssh remote command) run the factory helper: a path
     ending factory/bin/factory, or `F`/`factory` as a command word?"""
@@ -777,9 +837,10 @@ def runs_helper(text: str, depth: int = 0) -> bool:
             continue
         if Path(argv[c]).name in HELPER_WORDS or argv[c] in HELPER_WORDS:
             return True
-        if (Path(argv[c]).name in SHELLS and c + 2 < len(argv) and depth < 4
-                and re.fullmatch(r"-[a-z]*c", argv[c + 1]) and runs_helper(argv[c + 2], depth + 1)):
-            return True
+        if Path(argv[c]).name in SHELLS and depth < 4:
+            b, _ = shell_c_body(argv, c)
+            if b is not None and runs_helper(argv[b], depth + 1):
+                return True
     return False
 
 
@@ -1062,11 +1123,10 @@ def ssh_remote(argv: list[str], k: int) -> tuple[bool, list[str]]:
     return tty, rest[j + 1:]
 
 
-def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
-    """The command without its heredoc bodies, and the bodies something runs:
-    (kind, runner, body) with kind `sh` (`bash <<EOF`), `ssh` or `code`
-    (`python3 <<EOF`). Other bodies are data (`cat > f <<EOF`), not commands."""
-    lines, out, run, i = command.split("\n"), [], [], 0
+def _heredoc_split(command: str) -> tuple[list[str], list]:
+    """The lines outside heredoc bodies, and (line, HEREDOC match, body) for
+    each heredoc. Shared by heredocs() and _heredoc_bodies()."""
+    lines, out, found, i = command.split("\n"), [], [], 0
     while i < len(lines):
         line = lines[i]
         out.append(line)
@@ -1077,28 +1137,1139 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
                 body.append(lines[i])
                 i += 1
             i += 1  # the delimiter line
-            words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
-            names = [Path(w).name for w in words]
-            first = [n for n in names[:3] if n not in ("sudo", "env", "exec", "nohup", "rtk",
-                                                       "command", "time")][:1]
-            text = "\n".join(body)
-            if "ssh" in names:
-                run.append(("ssh", "ssh", text))
-            elif any(n in SHELLS for n in names[:2]):
-                run.append(("sh", "sh", text))
-            elif first and INTERPRETERS.match(first[0]):
-                run.append(("code", first[0], text))
+            found.append((line, m, "\n".join(body)))
+    return out, found
+
+
+def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
+    """The command without its heredoc bodies, and the bodies something runs:
+    (kind, runner, body) with kind `sh` (`bash <<EOF`), `ssh` or `code`
+    (`python3 <<EOF`). Other bodies are data (`cat > f <<EOF`), not commands."""
+    out, found = _heredoc_split(command)
+    run = []
+    for line, m, text in found:
+        words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
+        names = [Path(w).name for w in words]
+        first = [n for n in names[:3] if n not in ("sudo", "env", "exec", "nohup", "rtk",
+                                                   "command", "time")][:1]
+        if "ssh" in names:
+            run.append(("ssh", "ssh", text))
+        elif any(n in SHELLS for n in names[:2]):
+            run.append(("sh", "sh", text))
+        elif first and INTERPRETERS.match(first[0]):
+            run.append(("code", first[0], text))
     return "\n".join(out), run
 
 
-def verdict(command: str, cwd: str, depth: int = 0) -> Reason | None:
-    """A reason to deny, or None to allow."""
+# ------------------------------------------------ owner answers from chat --
+# GAPS G4 (owner's choice of 2026-11-26): the hook bin/factory-owner-chat
+# records the owner's chat answers in ~/.claude/factory/owner-chat/, and
+# `F answers` accepts one only when the session transcript under
+# ~/.claude/projects/<project>/<session>.jsonl holds it. So a session never
+# writes or deletes under owner-chat/, never writes a transcript and never
+# runs the hook itself.
+#
+# Fix round 6 (review 5.1; a change of design). Rounds 1 to 5 matched writer
+# shapes (a redirection, cp's destination, sed -i, awk with a redirect, ...)
+# against literal path spellings. Each review found more spellings (the APFS
+# firmlink, ~user, a glob, cd -P) and more writers (a path inside sed or awk
+# program text, sort -uo, uniq, xxd, base64, tar -s). The guard now fails
+# closed on mention instead:
+#   - A Bash call that names the protected set (the owner-chat store, or
+#     anything under ~/.claude/projects) in a spelling the guard recognises
+#     is denied, unless the whole call is a plain read: each command is one
+#     of PLAIN_READERS with safe options (or cd, echo, printf, pwd, true),
+#     joined by pipes or ; && ||, with no redirection to a file, no command
+#     substitution, no heredoc, no prefix assignment and no glob in a word
+#     that reaches the protected set.
+#   - Recognised spellings: the bare tokens `owner-chat` (not the hook's own
+#     name, factory-owner-chat) and `.claude/projects` anywhere in the call,
+#     quotes, program text, comments and heredoc bodies included, after a
+#     normalising pass (quotes and backslashes dropped, $'..' decoded, the
+#     firmlink /System/Volumes/Data, ~, ~user, $HOME and ${HOME} mapped to
+#     the home, // /./ and x/.. collapsed, letter case and Unicode
+#     normalisation folded); and every word taken as a path, also split at
+#     = : , quotes and brackets (program text), against every folder a cd in
+#     the call may have reached: links resolved, the nearest existing folder
+#     compared by (st_dev, st_ino) with the home, ~/.claude,
+#     ~/.claude/factory and the protected folders, a glob matched component
+#     by component (a glob that matches a parent of the protected set counts
+#     too), and an existing file with a second name (a hard link) compared
+#     with the transcripts and records.
+#   - The file tools compare by identity the same way (file_verdict).
+# Out of reach, by design (policy.md, residual risk): a path built at run
+# time (a variable set in an earlier call, $(...) output, base64, code that
+# joins it), a script file or a binary run later, an interpreter or tool
+# reading the path from a file or from stdin, and an archive whose members
+# name it. A session that does that on purpose can forge an answer; the
+# store and transcript checks of `F answers` still apply.
+OWNER_CHAT_HINT = ("owner answers from chat are recorded only by the factory-owner-chat "
+                   "hook from the owner's own prompts and AskUserQuestion answers, and "
+                   "`F answers` checks them against the session transcript; a session never "
+                   "writes either, or runs the hook. A Bash call that names owner-chat or "
+                   "~/.claude/projects may only read them plainly (cat, head, tail, grep, rg, "
+                   "jq, ls, wc, stat, sed -n 'Np', find without actions; no redirection, "
+                   "substitution, heredoc or glob there); write notes and commit messages "
+                   "that name them with the Write tool and `git commit -F <file>`.")
+CHAT_HOOK = "factory-owner-chat"
+FIRMLINK = "/System/Volumes/Data"
+# The bare tokens, on the folded, normalised text. The hook's own name
+# (factory-owner-chat, a file in bin/) is not the store.
+CHAT_TOKEN = re.compile(r"(?<!factory-)owner-chat|\.claude/projects")
+# Where one word holds several paths: assignments, options (--out=P),
+# lists (tar -s ',^,P,'), program text (awk '{print > "P"}', system("..P")).
+CHAT_SEP = re.compile(r"[\s=:,;|&<>(){}`\"'\\]+")
+CHAT_ANSI = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+CHAT_PROJECT_SUBDIRS = {"memory", "tool-results"}
+CHAT_COPIERS = {"cp", "gcp", "install", "ginstall", "ditto", "rsync", "scp"}  # write the last path
+CHAT_TREE_REMOVERS = {"rm", "grm", "rmdir", "unlink", "mv", "gmv", "ln", "gln", "srm", "trash"}
+CHAT_EXTRACTORS = {"tar", "bsdtar", "gtar", "pax", "unzip", "cpio"}
+GLOB = re.compile(r"[*?\[]")
+CHAT_OWNER_PROMPT = re.compile(r"(?i)(?:^|[\s'\"=])owner[ \t]*:[ \t]*(?:\d{4}-\d{2}-\d{2}-|goo-\d)")
+# Fix round 3: a Claude session started by a session. The command word is
+# claude itself, `$(which claude)` / `$(command -v claude)` / backticks, or a
+# wrapper (script, unbuffer, expect, tmux, nohup, sh -c, ...) whose arguments
+# name claude. The owner prompt is then looked for in the whole Bash call,
+# heredoc bodies included (a prompt written to a file in the same call).
+CHAT_CLAUDE_WHICH = re.compile(
+    r"(?i)^(?:\$\(|`)\s*(?:which|command\s+-[vV]|type\s+-[pP]|whence\s+-p)\s+claude\s*(?:\)|`)")
+CHAT_CLAUDE_WORD = re.compile(r"(?i)(?:^|[\s;&|(`'\"=/])claude(?=$|[\s;&|)`'\"])")
+CHAT_CLAUDE_WRAPPERS = {"script", "unbuffer", "expect", "tmux", "screen", "nohup", "setsid",
+                        "sh", "bash", "zsh", "dash", "ksh", "fish", "env", "exec", "command",
+                        "xargs", "caffeinate", "stdbuf", "nice", "time", "sudo", "eval",
+                        "watch", "parallel", "osascript", "open", "launchctl", "at", "batch",
+                        "timeout", "gtimeout", "rtk", "uvx", "npx", "bunx", "pnpx",
+                        "herdr", "zellij"}  # fix round 4
+# Fix round 4 (design review D-e): text typed into another session's
+# terminal is an entry the harness marks typed by a person in an interactive
+# session, so `F answers` cannot tell it from the owner. Denied when the
+# Bash call also holds an owner answer or names the factory helper: herdr's
+# agent prompt/send-keys/start and pane run/send-text/send-keys, tmux
+# send-keys (also `send`, paste-buffer), screen -X stuff, zellij write-chars.
+CHAT_INJECT = re.compile(
+    r"(?i)\bherdr\b[^;&|\n]*?\b(?:agent\s+(?:\S+\s+)*?(?:prompt|send-keys|start)|"
+    r"pane\s+(?:\S+\s+)*?(?:run|send-text|send-keys))\b|"
+    r"\btmux\b[^;&|\n]*?\b(?:send-keys|send|paste-buffer|pasteb)\b|"
+    r"\bscreen\b[^;&|\n]*?-X\s+(?:stuff|paste|exec)\b|"
+    r"\bzellij\b[^;&|\n]*?\b(?:write-chars|write|run)\b|"
+    # Fix round 4.1 (review 4.1): keystrokes through the GUI. osascript (also
+    # JXA, also a heredoc script) with keystroke, key code, iTerm's write
+    # text or Terminal's do script types into the owner's own terminal or
+    # app, or opens a new terminal window.
+    r"\bosascript\b[\s\S]*?(?:\bkeystroke\b|\bkey\s*code\b|\bwrite\s+text\b|"
+    r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\()")
+# Fix round 4.1: a GUI keystroke or new terminal window that names claude is
+# denied too (a claude typed into or opened in a terminal the owner uses).
+CHAT_GUI_INJECT = re.compile(r"(?i)\bosascript\b")
+# Fix round 5 (review 4.3, minor): the desktop app's `claude://` deep link
+# (`claude://code/new?q=<prompt>`, also prompt=) and VS Code's
+# `vscode://anthropic.claude-code/...` open a Claude Code session with that
+# prompt in its composer: a claude launch, wherever it appears. Owner text
+# is looked for after URL-decoding.
+CHAT_DEEPLINK = re.compile(r"(?i)\bclaude:/|[a-z][a-z0-9+.-]*://anthropic\.claude")
+# Fix round 4.1 (review 4.1 minor): a command substitution whose body names
+# claude stands for claude: `$(which claude)`, `$(type -p claude)`,
+# `$(whence -p claude)`, `$(command -v claude 2>/dev/null)`, backticks, and a
+# name set from one (`x=$(which claude); $x`). Innermost first.
+CHAT_SUBST_BODY = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+# ... and `$(which script)` (type -p, whence -p, command -v) stands for the
+# program it names, so a wrapper is seen as one.
+CHAT_SUBST_WHICH = re.compile(
+    r"(?i)\$\(\s*(?:which(?:\s+-a)?|type\s+-[a-z]+|whence\s+-[a-z]+|command\s+-[vV])\s+"
+    r"([A-Za-z0-9_.+-]+)\s*(?:\d?>&?\s*\S+\s*)*\)|"
+    r"`\s*(?:which(?:\s+-a)?|type\s+-[a-z]+|whence\s+-[a-z]+|command\s+-[vV])\s+"
+    r"([A-Za-z0-9_.+-]+)\s*(?:\d?>&?\s*\S+\s*)*`")
+CHAT_PRINT_FLAG = re.compile(r"^(?:-p|--print|-[a-zA-Z]*p[a-zA-Z]*)$")
+CHAT_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+CHAT_DECLARE = {"export", "declare", "typeset", "local", "readonly"}
+
+
+def _fold(text: str) -> str:
+    """The form APFS compares names in: case and Unicode normalization off."""
+    return unicodedata.normalize("NFD", text).casefold()
+
+
+def _ansi_c(body: str) -> str:
+    """The text of a $'...' string (\\xHH, \\NNN, \\uHHHH, \\n ...)."""
+    try:
+        return codecs.decode(body.encode("latin-1", "backslashreplace"), "unicode_escape")
+    except Exception:  # a malformed escape: the raw text
+        return body
+
+
+def _ansi_quoted(m) -> str:
+    """$'...' rewritten as an ordinary single-quoted word (for shlex)."""
+    return "'" + _ansi_c(m.group(1)).replace("'", "'\\''") + "'"
+
+
+def _tilde(m, cwds=None) -> str:
+    name = m.group(1)
+    if name == "":
+        return str(Path.home())
+    if name == "+" and cwds and cwds[0]:
+        return cwds[0]
+    try:
+        me = pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError):
+        me = None
+    if name in (me, os.environ.get("USER"), os.environ.get("LOGNAME")):
+        return str(Path.home())  # ~user is the home (review 5.1)
+    try:
+        return pwd.getpwnam(name).pw_dir
+    except (KeyError, OSError):
+        return m.group(0)
+
+
+TILDE = re.compile(r"(?:^|(?<=[\s=:;|&<>(`{,]))~([A-Za-z0-9_.+-]*)(?=/|$|[\s;&|)}`:,])")
+HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
+FIRMLINK_RE = re.compile(re.escape(FIRMLINK) + r"(?=/)", re.I)
+DOTDOT = re.compile(r"(?:^|(?<=[/\s]))(?!\.\.?/)[^/\s]+/\.\.(?:/|(?=\s)|$)")
+
+
+def _norm_paths(s: str, cwds=None) -> str:
+    """~, ~user, $HOME and ${HOME} to the home; the firmlink off; // /./ and
+    x/.. collapsed (lexically: links are resolved per word)."""
+    if "~" in s:
+        s = TILDE.sub(lambda m: _tilde(m, cwds), s)
+    if "$" in s:
+        s = HOME_VAR.sub(lambda m: str(Path.home()), s)
+    s = FIRMLINK_RE.sub("", s)
+    s = re.sub(r"/(?:\.?/)+", "/", s)
+    for _ in range(16):
+        n = DOTDOT.sub("", s)
+        if n == s:
+            break
+        s = n
+    return s
+
+
+def chat_norm_text(text: str) -> str:
+    """The whole Bash call as the token check reads it."""
+    t = CHAT_ANSI.sub(lambda m: _ansi_c(m.group(1)), text).replace("\\\n", "")
+    t = re.sub(r"[\"'\\]", "", t)
+    return _fold(_norm_paths(t))
+
+
+def _canon(p: str) -> str:
+    """An absolute path as compared: firmlink off, normalised, folded."""
+    return _fold(os.path.normpath(FIRMLINK_RE.sub("", p)))
+
+
+LOOKUP_STATS, LOOKUP_SECONDS = 200000, 3.0  # ~1.5 s of lookups; the scan's largest real call needed 41000
+# A call that may make a glob match dot names: then no dot rule (fail closed).
+# The last part is a zsh glob qualifier list that holds D anywhere: (D),
+# (ND), (.D), (^^D), (#qD) (fix round 6.2; D only, case kept: d is another
+# qualifier).
+DOTGLOB = re.compile(r"(?i)dot_?glob|glob_?dots|globignore|setopt|shopt|\bset\s+-o|emulate"
+                     r"|(?-i:\(\s*[^()\s]*D)")
+# Automounted roots (autofs): a lookup there can wait on the network, and
+# a session cannot plant a name there. The scan of real calls (fix round 6)
+# spent seconds per call on /home words before this.
+SLOW_ROOTS = ("/net/", "/home/", "/network/", "/system/volumes/data/home/",
+              "/system/volumes/data/net/")
+
+
+class Protected:
+    """The protected set for one hook call: the home's spellings, the
+    (st_dev, st_ino) of the home, ~/.claude, ~/.claude/factory and the
+    protected folders, and (on demand) the transcripts' and records' own."""
+    TAILS = (([".claude", "factory", "owner-chat"], "~/.claude/factory/owner-chat/"),
+             ([".claude", "projects"], "~/.claude/projects/"))
+
+    def __init__(self) -> None:
+        h = os.path.normpath(str(Path.home()))
+        self.home = h
+        self.homes: list[list[str]] = []
+        for form in (h, os.path.realpath(h)):
+            comps = _canon(form).split("/")
+            if comps not in self.homes:
+                self.homes.append(comps)
+        self.anchors: dict = {}
+        for rel in ("", ".claude", ".claude/factory", ".claude/factory/owner-chat",
+                    ".claude/projects"):
+            p = os.path.join(h, rel) if rel else h
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            self.anchors.setdefault((st.st_dev, st.st_ino), _canon(p))
+        self._inodes: set | None = None
+        self._forms: dict = {}
+        self._dirs: dict = {}
+        # Lookups (realpath and stat) per hook call: a 10 s hook timeout lets
+        # the call run, so a huge call (a long heredoc) or a slow mount must
+        # not reach it. Past the budget, words get the string checks only
+        # and a call that is not a plain read is denied (chat_verdict).
+        self.budget, self.deadline = LOOKUP_STATS, time.monotonic() + LOOKUP_SECONDS
+        self.exhausted = False
+        self.dotglob = False  # chat_verdict: the call may turn dot globbing on
+
+    def rel(self, canon: str) -> list[str] | None:
+        comps = canon.split("/")
+        for hc in self.homes:
+            if comps[:len(hc)] == hc:
+                return comps[len(hc):]
+        return None
+
+    def where(self, rel: list[str] | None) -> str | None:
+        """What a home-relative path is in: the store, the projects folder."""
+        if rel is None:
+            return None
+        for tail, name in self.TAILS:
+            if rel[:len(tail)] == tail:
+                return name
+        return None
+
+    def forms(self, p: str) -> set[str]:
+        """The compared forms of an absolute path: as written, with links
+        resolved, and through the nearest existing folder's identity. A name
+        that is no link and no folder takes its folder's forms (one lookup
+        per folder per call, cached)."""
+        if p in self._forms:
+            return self._forms[p]
+        out = {_canon(p)}
+        self._forms[p] = out
+        if len(p) > 4096 or "\0" in p or _fold(p).startswith(SLOW_ROOTS):
+            return out
+        d, b = os.path.split(p)
+        if b and b not in (".", "..") and d and d != p and "/../" not in d + "/":
+            self.budget -= 1
+            if self.budget < 0 or time.monotonic() > self.deadline:
+                self.exhausted = True
+                return out
+            try:
+                mode = os.lstat(p).st_mode
+            except (OSError, ValueError):
+                mode = None
+            if mode is None or not (_st.S_ISLNK(mode) or _st.S_ISDIR(mode)):
+                if d not in self._dirs:
+                    self._dirs[d] = self._full(d)
+                out |= {_fold(f.rstrip("/") + "/" + b) for f in self._dirs[d]}
+                return out
+        out |= self._full(p)
+        return out
+
+    def _full(self, p: str) -> set[str]:
+        """The compared forms of an absolute path: as written, with links
+        resolved, and through the nearest existing folder's identity."""
+        out = {_canon(p)}
+        self.budget -= p.count("/") + 1
+        if self.budget < 0 or time.monotonic() > self.deadline:
+            self.exhausted = True
+            return out
+        try:
+            r = os.path.realpath(p)
+        except (OSError, ValueError):
+            return out
+        out.add(_canon(r))
+        parts = r.split("/")
+        for i in range(len(parts), 0, -1):  # the nearest existing folder, then up
+            try:
+                st = os.stat("/".join(parts[:i]) or "/")
+            except OSError:
+                continue
+            j = i
+            while True:
+                base = self.anchors.get((st.st_dev, st.st_ino))
+                if base is not None:
+                    out.add(_fold("/".join([base] + parts[j:])))
+                    break
+                j -= 1
+                if j < 1:
+                    break
+                try:
+                    st = os.stat("/".join(parts[:j]) or "/")
+                except OSError:
+                    break
+            break
+        return out
+
+    def inodes(self) -> set:
+        """(st_dev, st_ino) of every transcript and record."""
+        if self._inodes is None:
+            self._inodes = set()
+            proj = os.path.join(self.home, ".claude", "projects")
+            dirs = [os.path.join(self.home, ".claude", "factory", "owner-chat")]
+            try:
+                dirs += [e.path for e in os.scandir(proj) if e.is_dir()]
+            except OSError:
+                pass
+            for d in dirs:
+                try:
+                    for e in os.scandir(d):
+                        try:
+                            if e.is_file():
+                                st = e.stat()
+                                self._inodes.add((st.st_dev, st.st_ino))
+                        except OSError:
+                            continue
+                except OSError:
+                    continue
+        return self._inodes
+
+    def linked(self, p: str) -> bool:
+        """An existing file with a second name that is a transcript or record."""
+        if _fold(p).startswith(SLOW_ROOTS):
+            return False
+        if self.budget < 0:
+            self.exhausted = True
+            return False
+        try:
+            st = os.stat(p)
+        except (OSError, ValueError):
+            return False
+        return (_st.S_ISREG(st.st_mode) and st.st_nlink > 1
+                and (st.st_dev, st.st_ino) in self.inodes())
+
+    def literal(self, p: str) -> str | None:
+        """What an absolute literal path names in the protected set."""
+        for f in self.forms(p):
+            w = self.where(self.rel(f))
+            if w:
+                return w
+        return "a second name (hard link) of a transcript or record" if self.linked(p) else None
+
+    def pattern(self, pat: str, dots: bool = True) -> tuple[str | None, bool]:
+        """(what an absolute glob may match, whether it reaches into it): in
+        the protected set, or a parent of it (a later part may name it)."""
+        comps = _canon(pat).split("/")
+        dots = dots and not self.dotglob
+        for hc in self.homes:
+            for tail, name in self.TAILS:
+                hit = _glob_hit(comps, hc + tail, dots=dots)
+                if hit is not None:
+                    return name, hit == "in"
+        return None, False
+
+    def relative_unknown(self, rel: str, literal: bool = False) -> str | None:
+        """A relative path whose folder the guard cannot place (after a cd it
+        cannot read): does it start like a part of the protected set?"""
+        comps = _canon("/" + rel).split("/")[1:]
+        for tail, name in self.TAILS:
+            for k in range(len(tail)):
+                if _glob_hit(comps, tail[k:], literal, not self.dotglob) == "in":
+                    return name
+        return None
+
+
+def _match_prefix(comps: list[str], prot: list[str], literal: bool = False,
+                  dots: bool = True, globbed: bool = False) -> str | None:
+    """`in` when the (glob) components reach `prot` or below, `parent` when a
+    glob in them matches a parent of it, else None. Folded, both. `literal`:
+    glob characters are plain characters (a word the shell does not expand).
+    `dots`: as bash and zsh glob by default, a pattern part matches a name
+    that starts with `.` only when it starts with `.` too, and `**/` does not
+    go into such a folder. Callers use `_glob_hit`."""
+    for i, q in enumerate(prot):
+        if i >= len(comps):
+            return "parent" if globbed else None
+        c = comps[i]
+        if literal:
+            if c != q:
+                return None
+            continue
+        if c == "**":
+            rest = comps[i + 1:]
+            stop = next((k for k in range(i, len(prot)) if dots and prot[k].startswith(".")),
+                        len(prot))
+            for k in range(i, stop + 1):  # `**` stands for prot[i:k]
+                if k == len(prot):
+                    return "in"
+                if not rest:
+                    return "parent" if k < stop else None
+                hit = _match_prefix(rest, prot[k:], False, dots, True)
+                if hit:
+                    return hit
+            return None
+        if GLOB.search(c):
+            globbed = True
+            if dots and q.startswith(".") and not c.startswith("."):
+                return None
+            if not fnmatch.fnmatchcase(q, c):
+                return None
+        elif c != q:
+            return None
+    return "in"
+
+
+def _glob_hit(comps: list[str], prot: list[str], literal: bool = False,
+              dots: bool = True) -> str | None:
+    """A glob that reaches into `prot` (`in`) counts even through a dot name
+    the shell would skip (a shell setting may differ: fail closed); one that
+    matches only a parent of it follows the shell's dot rule when `dots`."""
+    hit = _match_prefix(comps, prot, literal, dots=False)
+    if hit == "parent" and dots:
+        hit = _match_prefix(comps, prot, literal, dots=True)
+    return hit
+
+
+def _variants(word: str) -> list[str]:
+    """A word, and the same with each {..} and (..) group as a glob: brace
+    expansion and extended globs (@(..), zsh qualifiers) reach paths too."""
+    out = [word]
+    if "{" in word or "(" in word:
+        w = word
+        for _ in range(8):
+            n = re.sub(r"\{[^{}]*\}|(?<!\$)\([^()]*\)", "*", w)
+            if n == w:
+                break
+            w = n
+        out.append(w)
+    return out
+
+
+def chat_word(word: str, cwds: list, prot: Protected,
+              shell: bool | None = None) -> tuple[str | None, bool]:
+    """(what the word names in the protected set, whether that part holds a
+    glob). Each path inside the word is checked against every folder in
+    `cwds` (None: a folder the guard cannot place). `shell`: the shell
+    expands a glob or brace in it (an unquoted one, chat_segments); a word
+    it does not expand (quoted, escaped, a heredoc body) is matched as a
+    literal path, by name and identity. A word of unknown origin counts as
+    expanded."""
+    if not word or len(word) > 65536:
+        return None, False
+    if shell is None:
+        shell = getattr(word, "shell_glob", True)
+    for v in (_variants(word) if shell else [word]):
+        for cand in CHAT_SEP.split(_norm_paths(v, cwds)):
+            if not cand or cand in (".", ".."):
+                continue
+            pat = shell and bool(GLOB.search(cand))
+            globbed = pat or v is not word
+            bases = [None] if cand.startswith("/") else cwds
+            for base in bases:
+                if cand.startswith("/"):
+                    p = cand
+                elif base is None:
+                    if "/" in cand:
+                        w = prot.relative_unknown(cand, literal=not shell)
+                        if w:
+                            return w, globbed
+                    continue
+                elif pat:
+                    p = os.path.join(_glob.escape(base), cand)
+                else:
+                    p = os.path.join(base, cand)
+                if pat:
+                    w, inside = prot.pattern(p, dots=v is word)  # *(D): zsh dot qualifier
+                    globbed = inside  # a glob over a parent folder (ls ~/*) is a plain read
+                else:
+                    w = prot.literal(p)
+                if w:
+                    return w, globbed
+    return None, False
+
+
+def _heredoc_bodies(command: str) -> list[str]:
+    """Every heredoc body (data or code)."""
+    return [body for _, _, body in _heredoc_split(command)[1]]
+
+
+# ------------------------------------------------------- plain readers --
+def _rg_ok(args: list[str]) -> bool:
+    return not any(a.startswith(("--pre", "--hostname-bin")) for a in args)
+
+
+SED_PRINT = re.compile(r"\s*(?:(?:\d+|\$|/[^/\\\n]*/)(?:\s*,\s*(?:\d+|\$|/[^/\\\n]*/))?"
+                       r"\s*[pq=]\s*;?\s*)+")
+
+
+def _sed_ok(args: list[str]) -> bool:
+    """sed that only prints: -n, -E, -r, and programs of p, q and = only."""
+    progs, i, had_e = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if a in ("-e", "--expression"):
+            if i + 1 >= len(args):
+                return False
+            progs.append(args[i + 1])
+            had_e = True
+            i += 2
+            continue
+        if a in ("--quiet", "--silent") or re.fullmatch(r"-[nEr]+", a):
+            pass
+        elif a.startswith("-"):
+            return False  # -i, -I, -f, -s, ...
+        elif not had_e and not progs:
+            progs.append(a)
+        i += 1
+    return bool(progs) and all(SED_PRINT.fullmatch(p) for p in progs)
+
+
+FIND_VALUE = {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-type",
+              "-maxdepth", "-mindepth", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin",
+              "-newer", "-size", "-links", "-perm", "-user", "-group", "-regex", "-iregex",
+              "-newermt", "-uid", "-gid", "-inum", "-samefile", "-fstype", "-Bmin", "-Btime"}
+FIND_PLAIN = {"-print", "-print0", "-ls", "-prune", "-o", "-or", "-a", "-and", "-not", "!",
+              "(", ")", "-empty", "-depth", "-follow", "-xdev", "-mount", "-true", "-false",
+              "-nouser", "-nogroup", "-quit", "-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"}
+
+
+def _find_ok(args: list[str]) -> bool:
+    """find with tests and -print/-ls only (no -exec, -ok, -delete, -fprint)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in FIND_VALUE:
+            i += 2
+            continue
+        if (a.startswith("-") or a in ("!", "(", ")")) and a not in FIND_PLAIN:
+            return False
+        i += 1
+    return True
+
+
+SORT_WRITES = ("output", "compress-program", "temporary-directory")
+
+
+def _sort_ok(args: list[str]) -> bool:
+    for a in args:
+        if a.startswith("--"):
+            # getopt_long takes any unambiguous prefix: --out, --o=, --compress-prog.
+            name = a[2:].split("=", 1)[0]
+            if name and any(full.startswith(name) for full in SORT_WRITES):
+                return False
+        elif a.startswith("-") and re.search(r"[oT]", a[1:]):
+            return False  # -o FILE, -uo FILE, -T DIR
+    return True
+
+
+def _uniq_ok(args: list[str]) -> bool:
+    pos, skip = 0, False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in ("-f", "-s", "--skip-fields", "--skip-chars"):
+            skip = True
+        elif not a.startswith("-") or a == "-":
+            pos += 1
+    return pos <= 1  # uniq IN OUT writes OUT
+
+
+def _any_ok(args: list[str]) -> bool:
+    return True
+
+
+# Commands that only read (and print to stdout), with what their options may
+# hold. Nothing here writes a file whatever its arguments say.
+PLAIN_READERS = {name: _any_ok for name in (
+    "cat", "head", "tail", "wc", "ls", "stat", "grep", "egrep", "fgrep", "jq", "md5", "md5sum",
+    "shasum", "sha1sum", "sha256sum", "cksum", "cmp", "diff", "du", "readlink", "realpath",
+    "basename", "dirname", "cut", "tr", "nl", "column", "fold", "rev", "od", "hexdump",
+    "strings", "echo", "printf", "true", "pwd", "test", "[", "cd", "pushd")}
+PLAIN_READERS.update(rg=_rg_ok, sed=_sed_ok, find=_find_ok, sort=_sort_ok, uniq=_uniq_ok)
+# rtk subcommands that only read. `read` and `diff` are rtk's own; the rest
+# pass their arguments to the native reader of that name, judged as it is.
+RTK_READERS = frozenset((
+    "read", "diff", "cat", "head", "tail", "jq", "grep", "rg", "sed", "wc", "ls",
+    "stat", "find", "cut", "sort", "uniq", "du"))
+SYS_BIN = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"}
+PLAIN_REDIRECT_DEVNULL = {">", ">>", "&>", "&>>", ">&"}
+
+
+LOOKUP_VARS = ("PATH", "IFS", "ENV", "BASH_ENV", "CDPATH")
+
+
+def _plain_segment(argv: list[str]) -> bool:
+    if not argv or all(ASSIGN.match(a) for a in argv):
+        # `PATH=/tmp/evil; cat ...`: PATH is exported, so the next segment's
+        # reader (or rtk) would come from a folder the session chose.
+        return not any(a.split("=", 1)[0].rstrip("+") in LOOKUP_VARS or
+                       a.split("=", 1)[0].startswith(("DYLD_", "RTK_")) for a in argv)
+    if ASSIGN.match(argv[0]):
+        return False  # RIPGREP_CONFIG_PATH=x rg ..., GREP_OPTIONS=...
+    w = argv[0]
+    if "/" in w and os.path.dirname(w) not in SYS_BIN:
+        return False
+    if os.path.basename(w) == "rtk":
+        # The rtk hook rewrites `jq ...` to `rtk jq ...` and `cat`/`head`/
+        # `tail` to `rtk read ...`; rtk runs that reader and condenses its
+        # stdout. Only a subcommand in RTK_READERS may follow: never a global
+        # option, a path, or a subcommand that runs a command (`test`, `err`,
+        # `summary`, `run`, `proxy`, `bypass`). `--skip-env` is refused anywhere.
+        if len(argv) < 2:
+            return False
+        sub = argv[1]
+        if "/" in sub:
+            # `/usr/bin/jq ...` rewritten to `rtk /usr/bin/jq ...`: a system
+            # reader by path, never rtk's own `read` or `diff`.
+            if os.path.dirname(sub) not in SYS_BIN or os.path.basename(sub) in ("read", "diff"):
+                return False
+            sub = os.path.basename(sub)
+        if sub not in RTK_READERS:
+            return False
+        if any(a == "--skip-env" or a.startswith("--skip-env=") for a in argv[2:]):
+            return False
+        if argv[1] in ("read", "diff"):
+            return True  # rtk's own: reads its file operands, writes stdout only
+        return _plain_segment(argv[1:])
+    check = PLAIN_READERS.get(os.path.basename(w))
+    return bool(check and check(argv[1:]))
+
+
+def _plain_redirect(op: str, target: str) -> bool:
+    if op == "<":
+        return True  # reads
+    if op in PLAIN_REDIRECT_DEVNULL and target == os.devnull:
+        return True
+    return op in (">&", "<&") and bool(re.fullmatch(r"\d+-?|-", target))
+
+
+def chat_cd(argv: list[str]) -> tuple[bool, str | None]:
+    """(is a cd, its folder: None for the home, "" for one the guard cannot
+    read). Options -P, -L, -e, -@ and -- are skipped (review 5.1)."""
+    k = 0
+    while k < len(argv) and argv[k] in ("builtin", "command"):
+        k += 1
+    if k >= len(argv) or argv[k] not in ("cd", "pushd", "popd", "chdir"):
+        return False, None
+    if argv[k] == "popd":
+        return True, ""
+    rest = argv[k + 1:]
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        if rest[0] == "--":
+            rest = rest[1:]
+            break
+        rest = rest[1:]
+    if not rest:
+        return True, None
+    dest = rest[0]
+    if dest == "-" or dest.startswith(("+", "-")) or "$" in dest or OPAQUE in dest:
+        return True, ""
+    return True, dest
+
+
+def chat_ancestor(tok: str, cwds: list, prot: Protected) -> str | None:
+    """A token naming ~, ~/.claude or ~/.claude/factory (a parent of the
+    protected folders), compared as in Protected.forms, else None."""
+    if not tok or OPAQUE in tok or GLOB.search(tok) or len(tok) > 1024 or "\n" in tok:
+        return None
+    t = _norm_paths(tok, cwds)
+    for base in ([None] if t.startswith("/") else cwds):
+        if base is None and not t.startswith("/"):
+            continue
+        p = t if t.startswith("/") else os.path.join(base, t)
+        for f in prot.forms(p):
+            if prot.rel(f) in ([], [".claude"], [".claude", "factory"]):
+                return "a folder that holds ~/.claude/factory/owner-chat/ or ~/.claude/projects/"
+    return None
+
+
+def extract_dest(word: str, args: list[str]) -> str | None:
+    """Where an archive tool extracts to ("." for the current folder, "/"
+    for absolute member names), or None when it does not extract."""
+    if word in ("tar", "bsdtar", "gtar"):
+        first = args[0] if args else ""
+        extract = any(a in ("-x", "--extract", "--get") or re.match(r"^-[a-zA-Z]*x", a)
+                      for a in args) or (bool(first) and not first.startswith("-") and "x" in first)
+        if not extract:
+            return None
+        if any(a in ("-P", "--absolute-names", "--insecure") or re.match(r"^-[a-zA-Z]*P", a)
+               or (a is first and not a.startswith("-") and "P" in a) for a in args):
+            return "/"  # review 5.1: tar -xP writes members at their absolute names
+        for k, a in enumerate(args):
+            if a in ("-C", "--directory", "--cd") and k + 1 < len(args):
+                return args[k + 1]
+            if a.startswith("--directory="):
+                return a.split("=", 1)[1]
+            if a.startswith("-C") and len(a) > 2:
+                return a[2:]
+        return "."
+    if word == "pax":
+        return "." if any(re.match(r"^-[a-zA-Z]*r", a) for a in args) else None
+    if word == "cpio":
+        return "." if any(re.match(r"^-[a-zA-Z]*i", a) or a == "--extract" for a in args) else None
+    if word == "unzip":
+        if any(a in ("-l", "-v", "-t", "-Z", "-p", "-c") for a in args):
+            return None  # lists, tests or prints
+        for k, a in enumerate(args):
+            if a == "-d" and k + 1 < len(args):
+                return args[k + 1]
+            if a.startswith("-d") and len(a) > 2:
+                return a[2:]
+        return "."
+    return None
+
+
+def ancestor_writes(word: str, argv: list[str], c: int, cwds: list,
+                    prot: Protected) -> str | None:
+    """A whole tree copied into, extracted into, moved or removed at a parent
+    folder of the protected ones (fix round 2), or None."""
+    args = argv[c + 1:]
+    if word in CHAT_COPIERS:
+        for k, a in enumerate(args):
+            if a in ("-t", "--target-directory") and k + 1 < len(args):
+                return chat_ancestor(args[k + 1], cwds, prot)
+            if a.startswith("--target-directory="):
+                return chat_ancestor(a.split("=", 1)[1], cwds, prot)
+        pos = [a for a in args if not a.startswith("-")]
+        return chat_ancestor(pos[-1], cwds, prot) if len(pos) >= 2 else None
+    if word in CHAT_TREE_REMOVERS:
+        return next((w for w in (chat_ancestor(a, cwds, prot) for a in args
+                                 if not a.startswith("-")) if w), None)
+    if word in CHAT_EXTRACTORS:
+        dest = extract_dest(word, args)
+        if dest == "/":
+            return "an archive extracted at its members' absolute names (tar -P)"
+        return chat_ancestor(dest, cwds, prot) if dest is not None else None
+    return None
+
+
+class ShellWord(str):
+    """A word as the shell passes it; `shell_glob`: it holds a glob, brace or
+    paren character the shell sees unquoted (and so may expand)."""
+    shell_glob = True
+
+
+QUOTED_GLOB = {c: chr(0xE000 + i) for i, c in enumerate("*?[]{}()")}
+UNQUOTED_GLOB = {ord(v): k for k, v in QUOTED_GLOB.items()}
+SHELL_GLOB = re.compile(r"[*?\[{(]")
+
+
+def _mark_quoted_globs(command: str) -> str:
+    """Each glob, brace and paren character inside quotes or after a
+    backslash replaced by a private-use mark, so the words lexed from it tell
+    which ones the shell expands (chat_segments puts them back)."""
+    out, i, n, q = [], 0, len(command), None
+    while i < n:
+        ch = command[i]
+        if q is None:
+            if ch == "\\" and i + 1 < n:
+                out += [ch, QUOTED_GLOB.get(command[i + 1], command[i + 1])]
+                i += 2
+                continue
+            if ch in "'\"":
+                q = ch
+            out.append(ch)
+        elif q == "'":
+            if ch == "'":
+                q = None
+                out.append(ch)
+            else:
+                out.append(QUOTED_GLOB.get(ch, ch))
+        else:
+            if ch == "\\" and i + 1 < n:
+                out += [ch, QUOTED_GLOB.get(command[i + 1], command[i + 1])]
+                i += 2
+                continue
+            if ch == '"':
+                q = None
+                out.append(ch)
+            else:
+                out.append(QUOTED_GLOB.get(ch, ch))
+        i += 1
+    return "".join(out)
+
+
+def _shell_word(t: str) -> ShellWord:
+    w = ShellWord(t.translate(UNQUOTED_GLOB))
+    w.shell_glob = bool(SHELL_GLOB.search(t))
+    return w
+
+
+def chat_segments(command: str) -> list[tuple[list[str], list[tuple[str, str]], str]]:
+    """(argv, [(redirection, target)], operator before it) per simple command.
+    Each word is a ShellWord: it records whether the shell expands a glob in it."""
+    command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
+    command = _mark_quoted_globs(command)
+    lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+    segs, cur, red, pending, op = [], [], [], None, ""
+    for t in lex:
+        if pending is not None:
+            red.append((pending, _shell_word(t)))
+            pending = None
+            continue
+        if t and all(c in OPERATOR_CHARS for c in t):
+            if "<" in t or ">" in t:
+                pending = t
+                continue
+            if cur or red:
+                segs.append((cur, red, op))
+            cur, red, op = [], [], t
+            continue
+        cur.append(_shell_word(t))
+    if cur or red:
+        segs.append((cur, red, op))
+    return segs
+
+
+def chat_expand(tok: str, env: dict) -> str:
+    """$NAME and ${NAME} set earlier in the command; others left as they are."""
+    if "$" not in tok:
+        return tok
+    out = CHAT_VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), tok)
+    # Unchanged (no variable set in this command): the same word, with its
+    # quoting. A value put in: the shell may expand a glob in it.
+    return tok if out == tok else ShellWord(out)
+
+
+def runs_chat_hook(argv: list[str], c: int) -> bool:
+    if c >= len(argv):
+        return False
+    word = _fold(Path(argv[c]).name)
+    if word == CHAT_HOOK:
+        return True
+    if word in SHELLS or INTERPRETERS.match(word) or word in ("source", ".", "exec"):
+        args = argv[c + 1:]
+        hook_at = next((k for k, a in enumerate(args) if _fold(Path(a).name) == CHAT_HOOK), None)
+        if hook_at is None:
+            return False
+        before = args[:hook_at]
+        # Fix round 2: compiling or syntax-checking the hook never runs it.
+        if INTERPRETERS.match(word) and word.startswith(("python", "pypy")) and any(
+                before[k:k + 2] == ["-m", "py_compile"] for k in range(len(before))):
+            return False
+        if word in SHELLS and any(re.match(r"^-[a-zA-Z]*n[a-zA-Z]*$", a) for a in before) \
+                and not any(a in ("-c",) or re.match(r"^-[a-zA-Z]*c", a) for a in before):
+            return False
+        return True
+    return False
+
+
+def chat_resolve_claude(command: str) -> str:
+    """Fix round 4.1: every command substitution whose body names claude
+    (as a word or a path's last part) replaced by the word claude."""
+    command = CHAT_SUBST_WHICH.sub(lambda m: m.group(1) or m.group(2), command)
+    for _ in range(8):
+        def sub(m):
+            body = m.group(1) if m.group(1) is not None else m.group(2)
+            return "claude" if CHAT_CLAUDE_WORD.search(body) else m.group(0)
+        new = CHAT_SUBST_BODY.sub(sub, command)
+        if new == command:
+            break
+        command = new
+    return command
+
+
+def launches_claude(argv: list[str], c: int) -> bool:
+    """Does this segment start a Claude session (fix round 3)?"""
+    if c >= len(argv):
+        return False
+    w = argv[c]
+    # " ".join: an unquoted `command -v claude` splits into three words.
+    if _fold(Path(w).name) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(argv[c:]).strip()):
+        return True
+    words = [_fold(Path(a).name) for a in argv[:c + 1]]
+    if not any(x in CHAT_CLAUDE_WRAPPERS for x in words):
+        return False
+    rest = argv[c + 1:]
+    return any(_fold(Path(a).name) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip())
+               or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
+
+
+MENTION_WHY = ("a Bash call that names {what} other than in a plain read (a reader such as "
+               "cat, grep, jq or ls, with no redirection to a file, no command substitution, "
+               "no heredoc and no glob in that path)")
+
+
+def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
+                 dotglob: bool = False) -> Reason | None:
+    """Fail closed on mention (fix round 6), the hook run by hand, a claude
+    started with an owner answer, text typed into another session.
+    command: the call without its heredoc bodies; raw: the whole call;
+    dotglob: an outer call may have turned dot globbing on (fix round 6.2)."""
+    raw = command if raw is None else raw
+    inject = CHAT_INJECT.search(raw)
+    if inject and (CHAT_OWNER_PROMPT.search(raw) or HELPER.search(raw)):
+        return deny("text typed into another session (herdr, tmux, screen, zellij, osascript "
+                    "keystrokes) that holds an owner answer or the factory helper",
+                    OWNER_CHAT_HINT)
+    if inject and CHAT_GUI_INJECT.search(inject.group(0)) and \
+            CHAT_CLAUDE_WORD.search(chat_resolve_claude(raw)):
+        return deny("osascript keystrokes or a new terminal window that names claude",
+                    OWNER_CHAT_HINT)
+    # Fix round 5 (review 4.3, minor): a deep link that opens a Claude session
+    # with an owner answer as its prompt (URL-decoded, up to three times).
+    decoded = raw
+    for _ in range(3):
+        nxt = urllib.parse.unquote_plus(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if CHAT_DEEPLINK.search(decoded) and (CHAT_OWNER_PROMPT.search(decoded)
+                                          or CHAT_OWNER_PROMPT.search(decoded.replace("?", " ")
+                                                                      .replace("&", " "))):
+        return deny("a claude:// or vscode://anthropic.claude-code link (a new Claude session's "
+                    "prompt) that holds an owner answer", OWNER_CHAT_HINT)
+    prot = Protected()
+    prot.dotglob = dotglob or bool(DOTGLOB.search(raw))
+    token = CHAT_TOKEN.search(chat_norm_text(raw))
+    mention = ("~/.claude/factory/owner-chat/" if token and token.group(0) == "owner-chat"
+               else "~/.claude/projects/" if token else None)
+    # A plain read has no heredoc, here-string or substitution anywhere.
+    plain = not bodies and "<<" not in command and not re.search(r"\$\(|`|[<>]\(", raw)
+    command = chat_resolve_claude(command)  # fix round 4.1
+    try:
+        segs = chat_segments(strip_comments(CHAT_ANSI.sub(_ansi_quoted, command)
+                                            .replace("\\\n", "")))
+    except ValueError:
+        if mention or re.search(r"\.jsonl", raw, re.I):
+            return deny("a command the guard cannot parse that names owner-chat or a transcript",
+                        OWNER_CHAT_HINT)
+        return None
+    cwds: list = [cwd or None]
+    env: dict[str, str] = {}
+    for argv, red, op in segs:
+        if op and (not set(op) <= set(";&|()\n") or ";;" in op):
+            plain = False
+        while argv and argv[0] in ("{", "}", "!"):
+            argv = argv[1:]
+        while argv and argv[-1] == "}":
+            argv = argv[:-1]
+        expanded = [chat_expand(a, env) for a in argv]
+        if any(x is not y for x, y in zip(argv, expanded)):
+            # 2026-11-29 (Fable re-review): `env` is one flat record, blind to
+            # subshells, pipelines, `&` and `||`, so `X=test; (X=read); rtk $X
+            # rm ...` reads here as `rtk read` while the shell runs `rtk test`.
+            # A word put in from it can name the paths, never make a read plain.
+            plain = False
+        argv = expanded
+        for op_, target in red:
+            exp_t = chat_expand(target, env)
+            if exp_t is not target:
+                plain = False
+            target = exp_t
+            if not _plain_redirect(op_, target):
+                plain = False
+            if op_ not in ("<<", "<<-", "<<<"):
+                w, globbed = chat_word(target, cwds, prot)
+                mention = mention or w
+                if w and globbed:
+                    plain = False
+        if not argv:
+            continue
+        c = command_word(argv)
+        for a in argv[:c] + (argv[c + 1:] if c < len(argv) and argv[c] in CHAT_DECLARE else []):
+            m = ASSIGN.match(a)
+            if m and not a[m.end() - 2] == "+":
+                env[a[:m.end() - 1]] = _norm_paths(a[m.end():], cwds)
+        for a in argv:
+            w, globbed = chat_word(a, cwds, prot)
+            if w:
+                mention = mention or w
+                if globbed:
+                    plain = False  # no glob in the protected part
+            if "$" in a or OPAQUE in a:
+                plain = False  # a name the guard cannot read may be an option (rg --pre=)
+        if not _plain_segment(argv):
+            plain = False
+        is_cd, dest = chat_cd(argv)
+        if is_cd:
+            if dest is None:
+                cwds.append(str(Path.home()))
+            elif dest == "" or GLOB.search(dest) or "{" in dest:
+                cwds.append(None)
+            else:
+                d = _norm_paths(dest, cwds)
+                cwds += [d] if d.startswith("/") else [os.path.join(b, d) if b else None
+                                                       for b in list(cwds)]
+            cwds = list(dict.fromkeys(cwds))[:32]
+            continue
+        if runs_chat_hook(argv, c):
+            return deny("running the factory-owner-chat hook by hand", OWNER_CHAT_HINT)
+        word = _fold(Path(argv[c]).name) if c < len(argv) else ""
+        if launches_claude(argv, c) and (CHAT_OWNER_PROMPT.search(command)
+                                         or CHAT_OWNER_PROMPT.search(raw)):
+            # A new session whose prompt is an owner answer would write a real
+            # transcript entry and fire the hook.
+            return deny("a Claude session started with an owner answer as its prompt",
+                        OWNER_CHAT_HINT)
+        if launches_claude(argv, c) and HELPER.search(raw) and any(
+                CHAT_PRINT_FLAG.match(a) for a in argv[c + 1:]):
+            # Fix round 4: `claude -p` told to run the factory helper.
+            return deny("`claude -p` with a prompt that names the factory helper",
+                        OWNER_CHAT_HINT)
+        what = ancestor_writes(word, argv, c, cwds, prot)
+        if what:
+            return deny(f"`{word or argv[0]}` on {what}", OWNER_CHAT_HINT)
+    if not mention:
+        for body in _heredoc_bodies(raw):
+            try:
+                words = split(CHAT_ANSI.sub(_ansi_quoted, body))
+            except Exception:
+                words = body.split()
+            for a in words:
+                w, _ = chat_word(a, cwds, prot, shell=False)  # a body is not globbed
+                if w:
+                    mention = w
+                    break
+            if mention:
+                break
+    if mention and not plain:
+        return deny(MENTION_WHY.format(what=mention), OWNER_CHAT_HINT)
+    if prot.exhausted and not plain:
+        # Past the lookup budget some words got the string checks only: a
+        # link's name could hide the protected set, so fail closed.
+        return deny("a command too large for the guard to check each path in",
+                    OWNER_CHAT_HINT)
+    return None
+
+
+FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+
+
+def _file_rule(prot: Protected, rel: list[str] | None) -> str | None:
+    """A file-tool target the session never writes: anything in the store, a
+    transcript (or a name that may be a folder of them) under projects.
+    memory/ and tool-results/ hold no transcript (fix round 2)."""
+    w = prot.where(rel)
+    if w != "~/.claude/projects/":
+        return w
+    rest = rel[2:]
+    last = rest[-1] if rest else ""
+    if len(rest) >= 2 and rest[1] in CHAT_PROJECT_SUBDIRS:
+        return "a session transcript under ~/.claude/projects/" \
+            if len(rest) >= 3 and last.endswith(".jsonl") else None
+    if not rest or last.endswith(".jsonl") or "." not in last:
+        return "a session transcript under ~/.claude/projects/"
+    return None
+
+
+def file_verdict(tool_input: dict, cwd: str) -> Reason | None:
+    """Write, Edit, MultiEdit and NotebookEdit under owner-chat/ or on a
+    session transcript, compared by identity (fix round 6): the path, the
+    path with links resolved and through the nearest existing folder's
+    (st_dev, st_ino), the firmlink off and case folded, and a second name
+    (hard link) of a transcript or record."""
+    p = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if not isinstance(p, str) or not p:
+        return None
+    prot = Protected()
+    t = _norm_paths(p)
+    if not t.startswith("/"):
+        if not cwd:
+            f = _fold(t)
+            return deny("a file edit of a relative path the guard cannot place",
+                        OWNER_CHAT_HINT) if f.endswith(".jsonl") or "owner-chat" in f else None
+        t = os.path.join(_norm_paths(cwd), t)
+    for f in prot.forms(t):
+        what = _file_rule(prot, prot.rel(f))
+        if what:
+            return deny(f"a file edit of {what}", OWNER_CHAT_HINT)
+    if prot.linked(t):
+        return deny("a file edit of a second name (hard link) of a transcript or record",
+                    OWNER_CHAT_HINT)
+    return None
+
+
+def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Reason | None:
+    """A reason to deny, or None to allow. dotglob: an outer call may have
+    turned dot globbing on; every nested call (a shell -c body, eval, a
+    substitution, a heredoc a shell runs) inherits it (fix round 6.2)."""
     if depth > 4:
         return deny("a command nested too deeply for the guard to read",
                     GENERIC_HINT) if RISKY.search(command) else None
     whole = command
     prs, branches = factory_targets()
     command, bodies = heredocs(command)
+    dotglob = dotglob or bool(DOTGLOB.search(whole))
+    why = chat_verdict(command, cwd, bodies, whole, dotglob)
+    if why:
+        return why
     # heredoc data written to a file is text, not a command: check what runs
     if LINEAR_KEY.search(command) or any(
             k == "code" and LINEAR_KEY.search(b) for k, _, b in bodies):
@@ -1108,7 +2279,7 @@ def verdict(command: str, cwd: str, depth: int = 0) -> Reason | None:
         if kind == "ssh" and runs_helper(body):
             return deny("ssh that runs the factory helper", OWNER_HINT)
         why = (code_verdict(body, runner) if kind == "code"
-               else verdict(body, "" if kind == "ssh" else cwd, depth + 1))
+               else verdict(body, "" if kind == "ssh" else cwd, depth + 1, dotglob))
         if why:
             return why
     command = command.replace("\\\n", "")  # line continuations join the words
@@ -1118,7 +2289,7 @@ def verdict(command: str, cwd: str, depth: int = 0) -> Reason | None:
         if not m:
             break
         inner = next(g for g in m.groups() if g is not None)
-        why = verdict(inner, cwd, depth + 1)
+        why = verdict(inner, cwd, depth + 1, dotglob)
         if why:
             return why
         command = command[:m.start()] + f" {OPAQUE} " + command[m.end():]
@@ -1140,10 +2311,10 @@ def verdict(command: str, cwd: str, depth: int = 0) -> Reason | None:
         if why:
             return why
         if argv[0] in ("cd", "pushd"):
-            cur = chdir(cur, argv[1] if len(argv) > 1 else None)
+            cur = chdir(cur, None, argv)
             continue
         if argv[0] == "eval":
-            why = verdict(" ".join(argv[1:]), cur or "", depth + 1)
+            why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
             if why:
                 return why
             continue
@@ -1151,10 +2322,12 @@ def verdict(command: str, cwd: str, depth: int = 0) -> Reason | None:
         joined = " ".join(argv)
         for k, a in enumerate(argv):
             n = names[k]
-            if n in SHELLS and k + 2 < len(argv) and re.fullmatch(r"-[a-z]*c", argv[k + 1]):
-                why = verdict(argv[k + 2], cur or "", depth + 1)
-                if why:
-                    return why
+            if n in SHELLS:
+                b, dot = shell_c_body(argv, k)
+                if b is not None:
+                    why = verdict(argv[b], cur or "", depth + 1, dotglob or dot)
+                    if why:
+                        return why
             elif INTERPRETERS.match(n):
                 for j in range(k + 1, min(k + 4, len(argv) - 1)):
                     if argv[j] in CODE_FLAGS or (n == "osascript" and argv[j] == "-e"):
@@ -1167,7 +2340,7 @@ def verdict(command: str, cwd: str, depth: int = 0) -> Reason | None:
                 if runs_helper(rcmd) or (not remote and HELPER.search(whole)):
                     return deny("ssh that runs the factory helper", OWNER_HINT)
                 if remote:
-                    why = verdict(rcmd, "", depth + 1)
+                    why = verdict(rcmd, "", depth + 1, dotglob)
                     if why:
                         return why
                 break
@@ -1224,17 +2397,31 @@ def log(msg: str) -> None:
 
 
 def main() -> int:
-    raw = ""
+    raw, file_tool = "", False
     try:
         raw = sys.stdin.read()
         data = json.loads(raw)
-        cmd = (data.get("tool_input") or {}).get("command") or ""
-        raw = cmd
-        why = verdict(cmd, data.get("cwd") or "")
+        if data.get("tool_name") in FILE_TOOLS:
+            # Fix round 3: on an internal error a file edit is denied only
+            # when its own path names owner-chat or projects (every input's
+            # transcript_path names ~/.claude/projects/), else allowed.
+            ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+            p = ti.get("file_path") or ti.get("notebook_path")
+            raw, file_tool = (p if isinstance(p, str) else json.dumps(ti)), True
+            why = file_verdict(data.get("tool_input") or {}, data.get("cwd") or "")
+        else:
+            cmd = (data.get("tool_input") or {}).get("command") or ""
+            raw = cmd
+            why = verdict(cmd, data.get("cwd") or "")
     except Exception as e:  # deny only what could be a risky write
         log(f"error: {e!r}")
+        # Fix round 6: the chat rules fail closed here too, on a loose
+        # spelling (any case, quotes, backslashes and blanks dropped).
+        loose = re.search(r"(?i)owner.{0,6}chat|projects", re.sub(r"[\s\"'\\]", "", raw))
+        risky = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
+                 else RISKY.search(raw) or loose)
         why = deny("a command the guard could not check (internal error)",
-                   GENERIC_HINT) if RISKY.search(raw) else None
+                   GENERIC_HINT) if risky else None
     if why:
         hint = getattr(why, "hint", PR_HINT)
         print(json.dumps({"hookSpecificOutput": {

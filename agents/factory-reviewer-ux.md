@@ -45,6 +45,12 @@ or the base ref. Use the moving base ref only for a conflict check.
 
 If the change shows up on a page, use it like a visitor would. Start the dev
 server from AGENTS.md in the worktree, in the background, on your port.
+Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`,
+with both variables set, and only after your dev server answers on that
+port. Never start or use a server on port 3000 or 8000, and never run the
+`tests/e2e` Playwright project: it is fixed to port 3000.
+Never run `tools/nous-playwright/playwright.config.ts` either: it ignores
+`BASE_URL` and defaults to the production site.
 
 Then look at it with a browser tool you can drive from Bash: the
 `agent-browser` CLI if `command -v agent-browser` finds it (pass

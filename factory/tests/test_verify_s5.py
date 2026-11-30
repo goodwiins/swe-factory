@@ -32,10 +32,11 @@ from test_verify_s2 import (JID, LIB, REPRO, REPRO_BODY, VT, Runner, clone_add, 
                             live_factory_writes, pin_for, rec_of, run,
                             toy_repo, write_repro)
 
+# Live runs only (FACTORY_LIVE=1). The default was a session scratchpad
+# that a /tmp cleanup wiped; it is now under the staging folder in HOME.
 LIVE_ROOT = Path(os.environ.get(
     "FACTORY_LIVE_TMP_S5",
-    os.path.join(os.environ.get("TMPDIR", "/tmp"),
-                 "factory-tmp-verify-s5")))
+    str(Path.home() / "development" / "factory-staging" / "tmp-verify-s5")))
 BT = F.VERIFY_BACKTEST_KEY
 
 # The head of the toy change with three mutable lines in the fix, a

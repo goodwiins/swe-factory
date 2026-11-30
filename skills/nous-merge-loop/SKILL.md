@@ -50,7 +50,36 @@ every tick, never remembered from an earlier tick:
   --match-head-commit <that head sha>`, with the number and the full sha
   written out literally (see Ground rules).
 - `EVIDENCE: NONE <reason>` (exit 1): hold the PR. Don't merge it; report the
-  reason once.
+  reason once. Three reasons appear only when `F ci-stale` prints mode `on`
+  (with mode `off` or `shadow`, F evidence never prints them):
+  - `EVIDENCE: NONE stale CI: ...; F ci-refresh <n> re-tests it`: run
+    `~/.claude/factory/bin/factory ci-refresh <n>` once, with the PR number
+    written out literally (see Ground rules). It closes and reopens the PR
+    itself, at most once per develop tip per PR, so GitHub starts a new
+    `pull_request` run on the same head; never close or reopen a factory
+    PR by hand. Exit 0: hold the PR
+    until its new run finishes. Exit 1 (refused, for example another PR is
+    being re-tested, or this develop tip was refreshed already): hold it and
+    report the reason once. `CI-REFRESH: WAIT ...` (exit 1; develop moved
+    a moment ago): hold it and run `F evidence` again next tick, which
+    calls `F ci-refresh` again when the CI is still stale. Exit 2: run it
+    again now, once; a second exit 2 is reported (`F gc --apply` reopens a
+    PR that `F ci-refresh` closed). Exit 5: hold it and try next tick.
+  - `EVIDENCE: NONE CI running: ...`: hold it; ask again next tick.
+  - `EVIDENCE: NONE CI freshness unknown: ...`: hold it; ask again next tick.
+    When the same PR reads unknown on 3 ticks in a row, report it once with
+    the reason: it does not clear by itself (for example a head commit that
+    GitHub ran no `pull_request` run for).
+
+  After `F ci-refresh` exit 0, the PR's `statusCheckRollup` can show a
+  `Release Gate` FAILURE from the run the refresh cancelled: an entry whose
+  `workflowName` is `Test Pipeline` and whose `detailsUrl` names a run
+  (`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in
+  `F show <job>`. Skip such entries: they are not a failed check, never
+  stop the loop and never hold more than this PR. `F evidence` decides.
+
+  Never answer stale CI with `update-branch`, a push or a re-run: they move
+  the head or test the old merge, and `F ci-refresh` keeps the head.
 - Exit 2 (gh failed), 4 (Linear unreachable) or 5: hold the PR this tick and
   ask again next tick.
 - Exit 6 (`factory: INTERNAL ERROR` and a traceback): a helper bug. Stop the

@@ -61,6 +61,10 @@ jobs. Never touch another job's worktree.
   comment density like the neighbouring code.
 - Make the simplest change that fully meets the spec. No fallbacks, hidden
   defaults or extras the spec doesn't ask for.
+- When the spec has a `## Files` section, stay inside it. Change another file
+  only when the spec cannot be met without it, and say why in build.md's Log.
+  Never add a database migration that the section does not list: write
+  STATUS: BLOCKED instead.
 - Use the toolchain versions and commands AGENTS.md gives.
 - Two hooks check your work in the worktree. After every Edit or Write,
   `factory-edit-check` lints that file: ruff, black and isort at the CI pins
@@ -158,6 +162,7 @@ conflict with develop, bring develop into the job branch before anything
 else:
 
 1. `cd <worktree> && git fetch origin develop && git merge --no-commit --no-ff origin/develop`.
+   A git fetch that fails on a lock: wait 5 seconds and run it once more.
 2. Resolve every conflict in the files, keeping both sides' intent and both
    sides' tests. Never take one side wholesale to make the conflict go away.
    No conflict markers may remain (`git diff --check`). A file one side
@@ -190,6 +195,12 @@ command you ran and its result, or what the page showed.
   otherwise the Playwright setup AGENTS.md describes. If you have neither,
   record the criterion as `NOT RUN (no browser)`, never as checked. Stop the dev
   server and close any browser session when you're done.
+  Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`,
+  with both variables set, and only after your dev server answers on that
+  port. Never start or use a server on port 3000 or 8000, and never run the
+  `tests/e2e` Playwright project: it is fixed to port 3000.
+  Never run `tools/nous-playwright/playwright.config.ts` either: it ignores
+  `BASE_URL` and defaults to the production site.
 
 ## Screenshots for UI changes
 

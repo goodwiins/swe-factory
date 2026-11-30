@@ -1,0 +1,701 @@
+"""Parallel jobs v1, build step 7: the watchdog `bin/factory-up` and the
+second loop `factory-2` (PARALLEL-SPEC.md 5.6, 8.5; PARALLEL-PLAN.md step 7).
+
+herdr and the helper calls are faked at the module's `subprocess`; no real
+herdr, Claude agent or Linear call is made. One test runs the real helper in
+a subprocess, with HOME set to a tmp folder and the sandbox fake bin first
+on PATH (sandbox_guard), to read the mode files. The
+reference is `bin/factory-up.pre-parallel`, the watchdog as it was before
+this layer (md5 65599ce4...): with the mode absent or off, the new watchdog
+must start, prompt and write exactly what the old one does.
+
+Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+import sandbox_guard
+from test_factory import BIN, load_module
+
+UP_PATH = BIN / os.environ.get("FACTORY_UP_BIN", "factory-up")
+UP0_PATH = BIN / "factory-up.pre-parallel"
+REAL_FACTORY = os.path.realpath(os.path.expanduser("~/.claude/factory"))
+EXTRA_PROMPT = "/loop /swe-factory next --slot 2"
+OLD_LOOPS = ("factory", "merge", "review")
+# The watchdog's clock in run_up (final minors round): one fixed time for
+# the old and the new module, so both write the same `since` whatever the
+# wall clock does between the two runs. Not a whole number (close-out
+# round, review parfinal-1 nit W1): a watchdog that cut `since` to an int
+# would then differ from today's.
+T_UP = 1_800_000_000.25
+_n = [0]
+
+
+def _load(path: Path):
+    _n[0] += 1
+    return load_module(f"factory_up_{_n[0]}", path)
+
+
+def _off_live(p: Path) -> bool:
+    r = os.path.realpath(str(p))
+    return not (r == REAL_FACTORY or r.startswith(REAL_FACTORY + os.sep))
+
+
+class World:
+    """A fake herdr server plus the two helper calls the watchdog makes
+    (`factory parallel`, `factory gc`). `parallel` is the helper's answer:
+    a dict (printed as JSON, exit 0), or ("rc", n, stdout), or "timeout",
+    or "oserror". Every call is recorded in `calls`."""
+
+    def __init__(self, agents=None, workspaces=None, down=False, parallel=None, gc_out="",
+                 chat_pending=None, answers=None):
+        self.agents = {k: dict(v) for k, v in (agents or {}).items()}
+        self.workspaces = [dict(w) for w in (workspaces or [])]
+        self.down = down
+        self.parallel = parallel if parallel is not None else {"mode": "off", "slots": None}
+        self.gc_out = gc_out
+        # Owner answers from chat (2026-11-30): `factory chat-pending` is
+        # (exit, stdout) or "timeout"; nothing waits by default. `answers`
+        # maps a job id to its `factory answers` results, one per call:
+        # (exit, stdout[, stderr]) or "timeout".
+        self.chat_pending = chat_pending if chat_pending is not None else (1, "")
+        self.answers = {k: list(v) for k, v in (answers or {}).items()}
+        self.calls: list[list[str]] = []
+        self.timeouts: list = []
+
+    def ns(self):
+        return types.SimpleNamespace(run=self.run, TimeoutExpired=subprocess.TimeoutExpired,
+                                     SubprocessError=subprocess.SubprocessError,
+                                     CompletedProcess=subprocess.CompletedProcess)
+
+    @staticmethod
+    def _ok(obj, rc=0):
+        return subprocess.CompletedProcess([], rc, json.dumps(obj) if obj is not None else "", "")
+
+    def run(self, argv, **kw):
+        argv = [str(a) for a in argv]
+        self.calls.append(argv)
+        self.timeouts.append(kw.get("timeout"))
+        if argv[0] == "herdr":
+            return self.herdr(argv[1:])
+        if argv[1].endswith("/factory") and argv[2:] == ["parallel"]:
+            p = self.parallel
+            if p == "timeout":
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            if p == "oserror":
+                raise OSError("no such file")
+            if isinstance(p, tuple):
+                return subprocess.CompletedProcess(argv, p[1], p[2], "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(p) + "\n", "")
+        if argv[1].endswith("/factory") and argv[2] == "gc":
+            return subprocess.CompletedProcess(argv, 0, self.gc_out, "")
+        if argv[1].endswith("/factory") and argv[2:] == ["chat-pending"]:
+            if self.chat_pending == "timeout":
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            return subprocess.CompletedProcess(argv, self.chat_pending[0], self.chat_pending[1], "")
+        if argv[1].endswith("/factory") and argv[2] == "answers" and len(argv) == 4:
+            got = self.answers[argv[3]].pop(0)
+            if got == "timeout":
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            rc, out, *err = got
+            return subprocess.CompletedProcess(argv, rc, out, err[0] if err else "")
+        raise AssertionError(f"unexpected call {argv}")
+
+    def herdr(self, a):
+        if self.down:
+            return subprocess.CompletedProcess(a, 1, "", "no server")
+        if a[:2] == ["workspace", "list"]:
+            return self._ok({"result": {"workspaces": self.workspaces}})
+        if a[:2] == ["agent", "get"]:
+            got = self.agents.get(a[2])
+            return self._ok({"result": {"agent": got}}) if got else self._ok(None, 1)
+        if a[:2] == ["pane", "list"]:
+            ws = next(w for w in self.workspaces if w["workspace_id"] == a[3])
+            return self._ok({"result": {"panes": ws.get("panes", [])}})
+        if a[:2] == ["workspace", "create"]:
+            label = a[a.index("--label") + 1]
+            pane = f"p-{label}"
+            self.workspaces.append({"workspace_id": f"w-{label}", "label": label,
+                                    "panes": [{"pane_id": pane}]})
+            return self._ok({"result": {"root_pane": {"pane_id": pane}}})
+        if a[:2] == ["agent", "start"]:
+            self.agents[a[2]] = {"state_change_seq": 1, "agent_status": "working"}
+            return self._ok({"result": {}})
+        if a[:2] == ["agent", "prompt"]:
+            return self._ok({"result": {}})
+        raise AssertionError(f"unexpected herdr call {a}")
+
+    def herdr_calls(self):
+        return [c[1:] for c in self.calls if c[0] == "herdr"]
+
+    def acts(self):
+        """The calls that change something: create, start, prompt."""
+        return [c for c in self.herdr_calls()
+                if c[:2] in (["workspace", "create"], ["agent", "start"], ["agent", "prompt"])]
+
+
+def run_up(path: Path, tmp: Path, world: World, monkeypatch, capsys, dry=False, state=None, tag="new"):
+    """One watchdog run of the file at `path` against `world`, its clock
+    fixed at T_UP; returns the log lines without their timestamps and the
+    state file afterwards."""
+    mod = _load(path)
+    folder = tmp / tag
+    folder.mkdir(exist_ok=True)
+    monkeypatch.setattr(mod, "STATE", folder / "up-state.json")
+    monkeypatch.setattr(mod, "LOCK", folder / ".up.lock")
+    monkeypatch.setattr(mod, "DRY", dry)
+    monkeypatch.setattr(mod, "subprocess", world.ns())
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(time=lambda: T_UP))
+    assert _off_live(mod.STATE) and _off_live(mod.LOCK)
+    if state is not None:
+        mod.STATE.write_text(json.dumps(state, indent=2) + "\n")
+    capsys.readouterr()
+    mod.main()
+    out = capsys.readouterr().out
+    lines = [ln.split(" ", 1)[1] for ln in out.splitlines()]
+    assert not mod.LOCK.exists()
+    st = mod.STATE.read_text() if mod.STATE.exists() else None
+    return lines, st
+
+
+def alive_world(**kw):
+    """The three loops exist, each with a state_change_seq."""
+    agents = {n: {"state_change_seq": 7, "agent_status": "idle"} for n in OLD_LOOPS}
+    agents.update(kw.pop("extra_agents", {}))
+    return World(agents=agents, **kw)
+
+
+def stale_state(names, seq=7, hours=3):
+    since = T_UP - hours * 3600
+    return {n: {"seq": seq, "since": since} for n in names}
+
+
+def on(slots):
+    return {"mode": "on", "slots": slots, "since": "2026-11-27", "host": "mini", "version": 1}
+
+
+MODES = {
+    "absent": {"mode": "off", "slots": None, "since": None, "host": "mini", "version": 1},
+    "off": {"mode": "off", "slots": None, "since": None, "host": "mini", "version": 1},
+    "shadow": {"mode": "shadow", "slots": None, "since": None, "host": "mini", "version": 1},
+    "on 0": on(0),
+    "on 1": on(1),
+    "on 2": on(2),
+}
+
+
+# ------------------------------------------------------------ the plan's tests --
+
+@pytest.mark.parametrize("mode", list(MODES))
+def test_second_loop_starts_only_when_on_with_two_slots(tmp_path, monkeypatch, capsys, mode):
+    """Plan step 7: absent, off, shadow, on 0 and on 1 start nothing new;
+    on 2 starts `factory-2` once, with the exact prompt."""
+    w = World(parallel=MODES[mode])
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    started = [c[2] for c in w.acts() if c[:2] == ["agent", "start"]]
+    prompts = [c[2:] for c in w.acts() if c[:2] == ["agent", "prompt"]]
+    if mode == "on 2":
+        assert started == list(OLD_LOOPS) + ["factory-2"]
+        assert prompts[-1] == ["factory-2", EXTRA_PROMPT]
+        assert [p for p in prompts if p[0] == "factory-2"] == [["factory-2", EXTRA_PROMPT]]
+        assert ["workspace", "create", "--label", "factory-2"] == \
+            [c for c in w.acts() if c[:2] == ["workspace", "create"]][-1][:4]
+        assert f"factory-2: sent {EXTRA_PROMPT!r}" in lines
+    else:
+        assert started == list(OLD_LOOPS)
+        assert all(p[0] != "factory-2" for p in prompts)
+        assert not any("factory-2" in c for c in w.herdr_calls() if c[:2] != ["agent", "get"])
+        assert not any(ln.startswith("factory-2") for ln in lines)
+
+
+def test_second_loop_is_never_started_twice(tmp_path, monkeypatch, capsys):
+    """The agent exists: no `agent start` and no workspace in two runs in a
+    row; the second run only records it as alive or unchanged."""
+    w = alive_world(parallel=MODES["on 2"],
+                    extra_agents={"factory-2": {"state_change_seq": 3, "agent_status": "working"}})
+    lines1, st1 = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    lines2, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys,
+                       state=json.loads(st1), tag="new2")
+    assert w.acts() == []
+    assert "factory-2: alive (working)" in lines1
+    assert any(ln.startswith("factory-2: working, unchanged") for ln in lines2)
+
+
+def test_second_loop_is_re_prompted_when_on_and_its_loop_is_lost(tmp_path, monkeypatch, capsys):
+    """With the mode on and 2 slots, factory-2 is kept alive like the other
+    loops: idle and unchanged for over 2 h gets the exact prompt again."""
+    w = alive_world(parallel=MODES["on 2"],
+                    extra_agents={"factory-2": {"state_change_seq": 7, "agent_status": "idle"}})
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys,
+                       state=stale_state(OLD_LOOPS + ("factory-2",)))
+    assert ["agent", "prompt", "factory-2", EXTRA_PROMPT] in w.acts()
+    assert "factory-2" in json.loads(st)
+
+
+@pytest.mark.parametrize("mode", ["absent", "off", "shadow", "on 0", "on 1"])
+def test_second_loop_is_left_alone_when_the_mode_is_off(tmp_path, monkeypatch, capsys, mode):
+    """Present and idle for over 2 h, with the mode not on with 2 slots: no
+    start, no re-prompt, one log line, and no state kept for it (so a later
+    switch to on starts its idle clock afresh)."""
+    w = alive_world(parallel=MODES[mode],
+                    extra_agents={"factory-2": {"state_change_seq": 7, "agent_status": "idle"}})
+    state = stale_state(("factory-2",))
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, state=state)
+    assert not any("factory-2" in c for c in w.acts())
+    word = MODES[mode]["mode"] if MODES[mode]["mode"] != "on" else f"on --slots {MODES[mode]['slots']}"
+    assert [ln for ln in lines if ln.startswith("factory-2")] == [f"factory-2: parallel is {word}; left alone"]
+    assert "factory-2" not in json.loads(st)
+
+
+@pytest.mark.parametrize("rc", [1, 2, 6])
+def test_a_failed_exit_is_off_even_with_valid_on_json(tmp_path, monkeypatch, capsys, rc):
+    """Spec 5.6: an exit other than 0 counts as off, whatever stdout says
+    (review par-s7-1, minor 2: kills U01, the exit checked only when stdout
+    is not JSON, and U29, exit 1 accepted)."""
+    mod = _load(UP_PATH)
+    w = World(parallel=("rc", rc, json.dumps(on(2)) + "\n"))
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    assert mod.parallel_slots() == ("off", 0)
+    w2 = World(parallel=("rc", rc, json.dumps(on(2)) + "\n"))
+    lines, _ = run_up(UP_PATH, tmp_path, w2, monkeypatch, capsys, dry=True)
+    assert [ln for ln in lines if ln.startswith("factory-2")] == \
+        [f"factory-2: parallel is unreadable (exit {rc}), read as off; not started"]
+    assert not any("factory-2" in c for c in w2.acts())
+
+
+@pytest.mark.parametrize("answer, why", [
+    (("rc", 6, "factory: INTERNAL ERROR\n"), "exit 6"),
+    (("rc", 2, "usage: ...\n"), "exit 2"),
+    (("rc", 0, "not json\n"), "bad JSON"),
+    (("rc", 0, "[1, 2]\n"), "bad JSON"),
+    (("rc", 0, json.dumps({"mode": "on"}) + "\n"), "bad JSON"),
+    (("rc", 0, json.dumps({"mode": "on", "slots": "2"}) + "\n"), "bad JSON"),
+    (("rc", 0, json.dumps({"mode": "on", "slots": True}) + "\n"), "bad JSON"),
+    (("rc", 0, json.dumps({"mode": "on", "slots": -2}) + "\n"), "bad JSON"),
+    (("rc", 0, json.dumps({"mode": "bogus", "slots": 2}) + "\n"), "bad JSON"),
+    ("timeout", "timeout"),
+    ("oserror", "no such file"),
+])
+def test_a_failed_parallel_read_means_no_second_loop(tmp_path, monkeypatch, capsys, answer, why):
+    """Exit 6, a usage error (an older helper), bad JSON, a timeout: read
+    as ("off", 0). The read has the 20 s timeout. A real run says nothing
+    new when factory-2 does not exist; a dry run names the reason."""
+    mod = _load(UP_PATH)
+    w = World(parallel=answer)
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    assert mod.parallel_slots() == ("off", 0)
+    assert w.timeouts == [20]
+    lines, _ = run_up(UP_PATH, tmp_path, World(parallel=answer), monkeypatch, capsys)
+    assert not any(ln.startswith("factory-2") for ln in lines)
+    w2 = alive_world(parallel=answer,
+                     extra_agents={"factory-2": {"state_change_seq": 7, "agent_status": "idle"}})
+    lines, _ = run_up(UP_PATH, tmp_path, w2, monkeypatch, capsys, dry=True,
+                      state=stale_state(("factory-2",)), tag="dry")
+    f2 = [ln for ln in lines if ln.startswith("factory-2")]
+    assert len(f2) == 1 and f2[0].startswith("factory-2: parallel is unreadable (") and why in f2[0]
+    assert f2[0].endswith("), read as off; left alone")
+    assert not any("factory-2" in c for c in w2.acts())
+
+
+def test_two_watchdog_runs_do_not_overlap(tmp_path, monkeypatch, capsys):
+    """The `.up.lock` folder: a run that finds a fresh one returns at once,
+    with no herdr call and no parallel read; the lock stays for its owner."""
+    mod = _load(UP_PATH)
+    w = World(parallel=MODES["on 2"])
+    monkeypatch.setattr(mod, "STATE", tmp_path / "up-state.json")
+    monkeypatch.setattr(mod, "LOCK", tmp_path / ".up.lock")
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    mod.LOCK.mkdir()
+    mod.main()
+    assert w.calls == [] and mod.LOCK.is_dir() and not mod.STATE.exists()
+    assert capsys.readouterr().out == ""
+
+
+def test_the_parallel_read_comes_after_herdr_is_reachable(tmp_path, monkeypatch, capsys):
+    """herdr down: today's one line and nothing else, no parallel read. The
+    one other call is the answers step (2026-11-30), which needs no herdr."""
+    w = World(down=True, parallel=MODES["on 2"])
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert lines == ["herdr server not reachable; nothing to do until it runs"]
+    assert [c[2:] for c in w.calls if c[0] != "herdr"] == [["chat-pending"]] and st is None
+
+
+def test_parallel_read_runs_the_sibling_helper_with_this_python(tmp_path, monkeypatch):
+    mod = _load(UP_PATH)
+    w = World(parallel=MODES["on 2"])
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    assert mod.parallel_slots() == ("on", 2)
+    assert w.calls == [[sys.executable, str(UP_PATH.resolve().parent / "factory"), "parallel"]]
+
+
+@pytest.mark.parametrize("text, want", [
+    (None, ("off", 0)),
+    ("off\n", ("off", 0)),
+    ("shadow\n", ("shadow", 0)),
+    ("on 0 {d}\n", ("on", 0)),
+    ("on 1 {d}\n", ("on", 1)),
+    ("on 2 {d}\n", ("on", 2)),
+    ("on 2 notadate\n", ("off", 0)),
+    ("garbage\n", ("off", 0)),
+])
+def test_parallel_read_through_the_real_helper(tmp_path, monkeypatch, text, want):
+    """The watchdog never parses the mode file itself: it asks the helper
+    beside it. Run for real with HOME in a tmp folder, so the helper reads
+    that folder's `parallel.mode` (and nothing under the live home)."""
+    if not (UP_PATH.resolve().parent / "factory").exists():
+        pytest.skip("no helper beside the watchdog")
+    # Close-out round: a real helper process, so the sandbox fake bin goes
+    # first on PATH and is checked before the run (sandbox_guard).
+    fake = sandbox_guard.make_fake_bin(tmp_path / "fakebin")
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv(sandbox_guard.ENV, str(fake))
+    assert sandbox_guard.problems() == []
+    home = tmp_path / "home"
+    fac = home / ".claude" / "factory"
+    fac.mkdir(parents=True)
+    if text is not None:
+        (fac / "parallel.mode").write_text(text.format(d=dt.date.today().isoformat()))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    mod = _load(UP_PATH)
+    assert mod.parallel_slots() == want
+    assert sorted(p.name for p in fac.iterdir()) == ([] if text is None else ["parallel.mode"])
+
+
+# ------------------------------------------------ dry run: the decision shown --
+
+@pytest.mark.parametrize("mode, line", [
+    ("absent", "factory-2: parallel is off; not started"),
+    ("shadow", "factory-2: parallel is shadow; not started"),
+    ("on 1", "factory-2: parallel is on --slots 1; not started"),
+    ("on 2", "factory-2: parallel is on --slots 2; kept alive as a fourth loop"),
+])
+def test_dry_run_shows_the_decision(tmp_path, monkeypatch, capsys, mode, line):
+    w = World(parallel=MODES[mode])
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, dry=True)
+    f2 = [ln for ln in lines if ln.startswith("factory-2")]
+    assert f2[0] == line
+    if mode == "on 2":
+        assert f2[1:] == ["factory-2: no agent", "factory-2: would create workspace factory-2"]
+    else:
+        assert f2 == [line]
+    assert w.acts() == [] and st is None
+
+
+# ---------------------------------- the mode-off differential (old watchdog) --
+
+def _worlds():
+    """Situations of the three old loops, each with and without a
+    factory-2 agent: none exist; all alive; all lost (idle > 2 h, re-prompt);
+    one blocked, one busy, one lost; workspaces with a shell pane; and an
+    agent gone while up-state.json still has its entry, which check() drops
+    when it starts the loop again (review par-s7-1, minor 2: kills U30)."""
+    f2 = {"factory-2": {"state_change_seq": 7, "agent_status": "idle"}}
+    ws = [{"workspace_id": f"w-{n}", "label": n,
+           "panes": [{"pane_id": f"p-{n}", "agent": None, "agent_status": None}]} for n in OLD_LOOPS]
+    mixed = {"factory": {"state_change_seq": 7, "agent_status": "blocked"},
+             "merge": {"state_change_seq": 7, "agent_status": "working"},
+             "review": {"state_change_seq": 7, "agent_status": "done"}}
+    out = []
+    for extra in (False, True):
+        e = f2 if extra else {}
+        sfx = "+f2" if extra else ""
+        out += [
+            ("none" + sfx, dict(agents=dict(e)), None),
+            ("alive" + sfx, dict(agents={**{n: {"state_change_seq": 9, "agent_status": "idle"}
+                                            for n in OLD_LOOPS}, **e}), stale_state(OLD_LOOPS)),
+            ("lost" + sfx, dict(agents={**{n: {"state_change_seq": 7, "agent_status": "idle"}
+                                           for n in OLD_LOOPS}, **e}),
+             stale_state(OLD_LOOPS + (("factory-2",) if extra else ()))),
+            ("mixed" + sfx, dict(agents={**mixed, **e}), stale_state(OLD_LOOPS)),
+            ("panes" + sfx, dict(agents=dict(e), workspaces=ws), None),
+            ("gc-lines" + sfx, dict(agents=dict(e), gc_out="closed GOO-1\nfreed 2 venvs\n"), None),
+            ("orphan-state" + sfx, dict(agents={"merge": {"state_change_seq": 7, "agent_status": "idle"}, **e}),
+             stale_state(OLD_LOOPS + (("factory-2",) if extra else ()))),
+        ]
+    return out
+
+
+WORLDS = _worlds()
+
+
+@pytest.mark.parametrize("mode", ["absent", "off", "garbled"])
+@pytest.mark.parametrize("dry", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("name, wkw, state", WORLDS, ids=[w[0] for w in WORLDS])
+def test_mode_off_watchdog_is_todays(tmp_path, monkeypatch, capsys, mode, dry, name, wkw, state):
+    """Goal 3 for the watchdog: with the mode absent, off or unreadable, the
+    new factory-up makes the same herdr calls that change something (create,
+    start, prompt), the same gc call, the same state file and, on a real run
+    with no factory-2 agent, byte-equal log lines as factory-up.pre-parallel.
+    Its only new calls are three reads: `factory parallel`, `herdr agent get
+    factory-2` and `factory chat-pending` (2026-11-30; nothing waits here).
+    Its only new lines start with `factory-2:`: one decision line
+    in a dry run, and one `left alone` line when a factory-2 agent exists.
+    Both modules run on one fixed clock (run_up), so the state files are
+    compared exactly (final minors round: rounding two wall-clock reads
+    failed across a .5 s boundary)."""
+    answer = MODES["off"] if mode != "garbled" else ("rc", 0, "garbage\n")
+    w0, w1 = World(parallel=answer, **wkw), World(parallel=answer, **wkw)
+    l0, s0 = run_up(UP0_PATH, tmp_path, w0, monkeypatch, capsys, dry=dry, state=state, tag="old")
+    l1, s1 = run_up(UP_PATH, tmp_path, w1, monkeypatch, capsys, dry=dry, state=state, tag="new")
+    norm = lambda s: None if s is None else json.loads(s)
+    has_f2 = "factory-2" in wkw.get("agents", {})
+    s0n = norm(s0)
+    if s0n is not None and not dry:
+        s0n.pop("factory-2", None)   # the old watchdog never wrote it; a leftover is dropped
+    assert norm(s1) == s0n
+    assert w1.acts() == w0.acts()
+    new = [c for c in w1.calls if c not in w0.calls]
+    assert [c for c in w0.calls if c not in w1.calls] == []
+    helper = str(UP_PATH.resolve().parent / "factory")
+    assert sorted(map(tuple, new)) == sorted(
+        [("herdr", "agent", "get", "factory-2"), (sys.executable, helper, "parallel"),
+         # 2026-11-30: the owner's answers from chat (nothing waits here)
+         (sys.executable, helper, "chat-pending")])
+    assert [c for c in w1.calls if c not in new] == w0.calls
+    old_lines = [ln for ln in l1 if not ln.startswith("factory-2:")]
+    assert old_lines == l0
+    f2 = [ln for ln in l1 if ln.startswith("factory-2:")]
+    if not dry and not has_f2:
+        assert l1 == l0
+    else:
+        assert len(f2) == 1
+        assert f2[0].endswith("; left alone" if has_f2 else "; not started")
+        # the new line sits just before the gc lines, after the three loops
+        assert l1.index(f2[0]) == len([ln for ln in l0 if not ln.startswith("gc:")])
+
+
+def test_reference_watchdog_is_the_one_before_this_layer():
+    import hashlib
+    assert hashlib.md5(UP0_PATH.read_bytes()).hexdigest() == "65599ce465fb3b4756d89a94d434466d"
+
+
+def test_watchdog_parses_with_python_3_9_grammar():
+    import ast
+    ast.parse(UP_PATH.read_text(), feature_version=(3, 9))
+    ast.parse(Path(__file__).read_text(), feature_version=(3, 9))
+
+
+def test_watchdog_still_kills_nothing():
+    """No signal, kill or terminate call in the watchdog (up:6-7). Its
+    children with a timeout are its own `factory parallel`, `factory
+    chat-pending` and `factory answers` runs; a timeout ends that child,
+    which for `answers` may be mid-post (a rerun posts nothing twice)."""
+    src = UP_PATH.read_text()
+    code = re.sub(r'"""[\s\S]*?"""', "", src)
+    for word in ("os.kill", "killpg", ".kill(", ".terminate(", "signal", "pkill", "killall",
+                 '"agent", "stop"', '"agent", "kill"', '"pane", "close"', '"workspace", "close"'):
+        assert word not in code, word
+
+
+# ===== 2026-11-30 (the owner's decision): the watchdog posts the owner's
+# answers from chat that wait, so posting does not depend on a loop.
+
+def _pending(*ids):
+    return (0, json.dumps({"pending": [{"id": i, "linear": "GOO-1", "phase": "escalated",
+                                        "here": True, "records": 1} for i in ids]}) + "\n")
+
+
+def _answers_out(new=0, rejected=(), rc=0, accepted=None):
+    chat = {"new": new, "accepted": new if accepted is None else accepted, "label_removed": bool(new),
+            "rejected": [{"file": "x.jsonl", "line": n + 1, "why": w} for n, w in enumerate(rejected)]}
+    return (rc, json.dumps({"answers": [], "file": None, "chat": chat}) + "\n")
+
+
+def _answer_calls(w):
+    return [c[2:] for c in w.calls if c[0] == sys.executable and c[2] in ("chat-pending", "answers")]
+
+
+def test_watchdog_posts_nothing_when_nothing_waits(tmp_path, monkeypatch, capsys):
+    w = alive_world()
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _answer_calls(w) == [["chat-pending"]]
+    assert not [ln for ln in lines if ln.startswith("answers:")]
+
+
+def test_watchdog_posts_each_waiting_job_and_logs_what_it_posted(tmp_path, monkeypatch, capsys):
+    w = alive_world(chat_pending=_pending("j1", "j2"),
+                    answers={"j1": [_answers_out(new=2)], "j2": [_answers_out(rc=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _answer_calls(w) == [["chat-pending"], ["answers", "j1"], ["answers", "j2"]]
+    assert [ln for ln in lines if ln.startswith("answers:")] == ["answers: j1: posted 2 to Linear"]
+    # the answers step runs after gc, each with its own timeout
+    helper_calls = [c[2] for c in w.calls if c[0] == sys.executable]
+    assert helper_calls.index("chat-pending") > helper_calls.index("gc")
+
+
+def test_watchdog_logs_a_rejection_once_until_its_reasons_change(tmp_path, monkeypatch, capsys):
+    why = "a process the host does not start sessions through ('herdr') between the session"
+    older = "the answer is to an older question"
+    # Second review of 2026-11-30: a new record rejected for a reason
+    # already logged is logged too (run 3).
+    runs = [[why], [why], [why, why], [why, older], []]
+    seen = []
+    for n, rej in enumerate(runs):
+        w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(rejected=rej, rc=1)]})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+        seen.append([ln for ln in lines if ln.startswith("answers:")])
+    assert seen[0] == [f"answers: j1: rejected 1: {why}"]
+    assert seen[1] == []
+    assert seen[2] == [f"answers: j1: rejected 2: {why}"]
+    assert seen[3] == [f"answers: j1: rejected 2: {why}; {older}"]
+    assert seen[4] == []
+    # kept beside the state file, in the test's own folder
+    assert json.loads((tmp_path / "new" / "up-answers.json").read_text()) == {}
+
+
+def test_watchdog_runs_answers_again_once_on_exit_5(tmp_path, monkeypatch, capsys):
+    """The helper posts before the write that exits 5, so the rerun finds
+    the record posted: new 0, accepted 1 (second review of 2026-11-30)."""
+    w = alive_world(chat_pending=_pending("j1"),
+                    answers={"j1": [(5, "", "concurrent write"), _answers_out(accepted=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _answer_calls(w) == [["chat-pending"], ["answers", "j1"], ["answers", "j1"]]
+    assert [ln for ln in lines if ln.startswith("answers:")] == [
+        "answers: j1: exit 5, then on the rerun 1 accepted, 0 new (posted by the first try "
+        "or an earlier run)"]
+    w = alive_world(chat_pending=_pending("j1"),
+                    answers={"j1": [(5, "", "concurrent write"), _answers_out(new=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert "answers: j1: posted 1 to Linear" in lines
+    w = alive_world(chat_pending=_pending("j1"),
+                    answers={"j1": [(5, "", "concurrent write"), (5, "", "concurrent write")]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _answer_calls(w) == [["chat-pending"], ["answers", "j1"], ["answers", "j1"]]
+    assert "answers: j1: exit 5: concurrent write" in lines
+
+
+@pytest.mark.parametrize("pending,answers,want", [
+    ((4, ""), {}, "answers: chat-pending exit 4: "),
+    ("timeout", {}, "answers: chat-pending failed: timed out after 60 s"),
+    ((0, "not json"), {}, "answers: chat-pending printed no job list"),
+    (_pending("j1"), {"j1": [(4, "", "factory: Linear failing\n")]},
+     "answers: j1: exit 4: factory: Linear failing"),
+    (_pending("j1"), {"j1": ["timeout"]}, "answers: j1: failed: timed out after 300 s"),
+])
+def test_watchdog_logs_answer_failures_and_goes_on(tmp_path, monkeypatch, capsys, pending,
+                                                   answers, want):
+    w = alive_world(chat_pending=pending, answers=answers)
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert any(ln.startswith(want) for ln in lines), lines
+    assert st is not None  # the loops' state was still written
+    # each helper run has its own timeout: 60 s to list, 300 s per job
+    got = [(c[2], t) for c, t in zip(w.calls, w.timeouts)
+           if c[0] == sys.executable and c[2] in ("chat-pending", "answers")]
+    assert got == [("chat-pending", 60)] + [("answers", 300)] * len(answers.get("j1", []))
+
+
+def test_watchdog_dry_run_names_the_jobs_and_posts_nothing(tmp_path, monkeypatch, capsys):
+    w = alive_world(chat_pending=_pending("j1", "j2"))
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, dry=True)
+    assert _answer_calls(w) == [["chat-pending"]]
+    assert "answers: would post for j1, j2" in lines
+
+
+def test_watchdog_posts_while_herdr_is_down(tmp_path, monkeypatch, capsys):
+    """Second review of 2026-11-30: posting needs no herdr (answers from the
+    desktop app or the phone), so it runs when herdr is down too."""
+    w = World(down=True, chat_pending=_pending("j1"), answers={"j1": [_answers_out(new=1)]})
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _answer_calls(w) == [["chat-pending"], ["answers", "j1"]]
+    assert lines == ["herdr server not reachable; nothing to do until it runs",
+                     "answers: j1: posted 1 to Linear"]
+    assert st is None
+
+
+def test_watchdog_posts_when_a_step_before_fails(tmp_path, monkeypatch, capsys):
+    """An exception in gc (or a loop check) still ends with the answers
+    step and the lock removed; the exception itself still ends the run."""
+    mod = _load(UP_PATH)
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(new=1)]})
+    monkeypatch.setattr(mod, "STATE", tmp_path / "up-state.json")
+    monkeypatch.setattr(mod, "LOCK", tmp_path / ".up.lock")
+    monkeypatch.setattr(mod, "DRY", False)
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+
+    def boom():
+        raise RuntimeError("gc broke")
+    monkeypatch.setattr(mod, "gc", boom)
+    with pytest.raises(RuntimeError, match="gc broke"):
+        mod.main()
+    assert _answer_calls(w) == [["chat-pending"], ["answers", "j1"]]
+    assert "answers: j1: posted 1 to Linear" in capsys.readouterr().out
+    assert not mod.LOCK.exists()
+
+
+@pytest.mark.parametrize("where", ["gc", "post_answers"])
+def test_watchdog_stops_on_ctrl_c_and_frees_the_lock(tmp_path, monkeypatch, capsys, where):
+    """Third review of 2026-11-30: Ctrl-C (or an exit) in a step before the
+    answers step posts nothing; in the answers step itself it still frees
+    the lock."""
+    mod = _load(UP_PATH)
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(new=1)]})
+    monkeypatch.setattr(mod, "STATE", tmp_path / "up-state.json")
+    monkeypatch.setattr(mod, "LOCK", tmp_path / ".up.lock")
+    monkeypatch.setattr(mod, "DRY", False)
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+
+    def stop():
+        raise KeyboardInterrupt
+    monkeypatch.setattr(mod, where, stop)
+    with pytest.raises(KeyboardInterrupt):
+        mod.main()
+    assert _answer_calls(w) == []
+    assert not mod.LOCK.exists()
+
+
+def test_watchdog_logs_a_failing_answers_step_and_ends_the_run(tmp_path, monkeypatch, capsys):
+    mod = _load(UP_PATH)
+    w = alive_world()
+    monkeypatch.setattr(mod, "STATE", tmp_path / "up-state.json")
+    monkeypatch.setattr(mod, "LOCK", tmp_path / ".up.lock")
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+
+    def boom():
+        raise ValueError("bad")
+    monkeypatch.setattr(mod, "post_answers", boom)
+    mod.main()
+    assert capsys.readouterr().out.splitlines()[-1].endswith("answers: failed: ValueError: bad")
+    assert not mod.LOCK.exists() and mod.STATE.exists()
+
+
+def test_watchdog_forgets_rejections_when_nothing_waits(tmp_path, monkeypatch, capsys):
+    """Second review of 2026-11-30: chat-pending exit 1 clears the kept
+    reasons, so a job that waits again later is logged again."""
+    why = "the answer is to an older question"
+    for pending, ans, want in [
+            (_pending("j1"), [_answers_out(rejected=[why], rc=1)], [f"answers: j1: rejected 1: {why}"]),
+            ((1, ""), [], []),
+            (_pending("j1"), [_answers_out(rejected=[why], rc=1)], [f"answers: j1: rejected 1: {why}"])]:
+        w = alive_world(chat_pending=pending, answers={"j1": ans})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+        assert [ln for ln in lines if ln.startswith("answers:")] == want
+    assert (tmp_path / "new" / "up-answers.json").exists()
+    w = alive_world()
+    run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, dry=True)
+    assert (tmp_path / "new" / "up-answers.json").exists()   # a dry run keeps it
+    run_up(UP_PATH, tmp_path, alive_world(), monkeypatch, capsys)
+    assert not (tmp_path / "new" / "up-answers.json").exists()
+
+
+def test_watchdog_keeps_a_jobs_rejections_over_a_failed_run(tmp_path, monkeypatch, capsys):
+    """Second review of 2026-11-30: a job whose `answers` run fails keeps
+    its logged reasons, so the next good run does not log them again."""
+    why = "the answer is to an older question"
+    for ans, want in [
+            (_answers_out(rejected=[why], rc=1), [f"answers: j1: rejected 1: {why}"]),
+            ((4, "", "factory: Linear failing\n"), ["answers: j1: exit 4: factory: Linear failing"]),
+            (_answers_out(rejected=[why], rc=1), [])]:
+        w = alive_world(chat_pending=_pending("j1"), answers={"j1": [ans]})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+        assert [ln for ln in lines if ln.startswith("answers:")] == want

@@ -547,6 +547,9 @@ def test_exec_in_arguments_allowed(g, cmd):
     "rtk proxy unbuffer F set j kind=x",
     "ssh mbp '~/.claude/factory/bin/factory show j'",
     "ssh mbp 'bash -c \"F set j kind=x\"'",
+    # fix round 6.2: shell options before -c (runs_helper's -c scan)
+    "ssh mbp 'bash -e -c \"F set j kind=x\"'",
+    "ssh mbp 'bash -O dotglob -c \"factory show j\"'",
     "ssh mbp 'export PATH=$PATH:~/bin; factory set j kind=x'",
     "E=env; $E -i ~/.claude/factory/bin/factory set j pr_review=waived",
     "E=env; $E -i F set j pr_review=waived",
@@ -692,10 +695,11 @@ def settings() -> dict:
 def test_settings_prefilter_runs_gh_guard_for_new_shapes(tmp_path):
     hooks = settings()["hooks"]["PreToolUse"]
     cmd = next(h["command"] for e in hooks for h in e["hooks"] if "gh-guard" in h["command"])
-    for word in ("gh", "push", "ssh", "script", "unbuffer", "expect", "CLAUDE", "env",
-                 "unset", "api.github.com", "curl", "wget", "factory", "send-pack", "linear",
-                 "nous-factory"):
-        assert f"*{word}*" in cmd
+    # Fix round 6: no word list. Every Bash call reaches the guard (the
+    # chat rules fail closed on any spelling of the protected set, which no
+    # case pattern can list; every real input carried transcript_path's
+    # `projects` and ran it anyway).
+    assert "case " not in cmd and 'python3 "$f"' in cmd
     home = write_home(tmp_path, BIN / "gh-guard", "gh-guard")
     for command, deny in (("git push origin factory/j", True),
                           ("env -u CLAUDE_CODE_SESSION_ID ls", True),

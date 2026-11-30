@@ -159,10 +159,10 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/test_verify_min.py	factory/tests/test_verify_min.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/test_verify_r31.py	factory/tests/test_verify_r31.py	copy	code; gitleaks 1 hit synthetic (API_KEY=abcdefgh12345678); test example emails only; NOTE reads fixtures/verify/draft-a6-goo715-r3.md at import (excluded, see blocker)
 ~/.claude/factory/tests/test_verify_s1.py	factory/tests/test_verify_s1.py	copy	code; clean or synthetic test values only
-~/.claude/factory/tests/test_verify_s2.py	factory/tests/test_verify_s2.py	redact	code; redact: the default FACTORY_LIVE_TMP (a session scratch path) becomes $TMPDIR/factory-tmp-verify-s2; live-only (FACTORY_LIVE=1)
+~/.claude/factory/tests/test_verify_s2.py	factory/tests/test_verify_s2.py	copy	code; clean (live default is under HOME via Path.home(); no scratch path)
 ~/.claude/factory/tests/test_verify_s3.py	factory/tests/test_verify_s3.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/test_verify_s4.py	factory/tests/test_verify_s4.py	redact	code; redact: the hardcoded checkout path in FRONTEND_SRC becomes $FACTORY_FRONTEND_SRC, default ~/development/RAG_system (live tests); gitleaks 5 hits all synthetic test values (allowlisted in .gitleaksignore)
-~/.claude/factory/tests/test_verify_s5.py	factory/tests/test_verify_s5.py	redact	code; redact: the default FACTORY_LIVE_TMP_S5 (a session scratch path) becomes $TMPDIR/factory-tmp-verify-s5; live-only
+~/.claude/factory/tests/test_verify_s5.py	factory/tests/test_verify_s5.py	copy	code; clean (live default is under HOME via Path.home(); no scratch path)
 ~/.claude/factory/tests/test_verify_vfix.py	factory/tests/test_verify_vfix.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/xreview-schema.json	factory/xreview-schema.json	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/settings.json	settings/factory-hooks.json	hooks	factory hook entries and statusLine only; home path written as $HOME
@@ -220,3 +220,25 @@ source	repo_path	action	reason
 ~/.claude/factory/parallel.mode	-	exclude	state file
 ~/.claude/factory/xmodel.off	-	exclude	state file
 ~/.claude/factory/factory-targets.json.tmp	-	exclude	state file
+~/.claude/factory/bin/factory-owner-chat	factory/bin/factory-owner-chat	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/guard_mutants.py	factory/tests/guard_mutants.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/par_driver.py	factory/tests/par_driver.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/proc_up.py	factory/tests/proc_up.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/ro_driver.py	factory/tests/ro_driver.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/sandbox_guard.py	factory/tests/sandbox_guard.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_abandon_remote.py	factory/tests/test_abandon_remote.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_delegated.py	factory/tests/test_delegated.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_owner_chat.py	factory/tests/test_owner_chat.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_parallel.py	factory/tests/test_parallel.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_parallel_text.py	factory/tests/test_parallel_text.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_read_only.py	factory/tests/test_read_only.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_read_only_parallel.py	factory/tests/test_read_only_parallel.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_sandbox_guard.py	factory/tests/test_sandbox_guard.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_up.py	factory/tests/test_up.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/fixtures/parallel/past-sets.json	factory/tests/fixtures/parallel/past-sets.json	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/bin/factory-up.pre-parallel	-	exclude	*.pre-* backup
+~/.claude/factory/bin/factory.pre-parallel	-	exclude	*.pre-* backup
+~/.claude/factory/bin/factory.pre-ro	-	exclude	*.pre-* backup
+~/.claude/factory/git.lock	-	exclude	state file
+~/.claude/factory/parallel-log.jsonl	-	exclude	state file
+~/.claude/factory/parallel.lock	-	exclude	state file

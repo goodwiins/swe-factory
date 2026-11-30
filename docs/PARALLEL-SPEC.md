@@ -51,7 +51,7 @@ the MacBook Pro may be out of date.
 | P14 | `~/.claude/factory/usage/` | The last reading held only `seven_day` at 64 %; no `five_hour` window. 17 per-session files. |
 | P16 | The hook scripts | Both hooks find the job from the worktree path (edit-check:59, :96-111; related-tests:139, :1029, :1086) and keep their state in the job folder. |
 | P18 | How the review loop treats jobs | It acts only on jobs in phase `pr-open` (review:113-114). Any `F reopen` exit 1 it does not know puts a `hold` on the job (review:161-170). |
-| P19 | The repo's Playwright configs | `frontend/playwright.config.ts` falls back to `http://localhost:3000` and reuses a running server outside CI (repo:frontend/playwright.config.ts:25, :92-93). `tests/e2e/playwright.config.ts` always uses `localhost:3000` (repo:tests/e2e/playwright.config.ts:38, :179-181). |
+| P19 | The repo's Playwright configs | `frontend/playwright.config.ts` falls back to `http://localhost:3000` and reuses a running server outside CI (repo:frontend/playwright.config.ts:25, :92-93). `tests/e2e/playwright.config.ts` always uses `localhost:3000` (repo:tests/e2e/playwright.config.ts:38, :179-181). `tools/nous-playwright/playwright.config.ts` reads `NOUS_BASE_URL`, not `BASE_URL`, and falls back to the production site (repo:tools/nous-playwright/playwright.config.ts:14). |
 | P20 | Helper git calls that write refs or `.git/config` | `fetch` (factory:841, :1132, :1483, :1504, :2038, :2473, :2881-2894, :2941), `worktree add` (:844, :2276, :2901-2907), `branch --unset-upstream` (:847, :2908), `worktree remove` and `branch -D` (:957-958, :2280, :2355, :2444, :2454), `worktree prune` (:2899), `push -u` (:1740). Outside the helper: the builder's `git fetch origin develop` (builder:149), the review loop's fetch (review:127-128), `factory-bisect`. |
 
 Not measured yet: the usage one job burns; whether two `uv` builds or two
@@ -100,6 +100,8 @@ hold:
 | e | Autonomous step 7 has a rule for `F init` exit 1: stop the pass. Today's skill has none. Today's loop can meet that exit only when a job became active between its step 1 and its step 7 (the review loop's reopen), and the new loop meets it in the same case only. | Mode `on` needs the rule, and the skill text is one file. | 4 (the helper's refusal is today's); the mode-off pass by hand |
 | f | The helper writes its two cache files through temp names that carry the process id. No output or behaviour changes. | A fixed temp name is unsafe with two sessions, and the name must not depend on the mode. | 39 |
 | g | Leftovers of mode `on` only. A job that was parked as waiting is named by `F slot` for a wake when no job is active, and `F wake` sends it back to the spec. The second loop, if the watchdog started it, idles. On a Mac where the mode was never `on`, none of this exists. | A switch back to `off` must strand no job. | 4, 43 |
+| h | `F doctor` prints one more key, `parallel` (mode, slots, date, `PAR_VERSION`, free disk, waiting jobs, migration holders), and the command list that `F` with no argument and a usage error print names the new commands. Nothing else in either output changes. | The install check (sections 6 and 10.0) reads `PAR_VERSION` in `F doctor` with the mode `off`. | 1 (the differential exempts exactly that key) |
+| i | `F set <id> files=...` (also `waits_on`, `waiting_since` and `overlaps`) exits 2 with `files is kept by the helper`, for a session and for the owner. Today a session gets exit 1, `files is the owner's to set, from their own terminal`, and the owner can store the key. No skill or agent sets these keys. The owner's `F set <id> overlap_ok=<v>` changes too: today any value is stored as written (`123` as the number 123, an empty value as `""`); now it is a list of job ids (`["123"]`), and an empty or invalid value exits 2 with `overlap_ok takes job ids ...` and stores nothing. `overlap_ok=null` clears the key, as today. | Section 8.3: the helper keeps these keys in every mode, so no hand-written value can fake a claim. Section 4.3 reads `overlap_ok` as a list of holder ids. | 16; 1 (the differential's last three steps, the owner's `overlap_ok` with `123`, an empty value and `null`) |
 
 Today one job runs at a time. `F init` refuses while another job is
 unfinished (factory:814-819), and the autonomous loop never passes
@@ -210,7 +212,7 @@ step (SKILL:29-33). Three helper paths enforce them:
 
 | Check | Enforced in | Covers | On a hard overlap |
 |---|---|---|---|
-| Claim | `F files`; `F set phase=build` refuses without it | a new job and a woken job, before the build | the job is parked as waiting |
+| Claim | `F files`; `F set phase=build` refuses without it, and so does every other move into `build`, `review`, `approve` or `pushed` by `F set` or `F reopen` (section 3.2) | a new job and a woken job, before the build | the job is parked as waiting |
 | Admission (cap, disk, usage, overlap with running jobs) | the lease, when a session acquires one: `F init`, `F active`, `F claim`, `F wake` | every job that enters the running state | the job is not driven now; it stays queued |
 | Commit | `F commit` | a migration that the claim does not hold | `COMMIT: REFUSED` |
 
@@ -263,14 +265,17 @@ New rules in the spec writer's `## Rules` (spec-writer:75-99):
   and `frontend/src/types/generated/api.d.ts` when an endpoint, a parameter
   or a schema changes; `pnpm-lock.yaml` with any `package.json`; one path
   under `backend/alembic/versions/` when a model changes; the
-  `requirements*.txt` files with a Python dependency;
+  requirements files it changes, each by its full name
+  (`backend/requirements.txt`), with a Python dependency; never a pattern;
   `frontend/quality-baseline.json` when lint warnings will change.
-- No wildcards. A folder claim is for new files only.
+- No wildcards, and one path per line. A folder claim ends in `/` and is
+  for new files only.
 - When the job cannot be scoped to a list (a repo-wide rename), write the
   top folders. The job then runs alone.
 
-The helper parses every line of the form ``- `<path>` <free text>``. Other
-lines are prose and are ignored.
+The helper parses every line of the form ``- `<path>` <free text>``, at
+the start of the line. Other lines are prose and are ignored, an indented
+line too, also on the first line of the section.
 
 Why a list in the spec and not a guess from the diff: the claim is needed
 before the build, and the diff does not exist then. Today's specs already
@@ -286,20 +291,60 @@ and separates files to change from files to read.
 call is made, nothing is written.
 
 **Mode `shadow`:** steps 1 to 6 run and store the claim; their problems and
-what step 7 would do go to the log; the exit code is always 0.
+what step 7 would do go to the log; the exit code is 0, except 3 when
+another session holds the lease (appendix 3) and the store's 4 and 5 (a
+busy lock exits 0 and skips the claim). Build step 5
+fix round 1 (an owner point): a spec with a problem (a missing `## Files`
+section among them) or a git error stores no claim, so the job is read by
+its real set (rule U when it has none), as mode `on` would after parking
+it; the `claim` row says `written: false`. Fix round 2: mode `off` never
+exits here, so a busy `parallel.lock` in shadow skips the claim (exit 0,
+the lease saved, a `lock-busy` row with `where: files-shadow` and a
+`claim` row with `lock_busy`); it never exits 5.
 
 **Mode `on`:**
 
 1. **Parse.** No entry: exit 2.
 2. **Normalize each entry.** Refuse (exit 2, with the list) an absolute
-   path, `..`, a wildcard (`*`, `?`, `[`), white space, more than 200
-   characters, or anything the privacy pattern `HOME_PATH` matches
-   (factory:1346). Compare paths without regard to case: the Mac's file
+   path, a backslash or a drive letter (`C:`), a control character, `..`,
+   a wildcard (`*`, `?`, `[`), white space, more than 200 characters, `:`,
+   `#` or `,` in the file name (a line number, an anchor or a list), a
+   byte that is not UTF-8 (`spec.md` is read with each such byte as
+   U+FFFD), an invisible format character (Unicode `Cf`, such as U+200B
+   or U+202E), or a home path. A home path is the privacy pattern
+   `HOME_PATH` (factory:1346) anchored at the path's start
+   (`REPO_HOME_PATH`): `Users/<x>` or `home/<x>/` at the repo root, or a
+   dash-encoded `-Users-<x>-` anywhere. A repo folder such as
+   `frontend/src/app/home/` or `backend/app/api/Users/` is not a home. An
+   absolute or home path, a backslash or drive path, a control character,
+   a bad byte and a format character are named by the entry's number
+   only. A bad byte in prose outside an entry changes nothing, as for the
+   other readers of `spec.md`: the prose is not read as paths. Compare paths without regard to case: the Mac's file
    system does not tell `A.py` from `a.py`.
 3. **Check against the base.** A file entry must exist at `base_sha`
    (`git cat-file -e <base_sha>:<path>`), or its first two path segments
-   must. A folder entry or its parent must exist. Otherwise exit 2,
-   `unknown path`.
+   must, as a folder (a two-segment entry: its first segment; a repo-root
+   entry has no parent test). A folder entry passes by the same rule: it
+   exists, or its first two segments do (appendix 6). Otherwise exit 2,
+   `unknown path`. The base's object type decides what an entry is: an
+   entry that names a folder there without the trailing `/` is read as
+   that folder entry, and a folder entry that names a file as that file.
+   A second path in backticks on an entry line is a problem (exit 2): only
+   the first is read. A line suffix (`:NN`, `:NN-MM`, `:NN:CC` or `#LNN`)
+   is dropped first. Then, in this order: a home path is a second path; a
+   path the section lists anyway and an entry's own file name are free
+   text; a token with `{`, `}`, `:`, `=`, `<` or `>` is free text; a token
+   that starts with `/` or `@` (an API route, an absolute path, an import
+   alias) is a second path only when it has a file extension of the
+   helper's list; otherwise a token with such an extension or a name such
+   as `Dockerfile`, `Makefile` or `CODEOWNERS`, or a relative token with
+   a `/` that ends in `/` or whose first segment is a folder on the base,
+   is a second path. So `/api/v1/threads/{id}`, `/api/{id}.json`,
+   `application/json`, `@/store/chat-store` and `policy/v1` are free
+   text, and `@/components/ui/button.tsx` and
+   `backend/src/core/database.py:188:5` are second paths. When git itself cannot check the paths (no repo, an
+   error, a base not on this Mac), `check_error` says so and the exit is
+   5: that is not a problem of the spec.
 4. **Too broad.** A folder entry with fewer than `PAR_PREFIX_MIN_DEPTH` (3)
    segments, or more than `PAR_MAX_PATHS` (40) entries: the claim is marked
    `exclusive`. The job is valid and runs alone.
@@ -314,7 +359,16 @@ what step 7 would do go to the log; the exit code is always 0.
    - No hard relation: write the claim with `claimed_at` (one `save`),
      print it with the soft overlaps, exit 0.
    - A hard relation: park the job as waiting (section 4.6), print
-     `{"wait": {"on": [...], "why": [...]}}`, exit 1.
+     `{"wait": {"on": [...], "why": [...]}}`, exit 1. Build step 6: the
+     JSON also carries `comment`, the waiting line of section 4.6 for the
+     first hard relation, which the loop comments on the issue.
+
+   Build step 6 (plan Q2): outside phase `spec`, `F files` never parks. A
+   current claim (`claimed_at`, and `spec_sha` the hash of the section as
+   it is now) prints `{"claim": "kept"}`, exit 0; without one it exits 2,
+   `job is <phase>: F files runs in the spec stage`. In every phase the
+   job's lease must be the caller's: a free, stale or other lease exits 3
+   before anything is read (appendix 3).
 
    The lock is held for one Linear list and one save, about 5 seconds.
    On one Mac the lock puts two claims in order. Two Macs that claim in
@@ -323,10 +377,33 @@ what step 7 would do go to the log; the exit code is always 0.
 Exit 2 is handled like `F decisions` exit 2: run the spec writer once
 more, then escalate DEFECT (SKILL:190).
 
-`F set <id> phase=build` from `spec` refuses (exit 1) in mode `on` unless
-the job has a claim whose `spec_sha` is the hash of the current `## Files`
-section. So a build cannot start without the check, and a `spec.md` edited
+`F set <id> phase=build` from `spec` refuses (exit 1, `job <id> has no
+current claim: run F files <id>`) in mode `on` unless the job has a claim
+with `claimed_at` whose `spec_sha` is the hash of the current `## Files`
+section (appendix 8: a parked job keeps `files` without `claimed_at`). So a build cannot start without the check, and a `spec.md` edited
 after the claim needs `F files` again.
+
+The same claim gate holds on every way into `build`, `review`, `approve`
+and `pushed` in mode `on` (fix round m56): `F set` from any phase and
+`F reopen --to build|review|approve` refuse with the same message
+without a current claim. A move out of `spec` and the reopen of an
+escalation that stopped in `spec` pass only with a current claim, for
+every caller, the owner included. Past the spec, two more pass without
+a claim: the owner, whatever the job's round, and a job created before
+the mode-on date that has built (round 1 or more; section 10.3: such a
+job needs no claim). The owner is trusted: the owner may reopen a
+parked job past the spec without a claim, also a job parked from
+`spec` at round 0 (close-out round). For a session, the reopen of a job
+parked from `spec` at round 0 passes only with a current claim. In mode
+`on` a session changes `round` only in those four phases or with the
+move into one (a `round=` that keeps the stored value passes), so a
+parked job cannot be made to read as built. So for a session `spec` ->
+`review` -> `build`, or a parked job sent on by `F set` and then
+reopened, cannot reach the build without the check (final minors
+round). A job created before the mode-on date that has built and is
+moved back to `spec` by hand keeps its round: its direct move out of
+`spec` needs a claim, but its park and reopen pass on the date, as
+section 10.3 allows.
 
 ### 3.3 The real set
 
@@ -339,9 +416,57 @@ git diff --name-only --no-renames <merge-base of origin/develop and HEAD> HEAD
 run in the job worktree, minus `PAR_IGNORE` (`frontend/next-env.d.ts`,
 which `next dev` rewrites in every worktree, verifier:71). `--no-renames`
 makes a rename count on both paths. The merge-base is taken fresh, not
-from `base_sha`: after a conflict rework merged `develop` into the branch,
+from `base_sha` alone: after a conflict rework merged `develop` into the branch,
 `F commit` runs before `F diffbase` (SKILL:297-321, :327-336), and the old
 base would count every file of `develop` as the job's.
+
+The merge-base is taken without a fetch, so this Mac's `origin/develop`
+can be older than a `develop` commit that the branch merged elsewhere: a
+conflict rework on the other Mac, or GitHub's Update branch, brought in
+by `F reopen` or the worktree setup, which fetch only the job branch.
+The same holds for a job adopted on this Mac (`F adopt`, the worktree
+setup) that the other Mac made from a newer `develop`: it holds no
+merge. So the job's `base_sha` (a `develop` commit: `F new` and
+`F diffbase` write it after a `develop` fetch) stands in for
+`origin/develop` when `origin/develop` is its ancestor, it is not
+`origin/develop` itself, and it is an ancestor of `HEAD`; below,
+`origin/develop` and the merge-base then mean `base_sha`. A `base_sha`
+older than `origin/develop`, or not in the branch, changes nothing.
+Then the base is the newest such `develop` commit: a non-first parent of
+a merge in `merge-base..HEAD` that `origin/develop` is an ancestor of and
+that is not `origin/develop` itself (`develop` only moves forward). A
+merged commit that does not descend from `origin/develop` changes
+nothing here. A merged commit that holds a commit of the job is the
+job's own branch, not `develop`: the owner settled a diverged job branch
+by hand with a merge of `origin/factory/<id>` (`git pull --no-rebase`),
+after another Mac or Update branch moved it. The job's commits are the
+first-parent line of `merge-base..HEAD`, when this Mac has
+`origin/factory/<id>` also of `merge-base..origin/factory/<id>`, and
+when this Mac has the commit `files.actual_head` (the head that the
+job's last `F commit` recorded) also of `merge-base..files.actual_head`.
+The last covers a merge with `develop` as its first parent: the job
+branch merged into a `develop` checkout and pushed as the job branch.
+Its first-parent line runs through `develop`, and the merged parent,
+the job's head, holds the job's commits. Such a
+commit is skipped, so its files stay the job's; a `develop` merge inside
+it is still found. When two candidate commits are not in one line, the
+base is not known before a fetch: `F commit` skips the record and logs
+`record-error`, and the next `F commit` after a fetch records it. A
+holder's branch set (appendix 7, source 2) reads the same base, and
+keeps the merge-base when the base is not known (the safe side).
+
+A job branch rebased onto a newer `develop` (GitHub's "Update with
+rebase", or a rebase by hand that `F reopen` then takes with
+`reset --keep`, factory `sync_worktree`) has no merge to read: until
+this Mac fetches `develop`, the real set also counts `develop`'s commits
+between `base_sha` (or `origin/develop`, whichever is newer) and the new
+base, so the claim can grow (the safe side).
+
+One shape is known to drop the job's files (the unsafe side): a merge
+with `develop` as its first parent (above) when no `F commit` recorded a
+head of the job before it, for example when every earlier commit was
+made with plain `git commit`. The two parents are then alike in the
+graph. The factory and GitHub's Update branch never make this merge.
 
 In modes `shadow` and `on`, `F commit` records it after `git commit`
 succeeded (factory:1658): `files.actual`, `files.actual_head` and
@@ -363,10 +488,10 @@ records the set; it is always computed fresh from git.
 
 | Job state | Its claim |
 |---|---|
-| Active, past `spec`, after `F files` | the listed entries, the implied files and the real set so far, with their classes |
-| In `spec`, or waiting | nothing. It is checked against the others when it claims. |
+| Active with a held claim (`claimed_at`: after `F files`, also while still in `spec`) | the listed entries, the implied files and the real set so far, with their classes |
+| In `spec` without a held claim (no `claimed_at`), or waiting | nothing. It is checked against the others when it claims. |
 | Active, past `spec`, no claim (made before the mode was `on`, or by an older helper) | its real set: `files.actual` from Linear when it is there, else from git when the branch has commits on this Mac; otherwise unknown (rule U) |
-| Parked with commits (`pr-open`, or `escalated` after a build) | its real set, with the classes of those files |
+| Parked with commits (`pr-open`, or `escalated` after a build) | its real set, with the classes of those files. A cut real set (40 stored paths or more: the stored list keeps 40) holds the classes `F commit` stored for the whole set, `files.actual_classes`, not those of its spec list. |
 | Parked without commits; `merged`, `closed`, `abandoned` | nothing |
 
 **Rule U (unknown).** An active job past the spec has an unknown set when
@@ -439,7 +564,7 @@ checked. The other job is never stopped.
 | queued, homed on the checking Mac | hard at the claim. Not checked at admission. | the same |
 | queued, homed on another Mac | hard at the claim for `PAR_STALE_HOLDER_H` (6 h) after its lease lapsed or its last write; then soft | hard at the claim |
 | parked with commits, with or without a PR | soft for a file or a single-writer class; no relation for a wide class, UI or exclusive | hard at the claim |
-| unknown set (rule U) | soft, logged | soft, logged |
+| unknown set (rule U) | soft, logged; nothing once rule U ends (homed on another Mac: `PAR_STALE_HOLDER_H` after its lease lapsed or its last write) | the same |
 
 Reasons:
 
@@ -504,9 +629,18 @@ OVERLAP: <job id> (review) also holds backend/src/main.py
 ```
 
 It records the overlap under `overlaps` and appends a `late` row to the
-log. The exit code and the flow are unchanged. A file outside the list
-that nobody holds is drift only. Shadow mode counts late overlaps
-(section 10.2), and D14 decides in v2 whether they need a gate.
+log, one per holder, with the commit's head. The exit code and the flow
+are unchanged. A file outside the list that nobody holds is drift only.
+Shadow mode counts late overlaps (section 10.2), and D14 decides in v2
+whether they need a gate.
+
+A class or the UI flag is late only when the claim did not hold it
+before this commit (its stored classes, with those of the spec's list),
+so a second drift file in the same class is not a new late overlap. A
+commit whose real set makes the claim exclusive (over 40 paths, or a
+home path) still records its drift and late overlaps first, against the
+claim as it stood before the commit. Once the claim is exclusive it
+covers everything: later commits record no drift.
 
 **The one exception is a migration.** Two unmerged migrations break
 `develop` with no git conflict (P12), so in mode `on` `F commit` refuses
@@ -596,7 +730,10 @@ rule. A migration job that waited builds on a tree that holds the merged
 revision. The cost is one more spec run per wake.
 
 In mode `on`, `F reopen` refuses a waiting job (exit 1, `job <id> waits:
-only F wake sends it back`), so no session can move it past the claim.
+only F wake sends it back`), and so does `F set` for any change of a
+waiting job's phase by a session (the owner excepted; other keys still
+set), so no session can move it past the claim. Without the fast-forward
+of step 5, `base_sha` stays the develop commit it was.
 The old helper can still reopen it with `--to spec` (section 9.4).
 
 **The waiting cap.** With `PAR_MAX_WAITING` (4) or more jobs waiting, no
@@ -710,24 +847,119 @@ session cannot skip it by not calling `F slot`.
 - The calling session's own reading must exist and be at most
   `USAGE_MAX_AGE` (30 min, factory:2551) old. For a first job, no reading
   means GO (factory:2563-2565). For a second job, no reading means no.
-- Both windows of `PAR_LIMITS_EXTRA` must be in the reading, each with a
-  reset time in the future, and each under its limit: `five_hour` 50 %,
+- Each window of `PAR_LIMITS_EXTRA` that is in the reading with a reset
+  time in the future must be under its limit: `five_hour` 50 %,
   `seven_day` 70 % (the normal limits are 75 and 85, factory:2550). A
-  missing window means no. P14 shows a reading without `five_hour`; spike
-  S3 measures how often that happens, and D9 decides before the build.
+  reading with no such window means no. Build step 5 applied D9 as spike
+  S3 found it: 0 of 96 samples had `five_hour`, so "both windows" was
+  dropped (`PAR_USAGE_BOTH = False`; True restores the rule). The owner
+  confirms this. Q5: the limit per window is the lower of
+  `PAR_LIMITS_EXTRA` and the first-job limit in force, so
+  `FACTORY_BUDGET_LIMITS` can lower the second-job limit but never raise
+  it.
 
 The numbers are a first guess. Shadow mode measures the burn per job
 (section 10.2), and D9 sets them. `F budget` reads only the calling
 session's reading (factory:2543-2546), so each loop session has its own
 file (tap:4-5, :14).
 
+### 5.3a Stale CI (design review D-d, build step 5)
+
+This is separate from parallel mode. `ci-stale.mode` (`F ci-stale`, set by
+the owner only) is `off`, `shadow` or `on`. Absent or malformed is `off`:
+today's `F evidence` byte for byte, with no extra GitHub call.
+
+- **The check.** It runs after every other check of `F evidence` passed.
+  It takes the newest run of `.github/workflows/test-pipeline.yml` for the
+  PR head whose event is `pull_request` and that was not cancelled. GitHub
+  built that run's merge ref at its `createdAt`, so the anchor is
+  `createdAt` minus 120 s, not Release Gate's start. Each develop commit
+  since the anchor counts, unless every file it changes is
+  `infrastructure/helm/knowledge-graph-analytics/values-aws.yaml` (the
+  gitops bump: a path-based exemption instead of `[skip ci]`). A commit
+  that changes that file and any other file counts, as does one with no
+  file list. The reads use the REST API, with no fetch. Each has a 20 s
+  timeout, and the whole check has 60 s; past that the verdict is
+  `unknown`.
+- **A known limit.** The develop commits are listed with `since`, which
+  GitHub applies to the committer date. A commit pushed with an older
+  committer date than the anchor (a rebase, or a bot that keeps the
+  dates) is not seen, and the PR can read fresh. A squash merge made on
+  GitHub, which is how develop moves, has the merge time as its committer
+  date.
+- **Verdicts.** `fresh`: nothing counted and the run completed. `stale`:
+  a commit counted, or more than 30 commits to read. `running`: nothing
+  counted and the run is not completed. `unknown`: any GitHub failure, or
+  no such run. Only `fresh` passes.
+- **Shadow** logs one `would` row (`reason: stale-ci`) to
+  `ci-stale-log.jsonl` and prints today's answer.
+- **On** prints `EVIDENCE: NONE stale CI: ...; F ci-refresh <pr> re-tests
+  it`, `EVIDENCE: NONE CI running: ...` or `EVIDENCE: NONE CI freshness
+  unknown: ...`, exit 1.
+- **`F ci-refresh <pr>`** (mode `on` only). For a `pr-open` job that is not
+  on hold and has stale CI, it writes `ci_refresh = {tip, head, at, n,
+  reopened: false, run}` first. Then it closes and reopens the PR in one
+  process, so GitHub builds a new merge ref and the head (and its
+  evidence) stays. It runs once per develop tip and for one PR at a time
+  (another refresh under 1 h old refuses). The oldest approved PR goes
+  first: a PR with a lower number whose newest check of the last hour
+  held it for stale CI refuses a younger one. The state is read back
+  after the write, and two sessions that refreshed at the same moment
+  both back off. After 3 refreshes on one head it puts the job on hold.
+  A close that did not take restores the state (exit 2). A close seen to
+  take is saved (`closed: true`). A close whose result cannot be read
+  (twice) exits 2 with the state kept and never reopens: the PR may be
+  open. A failed reopen is retried 3 times, then exits 2 with the state
+  kept; the next call, in any mode, reopens the PR.
+- **Only a refresh that closed the PR counts** (fix round 2). "This tip
+  was refreshed already", the cap of 3 and the hour of one-at-a-time count
+  a refresh only when its close was seen (`closed`, or `reopened`). One
+  that died before its close (a Linear failure after the write) or whose
+  close was never read back blocks other PRs for 15 min only, and the
+  next call on its own PR refreshes it again without raising `n`. Only
+  stale CI is refreshed: running and unknown are refused, and an older
+  PR held for running or unknown CI does not go first.
+- **Wait for the margin.** While the newest counted develop commit is
+  under 120 s + 60 s old, `F ci-refresh` prints `CI-REFRESH: WAIT ...`
+  (exit 1) and writes nothing. A run created then could still count that
+  commit, read stale when green, and the develop tip would be refreshed
+  already: the PR would be held until develop moved again.
+- **A closed PR with `reopened` false**, at any age: `unmerged()` reads it
+  as open. When the PR's `closedAt` is no later than 15 min after
+  `ci_refresh.at`, `F ci-refresh` closed it: `F gc --apply` reopens it and
+  never closes the job (a dry run says it would). When the reopen fails,
+  gc keeps the job and names the owner's reopen command. A later close
+  was someone's own, and `F gc` closes the job as today. An unreadable
+  `closedAt` keeps the job. When gc moves a job with a pending refresh to
+  merged or closed, it marks the refresh `ended`, so no reader takes the
+  PR as open any more.
+- **The cancelled run in the loops.** The reopen cancels the run in
+  progress; its Release Gate (`needs` every job, `if: always()`) then
+  starts after the cancel and reads FAILURE. The review loop and the
+  merge loop skip every `Test Pipeline` entry of `statusCheckRollup`
+  whose `detailsUrl` names a run id at or below `ci_refresh.run`: by run
+  id, never by time.
+- **CI-skip tokens** (D-d, changes in order, bullet 3). `[skip ci]`, `[ci
+  skip]`, `[no ci]`, `[skip actions]`, `[actions skip]` (any case) and a
+  `skip-checks: true` line, in an `F commit` message or in `pr-body.md`
+  (`scan_pr_body`): mode `on` refuses them (a head commit with one gets no
+  `pull_request` run, so the PR reads `unknown` on every tick); shadow
+  logs one `skip-token` row and passes; `off` reads nothing but the mode
+  file. The merge loop reports a PR that reads unknown on 3 ticks in a
+  row.
+- `F stats` has a `ci_stale` block when the mode is not `off`.
+
 ### 5.4 Ports
 
 Job ports are 4100 to 4699, three per job (factory:138). `allocate_port`
 is unchanged. In mode `on` `F init` calls it under `parallel.lock`, so two
 new jobs never pick at the same moment, and `F wake` repairs a clash as
-`reopen` does (factory:2138-2140). The verifier's port pick
-(verifier:1074-1075) takes the same lock.
+`reopen` does (factory:2138-2140). `F reopen` in mode `on` makes that
+repair and its save inside the same lock (fix round m56); a busy lock
+exits 5 before anything is written. The verifier's port pick
+(verifier:1074-1075) takes the same lock; when it stays busy past
+`PAR_LOCK_WAIT`, `F verify-env` exits 5 (`lock busy; run again`) and
+records nothing, never a fatal skip.
 
 **Default ports of the repo's tools.** The repo's Playwright configs fall
 back to port 3000 and reuse a server that already listens there (P19), so
@@ -741,7 +973,9 @@ repo:frontend/package.json:126). Three measures:
   variables together, and only after their own dev server answers on that
   port. They never start or use a server on 3000 or 8000 (section 8.5);
 - the `tests/e2e` project, which is fixed to port 3000, is not run from a
-  factory job;
+  factory job, nor `tools/nous-playwright/playwright.config.ts`, which
+  ignores `BASE_URL` and falls back to the production site
+  (repo:tools/nous-playwright/playwright.config.ts:14);
 - only one UI job runs per Mac (section 4.2).
 
 Spike S5 and the soak run check that no job process listens on 3000 or
@@ -799,7 +1033,12 @@ call that talks to GitHub (`fetch`, `ls-remote`, `push`) gets a timeout of
 `PAR_GIT_TIMEOUT` (60 s). On a timeout the helper kills the git process
 and exits 5 with today's text, `git remote unreachable ...; run again
 later`. A push that landed before its timeout is recorded by the next
-`F push`, as today (factory:1734-1738). Every Linear call has a timeout
+`F push`, as today (factory:1734-1738). The network git runs in its own
+process group, so the helper kills that group when it is interrupted
+(Ctrl-C, or a SIGTERM it handles) before the exception goes on. A SIGKILL
+of the helper, or a SIGTERM with the default action, still leaves the git
+running with no timeout and no lock. That is safe: git fails on a ref lock
+rather than corrupt a ref. Every Linear call has a timeout
 already (20 s, factory:246). `F init` and `F wake` fetch before they take
 `parallel.lock`, so the usual hold is local git work, one or two Linear
 lists and one save: about 5 to 15 seconds.
@@ -825,6 +1064,15 @@ context and give both the fate of one session (v2).
   watchdog never kills anything (up:6-7). When the mode is switched off the
   second loop stays and idles: `F active --slot 2` and `F slot --slot 2`
   both answer "nothing for an extra slot", and it wakes every 1800 s.
+- The watchdog reads the mode by running `F parallel` (20 s timeout), never
+  the mode file itself, and only after herdr answers. A failed read (an exit
+  other than 0, bad JSON, the timeout) counts as `off`. Outside `on` with 2
+  or more slots it neither starts nor re-prompts `factory-2` and keeps no
+  idle clock for it (a later switch to `on` starts the clock afresh); when
+  the agent exists it logs `factory-2: parallel is <mode>; left alone`.
+  With the mode absent or `off` and no `factory-2` agent, a run starts,
+  prompts, writes and logs exactly what it did before this layer (build
+  step 7; `--dry-run` adds one line with the decision).
 - The MacBook Pro has no second loop in v1.
 
 ### 5.7 What `/swe-factory next` does
@@ -1055,7 +1303,8 @@ PAR_WIDE = {
 }
 ```
 
-Paths are matched after lower-casing and after `PAR_IGNORE` is removed. The
+Paths are matched ignoring case (three patterns name `Makefile`,
+`CODEOWNERS` and `Dockerfile`) and after `PAR_IGNORE` is removed. The
 UI flag uses the existing `UI_PATH` and `UI_EXCLUDE` (factory:152-156).
 These are the patterns `rule2.py` ran on the past jobs (P9), plus the two
 `ci` patterns for `.github/actions/` and `.github/dependabot.yml`, which
@@ -1068,11 +1317,18 @@ prints `{"mode", "slots", "since", "host", "version"}`. With one it writes
 `parallel.mode`, only for the owner at their terminal (`is_owner`,
 factory:635-643), like `verify-mode` (verifier:1710-1722). `on` stores
 today's date. `--slots` takes 0, 1 or 2; the default is 2. It makes no
-Linear call.
+Linear call. Until build step 6 (`PAR_ON_READY` false, design review D-c
+R1) `on` is refused with exit 2 (`not in this build`), and a mode file
+that says `on` (written by hand, or left by a later build after a
+rollback) reads as `shadow`; `F doctor` warns about it.
 
 **`F slot [--slot K]`.** Read-only advice: may this session wake, start or
 resume a job now? It takes no lease and no lock. In modes `shadow` and
-`on` its only write is one line in `parallel-log.jsonl`. K defaults to 1.
+`on` it writes no job: its writes are rows of `parallel-log.jsonl` (one
+`slot` row, an `invariant` row per overlapping running pair, and in
+shadow an `error` row when the measurement fails), and the read of all
+jobs refreshes `factory-targets.json` as every such read does. K defaults
+to 1.
 
 1. Mode `off`, K is 1: print `{"mode": "off", "go": true, "new": true,
    "resume": true}`, exit 0, with no Linear call and no log line. The one
@@ -1113,7 +1369,7 @@ New shared fields, in the job's Linear document (state-design:36-53):
 
 | Field | Written by | Meaning |
 |---|---|---|
-| `files` | `F files`, `F commit` | `{spec_sha, predicted, implied, actual, actual_head, single, wide, ui, exclusive, claimed_at, drift}`; at most 40 paths per list |
+| `files` | `F files`, `F commit` | `{spec_sha, predicted, implied, actual, actual_head, single, wide, ui, exclusive, claimed_at, drift, actual_classes}`; at most 40 paths per list; `actual_classes` (`{single, wide, ui}` of the whole real set) on every `F commit` |
 | `waits_on`, `waiting_since` | `F files`; removed by `F wake` | section 4.6 |
 | `overlaps` | `F files`, `F commit` | soft relations and late overlaps, for people |
 | `overlap_ok` | the owner | holder ids whose relation to this job is soft from now on |
@@ -1161,11 +1417,13 @@ No new exit code (SKILL:49-58).
 |---|---|---|---|---|---|
 | `parallel` | printed or set | not the owner | usage | | |
 | `slot` | go; `wake`, `new` and `resume` say for what | no-go; `why`, `retry_s` or `wake_at` | usage | | |
-| `files` | claimed (modes `off` and `shadow`: always 0) | parked as waiting; `wait` says on what | the section is missing or malformed, or a path is unknown | | a lock was busy, or a concurrent write: run again |
+| `files` | claimed, or (outside `spec`) the claim kept (mode `off`: always 0; `shadow`: 0 except 3, 4 and 5, a busy lock included in 0) | parked as waiting; `wait` says on what | the section is missing or malformed, or a path is unknown; outside `spec` without a current claim | the lease is not the caller's (mode `on` and `shadow`) | a lock was busy, a concurrent write, or git could not check the paths: run again |
 | `wake` | woken: phase `spec`, lease `mine` | not waiting (another session woke it), on hold, or a worktree to settle by hand | usage, or a git failure | no room | the fetch failed, a lock was busy, or a concurrent write |
 | `init` | job made | mode `on`: `INIT: REFUSED <reason>`. Modes `off` and `shadow`: today's `unfinished job(s) ...` | usage | one issue, one job, as today | as today, or a lock was busy |
 | `active` (mode `on`) | a job, with its lease | nothing to resume here; `running` and `deferred` say why | | this Mac runs its full number of jobs | a lock was busy |
 | `claim` (mode `on`) | the lease is taken | the job is not active, as today | | another session holds it, as today, or there is no room | as today, or a lock was busy |
+| `set`, `reopen` (mode `on`) | as today | as today, or `job <id> has no current claim: run F files <id>` (a move into `build`, `review`, `approve` or `pushed`), or `job <id> waits: only F wake sends it back`, or (`set`, a session) a `round=` outside those four phases | as today | as today | as today, or (`reopen`) a lock was busy |
+| `verify-env` (mode `on`) | as today | as today | as today | as today | as today, or `parallel.lock` was busy for the verifier's port pick |
 | `commit` | committed; the `FILES:` and `OVERLAP:` lines are information | `COMMIT: REFUSED` (also for the migration), nothing to commit | usage | | as today |
 | any other mutating command on a job with no live lease (mode `on`) | | | | `no live lease` | |
 
@@ -1189,7 +1447,10 @@ bound of every wait.
   `PORT=<your port> BASE_URL=http://localhost:<your port>`, with both
   variables set, and only after your dev server answers on that port.
   Never start or use a server on port 3000 or 8000, and never run the
-  `tests/e2e` Playwright project: it is fixed to port 3000."
+  `tests/e2e` Playwright project: it is fixed to port 3000. Never run
+  `tools/nous-playwright/playwright.config.ts` either: it ignores
+  `BASE_URL` and defaults to the production site." (The last sentence:
+  final minors round, review par-s7-1 nit 5.)
 - **`factory-reviewer-ui.md`, `factory-reviewer-ux.md`**: the same
   Playwright line, at their dev-server text (reviewer-ui:50-55,
   reviewer-ux:47-52).
@@ -1280,9 +1541,17 @@ state: when one of the two jobs leaves the running state, the next
 Keep `bin/factory.pre-parallel`. The new state fields are additive, and
 the old helper keeps keys it does not know when it saves a document. A
 waiting job is in the phase `blocked`, which the old helper reopens with
-`--to spec` (factory:2071-2072). Order: `F parallel off` on both Macs; let
-the loop wake every waiting job; remove the `factory-2` loop from
-`factory-up`; swap the old helper and the old skill and agent files back.
+`--to spec` (factory:2071-2072). Order: `F ci-stale off` on both Macs,
+then check that no job has a `ci_refresh` with `reopened` false and no
+`ended` (`F stats` `ci_stale`, or `F show` of each `pr-open` job): the old
+helper's gc closes a job whose PR is CLOSED, and the old review skill reads
+a cancelled run's Release Gate as a failure, so a pending refresh is
+finished (`F gc --apply` reopens it) before the swap. Then `F parallel off`
+on both Macs; let the loop wake every waiting job; remove the `factory-2`
+loop from `factory-up`; swap the old helper and the old skill and agent
+files back. Before `F ci-stale on` on one Mac, the other Mac runs a helper
+that knows `ci_refresh` (its gc reopens a PR that F ci-refresh closed,
+instead of closing the job).
 The `## Files` section in a spec does no harm to the old flow.
 
 ---
@@ -1350,7 +1619,10 @@ malformed section does not stop the spec stage. In addition:
   two running jobs. A **missed conflict** is an allowed pair that
   conflicts: the prediction missed a file that both changed, which is
   the case that v1 does not gate. No Alembic run is needed: two jobs
-  that both hold a migration class are never an allowed pair.
+  that both hold a migration class are never an allowed pair. At most
+  200 pairs are measured: the pairs of two jobs with a spec list first
+  (only they can be allowed), newest first, then the rest, newest first.
+  The pairs past the cap are counted as skipped.
 
 Run it until **15 jobs** have a claim, or for **14 days**, whichever comes
 first.
@@ -1358,10 +1630,10 @@ first.
 | Metric | Source | Go for N = 2 |
 |---|---|---|
 | The section parses | `F stats`: problems per spec | at least 90 % clean on the first spec |
-| Recall of the prediction | share of the final real set that the spec lists covered | median at least 0.9; at most 2 of 15 jobs under 0.6 (today's specs: median 0.92, P10) |
+| Recall of the prediction | share of the final real set that the spec lists covered (implied files included); final: a job whose PR opened, or that is merged or closed | median at least 0.9; at most 2 of 15 jobs under 0.6 (today's specs: median 0.92, P10) |
 | Over-claim | listed files never changed, per job | reported; median at most 50 % (today 2.4 times, P10) |
 | Missed conflicts | allowed pairs that conflict by the measure above | at most 2, each read by hand; the class lists or the spec-writer rules are fixed for each |
-| Late overlaps | commits whose drift hit a file that a running or queued job would hold | at most 2 in 15 jobs |
+| Late overlaps | commits whose drift hit a file that a running or queued job would hold (`late.commits`: one commit that hits two holders counts once) | at most 2 in 15 jobs |
 | Would-wait rate | jobs with a hard relation at `F files`, against the job before as if it ran | at most 25 % (history: 17 % of pairs, P9) |
 | Conflicts with open PRs | pairs with a soft file overlap against an open PR, and how many ended in a conflict rework (review:127-130) | reported; it decides D3 for v2, not the go |
 | Slot-2 yield | share of slot samples in which a second job would have been admitted | at least 50 %; under that, a second worker buys little |
@@ -1376,14 +1648,24 @@ When the targets hold and the owner decides: `F parallel on --slots 2` on
 the Mac mini, `F parallel on --slots 0` on the MacBook Pro. `factory-up`
 starts the second loop at its next run.
 
-- Jobs created before that date need no claim. A job that is active at
-  the switch falls under rule U until its set is known (section 4.1).
+- Jobs created before that date that have built (round 1 or more) need
+  no claim; one that never left the spec claims as a new job does
+  (section 3.2). A job that is active at the switch falls under rule U
+  until its set is known (section 4.1).
 - **Hard stops, from the first day:** an `invariant` row; two unmerged
   jobs that both hold a migration without an owner release; free disk
   under 10 GB. Any one: `F parallel shadow` and read it.
 - **Verdict** after at least **10 jobs that ran beside another job and 10
   that ran alone**, in the same window, and not before 14 days. Before
   that only the hard stops apply; a single event must not decide.
+- **The window.** `F stats` gives the stage-2 values under `since_on`:
+  the log rows with mode `on` at or after the `on` date, and from them
+  the jobs beside and alone, their DEFECTs and cross-model skips, and
+  the conflict reworks of the jobs in the window (reopens at or after
+  the date, per job of the window with a PR). The groups beside and
+  alone have the same number of jobs, the newest of each by their last
+  log row; `pool` gives each group's full size. A cross-model skip of a
+  round that a re-spec archived counts too.
 
 | Metric | Source | Keep N = 2 when |
 |---|---|---|
@@ -1394,8 +1676,8 @@ starts the second loop at its next run.
 | Verifier shadow numbers, alone against beside | `F stats` | p90 times inside the verifier's limits (verifier:780-798) |
 | Throughput | draft PRs opened per hour in which the loop had budget and at least one eligible issue | at least 1.3 times the shadow value |
 | Usage | hours per day in `Factory paused` for the budget; the owner's own sessions | at most the shadow value plus 25 %; the owner agrees |
-| Disk | lowest free space | at least 12 GB |
-| Jobs that waited | share of jobs parked as waiting at least once; and wait time per job, migration waits apart | at most 25 %; p90 at most 8 h |
+| Disk | lowest free space in the window (`since_on.slot.min_free_gb`) | at least 12 GB |
+| Jobs that waited | share of jobs parked as waiting at least once; and wait time per job (every wait of the job summed, a wait with no wake yet up to now), migration waits apart | at most 25 %; p90 at most 8 h |
 | Repeated waits | jobs parked as waiting more than 3 times | 0 |
 | Passes idled by waits | share of passes that ended with `files` exit 1, or with `"new": false` because of the waiting cap | at most 15 % of passes |
 | Duplicate picks | `init` exit 3 for an issue the other loop took | reported; above 1 in 10 new jobs, add the admission turn (D22) |
@@ -1877,7 +2159,7 @@ It does this before it looks for a job whose lease is `mine`. A slot-2 pass can 
    Fix: Define the sources in this order:
 1. `files.actual`;
 2. else the local branch;
-3. else, for a job with a PR, the PR's file list (`gh pr view --json files`, once per command; a failed read means unknown);
+3. else, for a job with a PR, the PR's file list (`gh pr view --json files`, once per command; a failed read means unknown, and so does a list of 100 or more files: gh lists at most 100, so such a list may be cut). The holder reads of one command share `PAR_GH_BUDGET` (40 s), each read within `PAR_GH_TIMEOUT` and what is left; after the first failed read (no answer, or a non-zero exit) GitHub counts as down for the rest of the command, and every later holder reads as unmerged with an unknown set;
 4. else unknown: log it, and let `F doctor` warn.
 
 8. **3.2 build guard / 4.5 migration refusal (helper contract nits)**: Two small gaps in the helper contract.

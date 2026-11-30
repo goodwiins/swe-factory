@@ -37,10 +37,11 @@ STAGE = BIN.parent.parent  # mirrors ~/.claude
 LIB = BIN.parent.parent / "factory" / "lib"
 FIX = Path(__file__).parent / "fixtures" / "verify"
 LIVE = os.environ.get("FACTORY_LIVE") == "1"
+# Live runs only (FACTORY_LIVE=1). The default was a session scratchpad
+# that a /tmp cleanup wiped; it is now under the staging folder in HOME.
 LIVE_ROOT = Path(os.environ.get(
     "FACTORY_LIVE_TMP",
-    os.path.join(os.environ.get("TMPDIR", "/tmp"),
-                 "factory-tmp-verify-s2")))
+    str(Path.home() / "development" / "factory-staging" / "tmp-verify-s2")))
 JID = "2026-11-25-goo-9-calc"
 REPRO = "backend/tests/unit/test_verify_calc.py"
 REPRO_BODY = "from calc import add\n\n\ndef test_add():\n    assert add(2, 2) == 4\n"
