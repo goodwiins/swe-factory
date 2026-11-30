@@ -118,30 +118,97 @@
 
   // -------------------------------------------------------------- views --
 
-  function jobsView(data) {
-    const rows = data.rows || [];
-    const cached = rows.filter((r) => r.group === "cached");
-    const noCache = rows.filter((r) => r.group === "no-cache");
-    const unreadable = rows.filter((r) => r.group === "unreadable");
+  // A link out of the UI: only an https URL the server built, opened in a
+  // new tab with no opener and no referrer. Anything else shows as text.
+  function extLink(url, text) {
+    if (typeof url !== "string" || !url.startsWith("https://")) return text;
+    return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text);
+  }
+
+  function prLink(r) {
+    return r.pr ? extLink(r.pr_url, "#" + r.pr) : "-";
+  }
+
+  function linearLink(r) {
+    return r.linear ? extLink(r.linear_url, String(r.linear)) : "-";
+  }
+
+  function cachedLease(r) {
+    return r.lease ? r.lease.host + ", beat " + fmtAge(r.lease_beat_age_s) + " ago" : null;
+  }
+
+  function leaseCell(r) {
+    if (!r.live) return cachedLease(r) || "-";
+    if (!r.lease_state) return "-";
+    const cached = cachedLease(r);
+    return r.lease_state + (cached ? " (cache: " + cached + ")" : "");
+  }
+
+  function jobCell(r, isLive) {
+    const link = r.group === "live-only" && !r.on_disk ? r.id : h("a", { href: "#/jobs/" + r.id }, r.id);
+    let note = r.title || "";
+    if (r.group === "live-only") {
+      note = r.unreadable ? "job.json unreadable on this Mac" : r.on_disk ? "no job.json cache on this Mac" : "not on this Mac";
+    }
     return h(
-      "section",
+      "div",
       null,
-      h("h1", null, "Jobs"),
+      link,
+      h("div", { class: "title" }, note),
+      isLive && r.live === false ? h("span", { class: "badge v-muted" }, "cache only") : null,
+    );
+  }
+
+  function jobsSource(data) {
+    const cmd = data.command || {};
+    if (data.source === "live") {
+      return [
+        h(
+          "p",
+          { class: "banner" },
+          "Live from Linear (F --read-only list), read at most once a minute. " +
+            "Title, age, Linear id and cache age come from this Mac's cache (job.json).",
+        ),
+        data.skipped
+          ? h("p", { class: "note" }, data.skipped + " line(s) of F list not shown: an unexpected shape or a repeated job id")
+          : null,
+      ];
+    }
+    const why = cmd.error || (cmd.exit === 4 ? "Linear unreachable" : cmd.status || "no answer");
+    return [
       h(
         "p",
         { class: "banner" },
         "This list is this Mac's cache: each job as this Mac last read it " +
-          "from Linear (job.json). The live list is F list, run in a terminal.",
+          "from Linear (job.json). The live list could not be read.",
       ),
+      h(
+        "p",
+        { class: "error" },
+        "F --read-only list: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
+        cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
+      ),
+    ];
+  }
+
+  function jobsView(data) {
+    const rows = data.rows || [];
+    const isLive = data.source === "live";
+    const shown = rows.filter((r) => r.group === "cached" || r.group === "live-only");
+    const noCache = rows.filter((r) => r.group === "no-cache");
+    const unreadable = rows.filter((r) => r.group === "unreadable");
+    const cmd = data.command || {};
+    return h(
+      "section",
+      null,
+      h("h1", null, "Jobs"),
+      jobsSource(data),
+      cmd.as_of ? asOf(cmd) : null,
+      refreshButton(data.actions),
       table(
-        ["Job", "Phase", "Round", "PR", "Home", "Age", "Linear", "Lease (from cache)", "Cache age"],
-        cached.map((r) => [
-          h(
-            "div",
-            null,
-            h("a", { href: "#/jobs/" + r.id }, r.id),
-            h("div", { class: "title" }, r.title || ""),
-          ),
+        ["Job", "Phase", "Round", "PR", "Home", "Age", "Linear", isLive ? "Lease" : "Lease (from cache)", "Cache age"],
+        shown.map((r) => [
+          jobCell(r, isLive),
           h(
             "div",
             null,
@@ -150,11 +217,11 @@
             r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
           ),
           dash(r.round) + "/" + dash(r.max_rounds),
-          r.pr ? "#" + r.pr : "-",
+          prLink(r),
           dash(r.home),
           fmtAge(r.age_s),
-          dash(r.linear),
-          r.lease ? r.lease.host + ", beat " + fmtAge(r.lease_beat_age_s) + " ago" : "-",
+          linearLink(r),
+          leaseCell(r),
           fmtAge(r.cache_age_s),
         ]),
       ),
@@ -229,12 +296,11 @@
             "p",
             null,
             badge(r.phase),
-            " round " + dash(r.round) + "/" + dash(r.max_rounds) +
-              ", PR " + (r.pr ? "#" + r.pr : "-") +
-              ", home " + dash(r.home) +
-              ", age " + fmtAge(r.age_s) +
-              ", " + dash(r.linear) +
-              ", cache age " + fmtAge(r.cache_age_s),
+            " round " + dash(r.round) + "/" + dash(r.max_rounds) + ", PR ",
+            prLink(r),
+            ", home " + dash(r.home) + ", age " + fmtAge(r.age_s) + ", ",
+            linearLink(r),
+            ", cache age " + fmtAge(r.cache_age_s),
           )
         : null,
       h("h2", null, "Rounds"),
@@ -504,10 +570,27 @@
     return m[2] ? { view: "job", id: m[2] } : { view: m[1] };
   }
 
+  // The server names its code in X-Factory-UI-Version. The first version
+  // seen is the page's; a different one means the server restarted on new
+  // code (run.sh --reload), so the page reloads to load it.
+  let uiVersion = null;
+  function noteVersion(v) {
+    if (!v) return false;
+    if (uiVersion === null) {
+      uiVersion = v;
+      return false;
+    }
+    return v !== uiVersion;
+  }
+
   function getJSON(url) {
-    return fetch(url, { cache: "no-store", credentials: "same-origin" }).then((res) =>
-      res.json().then((body) => ({ ok: res.ok, status: res.status, body })),
-    );
+    return fetch(url, { cache: "no-store", credentials: "same-origin" }).then((res) => {
+      if (noteVersion(res.headers ? res.headers.get("X-Factory-UI-Version") : null)) {
+        root.location.reload();
+        return new Promise(() => {}); // the page is going away
+      }
+      return res.json().then((body) => ({ ok: res.ok, status: res.status, body }));
+    });
   }
 
   function mount(node) {
@@ -638,7 +721,7 @@
     }, FILE_REFRESH_MS);
   }
 
-  root.FactoryUI = { views, fmtAge, parseRoute, _state: state, _drawJob: drawJob, _load: load };
+  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, _state: state, _drawJob: drawJob, _load: load };
   if (root.location && root.document.readyState) {
     if (root.document.readyState === "loading") {
       root.document.addEventListener("DOMContentLoaded", start);

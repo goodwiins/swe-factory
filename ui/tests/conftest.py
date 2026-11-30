@@ -489,19 +489,36 @@ BUDGET_NO_DATA = {
     "reading": "no session id",
 }
 
+# `F --read-only list` prints text, one job per line (the helper's cmd_list:
+# id padded to 52, phase padded to 10, then round=, pr=, home=, lease=). It
+# mirrors the fixture caches, so a live run changes nothing by default.
+LIST_TEXT = (
+    f"{ACTIVE:52} {'review':10} round=1 pr=- home=mac-a lease=other\n"
+    f"{PR_OPEN:52} {'pr-open':10} round=2 pr=42 home=mac-b lease=-\n"
+    f"{ESCALATED:52} {'escalated':10} round=1 pr=- home=mac-a lease=-\n"
+    f"{MERGED:52} {'merged':10} round=1 pr=41 home=mac-b lease=-\n"
+)
+
 DEFAULT_CONTROL = {
     "doctor": {"out": DOCTOR_OK, "exit": 0, "sleep": 0},
     "budget": {"out": BUDGET_GO, "exit": 0, "sleep": 0},
+    "list": {"raw": LIST_TEXT, "exit": 0, "sleep": 0},
 }
 
 FAKE_F = """#!{python}
 import json, os, sys, time
 LOG = {log!r}
 CONTROL = {control!r}
-name = sys.argv[1] if len(sys.argv) > 1 else ""
+args = sys.argv[1:]
+read_only = bool(args) and args[0] == "--read-only"
+if read_only:
+    args = args[1:]
+name = args[0] if args else ""
 with open(LOG, "a") as fh:
     fh.write(json.dumps({{
         "argv": sys.argv,
+        "name": name,
+        "read_only": read_only,
         "env": sorted(os.environ),
         "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
         "stdin_tty": sys.stdin.isatty(),

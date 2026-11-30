@@ -71,7 +71,6 @@ def test_rendered_jobs_view(running: Running, tmp_path: Path) -> None:
     assert "1/3" in text and "2/3" in text
     assert "#42" in text and "#41" in text
     assert "mac-a" in text and "mac-b" in text
-    assert "from cache" in text
     html = out["html"]
     assert "not in cache" in text
     assert html.index("not in cache") < html.index(NO_CACHE)

@@ -10,7 +10,7 @@ from conftest import ALL_ROUTES, PKG_ROOT, Factory, Running
 from factory_ui import runner
 
 FORBIDDEN = [
-    "list",
+    "active",
     "stats",
     "gc",
     "show",
@@ -51,13 +51,20 @@ HOSTILE = [
 ]
 
 
-def test_allowed_has_exactly_doctor_and_budget() -> None:
-    assert set(runner.ALLOWED) == {"doctor", "budget"}
+def test_allowed_has_exactly_doctor_budget_and_list() -> None:
+    assert set(runner.ALLOWED) == {"doctor", "budget", "list"}
     for name, argv in runner.ALLOWED.items():
         assert isinstance(argv, tuple)
-        assert len(argv) == 2
-        assert argv[0].endswith("/bin/factory")
-        assert argv[1] == name
+        assert argv == ("--read-only", name)
+
+
+@pytest.mark.parametrize("name", ["doctor", "budget", "list"])
+def test_every_child_argv_passes_read_only(name: str, factory: Factory) -> None:
+    fbin = str(factory.root / "bin" / "factory")
+    assert runner.argv_for(name, factory.root) == (fbin, "--read-only", name)
+    runner.run(name, root=factory.root)
+    (call,) = factory.calls()
+    assert call["argv"] == [fbin, "--read-only", name]
 
 
 @pytest.mark.parametrize("name", FORBIDDEN)
@@ -67,14 +74,18 @@ def test_run_refuses_other_commands(name: str, factory: Factory) -> None:
     assert factory.calls() == []
 
 
-def test_routes_and_hostile_urls_spawn_only_the_two_argvs(running: Running) -> None:
+def test_routes_and_hostile_urls_spawn_only_the_three_argvs(running: Running) -> None:
     for path in ALL_ROUTES + HOSTILE:
         running.get(path)
     for path in ("/api/health?refresh=1", "/api/budget?refresh=1"):
         running.get(path)
     argvs = {tuple(c["argv"]) for c in running.factory.calls()}
     fbin = str(running.factory.root / "bin" / "factory")
-    assert argvs == {(fbin, "doctor"), (fbin, "budget")}
+    assert argvs == {
+        (fbin, "--read-only", "doctor"),
+        (fbin, "--read-only", "budget"),
+        (fbin, "--read-only", "list"),
+    }
 
 
 def _modules() -> list[Path]:
