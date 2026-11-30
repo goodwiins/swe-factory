@@ -1222,13 +1222,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "4fab11603845be635b868f796e221c2f9d87b5dc92b3c5b18232c0c7110b71c6",
+      "sha256": "59369a7db34271a5d88b6168f169bd454eb55c6d32c2dfcd4823973addc9c00a",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "9032b12f2771669e71e1ec307d333addb0fc16814c43d41f0d9f1abb2de1693d",
+      "sha256": "44a55bd7faa8d75745481e055faa60b6eca2088cc3aa3b071bdc10c15e98feec",
       "mode": 420
     },
     {
