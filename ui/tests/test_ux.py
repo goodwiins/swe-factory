@@ -4,6 +4,7 @@ times and page titles. Rendered under node with the DOM harness."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -164,7 +165,7 @@ def test_job_header_links_the_sessions_after_the_cache_age(running: Running, tmp
     detail = running.get(f"/api/jobs/{PR_OPEN}").json()
     detail["row"]["sessions"] = [
         {"short": "1079d46b", "url": "https://claude.ai/code/session_012ogwfWLgdmySPzzL6tEnqQ"},
-        {"short": "ba6a8460", "url": None},
+        {"short": "ba6a8460", "url": None, "why": "ended"},
         {"short": "c0ffee00", "url": "javascript:alert(1)"},
         {"short": "d00d0000", "url": None},
     ]
@@ -173,8 +174,29 @@ def test_job_header_links_the_sessions_after_the_cache_age(running: Running, tmp
     assert text.index("old") < text.index("session 1079d46b")
     assert ('<a href="https://claude.ai/code/session_012ogwfWLgdmySPzzL6tEnqQ" target="_blank" '
             'rel="noopener noreferrer">session 1079d46b</a>') in html
-    assert "session ba6a8460" in text and "javascript:" not in html  # no link without https
+    # A session with no link is muted text that says why, with the reason in full on hover.
+    assert "session ba6a8460 (no link: not running here)" in text
+    assert re.search(r'<span class="v-muted" title="[^"]*not running on this Mac[^"]*">'
+                     r"session ba6a8460 \(no link: not running here\)</span>", html)
+    assert "session c0ffee00 (no link)" in text and "javascript:" not in html  # no link without https
     assert "d00d0000" not in text and "+1" in text  # three shown, the rest counted
+
+
+@pytest.mark.parametrize("why, label, tip", [
+    ("ended", "no link: not running here", "not running on this Mac"),
+    ("rc-off", "no link: Remote Control off", "Remote Control is off"),
+    ("unmatched", "no link: session not found", "No session on this Mac"),
+    ("ambiguous", "no link: id not unique", "More than one session"),
+    ("made-up", "no link", "No Remote Control link is known"),
+    (None, "no link", "No Remote Control link is known"),
+])
+def test_a_session_without_a_link_says_why(running: Running, tmp_path: Path, why, label, tip) -> None:
+    detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+    detail["row"]["sessions"] = [{"short": "ba6a8460", "url": None, "why": why}]
+    out = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+    assert f"session ba6a8460 ({label})" in out["text"]
+    assert tip in out["html"] and "<a href=\"https://claude.ai" not in out["html"]
+    assert "\u2014" not in out["text"]
 
 
 def test_job_json_fields_are_folded(running: Running, tmp_path: Path) -> None:

@@ -144,10 +144,16 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   Control page, `https://claude.ai/code/<session_...>`, which needs the
   owner's sign-in (`readers/sessions.py`). The helper records the sessions
   on the job (`sessions`) when they take the lease. For older jobs the lease
-  holder or the parallel log's short ids stand in. A session with no
+  holder or the parallel log's ids stand in. A log id is the first 8 hex
+  characters of sha1(session id), so it is matched by hashing the session
+  ids this Mac knows, and only when exactly one gives it. A session with no
   recorded Remote Control id is looked up in `~/.claude/sessions/<pid>.json`
   (only `sessionId` and `bridgeSessionId`; never the `.key` files), which
-  exists only while that session runs. Without a link the short id shows.
+  exists only while that session runs, and after that in the tail of its
+  transcript `~/.claude/projects/<project>/<session id>.jsonl` (only its
+  `bridge-session` rows; at most 8 transcripts a page, 2 MB each, kept for
+  5 minutes). Without a link the id shows as muted text with the reason:
+  not running here, Remote Control off, not found, or not unique.
 - **Framing.** Every response carries `frame-ancestors 'none'` in its CSP
   and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
