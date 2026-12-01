@@ -1,31 +1,86 @@
-# SWE factory
+<p align="center">
+  <img src="docs/assets/hero.jpg" alt="" width="360">
+</p>
 
-The SWE factory runs one feature request through a fixed pipeline of Claude Code
-agents and ends at a **draft pull request against `develop`** on the NOUS
-RAG_system repo. It never merges. Merging is a separate, human-gated step (the
-merge loop, `skills/nous-merge-loop`).
+<h1 align="center">SWE factory</h1>
 
-The pipeline:
+<p align="center">
+  One request in, one reviewed draft pull request out.<br>
+  A Claude Code plugin that runs a feature request through spec, build and
+  parallel review, then opens a draft PR or hands the job to a human.
+</p>
 
-1. **Spec.** `factory-spec-writer` turns the request into `spec.md`, with a
-   "Decisions needed" section for the owner.
+<p align="center">
+  <a href="https://github.com/goodwiins/swe-factory/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/goodwiins/swe-factory"></a>
+  <img alt="private" src="https://img.shields.io/badge/status-private-lightgrey">
+</p>
+
+---
+
+The factory never merges. It stops at a **draft pull request** against the
+repo's base branch, and merging stays a separate, human-gated step (the merge
+loop, `nous-merge-loop`).
+
+## How a job runs
+
+1. **Spec.** `factory-spec-writer` turns the request into `spec.md` with
+   testable acceptance criteria, the files it will touch, and a
+   "Decisions needed" section. Questions go to the owner *before* anything
+   is built.
 2. **Build.** `factory-builder` works in its own git worktree. Hooks lint each
    edit and run the related tests before the builder may hand back.
-3. **Review.** Parallel review rounds run (at most 3): code and security every
-   time, UI and UX when rendered frontend code changes, and `factory-verifier`
-   (a reproduction that is red on base and green on head) when the verify mode
-   is on.
-4. **Approve or escalate.** `factory-approver` approves or escalates. The
-   helper then commits, pushes the `factory/<job>` branch and opens the
-   draft PR.
+3. **Review.** Parallel review rounds: code and security every round, UI and
+   UX when rendered frontend code changes, a cross-model review (Codex), and
+   `factory-verifier` (a reproduction that is red on the base and green on
+   the head) where the repo enables it. Findings go back to the builder as
+   one deduplicated list.
+4. **Approve or escalate.** `factory-approver` approves, or escalates with
+   the exact decision the owner must make. On approval the helper commits,
+   pushes the `factory/<job>` branch and opens the draft PR.
 
-`factory/bin/factory`, the helper, does every step that must not depend on
-model judgment: job ids, worktrees, ports, leases, lens selection, verdict
-parsing, the commit and push gates, the privacy scan on every PR write, and
-cleanup. The skills (`skills/swe-factory`, `skills/swe-review`) own the flow and
-call the helper.
+`factory`, the helper, does every step that must not depend on model
+judgment: job ids, worktrees, ports, leases, lens selection, verdict parsing,
+the commit and push gates, the privacy scan on every PR write, and cleanup.
+The skills (`swe-factory`, `swe-review`) own the flow and call the helper.
 
-## Install (Claude Code plugin)
+## Features
+
+- **Linear is the job state.** Each job's phase, round, PR, verdicts and
+  lease live on its Linear issue, so two Macs see the same jobs.
+- **Several repos.** Each repo has a profile in `payload/factory/repos/`
+  (`nous`: NOUS `RAG_system`, base `develop`; `swe-factory`: this repo, base
+  `main`).
+- **Parallel jobs.** In parallel mode `on`, jobs whose spec file lists do not
+  overlap run at once; a job that needs another job's files waits and wakes
+  when they are free.
+- **One session per job.** The autonomous loop (`/swe-factory next`) finds and
+  prepares jobs, and each job runs in its own Claude Code session.
+- **Owner answers from chat or Linear.** An `Owner:` comment, or an answer in
+  an attended chat, resumes an escalated job.
+- **Read-only web UI.** `/swe-factory:factory-ui` shows jobs, verifier runs,
+  budget, health and PR checks.
+
+## Quick start
+
+```bash
+claude plugin marketplace add goodwiins/swe-factory
+claude plugin install swe-factory@swe-factory
+```
+
+Then, in a Claude Code session:
+
+```text
+/swe-factory:factory-setup                      # check the install
+/swe-factory <one-line request> --repo swe-factory
+/swe-factory --linear GOO-123                   # a Linear issue as the request
+/swe-factory next                               # one autonomous pass
+/swe-factory answers                            # answer the jobs waiting on you
+```
+
+Start jobs from a CLI `claude` session: the usage gate reads the status line,
+which the desktop app does not have yet (GOO-842).
+
+## Install details
 
 This repo is a Claude Code plugin and its own marketplace (private: run
 `gh auth setup-git` first).
@@ -47,9 +102,24 @@ plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 (check the install). A Mac that ran the hand install moves over with
 [CUTOVER.md](CUTOVER.md).
 
-Releasing: change files, bump `version` in `.claude-plugin/plugin.json`, run
-`python3 scripts/build-plugin` (regenerates `payload.lock.json` and
-`hooks/hooks.json`), merge, tag `v<version>`.
+Updating an installed copy:
+
+```bash
+claude plugin marketplace update swe-factory
+claude plugin update swe-factory@swe-factory
+```
+
+The new payload is installed when the next session starts.
+
+## Releasing
+
+1. Change files, then bump `version` in `.claude-plugin/plugin.json`. CI
+   (`version-bump`) fails a PR that changes what the plugin ships without a
+   new version. Two open PRs cannot share one version: the one merged second
+   takes the next.
+2. Run `python3 scripts/build-plugin` (regenerates `payload.lock.json` and
+   `hooks/hooks.json`); `--check` must pass.
+3. Merge, then tag `v<version>` on `main` and create a GitHub release.
 
 Until the cutover, the live copy under `~/.claude` is what runs and
 `export.py` copies it here; after it, this repo is the source of truth.
@@ -75,6 +145,7 @@ Until the cutover, the live copy under `~/.claude` is what runs and
 | `MANIFEST.tsv` | | every exported file and every excluded path, with the reason |
 | `export.py` | | the export and drift check |
 | `run-tests.sh` | | runs the suite from this checkout |
+| `docs/assets/` | | README images |
 
 `payload/` mirrors `~/.claude`. The tests find `agents/`, `skills/` and
 `factory/lib` relative to `factory/bin`, so the layout inside `payload/` must
@@ -193,12 +264,13 @@ clone the frontend from `FACTORY_FRONTEND_SRC`, default
 `~/development/RAG_system`. `run-tests.sh` points `HOME` at a temp folder, so
 set `FACTORY_FRONTEND_SRC` to your real checkout for those tests.
 
-Known failures in a repo run:
+Known failures in a repo run (`./run-tests.sh`; a plain `pytest` from the
+checkout also fails every test that reads `settings.json`, so use the script):
 
 - `test_verify_r31.py` and `test_verify_min.py` fail to collect. They need
   `tests/fixtures/verify/draft-a6-goo715-r3.md`, which is real job output and
   is not exported (see `MANIFEST.tsv`).
-- Three `test_hooks.py::test_settings_*` tests read the full live
+- Four `test_settings_*` tests read the full live
   `settings.json` (other hooks, `permissions.allow`, `autoMode`). The extract
   does not have those keys.
 - Two tests need a short `TMPDIR` outside the home folder:
