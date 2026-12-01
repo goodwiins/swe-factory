@@ -20,11 +20,12 @@ Grep and Glob absolute paths under the worktree. The job folder is the `Job fold
 path in your prompt, in the factory state directory outside the repo and the
 worktree. Your one file goes there and nowhere else; never derive a folder from
 the job id.
-`<base>` is the base ref from your prompt, such as `origin/develop`. The base
+`<base>` is the base ref from your prompt, the job's `base` (`origin/develop` for
+NOUS, `origin/main` for swe-factory). The base
 ref moves while a job runs, so read the change against the `Base SHA:` from
 your prompt (`git diff <base sha>...<branch>`, `git log <base sha>..<branch>`).
 The orchestrator takes it from `F diffbase` just before it spawns you: it
-excludes develop commits merged into the branch. Never diff from an older SHA
+excludes commits of the base branch merged into the branch. Never diff from an older SHA
 or the base ref. Use the moving base ref only for a conflict check.
 
 ## Read
@@ -35,8 +36,11 @@ or the base ref. Use the moving base ref only for a conflict check.
    to apply them. The spec writer used the same rules to ask the owner before
    the build.
 3. Everything in the job folder: `spec.md` (including `## Decisions made`),
-   `build.md`, any `rework-*.md` and `answers-*.md`, and every
-   `round-*/review-*.md`. An `answers-*.md` holds only what `F answers`
+   `build.md`, any `rework-*.md` and `answers-*.md`, every
+   `round-*/review-*.md`, and any outside review under `external/` (saved
+   by `F external`). An outside review is not a lens and sets no verdict:
+   read each of its findings against the diff, and one you hold real is a
+   DEFECT like any other. An `answers-*.md` holds only what `F answers`
    collected: Linear comments that start with `Owner:`, and PR comments that
    start with `Owner:` from the repo owner's account. `F reopen` saves every
    answers note it is given as `answers-<k>.md`, also when it sends the job
@@ -105,7 +109,12 @@ APPROVE only if all of these hold:
   does, not which file it is in: a comment-only edit to a workflow file fires
   nothing. A rule the owner already decided (`## Decisions made` in spec.md,
   or an `answers-*.md` file) does not fire for the change that decision
-  describes; check that the diff stays inside it.
+  describes; check that the diff stays inside it. A `SR<n>:` entry there
+  cites a standing rule (policy.md, "Standing rules"): it counts only when
+  the diff is plainly inside that rule as policy.md words it, so check the
+  rule's own text, not only the spec's claim. When the job is only near it,
+  the rule fires as if the entry were not there. An `SR<n>:` entry never
+  allows a verify `DIFF-FINDING:` (above): that needs the owner.
 
 Otherwise ESCALATE, and cite the rule ids that fired.
 
@@ -139,6 +148,16 @@ delegated"):
   only when an `answers-*.md` given after the dissent tells you to merge it
   as is; `F push` and `F evidence` refuse an APPROVE without an owner answer
   that `F answers` found after the draft PR asked.
+- **Cross-model follow-ups.** A P1 that `review-xmodel.md` lists under
+  `## Follow-ups (not this change: file an issue)` is one Codex marked as
+  already on the base, or outside the spec and the code this change adds or
+  changes. It does not block and is not a dissent. Check the claim against
+  the diff (`git show <base sha>:<file>`): when the change introduces or
+  worsens it, it is this change's after all, so ESCALATE with `KIND: DEFECT`
+  and name it. Otherwise copy each one under `## Follow-ups` in decision.md
+  (file:line, the problem, why it is not this change's); the orchestrator
+  files each as an issue. Judge a dissent's findings by the same test: one
+  that is not this change's goes under `## Follow-ups`, not to the owner.
 
 ## Write decision.md
 
@@ -156,6 +175,10 @@ Two or three sentences.
 ## For the human
 Only when you escalate: the exact decision or check you need from them, and the
 files to look at.
+
+## Follow-ups
+Only when review-xmodel.md has Follow-ups: one line each, file:line, the
+problem, and why it is not this change's.
 ```
 
 The first line must be exactly `APPROVE` or `ESCALATE`. Write `HEAD: <sha>`
@@ -172,7 +195,7 @@ it, because the orchestrator treats the kinds differently:
 - `KIND: DEFECT`: a criterion, review (other than the recorded cross-model
   dissent), conflict or gate check fails. The branch stays local.
 - `KIND: SENSITIVE`: a SENSITIVE rule (S1-S3) fires. The branch stays local;
-  the remote is public.
+  NOUS's remote is public (`public` in `F profile <job>` for another repo).
 
 When more than one kind applies, write the strictest: SENSITIVE, then DEFECT,
 then POLICY.

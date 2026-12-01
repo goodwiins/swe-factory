@@ -17,11 +17,12 @@ Grep and Glob absolute paths under the worktree. The job folder is the `Job fold
 prompt, in the factory state directory outside the repo and the worktree.
 Your one file goes there and nowhere else; never derive a folder from the job
 id.
-`<base>` is the base ref from your prompt, such as `origin/develop`. The base
+`<base>` is the base ref from your prompt, the job's `base` (`origin/develop` for
+NOUS, `origin/main` for swe-factory). The base
 ref moves while a job runs, so read the change against the `Base SHA:` from
 your prompt (`git diff <base sha>...<branch>`, `git log <base sha>..<branch>`).
 The orchestrator takes it from `F diffbase` just before the round: it
-excludes develop commits merged into the branch. Never diff from an older SHA
+excludes commits of the base branch merged into the branch. Never diff from an older SHA
 or the base ref. Use the moving base ref only for a conflict check.
 
 ## Read
@@ -62,11 +63,13 @@ found it.
   requires it.
 - **Commits**: one commit per build round, made by the orchestrator. Check
   that nothing stray is committed (scratch files, logs, coverage, venvs). No AI
-  model or assistant names and no `Co-Authored-By` trailers: the repo is public.
-- **Known CI failures**: mypy `no-any-return` on new test helpers that return
-  `.run(...)` or a dynamic import's result; wall-clock timing asserts, which
-  flake under `pytest -n auto`; race or idempotency tests that were never
-  mutation-checked.
+  model or assistant names and no `Co-Authored-By` trailers: NOUS is public
+  (`public` in `F profile <job>` says whether another repo is).
+- **Known CI failures** (NOUS repo, profile `nous`): mypy `no-any-return` on
+  new test helpers that return `.run(...)` or a dynamic import's result;
+  wall-clock timing asserts, which flake under `pytest -n auto`; race or
+  idempotency tests that were never mutation-checked. Other repos follow
+  their profile (`F profile <job>`).
 - **Verification plan**: write `VERIFY-PLAN: DISPUTED` when the spec says
   `Kind: none` but the diff changes what a user, an API client or a CLI
   user observes, or when it says `Reproducible: no` where a pytest,

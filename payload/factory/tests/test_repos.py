@@ -1,0 +1,583 @@
+"""Repo profiles (phase 2): factory/repos/<name>.json, `F init --repo`,
+NOUS as the default, the multi-repo Linear store, the profile-driven lenses,
+the related-tests lanes, and the guards on both repos.
+
+Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_repos.py
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parent.parent / "bin"
+REPOS = BIN.parent / "repos"
+PY39 = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+JOB = "2026-11-30-profile-job"
+
+
+def load_module(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+F = load_module("factory_repos", BIN / os.environ.get("FACTORY_BIN", "factory"))
+G = load_module("gh_guard_repos", BIN / "gh-guard")
+RT = load_module("related_repos", BIN / "factory-related-tests")
+
+
+def call(fn, *args):
+    try:
+        fn(*args)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
+    return 0
+
+
+def sh(*cmd, cwd=None):
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class FakeLinear:
+    def __init__(self):
+        self.docs, self.issues = {}, []
+
+    def get(self, job):
+        d = self.docs.get(job)
+        return json.loads(json.dumps(d)) if d else None
+
+    def list(self):
+        return [json.loads(json.dumps(d)) for d in self.docs.values()]
+
+    def write(self, doc):
+        self.docs[doc["id"]] = json.loads(json.dumps(doc))
+
+    def create_issue(self, title, body):
+        self.issues.append((title, F.LINEAR_TEAM, F.LINEAR_PROJECT))
+        return f"GOO-{9000 + len(self.issues)}"
+
+    def put_doc(self, linear, doc_id, title, content):
+        return {"id": doc_id or "doc-1", "url": "https://linear.example/doc-1"}
+
+
+@pytest.fixture
+def fx(tmp_path, monkeypatch):
+    """The helper on a temp factory folder, NOUS constants restored after."""
+    for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID"):
+        monkeypatch.delenv(k, raising=False)
+    for k in F.REPO_KEYS:
+        monkeypatch.setattr(F, k, getattr(F, k))   # undone after the test
+    monkeypatch.setattr(F, "HOME", tmp_path / "home")
+    monkeypatch.setattr(F, "_PENDING_JOB", [None])
+    monkeypatch.setattr(F, "FACTORY", tmp_path)
+    monkeypatch.setattr(F, "JOBS", tmp_path / "jobs")
+    monkeypatch.setattr(F, "VENVS", tmp_path / "venvs")
+    for name, rel in (("VERIFY_MODE_FILE", "verify.mode"), ("PAR_MODE_FILE", "parallel.mode"),
+                      ("PAR_LOG", "parallel-log.jsonl"), ("PAR_LOCK", "parallel.lock"),
+                      ("PAR_GIT_LOCK", "git.lock"), ("CI_STALE_MODE_FILE", "ci-stale.mode"),
+                      ("CI_STALE_LOG", "ci-stale-log.jsonl")):
+        monkeypatch.setattr(F, name, tmp_path / rel, raising=False)
+    monkeypatch.setattr(F, "STORE", FakeLinear())
+    monkeypatch.setattr(F, "SETTLE", 0)
+    monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
+    monkeypatch.setenv("FACTORY_HOST", "mini")
+    (tmp_path / "jobs").mkdir()
+    return tmp_path
+
+
+def stub_git(monkeypatch):
+    calls = []
+
+    def fake(*a, **k):
+        calls.append((a, Path(k["cwd"]) if k.get("cwd") else F.REPO))
+        return "b" * 40 if a[0] == "rev-parse" else ""
+    monkeypatch.setattr(F, "git", fake)
+    return calls
+
+
+# ------------------------------------------------------------ profiles --
+
+def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
+    assert F.profile_names()[:1] == ["nous"] and "swe-factory" in F.profile_names()
+    nous = F.read_profile("nous")
+    assert {k: nous[k] for k in F.builtin_profile()} == F.builtin_profile()
+    assert (nous["base"], nous["gh_repo"], nous["linear"]) == (
+        "develop", "Goodwiinz/NOUS-Research-Assistant", {"team": "GOO", "project": "NOUS"})
+    swe = F.read_profile("swe-factory")
+    assert (swe["base"], swe["gh_repo"], swe["path"]) == ("main", "goodwiins/swe-factory",
+                                                          "~/development/swe-factory")
+    assert swe["linear"] == {"team": "GOO", "project": "SWE Factory"}
+    assert swe["ui_path"] is None and swe["features"] == {"verify": False, "ci_stale": False}
+    assert "ui" not in swe["lenses"] and "ux" not in swe["lenses"]
+    assert swe["related_tests"]["mapping"] == "lanes"
+    # NOUS's build prompt is the text related-tests reads as `Backend venv:`.
+    assert nous["build_prompt"].startswith("Backend venv: the shared backend/.venv is stale")
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "other"},                                       # name differs from the file
+    {"base": "../main"}, {"base": "-x"}, {"base": "a..b"},   # unsafe base names
+    {"gh_repo": "no-slash"}, {"path": "/abs/path"},
+    {"linear": {"team": "goo", "project": "X"}}, {"linear": {"team": "GOO", "project": 'a"b'}},
+    {"ui_path": "("}, {"features": {"verify": "yes"}},
+])
+def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
+    d = fx / "repos"
+    d.mkdir()
+    prof = json.loads((REPOS / "swe-factory.json").read_text())
+    prof.update(bad)
+    (d / "swe-factory.json").write_text(json.dumps(prof))
+    monkeypatch.setattr(F, "REPOS_DIR", d)
+    with pytest.raises(F.ProfileError):
+        F.read_profile("swe-factory")
+    assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
+
+
+def test_unknown_and_badly_named_profiles_are_refused(fx):
+    for name in ("nope", "../nous", "Nous", ""):
+        with pytest.raises(F.ProfileError):
+            F.read_profile(name)
+        assert call(F.use_repo, name) == 2
+    assert F.REPO_NAME == "nous" and F.BASE == "origin/develop"
+
+
+def test_nous_is_builtin_even_without_its_file(fx, monkeypatch):
+    monkeypatch.setattr(F, "REPOS_DIR", fx / "empty")
+    assert F.read_profile("nous") == F.builtin_profile()
+    assert F.profile_names() == ["nous"]
+
+
+def test_use_repo_switches_every_constant_and_repo_ctx_restores_them(fx):
+    nous = {k: getattr(F, k) for k in F.REPO_KEYS}
+    assert (nous["BASE"], nous["BASE_BRANCH"], nous["GH_REPO"]) == (
+        "origin/develop", "develop", "Goodwiinz/NOUS-Research-Assistant")
+    with F.repo_ctx("swe-factory"):
+        assert F.REPO_NAME == "swe-factory" and F.BASE == "origin/main" and F.BASE_BRANCH == "main"
+        assert F.REPO == fx / "home" / "development" / "swe-factory"
+        assert F.WORKTREES == F.REPO / ".claude" / "worktrees"
+        assert F.JOB_URL == "https://github.com/goodwiins/swe-factory/tree/factory/"
+        assert (F.LINEAR_TEAM, F.LINEAR_PROJECT) == ("GOO", "SWE Factory")
+        assert F.UI_PATH is None and F.CI_WORKFLOW == ".github/workflows/plugin.yml"
+        assert not F.feature("verify") and not F.feature("ci_stale")
+        with F.repo_ctx("nous"):
+            assert {k: getattr(F, k) for k in F.REPO_KEYS} == nous
+            assert F.feature("verify") and F.feature("ci_stale")
+        assert F.REPO_NAME == "swe-factory"
+    assert {k: getattr(F, k) for k in F.REPO_KEYS} == nous
+
+
+def test_use_repo_keeps_the_current_repos_constants(fx, monkeypatch):
+    """A test or caller that set NOUS's constants keeps them: switching to
+    the repo already in use changes nothing."""
+    monkeypatch.setattr(F, "REPO", fx / "elsewhere")
+    F.use_repo("nous")
+    assert F.REPO == fx / "elsewhere"
+
+
+# ---------------------------------------------------------------- init --
+
+def test_init_without_repo_is_todays_nous_job(fx, monkeypatch, capsys):
+    calls = stub_git(monkeypatch)
+    monkeypatch.setattr(F, "WORKTREES", fx / "wts")
+    assert call(F.cmd_init, ["fix", "it", "--linear", "GOO-5"]) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert "repo" not in d and "repo" not in F.STORE.docs[d["id"]]   # NOUS: today's document
+    assert d["base"] == "origin/develop" and d["worktree"].startswith(str(fx / "wts"))
+    assert (("fetch", "origin", "develop", "--quiet"), F.REPO) in calls
+    assert any(a[:2] == ("worktree", "add") and a[-1] == "origin/develop" for a, _ in calls)
+
+
+@pytest.mark.parametrize("argv", [
+    ["fix", "it", "--linear", "GOO-6", "--repo", "swe-factory"],
+    ["--repo", "swe-factory", "fix", "it", "--linear", "GOO-6"],
+])
+def test_init_with_repo_builds_on_that_repo(fx, monkeypatch, capsys, argv):
+    calls = stub_git(monkeypatch)
+    assert call(F.cmd_init, argv) == 0
+    d = json.loads(capsys.readouterr().out)
+    swe = fx / "home" / "development" / "swe-factory"
+    assert d["repo"] == "swe-factory" and F.STORE.docs[d["id"]]["repo"] == "swe-factory"
+    assert d["base"] == "origin/main" and d["branch"] == f"factory/{d['id']}"
+    assert d["worktree"] == str(swe / ".claude" / "worktrees" / f"factory-{d['id']}")
+    assert (("fetch", "origin", "main", "--quiet"), swe) in calls
+    assert not any(x in ("develop", "origin/develop") for a, _ in calls for x in a)
+    assert any(a[:2] == ("worktree", "add") and a[-1] == "origin/main" for a, _ in calls)
+
+
+def test_init_creates_the_issue_in_the_profiles_linear_project(fx, monkeypatch, capsys):
+    stub_git(monkeypatch)
+    assert call(F.cmd_init, ["plugin", "thing", "--repo", "swe-factory"]) == 0
+    assert F.STORE.issues == [("plugin thing", "GOO", "SWE Factory")]
+
+
+def test_global_repo_flag_passes_init_its_repo(fx, monkeypatch, capsys):
+    stub_git(monkeypatch)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "--repo", "swe-factory", "init", "x", "--linear", "GOO-7"])
+    assert call(F.main) == 0
+    assert json.loads(capsys.readouterr().out)["repo"] == "swe-factory"
+
+
+def test_init_refuses_an_unknown_repo_and_a_bad_linear_id(fx, monkeypatch):
+    calls = stub_git(monkeypatch)
+    assert call(F.cmd_init, ["x", "--repo", "nope"]) == 2
+    assert call(F.cmd_init, ["x", "--repo"]) == 2
+    assert call(F.cmd_init, ["x", "--linear", "ABC-1", "--repo", "swe-factory"]) == 2
+    assert calls == [] and F.STORE.docs == {} and F.STORE.issues == []
+
+
+# ------------------------------------------------------------ dispatch --
+
+def put_job(fx, jid, repo=None, cached=True, **kw):
+    d = {"id": jid, "phase": "build", "round": 1, "max_rounds": 3, "base_sha": "b" * 40,
+         "base": "origin/main" if repo == "swe-factory" else "origin/develop",
+         "branch": f"factory/{jid}", "pr": None, "linear": "GOO-1", "home": "mini",
+         "lease": None, "schema": F.SCHEMA, "rev": 0, **kw}
+    if repo:
+        d["repo"] = repo
+    F.STORE.docs[jid] = d
+    (fx / "jobs" / jid).mkdir(exist_ok=True)
+    loc = {"id": jid, "worktree": "/nonexistent", "port": 4100}
+    if cached:
+        loc["cache"] = d
+    (fx / "jobs" / jid / "job.json").write_text(json.dumps(loc))
+    return d
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_job_commands_run_with_their_jobs_repo(fx, monkeypatch, cached):
+    put_job(fx, "swe-job", "swe-factory", cached=cached)
+    put_job(fx, "nous-job")
+    seen = []
+
+    def fake_release(job):
+        F.load(job)   # an uncached job switches on its first load
+        seen.append((job, F.REPO_NAME, F.BASE))
+    monkeypatch.setattr(F, "cmd_release", fake_release)
+    F.dispatch(["release", "swe-job"])
+    F.use_repo("nous")
+    F.dispatch(["release", "nous-job"])
+    assert seen == [("swe-job", "swe-factory", "origin/main"), ("nous-job", "nous", "origin/develop")]
+
+
+def test_repo_flag_must_match_the_jobs_own_repo(fx, monkeypatch):
+    put_job(fx, "swe-job", "swe-factory")
+    put_job(fx, "nous-job")
+    monkeypatch.setattr(F, "cmd_release", lambda job: None)
+    for argv, code in ((["--repo", "nous", "release", "swe-job"], 2),
+                       (["--repo", "swe-factory", "release", "nous-job"], 2),
+                       (["--repo", "swe-factory", "release", "swe-job"], 0),
+                       (["--repo", "nous", "release", "nous-job"], 0)):
+        F.use_repo("nous")
+        monkeypatch.setattr(F.sys, "argv", ["factory", *argv])
+        assert call(F.main) == code, argv
+
+
+def test_profile_command_prints_the_jobs_profile(fx, monkeypatch, capsys):
+    put_job(fx, "swe-job", "swe-factory", cached=False)
+    put_job(fx, "old-job")   # made before profiles: no `repo`
+    assert call(F.cmd_profile, ["swe-job"]) == 0
+    assert json.loads(capsys.readouterr().out)["name"] == "swe-factory"
+    assert call(F.cmd_profile, ["old-job"]) == 0
+    assert json.loads(capsys.readouterr().out)["base"] == "develop"
+    assert call(F.cmd_profile, ["--list"]) == 0
+    assert [p["name"] for p in json.loads(capsys.readouterr().out)][:1] == ["nous"]
+    assert call(F.cmd_profile, ["--repo", "nope"]) == 2
+    assert "profile" in F.RO_COMMANDS
+
+
+# --------------------------------------------------------------- store --
+
+class GqlStore(F.LinearStore):
+    """LinearStore with gql answered from attachments keyed by url."""
+
+    def __init__(self, att):
+        super().__init__()
+        self.att = att
+
+    def gql(self, query, variables=None):
+        v = variables or {}
+        if "attachmentsForURL" in query:
+            return {"attachmentsForURL": {"nodes": [
+                {"id": u, "metadata": m} for u, m in self.att.items() if u == v["u"]]}}
+        if "attachments(" in query:
+            return {"attachments": {"nodes": [
+                {"id": u, "metadata": m} for u, m in self.att.items() if u.startswith(v["p"])],
+                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        raise AssertionError(query)
+
+
+def test_store_lists_and_gets_jobs_of_every_repo(fx):
+    nous, swe = F.JOB_URL, "https://github.com/goodwiins/swe-factory/tree/factory/"
+    st = GqlStore({
+        nous + "a": {"schema": 1, "id": "a"},                               # an old NOUS job
+        swe + "b": {"schema": 1, "id": "b", "repo": "swe-factory"},
+        nous + "c": {"schema": 1, "id": "c", "repo": "swe-factory"},        # wrong url: not a job
+        swe + "d": {"schema": 1, "id": "d"},                                # no repo under swe: not a job
+    })
+    assert sorted(d["id"] for d in st.list()) == ["a", "b"]
+    assert st.get("a")["id"] == "a" and st.get("b")["repo"] == "swe-factory"
+    assert st.get("c") is None and st.get("d") is None
+    with F.repo_ctx("swe-factory"):   # the current repo is looked up first, the others too
+        assert st.get("a")["id"] == "a" and st.get("b")["id"] == "b"
+    assert F.job_url_of({"id": "b", "repo": "swe-factory"}) == swe
+    assert F.job_url_of({"id": "a"}) == nous
+
+
+# -------------------------------------------------------------- lenses --
+
+def test_swe_factory_jobs_get_no_ui_ux_or_verify_lens(fx):
+    (fx / "verify.mode").write_text("gate 2000-01-01\n")
+    d = {"created": "2026-11-30T10:00:00", "verify_pin": {"kind": "bug"}}
+    files = ["frontend/app/page.tsx", "payload/factory/bin/factory"]
+    assert F.ui_changed(files) == ["frontend/app/page.tsx"]
+    with F.repo_ctx("swe-factory"):
+        assert F.ui_changed(files) == []
+        assert F.verify_needed(d) is False and F.verify_gated(d) is False
+        assert F.ci_stale_mode() == "off"
+
+
+def test_parallel_relations_ignore_jobs_of_another_repo(fx, monkeypatch):
+    mine = {"id": "m", "repo": "swe-factory"}
+    other = {"id": "o", "phase": "build"}         # NOUS, same file name
+    same = {"id": "s", "phase": "build", "repo": "swe-factory"}
+    seen = []
+    monkeypatch.setattr(F, "job_state", lambda h, t=None, **k: "running")
+    monkeypatch.setattr(F, "claim_of", lambda h, cache=None: seen.append(h["id"]) or None)
+    monkeypatch.setattr(F, "relation", lambda *a, **k: None)
+    F.relations({"id": "m", "paths": ["README.md"]}, [mine, other, same], "claim", {})
+    assert seen == ["s"]
+
+
+# ------------------------------------------------------------- guards --
+
+def git_repo(path: Path, url: str, branch: str) -> Path:
+    path.mkdir(parents=True)
+    sh("git", "init", "-q", "-b", branch, cwd=path)
+    sh("git", "remote", "add", "origin", url, cwd=path)
+    return path
+
+
+@pytest.fixture
+def guard(tmp_path, monkeypatch):
+    fac = tmp_path / "factory"
+    (fac / "repos").mkdir(parents=True)
+    for p in REPOS.glob("*.json"):
+        shutil.copy(p, fac / "repos" / p.name)
+    monkeypatch.setattr(G, "FACTORY", fac)
+    monkeypatch.setattr(G, "LOG", fac / "logs" / "gh-guard.log", raising=False)
+    return {
+        "fac": fac,
+        "nous": str(git_repo(tmp_path / "nous", "git@github.com:goodwiins/NOUS-Research-Assistant.git",
+                             "develop")),
+        "swe": str(git_repo(tmp_path / "swe", "https://github.com/goodwiins/swe-factory.git", "main")),
+        "other": str(git_repo(tmp_path / "other", "https://github.com/someone/else.git", "main")),
+        "local": str(git_repo(tmp_path / "local", str(tmp_path / "bare.git"), "main")),
+        "nogit": str(tmp_path),
+    }
+
+
+@pytest.mark.parametrize("where,cmd", [
+    ("nous", "git push origin develop"),
+    ("nous", "git push origin HEAD:develop"),
+    ("nous", "git push origin HEAD:refs/heads/develop"),
+    ("nous", "git push origin :develop"),
+    ("nous", "git push --force origin +fix:develop"),
+    ("nous", "git push"),                                     # on develop, no refspec
+    ("nous", "git push origin"),
+    ("nous", "git push https://github.com/Goodwiinz/NOUS-Research-Assistant develop"),
+    ("swe", "git push origin main"),
+    ("swe", "git push origin HEAD:main"),
+    ("swe", "git push origin :refs/heads/main"),
+    ("swe", "git push"),
+    ("swe", "git push --repo=origin"),
+    ("swe", "git push origin factory/2026-11-30-x"),
+    ("nous", "git push origin factory/2026-11-30-x"),
+    ("nogit", "git push origin main"),                        # repo unknown: fail closed
+    ("nogit", "git push origin develop"),
+])
+def test_push_to_a_profiled_base_or_factory_branch_is_denied(guard, where, cmd):
+    assert G.verdict(cmd, guard[where]) is not None, cmd
+
+
+@pytest.mark.parametrize("where,cmd", [
+    ("nous", "git push origin fix/x"),
+    ("nous", "git push origin main"),                         # not NOUS's base
+    ("nous", "git push --tags"),
+    ("swe", "git push origin fix/x"),
+    ("swe", "git push origin develop"),                       # not swe-factory's base
+    ("swe", "git push origin v0.2.0"),
+    ("other", "git push origin main"),                        # no profile for this repo
+    ("other", "git push origin develop"),
+    ("local", "git push origin main"),                        # not on GitHub
+])
+def test_push_elsewhere_is_allowed(guard, where, cmd):
+    assert G.verdict(cmd, guard[where]) is None, cmd
+
+
+def test_a_broken_profile_protects_every_usual_base_name(guard):
+    assert G.verdict("git push origin main", guard["other"]) is None
+    (guard["fac"] / "repos" / "broken.json").write_text("{not json")
+    for b in ("main", "master", "develop", "trunk"):
+        assert G.verdict(f"git push origin {b}", guard["other"]) is not None, b
+    assert G.verdict("git push origin fix/x", guard["other"]) is None
+
+
+def test_nous_develop_stays_protected_without_any_profile(guard):
+    shutil.rmtree(guard["fac"] / "repos")
+    assert G.verdict("git push origin develop", guard["nous"]) is not None
+    assert G.verdict("git push origin main", guard["swe"]) is None   # swe-factory needs its profile
+
+
+@pytest.mark.parametrize("cmd,denied", [
+    ("gh api -X PATCH repos/goodwiins/swe-factory/git/refs/heads/main -f sha=abc", True),
+    ("gh api -X PATCH repos/Goodwiinz/NOUS-Research-Assistant/git/refs/heads/develop -f sha=abc", True),
+    ("gh api -X PUT repos/goodwiins/swe-factory/contents/README.md -f branch=main -f sha=abc", True),
+    ("gh api -X POST repos/goodwiins/swe-factory/merges -f base=main -f head=fix/x", True),
+    ("gh api -X PATCH repos/someone/else/git/refs/heads/main -f sha=abc", False),
+    ("gh api -X PATCH repos/goodwiins/swe-factory/git/refs/heads/fix/x -f sha=abc", False),
+    ("gh api -X PATCH repos/goodwiins/swe-factory/git/refs/heads/factory/j -f sha=abc", True),
+])
+def test_gh_api_writes_to_a_profiled_base_are_denied(guard, cmd, denied):
+    assert (G.verdict(cmd, guard["other"]) is not None) is denied, cmd
+
+
+def test_gh_api_placeholder_repo_is_the_cwds_origin(guard):
+    cmd = "gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/main -f sha=abc"
+    assert G.verdict(cmd, guard["swe"]) is not None
+    assert G.verdict(cmd, guard["other"]) is None
+
+
+# ------------------------------------------------ related tests, lint --
+
+LANE_OK = [PY39, "-c", "print('lane ran')"]
+LANE_RED = [PY39, "-c", "import sys; print('FAILED tests/plugin/test_x.py::test_y'); sys.exit(1)"]
+
+
+def swe_job(tmp_path, lanes, change="scripts/build-plugin"):
+    """A swe-factory job: factory home with its profile, a worktree with one
+    commit on origin/main and one change."""
+    home = tmp_path / "home"
+    (home / "repos").mkdir(parents=True)
+    prof = json.loads((REPOS / "swe-factory.json").read_text())
+    prof["related_tests"]["lanes"] = lanes
+    (home / "repos" / "swe-factory.json").write_text(json.dumps(prof))
+    wt = tmp_path / "swe" / ".claude" / "worktrees" / f"factory-{JOB}"
+    wt.mkdir(parents=True)
+    sh("git", "init", "-q", "-b", f"factory/{JOB}", cwd=wt)
+    for k, v in (("user.email", "t@example.com"), ("user.name", "t")):
+        sh("git", "config", k, v, cwd=wt)
+    (wt / "README.md").write_text("x\n")
+    sh("git", "add", ".", cwd=wt)
+    sh("git", "commit", "-qm", "base", cwd=wt)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    sh("git", "update-ref", "refs/remotes/origin/main", base, cwd=wt)
+    f = wt / change
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("print('changed')\n")
+    folder = home / "jobs" / JOB
+    folder.mkdir(parents=True)
+    (folder / "build.md").write_text("STATUS: READY\n")
+    (folder / "job.json").write_text(json.dumps({"id": JOB, "worktree": str(wt), "cache": {
+        "repo": "swe-factory", "base": "origin/main", "base_sha": base, "round": 1, "max_rounds": 3}}))
+    return {"home": home, "wt": wt, "folder": folder,
+            "env": dict(os.environ, FACTORY_HOME=str(home), FACTORY_RELATED_BUDGET="120")}
+
+
+def check(job):
+    return subprocess.run([PY39, "-I", str(BIN / "factory-related-tests"), "--check", JOB],
+                          capture_output=True, text=True, env=job["env"], timeout=120,
+                          stdin=subprocess.DEVNULL)
+
+
+def test_related_tests_run_the_profiles_lanes_green(tmp_path):
+    job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_OK, "timeout": 60},
+                             {"name": "ui", "paths": ["ui/"], "argv": LANE_RED, "timeout": 60}])
+    r = check(job)
+    rep = (job["folder"] / "related-tests.md").read_text()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert rep.splitlines()[0] == "RELATED: GREEN"
+    assert "## plugin" in rep and "## ui" not in rep           # only the lane whose paths changed
+    assert "merge-base(origin/main, HEAD)" in rep
+    assert "backend" not in rep.split("## lint")[0].split("## plugin")[1]
+
+
+def test_related_tests_red_lane_fails_the_check(tmp_path):
+    job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_RED, "timeout": 60}])
+    r = check(job)
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+
+
+def test_related_tests_refuse_an_unreadable_profile(tmp_path):
+    job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_OK}])
+    (job["home"] / "repos" / "swe-factory.json").write_text("{bad")
+    r = check(job)
+    assert r.returncode == 1 and r.stdout.startswith("RELATED: SKIPPED repo profile swe-factory")
+
+
+def test_related_tests_keep_nous_jobs_on_the_nous_mapping(tmp_path):
+    assert RT.job_profile(str(tmp_path), {"cache": {"base": "origin/develop"}}) == (None, "")
+    assert RT.job_base_ref({"cache": {}}) == "origin/develop"
+    assert RT.job_base_ref({"cache": {"base": "origin/main"}}) == "origin/main"
+    assert RT.job_base_ref({"cache": {"base": "origin/../x"}}) == "origin/develop"
+    assert RT.lanes_of(None) is None
+
+
+def test_edit_check_skips_the_nous_lint_for_a_swe_factory_job(tmp_path):
+    job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_OK}],
+                  change="scripts/x.py")
+    log = tmp_path / "uvx.log"
+    uvx = tmp_path / "uvx"
+    uvx.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nexit 1\n")
+    uvx.chmod(0o755)
+    payload = {"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Edit", "cwd": "/tmp",
+               "tool_input": {"file_path": str(job["wt"] / "scripts" / "x.py")}}
+    env = dict(job["env"], FACTORY_UVX=str(uvx))
+    r = subprocess.run([PY39, "-I", str(BIN / "factory-edit-check")], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "") and not log.exists()
+    # The same edit in a NOUS job runs the pinned tools.
+    (job["folder"] / "job.json").write_text(json.dumps({"id": JOB, "worktree": str(job["wt"])}))
+    r = subprocess.run([PY39, "-I", str(BIN / "factory-edit-check")], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert log.exists()
+
+
+def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
+    """The lane runs CI's version-bump job on the worktree: a shipped file
+    changed without a new plugin.json version is red; a bump, or a change to
+    nothing shipped, is green."""
+    lane = next(lane for lane in json.loads((REPOS / "swe-factory.json").read_text())["related_tests"]["lanes"]
+                if lane["name"] == "version-bump")
+    repo = tmp_path / "r"
+    (repo / ".claude-plugin").mkdir(parents=True)
+    (repo / "scripts").mkdir()
+    (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "0.2.0"}\n')
+    (repo / "scripts" / "x").write_text("1\n")
+    (repo / "README.md").write_text("x\n")
+    sh("git", "init", "-q", cwd=repo)
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+       "commit", "-qm", "base", cwd=repo)
+    sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+
+    def run():
+        return subprocess.run(lane["argv"], cwd=repo, capture_output=True, text=True, timeout=60)
+
+    (repo / "README.md").write_text("y\n")
+    assert run().returncode == 0  # nothing shipped changed
+    (repo / "scripts" / "x").write_text("2\n")
+    r = run()
+    assert r.returncode == 1 and "still 0.2.0: scripts/x" in r.stderr
+    (repo / "scripts" / "new").write_text("untracked counts too\n")
+    (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "0.2.1"}\n')
+    r = run()
+    assert r.returncode == 0 and "0.2.0 -> 0.2.1" in r.stdout
+    assert any(p.startswith(".claude-plugin/") for p in lane["paths"])

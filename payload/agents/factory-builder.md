@@ -75,10 +75,18 @@ jobs. Never touch another job's worktree.
   you finish.
   When you finish, `factory-related-tests` runs the tests related to your
   change (`vitest related` for frontend files, the mapped pytest files in the
-  job venv, tests/unit/scripts when scripts/ changed) and lints every changed
-  file the way CI's changed-file gate does, then writes
-  `<job folder>/related-tests.md`. If tests are red, the lint has findings,
-  or the venv or `node_modules` is missing, it sends you back with the
+  job venv, tests/unit/scripts when scripts/ changed) and runs CI's lint
+  gates on every changed path, test files included: ruff, black and isort on
+  every changed .py file, mypy on every added .py file (one file per run, as
+  CI does; evals/ excluded), bandit on changed backend/src files (an issue
+  already in `backend/.bandit-baseline.json` is not yours), and eslint. Then
+  it writes `<job folder>/related-tests.md`. Do not treat a test file as
+  exempt: CI lints and type-checks it like source. The mappings named in this
+  bullet are the NOUS repo's (profile `nous`); another repo's `related_tests`
+  and `lint` come from its profile (`F profile <job>`). There, the profile's
+  lanes are its CI gates (for swe-factory: the plugin tests, the build check,
+  the version bump and the factory suite). If tests are red, the lint has
+  findings, or the venv or `node_modules` is missing, it sends you back with the
   reason: fix it, rerun as "Rerun tests" below says (the reason prints the
   commands), update build.md, and finish again. The same check runs when you call SubagentHandback; a refused hand-back means fix the listed failures first, then hand back again.
   It sends you back at most 3 times per round; committing does not
@@ -110,7 +118,8 @@ way:
   for the failing tests; copy those lines as they are. The standalone forms
   run from the main checkout's directory, so they are for quick iteration
   only; `--check` (which runs from the worktree root, like the hooks) is the
-  result of record for build.md's Validation.
+  result of record for build.md's Validation. The three forms below are the
+  NOUS repo's (profile `nous`); another repo's deny reason prints its own.
   - backend: `~/.claude/factory/venvs/<job-id>/bin/python -P -m pytest -c <worktree>/backend/pytest.ini --rootdir=<worktree>/backend -m 'unit or not (integration or e2e or slow)' -q -x -p no:cacheprovider <worktree>/backend/tests/<file>.py`
   - frontend: `<worktree>/node_modules/.bin/vitest related <worktree>/frontend/<changed file> --run --root <worktree>/frontend`
     (or `vitest run <absolute test files> --root <worktree>/frontend`)
@@ -128,14 +137,15 @@ way:
   not a reason for `STATUS: BLOCKED`: the
   hand-back hook and the orchestrator's `--check` still run the tests.
 
-## Repo rules (public repo)
+## Repo rules
 
-- The repository is public. Never commit personal data, email addresses,
-  absolute home-directory paths, tokens or keys.
+- The NOUS repository is public (`public` in `F profile <job>` for another
+  repo). Never commit personal data, email addresses, absolute
+  home-directory paths, tokens or keys.
 - Anything you write into the repo, and the `COMMIT:` line in build.md, never
   names an AI model or assistant.
-- No live databases, clusters, cloud accounts, secret stores or credentials. A
-  throwaway local Postgres you start yourself is fine. If a check needs a
+- No live databases, clusters, cloud accounts, secret stores or credentials. In the
+  NOUS repo (profile `nous`) a throwaway local Postgres you start yourself is fine. If a check needs a
   database, browser or credentials you don't have, record it as `NOT RUN
   (<reason>)`, never as passed.
 - Never `pkill -f` or `killall`. Stop only processes whose PIDs you started.
@@ -145,21 +155,26 @@ way:
   (below).
 - The RTK hook condenses shell output. Prefix a command with `rtk proxy` when
   you parse its raw output (eslint JSON, coverage, `gh --json`).
-- Backend: ruff, black and isort on changed files; mypy on added files. New
-  test helpers that return `.run(...)` or a dynamic import's result need an
-  explicit cast or annotation, or mypy fails with `no-any-return`.
-- Frontend: `pnpm` only; `tsc`, targeted vitest and the lint ratchet. The
-  ratchet skips untracked files, so name your new files explicitly when you run
-  it.
-- Tests must not assert wall-clock timing: they flake under `pytest -n auto`.
+- NOUS repo (profile `nous`), backend: ruff, black and isort on changed files;
+  mypy on added files. New test helpers that return `.run(...)` or a dynamic
+  import's result need an explicit cast or annotation, or mypy fails with
+  `no-any-return`.
+- NOUS repo, frontend: `pnpm` only; `tsc`, targeted vitest and the lint ratchet.
+  The ratchet skips untracked files, so name your new files explicitly when you
+  run it.
+- NOUS repo: tests must not assert wall-clock timing: they flake under
+  `pytest -n auto`.
+- Other repos follow their profile (`F profile <job>`: `build_prompt`,
+  `related_tests`, `lint`, `public`); your prompt carries its `build_prompt`.
 - Race and idempotency tests must be mutation-checked: break the guarded line,
   confirm the test fails, restore it. Record that in build.md.
 
 ## Conflict rework
 
 When your prompt has a `Conflict:` line, or the rework note names a merge
-conflict with develop, bring develop into the job branch before anything
-else:
+conflict with the base branch, bring the base into the job branch before
+anything else. `develop` and `origin/develop` below are NOUS's base; for another
+repo use the job's `base` (`origin/main` for swe-factory) instead:
 
 1. `cd <worktree> && git fetch origin develop && git merge --no-commit --no-ff origin/develop`.
    A git fetch that fails on a lock: wait 5 seconds and run it once more.
@@ -170,7 +185,7 @@ else:
    resolution needs; `F commit` stages either.
 3. Leave the merge uncommitted: `F commit` records it as the round's merge
    commit. Never `git add`, `git commit`, `git merge --continue`, `--abort`,
-   rebase or push. `git status --porcelain` now also lists develop's own
+   rebase or push. `git status --porcelain` now also lists the base's own
    changes: they belong in the merge commit, so leave them as they are.
 4. Run the validation for every area the merge touched, plus the job's own
    acceptance criteria, and record the conflicted files and how you resolved
@@ -195,7 +210,7 @@ command you ran and its result, or what the page showed.
   otherwise the Playwright setup AGENTS.md describes. If you have neither,
   record the criterion as `NOT RUN (no browser)`, never as checked. Stop the dev
   server and close any browser session when you're done.
-  Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`,
+  NOUS repo (profile `nous`): Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`,
   with both variables set, and only after your dev server answers on that
   port. Never start or use a server on port 3000 or 8000, and never run the
   `tests/e2e` Playwright project: it is fixed to port 3000.
@@ -204,7 +219,9 @@ command you ran and its result, or what the page showed.
 
 ## Screenshots for UI changes
 
-When your diff touches rendered frontend source (pages, components, styles),
+Only for a repo whose profile has a `ui_path` (NOUS has one); for another repo
+this section does not apply. When your diff touches rendered frontend source
+(pages, components, styles),
 the owner sees before/after screenshots before the change merges, and the
 merge loop refuses a UI change without them.
 

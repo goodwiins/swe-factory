@@ -122,6 +122,9 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "STORE", FakeLinear())
     monkeypatch.setattr(F, "SETTLE", 0)
     monkeypatch.setattr(F, "ensure_worktree", lambda d: None)
+    # Claude Code's session files: an empty folder here, never the live one.
+    monkeypatch.setattr(F, "CLAUDE_SESSIONS", tmp_path / "claude-sessions", raising=False)
+    monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
     (tmp_path / "jobs").mkdir()
     return tmp_path / "jobs"
@@ -252,6 +255,48 @@ def test_lease_lifecycle(jobs, monkeypatch):
     assert d["lease"]["session"] == "B"
 
 
+def test_who_names_the_holder_and_whether_the_caller_may_drive(jobs, monkeypatch, capsys):
+    make_job(jobs, "j")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    assert call(F.cmd_who, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "free" and out["holder"] is None and out["drivable"] is True
+    d = F.load("j")
+    F.take_lease(d)
+    F.save(d)
+    call(F.cmd_who, "j")
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "mine" and out["holder"]["session"] == "A" and out["drivable"]
+    assert out["holder"]["beat_age_s"] <= 5 and out["holder"]["lapses_in_s"] > 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+    call(F.cmd_who, "j")
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "other" and out["holder"]["session"] == "A" and out["drivable"] is False
+    assert F.load("j")["lease"]["session"] == "A"  # who never takes the lease
+    assert "who" in F.RO_COMMANDS and "who" in F.JOB_COMMANDS
+
+
+def test_external_keeps_an_outside_review_in_the_job_folder(jobs, tmp_path, capsys):
+    make_job(jobs, "j")
+    (jobs / "j").mkdir(exist_ok=True)
+    src = tmp_path / "independent review.md"
+    src.write_text("## Findings\n1. a.py:3 off by one\n")
+    assert call(F.cmd_external, "j", [str(src), "--source", "codex-rescue"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    dest = Path(out["saved"])
+    assert dest.parent == jobs / "j" / "external" and dest.read_text() == src.read_text()
+    assert dest.name.endswith("-codex-rescue-independent-review.md") and src.exists()
+    assert call(F.cmd_external, "j", [str(src)]) == 0  # a second save never overwrites
+    assert len(list((jobs / "j" / "external").iterdir())) == 2
+    link = tmp_path / "link.md"
+    link.symlink_to(src)
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00")
+    for argv in ([str(link)], [str(tmp_path / "bin.dat")], [str(tmp_path / "nope.md")],
+                 [str(src), "--source", "../x"], []):
+        assert call(F.cmd_external, "j", argv) == 2, argv
+    assert "external" in F.JOB_COMMANDS and "external" not in F.RO_COMMANDS
+
+
 def test_human_at_terminal_is_never_refused(jobs, monkeypatch):
     d = make_job(jobs, "j", lease={"session": "A", "beat": int(time.time())})
     as_owner(monkeypatch)  # the owner at their terminal; without one see test_owner_*
@@ -265,6 +310,61 @@ def test_parking_releases_the_lease(jobs, monkeypatch):
     d["phase"] = "pr-open"
     F.save(d)
     assert F.load("j")["lease"] is None
+
+
+def session_file(jobs: Path, pid: int, sid: str, rc=None) -> None:
+    folder = F.CLAUDE_SESSIONS
+    folder.mkdir(exist_ok=True)
+    meta = {"pid": pid, "sessionId": sid, "cwd": "/x"}
+    if rc is not None:
+        meta["bridgeSessionId"] = rc
+    (folder / f"{pid}.json").write_text(json.dumps(meta))
+
+
+def test_the_job_remembers_its_sessions_after_the_lease_is_gone(jobs, monkeypatch):
+    session_file(jobs, 70731, "A", "session_012ogwfWLgdmySPzzL6tEnqQ")
+    session_file(jobs, 70732, "B")  # Remote Control off
+    (F.CLAUDE_SESSIONS / "70731.abc.key").write_text("not json")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    d = make_job(jobs, "j")
+    F.take_lease(d)
+    F.take_lease(d)  # a second call by the same session adds no row
+    d["phase"] = "pr-open"
+    F.save(d)
+    d = F.load("j")
+    assert d["lease"] is None
+    assert [(r["session"], r.get("rc"), r["host"]) for r in d["sessions"]] == [
+        ("A", "session_012ogwfWLgdmySPzzL6tEnqQ", "mini")]
+    since = d["sessions"][0]["since"]
+    d["phase"] = "build"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+    F.take_lease(d)
+    assert [(r["session"], r.get("rc")) for r in d["sessions"]] == [
+        ("A", "session_012ogwfWLgdmySPzzL6tEnqQ"), ("B", None)]
+    assert d["sessions"][0]["since"] == since
+
+
+def test_session_notes_skip_bad_ids_and_keep_the_newest(jobs, monkeypatch):
+    session_file(jobs, 1, "A", "https://evil.example/x")
+    session_file(jobs, 2, "C", "session_01ok0000")
+    d = make_job(jobs, "j")
+    F.note_session(d, "A")
+    assert d["sessions"][0].get("rc") is None  # not a session_... id
+    F.note_session(d, "anon-mini-123")
+    assert [r["session"] for r in d["sessions"]] == ["A"]
+    for i in range(F.SESSIONS_KEEP + 3):
+        F.note_session(d, f"s{i}")
+    F.note_session(d, "C")
+    assert len(d["sessions"]) == F.SESSIONS_KEEP
+    assert d["sessions"][-1] == {"session": "C", "host": "mini", "since": d["sessions"][-1]["since"],
+                                 "rc": "session_01ok0000"}
+
+
+def test_owner_at_the_terminal_notes_no_session(jobs, monkeypatch):
+    d = make_job(jobs, "j")
+    as_owner(monkeypatch)
+    F.take_lease(d)
+    assert "sessions" not in d
 
 
 def test_active_exit_3_when_held_elsewhere(jobs, monkeypatch, capsys):
@@ -430,6 +530,34 @@ def test_xreview_verdict_follows_severity_not_model_field():
     v, text = F.render_xreview({"verdict": "CHANGES", "summary": "s", "findings": [finding("P2")]},
                                "h" * 40, "b" * 40, "m")
     assert v == "PASS" and "## Findings\nNone." in text
+
+
+def test_xreview_p1_not_this_changes_is_a_follow_up_not_a_block():
+    """A P1 Codex marks as already on the base, or outside the spec and the
+    changed code, goes under Follow-ups and does not block; a P0 always
+    blocks, and so does a finding of the older schema (no fields)."""
+    on_base = dict(finding("P1"), preexisting_on_base=True, in_spec_scope=True, problem="old bug")
+    off_spec = dict(finding("P1"), preexisting_on_base=False, in_spec_scope=False, problem="wider")
+    v, text = F.render_xreview({"summary": "s", "findings": [on_base, off_spec]}, "h" * 40, "b" * 40, "m")
+    assert v == "PASS" and "## Findings\nNone." in text
+    fu = F.section(text, "Follow-ups (not this change: file an issue)")
+    assert "old bug" in fu and "already on the base" in fu and "wider" in fu and "outside the spec" in fu
+    assert "Moved 2 P1 finding(s)" in text
+    p0 = dict(finding("P0"), preexisting_on_base=True, in_spec_scope=False)
+    mine = dict(finding("P1"), preexisting_on_base=False, in_spec_scope=True)
+    for blocker in (p0, mine, finding("P1")):
+        v, text = F.render_xreview({"summary": "s", "findings": [blocker, on_base]}, "h" * 40, "b" * 40, "m")
+        assert v == "CHANGES" and "Follow-ups" in text
+        assert F.section(text, "Findings").startswith("1. a.py:3 [" + blocker["severity"])
+
+
+def test_xreview_schema_asks_for_both_scope_fields():
+    schema = json.loads((F.BIN.parent / "xreview-schema.json").read_text())
+    item = schema["properties"]["findings"]["items"]
+    for key in ("preexisting_on_base", "in_spec_scope"):
+        assert item["properties"][key] == {"type": "boolean"} and key in item["required"]
+    assert set(item["required"]) == set(item["properties"])  # Codex strict mode
+    assert "preexisting_on_base" in F.XREVIEW_PROMPT and "in_spec_scope" in F.XREVIEW_PROMPT
 
 
 def test_xreview_skip_drops_the_lens(jobs, monkeypatch, capsys):
@@ -829,6 +957,27 @@ def test_adopt_refuses_unpushed_or_moved_branch(jobs, tmp_path, monkeypatch):
                         if a[0] == "ls-remote" else "")
     assert call(F.cmd_adopt, "j") == 0
     assert F.load("j")["home"] == "mbp"
+
+
+def test_waiting_lists_each_job_that_waits_on_a_human_with_its_question(jobs, capsys):
+    make_job(jobs, "a-policy", linear="GOO-1", phase="escalated", kind="POLICY", escalated_stage="spec")
+    (jobs / "a-policy" / "decision.md").write_text(
+        "ESCALATE\nKIND: POLICY\nHEAD: x\n\n## Why\nw\n\n## For the human\n"
+        "1. **Delete the   dead job?** (a) yes\n2. Keep the lint image?\n")
+    make_job(jobs, "b-pr", phase="pr-open", pr=7, kind="POLICY",
+             decision={"verdict": "ESCALATE"})
+    make_job(jobs, "c-sens", phase="escalated", kind="SENSITIVE", escalated_stage="build")
+    make_job(jobs, "d-open", phase="pr-open", pr=8, decision={"verdict": "APPROVE"})
+    make_job(jobs, "e-build", phase="build")
+    assert call(F.cmd_waiting) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "WAITING ON HUMAN: 3"
+    assert lines[1] == "a-policy GOO-1 POLICY escalated at spec: **Delete the dead job?** (a) yes (+1 more)"
+    assert lines[2] == "b-pr GOO-1 POLICY PR #7: (no question on this Mac: F show b-pr)"
+    assert lines[3].startswith("c-sens GOO-1 SENSITIVE escalated at build: ")
+    assert "waiting" in F.RO_COMMANDS
+    F.STORE.offline = True
+    assert call(F.cmd_waiting) == 4
 
 
 def test_offline_gates_refuse_and_show_uses_cache(jobs, monkeypatch, capsys):

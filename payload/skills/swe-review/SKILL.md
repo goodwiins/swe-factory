@@ -1,12 +1,13 @@
 ---
 name: swe-review
 description: >
-  One pass of the SWE review loop on the NOUS RAG_system repo: run Claude Code's
+  One pass of the SWE review loop on a profiled repo (default NOUS RAG_system,
+  base develop; also goodwiins/swe-factory, base main): run Claude Code's
   review on every factory PR head (the merge gate), keep Linear's In Review
   issues in step with their pull requests, send factory PRs with failed CI,
   merge conflicts or review findings back to the factory as rework, bisect
-  develop when its Test Pipeline goes red and file the culprit PR, and report
-  what is stuck or waiting on the human. Use for "/swe-review", "review loop",
+  develop when its Test Pipeline goes red (NOUS) and file the culprit PR, and
+  report what is stuck or waiting on the human. Use for "/swe-review", "review loop",
   "check the in-review issues", "sync linear with the PRs", or when the
   watchdog starts `/loop /swe-review`. Do NOT use for building (that is
   /swe-factory) or merging (that is /nous-merge-loop).
@@ -32,7 +33,7 @@ with `Review loop:`.
 **Owner answers.** Every session writes as the owner's account, on Linear and
 on GitHub. So the `Owner:` prefix is what separates the owner from sessions:
 an owner's answer is only a comment that starts with `Owner:`, and this loop
-never starts a comment with it. The repo is public, so on GitHub the author
+never starts a comment with it. NOUS is public, so on GitHub the author
 must also be the repo owner: anyone can comment on a PR. Never read answers by
 hand: `F answers <id>` applies both rules and collects only comments made
 after the question. The owner may also answer in a factory session's chat
@@ -50,8 +51,12 @@ attachment per job on its issue), so `F show`, `F list`, `F pr-review` and
 `F evidence` give the same answer on either Mac. The job folder is the
 `folder` field of `F show`; on a Mac that did not build the job it holds only
 `job.json` and what this loop writes there; read the job's spec, reviews and
-decision in its Linear documents (`F show` → `docs`). Repo:
-`goodwiins/NOUS-Research-Assistant`. Linear team: `Goodwiinz`.
+decision in its Linear documents (`F show` → `docs`). The loop covers every
+profile's jobs (`F list` lists them all; `F show` names the job's `repo`). Repo:
+the job's `gh_repo` from `F profile <id>` (`goodwiins/NOUS-Research-Assistant`
+for NOUS), so every `gh pr ...` below takes `--repo <gh_repo of the job>`; the
+base is the job's `base` (`origin/develop` for NOUS, `origin/main` for
+swe-factory). Linear team: `Goodwiinz`.
 
 **Home Mac.** `F show` prints `"here": true` when the job's home is this Mac.
 Rework runs only there: `F reopen`, `F answers` and escalations (sections 3,
@@ -80,7 +85,8 @@ set one (below); only the owner clears it.
   closed).
 - For each issue, find its PR. A factory job's `pr` (`F list`, `F show`)
   comes first. Otherwise search the quoted key (GitHub splits a bare GOO-452
-  into GOO and 452): `gh pr list --repo goodwiins/NOUS-Research-Assistant
+  into GOO and 452), in the repo of the issue's profile (its Linear project's;
+  NOUS when none is named): `gh pr list --repo <gh_repo>
   --state all --search '"<GOO-n>"' --json number,state,isDraft,headRefName,title,body,mergedAt,updatedAt,url`,
   and keep only PRs whose branch, title or body names the key. Several left:
   prefer the open one, then the newest. None left: "no PR".
@@ -113,7 +119,7 @@ once per change. Never touch Canceled or Duplicate issues.
 
 ## 3. Open factory PRs: rework
 
-Read each open PR with `gh pr view <n> --repo goodwiins/NOUS-Research-Assistant
+Read each open PR with `gh pr view <n> --repo <gh_repo of the job>
 --json statusCheckRollup,mergeable,mergeStateStatus,headRefOid`. Judge a run by
 `.status` (`COMPLETED` / `IN_PROGRESS` / `QUEUED`); only a COMPLETED run with
 conclusion `FAILURE` or `TIMED_OUT` failed. For a factory PR whose job has
@@ -129,10 +135,18 @@ job and runs `if: always()`), so its `startedAt` is after `ci_refresh.at`
 and it reads `FAILURE`. Such an entry is never a failed check and never
 sends the job back. A check of the new run that has not started yet is
 not there: the CI is still running. Without `ci_refresh` this reads as
-before.
+before. `ci_refresh`, `Test Pipeline` and `Release Gate` are NOUS's (profile
+`nous`); for another profile the PR's CI is its `ci_workflow`, judged by
+`.status` and conclusion as above.
 
 A **factory PR** has a `factory/*` head branch and a job in `F list`. Act on
-it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`.
+it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`,
+and `F --read-only who <job>` gives `"drivable": true`. When `state` is
+`other` or `remote`, another session drives the job or it lives on another
+Mac: list it under "Stale" (`#<pr>: job held by <holder.session> on
+<holder.host>, last beat <holder.beat_age_s>s ago`) and leave it this pass.
+`who` reads the lease and never takes it; the state-changing `F` calls
+below still exit 3 on a held lease, as above.
 One reopen per job per pass: once a job went back, skip its other steps until
 the next pass.
 
@@ -145,27 +159,28 @@ the next pass.
    re-reviews and re-approves the new head; nothing is rebuilt.
 2. **Conflicts.** `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY`:
    the merge loop never pushes to factory branches, so the fix comes from
-   here. Write `<job folder>/rework-note.md`: `Merge conflict with develop on
-   <short head>.`, the conflicting files (`git merge-tree --write-tree
-   origin/develop <head>` after `git fetch origin develop`; a git fetch that
-   fails on a lock: wait 5 seconds and run it once more), and the line
-   `Merge origin/develop into the job branch and resolve the conflicts.` Add
+   here. Write `<job folder>/rework-note.md`: `Merge conflict with <base
+   branch> on <short head>.`, the conflicting files (`git merge-tree
+   --write-tree origin/develop <head>` after `git fetch origin develop`, with
+   the job's own base in place of `develop` for another profile; a git fetch
+   that fails on a lock: wait 5 seconds and run it once more), and the line
+   `Merge <base> into the job branch and resolve the conflicts.` Add
    any failed checks from step 3 to the same note. Then `F reopen <id> --to
    build --note <job folder>/rework-note.md`, and comment once on the PR with
-   `F pr-comment <pr> <file>`: `Conflicts with develop on <short head>. Sent
-   back to the factory as rework round <n>.`
+   `F pr-comment <id> <file>` (the job id, so it goes to the job's own repo): `Conflicts with <base branch> on <short head>.
+   Sent back to the factory as rework round <n>.`
 3. **Failed required checks.** Find the failing job's log: `gh run view
    <run-id> --log-failed`, keep the last 80 lines of each failed step. Decide
-   whether the branch caused it: reproduce the failing test on
-   `origin/develop` only if cheap; otherwise say "cause not confirmed". Never
-   call a failure flaky or pre-existing without evidence from the base
-   branch. Skip the rework when this step or section 4 (including its develop
-   bisect) traced the failure to `origin/develop`: the branch cannot fix it,
+   whether the branch caused it: reproduce the failing test on the base
+   (`origin/develop` for NOUS) only if cheap; otherwise say "cause not
+   confirmed". Never call a failure flaky or pre-existing without evidence from
+   the base branch. Skip the rework when this step or section 4 (including its develop
+   bisect) traced the failure to the base: the branch cannot fix it,
    so a rework only burns a round.
    Otherwise write `<job folder>/rework-note.md`: the PR, the head SHA, each
    failed check with its log excerpt, and your diagnosis. Then `F reopen <id>
    --to build --note <job folder>/rework-note.md`, and comment on the PR once,
-   through a file and `F pr-comment <pr> <file>`: `CI failed on <short head>:
+   through a file and `F pr-comment <id> <file>`: `CI failed on <short head>:
    <checks>. Sent back to the factory as rework round <n>.` (`<n>` is the
    `round` that reopen printed.)
 
@@ -224,7 +239,7 @@ job.
 
 ## 4. Bugs on the base branch: file them
 
-When a failure is confirmed to come from `origin/develop` itself (it fails
+When a failure is confirmed to come from the base branch itself (it fails
 there too, or the cause is in code the PR did not touch, shown with
 evidence), the PR is not at fault and its owner cannot fix it. File it so the
 factory can:
@@ -232,24 +247,30 @@ factory can:
 1. Dedupe: Linear `list_issues`, team `Goodwiinz`, `query` = the failing test
    or check name, any state except Canceled. If an open issue covers it, add
    one comment with the new occurrence (PR, run link, head SHA) and stop.
-2. Otherwise create one issue: team `Goodwiinz`, project `NOUS`, state
-   Backlog, label `Bug`, plus `Security` if it is one (the factory then leaves
-   it alone, as it should). Priority: High when it fails a required check
-   (Release Gate, Unit Tests, Lint) and so can block every PR; Medium
+2. Otherwise create one issue: team `Goodwiinz`, the job's project
+   (`linear.project`: `NOUS` for NOUS), state Backlog, label `Bug`, plus
+   `Security` if it is one (the factory then leaves it alone, as it should).
+   Priority: High when it fails a required check
+   (NOUS: Release Gate, Unit Tests, Lint) and so can block every PR; Medium
    otherwise.
-   - Title: `[CI] <test or check> fails on develop: <cause in a few words>`.
-   - Body, for a reader: what fails, the cause with file:line on develop, how
+   - Title: `[CI] <test or check> fails on <base branch>: <cause in a few words>`.
+   - Body, for a reader: what fails, the cause with file:line on the base, how
      you confirmed it, which PRs it hit, and the fix you suggest. Put log
      excerpts in a collapsible `Agent notes` section.
    - Relate it to the Linear issues of the PRs it hit (`relatedTo`).
-3. On each affected PR, comment once with `F pr-comment <pr> <file>`:
-   `This failure comes from develop, not this branch: GOO-<n>. Re-run the
+3. On each affected PR, comment once with `F --repo <profile> pr-comment <pr> <file>`
+   (`<profile>` is the repo of that PR: a bare PR number goes to NOUS):
+   `This failure comes from <base branch>, not this branch: GOO-<n>. Re-run the
    failed job; it should pass.`
 
 Never file an issue for a failure you could not reproduce or trace to base
 code; report it under "CI failing" with "cause not confirmed" instead.
 
 ### Develop red: bisect to the culprit PR
+
+NOUS repo (profile `nous`) only: `factory-bisect` supports NOUS alone. For
+another profile the PR's CI is its `ci_workflow` and there is no bisect; a base
+failure confirmed by hand is filed as above.
 
 Once per pass, check whether develop itself went red. `B` is
 `~/.claude/factory/bin/factory-bisect`.
@@ -410,7 +431,7 @@ through the factory like any other issue.
    failed; `pr_review_doc_matches` is `false`): step 3 reviews that head
    again, and `F pr-review` records it and publishes the document.
 3. Pick the open factory PRs whose job is `pr-open` and whose PR head (`gh pr
-   view <n> --repo goodwiins/NOUS-Research-Assistant --json headRefOid`) is
+   view <n> --repo <gh_repo of the job> --json headRefOid`) is
    neither its `pr_review`, nor `waived:<that head>` (the owner waived the
    review on it), nor its `pr_review_changes` (`F show <id>`): each head is
    reviewed once. The one exception is a head that step 2 found without
@@ -424,7 +445,7 @@ through the factory like any other issue.
    use a throwaway `git worktree add --detach` of the PR head under
    `.claude/worktrees/` and remove it after), then run Claude Code's built-in
    review: the Skill `code-review` with args `medium <pr number>`. Never pass
-   `--comment` or `--fix`: the repo is public, PR text goes only through
+   `--comment` or `--fix`: NOUS is public, PR text goes only through
    `F pr-comment`, and this loop never edits code. The review runs in the
    background; wait for its result.
 5. Write `<job folder>/pr-review.md`:
@@ -450,7 +471,7 @@ through the factory like any other issue.
      reviewed again): with `"here": true`, `F reopen <id> --to build --note
      <job folder>/pr-review.md` (the factory fixes it, re-reviews, re-approves
      and pushes to the same PR; the new head gets a fresh review here). Then
-     comment through a file and `F pr-comment <pr> <file>`: `Code review on
+     comment through a file and `F pr-comment <id> <file>`: `Code review on
      <short head>: <n> finding(s); sent back to the factory as rework round
      <n>.` A refusal follows "Reopen refusals" (section 3), with the findings
      as the `## Why`. With `"here": false`, report `#<pr>: review asked for

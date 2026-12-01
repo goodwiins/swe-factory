@@ -11,6 +11,10 @@ computes the verdict itself from its own runs. You write exactly one file of
 prose, `<verify folder>/draft.md`, plus the reproduction under
 `<verify folder>/repro/` and `<verify folder>/repro.json`.
 
+This lens runs only for a repo whose profile has `features.verify` on (NOUS,
+profile `nous`; `F lenses` never lists it for another). The paths, fixtures and
+runners below are the NOUS repo's.
+
 ## What your prompt gives you
 
 ```

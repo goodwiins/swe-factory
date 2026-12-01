@@ -1,7 +1,7 @@
 ---
 name: nous-merge-loop
 description: >
-  Babysit a named set of Goodwiinz/rag PRs until every one is merged into develop:
+  Babysit a named set of goodwiins/NOUS-Research-Assistant PRs until every one is merged into develop:
   poll checks, mark ready, squash-merge when green, resolve conflicts against
   origin/develop via throwaway worktrees, stop hard on real check failures.
   Use when the user says "merge loop", "merge it when green", "merge them once green",
@@ -11,7 +11,7 @@ description: >
   one-off immediate merges of an already-green PR (just merge it).
 ---
 
-# nous-merge-loop — babysit PRs to merge on Goodwiinz/rag
+# nous-merge-loop — babysit PRs to merge on goodwiins/NOUS-Research-Assistant
 
 One invocation = drive a fixed, named set of PRs to squash-merge into `develop`,
 polling until done. This replaces the hand-written "Merge loop, final PR…" prompts.
@@ -20,7 +20,7 @@ polling until done. This replaces the hand-written "Merge loop, final PR…" pro
 
 Resolve the PR set in this order:
 1. PR numbers given in the invocation (e.g. `/nous-merge-loop 1056 1058`).
-2. PRs opened in this session (check conversation context / `gh pr list --repo Goodwiinz/rag --author @me --state open` filtered to branches this session pushed).
+2. PRs opened in this session (check conversation context / `gh pr list --repo goodwiins/NOUS-Research-Assistant --author @me --state open` filtered to branches this session pushed).
 3. If still ambiguous, ask ONCE: "Which PRs?" — then never re-ask.
 
 State the resolved set back in one line before starting:
@@ -33,6 +33,15 @@ Used by the autonomous merge loop. The PR set is every open PR on
 re-listed at every tick (`gh pr list --repo goodwiins/NOUS-Research-Assistant
 --state open --json number,headRefName,title`). Skip any whose title starts with
 `[needs decision]`: those wait for the human, always.
+
+**Job ownership.** Before acting on a factory PR at a tick, ask who drives
+its job: `~/.claude/factory/bin/factory --read-only who <job>` (the job id is
+the head branch without `factory/`). When `state` is `other` or `remote`,
+another session holds the job (a rework, a reopen) or it lives on another
+Mac: hold the PR this tick, report `#<n>: job <job> held by <holder.session>
+on <holder.host>` once, and look again next tick. A head that moves while a
+rework is on it would merge the wrong code. `free`, `stale` and `mine` go on
+as below; `who` never takes the lease.
 
 Review evidence for these PRs is the factory's own review, checked per PR at
 every tick, never remembered from an earlier tick:
@@ -99,6 +108,10 @@ as usual when the checks are green and `F evidence` is OK (develop does not
 require up-to-date branches); if GitHub refuses the merge because the branch
 is behind, hold it and report it once: updating it would void the evidence.
 
+A factory PR of another profile (`repo` in `F show`, `F profile <job>`) uses
+that profile's `gh_repo` and base (`origin/<base>`) in every command here, and
+`F --repo NAME evidence <pr-number>`; the rest of this skill is NOUS's.
+
 All other rules below still apply: green required checks, no admin merges,
 stop on a failed required check. In factory mode a failed check holds only
 that PR, not the whole loop. Never stop the loop because the set is empty:
@@ -106,7 +119,7 @@ report `Merge loop idle: no factory PRs ready` and wake again in 30 minutes.
 
 ## Ground rules (non-negotiable)
 
-- Repo is `Goodwiinz/rag`, base is `develop`. Local `develop` is a diverged
+- Repo is `goodwiins/NOUS-Research-Assistant`, base is `develop`. Local `develop` is a diverged
   secret-scrub fork (~2400 commits behind) — **never** rebase/merge against local
   `develop`; always `git fetch origin` and use `origin/develop`.
 - Safe-ops: no `git checkout`/`reset`/`pull` in the main working tree. All conflict
@@ -130,7 +143,7 @@ For each unmerged PR in the set, in order:
 ### 1. Read state — one call
 
 ```bash
-gh pr view N --repo Goodwiinz/rag \
+gh pr view N --repo goodwiins/NOUS-Research-Assistant \
   --json state,isDraft,mergeable,mergeStateStatus,statusCheckRollup,headRefName,title
 ```
 
@@ -142,8 +155,8 @@ Classify:
 | Checks still running | Wait (step 4). E2E is the slow gate — often 15–25 min. |
 | All checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
 | `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
-| A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo Goodwiinz/rag`), do not merge anything further, do not auto-fix unless the user asks. |
-| `mergeStateStatus == BEHIND` | `gh api repos/Goodwiinz/rag/pulls/N/update-branch -X PUT` (or merge origin/develop in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
+| A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo goodwiins/NOUS-Research-Assistant`), do not merge anything further, do not auto-fix unless the user asks. |
+| `mergeStateStatus == BEHIND` | `gh api repos/goodwiins/NOUS-Research-Assistant/pulls/N/update-branch -X PUT` (or merge origin/develop in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
 
 **Check-run quirk:** in `statusCheckRollup`, judge run state by `.status`
 (`COMPLETED`/`IN_PROGRESS`/`QUEUED`), not `.conclusion` — conclusion is an **empty
@@ -155,8 +168,8 @@ NEUTRAL are fine.
 
 ```bash
 # if draft:
-gh pr ready N --repo Goodwiinz/rag
-gh pr merge N --repo Goodwiinz/rag --squash
+gh pr ready N --repo goodwiins/NOUS-Research-Assistant
+gh pr merge N --repo goodwiins/NOUS-Research-Assistant --squash
 ```
 
 After merging, re-check the remaining PRs immediately — a merge often flips
@@ -204,7 +217,7 @@ Do not busy-poll. Schedule the next tick with the `/loop` skill:
 interval `5m` while only fast checks remain, `10m` while E2E is pending.
 Each scheduled prompt must carry full state so any session can pick it up, e.g.:
 
-> Merge loop (Goodwiinz/rag): #1054 #1056 MERGED. Remaining: #1058
+> Merge loop (goodwiins/NOUS-Research-Assistant): #1054 #1056 MERGED. Remaining: #1058
 > (fix/chat-thread-switch-transcript-bleed), waiting on E2E. Once
 > mergeStateStatus CLEAN + mergeable + all checks green (use .status for
 > check-run state), mark ready if draft and squash-merge. If CONFLICTING,
@@ -221,7 +234,7 @@ prevents the stale-prompt drift seen in past loops.
   Report one line per PR: number, title, merge commit.
 - **Failure stop:** a required check failed or conflicts were non-mechanical.
   Cancel the /loop tick, report exactly what blocked and the one command to
-  inspect it (`gh pr checks N --repo Goodwiinz/rag`).
+  inspect it (`gh pr checks N --repo goodwiins/NOUS-Research-Assistant`).
 - Never leave a /loop schedule running after termination.
 
 ## What this skill does NOT do

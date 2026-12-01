@@ -32,6 +32,9 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
+# The loops' working folder only (herdr workspace cwd). The loops are one
+# per Mac and serve every repo profile: `F active` and `F list` cover the
+# jobs of all of them, and each job command switches to its own repo.
 REPO = HOME / "development" / "RAG_system"
 STATE = HOME / ".claude" / "factory" / "up-state.json"
 LOCK = HOME / ".claude" / "factory" / ".up.lock"

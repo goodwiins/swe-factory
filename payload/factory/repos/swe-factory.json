@@ -1,0 +1,132 @@
+{
+  "name": "swe-factory",
+  "description": "The SWE factory's own repo (this plugin). Python 3.9-compatible helper scripts, hooks, agents and skills; no frontend.",
+  "path": "~/development/swe-factory",
+  "gh_repo": "goodwiins/swe-factory",
+  "gh_owner": "goodwiins",
+  "base": "main",
+  "linear": {
+    "team": "GOO",
+    "project": "SWE Factory"
+  },
+  "ci_workflow": ".github/workflows/plugin.yml",
+  "ui_path": null,
+  "features": {
+    "verify": false,
+    "ci_stale": false
+  },
+  "public": false,
+  "lenses": [
+    "code",
+    "security",
+    "xmodel"
+  ],
+  "related_tests": {
+    "mapping": "lanes",
+    "lanes": [
+      {
+        "name": "plugin",
+        "paths": [
+          "scripts/",
+          "tests/plugin/",
+          ".claude-plugin/",
+          "hooks/",
+          "payload/",
+          "MANIFEST.tsv",
+          "payload.lock.json"
+        ],
+        "argv": [
+          "uv",
+          "run",
+          "--no-project",
+          "--python",
+          "3.9",
+          "--with",
+          "pytest",
+          "python",
+          "-m",
+          "pytest",
+          "tests/plugin",
+          "-q",
+          "-x"
+        ],
+        "timeout": 300
+      },
+      {
+        "name": "build-check",
+        "paths": [
+          "scripts/",
+          "payload/",
+          "hooks/",
+          "MANIFEST.tsv",
+          "payload.lock.json",
+          "ui/"
+        ],
+        "argv": [
+          "python3",
+          "-I",
+          "scripts/build-plugin",
+          "--check"
+        ],
+        "timeout": 120
+      },
+      {
+        "name": "version-bump",
+        "paths": [
+          "payload.lock.json",
+          "hooks/",
+          "scripts/",
+          "skills/",
+          ".claude-plugin/",
+          "payload/",
+          "MANIFEST.tsv"
+        ],
+        "argv": [
+          "python3",
+          "-I",
+          "-c",
+          "import json, subprocess, sys\n# CI's version-bump job (.github/workflows/plugin.yml) on the worktree:\n# a change to a file the plugin ships needs a new plugin.json version.\nSHIPPED = ('payload.lock.json', 'hooks/', 'scripts/', 'skills/', '.claude-plugin/')\ndef git(*a):\n    r = subprocess.run(['git', *a], capture_output=True, text=True)\n    if r.returncode:\n        sys.exit('git ' + ' '.join(a) + ' failed: ' + r.stderr.strip())\n    return r.stdout\nbase = git('merge-base', 'origin/main', 'HEAD').strip()\ntry:\n    old = json.loads(git('show', base + ':.claude-plugin/plugin.json')).get('version')\nexcept SystemExit:\n    sys.exit(print('no plugin.json on the base: first release'))\nnew = json.load(open('.claude-plugin/plugin.json')).get('version')\nnames = git('diff', '--name-only', base).split() + git('ls-files', '--others', '--exclude-standard').split()\nchanged = sorted({n for n in names if n.startswith(SHIPPED)})\nif changed and old == new:\n    sys.exit('these shipped files changed but .claude-plugin/plugin.json is still ' + str(new) + ': '\n             + ', '.join(changed) + '. Bump the version, then run python3 -I scripts/build-plugin')\nprint('version ok: ' + (str(old) + ' -> ' + str(new) if changed else 'nothing shipped changed'))\n"
+        ],
+        "timeout": 60,
+        "note": "CI's version-bump job: Claude Code updates an installed plugin only when its version changes."
+      },
+      {
+        "name": "factory",
+        "paths": [
+          "payload/factory/",
+          "payload/agents/",
+          "payload/skills/",
+          "payload/settings/",
+          "payload/docs/",
+          "run-tests.sh"
+        ],
+        "argv": [
+          "./run-tests.sh",
+          "-q",
+          "--deselect",
+          "test_factory.py::test_claude_ancestor_finds_this_session",
+          "--deselect",
+          "test_hooks.py::test_settings_keep_existing_hooks_and_add_ours",
+          "--deselect",
+          "test_hooks.py::test_settings_handback_hook_and_allow_rule",
+          "--deselect",
+          "test_hooks.py::test_settings_allow_the_check_in_both_spellings_and_no_per_job_interpreter",
+          "--deselect",
+          "test_owner_chat.py::test_settings_keep_every_hook_and_add_the_chat_hooks",
+          "--deselect",
+          "test_verify_s3.py::test_existing_suite_is_unchanged_in_each_mode",
+          "--ignore",
+          "test_verify_min.py",
+          "--ignore",
+          "test_verify_r31.py"
+        ],
+        "timeout": 780,
+        "note": "The deselected and ignored tests fail on every Mac for environment reasons (PR 4): the real settings.json, a Claude ancestor process, an unexported fixture."
+      }
+    ]
+  },
+  "lint": {
+    "mapping": "none"
+  },
+  "build_prompt": "Build env: no venv to build. Run the factory suite with ./run-tests.sh from the\nworktree root (it stages a throwaway ~/.claude under a temp HOME; never touch the\nreal ~/.claude) and the plugin tests with\nuv run --no-project --python 3.9 --with pytest python -m pytest tests/plugin -q.\nCode under scripts/ and payload/factory/bin/ must stay Python 3.9 compatible.\nAfter any payload/ change run python3 -I scripts/build-plugin, commit\npayload.lock.json and hooks/hooks.json with it, and bump the version in\n.claude-plugin/plugin.json (CI refuses a payload change without a bump)."
+}

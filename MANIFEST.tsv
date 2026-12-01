@@ -243,3 +243,6 @@ source	repo_path	action	reason
 ~/.claude/factory/parallel-log.jsonl	-	exclude	state file
 ~/.claude/factory/parallel.lock	-	exclude	state file
 ~/.claude/factory/up-answers.json	-	exclude	factory-up runtime state
+~/.claude/factory/repos/nous.json	factory/repos/nous.json	copy	code; repo profile, added 2026-11-30 (phase 2; no secrets)
+~/.claude/factory/repos/swe-factory.json	factory/repos/swe-factory.json	copy	code; repo profile, added 2026-11-30 (phase 2; no secrets)
+~/.claude/factory/tests/test_repos.py	factory/tests/test_repos.py	copy	code; added 2026-11-30 (phase 2; synthetic test values only)

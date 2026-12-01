@@ -10,14 +10,27 @@ Exit code 3 always means: another live session holds this job's lease.
 
 Commands:
   init <request...> [--slug S] [--linear GOO-n] [--parallel]
+  profile <job> | --repo NAME | --list
+                                  print the job's (or NAME's, or every) repo
+                                  profile as JSON
+  --repo NAME <command> ...       run a command that names no job (claimable,
+                                  ci-stale, evidence, ci-refresh, gc, stats...)
+                                  against profile NAME; with a job command it
+                                  must match the job's own repo
                                   create job, worktree, port; refuses while another
                                   job is unfinished unless --parallel. Exit 4 with
                                   everything kept when Linear cannot confirm a
                                   failed init's job is absent or abandoned
+  init <request...> --repo NAME   the same for repo profile NAME
+                                  (factory/repos/NAME.json), stored as the job's
+                                  `repo`; without it NOUS (also for jobs that
+                                  have no `repo`)
   show <job>                      print job.json, plus `here` (home is this Mac)
                                   and `pr_review_doc_matches` (the Linear
                                   pr-review document is for the CHANGES head)
   list                            all jobs with phase and lease
+  waiting                         one line per job waiting on a human (escalated,
+                                  or a [needs decision] PR), with its question
   active                          the unfinished job to drive, as JSON
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its
@@ -35,6 +48,8 @@ Commands:
   claim <job> | release <job>     take or drop the job's lease explicitly
                                   (parallel mode on: claim admits a free or stale lease;
                                   exit 3 `no room to drive <job> now: <reason>`)
+  who <job>                       who holds the job's lease (session, host, last
+                                  beat, lapse) and whether this caller may drive it
   wake <job>                      send a waiting job (blocked, waits_on) back to
                                   the spec with this session's lease: exit 0,
                                   1 not waiting, 3 no room, 5 fetch or lock
@@ -111,6 +126,11 @@ Commands:
                                   round, once, when findings fell), dissent (only
                                   xmodel CHANGES: approver asks the owner), or
                                   exit 1 escalate
+                                  (no extension when not converging: every finding
+                                  is in a file no earlier round named)
+  findings <job> <round>          the round's CHANGES findings as one list,
+                                  deduplicated across lenses, each marked new or
+                                  with the round that first named its file
   commit <job> [-m MSG]           commit the builder's changes (MSG defaults to
                                   build.md line 2 COMMIT:)
   preflight <job>                 pre-push privacy + conflict gate
@@ -185,6 +205,10 @@ Commands:
   pr-review <job>                 record the review loop's Claude Code review of
                                   the job's PR (gate for evidence; exit 1 on a
                                   head the owner waived)
+  external <job> <file> [--source NAME]
+                                  keep an outside review (independent agent,
+                                  /code-review, Codex rescue) in the job folder's
+                                  external/, not a scratchpad
   answers <job>                   collect the owner's `Owner:` answers (Linear, and
                                   OWNER-authored PR comments) given after the
                                   question into answers.md (exit 0 some, 1 none,
@@ -1111,7 +1135,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "who", "waiting")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -1535,6 +1559,254 @@ SETTLE = 2.0  # seconds between a write and its read-back (emulated CAS)
 SCHEMA = 1
 
 
+# ---------------------------------------------------------- repo profiles --
+# Phase 2: the factory builds on any repo that has a profile in
+# factory/repos/<name>.json (next to bin/). A job records its profile's name
+# in the shared field `repo` at init; a job without one (made before
+# profiles) is a NOUS job. Every job command switches the module's repo
+# constants to its job's profile first (dispatch), so the code below keeps
+# reading REPO, GH_REPO, BASE, ... as before. NOUS stays the default and its
+# constants are the built-in values above: repos/nous.json mirrors them (a
+# test keeps the two equal) and is read by the hooks, never to change NOUS.
+REPOS_DIR = BIN.parent / "repos"
+DEFAULT_REPO = "nous"
+REPO_NAME = DEFAULT_REPO
+BASE_BRANCH = BASE.split("/", 1)[1]
+PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+PROFILE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+PROFILE_GH_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+PROFILE_TEAM = re.compile(r"[A-Z][A-Z0-9]{0,9}")
+# The module names a profile sets; repo_ctx saves and restores exactly these.
+REPO_KEYS = ("REPO_NAME", "REPO", "GH_REPO", "GH_OWNER", "WORKTREES", "BASE", "BASE_BRANCH",
+             "JOB_URL", "LINEAR_TEAM", "LINEAR_PROJECT", "CI_WORKFLOW", "UI_PATH")
+_BUILTIN = {k: globals()[k] for k in REPO_KEYS}
+_BUILTIN_PATH = "~/" + REPO.relative_to(HOME).as_posix()   # at import: tests move HOME
+# What a profile may turn off that NOUS has on: the verify lens and its
+# runners (pytest/vitest/playwright in the NOUS layout) and the CI freshness
+# check (F ci-stale / evidence / ci-refresh).
+NOUS_FEATURES = {"verify": True, "ci_stale": True}
+
+
+class ProfileError(Exception):
+    pass
+
+
+def _profile_path(name: str) -> Path:
+    if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
+        raise ProfileError(f"bad repo profile name {name!r}")
+    return REPOS_DIR / f"{name}.json"
+
+
+def read_profile(name: str) -> dict:
+    """The checked profile `name`. Raises ProfileError on any doubt: a
+    missing file (other than NOUS's), bad JSON, a missing or malformed field."""
+    p = _profile_path(name)
+    if not p.exists():
+        if name == DEFAULT_REPO:
+            return builtin_profile()
+        raise ProfileError(f"no repo profile {name!r} ({p})")
+    try:
+        prof = json.loads(p.read_text())
+    except (OSError, ValueError) as e:
+        raise ProfileError(f"repo profile {name!r} is unreadable: {e}") from None
+    if not isinstance(prof, dict) or prof.get("name") != name:
+        raise ProfileError(f"repo profile {p.name}: `name` must be {name!r}")
+    for key, rx in (("gh_repo", PROFILE_GH_REPO), ("base", PROFILE_BRANCH)):
+        if not isinstance(prof.get(key), str) or not rx.fullmatch(prof[key]) or ".." in prof[key]:
+            raise ProfileError(f"repo profile {name!r}: bad `{key}`")
+    if not isinstance(prof.get("path"), str) or not prof["path"].startswith("~/"):
+        raise ProfileError(f"repo profile {name!r}: `path` must start with ~/")
+    lin = prof.get("linear")
+    if not (isinstance(lin, dict) and isinstance(lin.get("team"), str)
+            and PROFILE_TEAM.fullmatch(lin["team"]) and isinstance(lin.get("project"), str)
+            and lin["project"].strip() and '"' not in lin["project"] and "\\" not in lin["project"]):
+        raise ProfileError(f"repo profile {name!r}: bad `linear` (team key, project name)")
+    ui = prof.get("ui_path")
+    if ui is not None:
+        try:
+            re.compile(ui)
+        except (TypeError, re.error):
+            raise ProfileError(f"repo profile {name!r}: bad `ui_path`") from None
+    if not isinstance(prof.get("ci_workflow", ""), (str, type(None))):
+        raise ProfileError(f"repo profile {name!r}: bad `ci_workflow`")
+    feats = prof.get("features", {})
+    if not isinstance(feats, dict) or any(not isinstance(v, bool) for v in feats.values()):
+        raise ProfileError(f"repo profile {name!r}: bad `features`")
+    return prof
+
+
+def builtin_profile() -> dict:
+    """NOUS as the built-in constants describe it."""
+    b = _BUILTIN
+    return {"name": DEFAULT_REPO, "path": _BUILTIN_PATH,
+            "gh_repo": b["GH_REPO"], "gh_owner": b["GH_OWNER"], "base": b["BASE_BRANCH"],
+            "linear": {"team": b["LINEAR_TEAM"], "project": b["LINEAR_PROJECT"]},
+            "ci_workflow": b["CI_WORKFLOW"], "ui_path": b["UI_PATH"].pattern,
+            "features": dict(NOUS_FEATURES)}
+
+
+def profile_names() -> list[str]:
+    """Every profile on this Mac, NOUS first."""
+    names = [DEFAULT_REPO]
+    try:
+        names += sorted(p.stem for p in REPOS_DIR.glob("*.json")
+                        if p.stem != DEFAULT_REPO and PROFILE_NAME.fullmatch(p.stem))
+    except OSError:
+        pass
+    return names
+
+
+def job_repo(d: dict) -> str:
+    """The profile a job's state names; a job made before profiles is NOUS."""
+    return d.get("repo") or DEFAULT_REPO
+
+
+def feature(name: str) -> bool:
+    """A NOUS-only feature: on for NOUS, and for another repo only when its
+    profile's `features` turns it on."""
+    if REPO_NAME == DEFAULT_REPO:
+        return NOUS_FEATURES[name]
+    try:
+        return bool(read_profile(REPO_NAME).get("features", {}).get(name, False))
+    except ProfileError:
+        return False
+
+
+def use_repo(name: str) -> None:
+    """Point the repo constants at profile `name`. The current repo is left
+    alone (tests and callers may have set its constants). NOUS always comes
+    back as the built-in values. Dies on a bad profile: a job is never run
+    against a repo the factory cannot name."""
+    if name == REPO_NAME:
+        return
+    if name == DEFAULT_REPO:
+        globals().update(_BUILTIN)
+        return
+    try:
+        prof = read_profile(name)
+    except ProfileError as e:
+        die(f"{e}; refusing", 2)
+    path = HOME / prof["path"][2:]
+    globals().update(
+        REPO_NAME=name, REPO=path, GH_REPO=prof["gh_repo"],
+        GH_OWNER=prof.get("gh_owner") or prof["gh_repo"].split("/")[0],
+        WORKTREES=path / ".claude" / "worktrees",
+        BASE=f"origin/{prof['base']}", BASE_BRANCH=prof["base"],
+        JOB_URL=f"https://github.com/{prof['gh_repo']}/tree/factory/",
+        LINEAR_TEAM=prof["linear"]["team"], LINEAR_PROJECT=prof["linear"]["project"],
+        CI_WORKFLOW=prof.get("ci_workflow") or "",
+        UI_PATH=re.compile(prof["ui_path"]) if prof.get("ui_path") else None)
+
+
+def in_job_repo(fn):
+    """Run fn(d, ...) with the constants of job d's own repo: loops over
+    every job (admission, gc, stats) meet jobs of several repos."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(d, *a, **k):
+        with repo_ctx(job_repo(d) if isinstance(d, dict) else REPO_NAME):
+            return fn(d, *a, **k)
+    return wrapper
+
+
+class repo_ctx:
+    """`with repo_ctx(name):` runs a block with profile `name`, then puts
+    back exactly the constants it found (loops over jobs of many repos)."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __enter__(self) -> None:
+        self.saved = {k: globals()[k] for k in REPO_KEYS}
+        use_repo(self.name)
+
+    def __exit__(self, *exc) -> None:
+        globals().update(self.saved)
+
+
+def job_urls() -> list[tuple[str, str]]:
+    """(profile, attachment url prefix) of every profile; the current one
+    first, then NOUS. A profile that does not load is skipped with a warning:
+    its jobs cannot be driven here anyway."""
+    out = [(REPO_NAME, JOB_URL)]
+    for name in profile_names():
+        if name == REPO_NAME:
+            continue
+        if name == DEFAULT_REPO:
+            out.append((name, _BUILTIN["JOB_URL"]))
+            continue
+        try:
+            out.append((name, f"https://github.com/{read_profile(name)['gh_repo']}/tree/factory/"))
+        except ProfileError as e:
+            print(f"factory: {e}; its jobs are skipped", file=sys.stderr)
+    return out
+
+
+def job_url_of(doc: dict) -> str:
+    """The attachment url prefix of the job's own repo (never the current
+    one's by accident: a loop may hold another repo's constants)."""
+    name = job_repo(doc)
+    for n, url in job_urls():
+        if n == name:
+            return url
+    raise StoreError(f"job {doc.get('id')}: no loadable repo profile {name!r}")
+
+
+_PENDING_JOB = [None]   # a job dispatch could not place: load() switches to its repo
+
+
+def repo_of_job(job: str, pending: bool = False) -> str:
+    """The profile of a job by id, from this Mac's cache; NOUS when the
+    cache does not know the job. With `pending`, the job's first load()
+    switches to the repo its Linear document names (no extra Linear call
+    here: a command that never reads Linear stays as it was)."""
+    loc = read_local(job)
+    cached = loc.get("cache") if isinstance(loc.get("cache"), dict) else None
+    if cached is not None:
+        return job_repo(cached)
+    if pending:
+        _PENDING_JOB[0] = job
+    return DEFAULT_REPO
+
+
+def repo_of_job_known(job: str) -> str:
+    """The job's profile from the cache, else from its Linear document (a
+    lookup under every profile's url); NOUS when neither knows it."""
+    loc = read_local(job)
+    if isinstance(loc.get("cache"), dict):
+        return job_repo(loc["cache"])
+    try:
+        doc = STORE.get(job)
+    except StoreError as e:
+        store_fail(e)
+    return job_repo(doc or {})
+
+
+def cmd_profile(argv: list[str]) -> None:
+    """F profile [<job> | --repo NAME | --list]: print a profile as JSON."""
+    if argv == ["--list"]:
+        out = []
+        for name in profile_names():
+            try:
+                out.append(read_profile(name))
+            except ProfileError as e:
+                out.append({"name": name, "error": str(e)})
+        print(json.dumps(out, indent=2))
+        return
+    if len(argv) == 2 and argv[0] == "--repo":
+        name = argv[1]
+    elif len(argv) == 1 and not argv[0].startswith("-"):
+        name = repo_of_job_known(argv[0])
+    else:
+        die("usage: profile <job> | --repo NAME | --list")
+    try:
+        prof = read_profile(name)
+    except ProfileError as e:
+        die(str(e), 2)
+    print(json.dumps(prof, indent=2))
+
+
 def host() -> str:
     """This Mac's short name, e.g. `mini` or `mbp`. FACTORY_HOST overrides."""
     h = os.environ.get("FACTORY_HOST")
@@ -1597,31 +1869,40 @@ class LinearStore:
         return meta
 
     def get(self, job: str) -> dict | None:
-        data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id metadata}}}",
-                        {"u": JOB_URL + job})
-        for n in data["attachmentsForURL"]["nodes"]:
-            doc = self._doc(n)
-            if doc:
-                self._ids[job] = n["id"]
-                return doc
+        """The job's document, looked up under the current repo's url first,
+        then every other profile's (repo profiles, phase 2). A document must
+        name the repo whose url it sits under (none: NOUS), else it is no
+        job of that repo."""
+        for name, url in job_urls():
+            data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id metadata}}}",
+                            {"u": url + job})
+            for n in data["attachmentsForURL"]["nodes"]:
+                doc = self._doc(n)
+                if doc and job_repo(doc) == name:
+                    self._ids[job] = n["id"]
+                    return doc
         return None
 
     def list(self) -> list[dict]:
-        out, after = [], None
-        while True:
-            data = self.gql(
-                "query($p:String!,$a:String){attachments(first:100,after:$a,"
-                "filter:{url:{startsWith:$p}}){nodes{id metadata}"
-                "pageInfo{hasNextPage endCursor}}}", {"p": JOB_URL, "a": after})
-            page = data["attachments"]
-            for n in page["nodes"]:
-                doc = self._doc(n)
-                if doc and doc.get("id"):
-                    self._ids[doc["id"]] = n["id"]
-                    out.append(doc)
-            if not page["pageInfo"]["hasNextPage"]:
-                return out
-            after = page["pageInfo"]["endCursor"]
+        """Every job of every repo profile on this Mac."""
+        out = []
+        for name, url in job_urls():
+            after = None
+            while True:
+                data = self.gql(
+                    "query($p:String!,$a:String){attachments(first:100,after:$a,"
+                    "filter:{url:{startsWith:$p}}){nodes{id metadata}"
+                    "pageInfo{hasNextPage endCursor}}}", {"p": url, "a": after})
+                page = data["attachments"]
+                for n in page["nodes"]:
+                    doc = self._doc(n)
+                    if doc and doc.get("id") and job_repo(doc) == name:
+                        self._ids[doc["id"]] = n["id"]
+                        out.append(doc)
+                if not page["pageInfo"]["hasNextPage"]:
+                    break
+                after = page["pageInfo"]["endCursor"]
+        return out
 
     def write(self, doc: dict) -> None:
         title, sub = f"Factory job {doc['id']}", summary(doc)
@@ -1635,12 +1916,13 @@ class LinearStore:
         iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": doc["linear"]})["issue"]
         res = self.gql("mutation($in:AttachmentCreateInput!){attachmentCreate(input:$in)"
                        "{success attachment{id}}}",
-                       {"in": {"issueId": iss["id"], "url": JOB_URL + doc["id"], "title": title,
+                       {"in": {"issueId": iss["id"], "url": job_url_of(doc) + doc["id"], "title": title,
                                "subtitle": sub, "metadata": doc}})
         self._ids[doc["id"]] = res["attachmentCreate"]["attachment"]["id"]
 
     def create_issue(self, title: str, body: str) -> str:
-        """A new Goodwiinz/NOUS issue in In Progress. Returns GOO-n."""
+        """A new issue in the current repo profile's Linear team and project
+        (NOUS: Goodwiinz/NOUS), in In Progress. Returns e.g. GOO-n."""
         t = self.gql("query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id "
                      "states{nodes{id name}} projects(filter:{name:{eq:\"" + LINEAR_PROJECT +
                      "\"}}){nodes{id}}}}}", {"k": LINEAR_TEAM})["teams"]["nodes"]
@@ -1799,6 +2081,9 @@ def load(job: str) -> dict:
         store_fail(e)
     if shared is None:
         die(f"no job {job!r} in Linear (run `migrate` for jobs made before the Linear store)")
+    if _PENDING_JOB[0] == job:
+        _PENDING_JOB[0] = None
+        use_repo(job_repo(shared))   # the job dispatch named, unknown to this Mac's cache
     d = merge(shared, read_local(job))
     write_local(d)
     return d
@@ -2117,6 +2402,60 @@ def take_lease(d: dict, acquire: bool = False) -> None:
     d["lease"] = {"session": sid, "host": host(), "since": since or now(), "beat": now(),
                   "expires": now() + LEASE_STALE}
     d.setdefault("home", host())
+    note_session(d, sid)
+
+
+# Claude Code's per-process session files (<pid>.json): sessionId, and
+# bridgeSessionId while Remote Control is on. Only those two fields are read;
+# the .key files beside them never are.
+CLAUDE_SESSIONS = HOME / ".claude" / "sessions"
+SESSIONS_KEEP = 20  # sessions remembered per job, newest last
+RC_ID = re.compile(r"session_[A-Za-z0-9]{8,64}")
+_RC_CACHE: dict[str, str | None] = {}
+
+
+def remote_control_id(sid: str) -> str | None:
+    """The Remote Control id (session_...) of the live session `sid`, or None
+    when no session file on this Mac names it or Remote Control is off."""
+    if sid in _RC_CACHE:
+        return _RC_CACHE[sid]
+    found = None
+    try:
+        names = sorted(os.listdir(CLAUDE_SESSIONS))
+    except OSError:
+        names = []
+    for name in names:
+        if not re.fullmatch(r"\d{1,10}\.json", name):
+            continue
+        try:
+            with open(CLAUDE_SESSIONS / name, encoding="utf-8") as fh:
+                meta = json.loads(fh.read(65536))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and meta.get("sessionId") == sid:
+            rc = meta.get("bridgeSessionId")
+            found = rc if isinstance(rc, str) and RC_ID.fullmatch(rc) else None
+            break
+    _RC_CACHE[sid] = found
+    return found
+
+
+def note_session(d: dict, sid: str) -> None:
+    """Remember on the job each Claude Code session that drove it, with its
+    Remote Control id when it has one. The lease is cleared when the job
+    parks; this list stays, so the UI can link to the sessions afterwards.
+    Synthetic ids (anon-...) are not sessions and are left out."""
+    if sid.startswith("anon-"):
+        return
+    rows = [r for r in (d.get("sessions") or []) if isinstance(r, dict) and r.get("session")]
+    row = next((r for r in rows if r["session"] == sid), None)
+    if row is None:
+        row = {"session": sid, "host": host(), "since": now()}
+        rows.append(row)
+    rc = remote_control_id(sid)
+    if rc:
+        row["rc"] = rc
+    d["sessions"] = rows[-SESSIONS_KEEP:]
 
 
 def cmd_claim(job: str) -> None:
@@ -2153,6 +2492,28 @@ def cmd_release(job: str) -> None:
     d["lease"] = None
     save(d)
     print(json.dumps({"id": job, "lease": "free"}))
+
+
+def cmd_who(job: str) -> None:
+    """F who <job>: who drives the job, read-only. One JSON object: `state`
+    as this caller sees the lease (free, mine, stale, remote, other), the
+    holder (session, host, since, seconds since its last beat, seconds until
+    it lapses), the job's home Mac and phase, and `drivable`: whether this
+    caller may drive it now (free, mine or stale; `F claim` takes it). A
+    loop that acts on a factory job or its PR (swe-review, nous-merge-loop)
+    leaves a job whose state is `other` or `remote` alone."""
+    d = load(job)
+    lease = d.get("lease") or {}
+    st = lease_state(d)
+    t = time.time()
+    holder = None
+    if lease.get("session"):
+        holder = {"session": lease.get("session"), "host": lease.get("host"),
+                  "since": lease.get("since"),
+                  "beat_age_s": int(t - float(lease.get("beat") or 0)) if lease.get("beat") else None,
+                  "lapses_in_s": max(0, int(lease_expiry(d) - t))}
+    print(json.dumps({"id": job, "phase": d.get("phase"), "state": st, "holder": holder,
+                      "home": d.get("home"), "drivable": st in ("free", "mine", "stale")}))
 
 
 ACTIVE_USAGE = "usage: active [--slot K]"
@@ -2323,7 +2684,7 @@ def allocate_port(job: str) -> int:
 
 
 def cmd_init(argv: list[str]) -> None:
-    slug = linear = None
+    slug = linear = repo = None
     parallel = False
     words = []
     it = iter(argv)
@@ -2332,6 +2693,10 @@ def cmd_init(argv: list[str]) -> None:
             slug = next(it, None)
         elif a == "--linear":
             linear = next(it, None)
+        elif a == "--repo":
+            repo = next(it, None)
+            if not repo:
+                die("--repo needs a profile name")
         elif a == "--parallel":
             parallel = True
         else:
@@ -2339,8 +2704,11 @@ def cmd_init(argv: list[str]) -> None:
     request = " ".join(words).strip()
     if not request:
         die("init needs a feature request")
-    if linear and not re.fullmatch(r"GOO-\d+", linear):
-        die(f"linear id must look like GOO-123, got {linear!r}")
+    # The job's repo: --repo, else the one `F --repo` chose, else NOUS. A
+    # profile that does not load refuses the init (use_repo dies).
+    use_repo(repo or REPO_NAME)
+    if linear and not re.fullmatch(rf"{re.escape(LINEAR_TEAM)}-\d+", linear):
+        die(f"linear id must look like {LINEAR_TEAM}-123, got {linear!r}")
     mode, slots, _ = par_mode()
     if mode != "on":
         _init_job(request, slug, linear, parallel, None)
@@ -2350,7 +2718,7 @@ def cmd_init(argv: list[str]) -> None:
     # for a new job replaces the one-job refusal.
     if parallel:
         print("factory: --parallel has no effect while parallel mode is on", file=sys.stderr)
-    git("fetch", "origin", "develop", "--quiet", net=True)
+    git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
     with par_lock():
         _init_job(request, slug, linear, parallel, slots)
 
@@ -2394,7 +2762,7 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     branch = f"factory/{job}"
     worktree = WORKTREES / f"factory-{job}"
     if on_slots is None:
-        git("fetch", "origin", "develop", "--quiet", net=True)
+        git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
     base_sha = git("rev-parse", BASE)
     WORKTREES.mkdir(parents=True, exist_ok=True)
     git("worktree", "add", "--quiet", "-b", branch, str(worktree), BASE)
@@ -2423,6 +2791,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             "home": host(),
             "rev": 0,
         }
+        if REPO_NAME != DEFAULT_REPO:
+            data["repo"] = REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
         take_lease(data, acquire=True)
         # Taken right before the first write: the order in which the two Macs
         # registered a job for one issue (see init_rival).
@@ -2529,7 +2899,11 @@ def rollback_init(job: str, branch: str, worktree: Path) -> None:
 
 def verify_mode() -> tuple[str, str | None]:
     """This Mac's verify mode and gate date: ("off", None), ("shadow", None)
-    or ("gate", "YYYY-MM-DD"). An absent, unreadable or unknown file is off."""
+    or ("gate", "YYYY-MM-DD"). An absent, unreadable or unknown file is off,
+    and so is a repo whose profile leaves the verify feature off (its
+    runners know the NOUS layout only)."""
+    if not feature("verify"):
+        return ("off", None)
     try:
         words = VERIFY_MODE_FILE.read_text().split()
     except (OSError, ValueError):
@@ -2652,7 +3026,11 @@ def verify_needed(d: dict, files: list[str] | None = None) -> bool:
     whose pinned kind is bug or behaviour and that was created on or after the
     gate date, and always once a round of the job recorded the lens. `files`
     (the changed files) does not change the answer: a job that is not
-    reproducible by design still records the lens (verify_by_design)."""
+    reproducible by design still records the lens (verify_by_design).
+    Never for a repo whose profile leaves the verify feature off: its runners
+    know the NOUS layout only."""
+    if not feature("verify"):
+        return False
     if verify_recorded(d):
         return True
     mode, since = verify_mode()
@@ -2665,7 +3043,10 @@ def verify_needed(d: dict, files: list[str] | None = None) -> bool:
 def verify_gated(d: dict) -> bool:
     """This Mac is in gate mode and the job was created on or after the gate
     date. Jobs created before it, and every job on a Mac in mode off or
-    shadow, are judged as before the verifier (section 8.3)."""
+    shadow, are judged as before the verifier (section 8.3). Off for a repo
+    whose profile leaves the verify feature off."""
+    if not feature("verify"):
+        return False
     mode, since = verify_mode()
     return mode == "gate" and str(d.get("created") or "")[:10] >= str(since)
 
@@ -3479,7 +3860,8 @@ def _in_class(p: str, pat: str) -> bool:
 
 
 def _is_ui(p: str) -> bool:
-    return any(UI_PATH.search(q) and not UI_EXCLUDE.search(q) for q in _par_probes(p))
+    return UI_PATH is not None and any(UI_PATH.search(q) and not UI_EXCLUDE.search(q)
+                                       for q in _par_probes(p))
 
 
 def par_classes(paths: list[str]) -> dict:
@@ -3724,7 +4106,7 @@ def cmd_wake(job: str) -> None:
     mode, slots, _ = par_mode()
     d = load(job)
     _wake_check(d)
-    git_net_timed("fetch", "origin", "develop", "--quiet")
+    git_net_timed("fetch", "origin", BASE_BRANCH, "--quiet")
     import contextlib
     with (par_lock() if mode != "off" else contextlib.nullcontext()):
         if mode != "off":
@@ -3992,7 +4374,7 @@ def _pr_files(d: dict, cache: dict) -> list[str] | str | None:
         return None
     if cache.get("local_only"):
         return "unknown"
-    key = ("pr_files", str(n))
+    key = ("pr_files", REPO_NAME, str(n))   # PR numbers repeat across repos
     if key not in cache:
         res = _gh_read("pr", "view", str(n), "--repo", GH_REPO, "--json", "files", cache=cache)
         try:
@@ -4018,6 +4400,7 @@ def _held_classes(f: dict, phase) -> dict:
     return f
 
 
+@in_job_repo
 def claim_of(d: dict, cache: dict | None = None) -> dict | str | None:
     """What a job holds (spec 4.1, appendix 7): a claim dict, None (nothing)
     or "unknown" (rule U).
@@ -4063,6 +4446,7 @@ def claim_of(d: dict, cache: dict | None = None) -> dict | str | None:
     return "unknown"
 
 
+@in_job_repo
 def unmerged(d: dict, cache: dict | None = None) -> bool:
     """Appendix 1: may this job still merge? The Linear phase, and for a
     parked job with a PR the PR's state on GitHub (`gh pr view --json
@@ -4074,7 +4458,7 @@ def unmerged(d: dict, cache: dict | None = None) -> bool:
         return False
     if ph not in PARKED or not d.get("pr") or cache.get("local_only"):
         return True
-    key = ("pr_state", str(d["pr"]))
+    key = ("pr_state", REPO_NAME, str(d["pr"]))   # PR numbers repeat across repos
     if key not in cache:
         res = _gh_read("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state", cache=cache)
         try:
@@ -4168,8 +4552,10 @@ def relations(mine: dict, jobs: list[dict], gate: str, cache: dict | None = None
     `admit` running."""
     cache = {} if cache is None else cache
     out = []
+    # Jobs of another repo share no files with this one (repo profiles).
+    mine_repo = next((job_repo(j) for j in jobs if j.get("id") == mine.get("id")), REPO_NAME)
     for h in jobs:
-        if h.get("id") == mine.get("id"):
+        if h.get("id") == mine.get("id") or job_repo(h) != mine_repo:
             continue
         st = job_state(h, t)
         if st in ("waiting", "none") or (gate == "admit" and st != "running"):
@@ -4950,7 +5336,10 @@ def archive_decision(folder: Path, k: int) -> None:
 
 
 def ui_changed(files: list[str]) -> list[str]:
-    """Rendered frontend source among the changed files."""
+    """Rendered frontend source among the changed files (none for a repo
+    whose profile has no `ui_path`: it gets no UI or UX lens)."""
+    if UI_PATH is None:
+        return []
     return [f for f in files if UI_PATH.search(f) and not UI_EXCLUDE.search(f)]
 
 
@@ -5141,6 +5530,98 @@ def count_findings(job: str, rnd: int, lenses: list[str]) -> int | None:
     return n
 
 
+# The first `path:line` of a finding (an optional backtick before it).
+FINDING_LOC = re.compile(r"`?([\w@+-]*(?:[./][\w@+-]+)+):(\d+)")
+
+
+def finding_start(lens: str) -> re.Pattern:
+    """Where a finding starts under `## Findings`: count_findings' pattern."""
+    return re.compile(r"^\d+[.)][ \t]+\S" if lens in ("ui", "ux")
+                      else r"^\d+[.)][ \t]+(?=.*(?:\S:\d|\[P\d\]))\S")
+
+
+def round_findings(job: str, rnd: int, lenses: list[str] | None = None) -> list[dict] | None:
+    """Every finding under `## Findings` of round <rnd>'s CHANGES reviews
+    (all lenses, or only `lenses`): {lens, file, line, text}, file and line
+    from the item's first `path:line` (None without one). None when the
+    round has no review folder."""
+    folder = JOBS / job / f"round-{rnd}"
+    if not folder.is_dir():
+        return None
+    out = []
+    for f in sorted(folder.glob("review-*.md")):
+        lens = f.stem[len("review-"):]
+        if (lenses is not None and lens not in lenses) or review_header(f)[0] != "VERDICT: CHANGES":
+            continue
+        start, items = finding_start(lens), []
+        for ln in (section(f.read_text(), "Findings") or "").splitlines():
+            if start.match(ln):
+                items.append([ln])
+            elif items:
+                items[-1].append(ln)
+        for it in items:
+            m = FINDING_LOC.search(it[0])
+            out.append({"lens": lens, "file": m.group(1) if m else None,
+                        "line": int(m.group(2)) if m else None,
+                        "text": re.sub(r"^\d+[.)][ \t]+", "", "\n".join(it).strip())})
+    return out
+
+
+def earlier_files(job: str, rnd: int) -> set[str]:
+    """The files any finding of rounds 1..rnd-1 named, every lens."""
+    seen: set[str] = set()
+    for r in range(1, rnd):
+        seen |= {f["file"] for f in round_findings(job, r) or [] if f["file"]}
+    return seen
+
+
+def dedupe_findings(found: list[dict], span: int = 3) -> list[dict]:
+    """One entry per defect across lenses: findings on one file within
+    `span` lines of each other merge (two lenses that name one bug), keeping
+    every lens that saw it. Findings without a path:line stay apart."""
+    out: list[dict] = []
+    for f in found:
+        for g in out:
+            if (f["file"] and g["file"] == f["file"]
+                    and abs((g["line"] or 0) - (f["line"] or 0)) <= span):
+                g["lenses"].append(f["lens"])
+                g["also"].append(f)
+                break
+        else:
+            out.append(dict(f, lenses=[f["lens"]], also=[]))
+    return out
+
+
+def cmd_findings(job: str, rnd: str) -> None:
+    """F findings <job> <round>: the round's CHANGES findings as one list for
+    the builder, deduplicated across lenses, each marked new (its file was
+    in no earlier round's findings) or with the earlier round that named the
+    file. Read-only."""
+    if not rnd.isdigit():
+        die("findings <job> <round>: the round is a number")
+    n = int(rnd)
+    found = round_findings(job, n)
+    if found is None:
+        die(f"no round-{n} folder for job {job}", 2)
+    merged = dedupe_findings(found)
+    first_seen: dict[str, int] = {}
+    for r in range(1, n):
+        for f in round_findings(job, r) or []:
+            if f["file"]:
+                first_seen.setdefault(f["file"], r)
+    new = [g for g in merged if g["file"] and g["file"] not in first_seen]
+    print(f"FINDINGS: {len(merged)} distinct ({len(found)} across the lenses); "
+          f"new files: {len(new)}")
+    for i, g in enumerate(merged, 1):
+        where = f"{g['file']}:{g['line']}" if g["file"] else "(no path:line)"
+        age = ("new" if g in new else f"file seen in round {first_seen[g['file']]}"
+               if g["file"] else "unplaced")
+        body = g["text"].replace("\n", "\n   ")
+        print(f"{i}. [{', '.join(g['lenses'])}; {age}] {where}\n   {body}")
+        for o in g["also"]:
+            print(f"   also ({o['lens']}): {o['text'].splitlines()[0]}")
+
+
 def cmd_cap(job: str, rnd: str) -> None:
     """At the round cap with CHANGES (owner decision 2026-11-29, policy.md
     "Rules the owner delegated"): what happens instead of a DEFECT park.
@@ -5172,11 +5653,19 @@ def cmd_cap(job: str, rnd: str) -> None:
     both = [lens for lens, _, _ in rows if lens in prev_lenses]
     now, prev = count_findings(job, n, both), count_findings(job, n - 1, both)
     held = ((d.get("xmodel_dissent") or {}).get(str(n)) or {}).get("head") == head(d)
+    # Not converging: every placed finding of this round is in a file no
+    # earlier round's findings named. Fixes are uncovering new defects, not
+    # closing old ones, so one more round only finds more: escalate now.
+    # Files compare by basename: lenses spell one path differently
+    # (`bin/factory` and `payload/factory/bin/factory`).
+    placed = [f["file"] for f in round_findings(job, n, changes) or [] if f["file"]]
+    seen = {Path(p).name for p in earlier_files(job, n)}
+    diverging = bool(placed) and n > 1 and not ({Path(p).name for p in placed} & seen)
     take_lease(d)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
     # `## Findings`) never reads as a fall.
-    if (not d.get("cap_extended") and not held and prev is not None and now is not None
-            and 1 <= now < prev):
+    if (not d.get("cap_extended") and not held and not diverging and prev is not None
+            and now is not None and 1 <= now < prev):
         d["cap_extended"] = {"round": n, "from": cap, "findings": [prev, now], "at": stamp()}
         d["max_rounds"] = cap + 1
         save(d)
@@ -5192,6 +5681,8 @@ def cmd_cap(job: str, rnd: str) -> None:
                           "findings": d["xmodel_dissent"][str(n)].get("findings")}))
         return
     why = ("the one extra round is used" if d.get("cap_extended") else
+           f"not converging: every finding of round {n} is in a file no earlier round named "
+           f"({', '.join(sorted(set(placed)))})" if diverging else
            f"the findings did not fall ({prev} then {now})" if prev is not None else
            "no earlier round to compare")
     print(json.dumps({"action": "escalate", "why": why, "changes": changes}))
@@ -5246,7 +5737,7 @@ and `git diff {base}...HEAD`, and read changed files in full where the diff is
 not enough. Read AGENTS.md, and the nearest AGENTS.md above each changed path,
 for the repo's conventions. Commits that reached the base branch after {base}
 are not part of this change, and a merge keeps them: never diff HEAD against
-origin/develop, and never report its newer commits as deletions. The factory
+{base_ref}, and never report its newer commits as deletions. The factory
 checks merge conflicts itself. {pr_note}
 
 The change is meant to meet these acceptance criteria:
@@ -5257,9 +5748,14 @@ an acceptance criterion not met, a test that does not test what it claims, a CI
 or config change that will not do what it intends. Every finding needs a
 concrete failure scenario: the input or state, and the wrong result. Severity
 P0 or P1 when it must be fixed before merging, P2 or P3 when it is minor. Do
-not report style, naming or formatting. Set verdict to CHANGES if and only if
-there is at least one P0 or P1 finding, otherwise PASS. Never modify files in
-the repository."""
+not report style, naming or formatting. For every finding set
+preexisting_on_base: true when the same defect is already on the base commit
+and this change neither adds nor worsens it (check `git show {base}:<file>`),
+else false; and in_spec_scope: false when fixing it is outside these
+acceptance criteria and outside the code this change adds or changes, else
+true. Behaviour this change introduces or alters is always in scope. Set
+verdict to CHANGES if and only if there is at least one P0 or P1 finding,
+otherwise PASS. Never modify files in the repository."""
 
 XREVIEW_REBUTTALS = """
 The builder already answered earlier review findings; its report follows. Do
@@ -5368,6 +5864,15 @@ def drop_no_pr_findings(data: dict) -> list:
     return dropped
 
 
+def is_followup(f: dict) -> bool:
+    """A cross-model P1 that is not this change's: Codex marked it as on the
+    base already, or outside the spec and the changed code (owner answers
+    GOO-592, GOO-803, GOO-810: ship, and file it). A P0 always blocks, and so
+    does a finding without the two fields (an older schema)."""
+    return f.get("severity") == "P1" and (f.get("preexisting_on_base") is True
+                                          or f.get("in_spec_scope") is False)
+
+
 def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
                    dropped: list | None = None) -> tuple[str, str]:
     """review-xmodel.md text. The verdict follows the findings, not the model's
@@ -5376,8 +5881,9 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
     and listed in full under `## Dropped (no PR before approval)`."""
     dropped = dropped or []
     findings = data.get("findings") or []
-    blocking = [f for f in findings if f.get("severity") in ("P0", "P1")]
-    minor = [f for f in findings if f not in blocking]
+    followups = [f for f in findings if is_followup(f)]
+    blocking = [f for f in findings if f.get("severity") in ("P0", "P1") and f not in followups]
+    minor = [f for f in findings if f not in blocking and f not in followups]
     verdict = "CHANGES" if blocking else "PASS"
 
     def item(i: int, f: dict) -> str:
@@ -5390,10 +5896,20 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
     if dropped:
         out.append(f"Dropped {len(dropped)} finding(s) about the missing pull request: the "
                    "factory opens it only after approval. They are listed under Dropped.")
+    if followups:
+        out.append(f"Moved {len(followups)} P1 finding(s) that are not this change's (already on "
+                   "the base, or outside the spec and the changed code) to Follow-ups: they do "
+                   "not block; the approver files each as an issue.")
     out += ["", "## Findings"]
     out += [item(i, f) for i, f in enumerate(blocking, 1)] or ["None."]
     out += ["", "## Notes"]
     out += [item(i, f) for i, f in enumerate(minor, 1)] or ["None."]
+    if followups:
+        out += ["", "## Follow-ups (not this change: file an issue)"]
+        out += [item(i, f) + "\n   Why not this change: "
+                + ("already on the base" if f.get("preexisting_on_base") is True
+                   else "outside the spec and the changed code")
+                for i, f in enumerate(followups, 1)]
     out += ["", "## Summary", str(data.get("summary") or "").strip() or "-", ""]
     if dropped:
         out += ["## Dropped (no PR before approval)",
@@ -5480,7 +5996,7 @@ def cmd_xreview(job: str, rnd: str) -> None:
     if not canary and rnd.isdigit() and int(rnd) > 1 and build.exists():
         rebuttals = XREVIEW_REBUTTALS.format(build=build.read_text()[:12000])
     pr_note = (XREVIEW_PR_OPEN.format(pr=d["pr"]) if d.get("pr") else XREVIEW_NO_PR_YET)
-    prompt = XREVIEW_PROMPT.format(base=d["base_sha"], criteria=criteria, rebuttals=rebuttals,
+    prompt = XREVIEW_PROMPT.format(base=d["base_sha"], base_ref=d.get("base") or BASE, criteria=criteria, rebuttals=rebuttals,
                                    pr_note=pr_note)
     raw = out_dir / "xmodel-raw.json"
     raw.unlink(missing_ok=True)
@@ -11720,7 +12236,7 @@ def cmd_preflight(job: str, content_only: bool = False) -> None:
     d = load(job)
     wt = job_worktree(d)
     fails = []
-    git("fetch", "origin", "develop", "--quiet", net=True)
+    git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
     if not content_only:
         if git("branch", "--show-current", cwd=wt) != d["branch"]:
             fails.append("worktree is not on the job branch")
@@ -13335,7 +13851,8 @@ def par_stats(jobs: list[dict]) -> dict:
     out["beside_against_alone"] = ba
     # Merge stage-final: the pair truth commits merge trees into .git
     # (merge-tree --write-tree, commit-tree), so --read-only skips it.
-    out["pairs"] = par_pairs(jobs) if not READ_ONLY else {
+    # Pairs of the current repo only (`F --repo NAME stats`; default NOUS).
+    out["pairs"] = par_pairs([j for j in jobs if job_repo(j) == REPO_NAME]) if not READ_ONLY else {
         "skipped": "read-only: the pair truth writes git objects (merge-tree, commit-tree)"}
     if mode == "on":
         out["invariant_now"] = invariant(jobs)   # spec 9.2: at every F stats in mode on
@@ -13679,20 +14196,39 @@ def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) ->
     for d in jobs:
         wt = Path(d.get("worktree") or "/nonexistent")
         if d.get("phase") in DONE and wt.is_dir():
-            if apply:
-                took = gc_git_soft.acquire()
-                if took is False:
-                    acts.append(f"keep worktree {wt.name}: lock busy")
-                    continue
-                try:
-                    res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=REPO,
-                                         capture_output=True, text=True)
-                finally:
-                    _GIT_LOCK.release(took)
-                acts.append(f"remove worktree {wt.name}" if res.returncode == 0 else
-                            f"keep worktree {wt.name}: {res.stderr.strip()[:120]}")
-            else:
-                acts.append(f"remove worktree {wt.name} (if clean)")
+            _gc_job_worktree(d, wt, apply, acts)
+    for name in profile_names():
+        try:
+            read_profile(name)
+        except ProfileError as e:
+            acts.append(f"skip repo {name}: {e}")
+            continue
+        with repo_ctx(name):
+            _gc_throwaways(apply, acts)
+    acts += gc_verify(by_id, apply)
+
+
+@in_job_repo
+def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
+    """A finished job's worktree, removed in its own repo."""
+    if not apply:
+        acts.append(f"remove worktree {wt.name} (if clean)")
+        return
+    took = gc_git_soft.acquire()
+    if took is False:
+        acts.append(f"keep worktree {wt.name}: lock busy")
+        return
+    try:
+        res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=REPO,
+                             capture_output=True, text=True)
+    finally:
+        _GIT_LOCK.release(took)
+    acts.append(f"remove worktree {wt.name}" if res.returncode == 0 else
+                f"keep worktree {wt.name}: {res.stderr.strip()[:120]}")
+
+
+def _gc_throwaways(apply: bool, acts: list[str]) -> None:
+    """Old canary and review worktrees of the current repo."""
     for cw in [*WORKTREES.glob("canary-*"), *WORKTREES.glob("review-*")]:
         if time.time() - cw.stat().st_mtime > 86400:
             acts.append(f"remove canary worktree {cw.name}")
@@ -13701,7 +14237,50 @@ def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) ->
                     git("worktree", "remove", "--force", str(cw), check=False)
                 except GitLockBusy:
                     acts[-1] = f"keep canary worktree {cw.name}: lock busy"
-    acts += gc_verify(by_id, apply)
+
+
+@in_job_repo
+def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
+    """gc's PR part for one job, with its repo's constants."""
+    # Escalated and blocked jobs too: the owner may answer by merging or
+    # closing the PR by hand.
+    if d.get("pr") and d.get("phase") in ("pr-open", "pushed", "escalated", "blocked"):
+        res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state")
+        state = json.loads(res.stdout).get("state") if res.returncode == 0 else None
+        new = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "")
+        if new == "closed" and ci_refresh_pending(d):
+            # D-d fix 4, fix round 1: F ci-refresh closed it and has not
+            # seen it open again. When its closedAt shows that close,
+            # gc reopens it (--apply) and never closes the job, whatever
+            # its age; a later close (by hand) is read as today.
+            pr = str(d["pr"])
+            info, err = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json", "state,closedAt")
+            if info is not None and info.get("state") != "CLOSED":
+                acts.append(f"{d['id']}: PR #{pr} is {info.get('state')} again -> kept")
+                return
+            ours = ci_closed_by_refresh(d, info.get("closedAt")) if info is not None else None
+            if ours is None:
+                acts.append(f"{d['id']}: PR #{pr} closed with a CI refresh pending; closedAt unread "
+                            f"({err or 'none'}) -> kept")
+                return
+            if ours:
+                if not apply:
+                    acts.append(f"{d['id']}: PR #{pr} closed by F ci-refresh -> reopen it; kept")
+                    return
+                ok, why = _ci_try_reopen(d, pr)
+                acts.append(f"{d['id']}: PR #{pr} closed by F ci-refresh -> reopened; kept" if ok else
+                            f"{d['id']}: PR #{pr} closed by F ci-refresh; the reopen failed ({why}) -> "
+                            f"kept; the owner reopens it: gh pr reopen {pr}")
+                return
+        if new:
+            acts.append(f"{d['id']}: PR #{d['pr']} {state.lower()} -> phase {new}")
+            d["phase"] = new  # in memory too, so a dry run shows what follows
+            if ci_refresh_pending(d):
+                # Fix round 2 (minor 4): no reader takes the PR as open now.
+                d["ci_refresh"] = {**d["ci_refresh"], "ended": new}
+            d["finished"] = dt.datetime.now().isoformat(timespec="seconds")
+            if apply:
+                save(d)
 
 
 def cmd_gc(apply: bool) -> None:
@@ -13709,45 +14288,7 @@ def cmd_gc(apply: bool) -> None:
     ids = [d["id"] for d in jobs]
     acts: list[str] = []
     for d in jobs:
-        # Escalated and blocked jobs too: the owner may answer by merging or
-        # closing the PR by hand.
-        if d.get("pr") and d.get("phase") in ("pr-open", "pushed", "escalated", "blocked"):
-            res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state")
-            state = json.loads(res.stdout).get("state") if res.returncode == 0 else None
-            new = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "")
-            if new == "closed" and ci_refresh_pending(d):
-                # D-d fix 4, fix round 1: F ci-refresh closed it and has not
-                # seen it open again. When its closedAt shows that close,
-                # gc reopens it (--apply) and never closes the job, whatever
-                # its age; a later close (by hand) is read as today.
-                pr = str(d["pr"])
-                info, err = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json", "state,closedAt")
-                if info is not None and info.get("state") != "CLOSED":
-                    acts.append(f"{d['id']}: PR #{pr} is {info.get('state')} again -> kept")
-                    continue
-                ours = ci_closed_by_refresh(d, info.get("closedAt")) if info is not None else None
-                if ours is None:
-                    acts.append(f"{d['id']}: PR #{pr} closed with a CI refresh pending; closedAt unread "
-                                f"({err or 'none'}) -> kept")
-                    continue
-                if ours:
-                    if not apply:
-                        acts.append(f"{d['id']}: PR #{pr} closed by F ci-refresh -> reopen it; kept")
-                        continue
-                    ok, why = _ci_try_reopen(d, pr)
-                    acts.append(f"{d['id']}: PR #{pr} closed by F ci-refresh -> reopened; kept" if ok else
-                                f"{d['id']}: PR #{pr} closed by F ci-refresh; the reopen failed ({why}) -> "
-                                f"kept; the owner reopens it: gh pr reopen {pr}")
-                    continue
-            if new:
-                acts.append(f"{d['id']}: PR #{d['pr']} {state.lower()} -> phase {new}")
-                d["phase"] = new  # in memory too, so a dry run shows what follows
-                if ci_refresh_pending(d):
-                    # Fix round 2 (minor 4): no reader takes the PR as open now.
-                    d["ci_refresh"] = {**d["ci_refresh"], "ended": new}
-                d["finished"] = dt.datetime.now().isoformat(timespec="seconds")
-                if apply:
-                    save(d)
+        _gc_job_pr(d, apply, acts)
     by_id = {d["id"]: d for d in jobs}
     live_jobs = verify_live_jobs()
     if VENVS.is_dir():
@@ -13992,7 +14533,10 @@ CI_STALE_USAGE = "usage: ci-stale [off | shadow | on]"
 
 def ci_stale_mode() -> str:
     """This Mac's ci-stale mode: off, shadow or on. An absent, unreadable or
-    malformed file is off."""
+    malformed file is off, and so is a repo whose profile leaves the
+    ci_stale feature off (the check knows NOUS's workflow only)."""
+    if not feature("ci_stale"):
+        return "off"
     try:
         words = CI_STALE_MODE_FILE.read_text().split()
     except (OSError, ValueError):
@@ -14117,7 +14661,7 @@ def ci_freshness(head: str) -> dict:
         out.update(run_id=run.get("id"), run_created_at=run["created_at"], run_status=run.get("status"),
                    run_conclusion=run.get("conclusion"))
         since = dt.datetime.fromtimestamp(_iso_epoch(run["created_at"]) - CI_STALE_MARGIN, dt.timezone.utc)
-        commits, err = ask("api", f"repos/{GH_REPO}/commits?sha=develop&per_page=100&since="
+        commits, err = ask("api", f"repos/{GH_REPO}/commits?sha={BASE_BRANCH}&per_page=100&since="
                                   + since.strftime("%Y-%m-%dT%H:%M:%SZ"))
         if err or not isinstance(commits, list):
             out["why"] = err or "gh api commits: not a list"
@@ -14343,7 +14887,8 @@ def cmd_ci_refresh(pr: str) -> None:
     if not re.fullmatch(r"[0-9]+", pr):
         die("usage: ci-refresh <pr-number>")
     jobs = all_jobs()
-    d = next((j for j in jobs if str(j.get("pr")) == pr), None)
+    # PR numbers repeat across repos: only the current repo's jobs (F --repo).
+    d = next((j for j in jobs if str(j.get("pr")) == pr and job_repo(j) == REPO_NAME), None)
     if d is None:
         print(f"CI-REFRESH: REFUSED no factory job for PR #{pr}")
         sys.exit(1)
@@ -14492,7 +15037,9 @@ def cmd_evidence(pr: str) -> None:
     review that passed on its current head (`pr-review`, run by the review
     loop). The owner may waive either, for the current PR head only, with
     `set <job> screenshots=waived` or `pr_review=waived` at their terminal."""
-    job = next((d for d in all_jobs() if str(d.get("pr")) == pr), None)
+    # PR numbers repeat across repos: only the current repo's jobs (F --repo).
+    job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == REPO_NAME),
+               None)
     if not job:
         print(f"EVIDENCE: NONE no factory job for PR #{pr}"); sys.exit(1)
     if job.get("hold"):
@@ -14561,6 +15108,49 @@ def cmd_evidence(pr: str) -> None:
     ci_check(job, pr, head_sha)   # ci-stale mode off: returns at once, no call
     print(f"EVIDENCE: OK job={job['id']} round={rnd} lenses={','.join(lenses)} head={head_sha}"
           f" pr_review={job['pr_review'][:16]}")
+
+
+EXTERNAL_MAX = 2_000_000
+
+
+def cmd_external(job: str, argv: list[str]) -> None:
+    """F external <job> <file> [--source NAME]: keep a review made outside
+    the factory's rounds (an independent agent, /code-review, Codex rescue,
+    a person's notes) in <job folder>/external/, where the approver and the
+    next builder read it, instead of in a session scratchpad that a reboot
+    clears. The file is copied (text, at most 2 MB) to
+    external/<UTC stamp>-<source>-<name>; the original stays. Local to this
+    Mac, like the job folder; never published."""
+    src_arg = argv[0] if argv and not argv[0].startswith("-") else None
+    source = flag(argv, "--source") or "review"
+    if not src_arg or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", source):
+        die("usage: external <job> <file> [--source NAME]  (NAME: letters, digits, . _ -)")
+    d = load(job)
+    folder = JOBS / d["id"]
+    if not folder.is_dir():
+        die(f"no job folder for {job} on this Mac; save the review on its home Mac", 2)
+    src = Path(src_arg).expanduser()
+    if src.is_symlink() or not src.is_file():
+        die(f"{src_arg} is not a regular file", 2)
+    data = src.read_bytes()[:EXTERNAL_MAX + 1]
+    if len(data) > EXTERNAL_MAX:
+        die(f"{src_arg} is over {EXTERNAL_MAX} bytes; save a summary", 2)
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        die(f"{src_arg} is not UTF-8 text", 2)
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", src.name)[:80].lstrip(".-") or "review.md"
+    out_dir = folder / "external"
+    out_dir.mkdir(exist_ok=True)
+    stamp_ = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    dest = out_dir / f"{stamp_}-{source}-{name}"
+    k = 1
+    while dest.exists():
+        k += 1
+        dest = out_dir / f"{stamp_}-{source}-{k}-{name}"
+    with open(dest, "xb") as f:
+        f.write(data)
+    print(json.dumps({"id": d["id"], "saved": str(dest), "bytes": len(data)}))
 
 
 def cmd_pr_review(job: str) -> None:
@@ -15718,6 +16308,50 @@ def waits_on_owner(d: dict) -> bool:
     return d.get("phase") == "pr-open" and decision_verdict(d).startswith("ESCALATE")
 
 
+def human_question(d: dict, width: int = 160) -> str:
+    """The first line of decision.md's `## For the human`, one line, cut to
+    `width`, with how many more numbered questions follow; else where to
+    read it."""
+    dec = JOBS / d["id"] / "decision.md"
+    try:
+        text = dec.read_text() if dec.exists() else ""
+    except OSError:
+        text = ""
+    body = section(text, "For the human") or ""
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    if not lines:
+        url = ((d.get("docs") or {}).get("decision") or {}).get("url")
+        return f"(no question on this Mac: {url or 'F show ' + d['id']})"
+    first = re.sub(r"\s+", " ", re.sub(r"^\d+[.)]\s*", "", lines[0]))
+    first = first if len(first) <= width else first[:width - 3].rstrip() + "..."
+    more = sum(1 for ln in lines[1:] if re.match(r"\d+[.)]\s", ln))
+    return first + (f" (+{more} more)" if more else "")
+
+
+def cmd_waiting() -> None:
+    """F waiting: one line per job that waits on a human, with its question,
+    for `/swe-factory next` and the status line. A job waits on a human when
+    it is escalated (any kind: POLICY and DEFECT wait for the owner's
+    answer, SENSITIVE for the owner's own work) or is a [needs decision]
+    draft PR (waits_on_owner). Read-only; Linear down: this Mac's cache,
+    exit 4."""
+    try:
+        shared, stale = STORE.list(), None
+        jobs = sorted((merge(x, read_local(x["id"])) for x in shared), key=lambda d: d["id"])
+    except StoreError as e:
+        jobs, stale = cached_jobs(), str(e)
+    waiting = [d for d in jobs if d.get("phase") == "escalated" or waits_on_owner(d)]
+    print(f"WAITING ON HUMAN: {len(waiting)}" + (f" (STALE, offline: {stale})" if stale else ""))
+    for d in waiting:
+        kind = escalation_kind(d) or "?"
+        where = (f"PR #{d['pr']}" if d.get("phase") == "pr-open" and d.get("pr")
+                 else f"escalated at {d.get('escalated_stage') or '?'}")
+        tag = f" {d['linear']}" if d.get("linear") else ""
+        print(f"{d['id']}{tag} {kind} {where}: {human_question(d)}")
+    if stale:
+        sys.exit(4)
+
+
 def chat_ref(body: str) -> str | None:
     """The `ref` on the last line of a comment `answers` posted, else None."""
     lines = body.strip().splitlines()
@@ -16053,7 +16687,7 @@ def ensure_worktree(d: dict) -> None:
             git("fetch", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}", "--quiet",
                 net=True)
         else:
-            git("fetch", "origin", "develop", "--quiet", net=True)
+            git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
         local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{br}", check=False)
         # A worktree folder deleted by hand stays registered, and `worktree
         # add` then refuses its path and its branch. Pruned in the repo
@@ -16413,10 +17047,42 @@ def cmd_doctor() -> None:
     sys.exit(0 if out.get("linear") == "ok" else 1)
 
 
+# Commands whose first argument is a job id: dispatch switches the repo
+# constants to that job's profile before running them.
+JOB_COMMANDS = {
+    "show", "adopt", "publish", "claim", "wake", "release", "who", "decisions", "files", "lenses",
+    "head", "diffbase", "xreview", "verdicts", "findings", "cap", "commit", "preflight", "push",
+    "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
+    "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
+    "verify-collect",
+}
+
+
+def repo_flag(a: list) -> list:
+    """Take a leading `--repo NAME` off the arguments and switch to it."""
+    if a[:1] != ["--repo"]:
+        return a
+    if len(a) < 3:
+        die("--repo needs a profile name and a command")
+    name, a = a[1], a[2:]
+    if a[0] in JOB_COMMANDS and len(a) > 1:
+        own = repo_of_job_known(a[1])
+        if own != name:
+            die(f"job {a[1]} belongs to repo {own!r}, not {name!r}", 2)
+    if a[0] == "init":
+        a = a + ["--repo", name]
+    else:
+        use_repo(name)
+    return a
+
+
 def main() -> None:
     a = sys.argv[1:]
+    if a and a[0] == "--repo":
+        a = repo_flag(a)
     if a and a[0] == "--read-only":
         a = a[1:]
+        a = repo_flag(a)
         c = a[0] if a else ""
         if c not in RO_COMMANDS or (c == "gc" and "--apply" in a[1:]):
             die(f"read-only: {c or '(no command)'} changes state", 2)
@@ -16440,18 +17106,24 @@ def dispatch(a: list) -> None:
     if not a:
         print(__doc__); sys.exit(0)
     c, rest = a[0], a[1:]
+    if (c in JOB_COMMANDS and rest) or (c == "pr-comment" and rest
+                                        and not rest[0].lstrip("#").isdigit()):
+        use_repo(repo_of_job(rest[0], pending=True))
     if c == "init": cmd_init(rest)
+    elif c == "profile": cmd_profile(rest)
     elif c == "show" and rest: cmd_show(rest[0])
     elif c == "adopt" and rest: cmd_adopt(rest[0])
     elif c == "migrate": cmd_migrate(rest)
     elif c == "doctor": cmd_doctor()
     elif c == "publish" and rest: cmd_publish(rest[0])
     elif c == "list": cmd_list()
+    elif c == "waiting" and not rest: cmd_waiting()
     elif c == "active": cmd_active(rest)
     elif c == "slot": cmd_slot(rest)
     elif c == "claim" and rest: cmd_claim(rest[0])
     elif c == "wake" and len(rest) == 1: cmd_wake(rest[0])
     elif c == "release" and rest: cmd_release(rest[0])
+    elif c == "who" and len(rest) == 1: cmd_who(rest[0])
     elif c == "decisions" and rest: cmd_decisions(rest[0])
     elif c == "files" and len(rest) == 1: cmd_files(rest[0])
     elif c == "lenses" and rest: cmd_lenses(rest[0])
@@ -16460,6 +17132,7 @@ def dispatch(a: list) -> None:
     elif c == "xreview" and len(rest) == 2: cmd_xreview(*rest)
     elif c == "verdicts" and len(rest) == 2: cmd_verdicts(*rest)
     elif c == "cap" and len(rest) == 2: cmd_cap(*rest)
+    elif c == "findings" and len(rest) == 2: cmd_findings(*rest)
     elif c == "commit" and rest: cmd_commit(rest[0], rest[1:])
     elif c == "preflight" and rest: cmd_preflight(rest[0])
     elif c == "push" and rest: cmd_push(rest[0])
@@ -16480,6 +17153,7 @@ def dispatch(a: list) -> None:
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
+    elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])
     elif c == "claimable" and rest: cmd_claimable(rest)
     elif c == "chat-pending" and not rest: cmd_chat_pending()

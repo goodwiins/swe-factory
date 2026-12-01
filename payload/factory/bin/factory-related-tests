@@ -275,7 +275,8 @@ PROCS = None  # factory-edit-check's Procs for this job, set in main()
 # what this script uses from factory-edit-check; Procs.on_cancel and
 # Procs.exit_code came in fix round 4 (without them a cancel leaves the
 # running marker behind, and a cancelled --check exits 0, which reads as GREEN)
-LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_frontend", "node_tool", "eslint_target",
+LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_security", "check_frontend",
+             "node_tool", "eslint_target",
              "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES")
 LIB_PROCS_ATTRS = ("on_cancel", "exit_code")
 
@@ -351,6 +352,55 @@ def job_value(job: dict, key: str):
 
 
 NO_MERGE_BASE = f"no merge-base with {BASE_REF} and no base_sha in job.json"
+# ------------------------------------------------------------ repo profile
+# Phase 2: a job's `repo` names its profile ($FACTORY_HOME/repos/<name>.json).
+# NOUS (no `repo`, or "nous") keeps the mapping below unchanged. Another
+# profile with related_tests.mapping "lanes" runs its lanes instead: each
+# lane runs one fixed command in the worktree when a changed or deleted
+# path starts with one of its `paths`; no NOUS mapping and no NOUS lint.
+PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+BASE_REF_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+
+
+def job_profile(home: str, job: dict) -> tuple:
+    """(profile dict or None for NOUS, error text or "")."""
+    name = job_value(job, "repo") or "nous"
+    if name == "nous":
+        return None, ""
+    if not isinstance(name, str) or not PROFILE_NAME_RE.fullmatch(name):
+        return None, f"repo profile name {name!r} is not valid"
+    path = os.path.join(home, "repos", name + ".json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            prof = json.load(f)
+    except (OSError, ValueError) as e:
+        return None, f"repo profile {name} cannot be read ({type(e).__name__})"
+    rt = prof.get("related_tests") if isinstance(prof, dict) else None
+    if not isinstance(rt, dict) or rt.get("mapping") not in ("nous", "lanes"):
+        return None, f"repo profile {name} has no related_tests mapping"
+    if rt["mapping"] == "lanes":
+        lanes = rt.get("lanes")
+        ok = isinstance(lanes, list) and all(
+            isinstance(l, dict) and isinstance(l.get("name"), str) and l["name"]
+            and isinstance(l.get("paths"), list) and all(isinstance(x, str) and x for x in l["paths"])
+            and isinstance(l.get("argv"), list) and l["argv"]
+            and all(isinstance(x, str) for x in l["argv"])
+            and isinstance(l.get("timeout", 600), (int, float)) for l in lanes)
+        if not ok:
+            return None, f"repo profile {name} has malformed related_tests lanes"
+    return prof, ""
+
+
+def job_base_ref(job: dict) -> str:
+    """The job's base ref (job.json `base`), else NOUS's BASE_REF."""
+    b = job_value(job, "base")
+    return b if isinstance(b, str) and BASE_REF_RE.fullmatch(b) and ".." not in b else BASE_REF
+
+
+def lanes_of(prof: dict | None) -> list | None:
+    """The profile's lanes, or None for the NOUS mapping."""
+    rt = (prof or {}).get("related_tests") or {}
+    return rt.get("lanes") if rt.get("mapping") == "lanes" else None
 
 
 def base_commit(wt: str, job: dict) -> tuple:
@@ -377,17 +427,18 @@ def base_commit(wt: str, job: dict) -> tuple:
         return failed(args, rc)
     if rc == 0 and re.fullmatch(r"[0-9a-f]{40,64}", mh.strip()):
         return mh.strip(), "MERGE_HEAD (uncommitted merge)"
-    args = ("merge-base", BASE_REF, "HEAD")
+    ref = job_base_ref(job)
+    args = ("merge-base", ref, "HEAD")
     rc, mb = git_call(wt, *args)
     if rc == 0 and mb.strip():
-        return mb.strip(), f"merge-base({BASE_REF}, HEAD)"
+        return mb.strip(), f"merge-base({ref}, HEAD)"
     b = job_value(job, "base_sha")
     if isinstance(b, str) and re.fullmatch(r"[0-9a-f]{7,64}", b):
         why = "" if rc in (0, 1) else f"; {failed(args, rc)[1]}"
         return b, f"job.json base_sha{why}"
     if rc not in (0, 1):
         return failed(args, rc)
-    return None, NO_MERGE_BASE
+    return None, NO_MERGE_BASE if ref == BASE_REF else NO_MERGE_BASE.replace(BASE_REF, ref)
 
 
 def changed_files(wt: str, base: str) -> tuple[list, list] | None:
@@ -401,6 +452,17 @@ def changed_files(wt: str, base: str) -> tuple[list, list] | None:
     names = sorted({n for n in (diff + untracked).split("\0") if n})
     present = [n for n in names if os.path.isfile(os.path.join(wt, n))]
     return present, [n for n in names if n not in present]
+
+
+def added_files(wt: str, base: str) -> list | None:
+    """Paths new since `base` (added, or untracked): CI's mypy gate checks
+    only these. None when git failed."""
+    diff = git(wt, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", base)
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z")
+    if diff is None or untracked is None:
+        return None
+    return sorted(n for n in {n for n in (diff + untracked).split("\0") if n}
+                  if os.path.isfile(os.path.join(wt, n)))
 
 
 def scripts_changed(changed: list) -> bool:
@@ -956,7 +1018,7 @@ def lint_line(findings: list, notes: list, n_py: int, n_fe: int) -> str:
         tools = []
         for f in findings:
             t = f.split(":", 1)[0].split(" ", 1)[0]
-            if t in ("ruff", "black", "isort", "eslint") and t not in tools:
+            if t in ("ruff", "black", "isort", "mypy", "bandit", "eslint") and t not in tools:
                 tools.append(t)
         return "LINT: FINDINGS " + ", ".join(tools or ["lint"])
     if notes:
@@ -1092,7 +1154,7 @@ def resolve_job(home: str, job_id: str):
 # line 1 SKIPPED reasons that are a failed gate, not a pass: git could not
 # say what changed, so nothing was checked
 GIT_FAILED = ("RELATED: SKIPPED git diff failed", "RELATED: SKIPPED git failed: ",
-              "RELATED: SKIPPED no merge-base")
+              "RELATED: SKIPPED no merge-base", "RELATED: SKIPPED repo profile")
 # The only LINT: SKIPPED notes that still pass --check: nothing to lint with
 # (the analogue of line 1's missing venv / node_modules, carried into the PR
 # validation notes), or a BLOCKED build. Every other note is a lint tool that
@@ -1347,6 +1409,12 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                    f"then {verb} again."] + rerun_reason(job_id, report_reruns(text, wt, venv)) + [""] + tails
         return block("\n".join(reason))
 
+    prof, prof_err = job_profile(home, job)
+    if prof_err:
+        # a failed gate (GIT_FAILED): the job's repo cannot be told
+        report(f"RELATED: SKIPPED {prof_err}", f"LINT: SKIPPED {prof_err}", [f"Job: {job_id}"])
+        return 0
+    lanes = lanes_of(prof)
     base, base_how = base_commit(wt, job)
     if base is None:
         # a failed git call (`git failed: <cmd> (...)`) or no base at all:
@@ -1359,9 +1427,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                [f"Job: {job_id}", f"Base: {base} ({base_how})"])
         return 0
     changed, deleted = got
-    front = frontend_files(changed)
+    front = frontend_files(changed) if lanes is None else []
     # a deleted frontend source: the test files that still import it
-    front_gone = deleted_frontend_sources(deleted)
+    front_gone = deleted_frontend_sources(deleted) if lanes is None else []
     gone_tests, gone_unmapped = map_deleted_frontend(wt, front_gone)
     gone_dropped, gone_tests = gone_tests[MAX_TESTS:], gone_tests[:MAX_TESTS]
     header = [f"Job: {job_id}", f"Round: {rnd}", f"HEAD: {head or '?'}", f"Base: {base} ({base_how})",
@@ -1378,16 +1446,18 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     # deleted paths: nothing to lint or run, but a deleted backend module
     # still maps to the tests that import it (and a deleted scripts/ file to
     # the scripts tests)
-    tests, dropped, notes = map_backend(wt, changed, home, deleted=tuple(deleted))
+    tests, dropped, notes = (map_backend(wt, changed, home, deleted=tuple(deleted))
+                             if lanes is None else ([], [], [f"repo profile {prof['name']}: its lanes"]))
     if gone_tests:
         notes.append(f"deleted frontend source(s) {', '.join(f for f in front_gone if f not in gone_unmapped)}: "
                      f"{len(gone_tests) + len(gone_dropped)} test file(s) import them")
     if gone_dropped:
         notes.append(f"frontend-deleted: capped at {MAX_TESTS} test files; dropped {len(gone_dropped)}: "
                      + ", ".join(gone_dropped))
-    scripts = scripts_changed(changed + deleted)
-    lint_py = [f for f in changed if f.endswith(".py")]
-    lint_fe = [f for f in changed if lib.eslint_target(f)]
+    scripts = scripts_changed(changed + deleted) if lanes is None else False
+    lint_py = [f for f in changed if f.endswith(".py")] if lanes is None else []
+    lint_fe = [f for f in changed if lib.eslint_target(f)] if lanes is None else []
+    added_py = [f for f in (added_files(wt, base) or []) if f.endswith(".py")] if lint_py else []
 
     def run_lint():
         findings, lnotes = [], []
@@ -1395,14 +1465,19 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             f, n = lib.check_python(PROCS, wt, lint_py, deadline, online=True)
             findings += f
             lnotes += n
+            # the rest of CI's gauntlet: mypy (added files), bandit (backend/src)
+            for check, files in ((lib.check_types, added_py), (lib.check_security, lint_py)):
+                f, n = check(PROCS, wt, files, deadline, online=True)
+                findings += f
+                lnotes += n
         if lint_fe:
             f, n = lib.check_frontend(PROCS, wt, lint_fe, deadline)
             findings += f
             lnotes += n
-        return findings, lnotes
+        return findings, list(dict.fromkeys(lnotes))  # one "uvx not found" for every python tool
 
     def lint_body(findings, lnotes) -> list:
-        out = ["## lint", "", f"Python: {len(lint_py)} file(s); eslint (frontend/app, frontend/src): "
+        out = ["## lint", "", f"Python: {len(lint_py)} file(s) (mypy: {len(added_py)} added); eslint (frontend/app, frontend/src): "
                f"{len(lint_fe)} file(s)", ""]
         if findings:
             out += ["```"] + findings + ["```", ""]
@@ -1412,8 +1487,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     def lint_reason(findings) -> list:
         if not findings:
             return []
-        lines = ["Lint: the CI changed-file gate fails on these (pinned ruff/black/isort, eslint "
-                 "with the quality-baseline ratchet). Fix them:"] + standalone_fix_lines(findings, job_id)
+        lines = ["Lint: CI fails on these (pinned ruff/black/isort over every changed .py file, tests "
+                 "included; mypy over added .py files; bandit over backend/src against its baseline; "
+                 "eslint with the quality-baseline ratchet). Fix them:"] + standalone_fix_lines(findings, job_id)
         if len(lines) > 40:
             lines = lines[:39] + [f"... ({len(lines) - 39} more lines; see {report_path})"]
         return lines
@@ -1518,10 +1594,33 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
 
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        f_front, f_back, f_scripts, f_lint = [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)]
-        results = f_front.result() + [r for r in (f_back.result(), f_scripts.result()) if r]
-        findings, lnotes = f_lint.result()
+    def run_lanes():
+        """A profile's lanes whose paths a changed or deleted file starts
+        with, in parallel (one budget: their timeouts may add up to more
+        than it), each in the worktree root; results in the profile's order."""
+        def one(lane):
+            left = min(float(lane.get("timeout", 600)), deadline - time.monotonic())
+            cmd_show = f"(in <worktree>) {shown(lane['argv'])}"
+            if left <= 0:
+                return (lane["name"], cmd_show, None, "no time left")
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            rc, o = run(list(lane["argv"]), wt, left, env)
+            return (lane["name"], cmd_show, rc, o)
+
+        hit = [lane for lane in lanes
+               if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
+        if not hit:
+            return []
+        with ThreadPoolExecutor(max_workers=len(hit)) as ex:
+            return list(ex.map(one, hit))
+
+    if lanes is not None:
+        results, findings, lnotes = run_lanes(), [], []
+    else:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            f_front, f_back, f_scripts, f_lint = [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)]
+            results = f_front.result() + [r for r in (f_back.result(), f_scripts.result()) if r]
+            findings, lnotes = f_lint.result()
 
     red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
     if dropped:
@@ -1546,7 +1645,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         body.append("")
         if not green:
             red.append(side)
-            if side != "scripts":  # no standalone form (see run_scripts)
+            if side != "scripts" and lanes is None:  # no standalone form (see run_scripts; lanes)
                 reruns.append(cmd_show)
             failing += failing_names(out)
             tails.append(f"--- {side} (exit {rc}), last {TAIL} lines ---\n{tail(out)}")

@@ -2,10 +2,11 @@
 name: swe-factory
 description: >
   Run one feature request through the SWE factory: spec, build, parallel review
-  rounds, approve or escalate, ending at a draft pull request against develop on
-  the NOUS RAG_system repo. Use when the user says "factory", "swe factory",
-  "/swe-factory <request>", "run this through the factory", "factory job for
-  GOO-nnn", "resume factory job <id>", "/swe-factory next", or "run the
+  rounds, approve or escalate, ending at a draft pull request against the base
+  branch on a profiled repo (default NOUS RAG_system, base develop; also
+  goodwiins/swe-factory, base main). Use when the user says "factory", "swe
+  factory", "/swe-factory <request>", "run this through the factory", "factory
+  job for GOO-nnn", "resume factory job <id>", "/swe-factory next", or "run the
   factory autonomously". Do NOT use for merging PRs (that is
   /nous-merge-loop) or for the self-improvement tick (that is /nous-loop).
 ---
@@ -24,7 +25,8 @@ Pieces:
   the base. The helper runs it on base and head and computes the verdict.
   Each Mac has a verify mode (`F verify-mode` prints it; only the owner sets
   it): `off` (nothing runs), `shadow` (it runs and records `shadow-verify.md`
-  and `verify_shadow`, and gates nothing) or `gate`.
+  and `verify_shadow`, and gates nothing) or `gate`. It runs only for a profile
+  with `features.verify` on (NOUS); `F lenses` lists it only then.
 - The cross-model lens `xmodel`: a review by a different model family (Codex
   CLI), run by the helper, so builder and reviewers don't share every blind
   spot.
@@ -45,7 +47,7 @@ Pieces:
   `~/.claude/factory/jobs/<id>/` holds this Mac's working files (`job.json`
   with worktree and port, `spec.md`, `build.md`, `rework-*.md`,
   `answers-*.md`, `round-<N>/review-*.md`, `decision.md`, `pr-body.md`,
-  `screenshots/`; after `F reopen --to spec`, `round-<N>.pre-respec-<k>/`
+  `screenshots/`, `external/`; after `F reopen --to spec`, `round-<N>.pre-respec-<k>/`
   holds the earlier spec's reviews, as history only); `F` publishes the
   verdicts and the decision from them, and mirrors spec, build notes,
   reviews, decisions and verifier results into up to five
@@ -55,6 +57,23 @@ Pieces:
   Nothing about a job is ever written into the repo. `F show` adds
   `"here": true|false`: true when the job's `home` is this Mac, where reopen,
   push and rework run.
+- **Repo profiles.** The factory serves several repos. A profile is
+  `~/.claude/factory/repos/<name>.json`: `path`, `gh_repo`, `base`,
+  `linear.team` and `linear.project`, `ci_workflow`, `ui_path` (null: no UI or
+  UX lens), `features.verify` and `features.ci_stale` (NOUS-only machinery),
+  `public`, `related_tests`, `lint` and `build_prompt`. The default is `nous`
+  (`~/development/RAG_system`, base `develop`, Linear team `Goodwiinz`, project
+  `NOUS`); `swe-factory` is `goodwiins/swe-factory`, base `main`, Linear project
+  `SWE Factory`. A job names its profile in `repo` (absent on an old job:
+  `nous`), and every `F` command that takes a job uses the job's own repo.
+  `F profile <id>` prints it; `F profile --repo NAME` and `F profile --list`
+  print others. A command that names no job (`claimable`, `ci-stale`,
+  `evidence`, `ci-refresh`, `gc`, `stats`) takes a leading `F --repo NAME
+  <command> ...`, default NOUS. Below, "the job's base" is `base` in job.json
+  (`origin/develop` for NOUS, `origin/main` for swe-factory), "the repo path"
+  and "the GitHub repo" are `path` and `gh_repo` of `F profile <id>`; text
+  that names `develop`, `RAG_system` or NOUS tooling is NOUS's, and every
+  other repo follows its profile.
 - **`F` exit codes.** 0 ok. 1 a refusal, CHANGES, WAIT or "none" (each step
   says what to do). 2 usage, stale or malformed input. 3 another live session
   holds the job's lease (below). 4 Linear unreachable or failing: stop this
@@ -91,7 +110,7 @@ Pieces:
 
 ## Inputs
 
-`/swe-factory <one-line request> [--linear GOO-nnn]`,
+`/swe-factory <one-line request> [--linear GOO-nnn] [--repo NAME]`,
 `/swe-factory resume <job-id>`, `/swe-factory next [--slot K]` (autonomous
 mode, below; `--slot K` names the loop's slot, 1 when it is left out), or
 `/swe-factory answers` (the owner is here to answer: "Owner answers from
@@ -108,12 +127,13 @@ With a Linear id and no request, use the issue title plus the first paragraph
 of its description as the request.
 
 State the job back in one line before starting:
-`Factory job <id>: <request> → draft PR on develop. Cap: <max_rounds from F show> review rounds.`
+`Factory job <id>: <request> → draft PR on <job's base branch, from job.json>. Cap: <max_rounds from F show> review rounds.`
 
 ## Ground rules
 
 - You are the orchestrator. You never edit code and never write into the
-  primary checkout (`~/development/RAG_system`) or any worktree. You run `F`,
+  primary checkout (the repo path; `~/development/RAG_system` for NOUS) or any
+  worktree. You run `F`,
   `gh` reads, Linear tools and agents, and in the job folder you write only
   `pr-body.md`, `decision.md` for your own escalations, `answers.md` (only
   the no-reply case of autonomous step 7; `F answers` writes it otherwise),
@@ -138,7 +158,8 @@ State the job back in one line before starting:
   In parallel mode `on` only `F init`, `F active`, `F claim` and
   `F wake` take a lease, and their exit 3 also means "no room to drive it
   now": the job stays queued, and a later `F active` hands it out.
-- **Public text goes only through `F`.** The repo is public. Open, edit and
+- **Public text goes only through `F`.** NOUS is public (`public` in `F profile
+  <id>` for another repo). Open, edit and
   comment on factory PRs only with `F pr-create`, `F pr-edit` and
   `F pr-comment`; they run the privacy scan. A hook blocks raw
   `gh pr create/edit/comment` on factory PRs. Factory commits, PR bodies and
@@ -149,7 +170,7 @@ State the job back in one line before starting:
 - **Owner answers.** Every session writes as the owner's account, on Linear
   and on GitHub, so the `Owner:` prefix is what separates the owner from
   sessions: an owner's answer is only a comment that starts with `Owner:`.
-  The repo is public, so on GitHub the author must also be the repo owner.
+  NOUS is public, so on GitHub the author must also be the repo owner.
   Never read answers by hand: `F answers <id>` applies both rules to the
   comments made after the question. Never start a comment or note line with
   `Owner:`, not even to quote an answer (`F pr-comment` and a hook refuse it);
@@ -173,7 +194,8 @@ State the job back in one line before starting:
   on every reviewer and approver prompt, and accept a round only through
   `F verdicts`.
 - A step that fails twice is an escalation, not a retry loop.
-- The PR is always a **draft** against `develop`. Never mark ready, never merge.
+- The PR is always a **draft** against the job's base (`develop` for NOUS). Never
+  mark ready, never merge.
 
 ## Steps
 
@@ -182,12 +204,16 @@ Run every `F` call as its own Bash call. Read its output; don't guess fields.
 ### 1. Create the job
 
 ```bash
-~/.claude/factory/bin/factory init "<request>" [--linear GOO-nnn]
+~/.claude/factory/bin/factory init "<request>" [--linear GOO-nnn] [--repo NAME]
 ```
 
-Prints `job.json`: `id`, `branch`, `worktree`, `folder`, `base`
-(`origin/develop`), `base_sha`, `port`. Ports: builder `port`, UI reviewer
-`port+1`, UX reviewer `port+2`.
+`NAME` is a repo profile (`F profile --list`); without `--repo` the job is a
+NOUS job. A Linear issue of another profile's project (for example `SWE
+Factory`) needs its `--repo`. Prints `job.json`: `id`, `repo`, `branch`,
+`worktree`, `folder`, `base` (the job's base: `origin/develop` for NOUS,
+`origin/main` for swe-factory), `base_sha`, `port`. Ports: builder `port`, UI
+reviewer `port+1`, UX reviewer `port+2`. `F profile <id>` prints the job's
+profile (`path`, `gh_repo`, `build_prompt`, ...), which the steps below read.
 
 `init` refuses while another job is unfinished. In a manual run, tell the user
 which job is unfinished and ask whether to resume it or run a second job; only
@@ -206,7 +232,7 @@ Spawn `factory-spec-writer`:
 ```
 Job folder: <folder>
 Worktree: <worktree>
-Base: origin/develop
+Base: <base from job.json>
 Feature request: <request>
 Linear issue: <GOO-nnn or none>
 Owner answers: <folder>/answers-<k>.md      ← only when resuming after an answer
@@ -312,7 +338,15 @@ Round: <round from job.json>
 Port: <port>
 Job id: <id>
 Rework: <folder>/rework-<round>.md           ← only when that file exists; read it whole
-Conflict: merge origin/develop into the job branch first   ← only when the rework names a merge conflict with develop
+Conflict: merge <base> into the job branch first   ← only when the rework names a merge conflict with the base
+<build_prompt from `F profile <id>`, verbatim>
+```
+
+The last line is the job's `build_prompt`, never written from memory. For NOUS
+(profile `nous`) it is exactly this text (`factory-related-tests` parses the
+`Backend venv:` line from the builder prompt, so keep it byte-identical):
+
+```
 Backend venv: the shared backend/.venv is stale and must not be modified. For
 backend tests build a throwaway venv at ~/.claude/factory/venvs/<id> with uv, per the repo's
 CI requirements (requirements-cpu-lock.txt with the Linux torch URL swapped
@@ -336,14 +370,16 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   ~/.claude/factory/bin/factory-related-tests --check <id>
   ```
 
-  It runs the job's related tests (vitest related for changed frontend
-  files, the mapped pytest files in the job venv, the tests that import a
-  deleted backend module or a deleted frontend/src or frontend/app source,
-  and tests/unit/scripts when scripts/ changed) and the lint backstop (the
-  CI changed-file gate's pinned ruff/black/isort over every changed .py
-  file, and eslint over changed frontend/app and frontend/src files). It
-  writes `<folder>/related-tests.md`. The builder's hand-back can reach you
-  before its SubagentStop hook ends, so --check first waits for a hook run
+  It runs the job's related tests and the lint backstop, as the profile's
+  `related_tests` and `lint` say. NOUS repo (profile `nous`): vitest related
+  for changed frontend files, the mapped pytest files in the job venv, the
+  tests that import a deleted backend module or a deleted frontend/src or
+  frontend/app source, and tests/unit/scripts when scripts/ changed; and the
+  lint backstop (the CI changed-file gate's pinned ruff/black/isort over every
+  changed .py file, tests included, mypy over every added .py file, bandit
+  over changed backend/src files against the repo's baseline, and eslint over
+  changed frontend/app and frontend/src files). It writes `<folder>/related-tests.md`. The builder's hand-back can
+  reach you before its SubagentStop hook ends, so --check first waits for a hook run
   that is still going. It reuses that run's report when the report covers
   the current tree. The builder's own hooks (SubagentStop, and PreToolUse on
   its SubagentHandback) already send it back while a check fails: up to 3
@@ -403,34 +439,35 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   - `already committed <sha>` (exit 0, round 1 after `F reopen --to spec`
     only): the branch holds the change from before the re-spec and the
     builder added nothing. Go to review; it is not an escalation.
-  - A conflict rework: the builder merges origin/develop into the job
-    branch (`git merge --no-commit`, never a rebase, never a push) and leaves
-    the merge uncommitted; `F commit` records it as the round's merge commit.
-    During the merge it stages the builder's conflict resolutions itself (a
-    conflicted file left on disk is added, one the builder deleted is
-    removed), and it checks file names, the privacy scan and gitleaks only
-    for what the merge adds over develop. `F push` leaves out the commits
-    and lines that are already on develop, so develop's own content never
-    refuses the job. Never merge, rebase or push yourself.
+  - A conflict rework: the builder merges the base (`origin/develop` for
+    NOUS) into the job branch (`git merge --no-commit`, never a rebase, never
+    a push) and leaves the merge uncommitted; `F commit` records it as the
+    round's merge commit. During the merge it stages the builder's conflict
+    resolutions itself (a conflicted file left on disk is added, one the
+    builder deleted is removed), and it checks file names, the privacy scan
+    and gitleaks only for what the merge adds over the base. `F push` leaves
+    out the commits and lines that are already on the base, so the base's own
+    content never refuses the job. Never merge, rebase or push yourself.
 
   Then go to review.
 
 ### 4. Review round N
 
 ```bash
-~/.claude/factory/bin/factory diffbase <id>    # Base SHA for this round (merge-base with fresh origin/develop)
+~/.claude/factory/bin/factory diffbase <id>    # Base SHA for this round (merge-base with the fresh base)
 ~/.claude/factory/bin/factory lenses <id>      # {"lenses": [...], "ui_files": [...], "xmodel": ..., "verify": {...}}
 ~/.claude/factory/bin/factory head <id>        # HEAD sha for this round
 ~/.claude/factory/bin/factory set <id> phase=review round=<N> lenses:<N>=<lenses, comma-separated>
 ```
 
-Run `diffbase` first: after develop is merged into the branch, the old base
-would show develop's commits as part of the change, to `lenses` and to every
+Run `diffbase` first: after the base branch is merged into the branch, the old
+base would show its commits as part of the change, to `lenses` and to every
 reviewer. It prints one 40-hex line and records it as `base_sha`; exit 5 means
 the fetch failed: run it again later. Record exactly the lenses `F lenses`
-printed: `set` refuses a list without `code,security`, without `ui,ux`
-when rendered frontend source changed, and without `verify` when the job's
-pinned plan needs it in gate mode.
+printed (never `ui` and `ux` for a profile without `ui_path`, never `verify`
+when its `features.verify` is off): `set` refuses a list without
+`code,security`, without `ui,ux` when rendered frontend source changed, and
+without `verify` when the job's pinned plan needs it in gate mode.
 
 Then decide the verify lens of the round, in every mode:
 
@@ -491,7 +528,7 @@ Job id: <id>
 Worktree: <worktree>
 Branch: factory/<id>
 Round: <N>
-Base ref: origin/develop
+Base ref: <base from job.json>
 Head: <head sha>
 Base SHA: <the line F diffbase printed>
 Port: <port+1 for ui, port+2 for ux; omit for code and security>
@@ -542,7 +579,7 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 |---|---|
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7) |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
 
@@ -553,7 +590,16 @@ SendMessage to builder-<id>:
 Round <N> review is in <folder>/round-<N>/. Address every finding in each
 VERDICT: CHANGES file (review-xmodel.md included), re-run validation, and
 rewrite build.md for round <N+1>. Answer each finding: fixed, or why not.
+The same findings as one list, deduplicated across lenses:
+<the output of `F findings <id> <N>`, verbatim>
 ```
+
+`F findings <id> <N>` (read-only) merges findings that two lenses made on
+the same file within three lines, keeps every lens that saw each one, and
+marks each `new` or with the round that first named its file. Paste its
+output into the message, so the builder fixes each defect once and answers
+it once. The review files stay the record; a finding the list marks
+`unplaced` has no path:line, so read it there.
 
 When the resumed builder returns, run the same gate as in step 3 before
 `F commit`: `~/.claude/factory/bin/factory-related-tests --check <id>`, in
@@ -570,7 +616,7 @@ does not reset it.
 
 If the builder can't be resumed (new session, agent gone), write
 `<folder>/rework-<N+1>.md` that names the round folder and lists each
-CHANGES finding verbatim, `F set <id> phase=build round=<N+1>`, and spawn a
+CHANGES finding verbatim (then `F findings <id> <N>`'s list), `F set <id> phase=build round=<N+1>`, and spawn a
 fresh `factory-builder` with the step-3 prompt. Take the findings only from
 the round's `review-*.md` files. In every mode, never list a `shadow-*.md`
 file (`shadow-verify.md` and any later one) or a shadow `VERIFY:` line in
@@ -598,7 +644,7 @@ Job id: <token from F canary>
 Worktree: <worktree from F canary>
 Branch: <head>
 Round: 1
-Base ref: origin/develop
+Base ref: <base from job.json>
 Head: <head>
 Base SHA: <base_sha>
 ```
@@ -622,7 +668,7 @@ Job id: <id>
 Worktree: <worktree>
 Branch: factory/<id>
 Final round: <N>
-Base ref: origin/develop
+Base ref: <base from job.json>
 Head: <F head <id>>
 Base SHA: <the line F diffbase printed>
 ```
@@ -768,6 +814,11 @@ head; then run the approver again on the current head, once. Read
    factory-escalated label (or answer in the factory chat: owner: <id>
    <answer>).` Leave Done to the merge loop. Every Linear
    comment the factory writes starts with `Factory`.
+   When decision.md has a `## Follow-ups` section, file each line as its own
+   Linear issue in the profile's team and project (search the open issues
+   first and skip one already filed), titled `[Follow-up] <problem>` with
+   the file:line, why it is not this change's, and the job's PR in the body.
+   Name the new issue ids in the PR comment. A follow-up never blocks the PR.
 
 6. Report: `Factory job <id>: draft PR #<n> <url>. Rounds: <N>. Hand to
    /nous-merge-loop when ready.`
@@ -900,6 +951,27 @@ also saves it as `answers-<k>.md`, the only place the approver takes an owner
 decision from. `F` refuses that to any Claude session; the loop resumes the
 job once it is active again.
 
+### Outside reviews
+
+A review of a factory job made outside its rounds (an independent review
+agent you or the owner started, `/code-review`, a Codex rescue pass, the
+owner's notes) is saved in the job folder as soon as it exists, never only
+in a session scratchpad, which a reboot clears:
+
+```bash
+~/.claude/factory/bin/factory external <id> <file> --source <name>
+```
+
+`<name>` says where it came from (`code-review`, `codex-rescue`,
+`independent`, `owner`). It copies the file to
+`<folder>/external/<UTC stamp>-<name>-<file name>`; a second save never
+overwrites the first. Brief any agent you start for such a review to write
+its report to a file and save it this way, then tell the user the saved
+path. The approver reads `external/` with the rounds' reviews. An outside
+review is not a lens: it changes no verdict, and a real defect it names
+goes to the builder through the next round's rework, like any other
+finding the approver holds real.
+
 ### Resuming a job
 
 `F show <id>`, reread the job folder, and continue from `phase`:
@@ -907,7 +979,7 @@ job once it is active again.
 | Phase | Continue at |
 |---|---|
 | `spec` | step 2; pass the newest `answers-*.md` as `Owner answers:` |
-| `build` | step 3, round from job.json; pass `rework-<round>.md` when it exists (after an escalation it may end with `## After the escalation`, the owner's answer); add the `Conflict:` line when it names a merge conflict with develop |
+| `build` | step 3, round from job.json; pass `rework-<round>.md` when it exists (after an escalation it may end with `## After the escalation`, the owner's answer); add the `Conflict:` line when it names a merge conflict with the base |
 | `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. |
 | `approve` | step 5, with a fresh `F diffbase` and `F head` (the approver reads any `answers-*.md`) |
 | `pushed` | step 6.3 |
@@ -916,7 +988,12 @@ job once it is active again.
 Before you resume a job that is already active, run `F claim <id>`; after an
 `F reopen` of a parked job, run `F claim <id>` too. Drive the job only on
 exit 0; exit 3 means another session drives it, or (mode `on`) there is no
-room now: report it and stop.
+room now: report it and stop. `F --read-only who <id>` names the holder
+(session, host, seconds since its last beat, seconds until the lease lapses)
+without taking the lease; put it in that report. When you stop driving a job
+that is still active (you hand it to another session, or end before it
+parks), run `F release <id>` so the next driver need not wait for the lease
+to lapse.
 
 Only resume a job with `"here": true` in `F show`; `F active` lists jobs homed
 on the other Mac under `elsewhere`, and they are driven there.
@@ -1003,11 +1080,14 @@ here or is an escalation.
    `resume` (step 5) on its home Mac, and a `[needs decision]` PR through
    the review loop. Exit 1: none. Exit 4 or 6: as in step 1. Then: Linear
    `list_issues` with team `Goodwiinz`, state
-   Backlog, then Todo (follow `cursor` until `hasNextPage` is false). The whole
+   Backlog, then Todo (follow `cursor` until `hasNextPage` is false). Each
+   issue belongs to one profile (`F profile --list`): an issue in the Linear
+   project of a non-NOUS profile (`linear.project`, for example `SWE Factory`)
+   is that profile's, and every other issue is NOUS's, as before. The whole
    backlog is eligible except issues that:
    - carry the label `factory-skip` (the user's opt-out) or
      `factory-escalated` (waiting for the owner);
-   - carry the label `Security`. The repo is public, so a PR for an unfixed
+   - carry the label `Security`. NOUS is public, so a PR for an unfixed
      vulnerability discloses it. Security fixes stay with the human;
    - have sub-issues, or bundle several findings in one issue ("Medium and low
      findings", "Remaining ... gaps"). They are too broad for one job;
@@ -1029,7 +1109,9 @@ here or is an escalation.
    id that passes step 6, and a job it starts or resumes ends the call. When
    no id of a window gets that far, take the next window; after the last
    window, step 8.
-5. **Git-side check.** `F claimable <the window's ids>` prints `{"cap_left",
+5. **Git-side check.** `F claimable <the window's ids>` (for the ids of a
+   non-NOUS profile's project, `F --repo NAME claimable <those ids>`: one call
+   per profile in the window, then read the outputs together) prints `{"cap_left",
    "free", "resume", "elsewhere", "held", "taken"}`. `resume` maps an issue to
    its escalated POLICY or DEFECT job, homed here and not on hold: the owner
    removed `factory-escalated`, which means "answered, go on". `elsewhere`
@@ -1040,8 +1122,8 @@ here or is an escalation.
    - any `blockedBy` issue is not Done or Canceled;
    - the description says to wait for another PR or issue ("wait for",
      "after #", "blocked on") and that PR is not merged or that issue is not
-     Done. Check with `gh pr view <n> --repo goodwiins/NOUS-Research-Assistant
-     --json state`;
+     Done. Check with `gh pr view <n> --repo <gh_repo from F profile>
+     --json state` (`goodwiins/NOUS-Research-Assistant` for NOUS);
    - it is assigned to someone other than the user, or it is In Progress.
 
    Comment once on a skipped issue with the reason, unless an identical
@@ -1050,7 +1132,7 @@ here or is an escalation.
    - **A `resume` id.** Run `F answers <job>`. It collects the owner's answers
      given after the question: Linear comments that start with `Owner:`, and
      PR comments that start with `Owner:` written by the repo owner's account
-     (the repo is public), after posting this Mac's accepted owner answers
+     (NOUS is public), after posting this Mac's accepted owner answers
      from chat to Linear (`chat` in its output). Never read comments for
      answers yourself.
      - exit 0: it wrote `<folder>/answers.md` (`## The factory asked`: the
@@ -1120,7 +1202,8 @@ here or is an escalation.
      unreachable): print `Factory paused: <message>` and wake in 1800
      seconds; the next pass finds the same `resume` id and runs it again.
    - **A `free` id.** Steps 1 to 7 of `## Steps`, with the issue title plus the full
-     description as the request. `F init ... --linear GOO-n` exit 1,
+     description as the request. For an issue of a non-NOUS profile's project,
+     `F init "<request>" --linear GOO-n --repo NAME`. `F init ... --linear GOO-n` exit 1,
      whatever the text: start nothing, print `Factory paused: <message>` and
      stop the pass. Never add `--parallel`. (In parallel mode `on` the text
      is `INIT: REFUSED <reason>`; otherwise it is `unfinished job(s) ...`: a
@@ -1141,6 +1224,16 @@ here or is an escalation.
    Stop after the job reaches `pr-open`, `escalated` or `blocked`.
 8. **Nothing eligible** in any window → print `Factory idle: <n> checked,
    <n> labelled, <reasons>.` and stop.
+
+**Waiting on the human.** End every pass's output, whatever stopped it,
+with the digest `~/.claude/factory/bin/factory --read-only waiting` prints:
+its first line `WAITING ON HUMAN: <n>`, then one line per job that waits on
+a human (escalated, or a `[needs decision]` draft PR), with its id, issue,
+kind, where it waits and the question from decision.md. Print it verbatim
+and add nothing; with `WAITING ON HUMAN: 0` print only that line. Exit 4
+(Linear down) still prints this Mac's cached digest: print it with its
+`STALE` note. The digest only reads; it never notifies, so the
+notifications below still go out once, when a job parks.
 
 Unattended differences from the steps above:
 
@@ -1173,16 +1266,26 @@ Unattended differences from the steps above:
 
 ## Job inventory and health
 
-- `F list`: every job with phase, round, PR and lease. Jobs parked as
-  waiting show as `blocked`, and `F show <id>` has their `waits_on`.
+- `F list`: every job, of every repo, with phase, round, PR and lease. Jobs
+  parked as waiting show as `blocked`, and `F show <id>` has their `waits_on`.
+- `F waiting`: one line per job that waits on a human, with its question
+  (the digest every `/swe-factory next` pass ends with). Read-only.
+- `F who <id>`: the job's lease holder and whether this session may drive
+  it. Read-only; never takes the lease.
+- `F external <id> <file> --source <name>`: keep an outside review in the
+  job folder's `external/` (Outside reviews, above).
 - `F parallel`: this Mac's parallel mode and slots (the owner sets it from
   their own terminal). `F slot` answers whether this session may wake,
   start or resume a job now; `F doctor` and `F stats` have a `parallel`
   block when the mode is not `off`.
+- `F findings <id> <N>`: the round's CHANGES findings as one deduplicated
+  list for the builder, each marked new or with the round that first named
+  its file. Read-only.
 - `F cap <id> <N>`: at the round cap, extend once, record a cross-model
   dissent, or escalate (step 4, Rework).
 - `F stats`: per lens, how many reviews passed or asked for changes, how many
   canaries each lens caught, and how often the cross-model lens was skipped.
-  Use it to answer "are the reviewers any good".
+  Use it to answer "are the reviewers any good". `F --repo NAME stats` for
+  another repo.
 - `F gc`: what cleanup would remove (dry run); the watchdog runs it with
-  `--apply`.
+  `--apply`. `F --repo NAME gc` for another repo.
