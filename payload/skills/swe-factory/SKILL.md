@@ -1225,6 +1225,16 @@ here or is an escalation.
 8. **Nothing eligible** in any window → print `Factory idle: <n> checked,
    <n> labelled, <reasons>.` and stop.
 
+**Waiting on the human.** End every pass's output, whatever stopped it,
+with the digest `~/.claude/factory/bin/factory --read-only waiting` prints:
+its first line `WAITING ON HUMAN: <n>`, then one line per job that waits on
+a human (escalated, or a `[needs decision]` draft PR), with its id, issue,
+kind, where it waits and the question from decision.md. Print it verbatim
+and add nothing; with `WAITING ON HUMAN: 0` print only that line. Exit 4
+(Linear down) still prints this Mac's cached digest: print it with its
+`STALE` note. The digest only reads; it never notifies, so the
+notifications below still go out once, when a job parks.
+
 Unattended differences from the steps above:
 
 - A spec-stage question (2b) parks the job in a minute or two; the next wakeup
@@ -1258,6 +1268,12 @@ Unattended differences from the steps above:
 
 - `F list`: every job, of every repo, with phase, round, PR and lease. Jobs
   parked as waiting show as `blocked`, and `F show <id>` has their `waits_on`.
+- `F waiting`: one line per job that waits on a human, with its question
+  (the digest every `/swe-factory next` pass ends with). Read-only.
+- `F who <id>`: the job's lease holder and whether this session may drive
+  it. Read-only; never takes the lease.
+- `F external <id> <file> --source <name>`: keep an outside review in the
+  job folder's `external/` (Outside reviews, above).
 - `F parallel`: this Mac's parallel mode and slots (the owner sets it from
   their own terminal). `F slot` answers whether this session may wake,
   start or resume a job now; `F doctor` and `F stats` have a `parallel`

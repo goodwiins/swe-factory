@@ -29,6 +29,8 @@ Commands:
                                   and `pr_review_doc_matches` (the Linear
                                   pr-review document is for the CHANGES head)
   list                            all jobs with phase and lease
+  waiting                         one line per job waiting on a human (escalated,
+                                  or a [needs decision] PR), with its question
   active                          the unfinished job to drive, as JSON
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its
@@ -1133,7 +1135,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile", "findings", "who")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "who", "waiting")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -16243,6 +16245,50 @@ def waits_on_owner(d: dict) -> bool:
     return d.get("phase") == "pr-open" and decision_verdict(d).startswith("ESCALATE")
 
 
+def human_question(d: dict, width: int = 160) -> str:
+    """The first line of decision.md's `## For the human`, one line, cut to
+    `width`, with how many more numbered questions follow; else where to
+    read it."""
+    dec = JOBS / d["id"] / "decision.md"
+    try:
+        text = dec.read_text() if dec.exists() else ""
+    except OSError:
+        text = ""
+    body = section(text, "For the human") or ""
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    if not lines:
+        url = ((d.get("docs") or {}).get("decision") or {}).get("url")
+        return f"(no question on this Mac: {url or 'F show ' + d['id']})"
+    first = re.sub(r"\s+", " ", re.sub(r"^\d+[.)]\s*", "", lines[0]))
+    first = first if len(first) <= width else first[:width - 3].rstrip() + "..."
+    more = sum(1 for ln in lines[1:] if re.match(r"\d+[.)]\s", ln))
+    return first + (f" (+{more} more)" if more else "")
+
+
+def cmd_waiting() -> None:
+    """F waiting: one line per job that waits on a human, with its question,
+    for `/swe-factory next` and the status line. A job waits on a human when
+    it is escalated (any kind: POLICY and DEFECT wait for the owner's
+    answer, SENSITIVE for the owner's own work) or is a [needs decision]
+    draft PR (waits_on_owner). Read-only; Linear down: this Mac's cache,
+    exit 4."""
+    try:
+        shared, stale = STORE.list(), None
+        jobs = sorted((merge(x, read_local(x["id"])) for x in shared), key=lambda d: d["id"])
+    except StoreError as e:
+        jobs, stale = cached_jobs(), str(e)
+    waiting = [d for d in jobs if d.get("phase") == "escalated" or waits_on_owner(d)]
+    print(f"WAITING ON HUMAN: {len(waiting)}" + (f" (STALE, offline: {stale})" if stale else ""))
+    for d in waiting:
+        kind = escalation_kind(d) or "?"
+        where = (f"PR #{d['pr']}" if d.get("phase") == "pr-open" and d.get("pr")
+                 else f"escalated at {d.get('escalated_stage') or '?'}")
+        tag = f" {d['linear']}" if d.get("linear") else ""
+        print(f"{d['id']}{tag} {kind} {where}: {human_question(d)}")
+    if stale:
+        sys.exit(4)
+
+
 def chat_ref(body: str) -> str | None:
     """The `ref` on the last line of a comment `answers` posted, else None."""
     lines = body.strip().splitlines()
@@ -17008,6 +17054,7 @@ def dispatch(a: list) -> None:
     elif c == "doctor": cmd_doctor()
     elif c == "publish" and rest: cmd_publish(rest[0])
     elif c == "list": cmd_list()
+    elif c == "waiting" and not rest: cmd_waiting()
     elif c == "active": cmd_active(rest)
     elif c == "slot": cmd_slot(rest)
     elif c == "claim" and rest: cmd_claim(rest[0])

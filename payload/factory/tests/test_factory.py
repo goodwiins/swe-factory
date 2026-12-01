@@ -901,6 +901,27 @@ def test_adopt_refuses_unpushed_or_moved_branch(jobs, tmp_path, monkeypatch):
     assert F.load("j")["home"] == "mbp"
 
 
+def test_waiting_lists_each_job_that_waits_on_a_human_with_its_question(jobs, capsys):
+    make_job(jobs, "a-policy", linear="GOO-1", phase="escalated", kind="POLICY", escalated_stage="spec")
+    (jobs / "a-policy" / "decision.md").write_text(
+        "ESCALATE\nKIND: POLICY\nHEAD: x\n\n## Why\nw\n\n## For the human\n"
+        "1. **Delete the   dead job?** (a) yes\n2. Keep the lint image?\n")
+    make_job(jobs, "b-pr", phase="pr-open", pr=7, kind="POLICY",
+             decision={"verdict": "ESCALATE"})
+    make_job(jobs, "c-sens", phase="escalated", kind="SENSITIVE", escalated_stage="build")
+    make_job(jobs, "d-open", phase="pr-open", pr=8, decision={"verdict": "APPROVE"})
+    make_job(jobs, "e-build", phase="build")
+    assert call(F.cmd_waiting) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "WAITING ON HUMAN: 3"
+    assert lines[1] == "a-policy GOO-1 POLICY escalated at spec: **Delete the dead job?** (a) yes (+1 more)"
+    assert lines[2] == "b-pr GOO-1 POLICY PR #7: (no question on this Mac: F show b-pr)"
+    assert lines[3].startswith("c-sens GOO-1 SENSITIVE escalated at build: ")
+    assert "waiting" in F.RO_COMMANDS
+    F.STORE.offline = True
+    assert call(F.cmd_waiting) == 4
+
+
 def test_offline_gates_refuse_and_show_uses_cache(jobs, monkeypatch, capsys):
     make_job(jobs, "j", phase="pr-open", pr=5)
     F.load("j")  # fills this Mac's cache
