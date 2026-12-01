@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, links, paths, sources
-from .readers import budget, health, jobs, parallel, verifier
+from .readers import budget, health, jobs, parallel, profiles, verifier
 from .runner import Runner
 
 PKG_DIR = Path(__file__).resolve().parent
@@ -102,7 +102,7 @@ class App:
             if job is None:
                 return 404, {"error": "no such job"}
             detail = jobs.job_detail(self.root, job)
-            detail["row"] = links.add(detail["row"])
+            detail["row"] = links.add(detail["row"], profiles.read(self.root))
             return 200, detail
         m = _ARTIFACT.match(path)
         if m:
@@ -120,9 +120,10 @@ class App:
         res = self.runner.get("list", refresh)
         data = res.get("data") if res.get("status") == "answer" else None
         live_rows = data.get("rows") if isinstance(data, dict) else None
+        repos = profiles.read(self.root)
         return {
             "rows": [
-                links.add(r) for r in sources.jobs_rows(self.root, live_rows=live_rows)
+                links.add(r, repos) for r in sources.jobs_rows(self.root, live_rows=live_rows)
             ],
             "now": time.time(),
             "source": "cache" if live_rows is None else "live",
