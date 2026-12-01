@@ -227,6 +227,129 @@ def deny(why: str, hint: str = PR_HINT) -> Reason:
     return r
 
 
+# ------------------------------------------------------- base branches --
+# Repo profiles (phase 2): every repo the factory builds on has
+# ~/.claude/factory/repos/<name>.json with its GitHub repo and base branch.
+# A base branch changes only through a reviewed PR (gh pr merge), never by
+# a push or a gh api ref, contents or merge write. NOUS is built in, so its
+# develop stays protected without any profile file. A profile file that
+# cannot be read protects the usual base names in every repo instead (fail
+# closed): the guard cannot tell which repo it was for.
+BUILTIN_BASES = {"goodwiinz/nous-research-assistant": {"develop"},
+                 "goodwiins/nous-research-assistant": {"develop"}}
+COMMON_BASES = {"main", "master", "develop", "trunk"}
+BASE_HINT = ("a repo's base branch changes only through a reviewed PR (the factory's "
+             "F pr-create, then gh pr merge); never push or write to it directly.")
+GH_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+
+
+def profile_bases() -> tuple[dict, bool]:
+    """({lower-case owner/name: {base, ...}}, broken). The built-in NOUS
+    entry is always there; `broken` when a profile file exists that the
+    guard cannot read or check."""
+    bases = {k: set(v) for k, v in BUILTIN_BASES.items()}
+    broken = False
+    try:
+        files = sorted((FACTORY / "repos").glob("*.json"))   # FACTORY at call time (tests patch it)
+    except OSError:
+        return bases, True
+    for f in files:
+        try:
+            prof = json.loads(f.read_text())
+            slug, base = prof["gh_repo"], prof["base"]
+            owner = prof.get("gh_owner") or slug.split("/")[0]
+            if not (isinstance(slug, str) and GH_SLUG.fullmatch(slug) and isinstance(base, str)
+                    and base and isinstance(owner, str)):
+                raise ValueError("bad gh_repo or base")
+        except Exception:
+            broken = True
+            continue
+        for s in (slug, f"{owner}/{slug.split('/', 1)[1]}"):
+            bases.setdefault(s.lower(), set()).add(re.sub(r"^refs/heads/", "", base))
+    return bases, broken
+
+
+def github_slug(url: str) -> str | None:
+    """'owner/name' (lower case) of a GitHub remote URL; '' for a remote
+    that is not on GitHub; None when the URL cannot be read."""
+    url = url.strip()
+    if not url or unreadable(url):
+        return None
+    m = re.match(r"^(?:(?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/|"
+                 r"(?:[^@/]+@)?github\.com:)([^/]+/[^/]+?)(?:\.git)?/?$", url, re.I)
+    if m:
+        return m.group(1).lower() if GH_SLUG.fullmatch(m.group(1)) else None
+    if re.search(r"github\.com", url, re.I):
+        return None   # a GitHub URL in a form the guard does not read
+    return ""
+
+
+def remote_slug(remote: str | None, cwd: str | None) -> str | None:
+    """The GitHub repo a `git push` to `remote` reaches, from `cwd`. A URL
+    is read as given; a remote name through its push URL (insteadOf and
+    pushurl applied). None when it cannot be told."""
+    if remote is None or unreadable(remote):
+        return None
+    if re.match(r"^(?:[a-z]+://|[^/@]+@[^:]+:)", remote) or "/" in remote:
+        return github_slug(remote)
+    try:
+        r = subprocess.run(["git", "remote", "get-url", "--push", remote], cwd=cwd or None,
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    return github_slug(r.stdout) if r.returncode == 0 else None
+
+
+def _git_out(cwd: str, *args: str) -> str | None:
+    """stdout of a read-only git call in `cwd`, None when it fails."""
+    try:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def push_target(cwd: str | None) -> tuple[str | None, str | None]:
+    """(remote, branch) a bare `git push` sends the current branch to
+    (@{push}); (None, None) when git cannot say."""
+    if not cwd:
+        return None, None
+    out = _git_out(cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{push}")
+    br = current_branch(cwd)
+    remote = None
+    if br:
+        remote = (_git_out(cwd, "config", "--get", f"branch.{br}.pushRemote")
+                  or _git_out(cwd, "config", "--get", "remote.pushDefault")
+                  or _git_out(cwd, "config", "--get", f"branch.{br}.remote"))
+    if not out or not remote or not out.startswith(remote + "/"):
+        return None, None
+    return remote, out[len(remote) + 1:]
+
+
+def base_reason(what: str, slug, branch: str | None) -> Reason | None:
+    """Deny a write to a profiled repo's base branch. `slug` is the repo
+    ('owner/name'; '' not on GitHub; None unknown), or a function that
+    returns it, called only when the branch has a base branch's name."""
+    if not branch:
+        return None
+    branch = re.sub(r"^refs/heads/", "", branch)
+    bases, broken = profile_bases()
+    names = set().union(*bases.values()) | (COMMON_BASES if broken else set())
+    if branch not in names:
+        return None
+    if callable(slug):
+        slug = slug()
+    if slug is None:
+        return deny(f"{what} to {branch}, a protected base branch name, in a repository "
+                    "the guard cannot tell", BASE_HINT)
+    if branch in bases.get(slug.lower(), ()):
+        return deny(f"{what} to {branch}, the base branch of {slug}", BASE_HINT)
+    if broken and branch in COMMON_BASES:
+        return deny(f"{what} to {branch}: a repo profile in {FACTORY / 'repos'} cannot be read, so "
+                    "every usual base branch name is protected", BASE_HINT)
+    return None
+
+
 def owner_prefixed(text: str) -> bool:
     """Does the text start like an owner's answer, `Owner:`, under any markup:
     whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
@@ -592,13 +715,29 @@ def field(fields: list[str], name: str) -> list[str]:
             re.sub(r"\[\]$", "", f.split("=", 1)[0]) == name]
 
 
-def branch_reason(what: str, br: str | None, branches) -> Reason | None:
+def branch_reason(what: str, br: str | None, branches, slug: str | None = "") -> Reason | None:
+    """`slug`: the repo a ref, contents or merge write goes to (None: the
+    guard cannot tell), for the base-branch check; '' skips that check (a
+    PR's head branch)."""
     if br is None or unreadable(br):
         return deny(f"gh api {what} whose branch the guard cannot read")
     br = re.sub(r"^refs/heads/", "", br.split(":")[-1])
     if br.startswith("factory/") or br in branches:
         return deny(f"gh api {what} on factory branch {br}")
+    if slug != "":
+        return base_reason(f"gh api {what}", slug, br)
     return None
+
+
+def api_slug(named: str, cur: str | None) -> str | None:
+    """The repo of a `repos/<owner>/<repo>/...` endpoint; the placeholders
+    ({owner}/{repo}) are the cwd's origin, as gh reads them."""
+    m = re.match(r"^repos/([^/]+/[^/]+)/", named)
+    if not m:
+        return None
+    if m.group(1) == "x/x":
+        return remote_slug("origin", cur)
+    return m.group(1).lower() if GH_SLUG.fullmatch(m.group(1)) else None
 
 
 def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = None,
@@ -659,13 +798,14 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
         if ref is not None and not ref.startswith(("heads/", "refs/heads/")):
             return None if ref.startswith(("tags/", "refs/tags/")) else deny(
                 f"gh api write to {path}: not a branch the guard can read")
-        return branch_reason("ref write", ref and re.sub(r"^(?:refs/)?heads/", "", ref), branches)
+        return branch_reason("ref write", ref and re.sub(r"^(?:refs/)?heads/", "", ref), branches,
+                             api_slug(named, cur))
     if re.match(r"^repos/[^/]+/[^/]+/contents/", named):
         return branch_reason("contents write", (field(fields, "branch") or [None])[-1]
-                             if not inp else None, branches)
+                             if not inp else None, branches, api_slug(named, cur))
     if re.match(r"^repos/[^/]+/[^/]+/merges$", named):
         return branch_reason("merge into a branch", (field(fields, "base") or [None])[-1]
-                             if not inp else None, branches)
+                             if not inp else None, branches, api_slug(named, cur))
     return deny(f"gh api write to {path}: not an endpoint the guard allows; use the "
                 "factory helper or gh pr/issue commands")
 
@@ -959,11 +1099,20 @@ def push_verdict(args: list[str], cur: str | None, branches,
             continue
         if a in ("--all", "--mirror", "--branches"):
             return deny(f"git push {a}: it pushes every branch, factory ones too", PUSH_HINT)
-        if a in ("--repo", "-o", "--push-option", "--receive-pack", "--exec"):
+        if a == "--repo" or a.startswith("--repo="):
+            # The remote it names would escape the base-branch check below.
+            return deny("git push --repo: name the remote as the first argument", PUSH_HINT)
+        if a in ("-o", "--push-option", "--receive-pack", "--exec"):
             skip = True
         elif not a.startswith("-"):
             pos.append(a)
     here = None  # the current branch, read once
+    slugs: dict = {}
+
+    def slug_of(remote: str | None) -> str | None:  # the GitHub repo of a remote, once
+        if remote not in slugs:
+            slugs[remote] = remote_slug(remote, cur)
+        return slugs[remote]
 
     def current() -> str:
         nonlocal here
@@ -1002,6 +1151,18 @@ def push_verdict(args: list[str], cur: str | None, branches,
             why = head()
             if why:
                 return why
+            # No refspec: the current branch goes to its push target (@{push});
+            # both names are checked, and an unknown target is the remote's
+            # branch of the same name. `--tags` alone pushes no branch.
+            if "--tags" in args:
+                continue
+            remote, target = push_target(cur)
+            if pos:
+                remote = pos[0]
+            for br in sorted({current(), target or current()}):
+                why = base_reason("git push", lambda r=remote: slug_of(r), br)
+                if why:
+                    return why
             continue
         spec = spec.lstrip("+")
         if "*" in spec:
@@ -1016,6 +1177,13 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 return why
         if src not in ("HEAD", "@", "") and factory_ref(src):
             return deny(f"git push from factory branch {src}", PUSH_HINT)
+        # A profiled repo's base branch, a deletion (`:develop`) included.
+        to = dst if dst not in ("HEAD", "@", "") else (
+            src if src not in ("HEAD", "@", "") else current())
+        if not (to.startswith("refs/") and not to.startswith("refs/heads/")):
+            why = base_reason("git push", lambda: slug_of(pos[0]), to)
+            if why:
+                return why
         if dst in ("HEAD", "@", ""):
             continue
         if dst.startswith("refs/") and not dst.startswith("refs/heads/"):
