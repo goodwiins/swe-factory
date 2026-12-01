@@ -1,5 +1,5 @@
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1144,7 +1144,7 @@
     {
       "src": "ui/README.md",
       "dst": ".claude/factory/ui/README.md",
-      "sha256": "198b9e91a19f5b8b88dbe84cdc7326906b3cce1bc3b1c659cb5dbcc2e5fc7073",
+      "sha256": "b7a09d8c826f22b2da40443f49d5b7f7d445f0a058ce87141b449e3fddc296d6",
       "mode": 420
     },
     {
@@ -1168,7 +1168,7 @@
     {
       "src": "ui/factory_ui/config.py",
       "dst": ".claude/factory/ui/factory_ui/config.py",
-      "sha256": "1ae786bb978fdefcd01c995e66236604fac6de80d2c444c12614c6815075093f",
+      "sha256": "0297e5c5ed28083526131dae4b18ce4ef340a0421b0dc66a6531df41e1eb31de",
       "mode": 420
     },
     {
@@ -1193,6 +1193,12 @@
       "src": "ui/factory_ui/readers/budget.py",
       "dst": ".claude/factory/ui/factory_ui/readers/budget.py",
       "sha256": "6c1665878a720e429d15b2a3c5070b743fc85bd2e97117a1bbb5192cc1725fd1",
+      "mode": 420
+    },
+    {
+      "src": "ui/factory_ui/readers/checks.py",
+      "dst": ".claude/factory/ui/factory_ui/readers/checks.py",
+      "sha256": "ce5a39ba083f612e3ac38f223ce3916dae673b96b2c7d87c22c3b2a3c1d5c964",
       "mode": 420
     },
     {
@@ -1222,7 +1228,7 @@
     {
       "src": "ui/factory_ui/readers/profiles.py",
       "dst": ".claude/factory/ui/factory_ui/readers/profiles.py",
-      "sha256": "ecd925e2e29a1fd5501e25640ae5e118f669f456d1cec79ae28a66d8ddcbe542",
+      "sha256": "c1cb0350f23258a30a2743117b762aa6a4ead52e0a97f4eebf9d10df99448e30",
       "mode": 420
     },
     {
@@ -1246,13 +1252,13 @@
     {
       "src": "ui/factory_ui/runner.py",
       "dst": ".claude/factory/ui/factory_ui/runner.py",
-      "sha256": "22dcba43e64fa87ded3e249754e60697c47694df0a4ae33231558d0568593354",
+      "sha256": "5a209f2c179a4a2d9a8dd04b6263b2cf566d9cb3691d13e41e5826e95668fac3",
       "mode": 420
     },
     {
       "src": "ui/factory_ui/server.py",
       "dst": ".claude/factory/ui/factory_ui/server.py",
-      "sha256": "09c102f452aa5bf706e91d019ce972e094a2309b15df724c3cfafedcd5842a5e",
+      "sha256": "4f69a8c4862dcad03347cfe97fb87487bf3fa13df5eea23031b95e8df0fa4d5b",
       "mode": 420
     },
     {
@@ -1270,13 +1276,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "37d43791fb033764cc543b483339c62593d0db67791965520a931989ed98ca3d",
+      "sha256": "76194f006d8972831b4748ce1c079c7af7d810c94afce439eaa681e3b0dca6e8",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "1879368c7655030a2c443c907ee91180cd7e34d3c7dada7cfab3ec65cbf07051",
+      "sha256": "a2fcf7ef4691f89cbe9ddea52b7f70dd39a96ca2cbe2366208549c81ddbe8f92",
       "mode": 420
     },
     {

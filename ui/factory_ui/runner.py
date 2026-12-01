@@ -1,9 +1,11 @@
-"""The only module that starts a process: three fixed helper commands.
+"""The only module that starts a process: three fixed helper commands, and
+one fixed `gh pr list` read per repo for the PR checks.
 
-Each runs under the helper's `--read-only` flag, which refuses every write
-(see README.md, "Allowlist"). The command name comes from the server's
-route table, never from request text, and run() refuses any other name
-before it spawns anything.
+Each helper command runs under the helper's `--read-only` flag, which
+refuses every write (see README.md, "Allowlist"). The command name comes
+from the server's route table, never from request text, and run() refuses
+any other name before it spawns anything. The gh read takes only a repo
+slug that matched readers.profiles' owner/repo pattern.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import IO, Any
 
 from . import config
 from .cache import CommandCache
-from .readers import live, loads
+from .readers import checks, live, loads, profiles
 
 # The arguments after the helper's path. Every one starts with --read-only:
 # the helper then refuses any write, so a command that would change state
@@ -103,6 +105,41 @@ def run(
     env = child_env(name, session_id)
     if timeout is None:
         timeout = config.COMMANDS[name].timeout
+    out, text = _spawn(argv, env, timeout, "the helper")
+    if out["status"] == "timeout" or out["exit"] is None or out["error"]:
+        return out
+    if out["exit"] == 6:
+        # A helper crash prints its traceback to stderr and often nothing,
+        # or half an answer, on stdout: it is a helper bug whatever stdout
+        # holds.
+        out["status"] = "helper bug"
+        return out
+    if text is None:
+        out["error"] = "output larger than 1 MB"
+        return out
+    if name == "list" and out["exit"] not in ANSWER_EXITS[name]:
+        # Offline (exit 4) the helper says why on its first stdout line,
+        # `STALE (offline: <reason>); ...`; the cache it prints after it is
+        # read from the files by the server instead.
+        out["error"] = live.stale_reason(text)
+        return out
+    try:
+        data = _parse(name, text)
+    except ValueError as e:
+        out["error"] = str(e)
+        return out
+    out["data"] = data
+    out["status"] = _status(name, out["exit"])
+    return out
+
+
+def _spawn(
+    argv: tuple[str, ...], env: dict[str, str], timeout: float, what: str
+) -> tuple[dict[str, Any], str | None]:
+    """Start `argv` with no shell, no stdin and `env`, in its own process
+    group, and wait at most `timeout` s. Returns the outcome (status
+    "timeout" or "error" so far, exit, stderr, error) and stdout's text,
+    None when it went over the cap."""
     out: dict[str, Any] = {
         "status": "error",
         "exit": None,
@@ -124,8 +161,8 @@ def run(
             start_new_session=True,
         )
     except OSError as e:
-        out["error"] = f"could not start the helper: {e.strerror or type(e).__name__}"
-        return out
+        out["error"] = f"could not start {what}: {e.strerror or type(e).__name__}"
+        return out, None
     assert proc.stdout is not None and proc.stderr is not None
     stdout = _Drain(
         proc.stdout, config.STDOUT_CAP, lambda: _signal(proc, signal.SIGTERM)
@@ -138,32 +175,51 @@ def run(
         _finish(proc, stdout, stderr)
         out["status"] = "timeout"
         out["error"] = f"no answer within {timeout:g} s"
-        return out
+        return out, None
     _finish(proc, stdout, stderr)
     out["exit"] = proc.returncode
     out["stderr"] = stderr.text()[: config.STDERR_CAP]
-    if proc.returncode == 6:
-        # A helper crash prints its traceback to stderr and often nothing,
-        # or half an answer, on stdout: it is a helper bug whatever stdout
-        # holds.
-        out["status"] = "helper bug"
+    return out, None if stdout.over else stdout.text()
+
+
+# gh's environment on top of the helper's: no prompt, no update check, no
+# colour, so it never waits on a terminal or writes its state file.
+GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GH_SPINNER_DISABLED": "1"}
+GH_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
+
+
+def gh_argv(gh: str, slug: str) -> tuple[str, ...]:
+    """The fixed read of one repo's open PRs and their checks."""
+    if not profiles.SLUG.fullmatch(slug):
+        raise ValueError(f"repo refused: {slug!r}")
+    return (
+        gh, "pr", "list", "--repo", slug, "--state", "open", "--limit", str(checks.PR_LIMIT),
+        "--json", "number,headRefOid,statusCheckRollup",
+    )
+
+
+def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
+    """The checks of `slug`'s open PRs: {"status", "exit", "data", "stderr",
+    "error"}; data is {pr number (str): summary} (readers.checks)."""
+    argv = gh_argv(gh, slug)
+    env = {k: os.environ[k] for k in CHILD_ENV_NAMES + GH_ENV_NAMES if k in os.environ}
+    env.update(GH_ENV)
+    out, text = _spawn(argv, env, timeout, "gh")
+    if out["status"] == "timeout" or out["exit"] is None or out["error"]:
         return out
-    if stdout.over:
+    if out["exit"] != 0:
+        first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
+        out["error"] = first[:200]
+        return out
+    if text is None:
         out["error"] = "output larger than 1 MB"
         return out
-    if name == "list" and proc.returncode not in ANSWER_EXITS[name]:
-        # Offline (exit 4) the helper says why on its first stdout line,
-        # `STALE (offline: <reason>); ...`; the cache it prints after it is
-        # read from the files by the server instead.
-        out["error"] = live.stale_reason(stdout.text())
-        return out
     try:
-        data = _parse(name, stdout.text())
+        out["data"] = checks.summarize(loads(text))
     except ValueError as e:
         out["error"] = str(e)
         return out
-    out["data"] = data
-    out["status"] = _status(name, proc.returncode)
+    out["status"] = "answer"
     return out
 
 
@@ -277,3 +333,48 @@ class Runner:
             return res
 
         return self._caches[name].get(produce, refresh)
+
+
+class Checks:
+    """Cached, rate-limited PR checks, one cache per repo slug. `gh` is
+    the gh binary; None turns the checks off (no gh on this Mac, tests)."""
+
+    def __init__(
+        self,
+        gh: str | None,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        policy: config.Policy | None = None,
+    ) -> None:
+        self.gh = gh
+        self._clock = clock
+        self._wall = wall
+        self._policy = policy or config.CHECKS
+        self._caches: dict[str, CommandCache] = {}
+        self._lock = threading.Lock()
+
+    def get(self, slugs: list[str], refresh: bool = False) -> dict[str, dict[str, Any]]:
+        """{slug: result} for each slug, the repos read in parallel."""
+        if self.gh is None:
+            return {}
+        gh = self.gh
+        out: dict[str, dict[str, Any]] = {}
+
+        def one(slug: str) -> None:
+            with self._lock:
+                cache = self._caches.get(slug)
+                if cache is None:
+                    cache = self._caches[slug] = CommandCache(self._policy, self._clock, self._wall)
+
+            def produce(launch: Callable[[], None]) -> dict[str, Any]:
+                launch()
+                return run_checks(gh, slug, self._policy.timeout)
+
+            out[slug] = cache.get(produce, refresh)
+
+        threads = [threading.Thread(target=one, args=(s,), daemon=True) for s in slugs if profiles.SLUG.fullmatch(s)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return out

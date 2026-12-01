@@ -15,7 +15,8 @@ from .. import paths
 from . import loads
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+# owner/repo; neither part starts with "-", and the repo is never "." or "..".
+SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A-Za-z0-9._][A-Za-z0-9._-]{0,99}$")
 # A job made before profiles names no repo: it is NOUS (the helper's job_repo).
 DEFAULT = "nous"
 
@@ -40,7 +41,7 @@ def read(root: Path) -> dict[str, str]:
         except ValueError:
             continue
         slug = doc.get("gh_repo") if isinstance(doc, dict) else None
-        if isinstance(slug, str) and _SLUG.fullmatch(slug) and doc.get("name", name) == name:
+        if isinstance(slug, str) and SLUG.fullmatch(slug) and doc.get("name", name) == name:
             out[name] = slug
     return out
 
