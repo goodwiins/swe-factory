@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import time
@@ -18,7 +19,7 @@ from typing import Any
 
 from . import config, links, paths, sources
 from .readers import budget, health, jobs, parallel, profiles, verifier
-from .runner import Runner
+from .runner import Checks, Runner
 
 PKG_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PKG_DIR.parent / "static"
@@ -68,12 +69,27 @@ def code_version(pkg: Path, static: Path) -> str:
     return h.hexdigest()[:12]
 
 
+def default_checks() -> Checks:
+    """The PR checks through this Mac's gh; off when gh is not installed."""
+    return Checks(shutil.which("gh"))
+
+
+# Phases whose PR is no longer open: their checks are not read.
+_DONE = ("merged", "closed", "abandoned")
+
+
+def _slug(row: dict[str, Any]) -> str | None:
+    url = row.get("repo_url")
+    return url[len("https://github.com/") :] if isinstance(url, str) and url.startswith("https://github.com/") else None
+
+
 class App:
     """Routes to views. Every view reads under `root` only."""
 
-    def __init__(self, root: Path, runner: Runner | None = None) -> None:
+    def __init__(self, root: Path, runner: Runner | None = None, checks: Checks | None = None) -> None:
         self.root = root
         self.runner = runner or Runner(root)
+        self.checks = checks or default_checks()
         self.static = _load_static()
         self.version = code_version(PKG_DIR, STATIC_DIR)
 
@@ -103,6 +119,7 @@ class App:
                 return 404, {"error": "no such job"}
             detail = jobs.job_detail(self.root, job)
             detail["row"] = links.add(detail["row"], profiles.read(self.root))
+            detail["checks_status"] = self.add_checks([detail["row"]], refresh)
             return 200, detail
         m = _ARTIFACT.match(path)
         if m:
@@ -121,15 +138,32 @@ class App:
         data = res.get("data") if res.get("status") == "answer" else None
         live_rows = data.get("rows") if isinstance(data, dict) else None
         repos = profiles.read(self.root)
+        rows = [links.add(r, repos) for r in sources.jobs_rows(self.root, live_rows=live_rows)]
+        checks_status = self.add_checks(rows, refresh)
         return {
-            "rows": [
-                links.add(r, repos) for r in sources.jobs_rows(self.root, live_rows=live_rows)
-            ],
+            "rows": rows,
+            "checks_status": checks_status,
             "now": time.time(),
             "source": "cache" if live_rows is None else "live",
             "skipped": data.get("skipped", 0) if live_rows is not None else 0,
             "command": _command(res),
         }
+
+    def add_checks(self, rows: list[dict[str, Any]], refresh: bool) -> dict[str, Any]:
+        """Put each open job PR's checks on its row (`checks`), read from
+        GitHub once a minute per repo at most. Returns {slug: {status,
+        error, as_of}} for the page's note; {} when gh is off."""
+        want = [r for r in rows if r.get("pr") and r.get("phase") not in _DONE and _slug(r)]
+        slugs = sorted({_slug(r) for r in want if _slug(r)})
+        if not slugs:
+            return {}
+        got = self.checks.get(slugs, refresh)
+        for r in want:
+            res = got.get(_slug(r) or "")
+            data = res.get("data") if res and res.get("status") == "answer" else None
+            if isinstance(data, dict):
+                r["checks"] = data.get(str(r["pr"]))
+        return {s: _command(res) for s, res in got.items()}
 
     def verifier(self) -> dict[str, Any]:
         mode, since = verifier.verify_mode(self.root)
@@ -294,6 +328,8 @@ class FactoryServer(ThreadingHTTPServer):
         super().__init__((config.HOST, port), Handler)
 
 
-def make_server(root: Path, port: int, runner: Runner | None = None) -> FactoryServer:
+def make_server(
+    root: Path, port: int, runner: Runner | None = None, checks: Checks | None = None
+) -> FactoryServer:
     """A server on 127.0.0.1:`port` over the factory dir `root`."""
-    return FactoryServer(port, App(root, runner))
+    return FactoryServer(port, App(root, runner, checks))
