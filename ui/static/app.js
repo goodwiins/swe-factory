@@ -156,6 +156,19 @@
     return r.linear ? extLink(r.linear_url, String(r.linear)) : "-";
   }
 
+  // The Claude Code sessions that drove the job, newest first: a link to
+  // each one's Remote Control page when known, else its short id.
+  function sessionLinks(list) {
+    const out = [];
+    list.slice(0, 3).forEach((s, i) => {
+      if (i) out.push(", ");
+      const label = "session " + s.short;
+      out.push(s.url ? extLink(s.url, label) : h("span", { title: "no Remote Control link known" }, label));
+    });
+    if (list.length > 3) out.push(" +" + (list.length - 3));
+    return out;
+  }
+
   function cachedLease(r) {
     return r.lease ? r.lease.host + ", beat " + fmtAge(r.lease_beat_age_s) + " ago" : null;
   }
@@ -433,6 +446,7 @@
       r.home ? "home " + r.home : null,
       r.age_s !== null && r.age_s !== undefined ? "started " + fmtAge(r.age_s) + " ago" : null,
       r.cache_age_s !== null && r.cache_age_s !== undefined ? "cache " + fmtAge(r.cache_age_s) + " old" : null,
+      r.sessions && r.sessions.length ? sessionLinks(r.sessions) : null,
     ].filter(Boolean);
     const out = [];
     items.forEach((x, i) => {
@@ -574,7 +588,7 @@
       "details",
       { class: "fold", open: Boolean(data.fieldsOpen) },
       h("summary", null, "job.json fields"),
-      h("p", { class: "note" }, "write_token, lease.session and docs are not shown."),
+      h("p", { class: "note" }, "write_token, lease.session, full session ids and docs are not shown."),
       h("h3", null, "This Mac's fields"),
       keyValues(d.summary.local),
       h("h3", null, "Cache (cache_at " + fmtTime(d.summary.cache_at) + ")"),

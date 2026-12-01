@@ -160,6 +160,23 @@ def test_job_header_reads_as_facts(running: Running, tmp_path: Path) -> None:
     assert "#42" in text
 
 
+def test_job_header_links_the_sessions_after_the_cache_age(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+    detail["row"]["sessions"] = [
+        {"short": "1079d46b", "url": "https://claude.ai/code/session_012ogwfWLgdmySPzzL6tEnqQ"},
+        {"short": "ba6a8460", "url": None},
+        {"short": "c0ffee00", "url": "javascript:alert(1)"},
+        {"short": "d00d0000", "url": None},
+    ]
+    out = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+    html, text = out["html"], out["text"]
+    assert text.index("old") < text.index("session 1079d46b")
+    assert ('<a href="https://claude.ai/code/session_012ogwfWLgdmySPzzL6tEnqQ" target="_blank" '
+            'rel="noopener noreferrer">session 1079d46b</a>') in html
+    assert "session ba6a8460" in text and "javascript:" not in html  # no link without https
+    assert "d00d0000" not in text and "+1" in text  # three shown, the rest counted
+
+
 def test_job_json_fields_are_folded(running: Running, tmp_path: Path) -> None:
     detail = running.get(f"/api/jobs/{ACTIVE}").json()
     html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]

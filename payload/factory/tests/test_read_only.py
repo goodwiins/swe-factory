@@ -396,6 +396,17 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         # mode off here (no parallel.mode in the fake home).
         assert got.pop("parallel")["mode"] == "off"
         new["stdout"] = json.dumps(got, indent=2) + "\n"
+    # A command that takes the lease now also notes the session on the job
+    # (`sessions`, which the UI links to); everything else is unchanged.
+    local = [v.get("cache") for k, v in new["tree"].items()
+             if k.endswith("/job.json") and isinstance(v, dict)]
+    # A printed job (times already replaced by N, so not JSON) loses the
+    # same block.
+    new["stdout"] = re.sub(r'\n  "sessions": \[\n.*?\n  \],', "", new["stdout"], flags=re.S)
+    for doc in [*new["docs"].values(), *local]:
+        if isinstance(doc, dict) and "sessions" in doc:
+            rows = doc.pop("sessions")
+            assert rows and all(isinstance(r.get("session"), str) and r.get("host") for r in rows), rows
     for k in old:
         assert old[k] == new[k], (k, old[k], new[k])
 

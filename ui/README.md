@@ -139,10 +139,19 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   that matches a closed pattern (a PR number of 1 to 9 digits, an id like
   `GOO-123`); the page links only `https://` URLs, in a new tab with
   `rel="noopener noreferrer"`. Anything else shows as text.
+- **Session links.** Next to the cache age, the job page links each Claude
+  Code session that drove the job (newest first, at most 3) to its Remote
+  Control page, `https://claude.ai/code/<session_...>`, which needs the
+  owner's sign-in (`readers/sessions.py`). The helper records the sessions
+  on the job (`sessions`) when they take the lease. For older jobs the lease
+  holder or the parallel log's short ids stand in. A session with no
+  recorded Remote Control id is looked up in `~/.claude/sessions/<pid>.json`
+  (only `sessionId` and `bridgeSessionId`; never the `.key` files), which
+  exists only while that session runs. Without a link the short id shows.
 - **Framing.** Every response carries `frame-ancestors 'none'` in its CSP
   and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
-  `~/.config/`. `write_token`, `lease.session` and `docs` are never shown;
+  `~/.config/`. `write_token`, `lease.session`, `sessions[].session` and `docs` are never shown;
   session ids show by their first 8 characters at most, and never more
   than half of the id. The helper's budget text fields are cleaned of the
   full session id and of file paths before they are shown. Environment values are

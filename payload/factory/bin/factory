@@ -2402,6 +2402,60 @@ def take_lease(d: dict, acquire: bool = False) -> None:
     d["lease"] = {"session": sid, "host": host(), "since": since or now(), "beat": now(),
                   "expires": now() + LEASE_STALE}
     d.setdefault("home", host())
+    note_session(d, sid)
+
+
+# Claude Code's per-process session files (<pid>.json): sessionId, and
+# bridgeSessionId while Remote Control is on. Only those two fields are read;
+# the .key files beside them never are.
+CLAUDE_SESSIONS = HOME / ".claude" / "sessions"
+SESSIONS_KEEP = 20  # sessions remembered per job, newest last
+RC_ID = re.compile(r"session_[A-Za-z0-9]{8,64}")
+_RC_CACHE: dict[str, str | None] = {}
+
+
+def remote_control_id(sid: str) -> str | None:
+    """The Remote Control id (session_...) of the live session `sid`, or None
+    when no session file on this Mac names it or Remote Control is off."""
+    if sid in _RC_CACHE:
+        return _RC_CACHE[sid]
+    found = None
+    try:
+        names = sorted(os.listdir(CLAUDE_SESSIONS))
+    except OSError:
+        names = []
+    for name in names:
+        if not re.fullmatch(r"\d{1,10}\.json", name):
+            continue
+        try:
+            with open(CLAUDE_SESSIONS / name, encoding="utf-8") as fh:
+                meta = json.loads(fh.read(65536))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict) and meta.get("sessionId") == sid:
+            rc = meta.get("bridgeSessionId")
+            found = rc if isinstance(rc, str) and RC_ID.fullmatch(rc) else None
+            break
+    _RC_CACHE[sid] = found
+    return found
+
+
+def note_session(d: dict, sid: str) -> None:
+    """Remember on the job each Claude Code session that drove it, with its
+    Remote Control id when it has one. The lease is cleared when the job
+    parks; this list stays, so the UI can link to the sessions afterwards.
+    Synthetic ids (anon-...) are not sessions and are left out."""
+    if sid.startswith("anon-"):
+        return
+    rows = [r for r in (d.get("sessions") or []) if isinstance(r, dict) and r.get("session")]
+    row = next((r for r in rows if r["session"] == sid), None)
+    if row is None:
+        row = {"session": sid, "host": host(), "since": now()}
+        rows.append(row)
+    rc = remote_control_id(sid)
+    if rc:
+        row["rc"] = rc
+    d["sessions"] = rows[-SESSIONS_KEEP:]
 
 
 def cmd_claim(job: str) -> None:
