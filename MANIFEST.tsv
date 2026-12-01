@@ -15,6 +15,7 @@ source	repo_path	action	reason
 ~/.claude/factory/VERIFIER-SPEC.draft.md	docs/VERIFIER-SPEC.draft.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/VERIFIER-SPEC.md	docs/VERIFIER-SPEC.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/VERIFIER-SPEC.v1.0.md	docs/VERIFIER-SPEC.v1.0.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/WAIT-WAKE.md	docs/WAIT-WAKE.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/bin/factory	factory/bin/factory	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/factory-bisect	factory/bin/factory-bisect	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/factory-edit-check	factory/bin/factory-edit-check	copy	code; clean (no home paths, emails, secrets)
@@ -246,3 +247,7 @@ source	repo_path	action	reason
 ~/.claude/factory/repos/nous.json	factory/repos/nous.json	copy	code; repo profile, added 2026-11-30 (phase 2; no secrets)
 ~/.claude/factory/repos/swe-factory.json	factory/repos/swe-factory.json	copy	code; repo profile, added 2026-11-30 (phase 2; no secrets)
 ~/.claude/factory/tests/test_repos.py	factory/tests/test_repos.py	copy	code; added 2026-11-30 (phase 2; synthetic test values only)
+~/.claude/factory/bin/factory-job-session	factory/bin/factory-job-session	copy	code; added 2026-12-01 (one session per job; no home paths, emails, secrets)
+~/.claude/factory/tests/test_job_session.py	factory/tests/test_job_session.py	copy	code; added 2026-12-01 (synthetic test values only)
+~/.claude/factory/job-sessions.json	-	exclude	factory-job-session runtime state
+~/.claude/factory/.job-sessions.lock	-	exclude	state file

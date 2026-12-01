@@ -84,7 +84,8 @@ def test_skill_text_contract():
                 "| 4 | Linear unreachable | stop the pass |", "run `F files <id>` again, at most twice"):
         assert row in s2b, row
     res = part(sf, "### Resuming a job", "## Autonomous mode")
-    assert "`F wake <id>`: exit 0 continue at `spec`" in res
+    assert "`F wake <id>`: exit 0 with `\"respec\": false`" in res
+    assert "exit 4 (parallel mode `on`: a holder still blocks it)" in res
     assert "Before you resume a job that is already active, run `F claim <id>`" in res
     auto = part(sf, "## Autonomous mode", "## Job inventory and health")
     assert "`F active [--slot K]`" in auto and "`F slot [--slot K]`" in auto
@@ -149,7 +150,7 @@ def test_step_6_text_contract():
     assert "`F reopen` exit 1 (refused): re-add" in auto
     s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
     assert "`job <id> has no current claim: run F files <id>`" in s2b
-    assert "(`comment` in the JSON)" in s2b
+    assert "(`comment` in the JSON, which ends with `To unblock: ...`)" in s2b
     assert "`OVERLAP:` line per job that also holds a file of this commit" in flat(sf)
     ml = flat(skill("nous-merge-loop").split("## Factory mode", 1)[1].split("## Ground rules", 1)[0])
     assert "with the PR number written out literally (see Ground rules)" in ml

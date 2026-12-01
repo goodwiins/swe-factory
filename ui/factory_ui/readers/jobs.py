@@ -113,7 +113,19 @@ def _row(job: str, doc: dict[str, Any] | None, readable: bool, now: float) -> di
         "verify_runs": _verify_entries(cache.get("verify_runs")),
         "verify_shadow": _verify_entries(cache.get("verify_shadow")),
         "verify_pre_respec": _pre_respec(cache.get("pre_respec")),
+        "waits_on": _waits_on(cache.get("waits_on")),
     }
+
+
+def _waits_on(value: Any) -> list[dict[str, str]]:
+    """The jobs a parked job waits on (parallel mode on): job id and kind,
+    strings only; anything else is dropped."""
+    out = []
+    for w in value if isinstance(value, list) else []:
+        if isinstance(w, dict) and isinstance(w.get("job"), str):
+            kind = w.get("kind")
+            out.append({"job": w["job"], "kind": kind if isinstance(kind, str) else ""})
+    return out
 
 
 def _pre_respec(value: Any) -> dict[str, dict[str, Any]]:

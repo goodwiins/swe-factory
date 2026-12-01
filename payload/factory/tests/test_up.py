@@ -58,7 +58,7 @@ class World:
     or "oserror". Every call is recorded in `calls`."""
 
     def __init__(self, agents=None, workspaces=None, down=False, parallel=None, gc_out="",
-                 chat_pending=None, answers=None):
+                 chat_pending=None, answers=None, job_sessions=None):
         self.agents = {k: dict(v) for k, v in (agents or {}).items()}
         self.workspaces = [dict(w) for w in (workspaces or [])]
         self.down = down
@@ -70,6 +70,9 @@ class World:
         # (exit, stdout[, stderr]) or "timeout".
         self.chat_pending = chat_pending if chat_pending is not None else (1, "")
         self.answers = {k: list(v) for k, v in (answers or {}).items()}
+        # The sessions of finished jobs (`factory-job-session close-finished`):
+        # (exit, stdout[, stderr]), "timeout" or "oserror"; silent by default.
+        self.job_sessions = job_sessions if job_sessions is not None else (0, "")
         self.calls: list[list[str]] = []
         self.timeouts: list = []
 
@@ -88,6 +91,14 @@ class World:
         self.timeouts.append(kw.get("timeout"))
         if argv[0] == "herdr":
             return self.herdr(argv[1:])
+        if argv[1].endswith("/factory-job-session"):
+            assert argv[2:] in (["close-finished"], ["close-finished", "--dry-run"]), argv
+            if self.job_sessions == "timeout":
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            if self.job_sessions == "oserror":
+                raise OSError("no such file")
+            rc, out, *err = self.job_sessions
+            return subprocess.CompletedProcess(argv, rc, out, err[0] if err else "")
         if argv[1].endswith("/factory") and argv[2:] == ["parallel"]:
             p = self.parallel
             if p == "timeout":
@@ -438,7 +449,10 @@ def test_mode_off_watchdog_is_todays(tmp_path, monkeypatch, capsys, mode, dry, n
     start, prompt), the same gc call, the same state file and, on a real run
     with no factory-2 agent, byte-equal log lines as factory-up.pre-parallel.
     Its only new calls are three reads: `factory parallel`, `herdr agent get
-    factory-2` and `factory chat-pending` (2026-11-30; nothing waits here).
+    factory-2` and `factory chat-pending` (2026-11-30; nothing waits here),
+    and `factory-job-session close-finished` (2026-12-01: the sessions of
+    finished jobs; `--dry-run` in a dry run; nothing is recorded here, so it
+    is silent).
     Its only new lines start with `factory-2:`: one decision line
     in a dry run, and one `left alone` line when a factory-2 agent exists.
     Both modules run on one fixed clock (run_up), so the state files are
@@ -461,7 +475,9 @@ def test_mode_off_watchdog_is_todays(tmp_path, monkeypatch, capsys, mode, dry, n
     assert sorted(map(tuple, new)) == sorted(
         [("herdr", "agent", "get", "factory-2"), (sys.executable, helper, "parallel"),
          # 2026-11-30: the owner's answers from chat (nothing waits here)
-         (sys.executable, helper, "chat-pending")])
+         (sys.executable, helper, "chat-pending"),
+         # 2026-12-01: the sessions of finished jobs (none recorded here)
+         (sys.executable, helper + "-job-session", "close-finished") + (("--dry-run",) if dry else ())])
     assert [c for c in w1.calls if c not in new] == w0.calls
     old_lines = [ln for ln in l1 if not ln.startswith("factory-2:")]
     assert old_lines == l0
@@ -487,10 +503,14 @@ def test_watchdog_parses_with_python_3_9_grammar():
 
 
 def test_watchdog_still_kills_nothing():
-    """No signal, kill or terminate call in the watchdog (up:6-7). Its
-    children with a timeout are its own `factory parallel`, `factory
-    chat-pending` and `factory answers` runs; a timeout ends that child,
-    which for `answers` may be mid-post (a rerun posts nothing twice)."""
+    """No signal, kill or terminate call in the watchdog (up:6-7), and no
+    herdr close of its own. Its children with a timeout are its own
+    `factory parallel`, `factory chat-pending`, `factory answers` and
+    `factory-job-session close-finished` runs; a timeout ends that child,
+    which for `answers` may be mid-post (a rerun posts nothing twice).
+    2026-12-01, the one exception: `factory-job-session close-finished`
+    closes the workspaces of finished jobs' sessions; its own rules are in
+    test_job_session.py."""
     src = UP_PATH.read_text()
     code = re.sub(r'"""[\s\S]*?"""', "", src)
     for word in ("os.kill", "killpg", ".kill(", ".terminate(", "signal", "pkill", "killall",
@@ -699,3 +719,55 @@ def test_watchdog_keeps_a_jobs_rejections_over_a_failed_run(tmp_path, monkeypatc
         w = alive_world(chat_pending=_pending("j1"), answers={"j1": [ans]})
         lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
         assert [ln for ln in lines if ln.startswith("answers:")] == want
+
+
+# ===== 2026-12-01 (the owner's decision): one session per job. The watchdog
+# closes the sessions of finished jobs through `factory-job-session
+# close-finished`, after gc; the script's own rules are in test_job_session.py.
+
+def _session_calls(w):
+    return [c[2:] for c in w.calls if c[0] == sys.executable and c[1].endswith("/factory-job-session")]
+
+
+def test_watchdog_closes_finished_job_sessions_after_gc(tmp_path, monkeypatch, capsys):
+    w = alive_world(job_sessions=(0, "closed fjob-a-1234 (job 2026-12-01-a, merged)\n"))
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _session_calls(w) == [["close-finished"]]
+    assert "job-sessions: closed fjob-a-1234 (job 2026-12-01-a, merged)" in lines
+    ran = [c[2] for c in w.calls if c[0] == sys.executable]
+    assert ran.index("gc") < ran.index("close-finished") < ran.index("chat-pending")
+    script = [c[1] for c in w.calls if c[0] == sys.executable and c[2] == "close-finished"]
+    assert script == [str(UP_PATH.resolve().parent / "factory-job-session")]
+    assert [t for c, t in zip(w.calls, w.timeouts) if c[2:3] == ["close-finished"]] == [300]
+
+
+def test_watchdog_dry_run_closes_no_job_session(tmp_path, monkeypatch, capsys):
+    w = alive_world(job_sessions=(0, "would close fjob-a-1234 (job 2026-12-01-a, merged)\n"))
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, dry=True)
+    assert _session_calls(w) == [["close-finished", "--dry-run"]]
+    assert "job-sessions: would close fjob-a-1234 (job 2026-12-01-a, merged)" in lines
+
+
+def test_watchdog_says_nothing_when_no_job_session_is_finished(tmp_path, monkeypatch, capsys):
+    lines, _ = run_up(UP_PATH, tmp_path, alive_world(), monkeypatch, capsys)
+    assert not [ln for ln in lines if ln.startswith("job-sessions:")]
+
+
+@pytest.mark.parametrize("answer, want", [
+    ((4, "herdr is not reachable; nothing closed\n"), "job-sessions: herdr is not reachable; nothing closed"),
+    ((1, "", "Traceback\nValueError: bad\n"), "job-sessions: exit 1: ValueError: bad"),
+    ("timeout", "job-sessions: timed out after 300 s"),
+    ("oserror", "job-sessions: failed: OSError"),
+])
+def test_watchdog_logs_a_failing_close_step_and_goes_on(tmp_path, monkeypatch, capsys, answer, want):
+    w = alive_world(job_sessions=answer, chat_pending=_pending("j1"),
+                    answers={"j1": [_answers_out(new=1)]})
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert want in lines
+    assert "answers: j1: posted 1 to Linear" in lines and st is not None
+
+
+def test_watchdog_closes_no_job_session_while_herdr_is_down(tmp_path, monkeypatch, capsys):
+    w = World(down=True)
+    run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _session_calls(w) == []
