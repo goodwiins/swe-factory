@@ -967,7 +967,12 @@ job once it is active again.
 Before you resume a job that is already active, run `F claim <id>`; after an
 `F reopen` of a parked job, run `F claim <id>` too. Drive the job only on
 exit 0; exit 3 means another session drives it, or (mode `on`) there is no
-room now: report it and stop.
+room now: report it and stop. `F --read-only who <id>` names the holder
+(session, host, seconds since its last beat, seconds until the lease lapses)
+without taking the lease; put it in that report. When you stop driving a job
+that is still active (you hand it to another session, or end before it
+parks), run `F release <id>` so the next driver need not wait for the lease
+to lapse.
 
 Only resume a job with `"here": true` in `F show`; `F active` lists jobs homed
 on the other Mac under `elsewhere`, and they are driven there.

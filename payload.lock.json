@@ -100,7 +100,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "ad822b31adb7102a5b9dea385e75c2b5abacbb7a222afbd916de580d85ef0058",
+      "sha256": "15618354094e6fcb30b148cf21a7123629c71034817ed918987b55fae647cee3",
       "mode": 493
     },
     {
@@ -1006,7 +1006,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "68780d53dfbcaf1d6901f037d080318183cf6d560c1be228ca90c348f0ac6d56",
+      "sha256": "0236ab669e581a03ce56776752ca5ed0643d28c9d1fa9f5c4d723af42fbbd357",
       "mode": 420
     },
     {
@@ -1276,19 +1276,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "244bc3e61090a28e1fb5ed2b28ef9d064594449308c3d2a0fb39144595a74321",
+      "sha256": "df5d372150819468dc389ca4a1cbe9c86c0f710be1f24bd9ab4442c091ac67e5",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "cd68b6d59a7c414884101a6f4871a0b6004366c6450ef741c9d2e8f03507cb9b",
+      "sha256": "1ec3996e476721ad6bc15bc78a2ba7de9b39eafe08050d2188830deaf4cc3602",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "f651a89c2d1934c320057f27754302bdfb01a9d0dab2accace414c5d42fa47dd",
+      "sha256": "c44a6f093a5bfc5f616c73f893ad469448d2a6a37e0368c498b6b0a69f8319d2",
       "mode": 420
     }
   ],

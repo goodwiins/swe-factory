@@ -140,7 +140,13 @@ before. `ci_refresh`, `Test Pipeline` and `Release Gate` are NOUS's (profile
 `.status` and conclusion as above.
 
 A **factory PR** has a `factory/*` head branch and a job in `F list`. Act on
-it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`.
+it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`,
+and `F --read-only who <job>` gives `"drivable": true`. When `state` is
+`other` or `remote`, another session drives the job or it lives on another
+Mac: list it under "Stale" (`#<pr>: job held by <holder.session> on
+<holder.host>, last beat <holder.beat_age_s>s ago`) and leave it this pass.
+`who` reads the lease and never takes it; the state-changing `F` calls
+below still exit 3 on a held lease, as above.
 One reopen per job per pass: once a job went back, skip its other steps until
 the next pass.
 

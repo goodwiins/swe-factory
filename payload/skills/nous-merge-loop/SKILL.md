@@ -34,6 +34,15 @@ re-listed at every tick (`gh pr list --repo goodwiins/NOUS-Research-Assistant
 --state open --json number,headRefName,title`). Skip any whose title starts with
 `[needs decision]`: those wait for the human, always.
 
+**Job ownership.** Before acting on a factory PR at a tick, ask who drives
+its job: `~/.claude/factory/bin/factory --read-only who <job>` (the job id is
+the head branch without `factory/`). When `state` is `other` or `remote`,
+another session holds the job (a rework, a reopen) or it lives on another
+Mac: hold the PR this tick, report `#<n>: job <job> held by <holder.session>
+on <holder.host>` once, and look again next tick. A head that moves while a
+rework is on it would merge the wrong code. `free`, `stale` and `mine` go on
+as below; `who` never takes the lease.
+
 Review evidence for these PRs is the factory's own review, checked per PR at
 every tick, never remembered from an earlier tick:
 

@@ -252,6 +252,27 @@ def test_lease_lifecycle(jobs, monkeypatch):
     assert d["lease"]["session"] == "B"
 
 
+def test_who_names_the_holder_and_whether_the_caller_may_drive(jobs, monkeypatch, capsys):
+    make_job(jobs, "j")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    assert call(F.cmd_who, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "free" and out["holder"] is None and out["drivable"] is True
+    d = F.load("j")
+    F.take_lease(d)
+    F.save(d)
+    call(F.cmd_who, "j")
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "mine" and out["holder"]["session"] == "A" and out["drivable"]
+    assert out["holder"]["beat_age_s"] <= 5 and out["holder"]["lapses_in_s"] > 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+    call(F.cmd_who, "j")
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "other" and out["holder"]["session"] == "A" and out["drivable"] is False
+    assert F.load("j")["lease"]["session"] == "A"  # who never takes the lease
+    assert "who" in F.RO_COMMANDS and "who" in F.JOB_COMMANDS
+
+
 def test_human_at_terminal_is_never_refused(jobs, monkeypatch):
     d = make_job(jobs, "j", lease={"session": "A", "beat": int(time.time())})
     as_owner(monkeypatch)  # the owner at their terminal; without one see test_owner_*

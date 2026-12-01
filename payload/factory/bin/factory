@@ -46,6 +46,8 @@ Commands:
   claim <job> | release <job>     take or drop the job's lease explicitly
                                   (parallel mode on: claim admits a free or stale lease;
                                   exit 3 `no room to drive <job> now: <reason>`)
+  who <job>                       who holds the job's lease (session, host, last
+                                  beat, lapse) and whether this caller may drive it
   wake <job>                      send a waiting job (blocked, waits_on) back to
                                   the spec with this session's lease: exit 0,
                                   1 not waiting, 3 no room, 5 fetch or lock
@@ -1127,7 +1129,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile", "findings")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "who")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -2430,6 +2432,28 @@ def cmd_release(job: str) -> None:
     d["lease"] = None
     save(d)
     print(json.dumps({"id": job, "lease": "free"}))
+
+
+def cmd_who(job: str) -> None:
+    """F who <job>: who drives the job, read-only. One JSON object: `state`
+    as this caller sees the lease (free, mine, stale, remote, other), the
+    holder (session, host, since, seconds since its last beat, seconds until
+    it lapses), the job's home Mac and phase, and `drivable`: whether this
+    caller may drive it now (free, mine or stale; `F claim` takes it). A
+    loop that acts on a factory job or its PR (swe-review, nous-merge-loop)
+    leaves a job whose state is `other` or `remote` alone."""
+    d = load(job)
+    lease = d.get("lease") or {}
+    st = lease_state(d)
+    t = time.time()
+    holder = None
+    if lease.get("session"):
+        holder = {"session": lease.get("session"), "host": lease.get("host"),
+                  "since": lease.get("since"),
+                  "beat_age_s": int(t - float(lease.get("beat") or 0)) if lease.get("beat") else None,
+                  "lapses_in_s": max(0, int(lease_expiry(d) - t))}
+    print(json.dumps({"id": job, "phase": d.get("phase"), "state": st, "holder": holder,
+                      "home": d.get("home"), "drivable": st in ("free", "mine", "stale")}))
 
 
 ACTIVE_USAGE = "usage: active [--slot K]"
@@ -16870,7 +16894,7 @@ def cmd_doctor() -> None:
 # Commands whose first argument is a job id: dispatch switches the repo
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
-    "show", "adopt", "publish", "claim", "wake", "release", "decisions", "files", "lenses",
+    "show", "adopt", "publish", "claim", "wake", "release", "who", "decisions", "files", "lenses",
     "head", "diffbase", "xreview", "verdicts", "findings", "cap", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
     "pr-review", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
@@ -16942,6 +16966,7 @@ def dispatch(a: list) -> None:
     elif c == "claim" and rest: cmd_claim(rest[0])
     elif c == "wake" and len(rest) == 1: cmd_wake(rest[0])
     elif c == "release" and rest: cmd_release(rest[0])
+    elif c == "who" and len(rest) == 1: cmd_who(rest[0])
     elif c == "decisions" and rest: cmd_decisions(rest[0])
     elif c == "files" and len(rest) == 1: cmd_files(rest[0])
     elif c == "lenses" and rest: cmd_lenses(rest[0])
