@@ -152,6 +152,59 @@
     return r.pr ? extLink(r.pr_url, "#" + r.pr) : "-";
   }
 
+  // A PR's GitHub checks in a few characters: the worst state first.
+  const CI_LOOK = {
+    fail: ["v-changes", "✗", "failing"],
+    pending: ["v-inconclusive", "●", "running"],
+    pass: ["v-pass", "✓", "passed"],
+    none: ["v-muted", "–", "no checks"],
+  };
+
+  function ciCounts(c) {
+    const n = c.counts || {};
+    return ["fail", "pending", "pass", "skipped"]
+      .filter((k) => n[k])
+      .map((k) => n[k] + " " + (k === "fail" ? "failing" : k === "pending" ? "running" : k === "pass" ? "passed" : "skipped"))
+      .join(", ");
+  }
+
+  function ciBadge(r) {
+    const c = r.checks;
+    if (!c || !Object.hasOwn(CI_LOOK, c.state)) return null;
+    const [cls, mark, word] = CI_LOOK[c.state];
+    const n = (c.counts || {})[c.state];
+    const failing = (c.checks || []).filter((x) => x.state === "fail").map((x) => x.name);
+    const tip = "GitHub checks: " + (ciCounts(c) || word) + (failing.length ? "\nFailing: " + failing.join(", ") : "");
+    const label = mark + " " + (c.state === "pass" || c.state === "none" ? word : n + " " + word);
+    const url = typeof r.pr_url === "string" ? r.pr_url + "/checks" : null;
+    return h("span", { class: "ci " + cls, title: tip }, extLink(url, label));
+  }
+
+  function prCell(r) {
+    const b = r.pr ? ciBadge(r) : null;
+    return b ? h("div", null, prLink(r), h("div", null, b)) : prLink(r);
+  }
+
+  // The job page's list of checks, worst first, each linked to its run.
+  function checksBlock(r) {
+    const c = r.checks;
+    if (!c || !(c.checks || []).length) return null;
+    return h(
+      "details",
+      { class: "fold checks", open: c.state === "fail" },
+      h("summary", null, "GitHub checks: " + ciCounts(c) + (c.head ? " (head " + c.head + ")" : "")),
+      table(
+        ["State", "Workflow", "Check"],
+        c.checks.map((x) => [
+          h("span", { class: "badge " + CI_LOOK[x.state === "skipped" ? "none" : x.state][0] }, x.state),
+          dash(x.workflow),
+          extLink(x.url, x.name),
+        ]),
+      ),
+      c.more ? h("p", { class: "note" }, "+" + c.more + " more on GitHub") : null,
+    );
+  }
+
   function linearLink(r) {
     return r.linear ? extLink(r.linear_url, String(r.linear)) : "-";
   }
@@ -233,6 +286,15 @@
       link,
       h("div", { class: "title" }, note),
       isLive && r.live === false ? h("span", { class: "badge v-muted" }, "cache only") : null,
+    );
+  }
+
+  // Repos whose PR checks could not be read, in one line each.
+  function checksNote(status) {
+    const bad = Object.entries(status || {}).filter(([, c]) => c && c.status !== "answer");
+    if (!bad.length) return null;
+    return bad.map(([slug, c]) =>
+      h("p", { class: "note" }, "PR checks for " + slug + " not shown: " + (c.error || c.status || "no answer")),
     );
   }
 
@@ -372,7 +434,7 @@
           r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
         ),
         dash(r.round) + "/" + dash(r.max_rounds),
-        prLink(r),
+        prCell(r),
         dash(r.home),
         fmtAge(r.age_s),
         linearLink(r),
@@ -536,6 +598,7 @@
       h("h1", null, "Jobs"),
       jobsSource(data),
       h("div", { class: "toolbar" }, cmd.as_of ? asOf(cmd) : null, refreshButton(data.actions)),
+      checksNote(data.checks_status),
       all.length ? jobsFilterBar({ ...ui, repo, phase }, counts, found.length, actions, multiRepo ? repoCounts : null, phaseCounts) : null,
       body,
       noCache.length
@@ -599,7 +662,7 @@
       [badge(r.phase), r.phase === "escalated" && r.kind ? " " + r.kind : null],
       r.repo ? ["repo ", extLink(r.repo_url, r.repo)] : null,
       "round " + dash(r.round) + " of " + dash(r.max_rounds),
-      r.pr ? ["PR ", prLink(r)] : "no PR",
+      r.pr ? ["PR ", prLink(r), r.checks ? [" ", ciBadge(r)] : null] : "no PR",
       r.linear ? linearLink(r) : null,
       r.home ? "home " + r.home : null,
       r.age_s !== null && r.age_s !== undefined ? "started " + fmtAge(r.age_s) + " ago" : null,
@@ -677,6 +740,11 @@
       );
       if (r.hold) lines.push("Hold (from Linear): " + q(r.hold));
       lines.push("PR: " + (r.pr ? "#" + r.pr + (r.pr_url ? " " + r.pr_url : "") : "none"));
+      if (r.checks) {
+        const failing = (r.checks.checks || []).filter((x) => x.state === "fail");
+        lines.push("GitHub checks: " + (ciCounts(r.checks) || "none"));
+        for (const x of failing) lines.push("  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name + (x.url ? " " + x.url : ""));
+      }
       if (r.linear) lines.push("Linear: " + r.linear + (r.linear_url ? " " + r.linear_url : ""));
     } else if (r.group === "unreadable") {
       lines.push("job.json is unreadable on this Mac.");
@@ -763,6 +831,8 @@
       r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
       r.group === "no-cache" ? h("p", { class: "note" }, "not in cache") : null,
       r.group === "cached" ? jobFacts(r) : null,
+      checksNote(d.checks_status),
+      checksBlock(r),
       copyForAgent(d),
       h("h2", null, "Rounds"),
       d.rounds.length ? roundsMatrix(d.rounds) : h("p", { class: "note" }, "no rounds yet"),

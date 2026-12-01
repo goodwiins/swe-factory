@@ -255,6 +255,15 @@ th button.sort .arrow {
   font-size: 0.8em;
 }
 
+.ci {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ci a {
+  color: inherit;
+}
+
 .repo {
   display: inline-block;
   font-size: 0.85em;

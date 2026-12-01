@@ -655,9 +655,11 @@ class Running:
 
 
 def start(
-    factory: Factory, runner: runner_mod.Runner | None = None
+    factory: Factory,
+    runner: runner_mod.Runner | None = None,
+    checks: runner_mod.Checks | None = None,
 ) -> Iterator[Running]:
-    srv = server_mod.make_server(factory.root, 0, runner=runner)
+    srv = server_mod.make_server(factory.root, 0, runner=runner, checks=checks)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
@@ -665,6 +667,13 @@ def start(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.fixture(autouse=True)
+def _no_gh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reads GitHub: the server's PR checks are off unless a test
+    passes its own Checks."""
+    monkeypatch.setattr(server_mod, "default_checks", lambda: runner_mod.Checks(None))
 
 
 @pytest.fixture

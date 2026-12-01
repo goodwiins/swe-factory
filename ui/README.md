@@ -73,6 +73,22 @@ flag too, except for `list`:
 | `F --read-only doctor` | `/api/health` | `cmd_doctor` pings Linear and lists its issues (queries, no mutation) without `all_jobs()`, so `write_targets` is never reached; `verify_doctor` reads files and tool versions and changes nothing. It prints the key file's name and a mode check, never the key. |
 | `F --read-only budget` | `/api/budget` | `cmd_budget`, `budget_state`, `budget_limits` and `_budget_state` read the environment and one file, `usage/<session id>.json`. No write, no network. |
 
+### PR checks (gh)
+
+The server also runs one fixed GitHub read per repo, for the checks of the
+open PRs of active jobs (`runner.gh_argv`):
+
+    gh pr list --repo <owner/repo> --state open --limit 100 --json number,headRefOid,statusCheckRollup
+
+The repo comes from the job's profile (`repos/<name>.json` `gh_repo`) and
+must match `readers.profiles.SLUG`; nothing in the request reaches the
+argv. It runs at most once a minute per repo (`config.CHECKS`), with the
+environment below plus `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR` or
+`XDG_CONFIG_HOME` when set, and `GH_PROMPT_DISABLED`,
+`GH_NO_UPDATE_NOTIFIER`, `NO_COLOR`. `readers.checks` keeps check names,
+closed states and `https://github.com/` links only. Without gh on the
+`PATH` the checks are off; when gh fails, the page says so per repo.
+
 The child gets an environment built from scratch (`HOME`, `PATH`, `LANG`,
 `LC_ALL`, `TMPDIR`, `USER`, `LOGNAME`, `PYTHONDONTWRITEBYTECODE=1`; for
 `budget` also `CLAUDE_CODE_SESSION_ID`, set to the stem of the newest
