@@ -67,7 +67,7 @@ claude plugin marketplace add goodwiins/swe-factory
 claude plugin install swe-factory@swe-factory
 ```
 
-Then, in a Claude Code session:
+Then finish the setup (next section), and in a Claude Code session:
 
 ```text
 /swe-factory:factory-setup                      # check the install
@@ -79,6 +79,80 @@ Then, in a Claude Code session:
 
 Start jobs from a CLI `claude` session: the usage gate reads the status line,
 which the desktop app does not have yet (GOO-842).
+
+## Setup
+
+The plugin installs the code. These parts it cannot set up for you; run
+`/swe-factory:factory-setup` afterwards, which checks each one (it only reads)
+and gives the exact lines for what is missing.
+
+### 1. Linear (required)
+
+Linear is not optional: it is both the factory's **job state** and its
+**knowledge base**.
+
+- **State.** Each job's phase, round, PR, heads, verdicts, decision, hold and
+  lease live in one attachment on the job's Linear issue. Gates fail closed
+  when Linear is unreachable; the factory never works from a stale copy.
+- **Knowledge.** For each job the helper mirrors up to five Linear documents
+  on the issue (`Factory <id> · spec|build|reviews|decision|verify`), and the
+  skills post every escalation, owner question and answer as issue comments.
+  That is where you, and the other Mac, read why a job did what it did.
+
+You need:
+
+1. A Linear workspace with a **team** and a **project** for each repo the
+   factory serves (here: team `GOO`, projects `NOUS` and `SWE Factory`; set
+   them in `payload/factory/repos/<name>.json` under `linear`).
+2. The labels `factory-escalated` (a job waits for the owner) and
+   `factory-skip` (the autonomous loop leaves the issue alone).
+3. The **Linear MCP connector** enabled in Claude Code: the skills read
+   issues and post comments through it.
+4. A **Linear personal API key** for the helper, saved as a file under
+   `~/.config/nous-factory/` with mode `600`. `factory doctor` names the file
+   it expects (`key_file`) and checks its mode; it never prints the key. Only
+   the helper reads that file: a hook blocks any other command that names it.
+
+### 2. Tools on `PATH`
+
+| Tool | Used for |
+|---|---|
+| `gh`, logged in (`gh auth login`, then `gh auth setup-git` for this private repo) | branches, draft PRs, CI checks |
+| `uv` | tests, throwaway venvs, pinned lint tools |
+| `gitleaks` | the commit and push gates (the push refuses without it) |
+| `codex` CLI | the cross-model review lens (skipped, and the PR says so, without it) |
+| `herdr` | optional: one terminal session per job and the watchdog |
+
+### 3. `~/.claude/settings.json`
+
+A plugin cannot edit these; add them by hand:
+
+- **statusLine**, which feeds the usage gate:
+  `"statusLine": {"type": "command", "command": "\"bash\" \"$HOME/.claude/factory/bin/statusline-tap\""}`.
+  The desktop app shows no status line, so start jobs from a CLI `claude`
+  session (GOO-842).
+- **Allow rules** in `permissions.allow`:
+  `Bash(~/.claude/factory/bin/factory:*)`,
+  `Bash(~/.claude/factory/bin/factory-bisect:*)`,
+  `Bash(~/.claude/factory/bin/factory-related-tests:*)`.
+- **No duplicate hooks**: remove any factory hook entries from a hand
+  install; the plugin's `hooks/hooks.json` carries them now.
+
+### 4. Check it
+
+```bash
+~/.claude/factory/bin/factory doctor
+```
+
+It reports what is still missing, the Linear key file and its mode among
+them.
+
+### 5. Watchdog (optional)
+
+`factory-up`, run from launchd
+(`~/Library/LaunchAgents/local.swe-factory.up.plist`), keeps the autonomous
+loops alive in herdr and closes the sessions of finished jobs. Check it with
+`launchctl list | grep swe-factory`.
 
 ## Install details
 
