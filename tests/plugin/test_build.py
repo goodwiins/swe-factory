@@ -114,3 +114,16 @@ def test_export_refuses_once_the_plugin_manages_the_live_files(tmp_path: Path) -
     res = subprocess.run([sys.executable, "-I", str(REPO / "export.py"), "--check"],
                          capture_output=True, text=True, env=env, timeout=120)
     assert "repo is the source" not in res.stderr
+
+
+def test_lock_ships_the_repo_profiles() -> None:
+    """Phase 2: the guards and helpers read ~/.claude/factory/repos/*.json;
+    NOUS and swe-factory ship, each a valid profile naming its own file."""
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    shipped = {e["dst"]: e for e in lock["files"] if e["dst"].startswith(".claude/factory/repos/")}
+    assert set(shipped) == {".claude/factory/repos/nous.json", ".claude/factory/repos/swe-factory.json"}
+    for dst, e in shipped.items():
+        prof = json.loads((REPO / e["src"]).read_text())
+        assert prof["name"] == Path(dst).stem and e["mode"] == 0o644
+    assert json.loads((REPO / "payload/factory/repos/swe-factory.json").read_text())["base"] == "main"
+    assert json.loads((REPO / "payload/factory/repos/nous.json").read_text())["base"] == "develop"
