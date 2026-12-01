@@ -52,3 +52,6 @@ payload/factory/tests/fixtures/verify/draft-a6-goo715-r3.md
 # secrets never belong here
 *.key
 .env
+
+# factory job worktrees (F init --repo swe-factory)
+.claude/worktrees/
