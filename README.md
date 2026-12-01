@@ -64,7 +64,7 @@ Until the cutover, the live copy under `~/.claude` is what runs and
 | `skills/` | | the plugin's own skills: `factory-ui`, `factory-setup` |
 | `ui/` | `~/.claude/factory/ui/` | the local read-only web UI |
 | `tests/plugin/` | | tests for the sync and the build |
-| `payload/factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `statusline-tap`, `sheets.py` |
+| `payload/factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `factory-job-session` (one herdr session per job), `statusline-tap`, `sheets.py` |
 | `payload/factory/lib/` | `~/.claude/factory/lib/` | verifier support: pytest plugin, import check, Node network guard, Playwright templates |
 | `payload/factory/tests/` | `~/.claude/factory/tests/` | the test suite and its fixtures |
 | `payload/factory/policy.md`, `payload/factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |

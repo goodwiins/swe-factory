@@ -48,6 +48,9 @@ Commands:
   claim <job> | release <job>     take or drop the job's lease explicitly
                                   (parallel mode on: claim admits a free or stale lease;
                                   exit 3 `no room to drive <job> now: <reason>`)
+  handoff <job>                   pass this session's lease to the next F claim
+                                  on this Mac (the job's own session): the job
+                                  stays held, and keeps its slot, for 15 min
   who <job>                       who holds the job's lease (session, host, last
                                   beat, lapse) and whether this caller may drive it
   wake <job>                      send a waiting job (blocked, waits_on) back to
@@ -342,6 +345,9 @@ KINDS = ("POLICY", "DEFECT", "SENSITIVE")
 # A lease lapses after this long with no helper call and no file activity in
 # the job folder or the worktree. A builder editing files keeps it alive.
 LEASE_STALE = 2 * 3600
+# A lease handed to the job's own session (F handoff) waits this long for its
+# F claim; then it lapses like any stale lease and F active hands it out again.
+HANDOFF_TTL = 15 * 60
 
 ALWAYS_LENSES = ["code", "security"]
 UI_LENSES = ["ui", "ux"]
@@ -2357,6 +2363,9 @@ def last_activity(d: dict) -> float:
 
 def lease_expiry(d: dict) -> float:
     lease = d.get("lease") or {}
+    if lease.get("handoff"):
+        # Nobody works under a handed-over lease: only its own clock counts.
+        return float(lease.get("expires") or 0)
     exp = float(lease.get("expires") or (float(lease.get("beat") or 0) + LEASE_STALE))
     if lease.get("host") in (None, host()):
         exp = max(exp, last_activity(d) + LEASE_STALE)
@@ -2377,9 +2386,19 @@ def lease_state(d: dict) -> str:
     return "stale" if holder else "free"
 
 
-def take_lease(d: dict, acquire: bool = False) -> None:
+def is_handoff(d: dict) -> bool:
+    """A live lease that F handoff passed on from this Mac, waiting for the
+    job's own session to claim it."""
+    lease = d.get("lease") or {}
+    return (bool(lease.get("handoff")) and lease.get("host") == host()
+            and time.time() < lease_expiry(d))
+
+
+def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
     """Claim or refresh this session's lease. Exit 3 when another live session
     holds it, or when the job lives on another Mac: one job, one driver.
+    `handoff` (F claim only): a lease handed over on this Mac (F handoff) is
+    taken as it is, with no admission: its slot was admitted before.
 
     Parallel mode on (build step 6, spec 5.1): only F init, F active,
     F claim and F wake acquire a lease (`acquire`, after admit under
@@ -2391,6 +2410,9 @@ def take_lease(d: dict, acquire: bool = False) -> None:
     st = lease_state(d)
     if st in ("free", "stale") and not acquire and par_mode()[0] == "on":
         die(f"job {d['id']} has no live lease: F claim {d['id']} takes it when there is room", 3)
+    if st == "other" and handoff and is_handoff(d):
+        print(f"factory: taking the lease handed over on {d['id']}", file=sys.stderr)
+        st = "handed"
     if st == "other":
         idle = int(time.time() - float((d.get("lease") or {}).get("beat") or 0))
         die(f"job {d['id']} is leased by another session on "
@@ -2483,9 +2505,32 @@ def cmd_claim(job: str) -> None:
             save(d)
         print(json.dumps({"id": job, "lease": lease_state(d)}))
         return
-    take_lease(d)
+    take_lease(d, handoff=True)
     save(d)
     print(json.dumps({"id": job, "lease": lease_state(d)}))
+
+
+def cmd_handoff(job: str) -> None:
+    """F handoff <job>: pass this session's lease to the job's own session
+    (factory-job-session open). The lease stays held, by nobody, for
+    HANDOFF_TTL: F active hands the job to no one, and in parallel mode on
+    it keeps its slot. The next F claim on this Mac takes it with no
+    admission. Unclaimed, it lapses and F active hands the job out again.
+    Exit 3 when the caller does not hold the lease; 1 when the job is not
+    active; 2 for the owner, who holds no lease."""
+    sid = session_id()
+    if not sid:
+        die("only a session hands a job over: the owner holds no lease", 2)
+    d = load(job)
+    if d.get("phase") not in ACTIVE:
+        die(f"job is {d.get('phase')}; only an active job is handed over", 1)
+    if lease_state(d) != "mine":
+        die(f"job {job}: this session does not hold the lease; nothing handed over", 3)
+    t = now()
+    d["lease"] = {"session": "handoff", "host": host(), "since": t, "beat": t,
+                  "expires": t + HANDOFF_TTL, "handoff": True}
+    save(d)
+    print(json.dumps({"id": job, "lease": "handoff", "expires_in_s": HANDOFF_TTL}))
 
 
 def cmd_release(job: str) -> None:
@@ -2563,6 +2608,13 @@ def cmd_active(argv: list[str] | None = None) -> None:
     rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
     rows.sort(key=lambda r: (rank[r["lease"]], r["id"]))
     top = rows[0]
+    held = [r for r in rows if r["lease"] == "other"]
+    if top["lease"] in ("free", "stale") and held and session_id():
+        # One job at a time per Mac outside parallel mode on: while another
+        # session drives a job here, no second one is handed out (each job
+        # runs in its own session, so the loop would only take and drop it).
+        top = held[0]
+        rows = [top] + [r for r in rows if r is not top]
     if top["lease"] != "other" and session_id():
         d = load(top["id"])
         take_lease(d)  # exits 3 if another session took it meanwhile
@@ -4119,6 +4171,19 @@ def wake_blockers(d: dict, jobs: list[dict], cache: dict | None = None) -> list[
     list (F files then decides). Each row has the holder's phase and the
     unblock action."""
     mine = _spec_list(d)
+    f = d.get("files") if isinstance(d.get("files"), dict) else {}
+    try:
+        text = (JOBS / d["id"] / "spec.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = None
+    if text is not None and f.get("spec_sha") and files_parse(text)[1] != f.get("spec_sha"):
+        # spec.md's Files changed since the park: judge the revised list,
+        # not the stale stored one.
+        res = files_check(d)
+        paths = _dedupe(_str_list(res.get("predicted")) + _str_list(res.get("implied")))
+        c = par_classes(paths)
+        mine = {"paths": paths, "single": c["single"], "wide": c["wide"], "ui": c["ui"],
+                "exclusive": res.get("exclusive") is True}
     if mine is None:
         return []
     mine = {**mine, "id": d["id"], "overlap_ok": d.get("overlap_ok")}
@@ -4149,7 +4214,10 @@ def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -
         if res.returncode != 0:
             return True, "git diff of the base move failed"
         moved = [p for p in res.stdout.split("\0") if p]
-        listed = _dedupe(_str_list(f.get("predicted")) + _str_list(f.get("implied")))
+        # The full list from spec.md (same Files text as at the park): the
+        # stored predicted list is cut at PAR_MAX_PATHS and may be dropped.
+        paths = files_normalize(files_parse(text)[0])[0]
+        listed = _dedupe(paths + files_expand(paths) + _str_list(f.get("implied")))
         hit = [p for p in moved if any(covers(a, p) or covers(p, a) for a in listed)]
         if hit:
             return True, f"base moved under the spec: {', '.join(hit[:3])}"
@@ -17151,7 +17219,7 @@ def cmd_doctor() -> None:
 # Commands whose first argument is a job id: dispatch switches the repo
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
-    "show", "adopt", "publish", "claim", "wake", "release", "who", "decisions", "files", "lenses",
+    "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
     "head", "diffbase", "xreview", "verdicts", "findings", "cap", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
     "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
@@ -17224,6 +17292,7 @@ def dispatch(a: list) -> None:
     elif c == "claim" and rest: cmd_claim(rest[0])
     elif c == "wake" and len(rest) == 1: cmd_wake(rest[0])
     elif c == "release" and rest: cmd_release(rest[0])
+    elif c == "handoff" and len(rest) == 1: cmd_handoff(rest[0])
     elif c == "who" and len(rest) == 1: cmd_who(rest[0])
     elif c == "decisions" and rest: cmd_decisions(rest[0])
     elif c == "files" and len(rest) == 1: cmd_files(rest[0])

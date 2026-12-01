@@ -5616,6 +5616,29 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def test_a_handed_over_job_keeps_its_slot_and_is_claimed_without_admission(jobs, monkeypatch, capsys):
+    """Mode on: between the loop's F handoff and the job session's F claim
+    the job still runs (it holds a slot), so another session's F active
+    gets no room for a second job; the claim takes it with no admit, even
+    with the slots full."""
+    on_env(monkeypatch, slots=1)
+    queued_job(jobs, "a", ["x.py"])
+    queued_job(jobs, "b", ["y.py"])
+    assert call(F.cmd_active) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "a"
+    assert call(F.cmd_handoff, "a") == 0
+    capsys.readouterr()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
+    usage_file("s2")
+    assert call(F.cmd_active) == 3                                # the slot is a's
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["a"] and F.STORE.docs["b"]["lease"] is None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "job-a")
+    monkeypatch.setattr(F, "admit", lambda *a, **k: pytest.fail("a handed-over claim admits nothing"))
+    assert call(F.cmd_claim, "a") == 0
+    assert F.STORE.docs["a"]["lease"]["session"] == "job-a"
+
+
 def test_active_slot_2_hands_back_my_job_after_the_kill_switch(jobs, monkeypatch, capsys):
     """Appendix 2: a slot-2 session keeps its job after `off` and after
     --slots 1; with nothing of its own it is idle."""
@@ -6034,6 +6057,32 @@ def test_wake_says_respec_when_the_spec_files_changed(jobs, tmp_path, monkeypatc
     assert call(F.cmd_wake, "j") == 0
     out = json.loads(capsys.readouterr().out)
     assert out["respec"] is True and out["respec_why"] == "spec Files changed since the park"
+
+
+def test_wake_respec_reads_the_full_spec_list_not_the_cut_stored_one(jobs, tmp_path, monkeypatch, capsys):
+    """PR #10 review: files.predicted is cut at PAR_MAX_PATHS (or dropped),
+    so the base-move check reads the paths from spec.md itself."""
+    wake_job(jobs, tmp_path, monkeypatch)      # develop adds new.txt
+    on_env(monkeypatch)
+    sha = claim_spec(jobs, "j", "a.py", "new.txt")
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "spec_sha": sha, "predicted": ["a.py"]}
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
+
+
+def test_wake_judges_a_revised_spec_not_the_stale_stored_list(jobs, tmp_path, monkeypatch, capsys):
+    """PR #10 review: spec.md was edited to drop the held path, so the
+    escalated holder no longer blocks the wake."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
+    F.STORE.docs["j"]["waits_on"] = [{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}]
+    _escalated_alembic_holder(jobs)
+    claim_spec(jobs, "j", "a.py")              # differs from CLAIMED's spec_sha
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True
 
 
 def test_unblock_action_per_holder_phase(jobs):
