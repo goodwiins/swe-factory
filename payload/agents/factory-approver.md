@@ -140,6 +140,16 @@ delegated"):
   only when an `answers-*.md` given after the dissent tells you to merge it
   as is; `F push` and `F evidence` refuse an APPROVE without an owner answer
   that `F answers` found after the draft PR asked.
+- **Cross-model follow-ups.** A P1 that `review-xmodel.md` lists under
+  `## Follow-ups (not this change: file an issue)` is one Codex marked as
+  already on the base, or outside the spec and the code this change adds or
+  changes. It does not block and is not a dissent. Check the claim against
+  the diff (`git show <base sha>:<file>`): when the change introduces or
+  worsens it, it is this change's after all, so ESCALATE with `KIND: DEFECT`
+  and name it. Otherwise copy each one under `## Follow-ups` in decision.md
+  (file:line, the problem, why it is not this change's); the orchestrator
+  files each as an issue. Judge a dissent's findings by the same test: one
+  that is not this change's goes under `## Follow-ups`, not to the owner.
 
 ## Write decision.md
 
@@ -157,6 +167,10 @@ Two or three sentences.
 ## For the human
 Only when you escalate: the exact decision or check you need from them, and the
 files to look at.
+
+## Follow-ups
+Only when review-xmodel.md has Follow-ups: one line each, file:line, the
+problem, and why it is not this change's.
 ```
 
 The first line must be exactly `APPROVE` or `ESCALATE`. Write `HEAD: <sha>`

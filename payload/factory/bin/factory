@@ -5553,9 +5553,14 @@ an acceptance criterion not met, a test that does not test what it claims, a CI
 or config change that will not do what it intends. Every finding needs a
 concrete failure scenario: the input or state, and the wrong result. Severity
 P0 or P1 when it must be fixed before merging, P2 or P3 when it is minor. Do
-not report style, naming or formatting. Set verdict to CHANGES if and only if
-there is at least one P0 or P1 finding, otherwise PASS. Never modify files in
-the repository."""
+not report style, naming or formatting. For every finding set
+preexisting_on_base: true when the same defect is already on the base commit
+and this change neither adds nor worsens it (check `git show {base}:<file>`),
+else false; and in_spec_scope: false when fixing it is outside these
+acceptance criteria and outside the code this change adds or changes, else
+true. Behaviour this change introduces or alters is always in scope. Set
+verdict to CHANGES if and only if there is at least one P0 or P1 finding,
+otherwise PASS. Never modify files in the repository."""
 
 XREVIEW_REBUTTALS = """
 The builder already answered earlier review findings; its report follows. Do
@@ -5664,6 +5669,15 @@ def drop_no_pr_findings(data: dict) -> list:
     return dropped
 
 
+def is_followup(f: dict) -> bool:
+    """A cross-model P1 that is not this change's: Codex marked it as on the
+    base already, or outside the spec and the changed code (owner answers
+    GOO-592, GOO-803, GOO-810: ship, and file it). A P0 always blocks, and so
+    does a finding without the two fields (an older schema)."""
+    return f.get("severity") == "P1" and (f.get("preexisting_on_base") is True
+                                          or f.get("in_spec_scope") is False)
+
+
 def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
                    dropped: list | None = None) -> tuple[str, str]:
     """review-xmodel.md text. The verdict follows the findings, not the model's
@@ -5672,8 +5686,9 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
     and listed in full under `## Dropped (no PR before approval)`."""
     dropped = dropped or []
     findings = data.get("findings") or []
-    blocking = [f for f in findings if f.get("severity") in ("P0", "P1")]
-    minor = [f for f in findings if f not in blocking]
+    followups = [f for f in findings if is_followup(f)]
+    blocking = [f for f in findings if f.get("severity") in ("P0", "P1") and f not in followups]
+    minor = [f for f in findings if f not in blocking and f not in followups]
     verdict = "CHANGES" if blocking else "PASS"
 
     def item(i: int, f: dict) -> str:
@@ -5686,10 +5701,20 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
     if dropped:
         out.append(f"Dropped {len(dropped)} finding(s) about the missing pull request: the "
                    "factory opens it only after approval. They are listed under Dropped.")
+    if followups:
+        out.append(f"Moved {len(followups)} P1 finding(s) that are not this change's (already on "
+                   "the base, or outside the spec and the changed code) to Follow-ups: they do "
+                   "not block; the approver files each as an issue.")
     out += ["", "## Findings"]
     out += [item(i, f) for i, f in enumerate(blocking, 1)] or ["None."]
     out += ["", "## Notes"]
     out += [item(i, f) for i, f in enumerate(minor, 1)] or ["None."]
+    if followups:
+        out += ["", "## Follow-ups (not this change: file an issue)"]
+        out += [item(i, f) + "\n   Why not this change: "
+                + ("already on the base" if f.get("preexisting_on_base") is True
+                   else "outside the spec and the changed code")
+                for i, f in enumerate(followups, 1)]
     out += ["", "## Summary", str(data.get("summary") or "").strip() or "-", ""]
     if dropped:
         out += ["## Dropped (no PR before approval)",

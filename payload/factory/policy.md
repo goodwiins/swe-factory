@@ -377,6 +377,15 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   escalates POLICY and the owner decides on the draft PR whether to merge as
   is or rework (one round past the cap, once per job). Anything else
   escalates DEFECT as before.
+- **Cross-model findings that are not this change's.** A cross-model P1
+  on a defect already on the base branch (this change neither adds nor
+  worsens it), or one outside the spec and outside the code the change adds
+  or changes, is a follow-up issue, not a block and not a dissent:
+  `F xreview` lists it under `## Follow-ups`, the approver checks the claim
+  and copies it to decision.md, and the orchestrator files it. Behaviour the
+  change introduces or alters is always in scope and is fixed in the job,
+  even when that widens the change. A P0 always blocks. (Owner answers on
+  GOO-592, GOO-803, GOO-809, GOO-810 and GOO-815.)
 
 ## SENSITIVE: never pushed; the human does the work
 

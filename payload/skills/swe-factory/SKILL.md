@@ -805,6 +805,11 @@ head; then run the approver again on the current head, once. Read
    factory-escalated label (or answer in the factory chat: owner: <id>
    <answer>).` Leave Done to the merge loop. Every Linear
    comment the factory writes starts with `Factory`.
+   When decision.md has a `## Follow-ups` section, file each line as its own
+   Linear issue in the profile's team and project (search the open issues
+   first and skip one already filed), titled `[Follow-up] <problem>` with
+   the file:line, why it is not this change's, and the job's PR in the body.
+   Name the new issue ids in the PR comment. A follow-up never blocks the PR.
 
 6. Report: `Factory job <id>: draft PR #<n> <url>. Rounds: <N>. Hand to
    /nous-merge-loop when ready.`

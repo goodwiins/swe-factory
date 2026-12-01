@@ -432,6 +432,34 @@ def test_xreview_verdict_follows_severity_not_model_field():
     assert v == "PASS" and "## Findings\nNone." in text
 
 
+def test_xreview_p1_not_this_changes_is_a_follow_up_not_a_block():
+    """A P1 Codex marks as already on the base, or outside the spec and the
+    changed code, goes under Follow-ups and does not block; a P0 always
+    blocks, and so does a finding of the older schema (no fields)."""
+    on_base = dict(finding("P1"), preexisting_on_base=True, in_spec_scope=True, problem="old bug")
+    off_spec = dict(finding("P1"), preexisting_on_base=False, in_spec_scope=False, problem="wider")
+    v, text = F.render_xreview({"summary": "s", "findings": [on_base, off_spec]}, "h" * 40, "b" * 40, "m")
+    assert v == "PASS" and "## Findings\nNone." in text
+    fu = F.section(text, "Follow-ups (not this change: file an issue)")
+    assert "old bug" in fu and "already on the base" in fu and "wider" in fu and "outside the spec" in fu
+    assert "Moved 2 P1 finding(s)" in text
+    p0 = dict(finding("P0"), preexisting_on_base=True, in_spec_scope=False)
+    mine = dict(finding("P1"), preexisting_on_base=False, in_spec_scope=True)
+    for blocker in (p0, mine, finding("P1")):
+        v, text = F.render_xreview({"summary": "s", "findings": [blocker, on_base]}, "h" * 40, "b" * 40, "m")
+        assert v == "CHANGES" and "Follow-ups" in text
+        assert F.section(text, "Findings").startswith("1. a.py:3 [" + blocker["severity"])
+
+
+def test_xreview_schema_asks_for_both_scope_fields():
+    schema = json.loads((F.BIN.parent / "xreview-schema.json").read_text())
+    item = schema["properties"]["findings"]["items"]
+    for key in ("preexisting_on_base", "in_spec_scope"):
+        assert item["properties"][key] == {"type": "boolean"} and key in item["required"]
+    assert set(item["required"]) == set(item["properties"])  # Codex strict mode
+    assert "preexisting_on_base" in F.XREVIEW_PROMPT and "in_spec_scope" in F.XREVIEW_PROMPT
+
+
 def test_xreview_skip_drops_the_lens(jobs, monkeypatch, capsys):
     make_job(jobs, "j", lenses_round={"1": ["code", "security", "xmodel"]})
     monkeypatch.setattr(F, "xmodel_available", lambda: None)
