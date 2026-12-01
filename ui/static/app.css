@@ -226,6 +226,25 @@ pre.raw {
   margin: 12px 0 4px;
 }
 
+.filters select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.repo {
+  display: inline-block;
+  font-size: 0.85em;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .chip {
   border-radius: 999px;
   padding: 2px 12px;

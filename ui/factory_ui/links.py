@@ -1,8 +1,13 @@
 """Links to a job's GitHub PR and Linear issue.
 
-The server builds each URL from a fixed base (config) and a value that
-matched a closed pattern; any other value gets no link. The page only
-links URLs that start with https://.
+The server builds each URL from a fixed base (config, or the job's repo
+profile) and a value that matched a closed pattern; any other value gets
+no link. The page only links URLs that start with https://.
+
+A job's PR lives in its own repo: the PR base comes from the profile the
+row's `repo` names. A row without a `repo` key is a NOUS job; a row whose
+`repo` is None (a job only Linear knows: F list prints no repo) or names
+no readable profile gets no PR link, never a link into another repo.
 """
 
 from __future__ import annotations
@@ -11,16 +16,25 @@ import re
 from typing import Any
 
 from . import config
+from .readers import profiles
 
 _PR = re.compile(r"^[1-9][0-9]{0,8}$")
 _ISSUE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}$")
 
 
-def _pr(value: Any) -> str | None:
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
+def _repo_url(repo: str | None, repos: dict[str, str]) -> str | None:
+    if repo in repos:
+        return "https://github.com/" + repos[repo]
+    if repo == profiles.DEFAULT:
+        return config.PR_URL.removesuffix("/pull/")
+    return None
+
+
+def _pr(value: Any, repo_url: str | None) -> str | None:
+    if repo_url is None or isinstance(value, bool) or not isinstance(value, (int, str)):
         return None
     text = str(value)
-    return config.PR_URL + text if _PR.fullmatch(text) else None
+    return repo_url + "/pull/" + text if _PR.fullmatch(text) else None
 
 
 def _issue(value: Any) -> str | None:
@@ -29,9 +43,17 @@ def _issue(value: Any) -> str | None:
     return None
 
 
-def add(row: dict[str, Any]) -> dict[str, Any]:
-    """`row` with `pr_url` and `linear_url` (None when there is no valid
-    value). A row with neither field (unreadable, no cache) is unchanged."""
+def add(row: dict[str, Any], repos: dict[str, str] | None = None) -> dict[str, Any]:
+    """`row` with `repo_url`, `pr_url` and `linear_url` (None when there is
+    no valid value). `repos` is profiles.read(): {name: "owner/repo"}. A row
+    with neither `pr` nor `linear` (unreadable, no cache) is unchanged."""
     if "pr" not in row and "linear" not in row:
         return row
-    return {**row, "pr_url": _pr(row.get("pr")), "linear_url": _issue(row.get("linear"))}
+    repo = row["repo"] if "repo" in row else profiles.DEFAULT
+    repo_url = _repo_url(repo, repos or {})
+    return {
+        **row,
+        "repo_url": repo_url,
+        "pr_url": _pr(row.get("pr"), repo_url),
+        "linear_url": _issue(row.get("linear")),
+    }

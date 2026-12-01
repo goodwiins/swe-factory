@@ -1,5 +1,5 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1156,7 +1156,7 @@
     {
       "src": "ui/factory_ui/links.py",
       "dst": ".claude/factory/ui/factory_ui/links.py",
-      "sha256": "11ba24b30504443feaccbe87df4271df91c4b494fed19c2b64c8f523c2727aca",
+      "sha256": "f6b19425a7831719011ad1fa85e9532bd5088c6755a4352a76d83e5c8f7aec69",
       "mode": 420
     },
     {
@@ -1186,19 +1186,25 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "43521e7d0b530584909d766af63f58edd8deee956d695c6d09d6571bd88be878",
+      "sha256": "0887f5f3f4166f7238185e7444f6b8a81283df615876899052e884d53da78431",
       "mode": 420
     },
     {
       "src": "ui/factory_ui/readers/live.py",
       "dst": ".claude/factory/ui/factory_ui/readers/live.py",
-      "sha256": "58b47ea92d44ab6d2f251064970fc7bbd254cf2eccc44164ac0af0a3a16953bc",
+      "sha256": "86d9c688129e5f1bd896da8e12e212ca1bcdc9de45369ffecbd4f4bb8cf166f9",
       "mode": 420
     },
     {
       "src": "ui/factory_ui/readers/parallel.py",
       "dst": ".claude/factory/ui/factory_ui/readers/parallel.py",
       "sha256": "b5492e982fc090593d85fa686f8e975af56b87e572a4d7b851c52e48cdd8912e",
+      "mode": 420
+    },
+    {
+      "src": "ui/factory_ui/readers/profiles.py",
+      "dst": ".claude/factory/ui/factory_ui/readers/profiles.py",
+      "sha256": "ecd925e2e29a1fd5501e25640ae5e118f669f456d1cec79ae28a66d8ddcbe542",
       "mode": 420
     },
     {
@@ -1228,7 +1234,7 @@
     {
       "src": "ui/factory_ui/server.py",
       "dst": ".claude/factory/ui/factory_ui/server.py",
-      "sha256": "0d9ef87812849995b8e1e47138d4460576c4c1152abd577791b007a353840f84",
+      "sha256": "09c102f452aa5bf706e91d019ce972e094a2309b15df724c3cfafedcd5842a5e",
       "mode": 420
     },
     {
@@ -1246,13 +1252,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "59369a7db34271a5d88b6168f169bd454eb55c6d32c2dfcd4823973addc9c00a",
+      "sha256": "37d43791fb033764cc543b483339c62593d0db67791965520a931989ed98ca3d",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "cdfac5e8128c6ff0ee274ffb7f7644a03b64177c0052a0291a436e7b8168d122",
+      "sha256": "6ecda8161612850cc6878b09ea84e4ef9754d3ee17561fc2a166ab5b8e9e891e",
       "mode": 420
     },
     {
