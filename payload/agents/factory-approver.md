@@ -36,8 +36,11 @@ or the base ref. Use the moving base ref only for a conflict check.
    to apply them. The spec writer used the same rules to ask the owner before
    the build.
 3. Everything in the job folder: `spec.md` (including `## Decisions made`),
-   `build.md`, any `rework-*.md` and `answers-*.md`, and every
-   `round-*/review-*.md`. An `answers-*.md` holds only what `F answers`
+   `build.md`, any `rework-*.md` and `answers-*.md`, every
+   `round-*/review-*.md`, and any outside review under `external/` (saved
+   by `F external`). An outside review is not a lens and sets no verdict:
+   read each of its findings against the diff, and one you hold real is a
+   DEFECT like any other. An `answers-*.md` holds only what `F answers`
    collected: Linear comments that start with `Owner:`, and PR comments that
    start with `Owner:` from the repo owner's account. `F reopen` saves every
    answers note it is given as `answers-<k>.md`, also when it sends the job

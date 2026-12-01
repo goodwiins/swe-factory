@@ -203,6 +203,10 @@ Commands:
   pr-review <job>                 record the review loop's Claude Code review of
                                   the job's PR (gate for evidence; exit 1 on a
                                   head the owner waived)
+  external <job> <file> [--source NAME]
+                                  keep an outside review (independent agent,
+                                  /code-review, Codex rescue) in the job folder's
+                                  external/, not a scratchpad
   answers <job>                   collect the owner's `Owner:` answers (Linear, and
                                   OWNER-authored PR comments) given after the
                                   question into answers.md (exit 0 some, 1 none,
@@ -15041,6 +15045,49 @@ def cmd_evidence(pr: str) -> None:
           f" pr_review={job['pr_review'][:16]}")
 
 
+EXTERNAL_MAX = 2_000_000
+
+
+def cmd_external(job: str, argv: list[str]) -> None:
+    """F external <job> <file> [--source NAME]: keep a review made outside
+    the factory's rounds (an independent agent, /code-review, Codex rescue,
+    a person's notes) in <job folder>/external/, where the approver and the
+    next builder read it, instead of in a session scratchpad that a reboot
+    clears. The file is copied (text, at most 2 MB) to
+    external/<UTC stamp>-<source>-<name>; the original stays. Local to this
+    Mac, like the job folder; never published."""
+    src_arg = argv[0] if argv and not argv[0].startswith("-") else None
+    source = flag(argv, "--source") or "review"
+    if not src_arg or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", source):
+        die("usage: external <job> <file> [--source NAME]  (NAME: letters, digits, . _ -)")
+    d = load(job)
+    folder = JOBS / d["id"]
+    if not folder.is_dir():
+        die(f"no job folder for {job} on this Mac; save the review on its home Mac", 2)
+    src = Path(src_arg).expanduser()
+    if src.is_symlink() or not src.is_file():
+        die(f"{src_arg} is not a regular file", 2)
+    data = src.read_bytes()[:EXTERNAL_MAX + 1]
+    if len(data) > EXTERNAL_MAX:
+        die(f"{src_arg} is over {EXTERNAL_MAX} bytes; save a summary", 2)
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        die(f"{src_arg} is not UTF-8 text", 2)
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", src.name)[:80].lstrip(".-") or "review.md"
+    out_dir = folder / "external"
+    out_dir.mkdir(exist_ok=True)
+    stamp_ = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    dest = out_dir / f"{stamp_}-{source}-{name}"
+    k = 1
+    while dest.exists():
+        k += 1
+        dest = out_dir / f"{stamp_}-{source}-{k}-{name}"
+    with open(dest, "xb") as f:
+        f.write(data)
+    print(json.dumps({"id": d["id"], "saved": str(dest), "bytes": len(data)}))
+
+
 def cmd_pr_review(job: str) -> None:
     """Record the Claude Code review of a factory PR, which the review loop
     writes to <job folder>/pr-review.md: `VERDICT: PASS|CHANGES`, `HEAD: <sha>`,
@@ -16897,7 +16944,7 @@ JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "who", "decisions", "files", "lenses",
     "head", "diffbase", "xreview", "verdicts", "findings", "cap", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
-    "pr-review", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
+    "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
 }
 
@@ -16996,6 +17043,7 @@ def dispatch(a: list) -> None:
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
+    elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])
     elif c == "claimable" and rest: cmd_claimable(rest)
     elif c == "chat-pending" and not rest: cmd_chat_pending()

@@ -47,7 +47,7 @@ Pieces:
   `~/.claude/factory/jobs/<id>/` holds this Mac's working files (`job.json`
   with worktree and port, `spec.md`, `build.md`, `rework-*.md`,
   `answers-*.md`, `round-<N>/review-*.md`, `decision.md`, `pr-body.md`,
-  `screenshots/`; after `F reopen --to spec`, `round-<N>.pre-respec-<k>/`
+  `screenshots/`, `external/`; after `F reopen --to spec`, `round-<N>.pre-respec-<k>/`
   holds the earlier spec's reviews, as history only); `F` publishes the
   verdicts and the decision from them, and mirrors spec, build notes,
   reviews, decisions and verifier results into up to five
@@ -950,6 +950,27 @@ goes under a `## The owner answered` heading in that file: `F reopen` then
 also saves it as `answers-<k>.md`, the only place the approver takes an owner
 decision from. `F` refuses that to any Claude session; the loop resumes the
 job once it is active again.
+
+### Outside reviews
+
+A review of a factory job made outside its rounds (an independent review
+agent you or the owner started, `/code-review`, a Codex rescue pass, the
+owner's notes) is saved in the job folder as soon as it exists, never only
+in a session scratchpad, which a reboot clears:
+
+```bash
+~/.claude/factory/bin/factory external <id> <file> --source <name>
+```
+
+`<name>` says where it came from (`code-review`, `codex-rescue`,
+`independent`, `owner`). It copies the file to
+`<folder>/external/<UTC stamp>-<name>-<file name>`; a second save never
+overwrites the first. Brief any agent you start for such a review to write
+its report to a file and save it this way, then tell the user the saved
+path. The approver reads `external/` with the rounds' reviews. An outside
+review is not a lens: it changes no verdict, and a real defect it names
+goes to the builder through the next round's rework, like any other
+finding the approver holds real.
 
 ### Resuming a job
 

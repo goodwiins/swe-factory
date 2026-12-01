@@ -273,6 +273,27 @@ def test_who_names_the_holder_and_whether_the_caller_may_drive(jobs, monkeypatch
     assert "who" in F.RO_COMMANDS and "who" in F.JOB_COMMANDS
 
 
+def test_external_keeps_an_outside_review_in_the_job_folder(jobs, tmp_path, capsys):
+    make_job(jobs, "j")
+    (jobs / "j").mkdir(exist_ok=True)
+    src = tmp_path / "independent review.md"
+    src.write_text("## Findings\n1. a.py:3 off by one\n")
+    assert call(F.cmd_external, "j", [str(src), "--source", "codex-rescue"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    dest = Path(out["saved"])
+    assert dest.parent == jobs / "j" / "external" and dest.read_text() == src.read_text()
+    assert dest.name.endswith("-codex-rescue-independent-review.md") and src.exists()
+    assert call(F.cmd_external, "j", [str(src)]) == 0  # a second save never overwrites
+    assert len(list((jobs / "j" / "external").iterdir())) == 2
+    link = tmp_path / "link.md"
+    link.symlink_to(src)
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00")
+    for argv in ([str(link)], [str(tmp_path / "bin.dat")], [str(tmp_path / "nope.md")],
+                 [str(src), "--source", "../x"], []):
+        assert call(F.cmd_external, "j", argv) == 2, argv
+    assert "external" in F.JOB_COMMANDS and "external" not in F.RO_COMMANDS
+
+
 def test_human_at_terminal_is_never_refused(jobs, monkeypatch):
     d = make_job(jobs, "j", lease={"session": "A", "beat": int(time.time())})
     as_owner(monkeypatch)  # the owner at their terminal; without one see test_owner_*
