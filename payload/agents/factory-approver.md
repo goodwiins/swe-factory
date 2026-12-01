@@ -106,7 +106,12 @@ APPROVE only if all of these hold:
   does, not which file it is in: a comment-only edit to a workflow file fires
   nothing. A rule the owner already decided (`## Decisions made` in spec.md,
   or an `answers-*.md` file) does not fire for the change that decision
-  describes; check that the diff stays inside it.
+  describes; check that the diff stays inside it. A `SR<n>:` entry there
+  cites a standing rule (policy.md, "Standing rules"): it counts only when
+  the diff is plainly inside that rule as policy.md words it, so check the
+  rule's own text, not only the spec's claim. When the job is only near it,
+  the rule fires as if the entry were not there. An `SR<n>:` entry never
+  allows a verify `DIFF-FINDING:` (above): that needs the owner.
 
 Otherwise ESCALATE, and cite the rule ids that fired.
 

@@ -19,9 +19,9 @@ never fire a rule on their own:
   which checks are required.
 
 An owner decision covers what it describes and nothing wider. Owner decisions
-live in spec.md under `## Decisions made`, each quoting the owner's answer. A
-change inside a recorded decision does not fire that rule again; anything
-beyond it does.
+live in spec.md under `## Decisions made`, each quoting the owner's answer or
+citing a standing rule (below, "Standing rules"). A change inside a recorded
+decision does not fire that rule again; anything beyond it does.
 
 Owner answers come only from the owner, after the factory's question, and
 reach the job only through `F answers <job>` (`~/.claude/factory/bin/factory
@@ -386,6 +386,43 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   change introduces or alters is always in scope and is fixed in the job,
   even when that widens the change. A P0 always blocks. (Owner answers on
   GOO-592, GOO-803, GOO-809, GOO-810 and GOO-815.)
+
+## Standing rules: questions the owner has already answered
+
+The owner gave the same answer to the same question on several jobs. A
+standing rule records that answer once, so the spec writer decides it up
+front instead of asking again: it writes the decision under `## Decisions
+made` as `SR<n>: <what the job does>`, and the approver treats it as an
+owner decision. A standing rule covers exactly the case it describes and
+nothing wider; when a job is not plainly inside it, ask as before. It never
+covers a SENSITIVE rule (S1-S3), a P4-P7 decision, or anything an owner
+answer on this job says otherwise: the job's own answers win.
+
+- **SR1 Retire dead infrastructure; do not automate it (P1, P2).** A CI job,
+  workflow, Dockerfile, environment entry or module that never runs or that
+  nothing uses is deleted or retired, not kept behind a new schedule,
+  trigger or flag. Live consumers are repointed to the surviving file, and
+  what the local CI runner (`run-ci.sh` or the repo's equivalent) still
+  builds is kept. (GOO-483, GOO-485, GOO-616, and the trigger-deploy and
+  evals jobs of 2026-11-24: the owner chose "delete" or "retire" each time,
+  once against the spec's recommendation to automate.)
+- **SR2 Edits a deletion forces on the judges are in scope (P3).** When a
+  job deletes code or a test subject, the edits that only shrink a ratchet,
+  allowlist, baseline or feature map, or delete a test whose subject is
+  gone, are part of the job: list each file under `## Files`, and amend the
+  spec rather than waive a criterion. Raising a floor, lowering a threshold
+  or loosening any check is not covered and still asks. (GOO-483, GOO-528,
+  GOO-790, GOO-809.)
+- **SR3 Fix what the change introduces; file what it does not.** A review
+  or cross-model finding on behaviour this change introduces or alters is
+  fixed in the job, even when that widens it. A finding on base behaviour,
+  outside the spec, or checkable only after the push ships as is with a
+  follow-up issue (see "Cross-model findings that are not this change's").
+  (GOO-592, GOO-790, GOO-803, GOO-809, GOO-810, GOO-815.)
+
+Not standing rules, though asked more than once: whether to raise the round
+cap (the owner answered both ways, and once contradicted an earlier scoping
+answer on GOO-815), and any lowered floor or threshold.
 
 ## SENSITIVE: never pushed; the human does the work
 

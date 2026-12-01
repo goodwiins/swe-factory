@@ -94,8 +94,9 @@ Owner decisions this job needs before it is built, or `None.`:
    recommend `(a, recommended)`.
 
 ## Decisions made
-Only with owner answers: each decision the owner made, quoted, and the rule it
-covers.
+Each decision already made, or `None.`: a standing rule the job is plainly
+inside (`SR<n>: <what the job does>`, the rule it covers), and, with owner
+answers, each decision the owner made, quoted, and the rule it covers.
 ```
 
 The `## Files` example paths are the NOUS repo's (profile `nous`): list the
@@ -124,6 +125,18 @@ repo's own paths. Another repo follows its profile (`F profile <job>`).
   it builds your recommended option and asks on the draft PR. Fold related triggers into one question. Don't list a rule
   that only fires on comment-only or docs-only edits, and don't ask about
   choices that follow an existing pattern: those are Assumptions.
+- Decide up front what the owner has already decided. Read policy.md,
+  "Standing rules", before you predict a decision: when the job is plainly
+  inside a standing rule (SR1 delete or retire dead infrastructure, SR2 the
+  judge edits a deletion forces, SR3 fix what the change introduces), write
+  it under `## Decisions made` as `SR<n>: <what the job does>`, shape the
+  requirements to it, and do not ask it under `## Decisions needed`. A job
+  that is only near a standing rule, or that also raises a floor, lowers a
+  threshold or loosens a check, asks as before. Ask every other predictable
+  decision now, under `## Decisions needed`, rather than leaving it for the
+  approver: the questions the owner was asked most after a build were
+  delete-or-keep for dead infrastructure, which judge files a deletion may
+  edit, and whether a review finding belongs to this change.
 - Name exactly one recommended option in every item under `## Decisions
   needed` (`(a, recommended)`, or `(recommended)` after it), cite the item's
   own rule in it, and write the Requirements and

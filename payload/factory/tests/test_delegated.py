@@ -561,3 +561,32 @@ def test_a_respec_archives_the_dissent_and_keeps_the_once_per_job_records(jobs, 
     assert d["cap_extended"]["round"] == 3 and d["answer_round"] == 3
     assert "xmodel_dissent" not in d
     assert d["pre_respec"]["1"]["xmodel_dissent"] == {"4": {"head": H, "asked": ASKED}}
+
+
+# ------------------------------------------------------ standing rules --
+
+def test_standing_rules_are_in_the_policy_and_the_spec_writer_uses_them():
+    """policy.md "Standing rules" records the owner's repeated answers; the
+    spec writer decides them up front under `## Decisions made`, and the
+    approver checks the rule's own text."""
+    root = F.BIN.parent
+    policy = (root / "policy.md").read_text()
+    rules = F.section(policy, "Standing rules: questions the owner has already answered")
+    for sr in ("SR1", "SR2", "SR3"):
+        assert f"**{sr} " in rules
+    assert "never\ncovers a SENSITIVE rule (S1-S3), a P4-P7 decision" in rules
+    agents = root.parent / "agents"
+    writer = (agents / "factory-spec-writer.md").read_text()
+    assert "`SR<n>: <what the job does>`" in writer and "Standing rules" in writer
+    approver = (agents / "factory-approver.md").read_text()
+    assert "An `SR<n>:` entry never\n  allows a verify `DIFF-FINDING:`" in approver
+
+
+def test_a_standing_rule_in_decisions_needed_still_asks(jobs, capsys):
+    """An SR id is not a delegated rule: cited under `## Decisions needed`
+    it asks the owner, as any other id does."""
+    make_job(jobs, "j", phase="spec", round=0)
+    spec(jobs, "1. **Delete the dead job?** Rule SR1. (a, recommended) delete.")
+    call(F.cmd_decisions, "j")
+    out = json.loads(capsys.readouterr().out)
+    assert out["needed"] and not out.get("provisional")

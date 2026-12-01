@@ -4,7 +4,7 @@
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "88539dfa10acbb70d0442c56e97924f3af8f832c966f4b834ba528f9a5f457fb",
+      "sha256": "fd4de2b1a284ddb9cb498425a534470f11ac955de0d4f18cb0a4d7e481f05506",
       "mode": 420
     },
     {
@@ -40,7 +40,7 @@
     {
       "src": "payload/agents/factory-spec-writer.md",
       "dst": ".claude/agents/factory-spec-writer.md",
-      "sha256": "6729b5eaa836064ffb8c6507b2ed0ec39e5296774a4f785882ac335b74a22b20",
+      "sha256": "0d059104e7d0b5d28a14cb5820883160b0a977bea912fe8f143994954dbafc66",
       "mode": 420
     },
     {
@@ -220,7 +220,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "f692eee56b39657cb7844f735ddf728c0538416fcef3f5079f5372aa7d9c50e2",
+      "sha256": "fa4b234432988be47c5769460ea126033bac8f78948f434a654e4e64b86826a0",
       "mode": 420
     },
     {
@@ -1000,7 +1000,7 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "a4b2dfc9e553fcd45dc2cdd0e19eb8fce272058a67efbf908481b2c7f3f82073",
+      "sha256": "02cdb54a1d85097cb4638c8c36cbd4f12dae9aa159cf3e848501aa876602a923",
       "mode": 420
     },
     {
