@@ -16,6 +16,14 @@ import pytest
 BIN = Path(__file__).resolve().parent.parent / "bin"
 
 
+def doc_path(name: str) -> Path:
+    """A design doc: at <tree>/factory/ in ~/.claude and in run-tests.sh's
+    staged tree, under payload/docs/ in a repo checkout."""
+    tree = BIN.parent.parent
+    return next((p for p in (tree / "factory" / name, tree / "docs" / name) if p.exists()),
+                tree / "factory" / name)
+
+
 def load_module(name: str, path: Path):
     loader = importlib.machinery.SourceFileLoader(name, str(path))
     spec = importlib.util.spec_from_loader(name, loader)
@@ -171,6 +179,18 @@ def test_decorators_are_not_emails():
     """Regression: GOO-801's job died because `+@pytest.mark.parametrize` read
     as an email address when the diff marker stayed on the line."""
     assert F.scan_diff(DIFF, "change") == []
+
+
+def test_decorator_after_a_plus_is_not_an_email_in_plain_text():
+    """Commit messages, PR bodies and comments are scanned as they are: a
+    quoted diff line (`+@pytest.fixture`, `a+@pytest.fixture`) is no email,
+    and a real address keeps its report, a `+` before it or inside it."""
+    for text in ("+@pytest.fixture", "a+@pytest.fixture", "    +@app.route\n+@pytest.mark.parametrize"):
+        assert F.scan(text, "commit message", models=False) == [], text
+    for text, found in (("ask jane.doe@gmail.com", "jane.doe@gmail.com"),
+                        ("+jane.doe@gmail.com", "jane.doe@gmail.com"),
+                        ("jane+tag@gmail.com", "jane+tag@gmail.com")):
+        assert F.scan(text, "c", models=False) == [f"email address in c: {found}"], text
 
 
 def test_real_email_in_added_line_is_caught():
@@ -3460,3 +3480,31 @@ def test_reopen_to_build_keeps_round_folders(jobs, tmp_path):
     (tmp_path / "a.md").write_text("retry")
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(tmp_path / "a.md")]) == 0
     assert (jobs / "j" / "round-1").is_dir() and not list((jobs / "j").glob("*.pre-respec*"))
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"], ["fix", "the", "bug", "--help"]])
+def test_init_help_prints_usage_and_creates_nothing(jobs, monkeypatch, capsys, argv):
+    """Regression: `F init --help` made a real job named "help" (a Linear
+    issue, a branch, a worktree)."""
+    monkeypatch.setattr(F, "_init_job", lambda *a, **k: pytest.fail("init ran"))
+    monkeypatch.setattr(F, "use_repo", lambda *a, **k: pytest.fail("repo switched"))
+    assert call(F.dispatch, ["init", *argv]) == 0
+    assert "init <request...>" in capsys.readouterr().out and not list(jobs.glob("*"))
+
+
+@pytest.mark.parametrize("argv", [["--halp"], ["fix", "it", "--sulg", "x"], ["-x", "fix", "it"]])
+def test_init_refuses_an_unknown_option_before_any_side_effect(jobs, monkeypatch, capsys, argv):
+    monkeypatch.setattr(F, "_init_job", lambda *a, **k: pytest.fail("init ran"))
+    monkeypatch.setattr(F, "use_repo", lambda *a, **k: pytest.fail("repo switched"))
+    assert call(F.dispatch, ["init", *argv]) == 2
+    err = capsys.readouterr().err
+    assert "unknown option" in err and "init <request...>" in err and not list(jobs.glob("*"))
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"], ["help"], ["show", "--help"], ["gc", "-h"],
+                                  ["reopen", "--help"]])
+def test_help_on_any_command_prints_usage_and_runs_nothing(jobs, monkeypatch, capsys, argv):
+    monkeypatch.setattr(F, "use_repo", lambda *a, **k: pytest.fail("repo switched"))
+    monkeypatch.setattr(F, "cmd_gc", lambda *a, **k: pytest.fail("gc ran"))
+    assert call(F.dispatch, argv) == 0
+    assert "Commands:" in capsys.readouterr().out
