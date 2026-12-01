@@ -5790,7 +5790,9 @@ def test_files_with_a_hard_relation_parks_as_blocked_and_frees_the_lease(jobs, m
     assert call(F.cmd_files, "w") == 1
     out = json.loads(capsys.readouterr().out)
     assert out["wait"] == {"on": ["h"], "why": ["file"]}
-    assert out["comment"] == ("Factory: job w waits for GOO-7 (build): both change backend/openapi.json.")
+    assert out["comment"] == ("Factory: job w waits for GOO-7 (build): both change backend/openapi.json. "
+                              "To unblock: let GOO-7 reach a PR and merge it; or the owner runs "
+                              "F set w overlap_ok=h.")
     d = F.STORE.docs["w"]
     assert d["rev"] == rev + 1 and d["phase"] == "blocked" and d["lease"] is None
     assert d["waits_on"] == [{"job": "h", "kind": "file", "paths": ["backend/openapi.json"]}]
@@ -5871,7 +5873,8 @@ def test_wake_fast_forwards_and_returns_to_spec(jobs, tmp_path, monkeypatch, cap
     assert call(F.cmd_wake, "j") == 0
     out = json.loads(capsys.readouterr().out)
     tip = sh("git", "rev-parse", "origin/develop", cwd=wt)
-    assert out == {"id": "j", "phase": "spec", "base_sha": tip, "ff": True, "lease": "mine"}
+    assert out == {"id": "j", "phase": "spec", "base_sha": tip, "ff": True, "lease": "mine",
+                   "respec": True, "respec_why": "no spec.md"}
     d = F.STORE.docs["j"]
     assert d["phase"] == "spec" and d["round"] == 0 and d["base_sha"] == tip
     assert d["lease"]["session"] == SID and "reopens" not in d
@@ -5954,6 +5957,103 @@ def test_wake_then_files_claims_when_the_holder_merged_on_github_but_linear_says
     d["files"].pop("claimed_at")
     assert call(F.cmd_files, "w") == 1                  # unmerged: hard, parks
     assert json.loads(capsys.readouterr().out)["wait"] == {"on": ["h"], "why": ["alembic"]}
+
+
+ALEMBIC = "backend/alembic/versions/a1.py"
+
+
+def _escalated_alembic_holder(jobs, **kw):
+    make_job(jobs, "h", phase="escalated", linear="GOO-439",
+             files={**CLAIMED, "predicted": [ALEMBIC], "single": ["alembic"], "actual": [ALEMBIC]}, **kw)
+
+
+def test_wake_refuses_while_an_escalated_holder_keeps_the_migration(jobs, tmp_path, monkeypatch, capsys):
+    """Wait/wake polish (GOO-747, 2026-12-01): the holder is escalated and
+    still holds the alembic lock, so a wake would only park again after a
+    spec run. Exit 4, nothing changed, the unblock action named."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
+    F.STORE.docs["j"]["waits_on"] = [{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}]
+    _escalated_alembic_holder(jobs)
+    rev = F.STORE.docs["j"]["rev"]
+    assert call(F.cmd_wake, "j") == 4
+    cap = capsys.readouterr()
+    out = json.loads(cap.out)
+    assert out["woke"] is False and out["blocked_by"][0]["job"] == "h"
+    assert out["blocked_by"][0]["kind"] == "alembic" and out["blocked_by"][0]["phase"] == "escalated"
+    assert "answer GOO-439's question (F waiting)" in cap.err and "overlap_ok=h" in cap.err
+    d = F.STORE.docs["j"]
+    assert d["rev"] == rev and d["phase"] == "blocked" and d.get("lease") is None
+    assert [r["kind"] for r in log_rows()] == ["wake-refused"]
+
+
+def test_wake_passes_once_the_holder_is_gone_or_released(jobs, tmp_path, monkeypatch, capsys):
+    """The same holder abandoned, or the owner's overlap_ok on the waiter:
+    the wake goes on."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
+    _escalated_alembic_holder(jobs)
+    F.STORE.docs["j"]["overlap_ok"] = ["h"]
+    assert call(F.cmd_wake, "j") == 0
+    capsys.readouterr()
+    F.STORE.docs["j"].update(phase="blocked", waits_on=[{"job": "h", "kind": "alembic"}], overlap_ok=None,
+                             lease=None)
+    F.STORE.docs["h"]["phase"] = "abandoned"
+    assert call(F.cmd_wake, "j") == 0
+
+
+def test_wake_says_no_respec_when_the_spec_still_holds(jobs, tmp_path, monkeypatch, capsys):
+    """After a wake the spec writer runs again only when spec.md's Files
+    section changed or the base move touched a listed path."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    sha = claim_spec(jobs, "j", "a.py")
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "spec_sha": sha, "predicted": ["a.py"]}
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ff"] is True and out["respec"] is False and "respec_why" not in out
+    assert log_rows()[-1]["respec"] is False
+
+
+def test_wake_says_respec_when_the_base_moved_under_the_spec(jobs, tmp_path, monkeypatch, capsys):
+    wake_job(jobs, tmp_path, monkeypatch)      # develop adds new.txt
+    on_env(monkeypatch)
+    sha = claim_spec(jobs, "j", "new.txt")
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "spec_sha": sha, "predicted": ["new.txt"]}
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
+
+
+def test_wake_says_respec_when_the_spec_files_changed(jobs, tmp_path, monkeypatch, capsys):
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    claim_spec(jobs, "j", "b.py")              # CLAIMED's spec_sha is "sss...": no match
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True and out["respec_why"] == "spec Files changed since the park"
+
+
+def test_unblock_action_per_holder_phase(jobs):
+    a = F.unblock_action
+    assert a(None) == "the holder is gone: F wake will pass"
+    assert a({"id": "h", "phase": "pr-open", "pr": 9, "linear": "GOO-1"}, "w") == \
+        "merge or close GOO-1's PR #9; or the owner runs F set w overlap_ok=h"
+    assert a({"id": "h", "phase": "build"}, "w").startswith("let h reach a PR")
+    assert a({"id": "h", "phase": "blocked", "waits_on": [{"job": "x"}]}, "w").startswith("h waits too")
+    assert a({"id": "h", "phase": "merged"}, "w") == "h is merged: F wake will pass"
+
+
+def test_waiting_lists_jobs_that_wait_on_jobs(jobs, monkeypatch, capsys):
+    _escalated_alembic_holder(jobs)
+    make_job(jobs, "j", phase="blocked", linear="GOO-747", waits_on=[{"job": "h", "kind": "alembic"}],
+             waiting_since=int(time.time()))
+    assert call(F.cmd_waiting) == 0
+    out = capsys.readouterr().out
+    assert "WAITING ON JOB: 1" in out
+    assert "j GOO-747 waits on GOO-439 (escalated, alembic): answer GOO-439's question (F waiting)" in out
 
 
 def test_reopen_refuses_a_waiting_job_in_mode_on(jobs, monkeypatch, capsys):
@@ -6849,13 +6949,17 @@ def test_k29_wake_repairs_a_port_another_active_job_uses(jobs, tmp_path, monkeyp
     assert F.load("j")["port"] != port
 
 
-def test_k30_wake_runs_admit_steps_1_and_2_only(jobs, tmp_path, monkeypatch, capsys):
-    """Spec 4.6 step 4 and "F wake makes no relation check of its own": a
-    running job on the woken job's files does not refuse the wake (F files
-    is the gate)."""
+def test_k30_wake_refuses_a_hard_relation_to_its_parked_spec_list(jobs, tmp_path, monkeypatch, capsys):
+    """Spec 4.6 step 4 as amended by the wait/wake polish (2026-12-01): a
+    running job on the woken job's parked spec list refuses the wake (exit
+    4), as slot_answer already does before it lists a wake; a job with no
+    spec list is left to F files."""
     wake_job(jobs, tmp_path, monkeypatch)
     on_env(monkeypatch)
     running_job(jobs, "r", ["a.py"], port=4999)
+    assert call(F.cmd_wake, "j") == 4
+    assert json.loads(capsys.readouterr().out)["blocked_by"][0]["job"] == "r"
+    F.STORE.docs["j"]["files"] = {k: v for k, v in CLAIMED.items() if k != "predicted"}
     assert call(F.cmd_wake, "j") == 0
     assert json.loads(capsys.readouterr().out)["phase"] == "spec"
 
