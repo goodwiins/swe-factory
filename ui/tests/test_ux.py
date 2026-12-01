@@ -353,3 +353,50 @@ def test_agent_brief_quotes_linear_text_and_hides_secrets(running: Running) -> N
             assert secret not in text
         # A brief describes; it never hands the agent an owner command.
         assert "factory/bin" not in text and "F " not in text
+
+
+SORTABLE = [
+    _row("2026-01-01-a", "review", pr=9, linear="GOO-10", age_s=30),
+    _row("2026-01-02-b", "build", pr=None, linear="GOO-9", age_s=10),
+    _row("2026-01-03-c", "build", pr=12, linear="GOO-100", age_s=20),
+]
+
+
+def _order(out: dict) -> list[str]:
+    return [i for i in re.findall(r'href="#/jobs/([0-9a-z-]+)"', out["html"])]
+
+
+def test_headers_are_sort_buttons_and_mark_the_sorted_one(tmp_path: Path) -> None:
+    out = _jobs(tmp_path, {"filter": "flight"}, rows=SORTABLE)
+    assert out["html"].count('<button type="button" class="sort"') == 9
+    # Newest job first by default.
+    assert 'aria-sort="descending"' in out["html"]
+    assert _order(out) == ["2026-01-03-c", "2026-01-02-b", "2026-01-01-a"]
+
+
+@pytest.mark.parametrize(
+    ("sort", "want"),
+    [
+        ({"key": "age_s", "dir": "asc"}, ["2026-01-02-b", "2026-01-03-c", "2026-01-01-a"]),
+        # Empty PR last, whichever way round.
+        ({"key": "pr", "dir": "asc"}, ["2026-01-01-a", "2026-01-03-c", "2026-01-02-b"]),
+        ({"key": "pr", "dir": "desc"}, ["2026-01-03-c", "2026-01-01-a", "2026-01-02-b"]),
+        # Linear ids by number, not text: GOO-9 < GOO-10 < GOO-100.
+        ({"key": "linear", "dir": "asc"}, ["2026-01-02-b", "2026-01-01-a", "2026-01-03-c"]),
+        ({"key": "phase", "dir": "asc"}, ["2026-01-03-c", "2026-01-02-b", "2026-01-01-a"]),
+    ],
+)
+def test_sorting_by_a_column(tmp_path: Path, sort: dict, want: list) -> None:
+    out = _jobs(tmp_path, {"filter": "flight", "sort": sort}, rows=SORTABLE)
+    assert _order(out) == want
+    assert 'aria-sort="' + ("ascending" if sort["dir"] == "asc" else "descending") + '"' in out["html"]
+
+
+def test_the_phase_picker_filters(tmp_path: Path) -> None:
+    out = _jobs(tmp_path, rows=ROWS)
+    assert 'id="job-phase"' in out["html"]
+    assert "All phases (7)" in out["text"] and "build (2)" in out["text"]
+    out = _jobs(tmp_path, {"phase": "build"}, rows=ROWS)
+    assert set(_order(out)) == {"2026-01-01-old-build", "2026-01-03-on-hold"}
+    text = _jobs(tmp_path, {"phase": "build", "query": "zzz"}, rows=ROWS)["text"]
+    assert "in phase build" in text

@@ -235,6 +235,26 @@ pre.raw {
   padding: 2px 6px;
 }
 
+th button.sort {
+  font: inherit;
+  font-weight: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+th button.sort:hover,
+th[aria-sort] button.sort {
+  color: var(--accent);
+}
+
+th button.sort .arrow {
+  font-size: 0.8em;
+}
+
 .repo {
   display: inline-block;
   font-size: 0.85em;
