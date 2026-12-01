@@ -2738,6 +2738,10 @@ def allocate_port(job: str) -> int:
     return 0
 
 
+INIT_USAGE = ("usage: init <request...> [--slug S] [--linear GOO-n] [--repo NAME] [--parallel]\n"
+              "  (a request word that starts with a dash goes after `--`)")
+
+
 def cmd_init(argv: list[str]) -> None:
     slug = linear = repo = None
     parallel = False
@@ -2754,6 +2758,14 @@ def cmd_init(argv: list[str]) -> None:
                 die("--repo needs a profile name")
         elif a == "--parallel":
             parallel = True
+        elif a in ("-h", "--help"):
+            print(INIT_USAGE)
+            return
+        elif a == "--":
+            words.extend(it)  # the rest is the request, a leading dash included
+        elif a.startswith("-") and a != "-":
+            # Never a request word: `init --help` once made a job named "help".
+            die(f"init: unknown option {a}\n{INIT_USAGE}")
         else:
             words.append(a)
     request = " ".join(words).strip()
@@ -12238,7 +12250,10 @@ def cmd_verify_run_entry(argv: list[str]) -> None:
 
 # ------------------------------------------------------- privacy gates --
 
-EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# The local part starts and ends on a word character: `+@pytest.fixture` and
+# `a+@pytest.fixture` (a quoted diff line in a commit message or a PR body)
+# are decorators, and `+jane@corp.com` still reports jane@corp.com.
+EMAIL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%+-]*[A-Za-z0-9_])?@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # No-reply senders and the reserved example and test domains. The whole
 # address must match: `jane@test-corp.com` is a real one.
 EMAIL_OK = re.compile(r"(?i)no-?reply@[a-z0-9.-]+|[^@\s]+@(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)"
@@ -17272,7 +17287,9 @@ def main() -> None:
 
 
 def dispatch(a: list) -> None:
-    if not a:
+    # Help runs nothing: `<command> --help` must not reach a command that
+    # would read `--help` as a job id, a request or a default run.
+    if not a or a[0] in ("-h", "--help", "help") or (a[0] != "init" and a[1:2] in (["-h"], ["--help"])):
         print(__doc__); sys.exit(0)
     c, rest = a[0], a[1:]
     if (c in JOB_COMMANDS and rest) or (c == "pr-comment" and rest

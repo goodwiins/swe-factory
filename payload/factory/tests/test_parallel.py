@@ -33,7 +33,7 @@ import pytest
 
 import par_driver
 import sandbox_guard
-from test_factory import (BIN, F, FakeLinear, as_owner, call, git_repo, jobs, load_module,  # noqa: F401
+from test_factory import (BIN, F, FakeLinear, as_owner, call, doc_path, git_repo, jobs, load_module,  # noqa: F401
                           make_job, sh)
 
 if not hasattr(F, "PAR_VERSION"):
@@ -5458,7 +5458,7 @@ def test_files_docstring_and_spec_name_the_shadow_exits():
     """Step 5 review 3, nit 2: the shadow exits are 0, 3 (another
     session's lease) and the store's 4 and 5; a busy lock exits 0."""
     assert "and the lock's 5" not in F.cmd_files.__doc__
-    spec = (Path(F.__file__).resolve().parent.parent / "PARALLEL-SPEC.md").read_text()
+    spec = doc_path("PARALLEL-SPEC.md").read_text()
     assert "the exit code is always 0" not in spec
 
 
@@ -7359,7 +7359,7 @@ def test_close_out_text_states_the_owner_rule():
     owner passes past the spec whatever the round, only the round-0 park
     needs a claim for a session, and a no-change round= passes."""
     flat = lambda t: " ".join(t.split())
-    spec = flat((Path(F.__file__).resolve().parent.parent / "PARALLEL-SPEC.md").read_text())
+    spec = flat(doc_path("PARALLEL-SPEC.md").read_text())
     s32 = spec.split("### 3.2", 1)[1].split("### 3.3", 1)[0]
     assert ("A move out of `spec` and the reopen of an escalation that stopped in `spec` pass only with "
             "a current claim, for every caller, the owner included.") in s32

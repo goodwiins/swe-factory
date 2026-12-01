@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from test_factory import BIN, F
+from test_factory import BIN, F, doc_path
 
 if not hasattr(F, "PAR_VERSION"):
     pytest.skip("the helper under test has no parallel layer (FACTORY_BIN names an older one)",
@@ -155,7 +155,7 @@ def test_step_6_text_contract():
     ml = flat(skill("nous-merge-loop").split("## Factory mode", 1)[1].split("## Ground rules", 1)[0])
     assert "with the PR number written out literally (see Ground rules)" in ml
     assert "at most once per develop tip per PR" in ml and "never close or reopen a factory PR by hand" in ml
-    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    spec = flat(doc_path("PARALLEL-SPEC.md").read_text())
     rb = spec.split("### 9.4 Rollback", 1)[1].split("## 10.", 1)[0]
     assert rb.lstrip().startswith("Keep `bin/factory.pre-parallel`.")
     assert "Order: `F ci-stale off` on both Macs" in rb and "no job has a `ci_refresh` with `reopened` false" in rb
@@ -176,7 +176,7 @@ def test_m56_text_contract():
     assert "`F set` on a waiting job exits 1 with `job <id> waits: only F wake sends it back`" in sf
     assert ("| exit 5 (parallel mode `on`: `lock busy; run again`) | run the same `F verify-env <id> <N>` "
             "again, later if it repeats; never escalate it |") in sf
-    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    spec = flat(doc_path("PARALLEL-SPEC.md").read_text())
     assert "The same claim gate holds on every way into `build`, `review`, `approve` and `pushed`" in spec
     assert "`F reopen` in mode `on` makes that repair and its save inside the same lock" in spec
     assert "`F verify-env` exits 5 (`lock busy; run again`) and records nothing, never a fatal skip" in spec
@@ -246,7 +246,7 @@ def test_agent_text_contract():
     assert bullet(raw_test, "For criteria you can see on a page").endswith(" " + PLAYWRIGHT)
     for lens in ("reviewer-ui", "reviewer-ux"):
         assert paragraph(agent(lens), "Run Playwright only as").endswith(" " + PLAYWRIGHT), lens
-    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    spec = flat(doc_path("PARALLEL-SPEC.md").read_text())
     s85 = spec.split("### 8.5 Text changes outside the helper", 1)[1].split("## 9. ", 1)[0]
     assert f'"{FILES_RULE}"' in s85 and f'"{PLAYWRIGHT}"' in s85
     s54 = spec.split("**Default ports of the repo's tools.**", 1)[1].split("Nothing else is shared", 1)[0]
@@ -264,7 +264,7 @@ def test_spec_names_the_watchdog_rules():
     """Spec 5.6 states what the step 7 watchdog does: the mode through
     `F parallel` with a 20 s timeout, a failed read as off, and factory-2 left
     alone outside `on` with 2 slots."""
-    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    spec = flat(doc_path("PARALLEL-SPEC.md").read_text())
     s56 = spec.split("### 5.6 The orchestrator: one session per slot", 1)[1].split("### 5.7", 1)[0]
     assert "reads the mode by running `F parallel` (20 s timeout), never the mode file itself" in s56
     assert "A failed read (an exit other than 0, bad JSON, the timeout) counts as `off`" in s56
