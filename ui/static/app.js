@@ -156,6 +156,47 @@
     return r.linear ? extLink(r.linear_url, String(r.linear)) : "-";
   }
 
+  // Why a session has no Remote Control link: [short reason, tooltip].
+  const NO_LINK = {
+    ended: [
+      "no link: not running here",
+      "This session is not running on this Mac and its transcript here names no Remote Control id. " +
+        "It has ended, runs on another Mac, or never had Remote Control on.",
+    ],
+    "rc-off": [
+      "no link: Remote Control off",
+      "This session is running on this Mac, but Remote Control is off, so there is no page on claude.ai to open.",
+    ],
+    unmatched: [
+      "no link: session not found",
+      "No session on this Mac matches this id from the parallel log. It ran on another Mac or its transcript is gone.",
+    ],
+    ambiguous: [
+      "no link: id not unique",
+      "More than one session on this Mac matches this id from the parallel log, so none is linked.",
+    ],
+  };
+
+  // The Claude Code sessions that drove the job, newest first: a link to
+  // each one's Remote Control page when known, else muted text that says
+  // why there is none.
+  function sessionLinks(list) {
+    const out = [];
+    list.slice(0, 3).forEach((s, i) => {
+      if (i) out.push(", ");
+      const label = "session " + s.short;
+      const linked = typeof s.url === "string" && s.url.startsWith("https://");
+      if (linked) {
+        out.push(extLink(s.url, label));
+        return;
+      }
+      const why = (Object.hasOwn(NO_LINK, s.why) && NO_LINK[s.why]) || ["no link", "No Remote Control link is known for this session."];
+      out.push(h("span", { class: "v-muted", title: why[1] }, label + " (" + why[0] + ")"));
+    });
+    if (list.length > 3) out.push(" +" + (list.length - 3));
+    return out;
+  }
+
   function cachedLease(r) {
     return r.lease ? r.lease.host + ", beat " + fmtAge(r.lease_beat_age_s) + " ago" : null;
   }
@@ -433,6 +474,7 @@
       r.home ? "home " + r.home : null,
       r.age_s !== null && r.age_s !== undefined ? "started " + fmtAge(r.age_s) + " ago" : null,
       r.cache_age_s !== null && r.cache_age_s !== undefined ? "cache " + fmtAge(r.cache_age_s) + " old" : null,
+      r.sessions && r.sessions.length ? sessionLinks(r.sessions) : null,
     ].filter(Boolean);
     const out = [];
     items.forEach((x, i) => {
@@ -574,7 +616,7 @@
       "details",
       { class: "fold", open: Boolean(data.fieldsOpen) },
       h("summary", null, "job.json fields"),
-      h("p", { class: "note" }, "write_token, lease.session and docs are not shown."),
+      h("p", { class: "note" }, "write_token, lease.session, full session ids and docs are not shown."),
       h("h3", null, "This Mac's fields"),
       keyValues(d.summary.local),
       h("h3", null, "Cache (cache_at " + fmtTime(d.summary.cache_at) + ")"),

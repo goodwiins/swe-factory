@@ -122,6 +122,9 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "STORE", FakeLinear())
     monkeypatch.setattr(F, "SETTLE", 0)
     monkeypatch.setattr(F, "ensure_worktree", lambda d: None)
+    # Claude Code's session files: an empty folder here, never the live one.
+    monkeypatch.setattr(F, "CLAUDE_SESSIONS", tmp_path / "claude-sessions", raising=False)
+    monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
     (tmp_path / "jobs").mkdir()
     return tmp_path / "jobs"
@@ -307,6 +310,61 @@ def test_parking_releases_the_lease(jobs, monkeypatch):
     d["phase"] = "pr-open"
     F.save(d)
     assert F.load("j")["lease"] is None
+
+
+def session_file(jobs: Path, pid: int, sid: str, rc=None) -> None:
+    folder = F.CLAUDE_SESSIONS
+    folder.mkdir(exist_ok=True)
+    meta = {"pid": pid, "sessionId": sid, "cwd": "/x"}
+    if rc is not None:
+        meta["bridgeSessionId"] = rc
+    (folder / f"{pid}.json").write_text(json.dumps(meta))
+
+
+def test_the_job_remembers_its_sessions_after_the_lease_is_gone(jobs, monkeypatch):
+    session_file(jobs, 70731, "A", "session_012ogwfWLgdmySPzzL6tEnqQ")
+    session_file(jobs, 70732, "B")  # Remote Control off
+    (F.CLAUDE_SESSIONS / "70731.abc.key").write_text("not json")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    d = make_job(jobs, "j")
+    F.take_lease(d)
+    F.take_lease(d)  # a second call by the same session adds no row
+    d["phase"] = "pr-open"
+    F.save(d)
+    d = F.load("j")
+    assert d["lease"] is None
+    assert [(r["session"], r.get("rc"), r["host"]) for r in d["sessions"]] == [
+        ("A", "session_012ogwfWLgdmySPzzL6tEnqQ", "mini")]
+    since = d["sessions"][0]["since"]
+    d["phase"] = "build"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+    F.take_lease(d)
+    assert [(r["session"], r.get("rc")) for r in d["sessions"]] == [
+        ("A", "session_012ogwfWLgdmySPzzL6tEnqQ"), ("B", None)]
+    assert d["sessions"][0]["since"] == since
+
+
+def test_session_notes_skip_bad_ids_and_keep_the_newest(jobs, monkeypatch):
+    session_file(jobs, 1, "A", "https://evil.example/x")
+    session_file(jobs, 2, "C", "session_01ok0000")
+    d = make_job(jobs, "j")
+    F.note_session(d, "A")
+    assert d["sessions"][0].get("rc") is None  # not a session_... id
+    F.note_session(d, "anon-mini-123")
+    assert [r["session"] for r in d["sessions"]] == ["A"]
+    for i in range(F.SESSIONS_KEEP + 3):
+        F.note_session(d, f"s{i}")
+    F.note_session(d, "C")
+    assert len(d["sessions"]) == F.SESSIONS_KEEP
+    assert d["sessions"][-1] == {"session": "C", "host": "mini", "since": d["sessions"][-1]["since"],
+                                 "rc": "session_01ok0000"}
+
+
+def test_owner_at_the_terminal_notes_no_session(jobs, monkeypatch):
+    d = make_job(jobs, "j")
+    as_owner(monkeypatch)
+    F.take_lease(d)
+    assert "sessions" not in d
 
 
 def test_active_exit_3_when_held_elsewhere(jobs, monkeypatch, capsys):

@@ -14,10 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, paths
-from . import as_dict, as_list, is_round, loads, natural, reviews
+from . import as_dict, as_list, is_round, loads, natural, reviews, sessions
 
-# Never shown: a credential-like token, the session that holds a lease, and
-# the Linear document links of the owner's workspace.
+# Never shown: a credential-like token, the session that holds a lease (and
+# the full ids in `sessions`), and the Linear document links of the owner's
+# workspace.
 HIDDEN_TOP = ("write_token", "docs")
 FINISHED_PHASES = ("merged", "closed", "abandoned")
 STANDARD_KEYS = ("spec", "build", "decision", "pr-body", "related-tests")
@@ -166,6 +167,13 @@ def _sanitize(doc: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in doc.items() if k not in HIDDEN_TOP and k != "cache"}
     if isinstance(out.get("lease"), dict):
         out["lease"] = {k: v for k, v in out["lease"].items() if k != "session"}
+    if isinstance(out.get("sessions"), list):
+        out["sessions"] = [
+            {**{k: v for k, v in r.items() if k != "session"},
+             **({"session": sessions.short(r["session"])} if isinstance(r.get("session"), str) else {})}
+            if isinstance(r, dict) else r
+            for r in out["sessions"]
+        ]
     return out
 
 
@@ -304,9 +312,12 @@ def job_detail(root: Path, job: str, now: float | None = None) -> dict[str, Any]
     artifacts = _artifacts(folder)
     cache = as_dict((doc or {}).get("cache"))
     local = {k: v for k, v in (doc or {}).items() if k not in ("cache", "cache_at")}
+    row = _row(job, doc, readable, now)
+    if row.get("group") == "cached":
+        row["sessions"] = sessions.for_job(root, job, cache, now)
     return {
         "id": job,
-        "row": _row(job, doc, readable, now),
+        "row": row,
         "summary": {
             "local": _sanitize(local),
             "cache": _sanitize(cache),

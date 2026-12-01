@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -100,7 +100,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "9c1febe97c9ae65fb64d2624169639c464e01274ba40f6d3645d5c97c2c9e914",
+      "sha256": "889be07e9632ecfe6fd038865349aff8d543843eda0ebc7ea653a09c45841ac6",
       "mode": 493
     },
     {
@@ -1006,7 +1006,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "1fd49d83c53c70357752919b1b61918b02ed9af0aa296f86456535011b19d70e",
+      "sha256": "21662b32171e4f8c47bc13550e966fb0f5480a574a97e8267fff237bf552b37b",
       "mode": 420
     },
     {
@@ -1042,7 +1042,7 @@
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "d9b74b3d061f834d8b3d6dbf9ae11fe726c8aa6acfe9315f7e03147b736c82c8",
+      "sha256": "eecceaf5a913fa2fb79a4286a519333f415b3089f35d64c4b101cc7ed39a3b9c",
       "mode": 420
     },
     {
@@ -1126,7 +1126,7 @@
     {
       "src": "ui/README.md",
       "dst": ".claude/factory/ui/README.md",
-      "sha256": "0fc3a9695838a02179a3da97484b424451a22d244657f21bcae37955a21b1d89",
+      "sha256": "198b9e91a19f5b8b88dbe84cdc7326906b3cce1bc3b1c659cb5dbcc2e5fc7073",
       "mode": 420
     },
     {
@@ -1186,7 +1186,7 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "29a19541234345a7276704da9f900f9e8a5188f0121c239e9cd23fdd32a8e79d",
+      "sha256": "43521e7d0b530584909d766af63f58edd8deee956d695c6d09d6571bd88be878",
       "mode": 420
     },
     {
@@ -1205,6 +1205,12 @@
       "src": "ui/factory_ui/readers/reviews.py",
       "dst": ".claude/factory/ui/factory_ui/readers/reviews.py",
       "sha256": "490c0f9f40e89462f1eb625edffd51a6f04df27680bfc1e650179b43dd704529",
+      "mode": 420
+    },
+    {
+      "src": "ui/factory_ui/readers/sessions.py",
+      "dst": ".claude/factory/ui/factory_ui/readers/sessions.py",
+      "sha256": "110b0f40656bdce60e71243454ca44e2f218a53c533fb4709e264aafd97b53f5",
       "mode": 420
     },
     {
@@ -1246,7 +1252,7 @@
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "44a55bd7faa8d75745481e055faa60b6eca2088cc3aa3b071bdc10c15e98feec",
+      "sha256": "cdfac5e8128c6ff0ee274ffb7f7644a03b64177c0052a0291a436e7b8168d122",
       "mode": 420
     },
     {
