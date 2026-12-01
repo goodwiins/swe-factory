@@ -548,3 +548,36 @@ def test_edit_check_skips_the_nous_lint_for_a_swe_factory_job(tmp_path):
     r = subprocess.run([PY39, "-I", str(BIN / "factory-edit-check")], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=60)
     assert log.exists()
+
+
+def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
+    """The lane runs CI's version-bump job on the worktree: a shipped file
+    changed without a new plugin.json version is red; a bump, or a change to
+    nothing shipped, is green."""
+    lane = next(lane for lane in json.loads((REPOS / "swe-factory.json").read_text())["related_tests"]["lanes"]
+                if lane["name"] == "version-bump")
+    repo = tmp_path / "r"
+    (repo / ".claude-plugin").mkdir(parents=True)
+    (repo / "scripts").mkdir()
+    (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "0.2.0"}\n')
+    (repo / "scripts" / "x").write_text("1\n")
+    (repo / "README.md").write_text("x\n")
+    sh("git", "init", "-q", cwd=repo)
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+       "commit", "-qm", "base", cwd=repo)
+    sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+
+    def run():
+        return subprocess.run(lane["argv"], cwd=repo, capture_output=True, text=True, timeout=60)
+
+    (repo / "README.md").write_text("y\n")
+    assert run().returncode == 0  # nothing shipped changed
+    (repo / "scripts" / "x").write_text("2\n")
+    r = run()
+    assert r.returncode == 1 and "still 0.2.0: scripts/x" in r.stderr
+    (repo / "scripts" / "new").write_text("untracked counts too\n")
+    (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "0.2.1"}\n')
+    r = run()
+    assert r.returncode == 0 and "0.2.0 -> 0.2.1" in r.stdout
+    assert any(p.startswith(".claude-plugin/") for p in lane["paths"])

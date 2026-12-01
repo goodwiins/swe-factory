@@ -75,11 +75,17 @@ jobs. Never touch another job's worktree.
   you finish.
   When you finish, `factory-related-tests` runs the tests related to your
   change (`vitest related` for frontend files, the mapped pytest files in the
-  job venv, tests/unit/scripts when scripts/ changed) and lints every changed
-  file the way CI's changed-file gate does, then writes
-  `<job folder>/related-tests.md`. The mappings named in this bullet are the
-  NOUS repo's (profile `nous`); another repo's `related_tests` and `lint` come
-  from its profile (`F profile <job>`). If tests are red, the lint has
+  job venv, tests/unit/scripts when scripts/ changed) and runs CI's lint
+  gates on every changed path, test files included: ruff, black and isort on
+  every changed .py file, mypy on every added .py file (one file per run, as
+  CI does; evals/ excluded), bandit on changed backend/src files (an issue
+  already in `backend/.bandit-baseline.json` is not yours), and eslint. Then
+  it writes `<job folder>/related-tests.md`. Do not treat a test file as
+  exempt: CI lints and type-checks it like source. The mappings named in this
+  bullet are the NOUS repo's (profile `nous`); another repo's `related_tests`
+  and `lint` come from its profile (`F profile <job>`). There, the profile's
+  lanes are its CI gates (for swe-factory: the plugin tests, the build check,
+  the version bump and the factory suite). If tests are red, the lint has
   findings, or the venv or `node_modules` is missing, it sends you back with the
   reason: fix it, rerun as "Rerun tests" below says (the reason prints the
   commands), update build.md, and finish again. The same check runs when you call SubagentHandback; a refused hand-back means fix the listed failures first, then hand back again.

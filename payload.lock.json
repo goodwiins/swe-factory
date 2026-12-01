@@ -10,7 +10,7 @@
     {
       "src": "payload/agents/factory-builder.md",
       "dst": ".claude/agents/factory-builder.md",
-      "sha256": "814da18faaafefa77fc1bc9fc1f5588dec6505786b8e49890511e0834a83186c",
+      "sha256": "f5c133f2c04a0a8028a572178186e9c37f6f43ef29a69b16cac41cb5c2b33669",
       "mode": 420
     },
     {
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory-edit-check",
       "dst": ".claude/factory/bin/factory-edit-check",
-      "sha256": "3719251b39f9cd7d71408e74b45444e46e44564a7410f5db81ee001e6f0259ce",
+      "sha256": "a8f30e3993c26882ecb71dbc8eef9cd689d5ade4b3a09d1343338b6a25ab3e77",
       "mode": 493
     },
     {
@@ -124,7 +124,7 @@
     {
       "src": "payload/factory/bin/factory-related-tests",
       "dst": ".claude/factory/bin/factory-related-tests",
-      "sha256": "ab62d42e6f4b50198e17b64abb8d1316f0ede7123db59216512ff5ba95c99a40",
+      "sha256": "868dd86a044639f576454d9702ef7ab8bb5baaeba7add4782189514222ad249d",
       "mode": 493
     },
     {
@@ -232,7 +232,7 @@
     {
       "src": "payload/factory/repos/swe-factory.json",
       "dst": ".claude/factory/repos/swe-factory.json",
-      "sha256": "1832786897c4217882e815ff94deb10b66b8f3aba42e203ae2c7db18752e4724",
+      "sha256": "334576796b3831005ae7c790d243febcbd1c90695427e6693f0dcc569e02d55b",
       "mode": 420
     },
     {
@@ -1018,7 +1018,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "d5e22573fe3267ca0a144b3f3c684e6cf5e0a0e4e8d543c1a76edca970719d66",
+      "sha256": "3c6e20fee0dd4b59e419f37e87c88b3c8da8edbb7e610171ec6a77c5c38e5de2",
       "mode": 420
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "4202d63e90daf34a6215ff9631bb752db3de104f2fd90a1ec5edf35708bd0121",
+      "sha256": "4c394c7448760e2f9c1a3d4be766acfa6985b500527ca00e9f54d55b9c44cdb2",
       "mode": 420
     },
     {
@@ -1282,7 +1282,7 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "cdc3e6e74b3272b09f9086a89f7dc2fb8a93fac944d9fd8256309571662d1412",
+      "sha256": "4abb082aec3fa7f7f2176458dc30089171d10723d54dcdc250f57ff7e88afa6f",
       "mode": 420
     },
     {

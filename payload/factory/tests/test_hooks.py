@@ -81,7 +81,10 @@ with open(log, "a") as f:
 offline = "--offline" in args
 spec = args[args.index("--from") + 1]
 tool = spec.split("==")[0]
-rest = args[args.index("--from") + 3:]
+rest = args[args.index("--from") + 2:]
+while rest and rest[0] == "--with":
+    rest = rest[2:]
+rest = rest[1:]  # the tool's own name
 if tool in os.environ.get("FAKE_UNAVAILABLE", "").split(","):
     print("error: no solution found (network disabled)", file=sys.stderr); sys.exit(1)
 if rest and rest[0] in ("--version", "--version-number"):
@@ -98,6 +101,13 @@ if tool == "black" and rc == 1:
     print("--- backend/src/x.py\n+++ backend/src/x.py\n@@ -1 +1 @@\n-x=1\n+x = 1")
 if tool == "isort" and rc == 1:
     print("ERROR: imports are incorrectly sorted", file=sys.stderr)
+if tool == "mypy" and rc == 1:
+    print(rest[-1] + ":3: error: Missing return statement  [return]")
+    print("Found 1 error in 1 file (checked 1 source file)")
+if tool == "bandit":
+    found = json.loads(os.environ.get("FAKE_BANDIT_RESULTS", "[]"))
+    print(json.dumps({"errors": [], "results": found}))
+    sys.exit(1 if found else 0)
 if rc == 2:
     print("ruff failed: bad config", file=sys.stderr)
 sys.exit(rc)
@@ -2315,6 +2325,48 @@ def test_check_lint_tool_failure_exit_1_and_missing_uvx_exit_0(job):
     r = run_check("--check", JOB, env=dict(job["env"], FACTORY_UVX=str(job["root"] / "no-uvx")))
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.splitlines()[:2] == ["RELATED: GREEN", "LINT: SKIPPED uvx not found; python lint skipped"]
+
+
+def test_check_runs_mypy_on_added_files_only_tests_included(job):
+    """CI's changed-file gate type-checks ADDED .py files one at a time
+    (evals/ excluded); a builder that ran only ruff/black/isort handed CI a
+    red mypy (GOO-815)."""
+    change_foo(job)  # modified: ruff/black/isort, never mypy
+    for rel in ("backend/src/services/fresh.py", "backend/tests/unit/test_fresh.py", "evals/e/run.py"):
+        (job["wt"] / rel).parent.mkdir(parents=True, exist_ok=True)
+        (job["wt"] / rel).write_text("def f() -> int:\n    pass\n")
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_MYPY_RC="1"))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[:2] == ["RELATED: GREEN", "LINT: FINDINGS mypy"]
+    runs = [c for c in calls(job["ulog"]) if "mypy" in c and "--follow-imports=silent" in c]
+    assert sorted(c[-1] for c in runs) == ["backend/src/services/fresh.py", "backend/tests/unit/test_fresh.py"]
+    assert all("--with" in c and "types-redis==4.6.0.20241004" in c and "--cache-dir=/dev/null" in c for c in runs)
+    text = report(job)
+    assert "mypy backend/tests/unit/test_fresh.py (1 error(s)" in text and "Missing return statement" in text
+    # green mypy: the lint is clean again (a new tree: the same one reuses its report)
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 3\n")
+    r = run_check("--check", JOB, env=job["env"])
+    assert r.returncode == 0 and r.stdout.splitlines()[1].startswith("LINT: CLEAN"), r.stdout
+
+
+def test_check_runs_bandit_and_spares_baselined_issues(job):
+    change_foo(job)
+    old = {"filename": "backend/src/services/foo.py", "test_id": "B108", "issue_text": "tmp dir",
+           "issue_severity": "MEDIUM", "issue_confidence": "MEDIUM", "line_number": 9}
+    (job["wt"] / "backend" / ".bandit-baseline.json").write_text(json.dumps({"results": [old]}))
+    found = [dict(old, filename="./backend/src/services/foo.py", line_number=12),
+             {"filename": "./backend/src/services/foo.py", "test_id": "B602", "issue_text": "shell=True",
+              "issue_severity": "HIGH", "issue_confidence": "HIGH", "line_number": 3}]
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_BANDIT_RESULTS=json.dumps(found)))
+    assert r.returncode == 1 and r.stdout.splitlines()[:2] == ["RELATED: GREEN", "LINT: FINDINGS bandit"], r.stdout
+    text = report(job)
+    assert "bandit (1 new issue(s)" in text and "B602 [HIGH] shell=True" in text and "B108" not in text
+    runs = [c for c in calls(job["ulog"]) if "bandit" in c and "-ll" in c]
+    assert runs and runs[-1][-1] == "backend/src/services/foo.py"
+    # only the baselined issue: clean (a moved line is still the same issue)
+    (job["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 3\n")
+    r = run_check("--check", JOB, env=dict(job["env"], FAKE_BANDIT_RESULTS=json.dumps(found[:1])))
+    assert r.returncode == 0 and r.stdout.splitlines()[1].startswith("LINT: CLEAN"), r.stdout
 
 
 # ---- 4: the install notes (staging copy only)

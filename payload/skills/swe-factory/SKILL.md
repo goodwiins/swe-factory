@@ -376,8 +376,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   tests that import a deleted backend module or a deleted frontend/src or
   frontend/app source, and tests/unit/scripts when scripts/ changed; and the
   lint backstop (the CI changed-file gate's pinned ruff/black/isort over every
-  changed .py file, and eslint over changed frontend/app and frontend/src
-  files). It writes `<folder>/related-tests.md`. The builder's hand-back can
+  changed .py file, tests included, mypy over every added .py file, bandit
+  over changed backend/src files against the repo's baseline, and eslint over
+  changed frontend/app and frontend/src files). It writes `<folder>/related-tests.md`. The builder's hand-back can
   reach you before its SubagentStop hook ends, so --check first waits for a hook run
   that is still going. It reuses that run's report when the report covers
   the current tree. The builder's own hooks (SubagentStop, and PreToolUse on

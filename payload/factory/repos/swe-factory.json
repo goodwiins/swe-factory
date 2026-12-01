@@ -71,6 +71,26 @@
         "timeout": 120
       },
       {
+        "name": "version-bump",
+        "paths": [
+          "payload.lock.json",
+          "hooks/",
+          "scripts/",
+          "skills/",
+          ".claude-plugin/",
+          "payload/",
+          "MANIFEST.tsv"
+        ],
+        "argv": [
+          "python3",
+          "-I",
+          "-c",
+          "import json, subprocess, sys\n# CI's version-bump job (.github/workflows/plugin.yml) on the worktree:\n# a change to a file the plugin ships needs a new plugin.json version.\nSHIPPED = ('payload.lock.json', 'hooks/', 'scripts/', 'skills/', '.claude-plugin/')\ndef git(*a):\n    r = subprocess.run(['git', *a], capture_output=True, text=True)\n    if r.returncode:\n        sys.exit('git ' + ' '.join(a) + ' failed: ' + r.stderr.strip())\n    return r.stdout\nbase = git('merge-base', 'origin/main', 'HEAD').strip()\ntry:\n    old = json.loads(git('show', base + ':.claude-plugin/plugin.json')).get('version')\nexcept SystemExit:\n    sys.exit(print('no plugin.json on the base: first release'))\nnew = json.load(open('.claude-plugin/plugin.json')).get('version')\nnames = git('diff', '--name-only', base).split() + git('ls-files', '--others', '--exclude-standard').split()\nchanged = sorted({n for n in names if n.startswith(SHIPPED)})\nif changed and old == new:\n    sys.exit('these shipped files changed but .claude-plugin/plugin.json is still ' + str(new) + ': '\n             + ', '.join(changed) + '. Bump the version, then run python3 -I scripts/build-plugin')\nprint('version ok: ' + (str(old) + ' -> ' + str(new) if changed else 'nothing shipped changed'))\n"
+        ],
+        "timeout": 60,
+        "note": "CI's version-bump job: Claude Code updates an installed plugin only when its version changes."
+      },
+      {
         "name": "factory",
         "paths": [
           "payload/factory/",

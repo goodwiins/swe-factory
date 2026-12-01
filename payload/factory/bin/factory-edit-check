@@ -62,6 +62,14 @@ FRONTEND_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 GENERATED_PREFIXES = ("frontend/src/types/generated/",)
 ESLINT_DIRS = ("frontend/app/", "frontend/src/")  # CI: pnpm exec eslint app src
 TOOL_TIMEOUT = 60
+# The rest of CI's lint job, for the stop hook / --check only (too slow for
+# the edit hook): mypy over ADDED .py files (the changed-file gate) and
+# bandit over backend/src against the repo's baseline (the security job).
+# GOO-815: a builder that ran only ruff/black/isort handed CI a red mypy.
+MYPY_PIN = ("mypy", "1.7.1", ("types-redis==4.6.0.20241004",))
+BANDIT_PIN = ("bandit", "1.9.4", ())
+BANDIT_BASELINE = "backend/.bandit-baseline.json"
+TYPE_TIMEOUT = 120
 PROBE_OFFLINE = 5
 PROBE_ONLINE = 30
 MAX_LINES = 40
@@ -549,7 +557,7 @@ def left(deadline: float) -> float:
 
 
 def pinned(procs: Procs, uvx: str, tool: str, version: str, root: str, deadline: float,
-           online: bool):
+           online: bool, extra: tuple = ()):
     """(command prefix that runs tool==version, "") or (None, reason).
     The probe separates "uv could not provide the tool" (uvx exits 1 then too)
     from the tool's own exit 1 = findings. Offline first (cache, ~50 ms).
@@ -557,7 +565,8 @@ def pinned(procs: Procs, uvx: str, tool: str, version: str, root: str, deadline:
     once; with it (the stop hook) one download is tried."""
     import time
 
-    base = [uvx, "--offline", "--from", f"{tool}=={version}", tool]
+    withs = [a for w in extra for a in ("--with", w)]
+    base = [uvx, "--offline", "--from", f"{tool}=={version}", *withs, tool]
     probe = "--version-number" if tool == "isort" else "--version"
     t = time.monotonic()
     rc, _, err = procs.run(base + [probe], root, min(PROBE_OFFLINE, max(0.5, left(deadline))))
@@ -570,7 +579,7 @@ def pinned(procs: Procs, uvx: str, tool: str, version: str, root: str, deadline:
                       "the stop hook's lint fetches it")
     if left(deadline) < 2:
         return None, f"{tool}=={version} not in the uv cache and no time left to download it"
-    rc, _, err2 = procs.run([uvx, "--from", f"{tool}=={version}", tool, probe], root,
+    rc, _, err2 = procs.run([uvx, "--from", f"{tool}=={version}", *withs, tool, probe], root,
                             min(PROBE_ONLINE, left(deadline)))
     if rc == 0:
         return base, ""
@@ -650,6 +659,107 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float,
             tail = (err or out).strip().splitlines()
             notes.append(f"{tool} exited {rc}: {tail[-1] if tail else 'no output'}")
     return findings, notes
+
+
+def check_types(procs: Procs, root: str, added: list, deadline: float,
+                online: bool = True) -> tuple[list, list]:
+    """(finding lines, notes): CI's mypy gate over the ADDED .py files. One
+    file per run, as CI does (two added files with one basename abort a
+    batch), evals/ excluded (digest-pinned), no cache written to the
+    worktree."""
+    rels = [r for r in added if r.endswith(".py") and not r.startswith("evals/")]
+    if not rels:
+        return [], []
+    uvx = uvx_path()
+    if not uvx:
+        return [], ["uvx not found; python lint skipped"]
+    tool, version, extra = MYPY_PIN
+    prefix, why = pinned(procs, uvx, tool, version, root, deadline, online, extra)
+    if prefix is None:
+        return [], [why]
+    findings, notes = [], []
+    for rel in rels:
+        if left(deadline) < 0.5:
+            notes.append("mypy: no time left in the hook deadline")
+            break
+        cmd = prefix + ["--cache-dir=/dev/null", "--ignore-missing-imports", "--follow-imports=silent", rel]
+        rc, out, err = procs.run(cmd, root, min(TYPE_TIMEOUT, left(deadline)))
+        if rc == 0:
+            continue
+        if rc == 1:
+            lines = [ln for ln in out.splitlines() if re.match(r"^\S+:\d+: error: ", ln)]
+            findings.append(f"mypy {rel} ({len(lines)} error(s); CI type-checks every added file):")
+            findings += ["  " + ln for ln in clip("\n".join(lines) or out, 15)]
+            findings.append(f"  fix: cd {root} && uvx --offline --from {tool}=={version} "
+                            + " ".join(f"--with {w}" for w in extra)
+                            + f" mypy --ignore-missing-imports --follow-imports=silent {rel}")
+        elif rc is None:
+            notes.append(f"mypy {rel}: timed out after {TYPE_TIMEOUT}s")
+        else:
+            tail = (err or out).strip().splitlines()
+            notes.append(f"mypy exited {rc}: {tail[-1] if tail else 'no output'}")
+    return findings, notes
+
+
+def bandit_key(r: dict) -> tuple:
+    """What bandit's own baseline compare matches on (no line numbers)."""
+    return (os.path.normpath(str(r.get("filename", ""))), r.get("test_id"), r.get("issue_text"),
+            r.get("issue_severity"), r.get("issue_confidence"))
+
+
+def check_security(procs: Procs, root: str, rels: list, deadline: float,
+                   online: bool = True) -> tuple[list, list]:
+    """(finding lines, notes): CI's bandit job (-ll -ii, tests excluded) over
+    the changed backend/src .py files. An issue the repo's baseline already
+    lists is old debt, not this change's; the compare is done here (bandit's
+    -b keys on the path as typed, so a file list never matches a baseline
+    made with -r)."""
+    rels = [r for r in rels if r.startswith("backend/src/") and r.endswith(".py")
+            and "/tests/" not in r and not os.path.basename(r).startswith("test_")]
+    if not rels:
+        return [], []
+    uvx = uvx_path()
+    if not uvx:
+        return [], ["uvx not found; python lint skipped"]
+    tool, version, extra = BANDIT_PIN
+    prefix, why = pinned(procs, uvx, tool, version, root, deadline, online, extra)
+    if prefix is None:
+        return [], [why]
+    if left(deadline) < 0.5:
+        return [], ["bandit: no time left in the hook deadline"]
+    rc, out, err = procs.run(prefix + ["-q", "-ll", "-ii", "-f", "json", *rels], root,
+                             min(TOOL_TIMEOUT, left(deadline)))
+    if rc not in (0, 1):
+        return [], ["bandit did not run" if rc is None else f"bandit exited {rc}"]
+    try:
+        report = json.loads(out[out.index("{"):])
+        results = report["results"]
+    except (ValueError, KeyError, TypeError):
+        return [], ["bandit printed no JSON report"]
+    known: dict = {}
+    try:
+        with open(os.path.join(root, BANDIT_BASELINE)) as f:
+            for r in json.load(f).get("results", []):
+                known[bandit_key(r)] = known.get(bandit_key(r), 0) + 1
+    except (OSError, ValueError, AttributeError):
+        pass  # no baseline: every issue is new, as in CI
+    new = []
+    for r in results:
+        k = bandit_key(r)
+        if known.get(k, 0) > 0:
+            known[k] -= 1
+        else:
+            new.append(r)
+    if not new:
+        return [], []
+    findings = [f"bandit ({len(new)} new issue(s); CI's security job fails on them):"]
+    findings += [f"  {os.path.normpath(r.get('filename', '?'))}:{r.get('line_number', '?')}: "
+                 f"{r.get('test_id')} [{r.get('issue_severity')}] {r.get('issue_text', '')}" for r in new[:15]]
+    if len(new) > 15:
+        findings.append(f"  ... ({len(new) - 15} more)")
+    findings.append(f"  fix: cd {root} && uvx --offline --from {tool}=={version} bandit -ll -ii "
+                    + " ".join(sorted({os.path.normpath(r.get('filename', '')) for r in new})))
+    return findings, []
 
 
 NO_NODE_MODULES = "node_modules not found in frontend/ or the worktree root"

@@ -275,7 +275,8 @@ PROCS = None  # factory-edit-check's Procs for this job, set in main()
 # what this script uses from factory-edit-check; Procs.on_cancel and
 # Procs.exit_code came in fix round 4 (without them a cancel leaves the
 # running marker behind, and a cancelled --check exits 0, which reads as GREEN)
-LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_frontend", "node_tool", "eslint_target",
+LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_security", "check_frontend",
+             "node_tool", "eslint_target",
              "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES")
 LIB_PROCS_ATTRS = ("on_cancel", "exit_code")
 
@@ -451,6 +452,17 @@ def changed_files(wt: str, base: str) -> tuple[list, list] | None:
     names = sorted({n for n in (diff + untracked).split("\0") if n})
     present = [n for n in names if os.path.isfile(os.path.join(wt, n))]
     return present, [n for n in names if n not in present]
+
+
+def added_files(wt: str, base: str) -> list | None:
+    """Paths new since `base` (added, or untracked): CI's mypy gate checks
+    only these. None when git failed."""
+    diff = git(wt, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", base)
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z")
+    if diff is None or untracked is None:
+        return None
+    return sorted(n for n in {n for n in (diff + untracked).split("\0") if n}
+                  if os.path.isfile(os.path.join(wt, n)))
 
 
 def scripts_changed(changed: list) -> bool:
@@ -1006,7 +1018,7 @@ def lint_line(findings: list, notes: list, n_py: int, n_fe: int) -> str:
         tools = []
         for f in findings:
             t = f.split(":", 1)[0].split(" ", 1)[0]
-            if t in ("ruff", "black", "isort", "eslint") and t not in tools:
+            if t in ("ruff", "black", "isort", "mypy", "bandit", "eslint") and t not in tools:
                 tools.append(t)
         return "LINT: FINDINGS " + ", ".join(tools or ["lint"])
     if notes:
@@ -1445,6 +1457,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     scripts = scripts_changed(changed + deleted) if lanes is None else False
     lint_py = [f for f in changed if f.endswith(".py")] if lanes is None else []
     lint_fe = [f for f in changed if lib.eslint_target(f)] if lanes is None else []
+    added_py = [f for f in (added_files(wt, base) or []) if f.endswith(".py")] if lint_py else []
 
     def run_lint():
         findings, lnotes = [], []
@@ -1452,14 +1465,19 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             f, n = lib.check_python(PROCS, wt, lint_py, deadline, online=True)
             findings += f
             lnotes += n
+            # the rest of CI's gauntlet: mypy (added files), bandit (backend/src)
+            for check, files in ((lib.check_types, added_py), (lib.check_security, lint_py)):
+                f, n = check(PROCS, wt, files, deadline, online=True)
+                findings += f
+                lnotes += n
         if lint_fe:
             f, n = lib.check_frontend(PROCS, wt, lint_fe, deadline)
             findings += f
             lnotes += n
-        return findings, lnotes
+        return findings, list(dict.fromkeys(lnotes))  # one "uvx not found" for every python tool
 
     def lint_body(findings, lnotes) -> list:
-        out = ["## lint", "", f"Python: {len(lint_py)} file(s); eslint (frontend/app, frontend/src): "
+        out = ["## lint", "", f"Python: {len(lint_py)} file(s) (mypy: {len(added_py)} added); eslint (frontend/app, frontend/src): "
                f"{len(lint_fe)} file(s)", ""]
         if findings:
             out += ["```"] + findings + ["```", ""]
@@ -1469,8 +1487,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     def lint_reason(findings) -> list:
         if not findings:
             return []
-        lines = ["Lint: the CI changed-file gate fails on these (pinned ruff/black/isort, eslint "
-                 "with the quality-baseline ratchet). Fix them:"] + standalone_fix_lines(findings, job_id)
+        lines = ["Lint: CI fails on these (pinned ruff/black/isort over every changed .py file, tests "
+                 "included; mypy over added .py files; bandit over backend/src against its baseline; "
+                 "eslint with the quality-baseline ratchet). Fix them:"] + standalone_fix_lines(findings, job_id)
         if len(lines) > 40:
             lines = lines[:39] + [f"... ({len(lines) - 39} more lines; see {report_path})"]
         return lines
