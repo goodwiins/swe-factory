@@ -165,9 +165,14 @@ State the job back in one line before starting:
   In parallel mode `on` only `F init`, `F active`, `F claim` and
   `F wake` take a lease, and their exit 3 also means "no room to drive it
   now": the job stays queued, and a later `F active` hands it out.
-  `/swe-factory next` never keeps a lease: it releases the job it took
-  (`F release`) and the job's own session claims it (`F claim`; Autonomous
-  mode, "Dispatch").
+  `/swe-factory next` never drives on a lease it took: the opener hands it
+  over (`F handoff`, run by `factory-job-session open`) and the job's own
+  session claims it (`F claim`; Autonomous mode, "Dispatch"). A handed-over
+  lease is held by nobody: the job keeps its slot, `F active` hands it to no
+  one, and only the next `F claim` on this Mac takes it. Unclaimed, it
+  lapses after 15 minutes.
+  Outside parallel mode `on`, `F active` hands out no second job while
+  another session drives one on this Mac: exit 3 names the job it drives.
 - **Public text goes only through `F`.** NOUS is public (`public` in `F profile
   <id>` for another repo). Open, edit and
   comment on factory PRs only with `F pr-create`, `F pr-edit` and
@@ -1017,8 +1022,9 @@ above, starting with `F claim <id>`, with these differences:
   and you never call AskUserQuestion or stop to ask a question. When the
   owner later types into this session themselves, they are in this chat
   from that message on ("Owner answers from chat").
-- `F claim <id>` exit 3 on the first try: the loop may still hold the lease
-  for a moment. Wait 60 seconds and run `F claim <id>` once more; on a
+- `F claim <id>` takes the lease the loop handed over (`F handoff`), with
+  no admission. Exit 3 on the first try: another session got there first,
+  or the hand-over lapsed and the loop took the job back. Wait 60 seconds and run `F claim <id>` once more; on a
   second exit 3 print `Factory waiting: job <id> is driven by another
   session, or there is no room now` and stop. The loop sends the job again
   when it is free. `F claim` exit 1 (the job is no longer active): print
@@ -1055,7 +1061,9 @@ here or is an escalation.
      reaches `pr-open`, `escalated` or `blocked`.
    - exit 3 → another session drives it: print
      `Factory waiting: job <id> is driven by another session` and wake in
-     1800 seconds. Don't touch it.
+     1800 seconds. Don't touch it. When `factory-job-session status <id>`
+     lists the job (its own session drives it), wake in 600 seconds
+     instead: the next job starts sooner once it parks.
    - exit 1 → nothing unfinished on this Mac; go on. Jobs under `elsewhere`
      live on the other Mac and are driven there. In parallel mode `on`,
      exit 1 also covers "other sessions drive jobs, and this Mac may run
@@ -1078,21 +1086,25 @@ here or is an escalation.
    fallback when a step below fails. Parallel slots and the usage budget
    still decide how many jobs run: `F active`, `F slot`, `F claim` and
    `F budget` answer as before.
-   1. `F release <id>`. The helper gave this session the job's lease; while
-      the loop keeps it, the job's session gets exit 3. Exit 3 here (another
-      session took the job meanwhile): stop the pass.
-   2. `~/.claude/factory/bin/factory-job-session open <id>`, as its own Bash
-      call. It opens a workspace with a Claude agent for the job, or uses
-      the job's agent when it still exists, and sends it
+   1. `~/.claude/factory/bin/factory-job-session open <id>`, as its own Bash
+      call, while this session holds the job's lease (never `F release` it
+      first). It opens a workspace with a Claude agent for the job in the
+      job's repo, or uses the job's agent when it still exists, hands the
+      lease over (`F handoff <id>`) and sends the agent
       `/swe-factory resume <id> --unattended`. That session takes the lease
       with `F claim <id>` and drives the job. It prints one JSON line
       (`agent`, `action`, `why`):
       - exit 0 (`action` `started` or `prompted`): print `Factory
         dispatched: job <id> → agent <agent>`.
-      - exit 3 (nothing was sent): the job's agent is busy, or parallel mode
-        is not `on` and another session drives another job (one job at a
-        time). Print `Factory waiting: <why>`; the job stays queued and a
-        later `F active` hands it out again.
+      - exit 3 (nothing was sent, and this session keeps the lease): the
+        job's agent is busy, this session does not hold the lease, or
+        parallel mode is not `on` and another session drives another job
+        (one job at a time). Print `Factory waiting: <why>` and wake in
+        1800 seconds; a later `F active` hands the job out again. With
+        `"stuck": true` the agent waits for the owner (`blocked`) or stayed
+        busy for 30 minutes while nobody drives the job: print
+        `Factory stuck: <why>` instead, and when `"notify": true` (once
+        per stuck spell) send a push notification with the same line.
       - exit 4 (the terminal host is not reachable, or the helper could not
         answer): print `Factory paused: <why>` and wake in 1800 seconds.
       - exit 1 or 2 (a step was refused, or the id is not a job id): print
@@ -1330,8 +1342,8 @@ a dispatched job session, which is where a job's steps now run):
 
 `/loop` pacing (pass `/swe-factory next` back verbatim each wakeup):
 
-- A job was dispatched → wake in 300 seconds. Its session needs a moment to
-  take the lease; a pass that came sooner would take the job back.
+- A job was dispatched → wake in 300 seconds. Its session takes the
+  handed-over lease; until then `F active` hands the job to no one.
 - A job just finished, parked or is still active → wake in 60 seconds. A job
   just parked as waiting counts as parked, and a pass that `F init` exit 1 or
   `F claim` exit 3 stopped counts as "still active", except an

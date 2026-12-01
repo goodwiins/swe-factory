@@ -34,6 +34,7 @@ JOB = "2026-12-01-fix-login-redirect"
 JOB2 = "2026-12-01-add-export-button"
 PROMPT = f"/swe-factory resume {JOB} --unattended"
 _n = [0]
+CLOCK = [1_000_000.0]   # the script's time.time(); tests move it
 
 
 class World:
@@ -45,13 +46,15 @@ class World:
     that fail (their first two words, joined by a space)."""
 
     def __init__(self, agents=None, workspaces=None, down=False, mode="off", jobs=None,
-                 list_rc=0, fail=(), exits=True):
+                 list_rc=0, fail=(), exits=True, handoff_rc=0, profile=None):
         self.agents = {k: dict(v) for k, v in (agents or {}).items()}
         self.workspaces = [dict(w) for w in (workspaces or [])]
         self.down, self.mode, self.list_rc = down, mode, list_rc
         self.jobs = dict(jobs or {})
         self.fail = set(fail)
         self.exits = exits            # does `/exit` make the agent leave?
+        self.handoff_rc = handoff_rc  # `factory handoff`'s exit
+        self.profile = profile        # `factory profile <job>`'s `path`, or None: exit 2
         self.calls: list[list[str]] = []
         self.n = 0
 
@@ -76,6 +79,14 @@ class World:
                 return subprocess.CompletedProcess(argv, 6, "", "boom")
             slots = 2 if self.mode == "on" else None
             return subprocess.CompletedProcess(argv, 0, json.dumps({"mode": self.mode, "slots": slots}), "")
+        if argv[2:3] == ["handoff"] and len(argv) == 4:
+            return subprocess.CompletedProcess(argv, self.handoff_rc, "{}", "")
+        if argv[2:3] == ["claim"] and len(argv) == 4:
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        if argv[2:4] == ["--read-only", "profile"] and len(argv) == 5:
+            if self.profile is None:
+                return subprocess.CompletedProcess(argv, 2, "", "no repo profile")
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"path": self.profile}), "")
         if argv[2:] == ["--read-only", "list"]:
             out = "".join(f"{j:52} {ph:10} round=1 pr=- home=mini lease={lease}\n"
                           for j, (ph, lease) in sorted(self.jobs.items()))
@@ -137,6 +148,9 @@ class World:
         return [c for c in self.herdr_calls() if c[:2] in (
             ["workspace", "create"], ["workspace", "close"], ["agent", "start"], ["agent", "prompt"])]
 
+    def helper_calls(self):
+        return [c[2:] for c in self.calls if c[0] != "herdr"]
+
     def prompts(self):
         return [c[2:] for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
 
@@ -154,7 +168,7 @@ def js(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "STATE", tmp_path / "job-sessions.json")
     monkeypatch.setattr(mod, "LOCK", tmp_path / ".job-sessions.lock")
     monkeypatch.setattr(mod, "REPO", tmp_path / "repo")
-    monkeypatch.setattr(mod, "time", types.SimpleNamespace(sleep=lambda s: None))
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(sleep=lambda s: None, time=lambda: CLOCK[0]))
     assert _off_live(mod.STATE) and _off_live(mod.LOCK)
     return mod
 
@@ -238,10 +252,94 @@ def test_open_leaves_a_busy_agent_alone(js, monkeypatch, capsys, status):
     w = World()
     name = with_session(js, w, monkeypatch, capsys, status=status)
     code, got = opened(js, w, monkeypatch, capsys)
-    assert code == 3 and got["action"] == "none" and "busy" in got["why"]
+    assert code == 3 and got["action"] == "none" and name in got["why"]
+    assert got["stuck"] is (status == "blocked") and got["notify"] is (status == "blocked")
     assert w.acts() == []
-    # not even the helper is asked: nothing is sent whatever it says
-    assert [c for c in w.calls if c[0] != "herdr"] == []
+    # not even the helper is asked: nothing is sent and the lease stays put
+    assert w.helper_calls() == []
+
+
+def test_a_busy_agent_is_reported_stuck_once_after_stuck_after(js, monkeypatch, capsys):
+    """The loop holds the job, so its busy agent is not driving it. Busy for
+    STUCK_AFTER, it is reported stuck, with `notify` the first time only; a
+    prompt that goes through starts the count again."""
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys, status="working")
+    t0 = CLOCK[0]
+    try:
+        code, got = opened(js, w, monkeypatch, capsys)
+        assert code == 3 and not got["stuck"] and not got["notify"] and "busy" in got["why"]
+        CLOCK[0] = t0 + js.STUCK_AFTER - 1
+        assert opened(js, w, monkeypatch, capsys)[1]["stuck"] is False
+        CLOCK[0] = t0 + js.STUCK_AFTER
+        code, got = opened(js, w, monkeypatch, capsys)
+        assert code == 3 and got["stuck"] and got["notify"] and "stuck (working, 30 min)" in got["why"]
+        code, got = opened(js, w, monkeypatch, capsys)
+        assert code == 3 and got["stuck"] and not got["notify"]
+        assert w.acts() == [] and w.helper_calls() == []
+        w.agents[name]["agent_status"] = "idle"
+        assert opened(js, w, monkeypatch, capsys)[0] == 0
+        assert "busy_since" not in record(js)[JOB] and "notified" not in record(js)[JOB]
+    finally:
+        CLOCK[0] = t0
+
+
+def test_open_hands_the_lease_over_just_before_the_prompt(js, monkeypatch, capsys):
+    """`F handoff` runs after every check passed and the agent is ready, and
+    right before the prompt: never for a refused or dry open."""
+    w = World()
+    opened(js, w, monkeypatch, capsys)
+    assert w.helper_calls() == [["parallel"], ["--read-only", "list"],
+                                ["--read-only", "profile", JOB], ["handoff", JOB]]
+    i = next(i for i, c in enumerate(w.calls) if c[2:3] == ["handoff"])
+    later = [c[1:] for c in w.calls[i + 1:] if c[0] == "herdr"]
+    assert later == [["agent", "prompt", name_of(js), PROMPT]]
+    w.agents[name_of(js)]["agent_status"] = "idle"
+    w.calls.clear()
+    opened(js, w, monkeypatch, capsys, JOB, "--dry-run")
+    assert ["handoff", JOB] not in w.helper_calls()
+
+
+@pytest.mark.parametrize("rc,code", [(3, 3), (4, 4), (5, 4), (6, 1)])
+def test_a_refused_handoff_sends_nothing(js, monkeypatch, capsys, rc, code):
+    """No lease to hand over (the caller does not hold it), or the helper
+    failed: the prompt is not sent, and the caller keeps what it holds."""
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    w.handoff_rc = rc
+    got_code, got = opened(js, w, monkeypatch, capsys)
+    assert got_code == code and got["action"] == "none"
+    assert w.prompts() == [] and ["claim", JOB] not in w.helper_calls()
+    # a new agent is started, then left unprompted for the next open
+    w2 = World(handoff_rc=rc)
+    got_code, got = opened(js, w2, monkeypatch, capsys, JOB2)
+    assert got_code == code and got["action"] == "started-not-prompted" and w2.prompts() == []
+
+
+def test_a_failed_prompt_takes_the_lease_back(js, monkeypatch, capsys):
+    """The hand-over went through but the prompt did not: the caller claims
+    the lease back, so the job is not left waiting for HANDOFF_TTL."""
+    w = World()
+    with_session(js, w, monkeypatch, capsys)
+    w.fail = {"agent prompt"}
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 1 and w.helper_calls()[-2:] == [["handoff", JOB], ["claim", JOB]]
+
+
+def test_a_new_session_opens_in_the_jobs_repo(js, monkeypatch, capsys, tmp_path):
+    """The workspace's folder is the job's repo (its profile's `path`); a
+    profile that can't be read, or names no folder here, falls back to REPO."""
+    monkeypatch.setattr(js, "HOME", tmp_path)
+    (tmp_path / "development" / "swe-factory").mkdir(parents=True)
+    w = World(profile="~/development/swe-factory")
+    opened(js, w, monkeypatch, capsys)
+    assert w.acts()[0][:6] == ["workspace", "create", "--label", name_of(js), "--cwd",
+                               str(tmp_path / "development" / "swe-factory")]
+    for profile in ("~/development/gone", "/abs/path", "~/development/../x", None):
+        w = World(profile=profile)
+        opened(js, w, monkeypatch, capsys, JOB2)
+        assert w.acts()[0][5] == str(js.REPO), profile
+        js.STATE.unlink()
 
 
 def test_open_never_makes_a_second_agent_for_a_job(js, monkeypatch, capsys):
@@ -413,7 +511,7 @@ def test_mode_on_leaves_the_count_to_the_helper(js, monkeypatch, capsys):
     w = World(mode="on", jobs={JOB: ("build", "free"), JOB2: ("review", "other")})
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
-    assert [c[2:] for c in w.calls if c[0] != "herdr"] == [["parallel"]]
+    assert w.helper_calls() == [["parallel"], ["--read-only", "profile", JOB], ["handoff", JOB]]
 
 
 def test_a_failed_list_sends_nothing(js, monkeypatch, capsys):
@@ -518,15 +616,17 @@ def test_close_finished_closes_a_workspace_whose_agent_already_left(js, monkeypa
     assert w.acts() == [["workspace", "close", "w1"]]
 
 
-def test_close_finished_still_closes_when_the_agent_does_not_leave(js, monkeypatch, capsys):
-    """`/exit` is asked first; the workspace close is herdr's own close and
-    runs after the wait either way. Nothing is signalled."""
+def test_close_finished_never_closes_a_live_agent(js, monkeypatch, capsys):
+    """`/exit` is asked first. An agent still there after EXIT_WAIT is left
+    alone with its workspace, and the record stays for a later run: closing
+    now would end a live claude. Nothing is signalled."""
     w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
     w.exits = False
     code, out = run(js, w, monkeypatch, capsys, "close-finished")
-    assert out.splitlines() == [f"closed {n1} (job {JOB}, merged)"]
-    assert w.acts() == [["agent", "prompt", n1, "/exit"], ["workspace", "close", "w1"]]
+    assert out.splitlines() == [f"left alone {n1} (job {JOB}, merged): the agent did not leave after /exit"]
+    assert w.acts() == [["agent", "prompt", n1, "/exit"]]
     assert [c for c in w.herdr_calls() if c[:2] == ["agent", "get"]] == [["agent", "get", n1]] * js.EXIT_WAIT
+    assert JOB in record(js) and len(w.workspaces) == 2
 
 
 def test_close_finished_dry_run_closes_nothing(js, monkeypatch, capsys):
@@ -648,16 +748,21 @@ def test_the_guard_lets_a_session_run_the_opener_and_still_denies_hand_built_pro
 
 def test_skill_dispatches_instead_of_driving():
     """The swe-factory skill: `/swe-factory next` hands every job it takes
-    to the job's own session (release, then the opener), in each of the
-    four places it used to drive one; the job session claims the lease."""
+    to the job's own session (the opener, which hands the lease over; never
+    a release first), in each of the four places it used to drive one; the
+    job session claims the lease."""
     sf = (BIN.parent.parent / "skills" / "swe-factory" / "SKILL.md").read_text()
     flat = " ".join(sf.split())
     auto = " ".join(sf.split("## Autonomous mode", 1)[1].split("## Job inventory and health", 1)[0].split())
     assert "`/swe-factory resume <job-id> --unattended`" in " ".join(
         sf.split("## Inputs", 1)[1].split("## Ground rules", 1)[0].split())
     d = auto.split("**Dispatch: one session per job.**", 1)[1].split("2. **Check the usage budget**", 1)[0]
-    assert "`F release <id>`" in d and "`~/.claude/factory/bin/factory-job-session open <id>`" in d
-    assert d.index("`F release <id>`") < d.index("factory-job-session open <id>")
+    assert "`~/.claude/factory/bin/factory-job-session open <id>`" in d
+    assert "never `F release` it first" in d and "(`F handoff <id>`)" in d
+    assert "`F release <id>`" not in d
+    assert '"stuck": true' in d and '"notify": true' in d and "push notification" in d
+    lease = " ".join(sf.split("- **The lease.**", 1)[1].split("- **Public text", 1)[0].split())
+    assert "`F handoff`" in lease and "hands out no second job" in lease
     assert "Never drive a job in the loop's own session" in d
     assert "never build a `herdr` command yourself" in d
     for row in ("exit 0", "exit 3", "exit 4", "exit 1 or 2"):

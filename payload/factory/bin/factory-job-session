@@ -2,19 +2,23 @@
 """One Claude Code session per factory job, each in its own herdr workspace.
 
 The loop (`/swe-factory next`) no longer drives a job itself. When it holds a
-job to drive it releases the job's lease (`F release <job>`) and runs
-`factory-job-session open <job>`. That opens a herdr workspace with a Claude
-agent for the job, or reuses the job's agent when it still exists, and sends
-it the one fixed prompt `/swe-factory resume <job> --unattended`. The job's
-session takes the lease itself (`F claim`), drives the job until it parks and
-then stays open, so the owner can read it. When the job comes back (rework,
-an owner answer, a wake) the same agent gets the prompt again.
+job's lease it runs `factory-job-session open <job>`. That opens a herdr
+workspace with a Claude agent for the job, or reuses the job's agent when it
+still exists, hands the job's lease over (`F handoff <job>`: the job stays
+held, and keeps its parallel slot, until the job's session claims it) and
+sends the agent the one fixed prompt `/swe-factory resume <job> --unattended`.
+The job's session takes the lease (`F claim`), drives the job until it parks
+and then stays open, so the owner can read it. When the job comes back
+(rework, an owner answer, a wake) the same agent gets the prompt again.
 
   factory-job-session open <job> [--dry-run]
       Open or reuse the job's agent and prompt it. One JSON line. Exit 0:
       prompted (`action` is `started` or `prompted`). Exit 3: nothing sent,
-      `why` says so: the job's agent is busy, or parallel mode is not `on`
-      and another session drives another job (one job at a time). Exit 4:
+      and the caller keeps the lease; `why` says so: the job's agent is
+      busy (`stuck` true once it stayed busy for STUCK_AFTER, or is
+      `blocked`: it waits for the owner; `notify` true the first time), the
+      caller does not hold the lease, or parallel mode is not `on` and
+      another session drives another job (one job at a time). Exit 4:
       herdr is not reachable, or the helper could not answer. Exit 1: herdr
       refused a step. Exit 2: usage, or a job id that is not one.
   factory-job-session status [<job>]
@@ -38,8 +42,9 @@ Rules:
   never through herdr's list, and closes a workspace only when its id is the
   recorded one, its label is the recorded `fjob-` name, it has one pane and
   no agent but the job's own, and that agent is idle. It asks the agent to
-  leave (`/exit`), then closes the workspace (`herdr workspace close`).
-  Nothing else is ever closed, and no process is signalled.
+  leave (`/exit`) and closes the workspace (`herdr workspace close`) only
+  once the agent has left. Nothing else is ever closed, and no process is
+  signalled.
 
 Python 3.9 standard library only.
 """
@@ -57,8 +62,9 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
-# The sessions' working folder only, the loops' own (factory-up REPO): the
-# orchestrator never writes there, and each job command names its own repo.
+# A new session's working folder: the job's repo (its profile's `path`), or
+# this one, the loops' own (factory-up REPO), when the profile can't be read.
+# The orchestrator never writes there, and each job command names its repo.
 REPO = HOME / "development" / "RAG_system"
 STATE = HOME / ".claude" / "factory" / "job-sessions.json"
 LOCK = HOME / ".claude" / "factory" / ".job-sessions.lock"
@@ -75,6 +81,7 @@ HERDR_TIMEOUT = 150       # seconds; `agent start` itself waits up to 120
 START_TIMEOUT_MS = "120000"
 HELPER_TIMEOUT = 60
 EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
+STUCK_AFTER = 30 * 60     # a job's agent busy this long while the loop holds the job
 
 
 def herdr(*args: str) -> dict | None:
@@ -223,6 +230,63 @@ def room(job: str):
     return True, 0, ""
 
 
+def job_cwd(job: str) -> Path:
+    """The job's repo checkout, from its profile; REPO when that fails."""
+    rc, out = helper("--read-only", "profile", job)
+    if rc == 0:
+        try:
+            path = json.loads(out).get("path")
+        except (ValueError, AttributeError):
+            path = None
+        if isinstance(path, str) and path.startswith("~/") and ".." not in path:
+            got = HOME / path[2:]
+            if got.is_dir():
+                return got
+    return REPO
+
+
+def hand_over(job: str):
+    """`F handoff <job>`: (ok, exit code, why)."""
+    rc, out = helper("handoff", job)
+    if rc == 0:
+        return True, 0, ""
+    if rc == 3:
+        return False, 3, "this session does not hold the job's lease; nothing sent"
+    if rc in (4, 5):
+        return False, 4, f"factory handoff exit {rc}; nothing sent"
+    return False, 1, f"factory handoff {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
+
+
+def take_back(job: str) -> None:
+    """After a failed prompt: claim the handed-over lease back, so the
+    caller's next pass hands the job out again (best effort; unclaimed, the
+    hand-over lapses after the helper's HANDOFF_TTL)."""
+    helper("claim", job)
+
+
+def busy(job: str, name: str, status, jobs: dict, entry) -> None:
+    """Exit 3 for an agent that is not ready. The loop holds the job, so its
+    agent is not driving it: a `blocked` agent waits for the owner, and one
+    busy for STUCK_AFTER is stuck. `notify` is true once per stuck spell."""
+    t = time.time()
+    row = dict(entry or {"agent": name})
+    first = row.get("busy_since")
+    if not isinstance(first, (int, float)):
+        first = t
+        row["busy_since"] = t
+    stuck = status == "blocked" or t - first >= STUCK_AFTER
+    notify = stuck and not row.get("notified")
+    if notify:
+        row["notified"] = True
+    if entry is not None and row != entry:
+        jobs[job] = row
+        write_state(jobs)
+    why = (f"agent {name} is busy ({status}); not prompted" if not stuck else
+           f"agent {name} is stuck ({status}, {int((t - first) // 60)} min); not prompted: "
+           f"the owner looks at it")
+    say(3, job=job, agent=name, action="none", why=why, stuck=stuck, notify=notify)
+
+
 def say(code: int, **row) -> None:
     print(json.dumps(row))
     sys.exit(code)
@@ -240,6 +304,8 @@ def cmd_open(job: str, dry: bool) -> None:
         name = entry["agent"] if entry else pick_name(job, jobs, agents, spaces)
         agent = next((a for a in agents if a.get("name") == name), None)
         if agent and agent.get("agent_status") not in READY:
+            if not dry:
+                busy(job, name, agent.get("agent_status"), jobs, entry)
             say(3, job=job, agent=name, action="none",
                 why=f"agent {name} is busy ({agent.get('agent_status')}); not prompted")
         ok, code, why = room(job)
@@ -248,11 +314,15 @@ def cmd_open(job: str, dry: bool) -> None:
         if agent:
             if dry:
                 say(0, job=job, agent=name, action="would-prompt", prompt=text)
-            if not entry or entry.get("workspace_id") != agent.get("workspace_id"):
-                jobs[job] = {"agent": name, "workspace_id": agent.get("workspace_id"),
-                             "since": (entry or {}).get("since") or stamp()}
+            jobs[job] = {"agent": name, "workspace_id": agent.get("workspace_id"),
+                         "since": (entry or {}).get("since") or stamp()}
+            if jobs[job] != entry:
                 write_state(jobs)
+            ok, code, why = hand_over(job)
+            if not ok:
+                say(code, job=job, agent=name, action="none", why=why)
             if not herdr("agent", "prompt", name, text):
+                take_back(job)
                 say(1, job=job, agent=name, action="none", why="herdr agent prompt failed")
             say(0, job=job, agent=name, action="prompted", prompt=text)
         # No agent: the job's workspace when it is still there, else a new one.
@@ -264,7 +334,8 @@ def cmd_open(job: str, dry: bool) -> None:
             say(0, job=job, agent=name, action="would-start", prompt=text,
                 workspace=ws["workspace_id"] if pane else "new")
         if not pane:
-            made = herdr("workspace", "create", "--label", name, "--cwd", str(REPO), "--no-focus")
+            made = herdr("workspace", "create", "--label", name, "--cwd", str(job_cwd(job)),
+                         "--no-focus")
             try:
                 pane = made["result"]["root_pane"]["pane_id"]
             except (KeyError, TypeError):
@@ -278,7 +349,11 @@ def cmd_open(job: str, dry: bool) -> None:
         if not herdr("agent", "start", name, "--kind", "claude", "--pane", pane,
                      "--timeout", START_TIMEOUT_MS):
             say(1, job=job, agent=name, action="none", why=f"herdr agent start failed in {pane}")
+        ok, code, why = hand_over(job)
+        if not ok:
+            say(code, job=job, agent=name, action="started-not-prompted", why=why)
         if not herdr("agent", "prompt", name, text):
+            take_back(job)
             say(1, job=job, agent=name, action="started-not-prompted",
                 why="herdr agent prompt failed; the next open prompts it")
         say(0, job=job, agent=name, action="started", prompt=text)
@@ -375,10 +450,17 @@ def cmd_close_finished(dry: bool) -> None:
                 continue
             if own:
                 herdr("agent", "prompt", name, "/exit")
+                left = False
                 for _ in range(EXIT_WAIT):
                     if not herdr("agent", "get", name):
+                        left = True
                         break
                     time.sleep(1)
+                if not left:
+                    # Closing now would end a live claude: a later run tries again.
+                    print(f"left alone {name} (job {job}, {phase}): the agent did not leave "
+                          f"after /exit")
+                    continue
             if not herdr("workspace", "close", wid):
                 print(f"left alone {name} (job {job}, {phase}): herdr workspace close failed")
                 continue

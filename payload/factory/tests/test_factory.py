@@ -383,6 +383,85 @@ def test_active_prefers_own_job(jobs, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["id"] == "b"
 
 
+def test_active_hands_out_no_second_job_while_another_session_drives_one(jobs, monkeypatch, capsys):
+    """Outside parallel mode on, one job at a time per Mac: while another
+    session drives a job here, a free or stale job is not handed out (exit 3
+    names the held job) and its lease is not touched."""
+    make_job(jobs, "a", lease={"session": "A", "beat": int(time.time())})
+    make_job(jobs, "b")
+    make_job(jobs, "c", lease={"session": "C", "beat": 1})        # stale
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "L")
+    assert call(F.cmd_active) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "a" and out["lease"] == "other" and set(out["others"]) == {"b", "c"}
+    assert F.STORE.docs["b"]["lease"] is None and F.STORE.docs["c"]["lease"]["session"] == "C"
+    F.STORE.docs["a"].update(phase="pr-open", lease=None)          # a parks
+    assert call(F.cmd_active) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "b"
+
+
+def test_handoff_keeps_the_job_held_until_its_session_claims_it(jobs, monkeypatch, capsys):
+    """F handoff: the lease the loop holds goes to the next F claim on this
+    Mac, with nobody holding it meanwhile. F active hands the job to no one
+    and other commands are refused; it lapses after HANDOFF_TTL, however
+    fresh the job's files are."""
+    make_job(jobs, "j")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "L")
+    assert call(F.cmd_active) == 0
+    capsys.readouterr()
+    assert call(F.cmd_handoff, "j") == 0
+    assert json.loads(capsys.readouterr().out) == {"id": "j", "lease": "handoff",
+                                                    "expires_in_s": F.HANDOFF_TTL}
+    lease = F.STORE.docs["j"]["lease"]
+    assert lease["handoff"] is True and lease["session"] == "handoff" and lease["host"] == "mini"
+    d = F.load("j")
+    assert F.lease_state(d) == "other" and F.is_handoff(d)
+    assert call(F.cmd_active) == 3                                # not even to the loop
+    capsys.readouterr()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "J")
+    assert call(F.cmd_handoff, "j") == 3                          # not J's to hand over
+    d = F.load("j")
+    with pytest.raises(SystemExit) as e:
+        F.take_lease(d)                                           # any other command
+    assert e.value.code == 3
+    assert call(F.cmd_claim, "j") == 0
+    assert json.loads(capsys.readouterr().out)["lease"] == "mine"
+    lease = F.STORE.docs["j"]["lease"]
+    assert lease["session"] == "J" and "handoff" not in lease
+    assert [r["session"] for r in F.STORE.docs["j"]["sessions"]] == ["L", "J"]
+
+
+def test_an_unclaimed_handoff_lapses_after_its_ttl(jobs, monkeypatch, capsys):
+    t = time.time()
+    make_job(jobs, "j", lease={"session": "handoff", "host": "mini", "since": t - 999,
+                               "beat": t - 999, "expires": t - 1, "handoff": True})
+    (jobs / "j" / "spec.md").write_text("fresh")                  # activity does not extend it
+    d = F.load("j")
+    assert F.lease_state(d) == "stale" and not F.is_handoff(d)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "L")
+    assert call(F.cmd_active) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "j"
+
+
+def test_handoff_needs_the_lease_and_an_active_job(jobs, monkeypatch, capsys):
+    make_job(jobs, "j")
+    make_job(jobs, "p", phase="pr-open")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "L")
+    assert call(F.cmd_handoff, "j") == 3                          # free: not held by L
+    assert call(F.cmd_handoff, "p") == 1
+    as_owner(monkeypatch)
+    assert call(F.cmd_handoff, "j") == 2
+    assert F.STORE.docs["j"]["lease"] is None
+
+
+def test_a_handoff_from_the_other_mac_is_not_taken_here(jobs, monkeypatch, capsys):
+    t = time.time()
+    make_job(jobs, "j", home="mbp", lease={"session": "handoff", "host": "mbp", "since": t,
+                                           "beat": t, "expires": t + 900, "handoff": True})
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "J")
+    assert call(F.cmd_claim, "j") == 3
+
+
 def test_active_exit_1_when_idle(jobs):
     make_job(jobs, "j", phase="pr-open")
     assert call(F.cmd_active) == 1

@@ -11,7 +11,8 @@ and then `factory-job-session close-finished`. That closes the herdr
 workspace of a job session only when `factory-job-session open` made it (it
 is recorded in job-sessions.json under its `fjob-` name), the job is merged,
 closed or abandoned, and its agent is idle: the agent is asked to leave
-(`/exit`), then `herdr workspace close` runs on that one workspace. No
+(`/exit`), and once it has left `herdr workspace close` runs on that one
+workspace. An agent still there after the wait keeps its workspace. No
 process is signalled, and no agent or workspace that the record does not
 name is ever closed.
 Then, even when herdr is down or a step before failed, it posts the owner's
