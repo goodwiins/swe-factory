@@ -312,6 +312,13 @@
           badge(r.phase),
           r.phase === "escalated" && r.kind ? " " + r.kind : null,
           r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+          (r.waits_on || []).length
+            ? h(
+                "div",
+                { class: "hold" },
+                "waits on " + r.waits_on.map((w) => w.job + (w.kind ? " (" + w.kind + ")" : "")).join(", "),
+              )
+            : null,
         ),
         dash(r.round) + "/" + dash(r.max_rounds),
         prLink(r),

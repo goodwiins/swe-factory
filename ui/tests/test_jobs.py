@@ -159,3 +159,13 @@ def test_cached_field_of_the_wrong_type_is_unreadable_not_the_view(
         for job in bad:
             assert job + ": unreadable" in text
         assert ACTIVE in text and "review" in text and "1/3" in text
+
+
+def test_waits_on_keeps_job_and_kind_strings_only():
+    from factory_ui.readers.jobs import _waits_on
+
+    assert _waits_on(None) == []
+    assert _waits_on([{"job": "h", "kind": "alembic", "paths": ["x"]}, {"job": 3}, "h", {"job": "g"}]) == [
+        {"job": "h", "kind": "alembic"},
+        {"job": "g", "kind": ""},
+    ]

@@ -55,7 +55,10 @@ Commands:
                                   beat, lapse) and whether this caller may drive it
   wake <job>                      send a waiting job (blocked, waits_on) back to
                                   the spec with this session's lease: exit 0,
-                                  1 not waiting, 3 no room, 5 fetch or lock
+                                  1 not waiting, 3 no room, 4 (mode on) a holder
+                                  still blocks it (prints blocked_by and the
+                                  unblock action), 5 fetch or lock. Exit 0 has
+                                  respec: false when the spec still holds
   decisions <job>                 spec.md "Decisions needed" (exit 0 none, 1 some,
                                   2 section missing or empty). With the verify
                                   mode on it also reads "Verification" (gate:
@@ -4065,7 +4068,8 @@ def _wait_comment(d: dict, h: dict, r: dict) -> str:
     """The Linear comment of a park (spec 4.6)."""
     where = f"#{h['pr']}" if h.get("pr") else (h.get("phase") or "?")
     what = ", ".join(r["paths"][:5]) or r["kind"]
-    return f"Factory: job {d['id']} waits for {h.get('linear') or h['id']} ({where}): both change {what}."
+    return (f"Factory: job {d['id']} waits for {h.get('linear') or h['id']} ({where}): both change {what}. "
+            f"To unblock: {unblock_action(h if h.get('phase') else None, d['id'])}.")
 
 
 def _files_on(d: dict) -> None:
@@ -4136,6 +4140,90 @@ def _files_on(d: dict) -> None:
     sys.exit(1)
 
 
+def unblock_action(h: dict | None, waiter: str = "<waiter>") -> str:
+    """What would free a waiting job from holder `h` (wait/wake polish,
+    2026-12-01): one line for F wake's refusal, the park comment, F waiting
+    and the UI. The holder keeps its claim in every case below (see
+    docs/WAIT-WAKE.md: an escalated holder keeps a migration lock); the
+    owner's own way round is overlap_ok on the waiter."""
+    if not isinstance(h, dict):
+        return "the holder is gone: F wake will pass"
+    tag, ph = h.get("linear") or h.get("id"), h.get("phase")
+    if ph == "escalated" or waits_on_owner(h):
+        how = f"answer {tag}'s question (F waiting)"
+    elif ph == "pr-open":
+        how = f"merge or close {tag}'s PR #{h.get('pr')}" if h.get("pr") else f"merge or close {tag}'s PR"
+    elif is_waiting(h):
+        how = f"{tag} waits too: free what it waits on first"
+    elif ph in ACTIVE:
+        how = f"let {tag} reach a PR and merge it"
+    elif ph in PARKED:
+        how = f"reopen, merge or abandon {tag} ({ph})"
+    else:
+        return f"{tag} is {ph}: F wake will pass"
+    return f"{how}; or the owner runs F set {waiter} overlap_ok={h.get('id')}"
+
+
+def wake_blockers(d: dict, jobs: list[dict], cache: dict | None = None) -> list[dict]:
+    """The hard relations that would park `d` again at F files (as
+    slot_answer checks before it lists a wake): its stored spec list
+    against every holder, at the claim gate. [] when the job has no spec
+    list (F files then decides). Each row has the holder's phase and the
+    unblock action."""
+    mine = _spec_list(d)
+    f = d.get("files") if isinstance(d.get("files"), dict) else {}
+    try:
+        text = (JOBS / d["id"] / "spec.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = None
+    if text is not None and f.get("spec_sha") and files_parse(text)[1] != f.get("spec_sha"):
+        # spec.md's Files changed since the park: judge the revised list,
+        # not the stale stored one.
+        res = files_check(d)
+        paths = _dedupe(_str_list(res.get("predicted")) + _str_list(res.get("implied")))
+        c = par_classes(paths)
+        mine = {"paths": paths, "single": c["single"], "wide": c["wide"], "ui": c["ui"],
+                "exclusive": res.get("exclusive") is True}
+    if mine is None:
+        return []
+    mine = {**mine, "id": d["id"], "overlap_ok": d.get("overlap_ok")}
+    by = {j.get("id"): j for j in jobs}
+    out = []
+    for r in relations(mine, jobs, "claim", cache):
+        if r["strength"] == "hard":
+            h = by.get(r["job"])
+            out.append({**r, "phase": (h or {}).get("phase"), "linear": (h or {}).get("linear"),
+                        "unblock": unblock_action(h, d["id"])})
+    return out
+
+
+def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -> tuple[bool, str]:
+    """After a wake: must the spec writer run again? No when spec.md's
+    `## Files` section still hashes to the parked files.spec_sha and the
+    base move (old_base..new_base) touches none of the job's listed or
+    implied paths. Any doubt (no sha, no spec, a git error) says yes."""
+    f = d.get("files") if isinstance(d.get("files"), dict) else {}
+    try:
+        text = (JOBS / d["id"] / "spec.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True, "no spec.md"
+    if not f.get("spec_sha") or files_parse(text)[1] != f.get("spec_sha"):
+        return True, "spec Files changed since the park"
+    if old_base and new_base and old_base != new_base:
+        res = _git_run(["diff", "--name-only", "--no-renames", "-z", old_base, new_base], wt, errors="replace")
+        if res.returncode != 0:
+            return True, "git diff of the base move failed"
+        moved = [p for p in res.stdout.split("\0") if p]
+        # The full list from spec.md (same Files text as at the park): the
+        # stored predicted list is cut at PAR_MAX_PATHS and may be dropped.
+        paths = files_normalize(files_parse(text)[0])[0]
+        listed = _dedupe(paths + files_expand(paths) + _str_list(f.get("implied")))
+        hit = [p for p in moved if any(covers(a, p) or covers(p, a) for a in listed)]
+        if hit:
+            return True, f"base moved under the spec: {', '.join(hit[:3])}"
+    return False, ""
+
+
 WAKE_USAGE = "usage: wake <job>"
 
 
@@ -4154,7 +4242,12 @@ def cmd_wake(job: str) -> None:
     The fast-forward to origin/develop only when the branch has no commit
     of its own and the worktree is clean (else a `wake-no-ff` row). One
     save: phase spec, round 0, waits_on, waiting_since, verify_pin and
-    verify_reproducible removed, the lease, the port repair."""
+    verify_reproducible removed, the lease, the port repair.
+    Mode on, before admit: a holder that still relates hard to the job's
+    parked spec list (wake_blockers) refuses the wake, exit 4, nothing
+    changed. The answer has `respec`: false when spec.md's Files section
+    is unchanged and the base move touched none of its paths (wake_respec),
+    so the caller goes straight to F decisions and F files."""
     mode, slots, _ = par_mode()
     d = load(job)
     _wake_check(d)
@@ -4166,6 +4259,14 @@ def cmd_wake(job: str) -> None:
             _wake_check(d)
         jobs = all_jobs()
         if mode == "on":
+            # Wait/wake polish: never wake into the same park. A holder that
+            # still relates hard (escalated, active, an unmerged PR) keeps
+            # the job waiting: exit 4, nothing changed, and what frees it.
+            still = wake_blockers(d, jobs, {})
+            if still:
+                par_log("wake-refused", job=job, on=still[0]["job"], why=still[0]["kind"])
+                print(json.dumps({"id": job, "woke": False, "blocked_by": still}))
+                die(f"job {job} still waits on {still[0]['job']} ({still[0]['kind']}): {still[0]['unblock']}", 4)
             ok, why = admit(d, jobs, False, slots, session_id(), steps=2)
         else:
             busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job]
@@ -4177,6 +4278,7 @@ def cmd_wake(job: str) -> None:
         ahead = git("rev-list", "--count", f"{BASE}..HEAD", cwd=wt, check=False)
         dirty = git("status", "--porcelain", cwd=wt, check=False)
         ff = ahead == "0" and not dirty
+        old_base = d.get("base_sha")
         if ff:
             git("merge", "--ff-only", "--quiet", BASE, cwd=wt)
             # Fix round m56 (Step 6 review 1, minor 1; spec 3.3, 4.6 step
@@ -4186,6 +4288,7 @@ def cmd_wake(job: str) -> None:
             d["base_sha"] = git("rev-parse", "HEAD", cwd=wt)
         else:
             par_log("wake-no-ff", job=job, ahead=int(ahead) if ahead.isdigit() else None, dirty=bool(dirty))
+        respec, respec_why = wake_respec(d, old_base, d.get("base_sha"), wt)
         d["phase"], d["round"] = "spec", 0
         for k in ("waits_on", "waiting_since", "verify_pin", "verify_reproducible"):
             d.pop(k, None)
@@ -4193,9 +4296,10 @@ def cmd_wake(job: str) -> None:
         if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job for o in jobs):
             d["port"] = allocate_port(job)
         save(d)
-    par_log("wake", job=job, ff=ff)
+    par_log("wake", job=job, ff=ff, respec=respec)
     print(json.dumps({"id": job, "phase": "spec", "base_sha": d["base_sha"], "ff": ff,
-                      "lease": "mine" if session_id() else "free"}))
+                      "lease": "mine" if session_id() else "free", "respec": respec,
+                      **({"respec_why": respec_why} if respec_why else {})}))
 
 
 def is_waiting(d: dict) -> bool:
@@ -16400,6 +16504,19 @@ def cmd_waiting() -> None:
                  else f"escalated at {d.get('escalated_stage') or '?'}")
         tag = f" {d['linear']}" if d.get("linear") else ""
         print(f"{d['id']}{tag} {kind} {where}: {human_question(d)}")
+    by = {d["id"]: d for d in jobs}
+    parked = [d for d in jobs if is_waiting(d)]
+    if parked:
+        print(f"WAITING ON JOB: {len(parked)}")
+    for d in parked:
+        tag = f" {d['linear']}" if d.get("linear") else ""
+        for w in d["waits_on"]:
+            if not isinstance(w, dict):
+                continue
+            h = by.get(w.get("job"))
+            ht = (h or {}).get("linear") or w.get("job")
+            print(f"{d['id']}{tag} waits on {ht} ({(h or {}).get('phase') or 'gone'}, {w.get('kind')}): "
+                  f"{unblock_action(h, d['id'])}")
     if stale:
         sys.exit(4)
 

@@ -15,6 +15,7 @@ source	repo_path	action	reason
 ~/.claude/factory/VERIFIER-SPEC.draft.md	docs/VERIFIER-SPEC.draft.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/VERIFIER-SPEC.md	docs/VERIFIER-SPEC.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/VERIFIER-SPEC.v1.0.md	docs/VERIFIER-SPEC.v1.0.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/factory/WAIT-WAKE.md	docs/WAIT-WAKE.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/bin/factory	factory/bin/factory	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/factory-bisect	factory/bin/factory-bisect	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/factory-edit-check	factory/bin/factory-edit-check	copy	code; clean (no home paths, emails, secrets)

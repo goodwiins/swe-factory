@@ -278,7 +278,7 @@ After exit 0, check the spec's `## Files` section:
 | Exit | Meaning | Action |
 |---|---|---|
 | 0 | the file list is fine, or parallel mode is `off` (`{"mode": "off"}`: nothing read) | `F set <id> phase=build round=1`, step 3 |
-| 1 | the helper parked the job as waiting on another job's files | comment the waiting line it printed (`comment` in the JSON) on the Linear issue, and stop: the job waits |
+| 1 | the helper parked the job as waiting on another job's files | comment the waiting line it printed (`comment` in the JSON, which ends with `To unblock: ...`) on the Linear issue, and stop: the job waits. Tell the owner that `To unblock` action, never "run `F wake`": the loop wakes the job by itself once the holder lets go, and `F wake` refuses (exit 4) while it still holds the files |
 | 2 | the `## Files` section has problems (printed) | re-run the spec writer once with the problems; a second exit 2 escalates DEFECT |
 | 3 | another session holds the lease | stop touching the job |
 | 4 | Linear unreachable | stop the pass |
@@ -998,7 +998,7 @@ finding the approver holds real.
 | `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. |
 | `approve` | step 5, with a fresh `F diffbase` and `F head` (the approver reads any `answers-*.md`) |
 | `pushed` | step 6.3 |
-| `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 continue at `spec` (step 2); exit 3 report "no room to drive it now"; exit 1 report the message |
+| `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 with `"respec": false` (spec.md's Files unchanged, the base move touched none of its paths): skip the spec writer, run `F decisions <id>` and follow its row (exit 0 goes to `F files <id>`); exit 0 with `"respec": true`: continue at `spec` (step 2); exit 4 (parallel mode `on`: a holder still blocks it): do not retry, do not re-run the spec, report the `unblock` line from stderr (for an escalated holder that means answering its question, see `F waiting`); exit 3 report "no room to drive it now"; exit 1 report the message |
 
 Before you resume a job that is already active, run `F claim <id>`; after an
 `F reopen` of a parked job, run `F claim <id>` too. Drive the job only on
@@ -1141,7 +1141,11 @@ here or is an escalation.
      without waking it. Else run `F wake <first id>`:
      - exit 0: comment `Factory job <id> resumed: <holder> is no longer in
        the way.` on the Linear issue and dispatch the job (Dispatch, step 1);
-       its session resumes it (it is in `spec`).
+       its session resumes it (it is in `spec`; with `"respec": false` it
+       skips the spec writer and starts at `F decisions <id>`, as in
+       "Resuming a job").
+     - exit 4 (a holder still blocks it, so the slot's list was stale):
+       go on without waking it; never set a hold for this.
      - exit 3 (no room after all: another loop was faster): stop the pass.
      - exit 1: run `F show <id>`. When the job is still `blocked`, the wake
        failed (a worktree to settle by hand, a git error): run

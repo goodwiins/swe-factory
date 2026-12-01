@@ -1,5 +1,5 @@
 {
-  "version": "0.2.4",
+  "version": "0.2.5",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -98,9 +98,15 @@
       "mode": 420
     },
     {
+      "src": "payload/docs/WAIT-WAKE.md",
+      "dst": ".claude/factory/WAIT-WAKE.md",
+      "sha256": "2048dca45a1f335b929d0f0b48fdcb139617c52dce245e7bdf103c130847d49c",
+      "mode": 420
+    },
+    {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "2f46bb1d90de3c0efe764a5643b9a9efefd1bf0217d9ccfd2602a84c915561e3",
+      "sha256": "d70ca8caedb31cd699a7e504ebeefbd4c97cbe9bf666c971e430b5c4609b765e",
       "mode": 493
     },
     {
@@ -1042,13 +1048,13 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "b332162514e5d9955a94dd2eb934b0e90f331fa6aaf0fe51ab53ef32c6eb14f4",
+      "sha256": "029ed7e5b20be14d7921867360128a08b00ffc0753a6da268d53dd5b9603c95c",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "2079327976d905f46e40e8a5fe5a39be432d56c64389913c9a61b69a8d8a5698",
+      "sha256": "6f45b6bce4f8df8af85159fbee6c0e102acdc262f994d678ee95d56c584b1163",
       "mode": 420
     },
     {
@@ -1198,7 +1204,7 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "0887f5f3f4166f7238185e7444f6b8a81283df615876899052e884d53da78431",
+      "sha256": "7acc006b762e1a84c07832725e8929a74f4b32076a9afeb6cd6c6769858528b6",
       "mode": 420
     },
     {
@@ -1270,7 +1276,7 @@
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "6ecda8161612850cc6878b09ea84e4ef9754d3ee17561fc2a166ab5b8e9e891e",
+      "sha256": "1879368c7655030a2c443c907ee91180cd7e34d3c7dada7cfab3ec65cbf07051",
       "mode": 420
     },
     {
@@ -1306,7 +1312,7 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "2d678b5fb02efe8d2c982ebbfbd8f2eb117cb4f2280e691942d904d3ebd7e311",
+      "sha256": "04dc04196d7a5be8326f0bf7e848474b791148e6c307db6ec44a05cae3aef2da",
       "mode": 420
     },
     {
