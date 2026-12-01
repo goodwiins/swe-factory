@@ -116,6 +116,13 @@ mode, below; `--slot K` names the loop's slot, 1 when it is left out), or
 `/swe-factory answers` (the owner is here to answer: "Owner answers from
 chat", under step 7).
 
+`/swe-factory resume <job-id> --unattended` is the form the loop sends to a
+job's own session (Autonomous mode, "Dispatch"): no human watches that
+session, so it follows "A dispatched job session" under Resuming a job. A
+manual `/swe-factory <request>` or `/swe-factory resume <job-id>` drives its
+job in the session it was typed in, as before; only `/swe-factory next`
+hands jobs to other sessions.
+
 **Parallel jobs.** `F parallel` prints this Mac's parallel mode: `off`,
 `shadow` or `on`. The text below is the same in every mode. With the mode
 `off`, or no mode file, `F slot` and `F files` return at once with no
@@ -158,6 +165,9 @@ State the job back in one line before starting:
   In parallel mode `on` only `F init`, `F active`, `F claim` and
   `F wake` take a lease, and their exit 3 also means "no room to drive it
   now": the job stays queued, and a later `F active` hands it out.
+  `/swe-factory next` never keeps a lease: it releases the job it took
+  (`F release`) and the job's own session claims it (`F claim`; Autonomous
+  mode, "Dispatch").
 - **Public text goes only through `F`.** NOUS is public (`public` in `F profile
   <id>` for another repo). Open, edit and
   comment on factory PRs only with `F pr-create`, `F pr-edit` and
@@ -998,6 +1008,28 @@ to lapse.
 Only resume a job with `"here": true` in `F show`; `F active` lists jobs homed
 on the other Mac under `elsewhere`, and they are driven there.
 
+**A dispatched job session.** `/swe-factory resume <job-id> --unattended`
+comes from the loop (Autonomous mode, "Dispatch"), through
+`factory-job-session open`, into this job's own session. Resume the job as
+above, starting with `F claim <id>`, with these differences:
+
+- Nobody watches: "Unattended differences" (end of Autonomous mode) hold,
+  and you never call AskUserQuestion or stop to ask a question. When the
+  owner later types into this session themselves, they are in this chat
+  from that message on ("Owner answers from chat").
+- `F claim <id>` exit 3 on the first try: the loop may still hold the lease
+  for a moment. Wait 60 seconds and run `F claim <id>` once more; on a
+  second exit 3 print `Factory waiting: job <id> is driven by another
+  session, or there is no room now` and stop. The loop sends the job again
+  when it is free. `F claim` exit 1 (the job is no longer active): print
+  the message and stop.
+- Drive this one job only. Stop when it reaches `pr-open`, `escalated` or
+  `blocked`, or is merged, closed or abandoned. Never run `F active`, the
+  backlog scan or `/loop` here, and never start another job. The session
+  stays open afterwards: the owner reads it, the loop prompts it again when
+  the job comes back, and the watchdog closes it once the job is merged,
+  closed or abandoned.
+
 After an approve that follows the owner's answer to a `[needs decision]` PR
 (the review loop reopens those): on `APPROVE`, rewrite `pr-body.md` without
 `## Needs your decision` and with `## Owner decisions`, run
@@ -1008,15 +1040,19 @@ After an approve that follows the owner's answer to a `[needs decision]` PR
 
 One call does one unit of work and returns. Drive it with
 `/loop /swe-factory next` in the herdr agent `factory` on the Mac mini; the
-watchdog `~/.claude/factory/bin/factory-up` keeps it alive. No human watches,
+watchdog `~/.claude/factory/bin/factory-up` keeps it alive. The loop finds
+and prepares jobs and never drives one: each job runs in its own Claude Code
+session, one workspace per job ("Dispatch", under step 1), and the loop
+keeps the scans, the owner answers and its own bookkeeping. No human watches,
 so every judgment call goes the safe way: when unsure, skip or escalate,
 never guess. Never stop to ask the user a question: every choice has a rule
 here or is an escalation.
 
 1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
    pass `--slot K` when this loop was started with it):
-   - exit 0 → resume the printed job (Resuming a job, above) until it reaches
-     `pr-open`, `escalated` or `blocked`, then stop.
+   - exit 0 → dispatch the printed job (Dispatch, below), then stop the
+     pass. Its own session resumes it (Resuming a job, above) until it
+     reaches `pr-open`, `escalated` or `blocked`.
    - exit 3 → another session drives it: print
      `Factory waiting: job <id> is driven by another session` and wake in
      1800 seconds. Don't touch it.
@@ -1034,6 +1070,39 @@ here or is an escalation.
    - exit 6 → helper bug: print `Factory stopped: helper error` with the
      traceback and wake in 1800 seconds. Never retry the command in the same
      pass.
+
+   **Dispatch: one session per job.** Whenever a pass holds a job to drive
+   (step 1 exit 0; `F wake` exit 0 in step 2b; `F claim` exit 0 after a
+   reopen, and `F init` exit 0, in step 7), hand it to the job's own
+   session. Never drive a job in the loop's own session, also not as a
+   fallback when a step below fails. Parallel slots and the usage budget
+   still decide how many jobs run: `F active`, `F slot`, `F claim` and
+   `F budget` answer as before.
+   1. `F release <id>`. The helper gave this session the job's lease; while
+      the loop keeps it, the job's session gets exit 3. Exit 3 here (another
+      session took the job meanwhile): stop the pass.
+   2. `~/.claude/factory/bin/factory-job-session open <id>`, as its own Bash
+      call. It opens a workspace with a Claude agent for the job, or uses
+      the job's agent when it still exists, and sends it
+      `/swe-factory resume <id> --unattended`. That session takes the lease
+      with `F claim <id>` and drives the job. It prints one JSON line
+      (`agent`, `action`, `why`):
+      - exit 0 (`action` `started` or `prompted`): print `Factory
+        dispatched: job <id> → agent <agent>`.
+      - exit 3 (nothing was sent): the job's agent is busy, or parallel mode
+        is not `on` and another session drives another job (one job at a
+        time). Print `Factory waiting: <why>`; the job stays queued and a
+        later `F active` hands it out again.
+      - exit 4 (the terminal host is not reachable, or the helper could not
+        answer): print `Factory paused: <why>` and wake in 1800 seconds.
+      - exit 1 or 2 (a step was refused, or the id is not a job id): print
+        `Factory stopped: <why>` and wake in 1800 seconds; the next pass
+        tries again.
+
+   The opener is the only way to a job's session: never build a `herdr`
+   command yourself, never launch Claude Code from a shell, and never type
+   into another session by hand (gh-guard denies those). A dispatch ends the
+   pass, whatever its exit.
 2. **Check the usage budget** before starting new work. Run `F budget` from
    this loop's own session: it reads only this session's status-line reading
    (`~/.claude/factory/usage/<session id>.json`). Exit 1 prints `{"go":
@@ -1059,7 +1128,8 @@ here or is an escalation.
      waiting job's issue, except "In Progress"; when it fails them, go on
      without waking it. Else run `F wake <first id>`:
      - exit 0: comment `Factory job <id> resumed: <holder> is no longer in
-       the way.` on the Linear issue and resume the job (it is in `spec`).
+       the way.` on the Linear issue and dispatch the job (Dispatch, step 1);
+       its session resumes it (it is in `spec`).
      - exit 3 (no room after all: another loop was faster): stop the pass.
      - exit 1: run `F show <id>`. When the job is still `blocked`, the wake
        failed (a worktree to settle by hand, a git error): run
@@ -1183,11 +1253,12 @@ here or is an escalation.
      to build with the answers as the rework (`rework-<round>.md`), and it
      also saves them as `answers-<k>.md`, which the approver reads. Set the
      issue In Progress,
-     comment `Factory job <id> resumed with your answer.`, and continue at
+     comment `Factory job <id> resumed with your answer.`, and dispatch the
+     job (Dispatch, step 1); its session continues at
      the new phase (Resuming a job). On `F reopen` exit 0, run
      `F claim <job>` at once, before the issue update and the comment, and
      do both whatever it answered: the job is reopened either way. `F claim`
-     exit 0: continue at the new phase. `F claim` exit 1, 2, 3 (another
+     exit 0: dispatch as said above. `F claim` exit 1, 2, 3 (another
      session took the job, or in mode `on` there is no room to drive it
      now), 4, 5 or 6: stop the pass (4 and 6 are reported as in step 1);
      the job is queued and a later `F active` hands it out. `F reopen`
@@ -1201,8 +1272,10 @@ here or is an escalation.
      1. Exit 4 or 6: as in step 1. Exit 5 (a concurrent write, or GitHub
      unreachable): print `Factory paused: <message>` and wake in 1800
      seconds; the next pass finds the same `resume` id and runs it again.
-   - **A `free` id.** Steps 1 to 7 of `## Steps`, with the issue title plus the full
-     description as the request. For an issue of a non-NOUS profile's project,
+   - **A `free` id.** Step 1 of `## Steps` (`F init` and the issue update),
+     with the issue title plus the full
+     description as the request; on `F init` exit 0, dispatch the new job
+     (Dispatch, step 1): its session runs steps 2 to 7. For an issue of a non-NOUS profile's project,
      `F init "<request>" --linear GOO-n --repo NAME`. `F init ... --linear GOO-n` exit 1,
      whatever the text: start nothing, print `Factory paused: <message>` and
      stop the pass. Never add `--parallel`. (In parallel mode `on` the text
@@ -1221,7 +1294,8 @@ here or is an escalation.
      `F active` resumes that job when Linear has it. Never remove the kept
      branch, worktree or folder yourself.
 
-   Stop after the job reaches `pr-open`, `escalated` or `blocked`.
+   Stop the pass after the dispatch. The job's session stops after the job
+   reaches `pr-open`, `escalated` or `blocked`.
 8. **Nothing eligible** in any window → print `Factory idle: <n> checked,
    <n> labelled, <reasons>.` and stop.
 
@@ -1235,7 +1309,8 @@ and add nothing; with `WAITING ON HUMAN: 0` print only that line. Exit 4
 `STALE` note. The digest only reads; it never notifies, so the
 notifications below still go out once, when a job parks.
 
-Unattended differences from the steps above:
+Unattended differences from the steps above (they hold in the loop and in
+a dispatched job session, which is where a job's steps now run):
 
 - A spec-stage question (2b) parks the job in a minute or two; the next wakeup
   starts the next issue.
@@ -1255,6 +1330,8 @@ Unattended differences from the steps above:
 
 `/loop` pacing (pass `/swe-factory next` back verbatim each wakeup):
 
+- A job was dispatched → wake in 300 seconds. Its session needs a moment to
+  take the lease; a pass that came sooner would take the job back.
 - A job just finished, parked or is still active → wake in 60 seconds. A job
   just parked as waiting counts as parked, and a pass that `F init` exit 1 or
   `F claim` exit 3 stopped counts as "still active", except an
@@ -1272,6 +1349,10 @@ Unattended differences from the steps above:
   (the digest every `/swe-factory next` pass ends with). Read-only.
 - `F who <id>`: the job's lease holder and whether this session may drive
   it. Read-only; never takes the lease.
+- `~/.claude/factory/bin/factory-job-session status [<id>]`: each job's own
+  session (agent name `fjob-...`, its state, whether its workspace is still
+  there). Read-only. Run `factory-job-session status` to find the session
+  of a job you want to read.
 - `F external <id> <file> --source <name>`: keep an outside review in the
   job folder's `external/` (Outside reviews, above).
 - `F parallel`: this Mac's parallel mode and slots (the owner sets it from

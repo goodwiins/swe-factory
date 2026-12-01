@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""One Claude Code session per factory job, each in its own herdr workspace.
+
+The loop (`/swe-factory next`) no longer drives a job itself. When it holds a
+job to drive it releases the job's lease (`F release <job>`) and runs
+`factory-job-session open <job>`. That opens a herdr workspace with a Claude
+agent for the job, or reuses the job's agent when it still exists, and sends
+it the one fixed prompt `/swe-factory resume <job> --unattended`. The job's
+session takes the lease itself (`F claim`), drives the job until it parks and
+then stays open, so the owner can read it. When the job comes back (rework,
+an owner answer, a wake) the same agent gets the prompt again.
+
+  factory-job-session open <job> [--dry-run]
+      Open or reuse the job's agent and prompt it. One JSON line. Exit 0:
+      prompted (`action` is `started` or `prompted`). Exit 3: nothing sent,
+      `why` says so: the job's agent is busy, or parallel mode is not `on`
+      and another session drives another job (one job at a time). Exit 4:
+      herdr is not reachable, or the helper could not answer. Exit 1: herdr
+      refused a step. Exit 2: usage, or a job id that is not one.
+  factory-job-session status [<job>]
+      The recorded job sessions and their agents' state. Read-only.
+  factory-job-session close-finished [--dry-run]
+      Close the sessions of merged, closed and abandoned jobs. The watchdog
+      `factory-up` runs it after `factory gc`.
+
+Rules:
+
+- The prompt is fixed and the job id is checked against the helper's id
+  form, so this script types nothing else into a session.
+- A busy agent (herdr state `working` or `blocked`, or any state other than
+  `idle` and `done`) is never prompted.
+- One job, one agent: `open` runs under a lock, and the job's agent is
+  recorded in `~/.claude/factory/job-sessions.json`. Agent and workspace
+  share one name: `fjob-<slug>-<4 hex of the job id's sha1>`, with `-2`,
+  `-3` ... when another job or a foreign agent holds it. A lost record is
+  found again by that name.
+- `close-finished` closes only what `open` made. It goes through the record,
+  never through herdr's list, and closes a workspace only when its id is the
+  recorded one, its label is the recorded `fjob-` name, it has one pane and
+  no agent but the job's own, and that agent is idle. It asks the agent to
+  leave (`/exit`), then closes the workspace (`herdr workspace close`).
+  Nothing else is ever closed, and no process is signalled.
+
+Python 3.9 standard library only.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+# The sessions' working folder only, the loops' own (factory-up REPO): the
+# orchestrator never writes there, and each job command names its own repo.
+REPO = HOME / "development" / "RAG_system"
+STATE = HOME / ".claude" / "factory" / "job-sessions.json"
+LOCK = HOME / ".claude" / "factory" / ".job-sessions.lock"
+PREFIX = "fjob-"
+SLUG_MAX = 16
+# The helper's job id form (JOB_ID in bin/factory).
+JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
+PROMPT = "/swe-factory resume {job} --unattended"
+READY = ("idle", "done")
+ACTIVE = ("spec", "build", "review", "approve", "pushed")
+PARKED = ("pr-open", "escalated", "blocked")
+DONE = ("merged", "closed", "abandoned")
+HERDR_TIMEOUT = 150       # seconds; `agent start` itself waits up to 120
+START_TIMEOUT_MS = "120000"
+HELPER_TIMEOUT = 60
+EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
+
+
+def herdr(*args: str) -> dict | None:
+    """herdr's JSON answer, or None when it failed or is not there."""
+    try:
+        res = subprocess.run(["herdr", *args], capture_output=True, text=True,
+                             timeout=HERDR_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    try:
+        got = json.loads(res.stdout)
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def helper(*args: str):
+    """Run the helper beside this file; (exit, stdout), or (None, why)."""
+    argv = [sys.executable, str(Path(__file__).resolve().parent / "factory"), *args]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=HELPER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, f"timed out after {HELPER_TIMEOUT} s"
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, type(e).__name__
+    return res.returncode, res.stdout or ""
+
+
+def snapshot():
+    """(agents, workspaces) as herdr lists them, or None when herdr is down."""
+    a, w = herdr("agent", "list"), herdr("workspace", "list")
+    if a is None or w is None:
+        return None
+    agents = [x for x in (a.get("result") or {}).get("agents") or [] if isinstance(x, dict)]
+    spaces = [x for x in (w.get("result") or {}).get("workspaces") or [] if isinstance(x, dict)]
+    return agents, spaces
+
+
+def read_state() -> dict:
+    try:
+        got = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+    jobs = got.get("jobs") if isinstance(got, dict) else None
+    return {k: v for k, v in (jobs or {}).items()
+            if isinstance(v, dict) and isinstance(v.get("agent"), str)}
+
+
+def write_state(jobs: dict) -> None:
+    tmp = STATE.with_name(STATE.name + ".tmp")
+    tmp.write_text(json.dumps({"version": 1, "jobs": jobs}, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, STATE)
+
+
+class locked:
+    """One `open` or `close-finished` at a time on this Mac."""
+
+    def __enter__(self):
+        LOCK.parent.mkdir(parents=True, exist_ok=True)
+        self.fh = open(LOCK, "a")
+        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.fh, fcntl.LOCK_UN)
+        self.fh.close()
+
+
+def label_of(spaces: list, workspace_id) -> str | None:
+    for w in spaces:
+        if w.get("workspace_id") == workspace_id:
+            return w.get("label")
+    return None
+
+
+def base_name(job: str) -> str:
+    slug = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", job.lower())
+    slug = re.sub(r"[^a-z0-9]+", "-", slug).strip("-")[:SLUG_MAX].strip("-") or "job"
+    return f"{PREFIX}{slug}-{hashlib.sha1(job.encode()).hexdigest()[:4]}"
+
+
+def pick_name(job: str, jobs: dict, agents: list, spaces: list) -> str:
+    """The job's agent and workspace name. A name another job recorded, or
+    that an agent outside a workspace of that name carries, is taken: the
+    next candidate gets `-2`, `-3` ... An agent or workspace that has the
+    name the way `open` makes them (the workspace labelled with it) is this
+    job's own from a lost record, and is used again."""
+    taken = {v["agent"] for k, v in jobs.items() if k != job}
+    base, n = base_name(job), 1
+    while True:
+        name = base if n == 1 else f"{base}-{n}"
+        foreign = any(a.get("name") == name and label_of(spaces, a.get("workspace_id")) != name
+                      for a in agents)
+        if name not in taken and not foreign:
+            return name
+        n += 1
+
+
+def shell_pane(workspace_id: str) -> str | None:
+    data = herdr("pane", "list", "--workspace", workspace_id) or {}
+    for p in (data.get("result") or {}).get("panes") or []:
+        if p.get("agent_status") in (None, "unknown", "none") or not p.get("agent"):
+            return p.get("pane_id")
+    return None
+
+
+def new_workspace_id(name: str, before: list, pane) -> str | None:
+    """The id of the workspace just created with label `name`: the one in
+    herdr's list that was not there before, else the pane id's workspace
+    part (`w6:p1` is a pane of `w6`)."""
+    old = {w.get("workspace_id") for w in before}
+    now = ((herdr("workspace", "list") or {}).get("result") or {}).get("workspaces") or []
+    for w in now:
+        if isinstance(w, dict) and w.get("label") == name and w.get("workspace_id") not in old:
+            return w.get("workspace_id")
+    return pane.split(":", 1)[0] if isinstance(pane, str) and ":" in pane else None
+
+
+def room(job: str):
+    """(ok, exit code, why). In parallel mode `on` the helper's own
+    admission (`F active`, `F claim`) decides how many jobs run. In every
+    other mode the factory runs one job at a time per Mac: no job is sent
+    to its session while another session holds another active job's lease.
+    A failed mode read counts as off, as in factory-up."""
+    rc, out = helper("parallel")
+    mode = None
+    if rc == 0:
+        try:
+            got = json.loads(out)
+            mode = got.get("mode") if isinstance(got, dict) else None
+        except ValueError:
+            mode = None
+    if mode == "on":
+        return True, 0, ""
+    mode = mode if mode in ("off", "shadow") else "off"
+    rc, out = helper("--read-only", "list")
+    if rc != 0:
+        return False, 4, f"factory list {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
+    for line in out.splitlines():
+        w = line.split()
+        if len(w) >= 2 and w[0] != job and w[1] in ACTIVE and "lease=other" in w[2:]:
+            return False, 3, (f"job {w[0]} is driven by another session and parallel mode is "
+                              f"{mode}: one job at a time")
+    return True, 0, ""
+
+
+def say(code: int, **row) -> None:
+    print(json.dumps(row))
+    sys.exit(code)
+
+
+def cmd_open(job: str, dry: bool) -> None:
+    text = PROMPT.format(job=job)
+    with locked():
+        snap = snapshot()
+        if snap is None:
+            say(4, job=job, action="none", why="herdr is not reachable")
+        agents, spaces = snap
+        jobs = read_state()
+        entry = jobs.get(job)
+        name = entry["agent"] if entry else pick_name(job, jobs, agents, spaces)
+        agent = next((a for a in agents if a.get("name") == name), None)
+        if agent and agent.get("agent_status") not in READY:
+            say(3, job=job, agent=name, action="none",
+                why=f"agent {name} is busy ({agent.get('agent_status')}); not prompted")
+        ok, code, why = room(job)
+        if not ok:
+            say(code, job=job, agent=name, action="none", why=why)
+        if agent:
+            if dry:
+                say(0, job=job, agent=name, action="would-prompt", prompt=text)
+            if not entry or entry.get("workspace_id") != agent.get("workspace_id"):
+                jobs[job] = {"agent": name, "workspace_id": agent.get("workspace_id"),
+                             "since": (entry or {}).get("since") or stamp()}
+                write_state(jobs)
+            if not herdr("agent", "prompt", name, text):
+                say(1, job=job, agent=name, action="none", why="herdr agent prompt failed")
+            say(0, job=job, agent=name, action="prompted", prompt=text)
+        # No agent: the job's workspace when it is still there, else a new one.
+        ws = next((w for w in spaces if w.get("label") == name
+                   and (not entry or w.get("workspace_id") == entry.get("workspace_id"))), None) \
+            or next((w for w in spaces if w.get("label") == name), None)
+        pane = shell_pane(ws["workspace_id"]) if ws else None
+        if dry:
+            say(0, job=job, agent=name, action="would-start", prompt=text,
+                workspace=ws["workspace_id"] if pane else "new")
+        if not pane:
+            made = herdr("workspace", "create", "--label", name, "--cwd", str(REPO), "--no-focus")
+            try:
+                pane = made["result"]["root_pane"]["pane_id"]
+            except (KeyError, TypeError):
+                say(1, job=job, agent=name, action="none", why="herdr workspace create failed")
+            ws = {"workspace_id": new_workspace_id(name, spaces, pane)}
+        # Recorded before the agent starts: a failed start leaves a workspace
+        # the next `open` finds and uses, never a second one.
+        jobs[job] = {"agent": name, "workspace_id": ws.get("workspace_id"),
+                     "since": (entry or {}).get("since") or stamp()}
+        write_state(jobs)
+        if not herdr("agent", "start", name, "--kind", "claude", "--pane", pane,
+                     "--timeout", START_TIMEOUT_MS):
+            say(1, job=job, agent=name, action="none", why=f"herdr agent start failed in {pane}")
+        if not herdr("agent", "prompt", name, text):
+            say(1, job=job, agent=name, action="started-not-prompted",
+                why="herdr agent prompt failed; the next open prompts it")
+        say(0, job=job, agent=name, action="started", prompt=text)
+
+
+def stamp() -> str:
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def cmd_status(job: str | None) -> None:
+    jobs = read_state()
+    snap = snapshot()
+    rows = []
+    for j, e in sorted(jobs.items()):
+        if job and j != job:
+            continue
+        row = {"job": j, "agent": e["agent"], "workspace_id": e.get("workspace_id"),
+               "since": e.get("since")}
+        if snap is None:
+            row["state"] = "unknown (herdr is not reachable)"
+        else:
+            agents, spaces = snap
+            a = next((x for x in agents if x.get("name") == e["agent"]), None)
+            row["state"] = a.get("agent_status") if a else "no agent"
+            row["workspace"] = any(w.get("workspace_id") == e.get("workspace_id")
+                                   and w.get("label") == e["agent"] for w in spaces)
+        rows.append(row)
+    print(json.dumps({"sessions": rows}))
+    sys.exit(4 if snap is None else 0)
+
+
+def phases() -> dict | None:
+    """Every job's phase, from one `factory --read-only list`; None when
+    the helper failed or printed its offline cache (exit 4)."""
+    rc, out = helper("--read-only", "list")
+    if rc != 0:
+        return None
+    got = {}
+    for line in out.splitlines():
+        w = line.split()
+        if len(w) >= 2 and w[1] in ACTIVE + PARKED + DONE:
+            got[w[0]] = w[1]
+    return got
+
+
+def cmd_close_finished(dry: bool) -> None:
+    """Close the recorded sessions of merged, closed and abandoned jobs.
+    One line per session it closed, would close, or left alone; nothing
+    when there is nothing to do. With no record file it makes no herdr
+    call and writes nothing."""
+    if not STATE.exists():
+        return
+    with locked():
+        jobs = read_state()
+        if not jobs:
+            return
+        snap = snapshot()
+        if snap is None:
+            print("herdr is not reachable; nothing closed")
+            sys.exit(4)
+        agents, spaces = snap
+        known = phases()
+        if known is None:
+            print("factory list failed; nothing closed")
+            sys.exit(4)
+        changed = False
+        for job, e in sorted(jobs.items()):
+            name, wid = e["agent"], e.get("workspace_id")
+            phase = known.get(job)
+            if phase not in DONE:   # running, parked, or a job the list does not have
+                continue
+            ws = next((w for w in spaces if w.get("workspace_id") == wid), None) if wid else None
+            if not name.startswith(PREFIX) or not ws or ws.get("label") != name:
+                # Not there, or no longer the workspace `open` made: forget it.
+                if not dry:
+                    del jobs[job]
+                    changed = True
+                continue
+            inside = [a for a in agents if a.get("workspace_id") == wid]
+            own = next((a for a in inside if a.get("name") == name), None)
+            if any(a.get("name") != name for a in inside):
+                print(f"left alone {name} (job {job}, {phase}): another agent runs in its workspace")
+                continue
+            panes = ws.get("pane_count")
+            if isinstance(panes, int) and not isinstance(panes, bool) and panes > 1:
+                print(f"left alone {name} (job {job}, {phase}): its workspace has {panes} panes")
+                continue
+            if own and own.get("agent_status") not in READY:
+                print(f"left alone {name} (job {job}, {phase}): the agent is "
+                      f"{own.get('agent_status')}")
+                continue
+            if dry:
+                print(f"would close {name} (job {job}, {phase})")
+                continue
+            if own:
+                herdr("agent", "prompt", name, "/exit")
+                for _ in range(EXIT_WAIT):
+                    if not herdr("agent", "get", name):
+                        break
+                    time.sleep(1)
+            if not herdr("workspace", "close", wid):
+                print(f"left alone {name} (job {job}, {phase}): herdr workspace close failed")
+                continue
+            print(f"closed {name} (job {job}, {phase})")
+            del jobs[job]
+            changed = True
+        if changed:
+            write_state(jobs)
+
+
+def main() -> None:
+    a = sys.argv[1:]
+    dry = "--dry-run" in a
+    a = [x for x in a if x != "--dry-run"]
+    if len(a) == 2 and a[0] == "open":
+        if not JOB_ID.fullmatch(a[1]):
+            print(f"factory-job-session: {a[1]!r} is not a job id", file=sys.stderr)
+            sys.exit(2)
+        cmd_open(a[1], dry)
+    elif a[:1] == ["status"] and len(a) <= 2 and not dry:
+        cmd_status(a[1] if len(a) == 2 else None)
+    elif a == ["close-finished"]:
+        cmd_close_finished(dry)
+    else:
+        print("usage: factory-job-session open <job> [--dry-run] | status [<job>] | "
+              "close-finished [--dry-run]", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -65,6 +65,8 @@ yourself: give the owner the exact lines.
   Never open or print that file.
 - **Watchdog** (optional): `factory-up` runs from launchd
   (`~/Library/LaunchAgents/local.swe-factory.up.plist`) and keeps the loops
-  alive in herdr. Check with `launchctl list | grep swe-factory`.
+  alive in herdr. Check with `launchctl list | grep swe-factory`. The loop
+  runs each job in its own herdr session (`factory-job-session status` lists
+  them); the watchdog closes those of merged, closed and abandoned jobs.
 
 Then run `~/.claude/factory/bin/factory doctor` and report its problems.
