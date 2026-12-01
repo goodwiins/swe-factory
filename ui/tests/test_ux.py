@@ -124,6 +124,55 @@ def test_no_jobs_at_all(tmp_path: Path) -> None:
     assert "No jobs yet" in out["text"]
 
 
+MULTI = [
+    _row("2026-01-01-nous-build", "build", repo="nous"),
+    _row("2026-01-02-swe-build", "build", repo="swe-factory"),
+    _row("2026-01-03-swe-pr", "pr-open", pr=7, repo="swe-factory"),
+    {**_row("2026-01-04-remote", "build"), "group": "live-only", "repo": None},
+]
+
+
+def test_one_repo_shows_no_repo_picker_or_tags(tmp_path: Path) -> None:
+    rows = [_row("2026-01-01-a", "build", repo="nous"), {**_row("2026-01-02-b", "build"), "repo": None}]
+    out = _jobs(tmp_path, rows=rows)
+    assert 'id="job-repo"' not in out["html"]
+    assert 'class="repo' not in out["html"]
+
+
+def test_several_repos_get_a_picker_with_counts_and_tags(tmp_path: Path) -> None:
+    out = _jobs(tmp_path, rows=MULTI)
+    html, text = out["html"], out["text"]
+    assert 'id="job-repo"' in html
+    for label in ("All repos (4)", "nous (1)", "swe-factory (2)", "repo unknown (1)"):
+        assert label in text, label
+    # Unknown sorts last.
+    assert text.index("swe-factory (2)") < text.index("repo unknown (1)")
+    assert '<span class="repo" title="Repo: swe-factory">swe-factory</span>' in html
+    assert "repo ?" in text
+
+
+def test_the_repo_picker_filters_and_keeps_its_counts(tmp_path: Path) -> None:
+    out = _jobs(tmp_path, {"repo": "swe-factory"}, rows=MULTI)
+    text = out["text"]
+    assert "2026-01-02-swe-build" in text and "2026-01-03-swe-pr" in text
+    assert "2026-01-01-nous-build" not in text and "2026-01-04-remote" not in text
+    assert "All 2" in text and "nous (1)" in text
+    assert '<option value="swe-factory" selected="selected">' in out["html"]
+    # Search finds a repo by name too.
+    text = _jobs(tmp_path, {"query": "swe-factory"}, rows=MULTI)["text"]
+    assert "2026-01-02-swe-build" in text and "2026-01-01-nous-build" not in text
+
+
+def test_a_repo_with_no_jobs_left_falls_back_to_all(tmp_path: Path) -> None:
+    text = _jobs(tmp_path, {"repo": "gone"}, rows=MULTI)["text"]
+    assert "2026-01-01-nous-build" in text and "All 4" in text
+
+
+def test_no_match_in_a_repo_names_it(tmp_path: Path) -> None:
+    text = _jobs(tmp_path, {"repo": "nous", "query": "pr"}, rows=MULTI)["text"]
+    assert "No jobs match" in text and "in nous" in text and "Clear filters" in text
+
+
 def test_rendered_fixture_jobs_keep_their_groups(running: Running, tmp_path: Path) -> None:
     data = running.get("/api/jobs").json()
     html = render("jobs", data, tmp_path)["html"]
@@ -278,6 +327,15 @@ def test_agent_brief_carries_the_job_facts(running: Running) -> None:
     assert "GOO-1002" in brief
     assert "Round 2: code PASS" in brief
     assert "round-2/review-code" in brief
+
+
+def test_job_header_and_brief_name_the_repo(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+    html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
+    assert 'href="https://github.com/goodwiins/NOUS-Research-Assistant"' in html
+    assert ">nous</a>" in html
+    brief = _brief(detail)
+    assert "Repo profile: nous https://github.com/goodwiins/NOUS-Research-Assistant" in brief
 
 
 def test_agent_brief_marks_mismatch_and_verify(running: Running) -> None:

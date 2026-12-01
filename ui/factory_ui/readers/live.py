@@ -139,4 +139,5 @@ def merge(
 
 
 def _live_only(lv: dict[str, Any], on_disk: bool) -> dict[str, Any]:
-    return {**lv, "group": "live-only", "live": True, "on_disk": on_disk}
+    # F list prints no repo, so a job with no cache here has an unknown one.
+    return {**lv, "repo": None, "group": "live-only", "live": True, "on_disk": on_disk}

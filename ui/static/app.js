@@ -208,7 +208,19 @@
     return r.lease_state + (cached ? " (cache: " + cached + ")" : "");
   }
 
-  function jobCell(r, isLive) {
+  // The repo a job builds in. F list prints no repo, so a job with no
+  // cache on this Mac has an unknown one.
+  const UNKNOWN_REPO = "unknown";
+  function repoKey(r) {
+    return r.repo || UNKNOWN_REPO;
+  }
+
+  function repoTag(r) {
+    if (r.repo) return h("span", { class: "repo", title: "Repo: " + r.repo }, r.repo);
+    return h("span", { class: "repo v-muted", title: "F list names no repo and this Mac has no cache of this job" }, "repo ?");
+  }
+
+  function jobCell(r, isLive, multiRepo) {
     const link = r.group === "live-only" && !r.on_disk ? r.id : h("a", { href: "#/jobs/" + r.id }, r.id);
     let note = r.title || "";
     if (r.group === "live-only") {
@@ -217,6 +229,7 @@
     return h(
       "div",
       null,
+      multiRepo ? [repoTag(r), " "] : null,
       link,
       h("div", { class: "title" }, note),
       isLive && r.live === false ? h("span", { class: "badge v-muted" }, "cache only") : null,
@@ -281,18 +294,18 @@
 
   function matches(r, query) {
     if (!query) return true;
-    const hay = [r.id, r.title, r.linear, r.pr ? "#" + r.pr : "", r.phase, r.home, r.kind, r.hold]
+    const hay = [r.id, r.repo, r.title, r.linear, r.pr ? "#" + r.pr : "", r.phase, r.home, r.kind, r.hold]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
     return hay.includes(query.toLowerCase());
   }
 
-  function jobsTable(rows, isLive) {
+  function jobsTable(rows, isLive, multiRepo) {
     return table(
       ["Job", "Phase", "Round", "PR", "Home", "Age", "Linear", isLive ? "Lease" : "Lease (from cache)", "Cache age"],
       rows.map((r) => [
-        jobCell(r, isLive),
+        jobCell(r, isLive, multiRepo),
         h(
           "div",
           null,
@@ -318,7 +331,23 @@
     );
   }
 
-  function jobsFilterBar(ui, counts, total, actions) {
+  // A repo picker, only when the jobs span more than one repo.
+  function repoPicker(ui, repoCounts, actions) {
+    const keys = Object.keys(repoCounts).sort((a, b) => (a === UNKNOWN_REPO) - (b === UNKNOWN_REPO) || a.localeCompare(b));
+    const total = keys.reduce((n, k) => n + repoCounts[k], 0);
+    const opt = (value, label, n) =>
+      h("option", { value: value, selected: ui.repo === value ? "selected" : null }, label + " (" + n + ")");
+    const select = h(
+      "select",
+      { id: "job-repo", "aria-label": "Repo", title: "Show the jobs of one repo" },
+      opt("all", "All repos", total),
+      keys.map((k) => opt(k, k === UNKNOWN_REPO ? "repo unknown" : k, repoCounts[k])),
+    );
+    if (actions.repo) select.addEventListener("change", () => actions.repo(select.value));
+    return select;
+  }
+
+  function jobsFilterBar(ui, counts, total, actions, repoCounts) {
     const chip = (key, label, n) => {
       const b = h(
         "button",
@@ -335,7 +364,7 @@
       id: "job-search",
       value: ui.query,
       placeholder: "Search jobs (press /)",
-      title: "Matches id, title, Linear id, #PR, phase, home and hold",
+      title: "Matches id, repo, title, Linear id, #PR, phase, home and hold",
       "aria-label": "Search jobs",
       autocomplete: "off",
       spellcheck: "false",
@@ -352,6 +381,7 @@
     return h(
       "div",
       { class: "filters", role: "group", "aria-label": "Filter jobs" },
+      repoCounts ? repoPicker(ui, repoCounts, actions) : null,
       chip("all", "All", total),
       BUCKETS.map(([k, label]) => chip(k, label, counts[k])),
       search,
@@ -362,14 +392,26 @@
     const rows = data.rows || [];
     const isLive = data.source === "live";
     const actions = data.actions || {};
-    const ui = { filter: "all", query: "", doneOpen: false, ...(data.ui || {}) };
+    const ui = { filter: "all", query: "", repo: "all", doneOpen: false, ...(data.ui || {}) };
     const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
     const cmd = data.command || {};
 
+    // Jobs per repo, before search, so the picker's counts stay put while
+    // the user types. One known repo: no picker and no repo tags (jobs
+    // with an unknown repo alone do not make a second one).
+    const repoCounts = {};
+    for (const r of all) repoCounts[repoKey(r)] = (repoCounts[repoKey(r)] || 0) + 1;
+    const multiRepo = Object.keys(repoCounts).filter((k) => k !== UNKNOWN_REPO).length > 1;
+    // A repo picked earlier that has no jobs now shows all.
+    const repo = multiRepo && Object.hasOwn(repoCounts, ui.repo) ? ui.repo : "all";
+    const inRepo = (r) => repo === "all" || repoKey(r) === repo;
+
     // Newest first: a job id starts with its date.
-    const found = all.filter((r) => matches(r, ui.query)).sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const found = all
+      .filter((r) => inRepo(r) && matches(r, ui.query))
+      .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
     const groups = {};
     for (const [k] of BUCKETS) groups[k] = [];
     for (const r of found) groups[bucketOf(r)].push(r);
@@ -382,26 +424,27 @@
       body = h("p", { class: "empty" }, "No jobs yet.");
     } else if (!visible.length) {
       const label = (BUCKETS.find(([k]) => k === ui.filter) || [])[1];
-      const clear = h("button", { type: "button" }, "Clear filter");
+      const clear = h("button", { type: "button" }, "Clear filters");
       if (actions.clear) clear.addEventListener("click", actions.clear);
+      const where = [label, repo !== "all" ? (repo === UNKNOWN_REPO ? "repo unknown" : repo) : null].filter(Boolean);
       body = h(
         "p",
         { class: "empty" },
-        "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (label ? " in " + label : "") + ". ",
+        "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (where.length ? " in " + where.join(", ") : "") + ". ",
         clear,
       );
     } else if (ui.filter !== "all") {
-      body = jobsTable(visible, isLive);
+      body = jobsTable(visible, isLive, multiRepo);
     } else {
       body = BUCKETS.filter(([k]) => groups[k].length).map(([k, label]) => {
         const heading = h("h2", null, label + " (" + groups[k].length + ")");
-        if (k !== "done") return h("div", { class: "group" }, heading, jobsTable(groups[k], isLive));
+        if (k !== "done") return h("div", { class: "group" }, heading, jobsTable(groups[k], isLive, multiRepo));
         // Finished jobs stay folded unless asked for or searched.
         const d = h(
           "details",
           { class: "done", open: ui.doneOpen || Boolean(ui.query) },
           h("summary", null, heading),
-          jobsTable(groups[k], isLive),
+          jobsTable(groups[k], isLive, multiRepo),
         );
         if (actions.doneOpen) d.addEventListener("toggle", () => actions.doneOpen(d.open));
         return d;
@@ -414,7 +457,7 @@
       h("h1", null, "Jobs"),
       jobsSource(data),
       h("div", { class: "toolbar" }, cmd.as_of ? asOf(cmd) : null, refreshButton(data.actions)),
-      all.length ? jobsFilterBar(ui, counts, found.length, actions) : null,
+      all.length ? jobsFilterBar({ ...ui, repo }, counts, found.length, actions, multiRepo ? repoCounts : null) : null,
       body,
       noCache.length
         ? [
@@ -471,10 +514,11 @@
     return details;
   }
 
-  // The job's facts in one line: phase, round, PR, Linear, home, ages.
+  // The job's facts in one line: phase, repo, round, PR, Linear, home, ages.
   function jobFacts(r) {
     const items = [
       [badge(r.phase), r.phase === "escalated" && r.kind ? " " + r.kind : null],
+      r.repo ? ["repo ", extLink(r.repo_url, r.repo)] : null,
       "round " + dash(r.round) + " of " + dash(r.max_rounds),
       r.pr ? ["PR ", prLink(r)] : "no PR",
       r.linear ? linearLink(r) : null,
@@ -545,6 +589,7 @@
     const q = (v) => JSON.stringify(String(v));
     const lines = ["Factory job " + d.id];
     if (r.title) lines.push("Title (from Linear): " + q(r.title));
+    if (r.repo) lines.push("Repo profile: " + r.repo + (r.repo_url ? " " + r.repo_url : ""));
     if (r.group === "cached") {
       lines.push(
         "Phase: " + dash(r.phase) + (r.kind ? " (" + r.kind + ")" : "") +
@@ -880,7 +925,7 @@
     job: null,
     seq: 0,
     jobs: null, // the last /api/jobs answer, redrawn on filter and search
-    jobsUi: { filter: "all", query: "", doneOpen: false },
+    jobsUi: { filter: "all", query: "", repo: "all", doneOpen: false },
     fieldsOpen: false,
   };
 
@@ -968,9 +1013,14 @@
         ui.query = q;
         drawJobs();
       },
+      repo(key) {
+        ui.repo = key;
+        drawJobs();
+      },
       clear() {
         ui.filter = "all";
         ui.query = "";
+        ui.repo = "all";
         drawJobs();
       },
       doneOpen(open) {

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, paths
-from . import as_dict, as_list, is_round, loads, natural, reviews, sessions
+from . import as_dict, as_list, is_round, loads, natural, profiles, reviews, sessions
 
 # Never shown: a credential-like token, the session that holds a lease (and
 # the full ids in `sessions`), and the Linear document links of the owner's
@@ -33,6 +33,7 @@ SHOWN_FIELDS = (
     "kind",
     "hold",
     "linear",
+    "repo",
 )
 _ROUND_DIR = re.compile(r"^round-([1-9][0-9]{0,2})$")
 
@@ -90,6 +91,7 @@ def _row(job: str, doc: dict[str, Any] | None, readable: bool, now: float) -> di
     finished = cache.get("phase") in FINISHED_PHASES and cache.get("finished")
     return {
         "id": job,
+        "repo": profiles.repo_of(cache.get("repo")),
         "phase": cache.get("phase"),
         "round": cache.get("round"),
         "max_rounds": cache.get("max_rounds"),

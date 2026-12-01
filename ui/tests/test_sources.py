@@ -61,7 +61,10 @@ def test_routes_use_only_the_sources(
     monkeypatch.setattr(paths, "safe_read", spy)
     jobs = running.get("/api/jobs")
     assert jobs.status == 200
-    assert jobs.json()["rows"] == [{**CANNED_ROW, "pr_url": None, "linear_url": None}]
+    nous = "https://github.com/goodwiins/NOUS-Research-Assistant"
+    assert jobs.json()["rows"] == [
+        {**CANNED_ROW, "repo_url": nous, "pr_url": None, "linear_url": None}
+    ]
     ver = running.get("/api/verifier")
     assert ver.status == 200
     body = ver.json()
