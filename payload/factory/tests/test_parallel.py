@@ -5616,6 +5616,29 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def test_a_handed_over_job_keeps_its_slot_and_is_claimed_without_admission(jobs, monkeypatch, capsys):
+    """Mode on: between the loop's F handoff and the job session's F claim
+    the job still runs (it holds a slot), so another session's F active
+    gets no room for a second job; the claim takes it with no admit, even
+    with the slots full."""
+    on_env(monkeypatch, slots=1)
+    queued_job(jobs, "a", ["x.py"])
+    queued_job(jobs, "b", ["y.py"])
+    assert call(F.cmd_active) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "a"
+    assert call(F.cmd_handoff, "a") == 0
+    capsys.readouterr()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
+    usage_file("s2")
+    assert call(F.cmd_active) == 3                                # the slot is a's
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["a"] and F.STORE.docs["b"]["lease"] is None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "job-a")
+    monkeypatch.setattr(F, "admit", lambda *a, **k: pytest.fail("a handed-over claim admits nothing"))
+    assert call(F.cmd_claim, "a") == 0
+    assert F.STORE.docs["a"]["lease"]["session"] == "job-a"
+
+
 def test_active_slot_2_hands_back_my_job_after_the_kill_switch(jobs, monkeypatch, capsys):
     """Appendix 2: a slot-2 session keeps its job after `off` and after
     --slots 1; with nothing of its own it is idle."""
