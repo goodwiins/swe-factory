@@ -1069,12 +1069,12 @@ def bisect(args: dict, c: dict, result: dict) -> int:
     log.write(f"# factory-bisect {shlex.join(c['argv'])}\n# repo {repo}\n")
     good, bad = resolve(repo, args["good"]), resolve(repo, args["bad"])
     if not good or not bad:
-        log.write("# a SHA is not local: git fetch origin develop\n")
+        log.write(f"# a SHA is not local: git fetch origin {BASE_BRANCH}\n")
         log.flush()
-        r = git("fetch", "origin", "develop", "--quiet", cwd=repo, check=False,
+        r = git("fetch", "origin", BASE_BRANCH, "--quiet", cwd=repo, check=False,
                 timeout=limit(budget, FETCH_TIMEOUT))
         if r.returncode != 0:
-            raise Fail(5, f"git fetch origin develop failed: {r.stderr.strip()[-200:]}; "
+            raise Fail(5, f"git fetch origin {BASE_BRANCH} failed: {r.stderr.strip()[-200:]}; "
                           "run again later")
         good, bad = resolve(repo, args["good"]), resolve(repo, args["bad"])
         if not good or not bad:
@@ -1207,6 +1207,9 @@ def bisect(args: dict, c: dict, result: dict) -> int:
     return 0
 
 
+BASE_BRANCH = "develop"   # the NOUS base; main() takes the helper's value
+
+
 def main(argv: list[str]) -> int:
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, on_signal)
@@ -1215,6 +1218,10 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
 
     F = load_helper()
+    # NOUS only (the backend and frontend sides know its layout and CI): the
+    # helper's default repo profile, and its base branch.
+    global BASE_BRANCH
+    BASE_BRANCH = getattr(F, "BASE_BRANCH", BASE_BRANCH)
     repo = Path(os.environ.get("FACTORY_BISECT_REPO") or F.REPO)
     worktrees = (repo / ".claude" / "worktrees") if os.environ.get("FACTORY_BISECT_REPO") \
         else F.WORKTREES

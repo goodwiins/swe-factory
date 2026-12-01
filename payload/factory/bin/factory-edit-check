@@ -494,6 +494,33 @@ def _group_exists(pgid: int) -> bool:
     return True
 
 
+def nous_lint(job_id: str) -> bool:
+    """Does the job get the NOUS lint (CI pins, eslint ratchet)? Yes for a
+    NOUS job (job.json without `repo`, or "nous", or no job.json); for a
+    job of another repo profile only when its profile's lint mapping is
+    "nous". The lint is advisory, so a profile that cannot be read means
+    no NOUS lint (its pins would only mislead another repo's builder)."""
+    try:
+        with open(os.path.join(factory_home(), "jobs", job_id, "job.json")) as f:
+            job = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(job, dict):
+        return True
+    cache = job.get("cache") if isinstance(job.get("cache"), dict) else {}
+    name = job.get("repo") or cache.get("repo") or "nous"
+    if name == "nous":
+        return True
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+        return False
+    try:
+        with open(os.path.join(factory_home(), "repos", name + ".json")) as f:
+            prof = json.load(f)
+        return (prof.get("lint") or {}).get("mapping") == "nous"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def record_dir_for(job_id: str) -> str | None:
     folder = os.path.join(factory_home(), "jobs", job_id)
     return os.path.join(folder, "hook-groups") if os.path.isdir(folder) else None
@@ -736,6 +763,8 @@ def main() -> int:
     is_py = rel.endswith(".py")
     if not is_py and not eslint_target(rel):
         return 0
+    if not nous_lint(job_id):
+        return 0   # another repo profile: the NOUS pins and ratchet do not apply
     deadline = time.monotonic() + edit_deadline()
     rdir = record_dir_for(job_id)
     procs = Procs(rdir, "edit-check")
