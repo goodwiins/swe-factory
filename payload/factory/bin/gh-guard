@@ -287,17 +287,21 @@ def github_slug(url: str) -> str | None:
 def remote_slug(remote: str | None, cwd: str | None) -> str | None:
     """The GitHub repo a `git push` to `remote` reaches, from `cwd`. A URL
     is read as given; a remote name through its push URL (insteadOf and
-    pushurl applied). None when it cannot be told."""
+    pushurl applied). None when it cannot be told, and when the remote has
+    several push URLs that reach different repos: git pushes to every one."""
     if remote is None or unreadable(remote):
         return None
     if re.match(r"^(?:[a-z]+://|[^/@]+@[^:]+:)", remote) or "/" in remote:
         return github_slug(remote)
     try:
-        r = subprocess.run(["git", "remote", "get-url", "--push", remote], cwd=cwd or None,
-                           capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["git", "remote", "get-url", "--push", "--all", remote],
+                           cwd=cwd or None, capture_output=True, text=True, timeout=5)
     except Exception:
         return None
-    return github_slug(r.stdout) if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    slugs = {github_slug(u) for u in r.stdout.splitlines() if u.strip()}
+    return slugs.pop() if len(slugs) == 1 else None
 
 
 def _git_out(cwd: str, *args: str) -> str | None:

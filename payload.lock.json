@@ -100,7 +100,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "a53317dc532657fe7e99609b19d405c2ac97abb2f9b0f14461a64fac3129a06e",
+      "sha256": "9c1febe97c9ae65fb64d2624169639c464e01274ba40f6d3645d5c97c2c9e914",
       "mode": 493
     },
     {
@@ -124,7 +124,7 @@
     {
       "src": "payload/factory/bin/factory-related-tests",
       "dst": ".claude/factory/bin/factory-related-tests",
-      "sha256": "868dd86a044639f576454d9702ef7ab8bb5baaeba7add4782189514222ad249d",
+      "sha256": "7650c55f545b5dd84e4ae6a6d6b5025e5769da667131daab1ab62be21d07f03a",
       "mode": 493
     },
     {
@@ -154,7 +154,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "5ddfd868515ae46f2fa99ff5a56d1fbf7ca80c43e9cd1abebeb9386e16724d89",
+      "sha256": "eb91210f2840f93e29ce2948526ec8715650286b7bb2984a1b4977e3ca625fa3",
       "mode": 493
     },
     {
@@ -1288,7 +1288,7 @@
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "c44a6f093a5bfc5f616c73f893ad469448d2a6a37e0368c498b6b0a69f8319d2",
+      "sha256": "0dd51515b195ca7fa009f7ab8f443dc3f9d0ae52a42687bb0ad2c099bcf6539e",
       "mode": 420
     }
   ],

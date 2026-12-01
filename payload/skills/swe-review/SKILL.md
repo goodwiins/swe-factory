@@ -167,7 +167,7 @@ the next pass.
    `Merge <base> into the job branch and resolve the conflicts.` Add
    any failed checks from step 3 to the same note. Then `F reopen <id> --to
    build --note <job folder>/rework-note.md`, and comment once on the PR with
-   `F pr-comment <pr> <file>`: `Conflicts with <base branch> on <short head>.
+   `F pr-comment <id> <file>` (the job id, so it goes to the job's own repo): `Conflicts with <base branch> on <short head>.
    Sent back to the factory as rework round <n>.`
 3. **Failed required checks.** Find the failing job's log: `gh run view
    <run-id> --log-failed`, keep the last 80 lines of each failed step. Decide
@@ -180,7 +180,7 @@ the next pass.
    Otherwise write `<job folder>/rework-note.md`: the PR, the head SHA, each
    failed check with its log excerpt, and your diagnosis. Then `F reopen <id>
    --to build --note <job folder>/rework-note.md`, and comment on the PR once,
-   through a file and `F pr-comment <pr> <file>`: `CI failed on <short head>:
+   through a file and `F pr-comment <id> <file>`: `CI failed on <short head>:
    <checks>. Sent back to the factory as rework round <n>.` (`<n>` is the
    `round` that reopen printed.)
 
@@ -258,7 +258,8 @@ factory can:
      you confirmed it, which PRs it hit, and the fix you suggest. Put log
      excerpts in a collapsible `Agent notes` section.
    - Relate it to the Linear issues of the PRs it hit (`relatedTo`).
-3. On each affected PR, comment once with `F pr-comment <pr> <file>`:
+3. On each affected PR, comment once with `F --repo <profile> pr-comment <pr> <file>`
+   (`<profile>` is the repo of that PR: a bare PR number goes to NOUS):
    `This failure comes from <base branch>, not this branch: GOO-<n>. Re-run the
    failed job; it should pass.`
 
@@ -470,7 +471,7 @@ through the factory like any other issue.
      reviewed again): with `"here": true`, `F reopen <id> --to build --note
      <job folder>/pr-review.md` (the factory fixes it, re-reviews, re-approves
      and pushes to the same PR; the new head gets a fresh review here). Then
-     comment through a file and `F pr-comment <pr> <file>`: `Code review on
+     comment through a file and `F pr-comment <id> <file>`: `Code review on
      <short head>: <n> finding(s); sent back to the factory as rework round
      <n>.` A refusal follows "Reopen refusals" (section 3), with the findings
      as the `## Why`. With `"here": false`, report `#<pr>: review asked for

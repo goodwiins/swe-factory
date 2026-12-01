@@ -2845,7 +2845,11 @@ def rollback_init(job: str, branch: str, worktree: Path) -> None:
 
 def verify_mode() -> tuple[str, str | None]:
     """This Mac's verify mode and gate date: ("off", None), ("shadow", None)
-    or ("gate", "YYYY-MM-DD"). An absent, unreadable or unknown file is off."""
+    or ("gate", "YYYY-MM-DD"). An absent, unreadable or unknown file is off,
+    and so is a repo whose profile leaves the verify feature off (its
+    runners know the NOUS layout only)."""
+    if not feature("verify"):
+        return ("off", None)
     try:
         words = VERIFY_MODE_FILE.read_text().split()
     except (OSError, ValueError):
@@ -5598,9 +5602,11 @@ def cmd_cap(job: str, rnd: str) -> None:
     # Not converging: every placed finding of this round is in a file no
     # earlier round's findings named. Fixes are uncovering new defects, not
     # closing old ones, so one more round only finds more: escalate now.
+    # Files compare by basename: lenses spell one path differently
+    # (`bin/factory` and `payload/factory/bin/factory`).
     placed = [f["file"] for f in round_findings(job, n, changes) or [] if f["file"]]
-    seen = earlier_files(job, n)
-    diverging = bool(placed) and n > 1 and not (set(placed) & seen)
+    seen = {Path(p).name for p in earlier_files(job, n)}
+    diverging = bool(placed) and n > 1 and not ({Path(p).name for p in placed} & seen)
     take_lease(d)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
     # `## Findings`) never reads as a fall.
@@ -14827,7 +14833,8 @@ def cmd_ci_refresh(pr: str) -> None:
     if not re.fullmatch(r"[0-9]+", pr):
         die("usage: ci-refresh <pr-number>")
     jobs = all_jobs()
-    d = next((j for j in jobs if str(j.get("pr")) == pr), None)
+    # PR numbers repeat across repos: only the current repo's jobs (F --repo).
+    d = next((j for j in jobs if str(j.get("pr")) == pr and job_repo(j) == REPO_NAME), None)
     if d is None:
         print(f"CI-REFRESH: REFUSED no factory job for PR #{pr}")
         sys.exit(1)
@@ -14976,7 +14983,9 @@ def cmd_evidence(pr: str) -> None:
     review that passed on its current head (`pr-review`, run by the review
     loop). The owner may waive either, for the current PR head only, with
     `set <job> screenshots=waived` or `pr_review=waived` at their terminal."""
-    job = next((d for d in all_jobs() if str(d.get("pr")) == pr), None)
+    # PR numbers repeat across repos: only the current repo's jobs (F --repo).
+    job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == REPO_NAME),
+               None)
     if not job:
         print(f"EVIDENCE: NONE no factory job for PR #{pr}"); sys.exit(1)
     if job.get("hold"):

@@ -1596,20 +1596,23 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
 
     def run_lanes():
         """A profile's lanes whose paths a changed or deleted file starts
-        with, one after the other, each in the worktree root."""
-        out = []
-        for lane in lanes:
-            if not any(f.startswith(tuple(lane["paths"])) for f in changed + deleted):
-                continue
+        with, in parallel (one budget: their timeouts may add up to more
+        than it), each in the worktree root; results in the profile's order."""
+        def one(lane):
             left = min(float(lane.get("timeout", 600)), deadline - time.monotonic())
             cmd_show = f"(in <worktree>) {shown(lane['argv'])}"
             if left <= 0:
-                out.append((lane["name"], cmd_show, None, "no time left"))
-                continue
+                return (lane["name"], cmd_show, None, "no time left")
             env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
             rc, o = run(list(lane["argv"]), wt, left, env)
-            out.append((lane["name"], cmd_show, rc, o))
-        return out
+            return (lane["name"], cmd_show, rc, o)
+
+        hit = [lane for lane in lanes
+               if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
+        if not hit:
+            return []
+        with ThreadPoolExecutor(max_workers=len(hit)) as ex:
+            return list(ex.map(one, hit))
 
     if lanes is not None:
         results, findings, lnotes = run_lanes(), [], []
