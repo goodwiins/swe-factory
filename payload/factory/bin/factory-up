@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Watchdog that keeps the factory and merge loops alive in herdr.
+
+Run by launchd (~/Library/LaunchAgents/local.swe-factory.up.plist) at login
+and every 30 minutes. For each loop it makes sure a herdr workspace with a
+Claude agent of that name exists and is still looping. It only ever starts or
+re-prompts its own agents; it never kills anything. Each run ends with
+`factory gc --apply`, which frees the venvs and worktrees of finished jobs.
+Then, even when herdr is down or a step before failed, it posts the owner's
+answers from chat that wait (`factory chat-pending`, then `factory answers
+<job>` for each job it lists; the owner's decision of 2026-11-30, so posting
+does not depend on a loop keeping that step).
+
+A fourth loop, `factory-2` (`/loop /swe-factory next --slot 2`), is kept the
+same way only while `factory parallel` says the mode is `on` with 2 or more
+slots (PARALLEL-SPEC.md 5.6). Otherwise it is not started, not re-prompted
+and not touched; when it exists it gets one `left alone` line. The mode is
+read from the helper beside this file, never from the mode file, and any
+failed read (an exit other than 0, bad JSON, the 20 s timeout) counts as off.
+
+  factory-up            check the loops, start or re-prompt as needed
+  factory-up --dry-run  report what it would do, factory-2's decision too
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+REPO = HOME / "development" / "RAG_system"
+STATE = HOME / ".claude" / "factory" / "up-state.json"
+LOCK = HOME / ".claude" / "factory" / ".up.lock"
+# A /loop wakes at least every 30 min, so an agent whose state has not changed
+# for this long has lost its loop.
+STALE_SECONDS = 2 * 3600
+
+LOOPS = [
+    {"name": "factory", "label": "factory", "prompt": "/loop /swe-factory next"},
+    {"name": "merge", "label": "merge", "prompt": "/loop /nous-merge-loop factory"},
+    {"name": "review", "label": "review", "prompt": "/loop /swe-review"},
+]
+# Parallel jobs v1 (PARALLEL-SPEC.md 5.6): the second slot's loop, kept only
+# while the mode is on with 2 or more slots.
+EXTRA = {"name": "factory-2", "label": "factory-2", "prompt": "/loop /swe-factory next --slot 2"}
+PARALLEL_TIMEOUT = 20
+# Owner answers from chat (post_answers): the helper's timeouts, in seconds.
+PENDING_TIMEOUT = 60
+ANSWERS_TIMEOUT = 300
+
+DRY = "--dry-run" in sys.argv
+
+
+def log(msg: str) -> None:
+    print(f"{dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+
+
+def herdr(*args: str) -> dict | None:
+    res = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        return None
+
+
+def workspace_by_label(label: str) -> dict | None:
+    data = herdr("workspace", "list") or {}
+    for w in data.get("result", {}).get("workspaces", []):
+        if w.get("label") == label:
+            return w
+    return None
+
+
+def shell_pane(ws: dict) -> str | None:
+    data = herdr("pane", "list", "--workspace", ws["workspace_id"]) or {}
+    panes = data.get("result", {}).get("panes", [])
+    for p in panes:
+        if p.get("agent_status") in (None, "unknown", "none") or not p.get("agent"):
+            return p.get("pane_id")
+    return None
+
+
+def start(loop: dict) -> None:
+    ws = workspace_by_label(loop["label"])
+    pane = None
+    if ws:
+        pane = shell_pane(ws)
+    if not pane:
+        if DRY:
+            log(f"{loop['name']}: would create workspace {loop['label']}"); return
+        created = herdr("workspace", "create", "--label", loop["label"],
+                        "--cwd", str(REPO), "--no-focus")
+        if not created:
+            log(f"{loop['name']}: workspace create failed"); return
+        pane = created["result"]["root_pane"]["pane_id"]
+    if DRY:
+        log(f"{loop['name']}: would start claude in {pane} and send {loop['prompt']!r}"); return
+    if not herdr("agent", "start", loop["name"], "--kind", "claude", "--pane", pane,
+                 "--timeout", "120000"):
+        log(f"{loop['name']}: agent start failed in {pane}"); return
+    prompt(loop)
+
+
+def prompt(loop: dict) -> None:
+    if DRY:
+        log(f"{loop['name']}: would send {loop['prompt']!r}"); return
+    ok = herdr("agent", "prompt", loop["name"], loop["prompt"])
+    log(f"{loop['name']}: sent {loop['prompt']!r}" + ("" if ok else " (FAILED)"))
+
+
+def _parallel_read() -> tuple[str, int, str | None]:
+    """(mode, slots, why) from `factory parallel`: ("on", n, None),
+    ("shadow", 0, None) or ("off", 0, None); a failed read is
+    ("off", 0, <why>). It never reads the mode file itself."""
+    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "parallel"]
+    try:
+        res = subprocess.run(args, capture_output=True, text=True, timeout=PARALLEL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return ("off", 0, f"timeout after {PARALLEL_TIMEOUT} s")
+    except (OSError, subprocess.SubprocessError) as e:
+        return ("off", 0, str(e) or type(e).__name__)
+    if res.returncode != 0:
+        return ("off", 0, f"exit {res.returncode}")
+    try:
+        got = json.loads(res.stdout)
+    except ValueError:
+        got = None
+    mode = got.get("mode") if isinstance(got, dict) else None
+    slots = got.get("slots") if isinstance(got, dict) else None
+    if mode in ("off", "shadow"):
+        return (mode, 0, None)
+    if mode == "on" and isinstance(slots, int) and not isinstance(slots, bool) and slots >= 0:
+        return ("on", slots, None)
+    return ("off", 0, "bad JSON")
+
+
+def parallel_slots() -> tuple[str, int]:
+    """This Mac's parallel mode and slots, as `factory parallel` prints them;
+    any failure is ("off", 0)."""
+    mode, slots, _ = _parallel_read()
+    return (mode, slots)
+
+
+def check(loop: dict, state: dict, now: float) -> None:
+    got = herdr("agent", "get", loop["name"])
+    if not got:
+        log(f"{loop['name']}: no agent")
+        start(loop)
+        state.pop(loop["name"], None)
+        return
+    a = got["result"]["agent"]
+    seq, status = a.get("state_change_seq"), a.get("agent_status")
+    prev = state.get(loop["name"], {})
+    if prev.get("seq") != seq:
+        state[loop["name"]] = {"seq": seq, "since": now}
+        log(f"{loop['name']}: alive ({status})")
+        return
+    idle_for = now - prev.get("since", now)
+    if status == "blocked":
+        log(f"{loop['name']}: blocked on a prompt for {int(idle_for)}s; needs the human")
+    elif status in ("idle", "done") and idle_for > STALE_SECONDS:
+        log(f"{loop['name']}: idle {int(idle_for)}s, loop lost; re-prompting")
+        prompt(loop)
+        state[loop["name"]] = {"seq": seq, "since": now}
+    else:
+        log(f"{loop['name']}: {status}, unchanged {int(idle_for)}s")
+
+
+def second_loop(state: dict, now: float) -> None:
+    """factory-2: kept like the other loops while the mode is on with 2 or
+    more slots. Otherwise left alone: no start, no prompt, no state (a later
+    switch to on starts its idle clock afresh), and a line only when the
+    agent exists or in a dry run."""
+    mode, slots, why = _parallel_read()
+    said = (f"unreadable ({why}), read as off" if why
+            else f"on --slots {slots}" if mode == "on" else mode)
+    if mode == "on" and slots >= 2:
+        if DRY:
+            log(f"{EXTRA['name']}: parallel is {said}; kept alive as a fourth loop")
+        check(EXTRA, state, now)
+        return
+    state.pop(EXTRA["name"], None)
+    if herdr("agent", "get", EXTRA["name"]):
+        log(f"{EXTRA['name']}: parallel is {said}; left alone")
+    elif DRY:
+        log(f"{EXTRA['name']}: parallel is {said}; not started")
+
+
+def main() -> None:
+    try:
+        LOCK.mkdir()
+    except FileExistsError:
+        if time.time() - LOCK.stat().st_mtime < 900:
+            return
+        LOCK.rmdir(); LOCK.mkdir()  # stale lock from a crashed run
+    posting = True
+    try:
+        if herdr("workspace", "list") is None:
+            log("herdr server not reachable; nothing to do until it runs"); return
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        now = time.time()
+        for loop in LOOPS:
+            check(loop, state, now)
+        second_loop(state, now)
+        if not DRY:
+            STATE.write_text(json.dumps(state, indent=2) + "\n")
+        gc()
+    except BaseException as e:
+        posting = isinstance(e, Exception)  # Ctrl-C or an exit: post nothing
+        raise
+    finally:
+        # Second review of 2026-11-30: posting needs neither herdr nor a loop
+        # (answers from the desktop app or the phone), so it runs even when
+        # herdr is down or a step before it failed. The lock goes whatever
+        # posting does.
+        try:
+            if posting:
+                try:
+                    post_answers()
+                except Exception as e:  # posting never fails the run
+                    log(f"answers: failed: {type(e).__name__}: {e}"[:300])
+        finally:
+            LOCK.rmdir()
+
+
+def gc() -> None:
+    """Sync finished PRs and free the disk they held (venvs, worktrees)."""
+    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "gc"]
+    res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
+    lines = (res.stdout or res.stderr).strip().splitlines()
+    if res.returncode != 0 or len(lines) > 1:  # stay quiet when there is nothing to do
+        for line in lines:
+            log(f"gc: {line}")
+
+
+def _helper(*args: str, timeout: float):
+    """Run the helper beside this file; (exit, stdout, stderr), or (None, "", why)."""
+    argv = [sys.executable, str(Path(__file__).resolve().parent / "factory"), *args]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", f"timed out after {timeout:.0f} s"
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "", type(e).__name__
+    return res.returncode, res.stdout or "", res.stderr or ""
+
+
+def _last(text: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[-1][-300:] if lines else ""
+
+
+def post_answers() -> None:
+    """Post the owner's answers from chat that wait (the owner's decision of
+    2026-11-30). `factory chat-pending` lists the jobs (exit 1: none), then
+    `factory answers <job>` checks and posts each one's records, run again
+    once on exit 5. Logs what it posted and any failure; a rejected record is
+    logged once, and again only when a job's rejected records or their
+    reasons change (the last ones are kept beside the state file)."""
+    seen_file = STATE.with_name("up-answers.json")
+    rc, out, err = _helper("chat-pending", timeout=PENDING_TIMEOUT)
+    if rc == 1:
+        if not DRY and seen_file.exists():  # nothing waits: forget old rejections
+            try:
+                seen_file.unlink()
+            except OSError:
+                pass
+        return
+    if rc != 0:
+        log(f"answers: chat-pending {'exit ' + str(rc) if rc is not None else 'failed'}: "
+            f"{_last(err) or _last(out)}")
+        return
+    try:
+        jobs = [j["id"] for j in json.loads(out)["pending"] if isinstance(j.get("id"), str)]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        log("answers: chat-pending printed no job list")
+        return
+    if DRY:
+        if jobs:
+            log(f"answers: would post for {', '.join(jobs)}")
+        return
+    try:
+        seen = json.loads(seen_file.read_text()) if seen_file.exists() else {}
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    now = {}
+    for job in jobs:
+        tries = []
+        for _ in range(2):  # exit 5: a concurrent write; run it again once
+            rc, out, err = _helper("answers", job, timeout=ANSWERS_TIMEOUT)
+            tries.append(rc)
+            if rc != 5:
+                break
+        if rc not in (0, 1):
+            log(f"answers: {job}: {'exit ' + str(rc) if rc is not None else 'failed'}: "
+                f"{_last(err) or _last(out)}")
+            if job in seen:  # a failed run says nothing about the rejections
+                now[job] = seen[job]
+            continue
+        try:
+            chat = (json.loads(out) or {}).get("chat") or {}
+        except (ValueError, AttributeError):
+            chat = {}
+        if chat.get("new"):
+            log(f"answers: {job}: posted {chat['new']} to Linear")
+        elif tries[0] == 5 and chat.get("accepted"):
+            # A post the first try made before the write that exits 5 shows
+            # on the rerun only as accepted, not new; so does one an earlier
+            # run made. The rerun cannot tell which.
+            log(f"answers: {job}: exit 5, then on the rerun {chat['accepted']} accepted, "
+                "0 new (posted by the first try or an earlier run)")
+        rejected = [r for r in chat.get("rejected") or [] if isinstance(r, dict)]
+        key = sorted(f"{r.get('file')}:{r.get('line')}: {str(r.get('why'))[:300]}"
+                     for r in rejected)
+        if key:
+            now[job] = key
+            if seen.get(job) != key:
+                why = sorted({str(r.get("why"))[:300] for r in rejected})
+                log(f"answers: {job}: rejected {len(rejected)}: {'; '.join(why)}")
+    if now != seen:
+        try:
+            seen_file.write_text(json.dumps(now, indent=2) + "\n")
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

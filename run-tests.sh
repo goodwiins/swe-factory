@@ -24,9 +24,23 @@ home="$run/factorytester"
 stage="$home/.claude"
 mkdir -p "$stage"
 
-cp -R "$repo/factory" "$repo/agents" "$repo/skills" "$stage/"
+cp -R "$repo/payload/factory" "$repo/payload/agents" "$repo/payload/skills" "$stage/"
+# Docs live under docs/ here but at their MANIFEST paths in ~/.claude (for
+# example factory/PARALLEL-SPEC.md); some tests read them there.
+/usr/bin/python3 -I - "$repo" "$stage" <<'PY'
+import csv, shutil, sys
+from pathlib import Path
+repo, stage = Path(sys.argv[1]), Path(sys.argv[2])
+with open(repo / "MANIFEST.tsv", newline="") as fh:
+    for row in csv.DictReader(fh, delimiter="\t"):
+        if row["action"] in ("copy", "redact", "scrub") and row["repo_path"].startswith("docs/") \
+                and row["source"].startswith("~/.claude/"):
+            dst = stage / row["source"][len("~/.claude/"):]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo / "payload" / row["repo_path"], dst)
+PY
 # Tests read ~/.claude/settings.json for the hook entries.
-cp "$repo/settings/factory-hooks.json" "$stage/settings.json"
+cp "$repo/payload/settings/factory-hooks.json" "$stage/settings.json"
 # The helper runs some git calls in ~/development/RAG_system (for example
 # `git config user.email`); an empty repo stands in for the real checkout.
 mkdir -p "$home/development/RAG_system"

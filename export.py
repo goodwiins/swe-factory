@@ -27,6 +27,11 @@ File modes follow the live file. A repo file under factory/, docs/, agents/,
 skills/ or settings/ that the manifest no longer lists moves to
 .export-trash/<timestamp>/ (ignored by git). Nothing is deleted.
 
+After the plugin cutover (CUTOVER.md) the repo is the source and the
+plugin installs the live files: once ~/.claude/factory/.plugin-sync.json
+exists, a plain export would copy live files back over the repo, so it
+refuses. --check still runs (it reports where live and repo differ).
+
 Python 3.9 standard library only. The script only reads the live folders.
 """
 import argparse
@@ -42,6 +47,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
+# The mirror of ~/.claude lives under payload/; the repo root holds the
+# Claude Code plugin (.claude-plugin/, hooks/, skills/, scripts/).
+PAYLOAD = REPO / "payload"
 HOME = Path.home()
 MANIFEST = REPO / "MANIFEST.tsv"
 TRASH = REPO / ".export-trash"
@@ -88,12 +96,6 @@ def _live_tmp(m):
 REDACT = {
     "factory/tests/test_factory.py": [
         ("real session id", SESSION_ID, _fake_session),
-    ],
-    "factory/tests/test_verify_s2.py": [
-        ("scratch default for FACTORY_LIVE_TMP", _LIVE_TMP, _live_tmp),
-    ],
-    "factory/tests/test_verify_s5.py": [
-        ("scratch default for FACTORY_LIVE_TMP_S5", _LIVE_TMP, _live_tmp),
     ],
     "factory/tests/test_verify_s4.py": [
         ("home path in FRONTEND_SRC",
@@ -223,7 +225,7 @@ def render(row):
 
 def repo_files():
     for root in MANAGED:
-        base = REPO / root
+        base = PAYLOAD / root
         if not base.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
@@ -231,7 +233,7 @@ def repo_files():
             for name in filenames:
                 if name in IGNORED_PARTS:
                     continue
-                yield str((Path(dirpath) / name).relative_to(REPO))
+                yield str((Path(dirpath) / name).relative_to(PAYLOAD))
 
 
 def excluded(path: str, patterns) -> bool:
@@ -293,6 +295,11 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true",
                     help="change nothing; exit 1 when the repo differs from live")
     args = ap.parse_args(argv)
+    if not args.check and live("~/.claude/factory/.plugin-sync.json").exists():
+        print("export: the swe-factory plugin manages the live files on this Mac "
+              "(~/.claude/factory/.plugin-sync.json exists), so the repo is the source: "
+              "change the repo, not the live copy. --check still works.", file=sys.stderr)
+        return 2
     try:
         rows = read_manifest()
     except (ManifestError, KeyError) as e:
@@ -320,7 +327,7 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return 2
     for r, data, mode in rendered:
-        dst = REPO / r["repo_path"]
+        dst = PAYLOAD / r["repo_path"]
         if dst.is_file() and dst.read_bytes() == data:
             if stat.S_IMODE(dst.stat().st_mode) == mode:
                 unchanged.append(r["repo_path"])
@@ -339,7 +346,7 @@ def main(argv=None) -> int:
         for p in extra:
             to = moved / p
             to.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(REPO / p), str(to))
+            shutil.move(str(PAYLOAD / p), str(to))
 
     verb = "differ" if args.check else "written"
     print(f"manifest: {len(wanted)} files to export, "

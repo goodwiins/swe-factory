@@ -1,0 +1,308 @@
+"""Mutant sweep for the plain-read and dot-rule rules of bin/gh-guard (fix
+rounds 6.2 and 6.3). Not a test module (pytest does not collect it) and not shipped
+in the guard.
+
+Each mutant removes or flips one rule: an alternative of the plain-read
+regex (and the heredoc checks next to it), a SYS_BIN folder, an operator or
+group the plain-read join allows, a DOTGLOB alternative, a redirect rule of
+_plain_redirect, or a part of the shell -c option scan. Fix round 6.3 adds
+the reader checks (rg, sed, find, sort, uniq, a prefix assignment), the `$`
+and glob checks on words and `<` targets, the dot rule itself, the lookup
+budget, deadline and slow roots, and each nested site that carries the
+outer dot switch (from review 6.2's extra mutants). For each one the
+stage tree is copied, the rule is changed in the copy's bin/gh-guard, and
+the copy's tests are run (test_owner_chat.py unless the mutant names
+others). A mutant whose tests all pass survives: no test pins that rule.
+
+Usage (from any folder; pytest must be importable by this python):
+    python guard_mutants.py --out DIR [--jobs N] [--only ID,ID] [--stage ROOT]
+ROOT is the folder that mirrors ~/.claude (default: two levels above this
+file's folder). Results: DIR/results.json and one line per mutant on stdout.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+PLAIN = 'plain = not bodies and "<<" not in command and not re.search(r"\\$\\(|`|[<>]\\(", raw)'
+DOTGLOB_HEAD = r"dot_?glob|glob_?dots|globignore|setopt|shopt|\bset\s+-o|emulate".split("|")
+DOTGLOB_QUAL = r"(?-i:\(\s*[^()\s]*D)"  # a zsh qualifier list holding D
+DOTGLOB_LINE = ('DOTGLOB = re.compile(r"(?i)' + "|".join(DOTGLOB_HEAD) + '"\n'
+                '                     r"|' + DOTGLOB_QUAL + '")')
+SYS_BIN = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+SYS_BIN_LINE = "SYS_BIN = {" + ", ".join(f'"{d}"' for d in SYS_BIN) + "}"
+OP_LINE = 'if op and (not set(op) <= set(";&|()\\n") or ";;" in op):'
+STRIP_LINE = 'while argv and argv[0] in ("{", "}", "!"):'
+DEVNULL_OPS = [">", ">>", "&>", "&>>", ">&"]
+DEVNULL_LINE = "PLAIN_REDIRECT_DEVNULL = {" + ", ".join(f'"{o}"' for o in DEVNULL_OPS) + "}"
+FD_LINE = 'return op in (">&", "<&") and bool(re.fullmatch(r"\\d+-?|-", target))'
+
+
+# Mutants no test can kill, with why. They are still run: one that a test
+# kills is reported, since then the reason here is wrong.
+EQUIVALENT = {
+    "plain-drop-bodies": "every heredoc in `bodies` leaves its `<<` line in `command` "
+                         "(_heredoc_split keeps the line), so `\"<<\" not in command` "
+                         "already makes the call not plain",
+    "group-drop-}": "a segment that starts with `}` is `}` alone (or `} }`) in valid "
+                    "bash and zsh; the trailing-`}` strip clears it; a `}` followed by "
+                    "words is a syntax error, and the mutant only denies more",
+    # fix round 6.3 (review 6.2)
+    "prefix-assign-allowed": "an argv[0] that matches ASSIGN holds `=`: with a `/` its folder "
+                             "holds `=` and is not in SYS_BIN; with no `/` its basename holds "
+                             "`=` and is no PLAIN_READERS name, so the next checks refuse it "
+                             "anyway (prefix-assign-skipped is the form a test can kill)",
+}
+
+
+def _plain(regex: str | None = None, bodies: bool = True, heredoc: bool = True) -> str:
+    out = "plain = "
+    parts = []
+    if bodies:
+        parts.append("not bodies")
+    if heredoc:
+        parts.append('"<<" not in command')
+    parts.append(f'not re.search(r"{regex}", raw)' if regex else "True")
+    return out + " and ".join(parts)
+
+
+def mutants() -> list[dict]:
+    """id, group, [(old, new), ...], tests."""
+    ms: list[dict] = []
+
+    def add(mid, group, pairs, tests=("test_owner_chat.py",)):
+        ms.append({"id": mid, "group": group, "pairs": pairs, "tests": list(tests)})
+
+    # plain-read regex alternatives, and the two heredoc checks beside it
+    alts = [r"\$\(", "`", r"[<>]\("]
+    for i, a in enumerate(alts):
+        rest = "|".join(x for k, x in enumerate(alts) if k != i)
+        add(f"plain-drop-{['subst', 'backtick', 'procsub'][i]}", "plain-regex", [(PLAIN, _plain(rest))])
+    add("plain-procsub-only-<(", "plain-regex", [(PLAIN, _plain(r"\$\(|`|[<]\("))])
+    add("plain-procsub-only->(", "plain-regex", [(PLAIN, _plain(r"\$\(|`|[>]\("))])
+    add("plain-drop-bodies", "plain-regex", [(PLAIN, _plain("|".join(alts), bodies=False))])
+    add("plain-drop-heredoc", "plain-regex", [(PLAIN, _plain("|".join(alts), heredoc=False))])
+    # SYS_BIN folders
+    for d in SYS_BIN:
+        line = "SYS_BIN = {" + ", ".join(f'"{x}"' for x in SYS_BIN if x != d) + "}"
+        add(f"sysbin-drop-{d}", "sys-bin", [(SYS_BIN_LINE, line)])
+    add("sysbin-any-folder", "sys-bin", [('if "/" in w and os.path.dirname(w) not in SYS_BIN:',
+                                           "if False:")])
+    # operators and groups a plain read may use
+    for ch, name in [(";", "semicolon"), ("&", "amp"), ("|", "pipe"), ("(", "lparen"),
+                     (")", "rparen"), ("\\n", "newline")]:
+        chars = ";&|()\\n".replace(ch, "", 1)
+        add(f"op-drop-{name}", "operator",
+            [(OP_LINE, f'if op and (not set(op) <= set("{chars}") or ";;" in op):')])
+    add("op-allow-;;", "operator", [(OP_LINE, 'if op and (not set(op) <= set(";&|()\\n")):')])
+    add("op-allow-any", "operator", [(OP_LINE, "if False:")])
+    for tok, name in [("{", "lbrace"), ("}", "rbrace"), ("!", "bang")]:
+        kept = ", ".join(f'"{x}"' for x in ("{", "}", "!") if x != tok)
+        add(f"group-drop-{tok}", "operator", [(STRIP_LINE, f"while argv and argv[0] in ({kept},):")])
+    add("group-drop-trailing-rbrace", "operator",
+        [('while argv and argv[-1] == "}":', "while False:")])
+    # DOTGLOB alternatives, and flips
+    def dot(alts, flags="(?i)"):
+        return [(DOTGLOB_LINE, f'DOTGLOB = re.compile(r"{flags}' + "|".join(alts) + '")')]
+    dalts = DOTGLOB_HEAD + [DOTGLOB_QUAL]
+    for i, a in enumerate(dalts):
+        add(f"dotglob-drop-{a}", "dotglob", dot([x for k, x in enumerate(dalts) if k != i]))
+    add("dotglob-case-sensitive", "dotglob", dot(dalts, flags=""))
+    add("dotglob-qualifier-D-first", "dotglob", dot(DOTGLOB_HEAD + [r"\(\s*\^?D"]))
+    # redirect rules of _plain_redirect
+    add("redir-<-not-plain", "redirect", [('    if op == "<":\n        return True  # reads',
+                                           '    if op == "<":\n        return False  # reads')])
+    for o in DEVNULL_OPS:
+        line = "PLAIN_REDIRECT_DEVNULL = {" + ", ".join(f'"{x}"' for x in DEVNULL_OPS if x != o) + "}"
+        add(f"redir-devnull-drop-{o}", "redirect", [(DEVNULL_LINE, line)])
+    add("redir-devnull-any-target", "redirect",
+        [("if op in PLAIN_REDIRECT_DEVNULL and target == os.devnull:",
+          "if op in PLAIN_REDIRECT_DEVNULL:")])
+    add("redir-fd-drop->&", "redirect", [(FD_LINE, FD_LINE.replace('(">&", "<&")', '("<&",)'))])
+    add("redir-fd-drop-<&", "redirect", [(FD_LINE, FD_LINE.replace('(">&", "<&")', '(">&",)'))])
+    add("redir-fd-no-close", "redirect", [(FD_LINE, FD_LINE.replace(r"\d+-?|-", r"\d+-?"))])
+    add("redir-fd-no-move", "redirect", [(FD_LINE, FD_LINE.replace(r"\d+-?|-", r"\d+|-"))])
+    add("redir-fd-any-target", "redirect", [(FD_LINE, FD_LINE.replace(r"\d+-?|-", ".+"))])
+    add("redir-fd-none", "redirect", [(FD_LINE, "return False")])
+    add("redir-check-off", "redirect",
+        [("            if not _plain_redirect(op_, target):\n                plain = False",
+          "            if False:\n                plain = False")])
+    # the shell -c option scan (fix round 6.2) and the dot switch it carries
+    add("shellc-old-scan", "shell-c",
+        [("                b, dot = shell_c_body(argv, k)\n                if b is not None:",
+          '                b, dot = (k + 2, False) if k + 2 < len(argv) and re.fullmatch('
+          'r"-[a-z]*c", argv[k + 1]) else (None, False)\n                if b is not None:')])
+    add("shellc-named-not-dot", "shell-c",
+        [("dot = dot or bool(named) or bool(re.search(r\"\\d\", letters))",
+          "dot = dot or bool(re.search(r\"\\d\", letters))")])
+    add("shellc-digit-not-dot", "shell-c",
+        [("dot = dot or bool(named) or bool(re.search(r\"\\d\", letters))",
+          "dot = dot or bool(named)")])
+    add("shellc-long-not-dot", "shell-c",
+        [("            dot = True\n            j += 2 if a in SHELL_OPT_ARG else 1",
+          "            j += 2 if a in SHELL_OPT_ARG else 1")])
+    add("shellc-long-arg-not-skipped", "shell-c",
+        [("j += 2 if a in SHELL_OPT_ARG else 1", "j += 1")])
+    add("shellc-named-arg-not-skipped", "shell-c", [("            j += 1 + named\n", "            j += 1\n")])
+    add("shellc-no-digit-options", "shell-c",
+        [('if re.fullmatch(r"[-+][a-zA-Z0-9]+", a):', 'if re.fullmatch(r"[-+][a-zA-Z]+", a):')])
+    add("shellc-plus-c-counts", "shell-c",
+        [('has_c = has_c or (a[0] == "-" and "c" in letters)', 'has_c = has_c or "c" in letters')])
+    add("shellc-dashdash-not-end", "shell-c", [('        if a in ("--", "-"):\n            j += 1\n            break',
+                                                '        if a == "-":\n            j += 1\n            break')])
+    add("shellc-body-dot-not-passed", "shell-c",
+        [("verdict(argv[b], cur or \"\", depth + 1, dotglob or dot)",
+          "verdict(argv[b], cur or \"\", depth + 1, dotglob)")])
+    add("shellc-no-inherit", "shell-c",
+        [("    dotglob = dotglob or bool(DOTGLOB.search(whole))\n",
+          "    dotglob = bool(DOTGLOB.search(whole))\n")])
+    add("shellc-outer-switch-not-carried", "shell-c",
+        [("    dotglob = dotglob or bool(DOTGLOB.search(whole))\n", "")])
+    add("shellc-chat-ignores-flag", "shell-c",
+        [("prot.dotglob = dotglob or bool(DOTGLOB.search(raw))",
+          "prot.dotglob = bool(DOTGLOB.search(raw))")])
+    add("shellc-runs-helper-old-scan", "shell-c",
+        [("            b, _ = shell_c_body(argv, c)\n",
+          '            b = c + 2 if c + 2 < len(argv) and re.fullmatch(r"-[a-z]*c", argv[c + 1]) '
+          "else None\n")], tests=("test_owner_chat.py", "test_guard.py"))
+    # fix round 6.3, from review 6.2 (extra_mutants.py): the reader checks of
+    # _plain_segment, the word and redirect checks of the plain read, the dot
+    # rule, and the lookup limits
+    for mid, old, new in [
+        ("reader-any-command", "check = PLAIN_READERS.get(os.path.basename(w))",
+         "check = PLAIN_READERS.get(os.path.basename(w), _any_ok)"),
+        ("reader-rg-any", "PLAIN_READERS.update(rg=_rg_ok,", "PLAIN_READERS.update(rg=_any_ok,"),
+        ("reader-sed-any", "sed=_sed_ok", "sed=_any_ok"),
+        ("reader-sed-program-any", "return bool(progs) and all(SED_PRINT.fullmatch(p) for p in progs)",
+         "return True"),
+        ("reader-sed-options-any", "            return False  # -i, -I, -f, -s, ...",
+         "            pass  # mutant"),
+        ("reader-find-any", "find=_find_ok", "find=_any_ok"),
+        ("reader-sort-any", "sort=_sort_ok", "sort=_any_ok"),
+        ("reader-sort-no-T", 're.search(r"[oT]", a[1:])', 're.search(r"[o]", a[1:])'),
+        ("reader-sort-no-o", 're.search(r"[oT]", a[1:])', 're.search(r"[T]", a[1:])'),
+        ("reader-uniq-any", "uniq=_uniq_ok)", "uniq=_any_ok)"),
+        ("prefix-assign-allowed", "    if ASSIGN.match(argv[0]):\n        return False  # RIPGREP",
+         "    if False:\n        return False  # RIPGREP"),
+        ("prefix-assign-skipped", "    if ASSIGN.match(argv[0]):\n        return False  # RIPGREP",
+         "    if ASSIGN.match(argv[0]):\n        return _plain_segment(argv[1:])  # RIPGREP"),
+    ]:
+        add(mid, "reader", [(old, new)])
+    for mid, old, new in [
+        ("dollar-word-allowed", 'if "$" in a or OPAQUE in a:', "if OPAQUE in a:"),
+        ("glob-word-allowed", "                if globbed:\n                    plain = False  # no glob",
+         "                if False:\n                    plain = False  # no glob"),
+        ("glob-redirect-allowed", "                if w and globbed:\n                    plain = False",
+         "                if False:\n                    plain = False"),
+    ]:
+        add(mid, "plain-word", [(old, new)])
+    for mid, new in [("dot-rule-always-off", "prot.dotglob = True"),
+                     ("dot-rule-never-off", "prot.dotglob = False")]:
+        add(mid, "dotglob", [("prot.dotglob = dotglob or bool(DOTGLOB.search(raw))", new)])
+    add("deadline-off", "lookup", [("time.monotonic() + LOOKUP_SECONDS", "time.monotonic() + 1e9")])
+    add("budget-deny-off", "lookup", [("    if prot.exhausted and not plain:", "    if False:")])
+    for r in ["/net/", "/home/", "/network/", "/system/volumes/data/home/", "/system/volumes/data/net/"]:
+        add(f"slowroot-drop-{r.strip('/').replace('/', '_')}", "lookup",
+            [(f'"{r}"', '"/zz-mutant-never/"')])
+    # fix round 6.3, from review 6.2 (extra_mutants2.py): each nested verdict
+    # site that carries the outer dot switch
+    for mid, old, new in [
+        ("inherit-heredoc-off", 'else verdict(body, "" if kind == "ssh" else cwd, depth + 1, dotglob))',
+         'else verdict(body, "" if kind == "ssh" else cwd, depth + 1))'),
+        ("inherit-subst-off", "        why = verdict(inner, cwd, depth + 1, dotglob)",
+         "        why = verdict(inner, cwd, depth + 1)"),
+        ("inherit-eval-off", 'why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)',
+         'why = verdict(" ".join(argv[1:]), cur or "", depth + 1)'),
+        ("inherit-c-body-outer-off", 'why = verdict(argv[b], cur or "", depth + 1, dotglob or dot)',
+         'why = verdict(argv[b], cur or "", depth + 1, dot)'),
+        ("inherit-ssh-off", 'why = verdict(rcmd, "", depth + 1, dotglob)',
+         'why = verdict(rcmd, "", depth + 1)'),
+    ]:
+        add(mid, "inherit", [(old, new)], tests=("test_owner_chat.py", "test_guard.py"))
+    return ms
+
+
+def apply(text: str, pairs) -> str:
+    for old, new in pairs:
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit(f"anchor found {n} times: {old!r}")
+        text = text.replace(old, new)
+    return text
+
+
+def run_one(m: dict, stage: Path, out: Path) -> dict:
+    root = out / m["id"].replace("/", "_")
+    if root.exists():
+        raise SystemExit(f"{root} exists; use a new --out")
+    shutil.copytree(stage, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    guard = root / "factory" / "bin" / "gh-guard"
+    old = guard.read_text()
+    new = apply(old, m["pairs"]) if m["pairs"] else old
+    if m["pairs"] and new == old:
+        raise SystemExit(f"{m['id']}: no change")
+    compile(new, str(guard), "exec")
+    guard.write_text(new)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider",
+                        *m["tests"]], cwd=root / "factory" / "tests", env=env,
+                       capture_output=True, text=True, timeout=1800)
+    tail = [ln for ln in p.stdout.splitlines() if ln.strip()][-3:]
+    failed = re.findall(r"^FAILED (\S+)", p.stdout, re.M)
+    status = {0: "survived", 1: "killed"}.get(p.returncode, f"error({p.returncode})")
+    return {"id": m["id"], "group": m["group"], "status": status,
+            "first_failure": failed[0] if failed else None, "tail": tail}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--only", default="")
+    ap.add_argument("--stage", default=str(HERE.parent.parent))
+    ap.add_argument("--baseline", action="store_true", help="also run the unchanged copy")
+    a = ap.parse_args()
+    stage, out = Path(a.stage).resolve(), Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    ms = mutants()
+    ids = [m["id"] for m in ms]
+    assert len(ids) == len(set(ids)), "duplicate ids"
+    text = (stage / "factory" / "bin" / "gh-guard").read_text()
+    for m in ms:  # every anchor before any run
+        apply(text, m["pairs"])
+    if a.only:
+        want = set(a.only.split(","))
+        ms = [m for m in ms if m["id"] in want]
+    if a.baseline:
+        ms = [{"id": "baseline", "group": "none", "pairs": [],
+               "tests": ["test_owner_chat.py", "test_guard.py"]}] + ms
+    with cf.ThreadPoolExecutor(a.jobs) as ex:
+        res = list(ex.map(lambda m: run_one(m, stage, out), ms))
+    for r in res:
+        print(f"{r['status']:10} {r['group']:12} {r['id']:36} {r['first_failure'] or ''}")
+    base = [r for r in res if r["id"] == "baseline"]
+    res = [r for r in res if r["id"] != "baseline"]
+    surv = [r["id"] for r in res if r["status"] == "survived" and r["id"] not in EQUIVALENT]
+    equiv = [r["id"] for r in res if r["status"] == "survived" and r["id"] in EQUIVALENT]
+    wrong = [r["id"] for r in res if r["status"] == "killed" and r["id"] in EQUIVALENT]
+    errs = [r["id"] for r in res if r["status"].startswith("error")]
+    summary = {"mutants": len(res), "survived": surv, "equivalent": equiv,
+               "equivalent_but_killed": wrong, "errors": errs,
+               "baseline": base[0]["status"] if base else None, "results": res}
+    (out / "results.json").write_text(json.dumps(summary, indent=1))
+    print(f"mutants {len(res)}, survived {len(surv)} (+{len(equiv)} equivalent), "
+          f"errors {len(errs)}, baseline {summary['baseline']}")
+    return 1 if surv or wrong or errs or (base and base[0]["status"] != "survived") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

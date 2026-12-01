@@ -1,0 +1,12 @@
+{
+  "name": "swe-factory",
+  "owner": { "name": "goodwiins" },
+  "metadata": { "description": "The SWE factory as a Claude Code plugin." },
+  "plugins": [
+    {
+      "name": "swe-factory",
+      "source": "./",
+      "description": "SWE factory: helper, guards, agents, skills and a local read-only web UI."
+    }
+  ]
+}

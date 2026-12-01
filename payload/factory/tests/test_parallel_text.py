@@ -1,0 +1,270 @@
+"""Parallel jobs v1: the text the agents and skills read (PARALLEL-SPEC.md
+3.1, 8.5; PARALLEL-PLAN.md steps 3, 5 and 7). Each build step adds the
+contract of the text it changes. The files are the staged tree's, which
+mirrors ~/.claude (BIN is <tree>/factory/bin).
+
+Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+"""
+from __future__ import annotations
+
+import pytest
+
+from test_factory import BIN, F
+
+if not hasattr(F, "PAR_VERSION"):
+    pytest.skip("the helper under test has no parallel layer (FACTORY_BIN names an older one)",
+                allow_module_level=True)
+
+TREE = BIN.parent.parent
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_spec_writer_text_has_the_files_section_and_rules():
+    """Step 3: the template has `## Files` after `## Acceptance criteria` and
+    before `## Verification`, with an example the helper parses without a
+    problem; the rules of spec 3.1, with the folder entry for Alembic
+    (appendix 8)."""
+    sw = (TREE / "agents" / "factory-spec-writer.md").read_text()
+    tpl = sw.split("## Write spec.md", 1)[1].split("## Rules", 1)[0]
+    assert tpl.index("## Acceptance criteria") < tpl.index("## Files") < tpl.index("## Verification")
+    entries, sha = F.files_parse(tpl.split("```markdown", 1)[1].rsplit("```", 1)[0])
+    assert sha and entries == ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
+                               "backend/alembic/versions/", "backend/openapi.json"]
+    paths, problems = F.files_normalize(entries)
+    assert problems == [] and not F.files_exclusive(paths)
+    rules = flat(sw.split("## Rules", 1)[1].split("### The Verification section", 1)[0])
+    for s in ("list what the job changes, not what it reads. Files to read stay in `## Context`.",
+              "`backend/openapi.json` and `frontend/src/types/generated/api.d.ts` when an endpoint, "
+              "a parameter or a schema changes",
+              "`pnpm-lock.yaml` with any `package.json`",
+              "the folder entry `backend/alembic/versions/` when a model changes (never a guessed "
+              "revision file name",
+              "each requirements file it changes, by its full name (`backend/requirements.txt`, "
+              "`backend/requirements-test.txt`), when a Python dependency changes; never a pattern",
+              "`frontend/quality-baseline.json` when lint warnings will change",
+              "No wildcards in `## Files`, and one path per line. A folder entry ends in `/` and is "
+              "for new files only.",
+              "write the top folders. The job then runs alone."):
+        assert s in rules, s
+
+
+def skill(name: str) -> str:
+    return (TREE / "skills" / name / "SKILL.md").read_text()
+
+
+def part(text: str, start: str, end: str) -> str:
+    return flat(text.split(start, 1)[1].split(end, 1)[0])
+
+
+def test_skill_text_contract():
+    """Step 5 (plan step 5's table): the staged swe-factory skill names
+    `F slot`, `F files <id>` with its exit rows, `F claim <job>` in the
+    reopen step and before a manual resume, `F wake`, the init exit 1 rule
+    and `Never add `--parallel``, and says that mode off reads as today;
+    the review skill names waiting jobs under Stale."""
+    sf = skill("swe-factory")
+    inputs = part(sf, "## Inputs", "## Ground rules")
+    assert "`/swe-factory next [--slot K]`" in inputs
+    assert ("With the mode `off`, or no mode file, `F slot` and `F files` return at once with no effect, "
+            "the `F claim` after a reopen takes the lease as any helper call does (exit 4 or 5 as usual; "
+            "the job is reopened either way), and every rule reads as the factory ran before parallel "
+            "jobs: one job at a time per Mac.") in inputs
+    rules = part(sf, "## Ground rules", "## Steps")
+    assert "In parallel mode `on` only `F init`, `F active`, `F claim` and `F wake` take a lease" in rules
+    step1 = part(sf, "### 1. Create the job", "### 2. Spec")
+    assert "While parallel mode is `on`, `--parallel` has no effect" in step1 and "`INIT: REFUSED <reason>`" in step1
+    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    assert "| 0 | no decision needed | `F files <id>` (below), then step 3 |" in s2b
+    assert "~/.claude/factory/bin/factory files <id>" in s2b
+    for row in ("`F set <id> phase=build round=1`, step 3", "the helper parked the job as waiting",
+                "a second exit 2 escalates DEFECT", "| 3 | another session holds the lease | stop touching the job |",
+                "| 4 | Linear unreachable | stop the pass |", "run `F files <id>` again, at most twice"):
+        assert row in s2b, row
+    res = part(sf, "### Resuming a job", "## Autonomous mode")
+    assert "`F wake <id>`: exit 0 continue at `spec`" in res
+    assert "Before you resume a job that is already active, run `F claim <id>`" in res
+    auto = part(sf, "## Autonomous mode", "## Job inventory and health")
+    assert "`F active [--slot K]`" in auto and "`F slot [--slot K]`" in auto
+    assert "On `F reopen` exit 0, run `F claim <job>` at once" in auto
+    assert "`F init ... --linear GOO-n` exit 1, whatever the text: start nothing, print `Factory paused: <message>`" in auto
+    assert "Never add `--parallel`." in auto
+    assert "run `F wake <first id>`" in auto and "except \"In Progress\"" in auto
+    # Fix round 1: F slot's own exits 4, 5 and 6, and the back-off on a
+    # repeated refusal (F slot and INIT: REFUSED).
+    s2 = auto.split("**2b. Room for a job.**", 1)[1].split("3. **Find candidates.**", 1)[0]
+    s2 = s2.split("exit 0 with a `wake` id", 1)[0]
+    assert "exit 4 or 6: as in step 1." in s2 and "exit 5: go on; the next pass asks again." in s2
+    assert "When the same `why` paused the previous pass too, wake after twice the previous wait" in s2
+    assert ("except an `INIT: REFUSED <reason>` (parallel mode `on` only): wake in 1800 seconds, and when "
+            "the same reason refused the previous pass too, after twice the previous wait, up to 3600 "
+            "seconds.") in auto
+    inv = part(sf, "## Job inventory and health", "\n## ") if "\n## " in sf.split("## Job inventory and health", 1)[1] \
+        else flat(sf.split("## Job inventory and health", 1)[1])
+    assert "`F parallel`" in inv and "`F slot`" in inv
+    rv = skill("swe-review")
+    stale = flat(rv.split("## Stale", 1)[1].split("## Synced", 1)[0])
+    assert "wake it on <home> with /swe-factory resume <id>" in stale and "for over 24 h" in stale
+    assert "judge only the newest `pull_request` run, and ignore a CANCELLED run" in flat(rv)
+    # Fix round 2 (review par5-2, major 1): the cancelled run's entries are
+    # found by run id, never by time (its Release Gate starts after the
+    # cancel); the closed row has gc's closedAt test and `ended`.
+    s3 = part(rv, "## 3. Open factory PRs: rework", "A **factory PR**")
+    assert ("skip every entry whose `workflowName` is `Test Pipeline` and whose `detailsUrl` names a run "
+            "(`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in `F show`") in s3
+    assert "Key on the run id, never on a time" in s3 and "never sends the job back" in s3
+    assert "startedAt` is after `ci_refresh.at` (an epoch second" not in s3
+    assert ("with `\"reopened\": false` and no `ended` in `F show`, and whose `closedAt` (`gh pr view <n> "
+            "--json closedAt`) is no later than 900 seconds after `ci_refresh.at`") in flat(rv)
+    assert ("was closed by `F ci-refresh` and is reopened by it, or by `F gc --apply` when that reopen "
+            "failed: treat it as open. A later close is someone's own") in flat(rv)
+    assert F.CI_REFRESH_GRACE == 900
+    ml = flat(skill("nous-merge-loop").split("## Factory mode", 1)[1].split("## Ground rules", 1)[0])
+    assert "Three reasons appear only when `F ci-stale` prints mode `on`" in ml
+    assert "`~/.claude/factory/bin/factory ci-refresh <n>`" in ml
+    assert "Never answer stale CI with `update-branch`, a push or a re-run" in ml
+    assert "`CI-REFRESH: WAIT ...` (exit 1; develop moved a moment ago): hold it" in ml
+    assert ("an entry whose `workflowName` is `Test Pipeline` and whose `detailsUrl` names a run "
+            "(`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in `F show <job>`. Skip such "
+            "entries: they are not a failed check, never stop the loop") in ml
+    assert "When the same PR reads unknown on 3 ticks in a row, report it once" in ml
+    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    assert ("The exit code decides, never the printed JSON. In parallel mode `shadow` the JSON can list "
+            "`problems`, hard `relations` or `\"lock_busy\": true` with exit 0") in s2b
+    assert "With the mode `off` it prints `{\"mode\": \"off\"}` and exits 0, as before." in s2b
+
+
+def test_step_6_text_contract():
+    """Build step 6 and the third review of step 5 (minor 4): the reopen
+    step's F claim stops the pass on exit 1 to 6 and F reopen owns its
+    exit 1; the F set refusal of mode on; the FILES and OVERLAP lines; the
+    merge loop's F ci-refresh is once per develop tip per PR with a literal
+    number, never by hand; spec 9.4 starts with ci-stale off."""
+    sf = skill("swe-factory")
+    auto = part(sf, "## Autonomous mode", "## Job inventory and health")
+    assert ("`F claim` exit 1, 2, 3 (another session took the job, or in mode `on` there is no room to "
+            "drive it now), 4, 5 or 6: stop the pass") in auto
+    assert "`F reopen` exit 1 (refused): re-add" in auto
+    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    assert "`job <id> has no current claim: run F files <id>`" in s2b
+    assert "(`comment` in the JSON)" in s2b
+    assert "`OVERLAP:` line per job that also holds a file of this commit" in flat(sf)
+    ml = flat(skill("nous-merge-loop").split("## Factory mode", 1)[1].split("## Ground rules", 1)[0])
+    assert "with the PR number written out literally (see Ground rules)" in ml
+    assert "at most once per develop tip per PR" in ml and "never close or reopen a factory PR by hand" in ml
+    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    rb = spec.split("### 9.4 Rollback", 1)[1].split("## 10.", 1)[0]
+    assert rb.lstrip().startswith("Keep `bin/factory.pre-parallel`.")
+    assert "Order: `F ci-stale off` on both Macs" in rb and "no job has a `ci_refresh` with `reopened` false" in rb
+    # Mode off still reads as today.
+    inputs = part(sf, "## Inputs", "## Ground rules")
+    assert "every rule reads as the factory ran before parallel jobs: one job at a time per Mac." in inputs
+
+
+def test_m56_text_contract():
+    """Fix round m56: the skill handles the mode-on claim refusal outside the
+    spec stage, the waiting job's F set refusal and verify-env's exit 5;
+    the spec states the gate on every way into the gated phases, the
+    reopen's port pick under parallel.lock and the shared GitHub budget."""
+    sf = flat(skill("swe-factory"))
+    assert ("In parallel mode `on` the same refusal can come from any other `F set <id> "
+            "phase=build|review|approve|pushed` and from `F reopen --to build|review|approve`; outside "
+            "the spec stage, escalate DEFECT with its message") in sf
+    assert "`F set` on a waiting job exits 1 with `job <id> waits: only F wake sends it back`" in sf
+    assert ("| exit 5 (parallel mode `on`: `lock busy; run again`) | run the same `F verify-env <id> <N>` "
+            "again, later if it repeats; never escalate it |") in sf
+    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    assert "The same claim gate holds on every way into `build`, `review`, `approve` and `pushed`" in spec
+    assert "`F reopen` in mode `on` makes that repair and its save inside the same lock" in spec
+    assert "`F verify-env` exits 5 (`lock busy; run again`) and records nothing, never a fatal skip" in spec
+    assert "and so does `F set` for any change of a waiting job's phase by a session" in spec
+    assert "GitHub counts as down for the rest of the command" in spec
+
+
+PLAYWRIGHT = ("Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`, with both "
+              "variables set, and only after your dev server answers on that port. Never start or use a "
+              "server on port 3000 or 8000, and never run the `tests/e2e` Playwright project: it is fixed "
+              "to port 3000. Never run `tools/nous-playwright/playwright.config.ts` either: it ignores "
+              "`BASE_URL` and defaults to the production site.")
+FILES_RULE = ("When the spec has a `## Files` section, stay inside it. Change another file only when "
+              "the spec cannot be met without it, and say why in build.md's Log. Never add a database "
+              "migration that the section does not list: write STATUS: BLOCKED instead.")
+FETCH_RETRY = "A git fetch that fails on a lock: wait 5 seconds and run it once more."
+
+
+def agent(name: str) -> str:
+    return (TREE / "agents" / f"factory-{name}.md").read_text()
+
+
+def bullet(text: str, start: str) -> str:
+    """The `- ` bullet that starts with `start`, up to the next bullet or
+    heading, flattened."""
+    rest = text.split("\n- " + start, 1)[1]
+    end = min(i for i in (rest.find("\n- "), rest.find("\n#"), len(rest)) if i >= 0)
+    return flat(start + rest[:end])
+
+
+def paragraph(text: str, start: str) -> str:
+    """The blank-line paragraph that holds `start`, flattened."""
+    return next(flat(p) for p in text.split("\n\n") if start in p)
+
+
+def test_agent_text_contract():
+    """Step 7 (spec 8.5, 5.4, 5.5): the builder and the UI and UX reviewers
+    carry the Playwright line with both variables and never 3000 or 8000,
+    at their dev-server text; the builder has the `## Files` rule with the
+    migration sentence right after "Make the simplest change"; S2 counted
+    lock failures of a plain fetch, so the builder's conflict rework and the
+    review loop's conflict step carry the retry line."""
+    b = agent("builder")
+    build = part(b, "## Build", "## Conflict rework")
+    simplest = build.index("Make the simplest change that fully meets the spec.")
+    files_rule = FILES_RULE
+    assert build.index(files_rule) > simplest
+    assert build.index(files_rule) < build.index("Use the toolchain versions and commands AGENTS.md gives.")
+    test_part = part(b, "## Test against the acceptance criteria", "## Screenshots for UI changes")
+    assert PLAYWRIGHT in test_part
+    assert test_part.index("start the dev server from AGENTS.md") < test_part.index(PLAYWRIGHT)
+    conflict = part(b, "## Conflict rework", "## Test against the acceptance criteria")
+    assert conflict.index("git fetch origin develop && git merge") < conflict.index(FETCH_RETRY)
+    for lens in ("reviewer-ui", "reviewer-ux"):
+        look = part(agent(lens), "## Look at it", "## Before/after screenshots")
+        assert look.index("Start the dev server from AGENTS.md") < look.index(PLAYWRIGHT), lens
+    for text in (b, agent("reviewer-ui"), agent("reviewer-ux")):
+        f = flat(text)
+        assert f.count("BASE_URL=") == 1 and "PORT=<your port> BASE_URL=" in f
+    # Final minors round (review par-s7-1, nit 4): the whole rule, so no
+    # later sentence undoes it. The Files bullet is the spec 8.5 text and
+    # nothing more; the Playwright line ends the builder's dev-server bullet
+    # and each lens's dev-server paragraph.
+    raw_build = b.split("## Build", 1)[1].split("## Conflict rework", 1)[0]
+    assert bullet(raw_build, "When the spec has a `## Files` section") == FILES_RULE
+    raw_test = b.split("## Test against the acceptance criteria", 1)[1].split("## Screenshots for UI changes", 1)[0]
+    assert bullet(raw_test, "For criteria you can see on a page").endswith(" " + PLAYWRIGHT)
+    for lens in ("reviewer-ui", "reviewer-ux"):
+        assert paragraph(agent(lens), "Run Playwright only as").endswith(" " + PLAYWRIGHT), lens
+    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    s85 = spec.split("### 8.5 Text changes outside the helper", 1)[1].split("## 9. ", 1)[0]
+    assert f'"{FILES_RULE}"' in s85 and f'"{PLAYWRIGHT}"' in s85
+    s54 = spec.split("**Default ports of the repo's tools.**", 1)[1].split("Nothing else is shared", 1)[0]
+    assert "nor `tools/nous-playwright/playwright.config.ts`, which ignores `BASE_URL`" in s54
+    review = part(skill("swe-review"), "2. **Conflicts.**", "3. **Failed required checks.**").lower()
+    assert review.index("after `git fetch origin develop`") < review.index(FETCH_RETRY.lower().rstrip("."))
+    # Only these files change: the other lenses, the approver and the
+    # spec writer carry none of the new lines.
+    for other in ("reviewer-code", "reviewer-security", "approver", "spec-writer", "verifier"):
+        f = flat(agent(other))
+        assert "BASE_URL=" not in f and FETCH_RETRY not in f, other
+
+
+def test_spec_names_the_watchdog_rules():
+    """Spec 5.6 states what the step 7 watchdog does: the mode through
+    `F parallel` with a 20 s timeout, a failed read as off, and factory-2 left
+    alone outside `on` with 2 slots."""
+    spec = flat((TREE / "factory" / "PARALLEL-SPEC.md").read_text())
+    s56 = spec.split("### 5.6 The orchestrator: one session per slot", 1)[1].split("### 5.7", 1)[0]
+    assert "reads the mode by running `F parallel` (20 s timeout), never the mode file itself" in s56
+    assert "A failed read (an exit other than 0, bad JSON, the timeout) counts as `off`" in s56
+    assert "`factory-2: parallel is <mode>; left alone`" in s56

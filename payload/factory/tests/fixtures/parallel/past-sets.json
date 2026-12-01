@@ -1,0 +1,14 @@
+{
+  "about": "Past job file sets built by hand from spec P8 (parallel build step 3). The probe folder parallel-probe/ that P9 used no longer exists, so P9's 35 of 210 pairs cannot be replayed; these sets cover its kinds: the API contract pair, workflow files, main.py, two UI sets and a docs-only pair.",
+  "sets": {
+    "contract-api": ["backend/src/api/threads/threads.py", "backend/openapi.json", "backend/tests/api/threads/"],
+    "contract-client": ["frontend/src/types/generated/api.d.ts", "frontend/src/lib/api/threads-client.ts"],
+    "workflow-ci": [".github/workflows/test-pipeline.yml", "scripts/ci/check_heads.sh"],
+    "workflow-deploy": [".github/workflows/release-dev.yml"],
+    "main-py": ["backend/src/main.py", "backend/src/api/health/health.py"],
+    "ui-composer": ["frontend/src/components/chat/Composer.tsx", "frontend/src/components/chat/__tests__/Composer.test.tsx"],
+    "ui-sidebar": ["frontend/app/(app)/layout.tsx", "frontend/src/components/sidebar/Nav.tsx"],
+    "docs-runbook": ["docs/engineering/runbook.md"],
+    "docs-plan": ["docs/plans/2026-11-01-x.md"]
+  }
+}

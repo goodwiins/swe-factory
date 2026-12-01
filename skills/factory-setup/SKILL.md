@@ -1,0 +1,70 @@
+---
+name: factory-setup
+description: Check the swe-factory plugin's install on this Mac and list what is still missing (payload conflicts, statusLine, allow rules, Linear key, herdr watchdog). Use when the user asks whether the factory plugin is installed, sees a "swe-factory: N file(s) differ" message, or asks to set up or finish the factory on a Mac.
+---
+
+# Factory setup
+
+The swe-factory plugin ships the factory's code and installs it at the
+paths the factory's guards and rules expect: `~/.claude/factory/` (helper,
+hooks' scripts, lib, tests, docs, ui), `~/.claude/agents/factory-*.md` and
+`~/.claude/skills/{swe-factory,swe-review,nous-merge-loop}/`. A SessionStart
+hook (`scripts/factory-sync`) does the install. It never overwrites a file
+that differs from what it last installed: such a file is a **conflict**.
+
+This skill only reads and reports. It changes nothing.
+
+## 1. Payload status
+
+Find the installed plugin and run its status (read-only):
+
+```bash
+ls -d ~/.claude/plugins/cache/*/swe-factory/*/ | sort -V | tail -1
+```
+
+```bash
+/usr/bin/python3 -I <that folder>scripts/factory-sync --status
+```
+
+For each conflict, tell the user the path and the reason:
+
+- **symlink on the path**: usually `~/.claude/skills/swe-factory` or
+  `swe-review` still links into `~/claude-shared`. The owner removes the link
+  (`rm` on the link only, never `-r`) and starts a new session.
+- **changed by hand**: compare the live file with the plugin's copy
+  (`diff <live> <plugin folder>/payload/...`). If the live copy holds work
+  the repo lacks, it belongs in a PR to goodwiins/swe-factory first. If the
+  plugin's copy is right, the **owner** runs, in their own terminal:
+  `/usr/bin/python3 -I <plugin folder>scripts/factory-sync --force <path>`.
+  It backs up the replaced file under `~/.claude/factory/.plugin-sync-bak/`.
+  `--force` refuses without a terminal; never try to get around that.
+- **error** (cannot write: permissions, a folder in the file's place): tell
+  the owner the path and the reason; the other files installed anyway.
+- **orphan**: a file the plugin no longer ships that was changed by hand.
+  It is kept; the owner decides whether to delete it.
+
+## 2. Things a plugin cannot set
+
+Check each and report what is missing. Do not edit `~/.claude/settings.json`
+yourself: give the owner the exact lines.
+
+- **statusLine** (the budget gate reads the account's usage through it):
+  `"statusLine": {"type": "command", "command": "\"bash\" \"$HOME/.claude/factory/bin/statusline-tap\""}`
+  (`statusline-tap` then hands the input to `~/.claude/hooks/caveman-statusline.sh`,
+  a hard-coded path: a Mac without that script shows an empty status line.)
+- **Allow rules** in `permissions.allow`: `Bash(~/.claude/factory/bin/factory:*)`,
+  `Bash(~/.claude/factory/bin/factory-bisect:*)`,
+  `Bash(~/.claude/factory/bin/factory-related-tests:*)`.
+- **No duplicate hooks**: `~/.claude/settings.json` must no longer hold the
+  factory's own hook entries (gh-guard, linear-guard, factory-edit-check,
+  factory-related-tests, factory-owner-chat). The plugin's `hooks/hooks.json`
+  now carries them; both together run every check twice and the builder's
+  test gate twice.
+- **Linear key**: the helper reads its Linear API key from the file it
+  names (`F doctor` reports `key_file` and a mode check, never the key).
+  Never open or print that file.
+- **Watchdog** (optional): `factory-up` runs from launchd
+  (`~/Library/LaunchAgents/local.swe-factory.up.plist`) and keeps the loops
+  alive in herdr. Check with `launchctl list | grep swe-factory`.
+
+Then run `~/.claude/factory/bin/factory doctor` and report its problems.

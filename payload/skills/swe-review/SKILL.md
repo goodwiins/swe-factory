@@ -1,0 +1,571 @@
+---
+name: swe-review
+description: >
+  One pass of the SWE review loop on the NOUS RAG_system repo: run Claude Code's
+  review on every factory PR head (the merge gate), keep Linear's In Review
+  issues in step with their pull requests, send factory PRs with failed CI,
+  merge conflicts or review findings back to the factory as rework, bisect
+  develop when its Test Pipeline goes red and file the culprit PR, and report
+  what is stuck or waiting on the human. Use for "/swe-review", "review loop",
+  "check the in-review issues", "sync linear with the PRs", or when the
+  watchdog starts `/loop /swe-review`. Do NOT use for building (that is
+  /swe-factory) or merging (that is /nous-merge-loop).
+---
+
+# swe-review — In Review issues and their PRs
+
+One call is one pass. Drive it with `/loop /swe-review` in the herdr workspace
+`review`; the watchdog `~/.claude/factory/bin/factory-up` keeps it alive.
+
+The factory builds, the merge loop merges, this loop keeps the middle honest.
+It is also the factory's PR reviewer: Claude Code's built-in review replaced
+CodeRabbit on 2026-11-24, and `F evidence` lets no factory PR merge without a
+passing review on its current head. It never merges, never marks a PR ready,
+never pushes to a branch, and never edits code. Its only writes are Linear
+states, labels and comments, PR comments through `F pr-comment`, `F reopen`,
+`F escalate` and `F set` calls on parked factory jobs, the job-folder
+files named below, and `factory-bisect`'s throwaway worktree, venvs, logs and
+result history `~/.claude/factory/bisect-history.jsonl` (section 4; it
+removes the worktree and venvs itself). Every Linear comment it writes starts
+with `Review loop:`.
+
+**Owner answers.** Every session writes as the owner's account, on Linear and
+on GitHub. So the `Owner:` prefix is what separates the owner from sessions:
+an owner's answer is only a comment that starts with `Owner:`, and this loop
+never starts a comment with it. The repo is public, so on GitHub the author
+must also be the repo owner: anyone can comment on a PR. Never read answers by
+hand: `F answers <id>` applies both rules and collects only comments made
+after the question. The owner may also answer in a factory session's chat
+(`owner: <job id> <answer>`, or an AskUserQuestion carrying the marker `F
+ask-marker <job id>` prints): `F answers` on that Mac checks the answer against the session
+transcript and posts it to Linear as an `Owner:` comment, so this loop sees it
+as one. Never write under `~/.claude/factory/owner-chat/` or a transcript
+under `~/.claude/projects/` (hooks refuse it). Never use raw `gh pr
+comment`: `F pr-comment` runs the privacy scan (a hook blocks raw comments on factory PRs).
+This loop runs unattended: it never calls AskUserQuestion, and never writes
+`answers.md` itself (`F answers` does).
+
+`F` is `~/.claude/factory/bin/factory`. Job state lives in Linear (one
+attachment per job on its issue), so `F show`, `F list`, `F pr-review` and
+`F evidence` give the same answer on either Mac. The job folder is the
+`folder` field of `F show`; on a Mac that did not build the job it holds only
+`job.json` and what this loop writes there; read the job's spec, reviews and
+decision in its Linear documents (`F show` → `docs`). Repo:
+`goodwiins/NOUS-Research-Assistant`. Linear team: `Goodwiinz`.
+
+**Home Mac.** `F show` prints `"here": true` when the job's home is this Mac.
+Rework runs only there: `F reopen`, `F answers` and escalations (sections 3,
+5 and 6) act only on jobs with `"here": true`, except `F answers` for a job
+`F chat-pending` lists (section 6), which runs on any Mac. For a job homed elsewhere,
+report what it needs under "Stale" (`#<pr>: <what>; the review loop on <home>
+does it`) and leave it. Its home Mac's loop sees the same PR state.
+
+**`F` exit codes.** 0 ok. 1 refusal, CHANGES or "none". 2 usage, stale or
+malformed. 3 another session holds the job's lease: skip that job this pass.
+4 Linear unreachable or failing: end the pass and report it. 5 a concurrent
+write or GitHub unreachable: skip that job and run the same command next pass;
+never escalate it. 6 helper bug (`factory: INTERNAL ERROR` and a traceback):
+stop the pass and report the traceback under "Stale"; never retry it and never
+read it as a refusal, CHANGES or "nothing to do".
+
+**Holds.** A job with `hold` is left alone: no reopen, no review, no answers.
+Report it under "Stale" with the hold text. Never clear a hold. A session may
+set one (below); only the owner clears it.
+
+## 1. Collect
+
+- Linear `list_issues`, team `Goodwiinz`, state `In Review`. Also states
+  `In Progress` and `Todo` with label `factory-escalated` (factory work whose
+  state may have drifted, and escalated jobs whose PR may have merged or
+  closed).
+- For each issue, find its PR. A factory job's `pr` (`F list`, `F show`)
+  comes first. Otherwise search the quoted key (GitHub splits a bare GOO-452
+  into GOO and 452): `gh pr list --repo goodwiins/NOUS-Research-Assistant
+  --state all --search '"<GOO-n>"' --json number,state,isDraft,headRefName,title,body,mergedAt,updatedAt,url`,
+  and keep only PRs whose branch, title or body names the key. Several left:
+  prefer the open one, then the newest. None left: "no PR".
+
+## 2. Sync Linear with the PR
+
+| PR | Linear should be | Action |
+|---|---|---|
+| merged | Done | Set Done; comment `Review loop: merged in #<n>.` |
+| closed, not merged | Todo | Set Todo; comment `Review loop: #<n> closed without merging; back to Todo.` A factory PR whose job has `ci_refresh` with `"reopened": false` and no `ended` in `F show`, and whose `closedAt` (`gh pr view <n> --json closedAt`) is no later than 900 seconds after `ci_refresh.at` (an epoch second), was closed by `F ci-refresh` and is reopened by it, or by `F gc --apply` when that reopen failed: treat it as open. A later close is someone's own: this row as usual. |
+| open, factory job `escalated`, kind POLICY or DEFECT | Todo | Set Todo if it is In Review or In Progress. Keep every label as it is (never add or remove `factory-escalated` here). Comment once `Review loop: #<n>'s factory job is escalated; back to Todo, where the factory resumes it once the factory-escalated label is gone.` |
+| open, factory job `escalated`, kind SENSITIVE or none | (leave) | The human does that work; the factory never resumes it. |
+| open, anything else | In Review | Set In Review if it is not. |
+| none found | (leave) | Report it under "no PR". Don't change the state. |
+
+Read the job's `phase` and `kind` with `F show <id>`. A job escalated before
+`kind` was recorded: take `decision.kind` from `F show`; when that is missing
+too, the `KIND: <kind>` line of the current decision. That is the
+`## decision.md` part of the job's `decision` Linear document, its last part;
+the `## decision-<k>.md` parts before it are older, superseded decisions, so
+never take the first `KIND:` line of the document. The
+Todo row also repairs jobs escalated before the review loop set Todo, and a
+pass that died between `F escalate` and the Linear update. This row is a
+Linear write only, so it runs on either Mac.
+
+On a merged or closed PR, also remove the label `factory-escalated` if the
+issue carries it (`F gc` moves such a job to merged/closed, but never touches
+labels). Change a state only when it disagrees with the table, and comment
+once per change. Never touch Canceled or Duplicate issues.
+
+## 3. Open factory PRs: rework
+
+Read each open PR with `gh pr view <n> --repo goodwiins/NOUS-Research-Assistant
+--json statusCheckRollup,mergeable,mergeStateStatus,headRefOid`. Judge a run by
+`.status` (`COMPLETED` / `IN_PROGRESS` / `QUEUED`); only a COMPLETED run with
+conclusion `FAILURE` or `TIMED_OUT` failed. For a factory PR whose job has
+`ci_refresh` in `F show` (`F ci-refresh` closed and reopened it so its CI
+tests today's develop), judge only the newest `pull_request` run, and ignore
+a CANCELLED run: the reopen cancels the run in progress. In
+`statusCheckRollup` that means: skip every entry whose `workflowName` is
+`Test Pipeline` and whose `detailsUrl` names a run (`/actions/runs/<id>/`)
+with an id at or below `ci_refresh.run` in `F show` (the run the refresh
+replaced; run ids only grow). Key on the run id, never on a time: the
+cancelled run's `Release Gate` starts after the cancel (it `needs` every
+job and runs `if: always()`), so its `startedAt` is after `ci_refresh.at`
+and it reads `FAILURE`. Such an entry is never a failed check and never
+sends the job back. A check of the new run that has not started yet is
+not there: the CI is still running. Without `ci_refresh` this reads as
+before.
+
+A **factory PR** has a `factory/*` head branch and a job in `F list`. Act on
+it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`.
+One reopen per job per pass: once a job went back, skip its other steps until
+the next pass.
+
+1. **Commits pushed outside the factory.** If the PR head is not the job's
+   `pushed_head`, someone pushed to it outside the factory, so its reviews no
+   longer cover the head and it can never merge as is. Write `<job
+   folder>/rework-note.md` naming the new commits (the PR's commits after
+   `pushed_head`), run `F reopen <id> --to review --note <job
+   folder>/rework-note.md`, and skip its checks this pass. The factory
+   re-reviews and re-approves the new head; nothing is rebuilt.
+2. **Conflicts.** `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY`:
+   the merge loop never pushes to factory branches, so the fix comes from
+   here. Write `<job folder>/rework-note.md`: `Merge conflict with develop on
+   <short head>.`, the conflicting files (`git merge-tree --write-tree
+   origin/develop <head>` after `git fetch origin develop`; a git fetch that
+   fails on a lock: wait 5 seconds and run it once more), and the line
+   `Merge origin/develop into the job branch and resolve the conflicts.` Add
+   any failed checks from step 3 to the same note. Then `F reopen <id> --to
+   build --note <job folder>/rework-note.md`, and comment once on the PR with
+   `F pr-comment <pr> <file>`: `Conflicts with develop on <short head>. Sent
+   back to the factory as rework round <n>.`
+3. **Failed required checks.** Find the failing job's log: `gh run view
+   <run-id> --log-failed`, keep the last 80 lines of each failed step. Decide
+   whether the branch caused it: reproduce the failing test on
+   `origin/develop` only if cheap; otherwise say "cause not confirmed". Never
+   call a failure flaky or pre-existing without evidence from the base
+   branch. Skip the rework when this step or section 4 (including its develop
+   bisect) traced the failure to `origin/develop`: the branch cannot fix it,
+   so a rework only burns a round.
+   Otherwise write `<job folder>/rework-note.md`: the PR, the head SHA, each
+   failed check with its log excerpt, and your diagnosis. Then `F reopen <id>
+   --to build --note <job folder>/rework-note.md`, and comment on the PR once,
+   through a file and `F pr-comment <pr> <file>`: `CI failed on <short head>:
+   <checks>. Sent back to the factory as rework round <n>.` (`<n>` is the
+   `round` that reopen printed.)
+
+The factory loop resumes a reopened job next (rebuild, re-review, re-approve,
+push to the same PR). A rework note never quotes a line that starts with
+`Owner:`; `F pr-comment` refuses it.
+
+A factory PR that is not `pr-open`, or whose job is homed elsewhere: report
+its failed checks or conflict once under "CI failing" and leave it.
+
+**Any other PR** belongs to another session or person. Don't touch the branch.
+Comment once per head SHA on the Linear issue with the failing checks and the
+diagnosis, unless an identical comment exists.
+
+### Reopen refusals
+
+Every `F reopen` exit 1 takes exactly one of these branches:
+
+- The message names the round cap (`round cap <n> reached`) or the reworked
+  head (`went back for rework once already`): **escalate** (below), once; the
+  job leaves `pr-open`, so the next pass does not repeat it.
+- Any other message (`branch ... is gone`, `settle it by hand`, a note
+  problem): run `F set <id> "hold=review loop: reopen refused on <short head>:
+  <message>"` and report `#<pr>: reopen refused: <message>` under "Stale".
+  The hold stops every later pass from retrying it; the owner settles the job
+  and clears the hold.
+
+**Escalate** (`"here": true` only):
+
+1. Write `<job folder>/decision.md`:
+
+   ```markdown
+   ESCALATE
+   KIND: DEFECT
+   HEAD: <the PR head, full sha>
+
+   ## Why
+   <the checks, conflict or findings, and the refusal message>
+
+   ## For the human
+   <the decision you need: raise the round cap, take the fix by hand, or close the PR>
+   ```
+
+2. `F escalate <id> DEFECT`.
+3. On the Linear issue: add the label `factory-escalated`, set the state to
+   **Todo** (section 2 keeps it there), and comment `Review loop: #<pr>
+   escalated: <why>. Answer in a comment that starts with "Owner:" (or say
+   nothing, for a plain retry), then remove the factory-escalated label, or
+   answer in the factory chat: owner: <job id> <answer>; the factory resumes
+   the job.`
+4. Report it under "Needs your decision".
+
+The factory loop finds the issue in Todo once the label is gone (`F
+claimable` → `resume`), collects the answer with `F answers` and reopens the
+job.
+
+## 4. Bugs on the base branch: file them
+
+When a failure is confirmed to come from `origin/develop` itself (it fails
+there too, or the cause is in code the PR did not touch, shown with
+evidence), the PR is not at fault and its owner cannot fix it. File it so the
+factory can:
+
+1. Dedupe: Linear `list_issues`, team `Goodwiinz`, `query` = the failing test
+   or check name, any state except Canceled. If an open issue covers it, add
+   one comment with the new occurrence (PR, run link, head SHA) and stop.
+2. Otherwise create one issue: team `Goodwiinz`, project `NOUS`, state
+   Backlog, label `Bug`, plus `Security` if it is one (the factory then leaves
+   it alone, as it should). Priority: High when it fails a required check
+   (Release Gate, Unit Tests, Lint) and so can block every PR; Medium
+   otherwise.
+   - Title: `[CI] <test or check> fails on develop: <cause in a few words>`.
+   - Body, for a reader: what fails, the cause with file:line on develop, how
+     you confirmed it, which PRs it hit, and the fix you suggest. Put log
+     excerpts in a collapsible `Agent notes` section.
+   - Relate it to the Linear issues of the PRs it hit (`relatedTo`).
+3. On each affected PR, comment once with `F pr-comment <pr> <file>`:
+   `This failure comes from develop, not this branch: GOO-<n>. Re-run the
+   failed job; it should pass.`
+
+Never file an issue for a failure you could not reproduce or trace to base
+code; report it under "CI failing" with "cause not confirmed" instead.
+
+### Develop red: bisect to the culprit PR
+
+Once per pass, check whether develop itself went red. `B` is
+`~/.claude/factory/bin/factory-bisect`.
+
+1. **Detect.** Run `gh run list --repo goodwiins/NOUS-Research-Assistant
+   --branch develop --workflow "Test Pipeline" --event push --limit 30 --json
+   databaseId,status,conclusion,headSha,createdAt`. Keep only runs with
+   `status` `completed` and `conclusion` `success` or `failure` (skip
+   cancelled and skipped runs), newest `createdAt` first. Develop is red when
+   the newest kept run failed and an earlier kept run succeeded. Then:
+   - bad = the failing run's `headSha`.
+   - good = the `headSha` of the newest successful run before it.
+
+   If the newest kept run succeeded, develop is green: stop. If no success is
+   in the window, report "develop red, no green run in the last 30" under
+   "CI failing" and stop.
+2. **Dedupe before bisecting.** Use Linear `list_issues`, team `Goodwiinz`,
+   with `query` `[CI]` and the failing check name, in any state except
+   Canceled and Done. If an open `[CI]` issue already covers this failure
+   (with a culprit or "bisect inconclusive"), do not bisect again. If the bad
+   SHA is new, add one comment (`Review loop: still red at <short bad>, run
+   <url>`). Then stop. Never run `B` twice for the same bad SHA and test
+   once it has a result: the tool remembers each result caused by the code
+   (a culprit, the test passing at bad, the test failing at good, or a test
+   new since good) in `~/.claude/factory/bisect-history.jsonl` and refuses a
+   rerun (step 5). It does not remember machine failures (a failed install,
+   a timeout, the time limit, a missing program, a crash), so those may run
+   again (step 5 says when).
+3. **Failing test ids.** Run `gh run view <databaseId> --log-failed`. Bisect
+   only test failures. A lint, type-check, build or migration-guard failure
+   goes under "CI failing" with its log excerpt, without a bisect.
+   - pytest: take the node ids from the `FAILED <path>::<name>` lines.
+   - vitest: take the file and test name from the ` FAIL  <file> > <suite> >
+     <name>` lines.
+   - Take at most 5 ids per side, from the Unit Tests job first.
+4. **Bisect, one call per side**, run with Bash `run_in_background: true`. A
+   backend run builds a torch venv. `--max-total` (default 3600 s) is one
+   deadline for the whole run: the fetch, both pre-checks, every venv build
+   or install, and every bisect step. So a run takes at most about an hour,
+   plus a few seconds of cleanup; with a warm uv cache real runs took 8 s to
+   5 min. Wait for it to exit before going on.
+
+   SIGKILL gap: stop a running `B` only with SIGTERM or SIGINT (exit 143,
+   full cleanup). SIGKILL cannot be caught. After a SIGKILL the running test
+   or install keeps going until its own timeout (`--timeout`, default 600 s;
+   an install up to the deadline) or until the next `B` run starts, which
+   stops it and the orphaned `git bisect run`, then removes the worktree,
+   venvs and run folder. So after a SIGKILL, the next pass's `B` run cleans
+   up; nothing else is needed.
+   - backend: `B <good> <bad> --side backend --test "python -P -m pytest -q
+     -p no:cacheprovider -c backend/pytest.ini <node id> [<node id> ...]"`.
+     `-P` is a Python flag, so it goes before `-m`. The node ids are
+     repo-relative (`backend/tests/...::name`). The tool sets the CI Unit
+     Tests job's dummy env values itself.
+   - frontend: `B <good> <bad> --side frontend --test "corepack pnpm --dir
+     frontend exec vitest run <file> [-t '<test name>']"`
+
+   Keep stdout and stderr. On exit 0 and 1, stdout is the JSON result; every
+   other exit prints only a message on stderr. The `log` field is a local
+   file. It holds home paths, so never paste it whole into Linear: quote only
+   test output lines.
+5. **Read the exit code.**
+   - 0: a culprit. Go to step 6.
+   - 1 with `reason` starting `already bisected`: this bad SHA and test were
+     bisected before. Do not run it again and never pass `--force`. Use
+     `previous` (the stored result) for step 6 if no `[CI]` issue exists yet;
+     otherwise do nothing.
+   - 1 with `reason` starting `uv not found`: this Mac cannot build the
+     backend venv. Report it under "Stale" and file nothing.
+   - 1 with `remembered` false, `previous_attempts` 0, and a `reason` that
+     ends in `dependency install failed` or `the test timed out`, or starts
+     with `time limit reached`: a machine or budget failure, not remembered.
+     Report it under "CI failing" as "bisect retries next pass: <reason>"
+     and file nothing; the next pass runs the same `B` call again. When
+     `previous_attempts` is 1 or more, an earlier run of the same command
+     already ended without a result: treat it like the reasons below (file
+     it as inconclusive).
+   - 1, any other `reason`: no culprit. Go to step 6 and file the issue as
+     "bisect inconclusive". The reasons:
+     - `not reproducible at bad`: probably flaky or environment-only. Say
+       "cause not confirmed".
+     - `already failing at good`: the last green run may have been lucky,
+       or a test case inside an existing file is new since good.
+     - `new test since good`: the failing test did not exist at good, so
+       bisect cannot apply. `added_in` (when present) names the commit that
+       added it: name it as the likely source, not as a bisected culprit.
+     - `no single culprit`: list the `candidates`.
+     - `requirements churn`, `max steps reached` or `time limit reached`:
+       say so.
+   - 2: your arguments are wrong (bad SHAs, a test program not found, or
+     pytest exit 4 or 5 at bad, with pytest's own error line). Fix the
+     command once (exit 2 is not remembered, so the fixed command, or the
+     same one after the program is installed, runs). If it still exits 2,
+     report it under "Stale".
+   - 3: another bisect is running. Try next pass.
+   - 5 or 143: transient. Run it again next pass.
+   - 6: an internal error or a crashed bisect step. It is not remembered:
+     filing the `[CI]` issue below is what stops later passes (step 2).
+     Report the stderr tail under "Stale" and file the `[CI]` issue as
+     "bisect inconclusive: internal error". Never retry it.
+6. **File or update the `[CI]` issue**, using the rules of steps 1 and 2 of
+   this section. Develop is red, so file it even when the bisect found no
+   culprit: the rule above about failures you could not reproduce does not
+   apply to a red develop run.
+   - Title with a culprit: `[CI] <test id> fails on develop since #<pr>:
+     <cause in a few words>`.
+   - Title without one: `[CI] <test id> fails on develop: bisect
+     inconclusive: <why>`, where `<why>` is the `reason` in a few words (for
+     example "new test since good, added in #<pr>" or "not reproducible
+     locally").
+   - Body: the failing test, the good and bad SHAs with the run link, and
+     the bisect's `steps` and `skipped`. With a culprit, add `#<pr>`
+     (`subject`, short `culprit` SHA) and the cause read from the culprit's
+     diff (`git show <culprit> --stat`, then the relevant hunk) with
+     file:line. Without one, add the full `reason`, and `candidates` or
+     `added_in` when present. Put the test output lines in the `Agent notes`
+     section.
+   - Find the culprit PR's Linear issue (or, without a culprit, the
+     `added_in` PR's): the factory job whose `pr` is `<pr>` (`F list`), or
+     the PR body's `Fixes GOO-n`. Relate the `[CI]` issue to it
+     (`relatedTo`).
+   - When that PR's head branch starts with `factory/` (`gh pr view <pr>
+     --json headRefName`), it is a factory PR. Say so in the body ("Culprit
+     is factory PR #<pr> (job `<id>`)"), and add a `Review loop:` comment on
+     that job's issue linking the `[CI]` issue.
+   - List it under "Filed" in the digest.
+
+Never revert the culprit, never push, and never edit code here. The fix goes
+through the factory like any other issue.
+
+## 5. Claude Code review of factory PRs
+
+1. `F budget`, from this loop's own session (it reads only this session's
+   status-line reading). Exit 1 prints `{"go": false, "why", "wake_at"}`:
+   skip this section and report `Claude review paused: <why>` under "Stale".
+   An unreviewed PR waits; it never merges unreviewed. Exit 0 is GO even with
+   no usable reading; `reading` says why (`no session id`, `no reading from
+   this session's status line yet`, `unparsable: ...`, `older than 6 h`, a
+   full window with no `resets_at`), so mention any value other than `own` in
+   the digest.
+2. **Findings not sent back yet.** For each open factory PR whose job is
+   `pr-open`, `"here": true`, without `hold`, whose PR head equals its
+   `pr_review_changes`, and whose `pr_review` is not `waived:<that head>`:
+   a review asked for changes and no rework started (another Mac reviewed
+   it, or a pass died after the review). A job whose `pr_review` is
+   `waived:<PR head>` is skipped here and in step 3: the owner's waiver
+   stands over the CHANGES, and a reopen would wipe it. Find the findings
+   for that head:
+   - `<job folder>/pr-review-<first 9 of the head>.md`, if it exists;
+   - else, when `F show` gives `"pr_review_doc_matches": true`, the job's
+     Linear document: `F show` → `docs["pr-review"]`, Linear `get_document`
+     with its `id`.
+
+   With either, write it to `<job folder>/pr-review.md`, run `F reopen <id>
+   --to build --note <job folder>/pr-review.md`, and comment as in step 6. A
+   refusal follows "Reopen refusals" (section 3). With neither (a CHANGES
+   recorded before reviews were published to Linear, or a publish that
+   failed; `pr_review_doc_matches` is `false`): step 3 reviews that head
+   again, and `F pr-review` records it and publishes the document.
+3. Pick the open factory PRs whose job is `pr-open` and whose PR head (`gh pr
+   view <n> --repo goodwiins/NOUS-Research-Assistant --json headRefOid`) is
+   neither its `pr_review`, nor `waived:<that head>` (the owner waived the
+   review on it), nor its `pr_review_changes` (`F show <id>`): each head is
+   reviewed once. The one exception is a head that step 2 found without
+   findings (`"here": true`, no `pr-review-<sha9>.md`, `pr_review_doc_matches`
+   `false`): review it again, on the home Mac only. Skip jobs with `hold`.
+   `[needs decision]` PRs count too: the owner reads the review before
+   answering. Jobs homed on the other Mac count: the review runs from any
+   Mac. At most two per pass, oldest first.
+4. For each, `cd` into the job's worktree (it holds the PR head, so the review
+   reads the right files; on a Mac without one, `F show` has no `worktree`:
+   use a throwaway `git worktree add --detach` of the PR head under
+   `.claude/worktrees/` and remove it after), then run Claude Code's built-in
+   review: the Skill `code-review` with args `medium <pr number>`. Never pass
+   `--comment` or `--fix`: the repo is public, PR text goes only through
+   `F pr-comment`, and this loop never edits code. The review runs in the
+   background; wait for its result.
+5. Write `<job folder>/pr-review.md`:
+
+   ```markdown
+   VERDICT: PASS | CHANGES
+   HEAD: <the head sha you reviewed>
+
+   ## Findings
+   <every finding the review reports as a bug this change adds or makes
+   worse, verbatim; or None.>
+
+   ## Notes
+   <pre-existing bugs and nits, verbatim; or None.>
+   ```
+
+   CHANGES if and only if Findings is not None.
+6. `F pr-review <id>` (it also publishes the review to the Linear document
+   `Factory <id> · pr-review`):
+   - exit 0: PASS recorded. `F evidence` also needs the factory's own
+     reviews and approval on this same head; the merge loop checks both.
+   - exit 1 with `PR-REVIEW: CHANGES` (recorded, so this head is never
+     reviewed again): with `"here": true`, `F reopen <id> --to build --note
+     <job folder>/pr-review.md` (the factory fixes it, re-reviews, re-approves
+     and pushes to the same PR; the new head gets a fresh review here). Then
+     comment through a file and `F pr-comment <pr> <file>`: `Code review on
+     <short head>: <n> finding(s); sent back to the factory as rework round
+     <n>.` A refusal follows "Reopen refusals" (section 3), with the findings
+     as the `## Why`. With `"here": false`, report `#<pr>: review asked for
+     changes; the review loop on <home> sends it back` under "Stale"; step 2
+     runs there.
+   - exit 1 with `a Claude Code review already asked for changes`: another
+     pass reviewed this head; step 2 handles it.
+   - exit 1 with `the owner waived the review on <sha9>`: nothing was
+     recorded and nothing is to do; the waiver stands.
+   - On a head reviewed again for lack of findings (step 3's exception), a
+     PASS records and clears `pr_review_changes`; a CHANGES records,
+     publishes the document and is sent back as above.
+   - exit 2: the head moved or the file is malformed; review it again next
+     pass.
+
+## 6. Owner answers and screenshots
+
+**Owner answers from chat.** First run `F chat-pending`: it lists the jobs
+waiting on the owner (escalated POLICY or DEFECT, or a `[needs decision]`
+PR) that have owner answers from chat on this Mac not yet posted. For each
+job it lists, run `F answers <id>`, whatever its home: it checks each
+answer against its session transcript, posts the accepted ones to Linear as
+`Owner:` comments and takes `factory-escalated` off, so the steps below (and
+the factory loop, and the job's home Mac) see an answered question. Report
+answers it rejected (`chat.rejected`, with the reasons) under "Needs your
+decision". Exit 1: nothing waits. Exit 4: end the pass, as for any `F`
+exit 4.
+
+**Answered decisions.** For each open `[needs decision]` factory PR (job
+`pr-open`, `"here": true`, no `hold`, `decision.md` line 1 `ESCALATE`): if its
+Linear issue no longer carries `factory-escalated`, the owner may have
+answered. Run `F answers <id>`:
+
+- exit 0: it wrote `<job folder>/answers.md` (the question, with
+  decision.md's reasons under `### Why`, then every `Owner:` answer from
+  Linear and from the repo owner's PR comments, oldest first). Read it. An answer that declines the change → don't reopen; report
+  `declined, close #<pr>?` under "Needs your decision". Otherwise `F reopen
+  <id> --to approve --note <job folder>/answers.md`: pass that file itself,
+  never a copy or a summary (`F reopen` saves it as `answers-<k>.md`, which
+  the approver reads). The factory re-runs the approver with the answer; on
+  APPROVE the merge loop can merge. A refusal follows "Reopen refusals"
+  (section 3).
+  One exception, for a PR from "Rules the owner delegated" in policy.md
+  (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
+  when the answer picks an option other than the one built, asks to rework
+  the cross-model findings, or you cannot tell, run `F reopen <id> --to
+  build --note <job folder>/answers.md` instead; the factory loop rebuilds
+  it (one round past the cap, once per job).
+- exit 1 (no answer after the question): re-add the label and comment
+  `Review loop: no reply starting with "Owner:" found on #<pr> or this issue
+  after the question; still waiting. Answer in a comment that starts with
+  "Owner:", then remove the label, or answer in the factory chat: owner:
+  <job id> <answer>.`
+- exit 2 (no question on record: no recorded ask, no PR and no job creation
+  time): report `#<pr>: no question on record` under "Stale".
+- exit 4: end the pass, as for any `F` exit 4.
+- exit 5 (it wrote `answers.md`, but a concurrent write kept the record a
+  job built on a rule the owner delegated needs): no reopen this pass; the
+  next pass runs `F answers` again.
+
+A job asked before the helper recorded the ask time is counted from the PR's
+creation (else the job's): the output then carries `"asked_from":
+"fallback"`. That is fine: go on as for any exit 0 or 1.
+
+**Screenshots.** For each `pr-open` factory job whose final round ran the
+`ui` lens and whose `screenshots` is unset: run `F sheets <id>`. If it prints
+sheets, upload them to the job's Linear issue and set `screenshots` exactly
+as step 6.4 of the swe-factory skill says (`prepare_file_upload`,
+`F put-upload`, one comment, `F set <id> screenshots=<n>`), except that the
+comment starts `Review loop: screenshots for #<pr>`. If there are no pairs,
+report the PR under "Stale" as `needs screenshots (take them, or waive from
+your terminal: F set <id> screenshots=waived)`. Only the owner waives, and a
+waiver covers the PR head it was given on; `F` refuses waivers from any
+Claude session.
+
+**Verifier screenshots.** For each `pr-open` factory job whose
+`verify_shots` is unset: run `F sheets <id> --verify`. If it prints sheets,
+upload them and set `verify_shots` exactly as step 6.4 of the swe-factory
+skill says (`prepare_file_upload`, `F put-upload`, one comment,
+`F set <id> verify_shots=<n>`), except that the comment starts `Review loop:
+verifier screenshots for #<pr> (base on the left, head on the right):`. Exit
+1 or no sheets: nothing to do, and `verify_shots` stays unset; these pairs
+are not a gate.
+
+## 7. Report what waits
+
+Write `~/.claude/factory/review-digest.md` (overwrite each pass) and print it:
+
+```markdown
+# Review digest <date time>
+## Needs your decision
+<factory PRs titled [needs decision] or whose job decision is ESCALATE: PR, issue, job id, one line from "For the human"; answer with an `Owner:` comment on the issue, or in the factory chat: `owner: <job id> <answer>`>
+<each pr-open job whose verify_runs.<round>.verdict is INCONCLUSIVE and whose verify_ok is not waived:<PR head>: "#<pr>: not reproduced (<reason>); waive from your terminal (F set <id> verify_ok=waived), or answer with steps">
+<each pr-open job whose verify_runs.<round> is a PASS with flags holding diff-finding and whose verify_ok is not waived:<PR head>: "#<pr>: verifier diff-finding; read round-<N>/review-verify.md, then waive from your terminal (F set <id> verify_ok=waived) or send it back">
+## CI failing
+<PR, checks or conflict, what this pass did about it>
+## Filed
+<base-branch bugs filed or updated this pass: GOO-n, title; for a develop
+bisect also the culprit PR ("factory PR" when it is one), or "bisect
+inconclusive: <why>">
+## Stale
+<open PRs not updated for 48h, drafts older than 3 days, issues with no PR,
+held jobs, refused reopens, work waiting on the other Mac, helper errors;
+jobs parked as waiting (`blocked` with `waits_on` in `F show`) for over 24 h,
+each as `<id> waits on <holder> since <time>; wake it on <home> with
+/swe-factory resume <id>`>
+## Synced
+<state changes made this pass>
+```
+
+Send a push notification (`PushNotification`, if available) only when this
+pass found something new: a new CI failure, or a new escalation. Don't repeat
+yesterday's list.
+
+## Pacing
+
+Pass `/swe-review` back verbatim. Wake in 1800 seconds. If a factory job was
+just sent back as rework, still 1800: the factory loop does the work.

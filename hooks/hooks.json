@@ -1,0 +1,108 @@
+{
+  "description": "SWE factory: payload sync, PR/Linear write guards, builder test gates",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/factory/bin/gh-guard\"; [ -f \"$f\" ] || f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; /usr/bin/python3 -I \"$f\"",
+            "timeout": 10,
+            "statusMessage": "Checking factory PR write"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"$HOME/.claude/factory/bin/gh-guard\"; [ -f \"$f\" ] || f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\"",
+            "timeout": 10,
+            "statusMessage": "Checking owner-chat and transcript write"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__claude_ai_Linear__(save_comment|save_diff_comment|submit_diff_review|update_diff|merge_diff)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/factory/bin/linear-guard\"; [ -f \"$f\" ] || f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/linear-guard\"; /usr/bin/python3 -I \"$f\"",
+            "timeout": 10,
+            "statusMessage": "Checking Linear write"
+          }
+        ]
+      },
+      {
+        "matcher": "SubagentHandback",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*|*':factory-builder\"'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-related-tests\"; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
+            "timeout": 900,
+            "statusMessage": "Running the factory job's related tests and lint before the hand-back"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *'/.claude/worktrees/factory-'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-edit-check\"; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
+            "timeout": 150
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *[Oo][Ww][Nn][Ee][Rr]*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || true; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*|*':factory-builder\"'*) ;; *'\"agent_type\"'*) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-related-tests\"; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
+            "timeout": 900,
+            "statusMessage": "Running the factory job's related tests and lint"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *[Oo][Ww][Nn][Ee][Rr]*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || true; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/factory-sync\" --session-start",
+            "timeout": 60,
+            "statusMessage": "Installing the swe-factory payload"
+          }
+        ]
+      }
+    ]
+  }
+}
