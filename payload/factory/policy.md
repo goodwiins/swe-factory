@@ -370,7 +370,10 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
 - **The round cap.** At the cap with CHANGES, `F cap` decides instead of a
   DEFECT park. When the numbered findings in the round's CHANGES reviews are
   fewer than in the previous round (counting only the lenses both rounds
-  ran, and at least one), the job gets one more round, once per job.
+  ran, and at least one), the job gets one more round, once per job, unless
+  the round is not converging: every finding of it is in a file no earlier
+  round's findings named, so the fixes keep uncovering new defects. Such a
+  round escalates at the cap instead of running one more.
   Otherwise, when only the cross-model lens (`xmodel`) asks for changes and
   every other lens passes on the head, the dissent is recorded and the
   approver judges it: a finding it holds real is a DEFECT; otherwise it

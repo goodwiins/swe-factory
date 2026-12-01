@@ -579,7 +579,7 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 |---|---|
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7) |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
 
@@ -590,7 +590,16 @@ SendMessage to builder-<id>:
 Round <N> review is in <folder>/round-<N>/. Address every finding in each
 VERDICT: CHANGES file (review-xmodel.md included), re-run validation, and
 rewrite build.md for round <N+1>. Answer each finding: fixed, or why not.
+The same findings as one list, deduplicated across lenses:
+<the output of `F findings <id> <N>`, verbatim>
 ```
+
+`F findings <id> <N>` (read-only) merges findings that two lenses made on
+the same file within three lines, keeps every lens that saw each one, and
+marks each `new` or with the round that first named its file. Paste its
+output into the message, so the builder fixes each defect once and answers
+it once. The review files stay the record; a finding the list marks
+`unplaced` has no path:line, so read it there.
 
 When the resumed builder returns, run the same gate as in step 3 before
 `F commit`: `~/.claude/factory/bin/factory-related-tests --check <id>`, in
@@ -607,7 +616,7 @@ does not reset it.
 
 If the builder can't be resumed (new session, agent gone), write
 `<folder>/rework-<N+1>.md` that names the round folder and lists each
-CHANGES finding verbatim, `F set <id> phase=build round=<N+1>`, and spawn a
+CHANGES finding verbatim (then `F findings <id> <N>`'s list), `F set <id> phase=build round=<N+1>`, and spawn a
 fresh `factory-builder` with the step-3 prompt. Take the findings only from
 the round's `review-*.md` files. In every mode, never list a `shadow-*.md`
 file (`shadow-verify.md` and any later one) or a shadow `VERIFY:` line in
@@ -1227,6 +1236,9 @@ Unattended differences from the steps above:
   their own terminal). `F slot` answers whether this session may wake,
   start or resume a job now; `F doctor` and `F stats` have a `parallel`
   block when the mode is not `off`.
+- `F findings <id> <N>`: the round's CHANGES findings as one deduplicated
+  list for the builder, each marked new or with the round that first named
+  its file. Read-only.
 - `F cap <id> <N>`: at the round cap, extend once, record a cross-model
   dissent, or escalate (step 4, Rework).
 - `F stats`: per lens, how many reviews passed or asked for changes, how many

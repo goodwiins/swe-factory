@@ -122,6 +122,11 @@ Commands:
                                   round, once, when findings fell), dissent (only
                                   xmodel CHANGES: approver asks the owner), or
                                   exit 1 escalate
+                                  (no extension when not converging: every finding
+                                  is in a file no earlier round named)
+  findings <job> <round>          the round's CHANGES findings as one list,
+                                  deduplicated across lenses, each marked new or
+                                  with the round that first named its file
   commit <job> [-m MSG]           commit the builder's changes (MSG defaults to
                                   build.md line 2 COMMIT:)
   preflight <job>                 pre-push privacy + conflict gate
@@ -1122,7 +1127,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -5437,6 +5442,98 @@ def count_findings(job: str, rnd: int, lenses: list[str]) -> int | None:
     return n
 
 
+# The first `path:line` of a finding (an optional backtick before it).
+FINDING_LOC = re.compile(r"`?([\w@+-]*(?:[./][\w@+-]+)+):(\d+)")
+
+
+def finding_start(lens: str) -> re.Pattern:
+    """Where a finding starts under `## Findings`: count_findings' pattern."""
+    return re.compile(r"^\d+[.)][ \t]+\S" if lens in ("ui", "ux")
+                      else r"^\d+[.)][ \t]+(?=.*(?:\S:\d|\[P\d\]))\S")
+
+
+def round_findings(job: str, rnd: int, lenses: list[str] | None = None) -> list[dict] | None:
+    """Every finding under `## Findings` of round <rnd>'s CHANGES reviews
+    (all lenses, or only `lenses`): {lens, file, line, text}, file and line
+    from the item's first `path:line` (None without one). None when the
+    round has no review folder."""
+    folder = JOBS / job / f"round-{rnd}"
+    if not folder.is_dir():
+        return None
+    out = []
+    for f in sorted(folder.glob("review-*.md")):
+        lens = f.stem[len("review-"):]
+        if (lenses is not None and lens not in lenses) or review_header(f)[0] != "VERDICT: CHANGES":
+            continue
+        start, items = finding_start(lens), []
+        for ln in (section(f.read_text(), "Findings") or "").splitlines():
+            if start.match(ln):
+                items.append([ln])
+            elif items:
+                items[-1].append(ln)
+        for it in items:
+            m = FINDING_LOC.search(it[0])
+            out.append({"lens": lens, "file": m.group(1) if m else None,
+                        "line": int(m.group(2)) if m else None,
+                        "text": re.sub(r"^\d+[.)][ \t]+", "", "\n".join(it).strip())})
+    return out
+
+
+def earlier_files(job: str, rnd: int) -> set[str]:
+    """The files any finding of rounds 1..rnd-1 named, every lens."""
+    seen: set[str] = set()
+    for r in range(1, rnd):
+        seen |= {f["file"] for f in round_findings(job, r) or [] if f["file"]}
+    return seen
+
+
+def dedupe_findings(found: list[dict], span: int = 3) -> list[dict]:
+    """One entry per defect across lenses: findings on one file within
+    `span` lines of each other merge (two lenses that name one bug), keeping
+    every lens that saw it. Findings without a path:line stay apart."""
+    out: list[dict] = []
+    for f in found:
+        for g in out:
+            if (f["file"] and g["file"] == f["file"]
+                    and abs((g["line"] or 0) - (f["line"] or 0)) <= span):
+                g["lenses"].append(f["lens"])
+                g["also"].append(f)
+                break
+        else:
+            out.append(dict(f, lenses=[f["lens"]], also=[]))
+    return out
+
+
+def cmd_findings(job: str, rnd: str) -> None:
+    """F findings <job> <round>: the round's CHANGES findings as one list for
+    the builder, deduplicated across lenses, each marked new (its file was
+    in no earlier round's findings) or with the earlier round that named the
+    file. Read-only."""
+    if not rnd.isdigit():
+        die("findings <job> <round>: the round is a number")
+    n = int(rnd)
+    found = round_findings(job, n)
+    if found is None:
+        die(f"no round-{n} folder for job {job}", 2)
+    merged = dedupe_findings(found)
+    first_seen: dict[str, int] = {}
+    for r in range(1, n):
+        for f in round_findings(job, r) or []:
+            if f["file"]:
+                first_seen.setdefault(f["file"], r)
+    new = [g for g in merged if g["file"] and g["file"] not in first_seen]
+    print(f"FINDINGS: {len(merged)} distinct ({len(found)} across the lenses); "
+          f"new files: {len(new)}")
+    for i, g in enumerate(merged, 1):
+        where = f"{g['file']}:{g['line']}" if g["file"] else "(no path:line)"
+        age = ("new" if g in new else f"file seen in round {first_seen[g['file']]}"
+               if g["file"] else "unplaced")
+        body = g["text"].replace("\n", "\n   ")
+        print(f"{i}. [{', '.join(g['lenses'])}; {age}] {where}\n   {body}")
+        for o in g["also"]:
+            print(f"   also ({o['lens']}): {o['text'].splitlines()[0]}")
+
+
 def cmd_cap(job: str, rnd: str) -> None:
     """At the round cap with CHANGES (owner decision 2026-11-29, policy.md
     "Rules the owner delegated"): what happens instead of a DEFECT park.
@@ -5468,11 +5565,17 @@ def cmd_cap(job: str, rnd: str) -> None:
     both = [lens for lens, _, _ in rows if lens in prev_lenses]
     now, prev = count_findings(job, n, both), count_findings(job, n - 1, both)
     held = ((d.get("xmodel_dissent") or {}).get(str(n)) or {}).get("head") == head(d)
+    # Not converging: every placed finding of this round is in a file no
+    # earlier round's findings named. Fixes are uncovering new defects, not
+    # closing old ones, so one more round only finds more: escalate now.
+    placed = [f["file"] for f in round_findings(job, n, changes) or [] if f["file"]]
+    seen = earlier_files(job, n)
+    diverging = bool(placed) and n > 1 and not (set(placed) & seen)
     take_lease(d)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
     # `## Findings`) never reads as a fall.
-    if (not d.get("cap_extended") and not held and prev is not None and now is not None
-            and 1 <= now < prev):
+    if (not d.get("cap_extended") and not held and not diverging and prev is not None
+            and now is not None and 1 <= now < prev):
         d["cap_extended"] = {"round": n, "from": cap, "findings": [prev, now], "at": stamp()}
         d["max_rounds"] = cap + 1
         save(d)
@@ -5488,6 +5591,8 @@ def cmd_cap(job: str, rnd: str) -> None:
                           "findings": d["xmodel_dissent"][str(n)].get("findings")}))
         return
     why = ("the one extra round is used" if d.get("cap_extended") else
+           f"not converging: every finding of round {n} is in a file no earlier round named "
+           f"({', '.join(sorted(set(placed)))})" if diverging else
            f"the findings did not fall ({prev} then {now})" if prev is not None else
            "no earlier round to compare")
     print(json.dumps({"action": "escalate", "why": why, "changes": changes}))
@@ -16766,7 +16871,7 @@ def cmd_doctor() -> None:
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "decisions", "files", "lenses",
-    "head", "diffbase", "xreview", "verdicts", "cap", "commit", "preflight", "push",
+    "head", "diffbase", "xreview", "verdicts", "findings", "cap", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
     "pr-review", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
@@ -16845,6 +16950,7 @@ def dispatch(a: list) -> None:
     elif c == "xreview" and len(rest) == 2: cmd_xreview(*rest)
     elif c == "verdicts" and len(rest) == 2: cmd_verdicts(*rest)
     elif c == "cap" and len(rest) == 2: cmd_cap(*rest)
+    elif c == "findings" and len(rest) == 2: cmd_findings(*rest)
     elif c == "commit" and rest: cmd_commit(rest[0], rest[1:])
     elif c == "preflight" and rest: cmd_preflight(rest[0])
     elif c == "push" and rest: cmd_push(rest[0])

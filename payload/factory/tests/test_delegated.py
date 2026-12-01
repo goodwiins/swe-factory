@@ -590,3 +590,53 @@ def test_a_standing_rule_in_decisions_needed_still_asks(jobs, capsys):
     call(F.cmd_decisions, "j")
     out = json.loads(capsys.readouterr().out)
     assert out["needed"] and not out.get("provisional")
+
+
+# ------------------------------------------- convergence and F findings --
+
+def write_review(jobs, rnd, lens, items, verdict="CHANGES", jid="j"):
+    folder = jobs / jid / f"round-{rnd}"
+    folder.mkdir(exist_ok=True)
+    body = "".join(f"{i}. {t}\n" for i, t in enumerate(items, 1)) or "None.\n"
+    (folder / f"review-{lens}.md").write_text(
+        f"VERDICT: {verdict}\nHEAD: {H}\nBASE: {B}\n\n## Findings\n{body}\n## Notes\n1. not a finding\n")
+
+
+def test_cap_escalates_when_the_round_is_not_converging(jobs, monkeypatch, capsys):
+    """Findings fell, but every one of round 3 is in a file no earlier round
+    named: the fixes uncover new defects, so no extra round (GOO-815 ran to
+    round 7 that way)."""
+    cap_job(jobs, monkeypatch)
+    write_review(jobs, 1, "code", ["`a.py:3` x", "`a.py:40` y", "`b.py:1` z"])
+    write_review(jobs, 2, "code", ["`b.py:9` z again", "`a.py:7` x again"])
+    write_review(jobs, 3, "code", ["`c.py:5` brand new"])
+    for r in (1, 2, 3):
+        write_review(jobs, r, "security", [], "PASS")
+        write_review(jobs, r, "xmodel", [], "PASS")
+    assert call(F.cmd_cap, "j", "3") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "escalate" and out["why"].startswith("not converging") and "c.py" in out["why"]
+    assert F.load("j")["max_rounds"] == 3 and not F.load("j").get("cap_extended")
+    # one finding still on a file seen before: converging, the extension stands
+    write_review(jobs, 3, "code", ["`c.py:5` brand new", "`b.py:9` z still"])
+    write_review(jobs, 2, "code", ["`b.py:9` z again", "`a.py:7` x again", "`a.py:9` w"])
+    assert call(F.cmd_cap, "j", "3") == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "extend"
+
+
+def test_findings_is_one_deduplicated_list_marked_new_or_seen(jobs, capsys):
+    make_job(jobs, "j", phase="review", round=2)
+    write_review(jobs, 1, "code", ["`a.py:3` old bug"])
+    write_review(jobs, 2, "code", ["`a.py:10` off by one\n   Fix: use <=", "`b.py:4` leak"])
+    write_review(jobs, 2, "xmodel", ["a.py:12 [P1] the same off by one", "no location [P1] vague"])
+    write_review(jobs, 2, "security", ["`z.py:1` would count"], verdict="PASS")
+    assert call(F.cmd_findings, "j", "2") == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0] == "FINDINGS: 3 distinct (4 across the lenses); new files: 1"
+    assert "1. [code, xmodel; file seen in round 1] a.py:10" in out
+    assert "   also (xmodel): a.py:12 [P1] the same off by one" in out
+    assert "[code; new] b.py:4" in out and "[xmodel; unplaced] (no path:line)" in out
+    assert "Fix: use <=" in out and "z.py" not in out  # a PASS review adds nothing
+    assert "findings" in F.RO_COMMANDS and "findings" in F.JOB_COMMANDS
+    assert call(F.cmd_findings, "j", "9") == 2
