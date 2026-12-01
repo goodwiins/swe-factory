@@ -94,8 +94,9 @@ Linear is not optional: it is both the factory's **job state** and its
 - **State.** Each job's phase, round, PR, heads, verdicts, decision, hold and
   lease live in one attachment on the job's Linear issue. Gates fail closed
   when Linear is unreachable; the factory never works from a stale copy.
-- **Knowledge.** For each job the helper mirrors up to five Linear documents
-  on the issue (`Factory <id> · spec|build|reviews|decision|verify`), and the
+- **Knowledge.** For each job the helper mirrors Linear documents on the
+  issue (`Factory <id> · spec|build|reviews|decision|verify`, and `pr-review`
+  once the PR is reviewed), and the
   skills post every escalation, owner question and answer as issue comments.
   That is where you, and the other Mac, read why a job did what it did.
 
@@ -129,8 +130,10 @@ A plugin cannot edit these; add them by hand:
 
 - **statusLine**, which feeds the usage gate:
   `"statusLine": {"type": "command", "command": "\"bash\" \"$HOME/.claude/factory/bin/statusline-tap\""}`.
-  The desktop app shows no status line, so start jobs from a CLI `claude`
-  session (GOO-842).
+  `statusline-tap` then hands its input to
+  `~/.claude/hooks/caveman-statusline.sh`; without that script the status line
+  is empty. The Claude desktop app has no status line, so start jobs from a CLI
+  `claude` session (Linear GOO-842).
 - **Allow rules** in `permissions.allow`:
   `Bash(~/.claude/factory/bin/factory:*)`,
   `Bash(~/.claude/factory/bin/factory-bisect:*)`,
@@ -144,8 +147,10 @@ A plugin cannot edit these; add them by hand:
 ~/.claude/factory/bin/factory doctor
 ```
 
-It reports what is still missing, the Linear key file and its mode among
-them.
+It checks the host, the Linear key file and its mode, a Linear ping, the
+verifier's tools, owner answers from chat and the parallel mode. It does not
+check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
+`/swe-factory:factory-setup` covers those.
 
 ### 5. Watchdog (optional)
 
@@ -163,8 +168,6 @@ This repo is a Claude Code plugin and its own marketplace (private: run
 claude plugin marketplace add goodwiins/swe-factory
 claude plugin install swe-factory@swe-factory
 ```
-
-Or in one step: `/plugin install swe-factory --marketplace goodwiins/swe-factory`.
 
 The factory's guards, allow rules and docs name fixed paths under `~/.claude`,
 so the plugin does not run code from its versioned cache folder. Its
