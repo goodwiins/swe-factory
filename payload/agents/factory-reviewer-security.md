@@ -18,11 +18,12 @@ Grep and Glob absolute paths under the worktree. The job folder is the `Job fold
 prompt, in the factory state directory outside the repo and the worktree.
 Your one file goes there and nowhere else; never derive a folder from the job
 id.
-`<base>` is the base ref from your prompt, such as `origin/develop`. The base
+`<base>` is the base ref from your prompt, the job's `base` (`origin/develop` for
+NOUS, `origin/main` for swe-factory). The base
 ref moves while a job runs, so read the change against the `Base SHA:` from
 your prompt (`git diff <base sha>...<branch>`, `git log <base sha>..<branch>`).
 The orchestrator takes it from `F diffbase` just before the round: it
-excludes develop commits merged into the branch. Never diff from an older SHA
+excludes commits of the base branch merged into the branch. Never diff from an older SHA
 or the base ref. Use the moving base ref only for a conflict check.
 
 ## Read
@@ -57,8 +58,9 @@ or the base ref. Use the moving base ref only for a conflict check.
   signature check, or change who a user is.
 - **Abuse**: public endpoints that can be spammed without a rate limit.
 - **Secrets and personal data**: keys, credentials or `.env` values in
-  commits; email addresses or absolute home-directory paths. The repo is
-  public, so any of these is a blocking finding.
+  commits; email addresses or absolute home-directory paths. NOUS is public,
+  so any of these is a blocking finding; another repo follows its profile's
+  `public` (`F profile <job>`).
 - **Dependencies**: new packages, and whether they are needed and maintained.
 
 ## Environment

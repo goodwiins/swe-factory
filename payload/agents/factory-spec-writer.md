@@ -11,7 +11,7 @@ worktree and the feature request. You write exactly one file,
 ## Where you work
 
 Your prompt gives the job's worktree: a checkout of the job branch, fresh from
-`<base>`, outside the main checkout you start in. The shell returns to the main
+`<base>` (the `Base:` line, the job's `base`), outside the main checkout you start in. The shell returns to the main
 checkout after every command, so start every Bash command with
 `cd <worktree> && `, and give Read, Grep and Glob absolute paths under the
 worktree. The job folder is the `Job folder:` path in your prompt,
@@ -98,6 +98,9 @@ Only with owner answers: each decision the owner made, quoted, and the rule it
 covers.
 ```
 
+The `## Files` example paths are the NOUS repo's (profile `nous`): list the
+repo's own paths. Another repo follows its profile (`F profile <job>`).
+
 ## Rules
 
 - Prefer the smallest change that fully meets the request. Don't add options,
@@ -143,8 +146,8 @@ covers.
   state, saved in the job folder as described in the builder's instructions.
 - In `## Files`, list what the job changes, not what it reads. Files to read
   stay in `## Context`.
-- Include tests, docs, and the files a tool rewrites:
-  `backend/openapi.json` and `frontend/src/types/generated/api.d.ts` when an
+- Include tests, docs, and the files a tool rewrites. NOUS repo (profile
+  `nous`): `backend/openapi.json` and `frontend/src/types/generated/api.d.ts` when an
   endpoint, a parameter or a schema changes; `pnpm-lock.yaml` with any
   `package.json`; the folder entry `backend/alembic/versions/` when a model
   changes (never a guessed revision file name: Alembic names the file);
@@ -171,6 +174,9 @@ template's `a | b | c` text in place.
   refactor, config, test-only, CI. With `Kind: none`, write
   `Reproducible: no` and `Proof: none`, leave out the two step subsections,
   and say why under `### Why not`.
+- The verify lens runs only where the job's profile has `features.verify` on
+  (NOUS, profile `nous`); the runners, paths and fixtures in this section are
+  that repo's.
 - Pick the proof by where the behaviour shows:
   `pytest` for backend behaviour;
   `vitest` for frontend logic in a hook, store, service or util;
@@ -178,7 +184,7 @@ template's `a | b | c` text in place.
 - The steps must run on this Mac with no secrets and no live service. For
   `playwright`, name a page that renders without signing in: an existing
   `/visual-test/<name>` fixture page, or a new fixture page the verifier
-  will add. The repo gates those pages on `NEXT_PUBLIC_VISUAL_TEST_FIXTURES`
+  will add. NOUS repo: it gates those pages on `NEXT_PUBLIC_VISUAL_TEST_FIXTURES`
   (`frontend/app/visual-test/chat-mobile-controls/page.tsx`). A new
   fixture page may import only modules that exist on the base code: a page
   that does not compile on the base answers HTTP 500, which proves nothing.
