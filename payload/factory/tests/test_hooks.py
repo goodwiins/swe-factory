@@ -115,7 +115,52 @@ sys.exit(rc)
 
 
 @pytest.fixture
-def ewt(root):
+def fake_tools(tmp_path, monkeypatch):
+    """Stage test-only hooks for the fake executables and their control environment."""
+    d = tmp_path / "fake-hooks"
+    d.mkdir()
+    edit = d / EDIT.name
+    source = EDIT.read_text()
+    fake_boundary = """
+# Fixture commands depend on synthetic environment flags and log paths.
+def sandbox_available():
+    return True
+
+def fixture_run_worktree(self, cmd, root, cwd, timeout, *, reads=(),
+                         merge_stderr=False, git_only=False, node=False):
+    env = dict(os.environ)
+    if os.path.basename(cmd[0]) in ("eslint", "vitest"):
+        env["CI"] = "1"
+        env["PATH"] = "/opt/homebrew/opt/node@24/bin:" + env.get("PATH", "")
+    if "backend/pytest.ini" in cmd:
+        env["ENVIRONMENT"] = "testing"
+    if git_only:
+        cmd = ["git", *cmd[1:]]
+    return self.run(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr)
+
+Procs.run_worktree = fixture_run_worktree
+
+def pinned(procs, uvx, tool, version, root, deadline, extra=(), **kwargs):
+    withs = [arg for dependency in extra for arg in ("--with", dependency)]
+    prefix = [uvx, "--offline", "--from", f"{tool}=={version}", *withs, tool]
+    flag = "--version-number" if tool == "isort" else "--version"
+    rc, _, err = procs.run(prefix + [flag], root, min(PROBE_OFFLINE, max(0.5, left(deadline))))
+    if rc == 0:
+        return prefix, ""
+    if procs.dir and os.path.basename(procs.path).startswith("edit-check"):
+        return None, f"{tool}=={version} not in the uv cache"
+    return None, f"{tool}=={version} unavailable ({err.strip()})"
+"""
+    marker = 'if __name__ == "__main__":'
+    edit.write_text(source.replace(marker, fake_boundary + "\n" + marker))
+    related = d / RELATED.name
+    shutil.copy(RELATED, related)
+    monkeypatch.setitem(globals(), "EDIT", edit)
+    monkeypatch.setitem(globals(), "RELATED", related)
+
+
+@pytest.fixture
+def ewt(root, fake_tools):
     """A factory worktree (no git needed for the edit check) + fake uvx."""
     wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
     (wt / "backend" / "src").mkdir(parents=True)
@@ -204,7 +249,6 @@ def test_edit_unavailable_tool_never_blocks_and_never_downloads(ewt):
     r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
     assert r.returncode == 0
     assert "ruff==0.15.15 not in the uv cache" in r.stderr and "not blocking" in r.stderr
-    assert "online download skipped" in r.stderr
     calls = [json.loads(ln) for ln in ewt["log"].read_text().splitlines()]
     assert len(calls) == 3 and all("--offline" in c for c in calls)  # probes only, no download
 
@@ -325,7 +369,8 @@ def test_eslint_in_neither_node_modules_is_silent(ewt):
 
 def _real_tools_available() -> bool:
     try:
-        return all(subprocess.run(["uvx", "--offline", "--from", spec, tool, flag], capture_output=True,
+        uvx = os.environ.get("FACTORY_UVX", "uvx")
+        return all(subprocess.run([uvx, "--offline", "--from", spec, tool, flag], capture_output=True,
                                   timeout=30).returncode == 0
                    for spec, tool, flag in (("ruff==0.15.15", "ruff", "--version"),
                                             ("black==26.5.1", "black", "--version"),
@@ -409,7 +454,7 @@ Base SHA: def"""
 
 
 @pytest.fixture
-def job(root):
+def job(root, fake_tools):
     home = root / "home"
     folder = home / "jobs" / JOB
     folder.mkdir(parents=True)
@@ -726,10 +771,9 @@ def hook_command(event: str, needle: str) -> dict:
     raise AssertionError(f"no {event} hook with {needle}")
 
 
-def test_settings_keep_existing_hooks_and_add_ours():
-    settings = json.loads(SETTINGS.read_text())
-    pre = json.dumps(settings["hooks"]["PreToolUse"])
-    assert "gh-guard" in pre and "linear-guard" in pre and "rtk hook claude" in pre
+def test_settings_register_guards_and_builder_hooks():
+    assert hook_command("PreToolUse", "gh-guard")["matcher"] == "Bash"
+    assert hook_command("PreToolUse", "linear-guard")["matcher"].startswith("mcp__claude_ai_Linear__")
     e = hook_command("PostToolUse", "factory-edit-check")
     assert e["matcher"] == "Edit|Write|MultiEdit" and e["timeout"] >= 125
     s = hook_command("SubagentStop", "factory-related-tests")
@@ -741,7 +785,7 @@ def fake_home(root):
     home = root / "fakehome"
     (home / ".claude" / "factory" / "bin").mkdir(parents=True)
     for name in ("factory-edit-check", "factory-related-tests"):
-        os.symlink(BIN / name, home / ".claude" / "factory" / "bin" / name)
+        os.symlink(EDIT.parent / name, home / ".claude" / "factory" / "bin" / name)
     return home
 
 
@@ -876,7 +920,7 @@ def test_related_lint_clean_and_unavailable_lines(job):
     line = report(job).splitlines()[1]
     assert line.startswith("LINT: SKIPPED black==26.5.1 unavailable")
     ulog = [json.loads(ln) for ln in job["ulog"].read_text().splitlines()]
-    assert any("--offline" not in c for c in ulog)  # the stop hook may download a missing pin
+    assert all("--offline" in c for c in ulog)
 
 
 def test_related_lint_eslint_only_app_and_src(job):
@@ -1362,11 +1406,11 @@ def test_procs_run_keeps_partial_output_when_pipe_held(ewt):
 # =============================================================== fix round 4 (live test)
 
 
-def run_check(*args, env: dict, timeout=60):
+def run_check(*args, env: dict, timeout=60, cwd=None):
     full = dict(os.environ)
     full.update(env)
     return subprocess.run([PY39, "-I", str(RELATED), *args], capture_output=True, text=True,
-                          env=full, timeout=timeout, stdin=subprocess.DEVNULL)
+                          env=full, cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL)
 
 
 def marker(j) -> Path:
@@ -1444,6 +1488,20 @@ def test_check_usage_and_bad_jobs(job):
 
 
 # ---- --check: runs the same checks, without any block
+
+
+def test_check_staged_runs_fresh_and_requires_the_commit_worktree(job):
+    change_foo(job)
+    git(job["wt"], "add", "backend/src/services/foo.py")
+    assert run_check("--check", JOB, env=job["env"]).returncode == 0
+    env = dict(job["env"], FAKE_PYTEST_RC="1")
+    reused = run_check("--check", JOB, env=env)
+    assert reused.returncode == 0 and "reused" in reused.stdout
+    wrong = run_check("--check-staged", JOB, env=env, cwd=job["root"])
+    assert wrong.returncode == 2 and "differs from job.json" in wrong.stderr
+    fresh = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert fresh.returncode == 1 and "RELATED: RED" in fresh.stdout
+    assert "How: ran the checks" in fresh.stdout and pytest_calls(job) == 2
 
 
 def test_check_green_red_and_no_block_state(job):
@@ -1741,11 +1799,10 @@ def test_handback_finds_nested_transcript_and_ignores_others(job):
     assert r.stdout == "" and pytest_calls(job) == n
 
 
-def test_settings_handback_hook_and_allow_rule(job, fake_home):
+def test_settings_handback_hook_runs_only_for_builder(job, fake_home):
     h = hook_command("PreToolUse", "factory-related-tests")
     assert h["matcher"] == "SubagentHandback" and h["timeout"] == 900
     settings = json.loads(SETTINGS.read_text())
-    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in settings["permissions"]["allow"]
     pre = json.dumps(settings["hooks"]["PreToolUse"])
     assert "gh-guard" in pre and "linear-guard" in pre  # existing groups kept
     change_foo(job)
@@ -1803,7 +1860,7 @@ def test_related_deleted_unmapped_file_is_not_no_changes(job):
     mod = load("frt_r5_del", RELATED)
 
     class Plain:  # git without process groups or a watchdog tied to pytest
-        def run(self, cmd, cwd, timeout, env=None, merge_stderr=False):
+        def run_worktree(self, cmd, root, cwd, timeout, **kwargs):
             r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
             return r.returncode, r.stdout, r.stderr
 
@@ -1993,8 +2050,8 @@ class ScriptedGit:
         self.answers = answers
         self.calls = []
 
-    def run(self, cmd, cwd, timeout, env=None, merge_stderr=False):
-        sub = cmd[3]  # git -c core.quotepath=off <sub> ...
+    def run_worktree(self, cmd, root, cwd, timeout, **kwargs):
+        sub = cmd[5]  # git -c core.quotepath=off -c core.fsmonitor=false <sub> ...
         self.calls.append(sub)
         rc, out = self.answers[sub]
         return rc, out, ("fatal: boom" if rc not in (0, 1) else "")
@@ -2003,7 +2060,7 @@ class ScriptedGit:
 class PlainProcs:
     """PROCS stand-in: real commands, no process groups or watchdog."""
 
-    def run(self, cmd, cwd, timeout, env=None, merge_stderr=False):
+    def run_worktree(self, cmd, root, cwd, timeout, **kwargs):
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout, r.stderr
 
@@ -2506,21 +2563,14 @@ def test_changed_files_total_counts_deletions(job):
     assert "Changed files: 2 (frontend sources 0; deleted 1)" in report(job)
 
 
-def test_settings_allow_the_check_in_both_spellings_and_no_per_job_interpreter():
-    """Auto mode drops per-job interpreter and wildcard-path allow rules
-    (debug log: `Ignoring dangerous permission ... (bypasses classifier)`),
-    and a `~/` rule matches only the `~/` spelling; the check rule survives."""
-    settings = json.loads(SETTINGS.read_text())
-    allow = settings["permissions"]["allow"]
-    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in allow
-    assert f"Bash({Path.home()}/.claude/factory/bin/factory-related-tests --check *)" in allow
-    assert not [r for r in allow if "/venvs/" in r or "node_modules/.bin" in r]
-    auto = settings["autoMode"]["allow"]
-    assert auto[0] == "$defaults"
-    (entry,) = [a for a in auto if a.startswith("Factory Builder Test Reruns:")]
-    for s in ("-P -m pytest", "vitest", "eslint --flag v10_config_lookup_from_file", "python -c", "node -e",
-              "--basetemp", "chained"):
-        assert s in entry, s
+def test_setup_documents_a_scoped_builder_check_allow_rule():
+    setup = SETTINGS.parent / "skills" / "factory-setup" / "SKILL.md"
+    guide = setup.read_text()
+    rules = re.findall(r"`(Bash\([^\n`]+\))`", guide)
+    assert "`permissions.allow`" in guide
+    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in rules
+    assert not any("/venvs/" in rule or "node_modules/.bin" in rule for rule in rules)
+    assert "`~/.claude/factory/bin/factory-related-tests --check <job-id>`" in BUILDER_MD.read_text()
 
 
 BUILDER_MD = SETTINGS.parent / "agents" / "factory-builder.md"
@@ -2545,3 +2595,90 @@ def test_builder_guidance_matches_the_deny_reason():
               "`--check` (which runs from the worktree root, like the hooks) is the result of record"):
         assert s in flat, s
     assert "do not retry it in another form" not in flat
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
+def test_edit_eslint_runs_inside_builder_sandbox(root):
+    outside = root / "outside"
+    outside.write_text("synthetic secret")
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    rel = wt / "frontend" / "src" / "sample.ts"
+    rel.parent.mkdir(parents=True)
+    rel.write_text("export const ok = true\n")
+    # A configured operator runtime is readable, but its neighboring files are not.
+    node = root / "toolchain" / "bin" / "node"
+    node.parent.mkdir(parents=True)
+    node.write_text('#!/bin/sh\nexec python3 "$@"\n')
+    node.chmod(0o755)
+    eslint = write_exe(wt / "node_modules" / ".bin" / "eslint", f"""
+import errno, json, os, pathlib, socket
+outside = pathlib.Path({str(outside)!r})
+assert not os.environ.get("FACTORY_TEST_CREDENTIAL")
+try:
+    outside.read_text()
+except PermissionError:
+    pass
+else:
+    raise AssertionError("read the operator fixture")
+try:
+    socket.socket().bind(("127.0.0.1", 0))
+except OSError as e:
+    assert e.errno in (errno.EPERM, errno.EACCES)
+else:
+    raise AssertionError("opened a listener")
+pathlib.Path("ran-eslint").write_text("yes")
+print(json.dumps([{{"filePath": str(pathlib.Path("src/sample.ts").resolve()),
+                   "messages": [{{"severity": 2, "message": "sandboxed finding", "ruleId": "fixture"}}]}}]))
+""")
+    eslint.write_text(eslint.read_text().replace(f"#!{PY39}", "#!/usr/bin/env node", 1))
+    result = run_hook(EDIT, edit_payload(rel), {"FACTORY_TEST_CREDENTIAL": "synthetic credential",
+                                             "FACTORY_NODE_BIN": str(node.parent)})
+    assert result.returncode == 2, result.stderr
+    assert "sandboxed finding" in result.stderr
+    assert (wt / "frontend" / "ran-eslint").read_text() == "yes"
+
+
+def test_builder_worktree_runner_refuses_unsupported_host(root, monkeypatch):
+    edit = load("factory_edit_sandbox", EDIT)
+    monkeypatch.setattr(edit, "sandbox_available", lambda: False)
+    proc = edit.Procs(None, "test")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("would have spawned a worktree command without the sandbox")
+
+    monkeypatch.setattr(proc, "run", unexpected)
+    assert proc.run_worktree(["/usr/bin/true"], str(root), str(root), 1) == (
+        None, "", edit.SANDBOX_UNAVAILABLE)
+
+
+@pytest.mark.parametrize(("selected", "expected"), [
+    ("/Library/Developer/CommandLineTools", "/Library/Developer/CommandLineTools"),
+    ("/Applications/Xcode_16.4.app/Contents/Developer", "/Applications/Xcode_16.4.app/Contents/Developer"),
+    ("/Users/operator/private/Developer", None),
+])
+def test_builder_sandbox_limits_selected_developer_directory(monkeypatch, selected, expected):
+    edit = load("factory_edit_xcode", EDIT)
+    monkeypatch.setattr(os.path, "realpath", lambda path: path)
+
+    def xcode_select(argv, **kwargs):
+        assert argv == ["/usr/bin/xcode-select", "--print-path"]
+        assert kwargs["cwd"] == "/" and kwargs["env"] == {"PATH": "/usr/bin:/bin"}
+        return subprocess.CompletedProcess(argv, 0, selected + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", xcode_select)
+    assert edit.developer_directory() == expected
+
+
+
+def test_builder_sandbox_selects_direct_tools_from_xcode(monkeypatch):
+    edit = load("factory_edit_xcode_tools", EDIT)
+    developer = "/Applications/Xcode_16.4.app/Contents/Developer"
+    git = developer + "/usr/bin/git"
+    monkeypatch.setattr(os.path, "realpath", lambda path: path)
+    monkeypatch.setattr(os, "access", lambda path, mode: path == git and mode == os.X_OK)
+    env = edit.builder_env("/tmp/fixture")
+    argv, paths = edit.developer_runtime(env, ["/usr/bin/git", "rev-parse", "HEAD"], developer)
+    assert argv == [git, "rev-parse", "HEAD"]
+    assert paths == ("/Applications/Xcode_16.4.app",)
+    assert env["PATH"].split(":").index(developer + "/usr/bin") < env["PATH"].split(":").index("/usr/bin")

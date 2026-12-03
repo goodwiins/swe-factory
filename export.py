@@ -198,8 +198,12 @@ def factory_hooks(settings: Path) -> str:
     s = json.loads(settings.read_text())
     out = {"hooks": {}}
     for event, groups in (s.get("hooks") or {}).items():
-        keep = [g for g in groups
-                if any(FACTORY_BIN in (h.get("command") or "") for h in g.get("hooks", []))]
+        keep = []
+        for group in groups:
+            hooks = [hook for hook in group.get("hooks", [])
+                     if FACTORY_BIN in (hook.get("command") or "")]
+            if hooks:
+                keep.append(dict(group, hooks=hooks))
         if keep:
             out["hooks"][event] = keep
     line = s.get("statusLine")

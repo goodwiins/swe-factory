@@ -122,7 +122,10 @@ cp ~/factory-cutover-<ts>/settings.json ~/.claude/settings.json
 tar -C ~/.claude -xzf ~/factory-cutover-<ts>/code.tgz
 # The sync wrote real folders where the links were: remove them first,
 # or ln -s would create the link inside them.
-rm -rf ~/.claude/skills/swe-factory ~/.claude/skills/swe-review
+rollback_skills=$(mktemp -d "$HOME/factory-rollback-skills.XXXXXX") || exit 1
+for skill in swe-factory swe-review; do
+  mv "$HOME/.claude/skills/$skill" "$rollback_skills/$skill" || exit 1
+done
 ln -s ~/claude-shared/skills/swe-factory ~/.claude/skills/swe-factory
 ln -s ~/claude-shared/skills/swe-review ~/.claude/skills/swe-review
 rm -f ~/.claude/factory/.plugin-sync.json ~/.claude/factory/.plugin-sync.lock

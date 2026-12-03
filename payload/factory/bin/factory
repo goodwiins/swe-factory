@@ -288,8 +288,10 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 HOME = Path.home()
@@ -1108,9 +1110,11 @@ def git_net_timed(*args: str, cwd: Path | None = None) -> str:
     return res.stdout.strip()
 
 
-def gh(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+def gh(*args: str, timeout: float | None = None, input: str | None = None) -> subprocess.CompletedProcess:
     # Without a timeout the call is today's; the parallel reads pass one.
     kw = {"timeout": timeout} if timeout else {}
+    if input is not None:
+        kw.update(input=input, encoding="utf-8")
     return subprocess.run(["gh", *args], capture_output=True, text=True, **kw)
 
 
@@ -2098,75 +2102,159 @@ def load(job: str) -> dict:
     return d
 
 
-def project_local(d: dict) -> None:
-    """On the job's home Mac, copy what the local files decide into the shared
-    document: each recorded round's review verdicts and the decision line."""
-    if d.get("home") != host():
-        return
-    folder = JOBS / d["id"]
-    verdicts = d.setdefault("verdicts", {})
-    for rnd, lenses in (d.get("lenses_round") or {}).items():
-        row = {}
-        for lens in lenses:
-            f = folder / f"round-{rnd}" / f"review-{lens}.md"
-            if f.exists():
-                v, h, b = review_header(f)
-                row[lens] = {"verdict": v.removeprefix("VERDICT: "), "head": h, "base": b}
-        if row:
-            verdicts[rnd] = row
-    dec = folder / "decision.md"
-    # Without decision.md the shared decision stays: a Mac that just adopted
-    # the job lacks its files, and reopen clears the decision itself.
-    if dec.exists():
-        lines = dec.read_text().splitlines() + ["", ""]
-        m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip())
-        d["decision"] = {"verdict": lines[0].strip(), "kind": m.group(1).upper() if m else None,
-                         "round": d.get("round"), "head": decision_head(lines)}
-
-
 DOC_MAX = 200_000  # characters per Linear document
 
 
-def doc_bodies(job: str) -> dict[str, str]:
-    """The job's working files, grouped into up to five Linear documents."""
-    folder = JOBS / job
+def _artifact_job_fd(job: str) -> int:
+    if Path(job).name != job:
+        raise ValueError("expected a single job directory name")
+    return _dir_chain(JOBS, [job])
 
-    def files(*globs: str) -> list[Path]:
-        seen: list[Path] = []
-        for g in globs:
-            for f in sorted(folder.glob(g), key=lambda p: [int(x) if x.isdigit() else x
-                                                            for x in re.split(r"(\d+)", str(p))]):
-                if f.is_file() and f not in seen:
-                    seen.append(f)
-        return seen
+
+def _artifact_text(dir_fd: int, name: str) -> str | None:
+    """Read a bounded UTF-8 prefix of a regular artifact with one hard link."""
+    if not name or "/" in name or name in (".", ".."):
+        return None
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return None
+            with os.fdopen(fd, "rb", buffering=0, closefd=False) as f:
+                raw = f.read(4 * DOC_MAX)  # a UTF-8 character occupies at most four bytes
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+    return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _artifact_round_fd(job_fd: int, name: str) -> int:
+    if "/" in name or not name.startswith("round-"):
+        raise ValueError("expected a single round directory name")
+    return os.open(name, _DIR_FLAGS, dir_fd=job_fd)
+
+
+def project_local(d: dict) -> None:
+    """On the home Mac, copy local review verdicts and the decision into the
+    shared state."""
+    if d.get("home") != host():
+        return
+    try:
+        fd = _artifact_job_fd(d["id"])
+    except (OSError, ValueError):
+        return
+    try:
+        verdicts = d.setdefault("verdicts", {})
+        for rnd, lenses in (d.get("lenses_round") or {}).items():
+            try:
+                round_fd = _artifact_round_fd(fd, f"round-{rnd}")
+            except (OSError, ValueError):
+                continue
+            row = {}
+            try:
+                for lens in lenses:
+                    text = _artifact_text(round_fd, f"review-{lens}.md")
+                    if text is not None:
+                        v, h, b = _review_header_lines(text.splitlines())
+                        row[lens] = {"verdict": v.removeprefix("VERDICT: "), "head": h, "base": b}
+            finally:
+                os.close(round_fd)
+            if row:
+                verdicts[rnd] = row
+        decision = _artifact_text(fd, "decision.md")
+        # A Mac that just adopted the job lacks its files, and reopen clears
+        # the decision itself.
+        if decision is not None:
+            lines = decision.splitlines() + ["", ""]
+            m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip())
+            d["decision"] = {"verdict": lines[0].strip(), "kind": m.group(1).upper() if m else None,
+                             "round": d.get("round"), "head": decision_head(lines)}
+    finally:
+        os.close(fd)
+
+
+def doc_bodies(job: str, *, require_spec: bool = False) -> dict[str, str]:
+    """The job's working files, grouped into up to five Linear documents."""
+    try:
+        fd = _artifact_job_fd(job)
+    except (OSError, ValueError):
+        return {}
+
+    def ordered_names(dir_fd: int) -> list[str]:
+        return sorted(os.listdir(dir_fd), key=lambda name: [
+            int(part) if part.isascii() and part.isdigit() else part
+            for part in re.split(r"([0-9]+)", name)
+        ])
 
     groups = {
-        "spec": files("spec.md", "provisional.md", "answers-*.md", "answers.md"),
-        "build": files("build.md", "rework-*.md", "rework-note.md"),
-        "reviews": [f for f in files("round-*/review-*.md", "pr-review-*.md")
-                    if f.name != "review-verify.md"],
-        "decision": files("decision-*.md", "decision.md"),
-        "verify": files("round-*/review-verify.md", "round-*/shadow-verify.md"),
+        "spec": ("spec.md", "provisional.md", "answers-*.md", "answers.md"),
+        "build": ("build.md", "rework-*.md", "rework-note.md"),
+        "reviews": ("pr-review-*.md",),
+        "decision": ("decision-*.md", "decision.md"),
     }
-    out = {}
-    for kind, fs in groups.items():
-        if kind == "verify" and fs:
-            # Whole older rounds are left out first, and the document says so
-            # (section 6.7): the review file is the portable evidence.
-            parts = [f"## {f.relative_to(folder)}\n\n{f.read_text(errors='replace').strip()}\n"
-                     for f in fs]
-            dropped = []
-            while len(parts) > 1 and len("\n---\n\n".join(parts)) + 200 > DOC_MAX:
-                dropped.append(str(fs[len(dropped)].relative_to(folder)))
-                parts.pop(0)
-            head_line = (f"Left out to stay under the size limit, oldest first: "
-                         f"{', '.join(dropped)}.\n\n" if dropped else "")
-            out[kind] = (head_line + "\n---\n\n".join(parts))[:DOC_MAX]
-            continue
-        if fs:
-            parts = [f"## {f.relative_to(folder)}\n\n{f.read_text(errors='replace').strip()}\n"
-                     for f in fs]
-            out[kind] = "\n---\n\n".join(parts)[:DOC_MAX]
+    parts: dict[str, list[str]] = {kind: [] for kind in (*groups, "verify")}
+    lengths = dict.fromkeys(parts, 0)
+    dropped = []
+
+    def add(kind: str, label: str, text: str | None) -> None:
+        if text is None:
+            return
+        part = f"## {label}\n\n{text.strip()}\n"
+        if kind == "verify":
+            parts[kind].append(part[:DOC_MAX])
+            lengths[kind] += min(len(part), DOC_MAX) + 6
+            # Leave out older evidence first and keep whole recent rounds
+            # where possible (section 6.7).
+            while len(parts[kind]) > 1 and lengths[kind] - 6 + 200 > DOC_MAX:
+                first = parts[kind].pop(0)
+                dropped.append(first.split("\n", 1)[0].removeprefix("## "))
+                lengths[kind] -= len(first) + 6
+        else:
+            remaining = DOC_MAX - lengths[kind]
+            parts[kind].append(part[:remaining])
+            lengths[kind] += min(remaining, len(part) + 6)
+
+    try:
+        spec = _artifact_text(fd, "spec.md")
+        if require_spec and spec is None:
+            return {}  # this Mac lacks the job's files; keep the existing documents
+        names = ordered_names(fd)
+        for round_name in names:
+            if not fnmatchcase(round_name, "round-*"):
+                continue
+            try:
+                round_fd = _artifact_round_fd(fd, round_name)
+            except (OSError, ValueError):
+                continue
+            try:
+                for name in ordered_names(round_fd):
+                    if name == "review-verify.md" or name == "shadow-verify.md":
+                        continue
+                    if fnmatchcase(name, "review-*.md") and lengths["reviews"] < DOC_MAX:
+                        add("reviews", f"{round_name}/{name}", _artifact_text(round_fd, name))
+                for name in ("review-verify.md", "shadow-verify.md"):
+                    add("verify", f"{round_name}/{name}", _artifact_text(round_fd, name))
+            except OSError:
+                continue
+            finally:
+                os.close(round_fd)
+        for kind, patterns in groups.items():
+            matching = dict.fromkeys(name for pattern in patterns for name in names
+                                     if fnmatchcase(name, pattern))
+            for name in matching:
+                if lengths[kind] == DOC_MAX:
+                    break
+                add(kind, name, spec if name == "spec.md" else _artifact_text(fd, name))
+    except OSError:
+        return {}
+    finally:
+        os.close(fd)
+    out = {kind: "\n---\n\n".join(body)[:DOC_MAX] for kind, body in parts.items() if body}
+    if dropped:
+        notice = f"Left out to stay under the size limit, oldest first: {', '.join(dropped)}.\n\n"
+        out["verify"] = (notice + out["verify"])[:DOC_MAX]
     return out
 
 
@@ -2174,12 +2262,13 @@ def publish_docs(d: dict) -> None:
     """On the job's home Mac, mirror its working files into Linear documents on
     the issue, so either Mac and the owner can read spec, build notes, reviews
     and decisions. Only changed groups are sent. A failure warns, never blocks."""
-    if d.get("home") != host() or not d.get("linear") or not (JOBS / d["id"]).is_dir():
+    if d.get("home") != host() or not d.get("linear"):
         return
-    if not (JOBS / d["id"] / "spec.md").exists():
-        return  # this Mac lacks the job's files: never replace a document with less
+    bodies = doc_bodies(d["id"], require_spec=True)
+    if not bodies:
+        return
     docs = d.setdefault("docs", {})
-    for kind, body in doc_bodies(d["id"]).items():
+    for kind, body in bodies.items():
         sha = hashlib.sha1(body.encode()).hexdigest()
         cur = docs.get(kind) or {}
         if cur.get("sha") == sha:
@@ -2192,21 +2281,27 @@ def publish_docs(d: dict) -> None:
         docs[kind] = {"id": res["id"], "url": res.get("url"), "sha": sha}
 
 
-def save(data: dict) -> None:
+def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
     """Write the shared document with emulated compare-and-set: refuse when
     Linear changed since this command read it, then read back after SETTLE and
     make sure our write is the one that stuck."""
     ro_refuse(f"Linear job state of {data.get('id')} (save)")
     if data.get("phase") not in ACTIVE:
         data["lease"] = None  # parked and finished jobs belong to no session
-    project_local(data)
-    publish_docs(data)
-    doc = {k: v for k, v in data.items() if k not in LOCAL_FIELDS}
     try:
         cur = STORE.get(data["id"])
         if cur is not None and cur.get("rev", 0) != data.get("rev", 0):
             die(f"job {data['id']} changed in Linear since this command read it "
                 f"(rev {cur.get('rev')} by {cur.get('updated_by')}); run the command again", 5)
+        # Linear document mutations and state writes are separate calls.
+        # Refuse known-stale input before touching either one.
+        if pr_review is not None:
+            head, review = pr_review
+            safe_write(JOBS, f"{data['id']}/pr-review-{head[:9]}.md", review)
+            publish_pr_review(data, head, review)
+        project_local(data)
+        publish_docs(data)
+        doc = {k: v for k, v in data.items() if k not in LOCAL_FIELDS}
         token = os.urandom(8).hex()
         doc.update(schema=SCHEMA, rev=data.get("rev", 0) + 1, updated_by=host(),
                    updated_at=now(), write_token=token)
@@ -5599,7 +5694,11 @@ def cmd_diffbase(job: str) -> None:
 # -------------------------------------------------------------- reviews --
 
 def review_header(path: Path) -> tuple[str, str, str]:
-    lines = (path.read_text().splitlines() if path.exists() else []) + ["", "", ""]
+    return _review_header_lines(path.read_text().splitlines() if path.exists() else [])
+
+
+def _review_header_lines(lines: list[str]) -> tuple[str, str, str]:
+    lines = lines[:3] + ["", "", ""]
     return (lines[0].strip(), lines[1].strip().removeprefix("HEAD:").strip(),
             lines[2].strip().removeprefix("BASE:").strip())
 
@@ -11564,7 +11663,6 @@ def agent_text(text: str, limit: int) -> str:
     `<email>`, and the text is cut to `limit` characters with a notice. The
     cut never splits one of these marks."""
     text = CONTROL_CHARS.sub("", ANSI.sub("", text.replace("\r\n", "\n").replace("\r", "\n")))
-    text = scrub_shapes(scrub_secrets(text))
     for root, mark in ((VENVS, "<venv>"), (VERIFY_PRIV, "<priv>")):
         for form in sorted(_path_forms(root), key=len, reverse=True):
             text = re.sub(re.escape(form) + r"/[^/\s\"'<>:`]+", mark, text)
@@ -11572,6 +11670,7 @@ def agent_text(text: str, limit: int) -> str:
         text = text.replace(form, "<HOME>")
     text = re.sub(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+(?=/)", "<HOME>", text)
     text = re.sub(r"-Users-[A-Za-z0-9._]+-", "-<HOME>-", text)
+    text = scrub_shapes(scrub_secrets(text))
     if len(OWNER_NAME) >= 5:
         text = re.sub(re.escape(OWNER_NAME), "<owner>", text, flags=re.I)
     text = SESSION_TEXT.sub("<session>", text)
@@ -12337,29 +12436,56 @@ def scan_diff(diff: str, where: str, me: str = "", skip: set | None = None) -> l
 
 
 def scan_pr_body(job: str, d: dict | None = None) -> list[str]:
+    return checked_pr_body(job, d)[1]
+
+
+def checked_pr_body(job: str, d: dict | None) -> tuple[str, list[str]]:
     """Privacy and secrets in pr-body.md. With the job `d`: when its round
     recorded the verify lens, the body must also hold the helper's
     verification line (section 6.6)."""
     body = JOBS / job / "pr-body.md"
-    if not body.exists():
-        return ["pr-body.md missing: write it first"]
-    text = body.read_text()
-    return (scan(text, "pr-body.md", provenance_ok=True) + secrets(text, "pr-body.md")
-            + (verify_pr_line_problems(d, text) if d is not None else [])
-            + ci_skip_problems(text, "pr-body.md"))
+    try:
+        text = body.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return "", ["pr-body.md missing: write it first"]
+    except (OSError, UnicodeError):
+        return "", ["pr-body.md must be readable UTF-8"]
+    return text, (scan(text, "pr-body.md", provenance_ok=True) + secrets(text, "pr-body.md")
+                  + (verify_pr_line_problems(d, text) if d is not None else [])
+                  + ci_skip_problems(text, "pr-body.md"))
+
+
+def run_gitleaks(*args: str, text: str | None = None, wt: Path | None = None,
+                 trusted_base: str | None = None) -> subprocess.CompletedProcess:
+    """Use gitleaks' built-in rules. Git scans honor the base commit's
+    fingerprint exceptions. The private directory keeps the job's config and
+    ignore file out of scanner discovery."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GITLEAKS_")}
+    env["GITLEAKS_CONFIG_TOML"] = "[extend]\nuseDefault = true\n"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    with tempfile.TemporaryDirectory(prefix="factory-gitleaks-") as folder:
+        if wt is not None:
+            env["GIT_DIR"] = git("rev-parse", "--absolute-git-dir", cwd=wt)
+            env["GIT_WORK_TREE"] = str(wt.resolve())
+            if trusted_base is not None:
+                exceptions = git("--no-replace-objects", "show", f"{trusted_base}:.gitleaksignore",
+                                 cwd=wt, check=False)
+                if exceptions:
+                    (Path(folder) / ".gitleaksignore").write_text(exceptions + "\n", encoding="utf-8")
+        return subprocess.run(
+            ["gitleaks", *args, "--no-banner", "--redact", "--ignore-gitleaks-allow"],
+            cwd=folder, env=env, input=text, capture_output=True, encoding="utf-8",
+            errors="replace", timeout=60)
 
 
 def secrets(text: str, where: str) -> list[str]:
     """Credentials in text bound for the public repo, by `gitleaks stdin`.
     Fails closed: without a working gitleaks nothing is published."""
-    exe = shutil.which("gitleaks")
-    if not exe:
+    if not shutil.which("gitleaks"):
         return [f"gitleaks is not installed: cannot check {where} for secrets"]
     try:
-        res = subprocess.run([exe, "stdin", "--no-banner", "--redact", "--exit-code", "3",
-                              "--log-level", "error", "--report-format", "json",
-                              "--report-path", "-"], input=text, capture_output=True,
-                             text=True, errors="replace", timeout=60)
+        res = run_gitleaks("stdin", "--exit-code", "3", "--log-level", "error",
+                           "--report-format", "json", "--report-path", "-", text=text)
     except (OSError, subprocess.TimeoutExpired) as e:
         return [f"gitleaks failed on {where}: {e}"]
     if res.returncode == 0:
@@ -12400,23 +12526,26 @@ def refuse(label: str, bad: list[str]) -> None:
     sys.exit(1)
 
 
-def cmd_preflight(job: str, content_only: bool = False) -> None:
+def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | None = None,
+                  expected_remote: str | None = None) -> None:
     """content_only: only what GitHub shows (commits, messages, diff,
     secrets, pr-body.md). `push` uses it to record a push that landed: the
     worktree's state and develop's moves since cannot undo that push."""
     d = load(job)
     wt = job_worktree(d)
+    current = approved_head if approved_head is not None else head(d)
     fails = []
     git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
+    base = git("rev-parse", d["base"], cwd=wt)
     if not content_only:
         if git("branch", "--show-current", cwd=wt) != d["branch"]:
             fails.append("worktree is not on the job branch")
         if git("status", "--porcelain", cwd=wt):
             fails.append("worktree has uncommitted changes")
-        rng = f"{d['base']}..{d['branch']}"
-        if not git("log", "--oneline", rng, cwd=wt):
+        rng = f"{base}..{current}"
+        if not git("--no-replace-objects", "log", "--oneline", rng, cwd=wt):
             fails.append("branch has no commits over base")
-        mt = subprocess.run(["git", "merge-tree", "--write-tree", d["base"], d["branch"]],
+        mt = subprocess.run(["git", "--no-replace-objects", "merge-tree", "--write-tree", base, current],
                             cwd=wt, capture_output=True, text=True)
         if mt.returncode != 0:
             fails.append("merge-tree reports conflicts with " + d["base"])
@@ -12425,35 +12554,46 @@ def cmd_preflight(job: str, content_only: bool = False) -> None:
     # Commits someone else pushed there are public already. When GitHub has
     # this head already (a push that landed but was never recorded), scan
     # from the factory's last recorded push instead, or nothing would be.
-    since = d["base"]
-    remote = remote_head(d)
+    since = base
+    remote = remote_head(d) if approved_head is None else expected_remote
     if remote:
         git("fetch", "origin", f"+refs/heads/{d['branch']}:refs/remotes/origin/{d['branch']}",
             "--quiet", cwd=wt, net=True)
-        since = f"origin/{d['branch']}"
-        if remote == head(d) and d.get("pushed_head") != remote:
+        since = remote
+        if approved_head is not None and not is_ancestor(remote, current, wt):
+            fails.append("approved head does not descend from the last remote head")
+        if remote == current and d.get("pushed_head") != remote:
             ph = d.get("pushed_head")
-            since = ph if ph and is_ancestor(ph, remote, wt) else d["base"]
+            since = ph if ph and is_ancestor(ph, remote, wt) else base
     me = git("config", "user.email", check=False).lower()
     # Commits reachable from develop (a conflict rework merges it) are
     # develop's, public already, and never job content.
-    rng = [f"{since}..{d['branch']}", f"^{d['base']}"]
+    rng = [f"{since}..{current}", f"^{base}"]
     # Every commit's added lines, not only the net change: `git push` publishes
     # each commit, so a file added and removed again is public too. The net
     # diff also covers what a merge commit resolved; lines it has only because
     # develop was merged in are dropped. --text: binary files too.
-    fails += scan_diff(git("log", "-p", "--text", "--format=", *rng, cwd=wt), "commits", me)
+    patch_flags = ("--text", "--no-ext-diff", "--no-textconv")
+    history_flags = (*patch_flags, "--diff-merges=remerge")
+    fails += scan_diff(git("--no-replace-objects", "log", "-p", *history_flags, "--format=", *rng, cwd=wt), "commits", me)
     dev = {(p, t) for p, _n, t in added_with_lines(
-        git("diff", "--text", f"{since}...{d['base']}", cwd=wt))}
-    fails += scan_diff(git("diff", "--text", f"{since}...{d['branch']}", cwd=wt), "diff", me,
+        git("--no-replace-objects", "diff", *patch_flags, f"{since}...{base}", cwd=wt))}
+    fails += scan_diff(git("--no-replace-objects", "diff", *patch_flags, f"{since}...{current}", cwd=wt), "diff", me,
                        skip=dev)
-    fails += scan(git("log", "--format=%B", *rng, cwd=wt), "commit messages", me=me)
+    messages = git("--no-replace-objects", "log", "--format=%B", *rng, cwd=wt)
+    fails += scan(messages, "commit messages", me=me)
+    if messages:
+        fails += secrets(messages, "commit messages")
 
-    gl = subprocess.run(["gitleaks", "git", "--no-banner", "--redact",
-                         f"--log-opts={' '.join(rng)}", "."], cwd=wt,
-                        capture_output=True, text=True)
-    if gl.returncode != 0:
-        fails.append("gitleaks: " + (gl.stdout + gl.stderr).strip().splitlines()[-1][:200])
+    try:
+        gl = run_gitleaks("git", f"--log-opts={' '.join((*history_flags, *rng))}",
+                          ".", wt=wt, trusted_base=base)
+    except (OSError, subprocess.TimeoutExpired):
+        fails.append("gitleaks could not scan the commits")
+    else:
+        if gl.returncode != 0:
+            detail = ((gl.stdout + gl.stderr).strip().splitlines() or ["no output"])[-1][:200]
+            fails.append(f"gitleaks (exit {gl.returncode}): {detail}")
     fails += scan_pr_body(job, d)
 
     if fails:
@@ -12461,7 +12601,7 @@ def cmd_preflight(job: str, content_only: bool = False) -> None:
         for f in dict.fromkeys(fails):
             print(f"- {f}")
         sys.exit(1)
-    print(f"PREFLIGHT: PASS head={head(d)}")
+    print(f"PREFLIGHT: PASS head={current}")
 
 
 SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_[a-z0-9]+|credentials[^/]*)$")
@@ -12470,23 +12610,28 @@ SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_[a-z0-9]+
 UNMERGED = ("DD", "AU", "UD", "UA", "DU", "AA", "UU")  # git status codes of a conflict
 
 
-def staged_secrets(wt: Path, only: set | None) -> bool:
+def staged_secrets(wt: Path, only: set | None, trusted_base: str | None = None) -> bool:
     """Does gitleaks find a secret in the staged changes? `only`: during a
     merge, the paths the merge result changes over the merged commit; a
     finding in any other path is develop's, public already. Fails closed."""
-    gl = subprocess.run(["gitleaks", "git", "--pre-commit", "--staged", "--no-banner",
-                         "--redact", "--exit-code", "3", "--log-level", "error",
-                         "--report-format", "json", "--report-path", "-", "."],
-                        cwd=wt, capture_output=True, text=True)
+    try:
+        gl = run_gitleaks("git", "--pre-commit", "--staged", "--exit-code", "3",
+                          "--log-level", "error", "--report-format", "json", "--report-path", "-",
+                          ".", wt=wt, trusted_base=trusted_base)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
     if gl.returncode == 0:
         return False
     if gl.returncode != 3 or only is None:
         return True
     try:
         found = json.loads(gl.stdout)
-        return any(x.get("File") in only for x in found) or not found
-    except (ValueError, AttributeError, TypeError):
+    except ValueError:
         return True
+    if not isinstance(found, list) or not found:
+        return True
+    return any(not isinstance(hit, dict) or not isinstance(hit.get("File"), str)
+               or not hit["File"] or hit["File"] in only for hit in found)
 
 
 def check_message(msg: str) -> list[str]:
@@ -12494,6 +12639,32 @@ def check_message(msg: str) -> list[str]:
     if not msg or "\n" in msg.strip() or len(msg) > 100:
         bad.append("message must be one line, 1-100 chars")
     return bad + scan(msg, "message")
+
+
+def check_commit_tests(job: str, wt: Path) -> None:
+    """Run related tests with the worktree matching the index."""
+    def snapshot() -> tuple[str, str, str]:
+        status = _git_run(["-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
+                           "--untracked-files=all", "--no-renames", "--ignore-submodules=none"],
+                          wt, errors="replace")
+        if status.returncode:
+            refuse("COMMIT", ["could not check that the worktree matches the index"])
+        if any(entry.startswith("??") or entry[1] != " " for entry in status.stdout.split("\0") if entry):
+            refuse("COMMIT", ["the worktree has changes outside the index; review the changes and retry"])
+        return (git("write-tree", cwd=wt), git("rev-parse", "HEAD", cwd=wt),
+                git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt, check=False))
+
+    before = snapshot()
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", str(BIN / "factory-related-tests"), "--check-staged", job],
+            cwd=wt, env={**os.environ, "FACTORY_HOME": str(FACTORY)})
+    except OSError as err:
+        refuse("COMMIT", [f"could not start related tests: {err.strerror or err}"])
+    if result.returncode:
+        refuse("COMMIT", [f"related tests failed (exit {result.returncode}); see related-tests.md"])
+    if snapshot() != before:
+        refuse("COMMIT", ["the worktree or index changed during related tests; review the changes and retry"])
 
 
 def cmd_commit(job: str, argv: list[str]) -> None:
@@ -12598,10 +12769,11 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     if bad:
         unstage()
         refuse("COMMIT", bad)
-    if staged_secrets(wt, mine):
+    if staged_secrets(wt, mine, trusted_base=d.get("base_sha")):
         unstage()
         print("COMMIT: REFUSED\n- gitleaks found a secret in the staged changes")
         sys.exit(1)
+    check_commit_tests(job, wt)
     git("commit", "--quiet", "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")
@@ -12618,18 +12790,20 @@ def remote_head(d: dict) -> str | None:
 
 
 def is_ancestor(a: str, b: str, wt: Path) -> bool:
-    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=wt,
+    return subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", a, b], cwd=wt,
                           capture_output=True, env=ro_call_env(wt)).returncode == 0
 
 
-def approval_problems(d: dict) -> list[str]:
+def approval_problems(d: dict, current: str | None = None, verdict: str | None = None) -> list[str]:
     """Why the branch may not be published yet. A push needs this round's
     approver decision (APPROVE, or ESCALATE / KIND: POLICY for a [needs
     decision] draft PR) made on the current head (`HEAD: <sha>` in its first
     six lines), the required lenses, and every lens PASS on the current head."""
     folder = JOBS / d["id"]
     dec = folder / "decision.md"
-    lines = (dec.read_text().splitlines() if dec.exists() else []) + ["", ""]
+    if verdict is None:
+        verdict = dec.read_text() if dec.exists() else ""
+    lines = verdict.splitlines() + ["", ""]
     first, kind = lines[0].strip(), lines[1].strip()
     probs = []
     if not (first == "APPROVE" or (first == "ESCALATE" and kind == "KIND: POLICY")):
@@ -12641,12 +12815,12 @@ def approval_problems(d: dict) -> list[str]:
     lenses = (d.get("lenses_round") or {}).get(rnd) or []
     if not lenses:
         probs.append(f"round {rnd} has no recorded review")
-    current = head(d)
+    current = head(d) if current is None else current
     dh = decision_head(lines)
-    if dec.exists() and dh != current:
+    if verdict and dh != current:
         probs.append(f"decision.md covers head {dh[:9] if dh else 'none (no HEAD: line)'}, not the "
                      f"current head {current[:9]}: run the approver on this head")
-    files = changed_files(d)
+    files = changed_files({**d, "branch": current})
     probs += lens_problems(lenses, files, rnd, need_verify=verify_needed(d, files))
     for lens in lenses:
         v, h, _ = review_header(folder / f"round-{rnd}" / f"review-{lens}.md")
@@ -12674,10 +12848,18 @@ def cmd_push(job: str) -> None:
     if d.get("hold"):
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
     take_lease(d)
-    probs = approval_problems(d)
+    branch = d["branch"]
+    if not branch.startswith("factory/"):
+        die("refusing to push a non-factory branch")
+    current = head(d)
+    try:
+        verdict = (JOBS / job / "decision.md").read_text()
+    except FileNotFoundError:
+        verdict = ""
+    probs = approval_problems(d, current, verdict)
     if probs:
         refuse("PUSH", probs)
-    remote, current = remote_head(d), head(d)
+    remote = remote_head(d)
     if remote and remote not in (d.get("pushed_head"), current):
         die(f"the PR branch is at {remote[:9]}, not the factory's last push "
             f"{(d.get('pushed_head') or 'none')[:9]}: someone else changed it. Never push over "
@@ -12687,14 +12869,14 @@ def cmd_push(job: str) -> None:
     # content checks still run (a recorded push always passed the privacy,
     # secret and PR-body gates); the conflict and clean-tree checks do not,
     # so a push that landed can always be recorded.
+    cmd_preflight(job, content_only=remote == current, approved_head=current,
+                  expected_remote=remote)
+    refreshed = load(job)
+    if refreshed["branch"] != branch or refreshed.get("rev") != d.get("rev"):
+        die("job changed during preflight; run the command again", 5)
     if remote == current:
-        cmd_preflight(job, content_only=True)
-    else:
-        cmd_preflight(job)  # exits non-zero on any failure
-    d = load(job)
-    if not d["branch"].startswith("factory/"):
-        die("refusing to push a non-factory branch")
-    if remote == current:
+        if remote_head(d) != current:
+            die("the remote branch changed during preflight")
         # An earlier run pushed this approved head and then failed to record
         # it (Linear, a concurrent write, a cut call): record it now.
         print(f"factory: {d['branch']} is already at {current[:9]} on GitHub; recording it",
@@ -12702,12 +12884,14 @@ def cmd_push(job: str) -> None:
     else:
         # Through _git_run: today's call in mode off; git.lock and the
         # GitHub timeout in modes shadow and on.
-        res = _git_run(["push", "-u", "origin", f"{d['branch']}:{d['branch']}"], REPO)
+        destination = f"refs/heads/{branch}"
+        res = _git_run(["push", "--no-follow-tags", "--recurse-submodules=no",
+                        f"--force-with-lease={destination}:{remote or ''}",
+                        "origin", f"{current}:{destination}"], REPO)
         if res.returncode != 0:
             die("push failed: " + res.stderr.strip())
-    d["pushed_head"] = head(d)
+    d["pushed_head"] = current
     d["phase"] = "pushed"
-    verdict = (JOBS / job / "decision.md").read_text()
     if verdict.startswith("ESCALATE"):
         # Rules the owner delegated: this draft PR asks the provisional
         # decisions, and the dissent on this head. Only an owner answer
@@ -12763,12 +12947,13 @@ def cmd_pr_create(job: str, argv: list[str]) -> None:
         save(d)
         print(f"PR #{d['pr']} {p.get('url', '')} (already open; recorded)")
         return
-    bad = scan(title, "PR title") + secrets(title, "PR title") + scan_pr_body(job, d)
+    text, bad = checked_pr_body(job, d)
+    bad += scan(title, "PR title") + secrets(title, "PR title")
     if bad:
         refuse("PR", bad)
     res = gh("pr", "create", "--repo", GH_REPO, "--draft",
              "--base", d["base"].split("/", 1)[-1], "--head", d["branch"],
-             "--title", title, "--body-file", str(JOBS / job / "pr-body.md"))
+             "--title", title, "--body-file", "-", input=text)
     if res.returncode != 0:
         die("gh pr create failed: " + res.stderr.strip()[-300:], 1)
     url = res.stdout.strip().splitlines()[-1]
@@ -12787,15 +12972,16 @@ def cmd_pr_edit(job: str, argv: list[str]) -> None:
         die("job has no PR yet; use pr-create", 1)
     if d.get("phase") in ACTIVE:
         take_lease(d)
-    bad = scan_pr_body(job, d) + (scan(title, "PR title") + secrets(title, "PR title")
-                               if title else [])
+    text, bad = checked_pr_body(job, d)
+    if title:
+        bad += scan(title, "PR title") + secrets(title, "PR title")
     if bad:
         refuse("PR", bad)
     args = ["pr", "edit", str(d["pr"]), "--repo", GH_REPO,
-            "--body-file", str(JOBS / job / "pr-body.md")]
+            "--body-file", "-"]
     if title:
         args += ["--title", title]
-    res = gh(*args)
+    res = gh(*args, input=text)
     if res.returncode != 0:
         die("gh pr edit failed: " + res.stderr.strip()[-300:], 1)
     if title:
@@ -12811,14 +12997,17 @@ def cmd_pr_comment(target: str, path: str) -> None:
         pr = str(load(target).get("pr") or "")
         if not pr:
             die("job has no PR", 1)
-    text = Path(path).read_text()
+    try:
+        text = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeError):
+        refuse("COMMENT", ["comment must be readable UTF-8"])
     bad = scan(text, "comment") + secrets(text, "comment")
     if not is_owner() and any(owner_prefixed(line) for line in text.splitlines()):
         bad.append("only the owner writes a line that starts with `Owner:`: the loops read it "
                    "as their answer")
     if bad:
         refuse("COMMENT", bad)
-    res = gh("pr", "comment", pr, "--repo", GH_REPO, "--body-file", path)
+    res = gh("pr", "comment", pr, "--repo", GH_REPO, "--body-file", "-", input=text)
     if res.returncode != 0:
         die("gh pr comment failed: " + res.stderr.strip()[-300:], 1)
     print(f"COMMENTED PR #{pr} {res.stdout.strip()}")
@@ -15333,9 +15522,18 @@ def cmd_pr_review(job: str) -> None:
     d = load(job)
     if d.get("phase") != "pr-open" or not d.get("pr"):
         die(f"job is {d.get('phase')}; only a pr-open job with a PR gets a PR review", 2)
-    f = JOBS / job / "pr-review.md"
-    verdict, h, _ = review_header(f)
-    if verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
+    review = None
+    try:
+        fd = _artifact_job_fd(job)
+    except (OSError, ValueError):
+        pass
+    else:
+        try:
+            review = _artifact_text(fd, "pr-review.md")
+        finally:
+            os.close(fd)
+    verdict, h, _ = _review_header_lines((review or "").splitlines())
+    if review is None or verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
         die("pr-review.md must start with `VERDICT: PASS|CHANGES` then `HEAD: <sha>`", 2)
     res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
     if res.returncode != 0:
@@ -15352,21 +15550,19 @@ def cmd_pr_review(job: str) -> None:
         # Two review sessions on one head: a CHANGES on it stands.
         die(f"a Claude Code review already asked for changes on {h[:9]}; a PASS on the same "
             "head does not override it", 1)
-    (JOBS / job / f"pr-review-{h[:9]}.md").write_text(f.read_text())
-    publish_pr_review(d, h, f.read_text())
     if verdict == "VERDICT: CHANGES":
         # Recorded, so the review loop skips this head from now on, even
         # when the rework is refused at the round cap.
         d["pr_review_changes"] = h
         if d.get("pr_review") == h:
             d.pop("pr_review")  # a PASS from a parallel session no longer counts
-        save(d)
+        save(d, pr_review=(h, review))
         print(f"PR-REVIEW: CHANGES on {h[:9]}")
         sys.exit(1)
     d["pr_review"] = h
     if d.get("pr_review_changes") == h:  # only a legacy CHANGES gets here
         d["pr_review_changes"] = None
-    save(d)
+    save(d, pr_review=(h, review))
     print(f"PR-REVIEW: PASS recorded on {h[:9]}")
 
 

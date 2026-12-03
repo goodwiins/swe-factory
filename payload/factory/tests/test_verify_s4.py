@@ -3428,17 +3428,17 @@ def test_live_sandbox_cannot_read_other_sessions_or_the_owner_caches(live_dir):
 
 
 def test_screenshot_comparison_runs_in_its_own_sandbox(tmp_path, monkeypatch):
-    """Review r1, minor 11 c: Pillow decodes pictures a sandboxed run wrote,
-    so the comparison runs sandboxed too (shot_profile). The comparison
-    script, swapped for a probe, still reads the pictures and imports
-    Pillow, but cannot write beside them, list the home or
-    /private/tmp/claude-<uid>, connect anywhere (EPERM, not the refused
-    connection a closed port gives) or fork."""
+    """Pillow can decode the input but cannot write, fork, connect, or read
+    the home or session directory. Create the session directory so a denial
+    cannot be confused with a missing path on a fresh CI runner."""
     d = tmp_path / "shots"
     d.mkdir()
     png(d / "a.png", 4, 4, (0, 0, 0))
     home = F._real(Path.home())
-    sessions = f"/private/tmp/claude-{os.getuid()}"
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    sessions = F._real(sessions_dir)
+    monkeypatch.setattr(F, "VERIFY_DENY_READ_TMP", sessions)
     probe = ("import json, os, socket, sys\nfrom PIL import Image\nout = {}\n"
              "def t(k, fn):\n    try:\n        fn(); out[k] = 'ok'\n"
              "    except OSError as e:\n        out[k] = e.errno\n"

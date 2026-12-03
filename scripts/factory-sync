@@ -42,7 +42,9 @@ Rules:
   ~/.claude/agents/ or ~/.claude/skills/; otherwise nothing at all is
   installed.
 - Writes are atomic (temp file in the same folder, then rename), one sync
-  at a time (flock).
+  at a time (flock). A newer recorded release prevents older clients with
+  this check from installing. Disable any active pre-check hook clients
+  before upgrading, since those clients can still overwrite the install.
 - In hook mode the script always exits 0: it never blocks a session. It
   reports through {"systemMessage": ...} on stdout.
 
@@ -61,6 +63,7 @@ import stat
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 PLUGIN = Path(__file__).resolve().parent.parent
@@ -68,6 +71,15 @@ LOCK_FILE = PLUGIN / "payload.lock.json"
 ALLOWED_ROOTS = (".claude/factory/", ".claude/agents/", ".claude/skills/")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 WAIT_SECONDS = 30
+SYNC_DIR = (".claude", "factory")
+SYNC_PREFIX = ".claude/factory/.plugin-sync"
+STATE_NAME = ".plugin-sync.json"
+LOCK_NAME = ".plugin-sync.lock"
+BACKUP_NAME = ".plugin-sync-bak"
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+                        r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+                        r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 # The write guards and the builder gates. A lock without one of them is
 # refused; one changed by hand is restored (the old copy backed up); none is
 # ever removed as an orphan.
@@ -75,19 +87,15 @@ REQUIRED = tuple(".claude/factory/bin/" + n for n in (
     "gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests", "factory-owner-chat"))
 # Runtime state the sync never removes, whatever the lock or state file say.
 PROTECTED = (".claude/factory/jobs/", ".claude/factory/owner-chat/", ".claude/factory/verify",
-             ".claude/factory/usage/", ".claude/factory/.plugin-sync")
+             ".claude/factory/usage/", SYNC_PREFIX)
 
 
 class Refused(Exception):
-    """The plugin itself is wrong (lock, checksum): install nothing."""
+    """The lock or local metadata prevents a safe installation."""
 
 
 def home() -> Path:
     return Path(os.environ.get("FACTORY_SYNC_HOME") or Path.home())
-
-
-def state_path(h: Path) -> Path:
-    return h / ".claude" / "factory" / ".plugin-sync.json"
 
 
 def sha_bytes(data: bytes) -> str:
@@ -118,13 +126,31 @@ def load_lock() -> tuple[dict, str]:
     return lock, sha_bytes(raw)
 
 
+def version_key(value: object) -> tuple:
+    match = VERSION_RE.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        raise Refused("expected a semantic release version")
+    major, minor, patch, prerelease = match.groups()
+    parts = prerelease.split(".") if prerelease else []
+    if any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in parts):
+        raise Refused("invalid numeric prerelease identifier")
+    qualifiers = tuple((0, len(part), part) if part.isdigit() else (1, 0, part)
+                       for part in parts)
+    release = tuple((len(part), part) for part in (major, minor, patch))
+    return (release, prerelease is None, qualifiers)
+
+
+def check_downgrade(lock: dict, st: dict) -> None:
+    installed = st.get("version")
+    if installed is not None and version_key(lock["version"]) < version_key(installed):
+        raise Refused(f"downgrade from installed version {installed} to {lock['version']} refused")
+
+
 def validate_lock(lock: object) -> None:
     """Refuse a lock the sync must not act on (build-plugin runs this too)."""
     if not isinstance(lock, dict) or not isinstance(lock.get("files"), list):
         raise Refused("payload.lock.json has no file list")
-    version = lock.get("version")
-    if not isinstance(version, str) or not version:
-        raise Refused("payload.lock.json has no version")
+    version_key(lock.get("version"))
     seen = set()
     for e in lock["files"]:
         check_entry(e)
@@ -167,6 +193,8 @@ def check_entry(e: object) -> None:
     src, dst, digest, mode = e.get("src"), e.get("dst"), e.get("sha256"), e.get("mode")
     check_path("src", src)
     check_path("dst", dst)
+    if dst.startswith(SYNC_PREFIX):
+        raise Refused(f"refused: {dst} is installer metadata")
     if not isinstance(digest, str) or not SHA_RE.fullmatch(digest):
         raise Refused(f"refused: {dst} has no sha256")
     if isinstance(mode, bool) or not isinstance(mode, int) or not 0 <= mode <= 0o777:
@@ -194,13 +222,62 @@ def verify_payload(lock: dict) -> dict[str, bytes]:
 # --------------------------------------------------------------- state --
 
 
+@contextmanager
+def directory_fd(h: Path, parts: tuple[str, ...], create_mode: int | None = None):
+    """Walk each component below the home without following links."""
+    fd = os.open(h, DIR_FLAGS)
+    try:
+        for part in parts:
+            if create_mode is not None:
+                try:
+                    os.mkdir(part, create_mode, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(part, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def regular_stat(dir_fd: int, name: str, *, missing: bool = False) -> None:
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if missing:
+            return
+        raise
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise Refused(f"{name} must be a regular file with one hard link")
+
+
+@contextmanager
+def regular_fd(dir_fd: int, name: str, flags: int = os.O_RDONLY):
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise Refused(f"{name} must be a regular file with one hard link")
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def load_state(h: Path) -> dict:
     try:
-        st = json.loads(state_path(h).read_text())
-    except (OSError, ValueError):
+        with directory_fd(h, SYNC_DIR) as parent:
+            with regular_fd(parent, STATE_NAME) as fd:
+                with os.fdopen(fd, "rb", closefd=False) as fh:
+                    st = json.load(fh)
+    except FileNotFoundError:
         return empty_state()
+    except ValueError:
+        raise Refused(f"{STATE_NAME} is unreadable") from None
     if not isinstance(st, dict) or not isinstance(st.get("files"), dict):
-        return empty_state()
+        raise Refused(f"{STATE_NAME} has no file records")
+    if st.get("version") is not None:
+        version_key(st["version"])
     st.setdefault("conflicts", [])
     st.setdefault("errors", {})
     st.setdefault("orphans", [])
@@ -229,31 +306,54 @@ def write_atomic(target: Path, data: bytes, mode: int) -> None:
         raise
 
 
+def write_metadata(parent: int, name: str, data: bytes, mode: int) -> None:
+    regular_stat(parent, name, missing=True)
+    temp = f".{name}.{os.urandom(12).hex()}.sync-tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    finally:
+        try:
+            os.unlink(temp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+
+
 def save_state(h: Path, st: dict) -> None:
-    write_atomic(state_path(h), (json.dumps(st, indent=2, sort_keys=True) + "\n").encode(), 0o644)
+    with directory_fd(h, SYNC_DIR) as parent:
+        write_metadata(parent, STATE_NAME, (json.dumps(st, indent=2, sort_keys=True) + "\n").encode(), 0o644)
 
 
 class SyncLock:
     def __init__(self, h: Path) -> None:
-        self.path = h / ".claude" / "factory" / ".plugin-sync.lock"
-        self.fh = None
+        self.h = h
+        self.file = None
 
     def __enter__(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fh = open(self.path, "a")
-        deadline = time.monotonic() + WAIT_SECONDS
-        while True:
-            try:
-                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    return False
-                time.sleep(0.2)
+        with directory_fd(self.h, SYNC_DIR, create_mode=0o755) as parent:
+            self.file = regular_fd(parent, LOCK_NAME, os.O_WRONLY | os.O_CREAT)
+            fd = self.file.__enter__()
+        try:
+            deadline = time.monotonic() + WAIT_SECONDS
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        return False
+                    time.sleep(0.2)
+        except BaseException:
+            self.file.__exit__(*sys.exc_info())
+            raise
 
     def __exit__(self, *exc: object) -> None:
-        if self.fh:
-            self.fh.close()
+        self.file.__exit__(*exc)
 
 
 # ---------------------------------------------------------------- sync --
@@ -262,8 +362,8 @@ class SyncLock:
 def symlink_on_path(h: Path, dst: str) -> bool:
     """A symlink at the target or at any folder below ~/.claude on its way."""
     parts = PurePosixPath(dst).parts
-    cur = h / parts[0]
-    for part in parts[1:]:
+    cur = h
+    for part in parts:
         cur = cur / part
         try:
             if stat.S_ISLNK(os.lstat(cur).st_mode):
@@ -353,10 +453,13 @@ def busy(p: dict) -> bool:
 
 
 def backup(h: Path, dst: str, stamp: str) -> None:
-    fd = os.open(h / dst, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as fh:
-        data = fh.read()
-    write_atomic(h / ".claude" / "factory" / ".plugin-sync-bak" / stamp / dst, data, 0o600)
+    *folders, name = PurePosixPath(dst).parts
+    with directory_fd(h, tuple(folders)) as parent:
+        with regular_fd(parent, name) as fd:
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                data = fh.read()
+    with directory_fd(h, (*SYNC_DIR, BACKUP_NAME, stamp, *folders), create_mode=0o700) as parent:
+        write_metadata(parent, name, data, 0o600)
 
 
 def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
@@ -364,6 +467,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
     """Plan again (under the sync lock) and carry it out, one file at a time.
     The state is saved whatever happens, with what was really done."""
     st = load_state(h)
+    check_downgrade(lock, st)
     p = plan(h, lock, st)
     recorded = st.get("files", {})
     files = dict(p["ok"])
@@ -376,12 +480,12 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
     forced: list[str] = []
     restoring: set[str] = set()
     restored: list[str] = []
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(6).hex()}"
     for e in p["restore"]:
         try:
             backup(h, e["dst"], stamp)
-        except OSError as err:
-            errors[e["dst"]] = f"guard differs; backup failed: {err.strerror or type(err).__name__}"
+        except (OSError, Refused) as err:
+            errors[e["dst"]] = f"guard differs; backup failed: {err}"
             continue
         writes.append(e)
         restoring.add(e["dst"])
@@ -392,8 +496,8 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                 continue  # never write through a link, even when forced
             try:
                 backup(h, dst, stamp)
-            except OSError as err:
-                errors[dst] = f"backup failed: {err.strerror or type(err).__name__}"
+            except (OSError, Refused) as err:
+                errors[dst] = f"backup failed: {err}"
                 continue
             writes.append(by_dst[dst])
             forcing.add(dst)
@@ -501,8 +605,9 @@ def session_start() -> int:
     h = home()
     try:
         lock, lock_sha = load_lock()
-        payload = verify_payload(lock)
         st = load_state(h)
+        check_downgrade(lock, st)
+        payload = verify_payload(lock)
         p = plan(h, lock, st)
         if unchanged(st, p, lock, lock_sha):
             res = {"conflicts": sorted(p["conflicts"]), "errors": p["errors"],
@@ -534,10 +639,11 @@ def emit(text: str) -> None:
 
 def status() -> int:
     h = home()
-    st = load_state(h)
     try:
+        st = load_state(h)
         lock, _ = load_lock()
-    except Refused as e:
+        check_downgrade(lock, st)
+    except (Refused, OSError) as e:
         print(f"plugin: {e}")
         return 1
     p = plan(h, lock, st)
@@ -583,11 +689,15 @@ def force(paths: list[str]) -> int:
     if unknown:
         print(f"factory-sync: not shipped by the plugin: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    with SyncLock(h) as got:
-        if not got:
-            print("factory-sync: another sync is running", file=sys.stderr)
-            return 1
-        res = apply(h, lock, lock_sha, payload, force=set(paths))
+    try:
+        with SyncLock(h) as got:
+            if not got:
+                print("factory-sync: another sync is running", file=sys.stderr)
+                return 1
+            res = apply(h, lock, lock_sha, payload, force=set(paths))
+    except (Refused, OSError) as e:
+        print(f"factory-sync: {e}", file=sys.stderr)
+        return 2
     replaced = [p for p in paths if p in res["forced"]]
     left = [p for p in paths if p in res["conflicts"] or p in res["errors"]]
     other = [p for p in paths if p not in replaced and p not in left]

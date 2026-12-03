@@ -325,7 +325,8 @@ points the helper at the real `~/.claude/factory`.
 
 1. Copies `payload/factory/`, `payload/agents/` and `payload/skills/` into a
    fresh temp folder laid out as `~/.claude`.
-2. Writes `payload/settings/factory-hooks.json` there as `settings.json`.
+2. Stages `payload/settings/factory-hooks.json` as `settings.json` and copies
+   the public factory setup guide for the permission-rule checks.
 3. Adds an empty git repo as `development/RAG_system`.
 4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
    in the copy.
@@ -340,19 +341,3 @@ Live tests (real sandbox, worktrees, processes) are skipped unless
 clone the frontend from `FACTORY_FRONTEND_SRC`, default
 `~/development/RAG_system`. `run-tests.sh` points `HOME` at a temp folder, so
 set `FACTORY_FRONTEND_SRC` to your real checkout for those tests.
-
-Known failures in a repo run (`./run-tests.sh`; a plain `pytest` from the
-checkout also fails every test that reads `settings.json`, so use the script):
-
-- `test_verify_r31.py` and `test_verify_min.py` fail to collect. They need
-  `tests/fixtures/verify/draft-a6-goo715-r3.md`, which is real job output and
-  is not exported (see `MANIFEST.tsv`).
-- Four `test_settings_*` tests read the full live
-  `settings.json` (other hooks, `permissions.allow`, `autoMode`). The extract
-  does not have those keys.
-- Two tests need a short `TMPDIR` outside the home folder:
-  `test_verify_lib.py::test_plugin_blocks_connect_..._unix_and_lookup`
-  (AF_UNIX path limit) and
-  `test_verify_s2.py::test_verify_env_creates_only_the_base_worktree_with_a_neutral_name`
-  (asserts the verify folder path is under 200 characters). The default macOS
-  `TMPDIR` works.

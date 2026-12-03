@@ -8,8 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   plugin:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -19,15 +24,75 @@ jobs:
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - name: Generated files are current
         run: uv run --no-project --python ${{ matrix.python }} python -I scripts/build-plugin --check
       - name: Plugin tests
         run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
 
+  runtime:
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [factory, verifier]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Cache builder test and lint dependencies
+        run: |
+          uv python install 3.9 3.11 3.12
+          uv run --no-project --python 3.12 --with pillow python -I -c 'from PIL import Image'
+          for version in 3.9 3.11 3.12; do
+            uvx --no-config --python "$version" --from pytest python -I -c 'import pytest'
+          done
+          uvx --no-config --from ruff==0.15.15 python -I -c 'import sys; print(sys.prefix)'
+          uvx --no-config --from black==26.5.1 python -I -c 'import black'
+          uvx --no-config --from isort==5.13.2 python -I -c 'import isort'
+          uvx --no-config --with types-redis==4.6.0.20241004 --from mypy==1.7.1 python -I -c 'import mypy'
+          uvx --no-config --from bandit==1.9.4 python -I -c 'import bandit'
+          echo "FACTORY_UVX=$(command -v uvx)" >> "$GITHUB_ENV"
+          echo "UV_CACHE_DIR=$(uv cache dir)" >> "$GITHUB_ENV"
+      - run: command -v gitleaks || brew install gitleaks
+      - name: Run factory tests
+        env:
+          SUITE: ${{ matrix.suite }}
+          UV_PYTHON: "3.12"
+          UV_OFFLINE: "1"
+          FACTORY_CI_OFFLINE: "1"
+        run: |
+          if [[ "$SUITE" == verifier ]]; then
+            files=(payload/factory/tests/test_verify*.py)
+            ./run-tests.sh "${files[@]##*/}" --durations=10 --junitxml="$RUNNER_TEMP/results.xml"
+          else
+            ./run-tests.sh --ignore-glob='test_verify*.py' --durations=10 --junitxml="$RUNNER_TEMP/results.xml"
+          fi
+      - name: Save failing test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.suite }}-results
+          path: ${{ runner.temp }}/results.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  dashboard:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: uv run --no-project --python 3.12 --with pytest python -m pytest ui/tests -q --durations=10
+
   version-bump:
+    timeout-minutes: 5
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:

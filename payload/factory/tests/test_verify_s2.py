@@ -269,7 +269,7 @@ def test_verify_env_creates_only_the_base_worktree_with_a_neutral_name(vt, capsy
     for name in (wt.name, Path(env["folder"]).name):
         assert not any(w in name for w in ("goo", "calc", "base", "head", "2026"))
     assert len(env["token"]) == 10 and wt.name.startswith(f"verify-{env['token']}-")
-    assert len(str(Path(env["folder"]))) < 200
+    assert Path(env["folder"]) == F.VERIFY_DIR / env["token"]
     rec = rec_of()
     assert rec["worktrees"]["head"] is None and rec["head"] == vt.head
     assert sorted(os.listdir(env["folder"])) == ["answers.md", "evidence", "repro", "spec.md"]

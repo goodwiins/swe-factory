@@ -132,23 +132,17 @@ def validate(lock: dict) -> None:
         raise SystemExit(f"build-plugin: factory-sync would refuse this lock: {e}") from None
 
 
-# The live settings.json runs the write guards with a bare `python3` (a
-# PYTHONPATH can then shadow the stdlib and make a guard allow everything)
-# and lets the call through when the guard script is missing. In the plugin
-# they run isolated (`/usr/bin/python3 -I`) and fall back to the plugin's own
-# copy, so a missing ~/.claude copy blocks nothing silently: with both
-# missing, python3 exits 2 and the tool call is blocked. Each rewrite must
-# match exactly once, or the build stops.
+# Dispatch write guards directly from the versioned plugin.
 PLUGIN_GUARD = '"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/'
 GUARD_REWRITES = [
     ('f="$HOME/.claude/factory/bin/gh-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; fi',
-     'f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || f=' + PLUGIN_GUARD + 'gh-guard"; '
+     'f=' + PLUGIN_GUARD + 'gh-guard"; '
      '/usr/bin/python3 -I "$f"'),
     ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"',
-     'f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || f=' + PLUGIN_GUARD + 'gh-guard"; '
+     'f=' + PLUGIN_GUARD + 'gh-guard"; '
      'printf "%s" "$input" | /usr/bin/python3 -I "$f"'),
     ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; exit 0; fi',
-     'f="$HOME/.claude/factory/bin/linear-guard"; [ -f "$f" ] || f=' + PLUGIN_GUARD + 'linear-guard"; '
+     'f=' + PLUGIN_GUARD + 'linear-guard"; '
      '/usr/bin/python3 -I "$f"'),
 ]
 

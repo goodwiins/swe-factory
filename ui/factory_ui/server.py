@@ -162,7 +162,7 @@ class App:
             res = got.get(_slug(r) or "")
             data = res.get("data") if res and res.get("status") == "answer" else None
             if isinstance(data, dict):
-                r["checks"] = data.get(str(r["pr"]))
+                r["checks"] = data.get(str(r["pr"]), {"state": "unavailable"})
         return {s: _command(res) for s, res in got.items()}
 
     def verifier(self) -> dict[str, Any]:

@@ -460,7 +460,7 @@ def test_verify_worktree_add_waits_for_git_lock_inside_its_budget(jobs, tmp_path
 
 
 def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypatch, capsys):
-    """cmd_push's direct `git push -u` goes through _git_run: git.lock and
+    """cmd_push's direct `git push` goes through _git_run: git.lock and
     the timeout in shadow, and the same `push failed: ...` on a failure."""
     set_par_mode("shadow")
     wt = git_repo(tmp_path)
@@ -470,7 +470,7 @@ def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypa
     monkeypatch.setattr(F, "REPO", wt)
     make_job(jobs, "j", phase="approve", worktree=str(wt), branch="factory/j")
     (jobs / "j" / "decision.md").write_text("APPROVE\n")
-    monkeypatch.setattr(F, "approval_problems", lambda d: [])
+    monkeypatch.setattr(F, "approval_problems", lambda d, *args: [])
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     taken = []
     real = F.git_lock
@@ -524,6 +524,14 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     end, the owner's `F set <job> overlap_ok=` with `123`, an empty value
     and `null` (the owner check is faked on M). Goal 3 row i lets them
     differ, and as the last steps they change no other row."""
+    # The commit gates have dedicated tests. Hold their outcomes constant
+    # here so the git trace measures coordination, not scanner preparation.
+    monkeypatch.setattr(M, "staged_secrets", lambda wt, only, **kwargs: False)
+    if hasattr(M, "check_commit_tests"):
+        monkeypatch.setattr(M, "check_commit_tests", lambda job, wt: None)
+    # Session history is tested separately and did not exist in the reference helper.
+    if hasattr(M, "note_session"):
+        monkeypatch.setattr(M, "note_session", lambda job, sid: None)
     root.mkdir()
     origin, repo = root / "origin.git", root / "repo"
     sh("git", "init", "-q", "--bare", "-b", "develop", str(origin), cwd=root)
@@ -636,7 +644,7 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     assert step("stats") == 0
     doc(job).update(phase="approve", lenses_round={"1": ["code", "security"]})
     (M.JOBS / job / "decision.md").write_text("APPROVE\n")
-    monkeypatch.setattr(M, "approval_problems", lambda d: [])
+    monkeypatch.setattr(M, "approval_problems", lambda d, *args: [])
     monkeypatch.setattr(M, "cmd_preflight", lambda job, **k: None)
     assert step("push", job) == 0
     doc(job).update(phase="pr-open", pr=5)
@@ -727,12 +735,28 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert n2["docs"] == n1["docs"] and n2["out"] == ""
     assert "overlap_ok takes job ids" in n2["err"] and o2["err"] == ""
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
+    push_call_delta = 0
     for a, b in zip(old, new):
-        assert a == b, a["argv"]
+        if a["argv"].startswith("push "):
+            # The publication guard deliberately changed the git calls. Keep
+            # the parity check for the rest of the push's visible behavior.
+            job = b["argv"].split()[1]
+            branch = f"factory/{job}"
+            head = b["out"].strip().split()[-1]
+            dest = f"refs/heads/{branch}"
+            old_push, = [c[1] for c in map(json.loads, a["git"]) if c[0] == "run" and c[1][:2] == ["git", "push"]]
+            new_push, = [c[1] for c in map(json.loads, b["git"]) if c[0] == "run" and c[1][:2] == ["git", "push"]]
+            assert old_push == ["git", "push", "-u", "origin", f"{branch}:{branch}"]
+            assert new_push == ["git", "push", "--no-follow-tags", "--recurse-submodules=no",
+                                f"--force-with-lease={dest}:", "origin", f"{head}:{dest}"]
+            push_call_delta = len(b["git"]) - len(a["git"])
+            assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+        else:
+            assert a == b, a["argv"]
     # The port pick ran (two inits made a job, so each asked a port block).
     assert sum(1 for r in new if r["ports"]) >= 2, [r["argv"] for r in new if r["ports"]]
     assert not any("timeout" in c[3] for c in git_log), [c for c in git_log if "timeout" in c[3]]
-    assert n_old * 2 == len(git_log)
+    assert n_old * 2 + push_call_delta == len(git_log)
     fac = tmp_path / "new" / "factory"
     assert not (fac / "parallel.lock").exists() and not (fac / "git.lock").exists()
     assert not (fac / "parallel-log.jsonl").exists()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import runpy
 import stat
 import subprocess
 import sys
@@ -522,3 +523,118 @@ def test_non_canonical_state_key_is_dropped_not_followed(env) -> None:
     run(home, plugin, "--session-start")
     assert (home / ".claude/factory/policy.md").exists()
     assert ".claude/factory//policy.md" not in state(home)["files"]
+
+
+@pytest.mark.parametrize("installed, older", [("0.10.0", "0.9.0"), ("1.0.0", "1.0.0-rc.1")])
+def test_older_client_leaves_newer_install_and_guards_intact(env, installed, older) -> None:
+    home, plugin = env
+    guard = GUARDS[0]
+    plugin.version = installed
+    plugin.add(guard, b"new guard\n", 0o755)
+    plugin.write()
+    assert run(home, plugin, "--session-start").returncode == 0
+    original_state = state(home)
+    plugin.version = older
+    plugin.add(guard, b"old guard\n", 0o755)
+    plugin.write()
+    (home / ".claude/factory/policy.md").write_text("owner's policy\n")
+
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0 and "downgrade" in message(res)
+    res = run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
+    assert res.returncode == 2 and "downgrade" in res.stderr
+    res = run(home, plugin, "--status")
+    assert res.returncode == 1 and "downgrade" in res.stdout
+
+    assert state(home) == original_state
+    assert (home / guard).read_bytes() == b"new guard\n"
+    assert (home / ".claude/factory/policy.md").read_text() == "owner's policy\n"
+
+
+def test_session_start_rechecks_version_after_taking_lock(env, monkeypatch, capsys) -> None:
+    home, plugin = env
+    assert run(home, plugin, "--session-start").returncode == 0
+    old_state = state(home)
+    plugin.add(GUARDS[0], b"old rewrite\n", 0o755)
+    plugin.write()
+    sync = runpy.run_path(str(plugin.root / "scripts/factory-sync"))["session_start"]
+    sync_lock = sync.__globals__["SyncLock"]
+    newer = {**old_state, "version": "1.0.0"}
+
+    class UpdatedSyncLock(sync_lock):
+        def __enter__(self):
+            (home / ".claude/factory/.plugin-sync.json").write_text(json.dumps(newer))
+            return super().__enter__()
+
+    monkeypatch.setenv("FACTORY_SYNC_HOME", str(home))
+    monkeypatch.setitem(sync.__globals__, "SyncLock", UpdatedSyncLock)
+    assert sync() == 0
+    assert "downgrade" in capsys.readouterr().out
+    assert state(home) == newer
+    assert sha((home / GUARDS[0]).read_bytes()) == old_state["files"][GUARDS[0]]
+
+
+@pytest.mark.parametrize("name", [".plugin-sync.json", ".plugin-sync.lock"])
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo"])
+def test_sync_refuses_unsafe_metadata(env, tmp_path: Path, name: str, kind: str) -> None:
+    home, plugin = env
+    outside = tmp_path / "outside"
+    outside.write_text("{}")
+    path = home / ".claude" / "factory" / name
+    if kind == "symlink":
+        path.symlink_to(outside)
+    elif kind == "hardlink":
+        os.link(outside, path)
+    else:
+        os.mkfifo(path)
+
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0 and message(res)
+    assert not (home / GUARDS[0]).exists()
+    assert outside.read_text() == "{}"
+    res = run(home, plugin, "--force", GUARDS[0], tty=True)
+    assert res.returncode == 2 and "Traceback" not in res.stderr
+
+
+@pytest.mark.parametrize("relative", [".claude", ".claude/factory"])
+def test_sync_refuses_linked_metadata_directory(env, tmp_path: Path, relative: str) -> None:
+    home, plugin = env
+    outside = tmp_path / "outside"
+    path = home / relative
+    path.rename(outside)
+    path.symlink_to(outside, target_is_directory=True)
+
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0 and message(res)
+    assert not any(outside.rglob(".plugin-sync*"))
+    assert not (home / GUARDS[0]).exists()
+
+
+def test_backup_does_not_follow_linked_storage(env, tmp_path: Path) -> None:
+    home, plugin = env
+    guard = home / GUARDS[0]
+    guard.parent.mkdir()
+    guard.write_text("existing guard\n")
+    policy = home / ".claude/factory/policy.md"
+    policy.write_text("owner edit\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (home / ".claude/factory/.plugin-sync-bak").symlink_to(outside, target_is_directory=True)
+
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0 and "backup failed" in message(res)
+    assert guard.read_text() == "existing guard\n"
+    res = run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
+    assert res.returncode == 1 and "still not replaced" in res.stdout
+    assert policy.read_text() == "owner edit\n"
+    assert not list(outside.iterdir())
+
+
+def test_payload_cannot_ship_installer_metadata(env) -> None:
+    home, plugin = env
+    plugin.add(".claude/factory/.plugin-sync.json", b"{}")
+    plugin.write()
+
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0 and "installer metadata" in message(res)
+    assert not (home / GUARDS[0]).exists()

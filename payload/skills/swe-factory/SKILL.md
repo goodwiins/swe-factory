@@ -440,8 +440,10 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
 
   It reads the message from build.md line 2 (`COMMIT: ...`), stages the
   worktree's changed paths by name, refuses secret-looking files, home paths,
-  emails and model names, runs gitleaks on the staged change, commits, and
-  prints the stat. Read the stat: a scratch file, log, coverage report,
+  emails and model names, and runs gitleaks on the staged change. It runs
+  the related tests and lint again on the staged worktree before committing,
+  so run it in the background and wait for its exit code. Read the printed
+  stat: a scratch file, log, coverage report,
   screenshot or venv in it is a builder bug; send it back once as a rework.
   - `COMMIT: REFUSED` → send the listed problems to the builder once as a
     rework (it fixes the working tree, never history). A second refusal

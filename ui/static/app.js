@@ -157,6 +157,7 @@
     fail: ["v-changes", "✗", "failing"],
     pending: ["v-inconclusive", "●", "running"],
     pass: ["v-pass", "✓", "passed"],
+    unavailable: ["v-muted", "?", "checks unavailable"],
     none: ["v-muted", "–", "no checks"],
   };
 
@@ -175,7 +176,7 @@
     const n = (c.counts || {})[c.state];
     const failing = (c.checks || []).filter((x) => x.state === "fail").map((x) => x.name);
     const tip = "GitHub checks: " + (ciCounts(c) || word) + (failing.length ? "\nFailing: " + failing.join(", ") : "");
-    const label = mark + " " + (c.state === "pass" || c.state === "none" ? word : n + " " + word);
+    const label = mark + " " + (n == null || c.state === "pass" || c.state === "none" ? word : n + " " + word);
     const url = typeof r.pr_url === "string" ? r.pr_url + "/checks" : null;
     return h("span", { class: "ci " + cls, title: tip }, extLink(url, label));
   }
@@ -749,7 +750,7 @@
       lines.push("PR: " + (r.pr ? "#" + r.pr + (r.pr_url ? " " + r.pr_url : "") : "none"));
       if (r.checks) {
         const failing = (r.checks.checks || []).filter((x) => x.state === "fail");
-        lines.push("GitHub checks: " + (ciCounts(r.checks) || "none"));
+        lines.push("GitHub checks: " + (ciCounts(r.checks) || (r.checks.state === "unavailable" ? "unavailable" : "none")));
         for (const x of failing) lines.push("  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name + (x.url ? " " + x.url : ""));
       }
       if (r.linear) lines.push("Linear: " + r.linear + (r.linear_url ? " " + r.linear_url : ""));

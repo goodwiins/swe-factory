@@ -625,7 +625,7 @@ def test_close_finished_never_closes_a_live_agent(js, monkeypatch, capsys):
     code, out = run(js, w, monkeypatch, capsys, "close-finished")
     assert out.splitlines() == [f"left alone {n1} (job {JOB}, merged): the agent did not leave after /exit"]
     assert w.acts() == [["agent", "prompt", n1, "/exit"]]
-    assert [c for c in w.herdr_calls() if c[:2] == ["agent", "get"]] == [["agent", "get", n1]] * js.EXIT_WAIT
+    assert w.herdr_calls().count(["agent", "list"]) >= js.EXIT_WAIT
     assert JOB in record(js) and len(w.workspaces) == 2
 
 
@@ -800,3 +800,18 @@ def test_real_process_with_no_record_is_silent_and_writes_nothing(tmp_path):
     assert r.returncode == 4 and json.loads(r.stdout)["why"] == "herdr is not reachable"
     assert (fake / "calls.log").read_text().splitlines() == ["herdr agent list", "herdr workspace list"]
     assert not (home / ".claude" / "factory" / "job-sessions.json").exists()
+
+
+def test_close_finished_requires_valid_inventory_after_exit(js, monkeypatch, capsys):
+    w, (name, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    herdr = w.herdr
+
+    def lose_inventory(args):
+        if args == ["agent", "list"] and name not in w.agents:
+            return w._ok({"result": {}})
+        return herdr(args)
+
+    monkeypatch.setattr(w, "herdr", lose_inventory)
+    run(js, w, monkeypatch, capsys, "close-finished")
+    assert w.acts() == [["agent", "prompt", name, "/exit"]]
+    assert JOB in record(js)

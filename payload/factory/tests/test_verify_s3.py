@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -514,7 +515,7 @@ def test_push_needs_verify_pass_on_the_head_when_gated(gated, monkeypatch, capsy
     prints `PUSH: REFUSED` and names the lens."""
     pushed = []
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: pushed.append(a)
                         or subprocess.CompletedProcess(a, 0, "", ""))
     d = job(gated, phase="approve", lenses=("code", "security"))
@@ -708,7 +709,7 @@ def test_pr_body_needs_the_verification_line_when_gated(gated, monkeypatch, caps
     verify_result(gated, "j", "PASS")
     writes = []
 
-    def fake_gh(*a):
+    def fake_gh(*a, **k):
         if a[:2] == ("pr", "list"):
             return subprocess.CompletedProcess(a, 0, "[]", "")
         writes.append(a)
@@ -932,8 +933,9 @@ def test_existing_suite_is_unchanged_in_each_mode(tmp_path):
     # mode, and none read the live verify.mode.
     for key, mode in (("off", "off"), ("shadow", "shadow"), ("gate-later", "gate")):
         seen = (tmp_path / f"mode-seen-{key}.txt").read_text().splitlines()
-        passed = int(res[key][1].strip().splitlines()[-1].split(" passed")[0].split()[-1])
-        assert len(seen) == passed, (key, len(seen), passed)
+        tail = res[key][1].strip().splitlines()[-1]
+        called = sum(int(n) for n in re.findall(r"(\d+) (?:passed|skipped)\b", tail))
+        assert len(seen) == called, (key, len(seen), called)
         for line in seen:
             got, path = line.split(" ", 1)
             assert got == mode and Path(path).is_relative_to(tmp_path / f"bt-{key}"), line
