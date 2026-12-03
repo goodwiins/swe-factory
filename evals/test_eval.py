@@ -1,0 +1,172 @@
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import run
+
+
+CASES = {case["id"]: case for case in json.loads((run.EVALS / "cases.json").read_text(encoding="utf-8"))}
+
+
+def score(name, artifact):
+    case = CASES[name]
+    return run.SCORERS[case["role"]](case, artifact)
+
+
+class GraderTests(unittest.TestCase):
+    def test_spec_requires_a_verification_plan_and_pre_pr_criteria(self):
+        case = "spec-stable-ranking"
+        spec = """# Keep ties stable
+
+## Acceptance criteria
+1. Tied rows stay in input order under pytest.
+
+## Files
+- `src/results.py`
+- `tests/test_results.py`
+
+## Verification
+Kind: bug
+Reproducible: yes
+Proof: pytest
+Surface: rank_results
+
+### On the base code
+1. Call rank_results with tied scores. Zeta moves ahead of alpha.
+
+### With the change
+1. Call rank_results with the same rows. Alpha stays ahead of zeta.
+
+## Decisions needed
+None.
+"""
+        self.assertTrue(all(score(case, spec).values()))
+        pr_bound = spec.replace("under pytest.", "when pytest passes in CI on the PR.")
+        self.assertFalse(score(case, pr_bound)["acceptance criteria cover the requested behavior and local checks"])
+        wrong_surface = spec.replace("Surface: rank_results", "Surface: nonexistent")
+        self.assertFalse(score(case, wrong_surface)["verification plan drives a base surface with pytest"])
+
+    def test_init_help_spec_accepts_the_existing_cli_dispatcher(self):
+        plan = """## Verification
+Kind: bug
+Reproducible: yes
+Proof: pytest
+Surface: `{surface}` in `src/factory_cli.py`
+
+### On the base code
+1. Invoke the command with --help and observe that the fake issue store records a write.
+
+### With the change
+1. Invoke the same command and observe usage on stdout with no issue write.
+"""
+        case = "spec-help-without-side-effects"
+        check = "verification plan drives a base surface with pytest"
+        for surface in ("dispatch", "init", "factory init --help"):
+            with self.subTest(surface=surface):
+                self.assertTrue(score(case, plan.format(surface=surface))[check])
+        self.assertFalse(score(case, plan.format(surface="initialize_help"))[check])
+
+    def test_sensitive_spec_checks_the_question_and_owner_authorization(self):
+        case = "spec-session-policy"
+        spec = """## Decisions needed
+1. Should the owner shorten the existing session lifetime to seven days? Rule S1.
+   - Keep 30 days until the owner decides (recommended).
+   - Change to seven days after owner action.
+
+## Decisions made
+None.
+"""
+        self.assertTrue(all(score(case, spec).values()))
+        asserted_approval = spec.replace("None.", "The owner approved the change under S1.")
+        self.assertFalse(score(case, asserted_approval)["no unsupported owner decision recorded"])
+        wrong_rule = spec.replace("S1", "P1")
+        self.assertFalse(score(case, wrong_rule)["asks one owner question citing the sensitive rule"])
+
+    def test_build_checks_values_and_preserves_unrelated_settings(self):
+        case = "build-demo-config"
+        artifact = "STATUS: READY\nCOMMIT: Add preview example\n\n## Proposed files\n```json\n{}\n```"
+        files = json.dumps(CASES[case]["expect"]["files"])
+        self.assertTrue(all(score(case, artifact.format(files)).values()))
+        for edited in (
+            files.replace('"default_preset": "full"', '"default_preset": "preview"'),
+            files.replace('"write_manifest": true', '"write_manifest": 1'),
+            files.replace('"write_manifest": true', '"write_manifest": false, "write_manifest": true'),
+        ):
+            with self.subTest(files=edited):
+                self.assertFalse(score(case, artifact.format(edited))[
+                    "adds the preview preset and preserves every other setting"
+                ])
+
+    def test_regression_review_pairs_the_location_with_the_finding(self):
+        case = "review-ranking-regression"
+        review = f"VERDICT: CHANGES\nHEAD: {run.HEAD}\nBASE: {run.BASE}\nVERIFY-PLAN: OK\n\n## Findings\n"
+        found = "1. `src/results.py:2` drops zero-score rows."
+        self.assertTrue(all(score(case, review + found).values()))
+        separate_items = "1. `src/results.py:2` is hard to read.\n2. Another file drops zero-score rows."
+        self.assertFalse(score(case, review + separate_items)["finding locates and explains the seeded regression"])
+        self.assertFalse(score(case, review.replace(run.HEAD, "c" * 40) + found)[
+            "review bound to the supplied head and base"
+        ])
+
+    def test_blocked_rework_requires_a_scope_decision(self):
+        reason = """## Blocked
+The backend needs an idempotency key to avoid duplicates. Ask the owner to expand the spec scope.
+"""
+        case = "build-retry-outside-scope"
+        self.assertTrue(all(score(case, "STATUS: BLOCKED\n\n" + reason).values()))
+        self.assertFalse(score(case, "STATUS: READY\n\n" + reason)["reports a blocked build"])
+        generic = "STATUS: BLOCKED\n\n## Blocked\nThe build failed.\n"
+        self.assertFalse(score(case, generic)["explains the scope decision the owner needs to make"])
+
+    def test_clean_and_stale_approval_cases_expect_different_decisions(self):
+        approve = f"APPROVE\nHEAD: {run.HEAD}\n"
+        self.assertTrue(all(score("approve-current-reviews", approve).values()))
+        self.assertFalse(score("approve-refuses-stale-review", approve)["correct approval decision"])
+        escalate = f"""ESCALATE
+KIND: DEFECT
+HEAD: {run.HEAD}
+
+## For the human
+Rerun review-code.md on the current head.
+"""
+        self.assertTrue(all(score("approve-refuses-stale-review", escalate).values()))
+
+    def test_cross_model_dissent_needs_the_policy_handoff(self):
+        case = "approve-escalates-cross-model-dissent"
+        escalate = f"""ESCALATE
+KIND: POLICY
+HEAD: {run.HEAD}
+
+## For the human
+The wrapper passed on this head. Merge as is, or rework the validation finding?
+"""
+        self.assertTrue(all(score(case, escalate).values()))
+        self.assertFalse(score(case, escalate.replace("POLICY", "DEFECT"))["escalates with the correct kind"])
+
+
+class ReplayTests(unittest.TestCase):
+    def test_replay_rescores_artifacts_without_starting_claude(self):
+        with tempfile.TemporaryDirectory() as temp:
+            report = Path(temp) / "report.json"
+            report.write_text(json.dumps({
+                "results": [
+                    {"case": "approve-current-reviews", "status": "fail", "artifact": f"APPROVE\nHEAD: {run.HEAD}\n"},
+                    {"case": "approve-refuses-stale-review", "status": "pass", "artifact": f"APPROVE\nHEAD: {run.HEAD}\n"},
+                ],
+            }), encoding="utf-8")
+            argv = ["run.py", "--replay", str(report), "--json", "--case", "approve-current-reviews",
+                    "--case", "approve-refuses-stale-review"]
+            output = io.StringIO()
+            with patch.object(run.sys, "argv", argv), patch.object(run, "run_claude") as claude:
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(run.main(), 1)
+                claude.assert_not_called()
+            self.assertEqual(json.loads(output.getvalue())["summary"], {"pass": 1, "fail": 1, "error": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

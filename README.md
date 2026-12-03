@@ -306,6 +306,36 @@ live `settings.json` also has permission and auto-mode allow rules for the
 factory, such as `Bash(~/.claude/factory/bin/factory:*)`; they are not part
 of this extract (see `skills/factory-setup`).
 
+## Agent eval
+
+The eval runs the checked-in spec writer, builder, code reviewer, and approver
+prompts on eleven job snapshots. Each case scores one role's output using
+deterministic checks. Four cases are adapted from Claude Code sessions and their
+job artifacts. They cover CLI help creating a job, lost chat answers, rework
+outside the spec's file scope, and cross-model review dissent at the round cap.
+
+Run it from the repo root with Python 3.11+ and a signed-in Claude Code CLI
+that supports `--safe-mode`. Each case starts a fresh session with tools
+disabled and a $0.25 API budget cap. The default model is Sonnet.
+
+```bash
+python3 evals/run.py
+python3 evals/run.py --case review-ranking-regression --model sonnet
+python3 evals/run.py --json > /tmp/factory-eval.json
+python3 evals/run.py --replay /tmp/factory-eval.json
+```
+
+The JSON report includes each case's origin, artifact, check results, and the
+model, cost and duration reported by Claude Code. Replay scores the saved
+artifacts locally with Python. The runner exits 0 when every case passes, 1 when
+a graded check fails, and 2 when a case could not be run or replayed.
+
+To add a session example, put a sanitized snapshot of the request, files, and
+observed checks in `evals/cases/`. Add its origin and expected outcome to
+`evals/cases.json`.
+
+Run `python3 -m unittest discover -s evals` to check the graders offline.
+
 ## Tests
 
 ```bash
