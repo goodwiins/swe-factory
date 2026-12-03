@@ -33,7 +33,7 @@ mkdir -p "$stage"
 cp -R "$repo/payload/factory" "$repo/payload/agents" "$repo/payload/skills" "$stage/"
 # Docs live under docs/ here but at their MANIFEST paths in ~/.claude (for
 # example factory/PARALLEL-SPEC.md); some tests read them there.
-/usr/bin/python3 -I - "$repo" "$stage" <<'PY'
+"${pytest_python:-/usr/bin/python3}" -I - "$repo" "$stage" <<'PY'
 import csv, shutil, sys
 from pathlib import Path
 repo, stage = Path(sys.argv[1]), Path(sys.argv[2])

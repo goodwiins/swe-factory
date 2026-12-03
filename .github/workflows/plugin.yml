@@ -38,6 +38,7 @@ jobs:
       - name: Cache builder test and lint dependencies
         run: |
           uv python install 3.9 3.11 3.12
+          uv run --no-project --python 3.12 --with pillow python -I -c 'from PIL import Image'
           for version in 3.9 3.11 3.12; do
             uvx --no-config --python "$version" --from pytest python -I -c 'import pytest'
           done
@@ -48,13 +49,12 @@ jobs:
           uvx --no-config --from bandit==1.9.4 python -I -c 'import bandit'
           echo "FACTORY_UVX=$(command -v uvx)" >> "$GITHUB_ENV"
           echo "UV_CACHE_DIR=$(uv cache dir)" >> "$GITHUB_ENV"
-      - name: Dashboard integration tests
-        run: uv run --offline --no-project --python 3.12 --with pytest python -m pytest ui/tests -q
-      - run: command -v gitleaks || brew install gitleaks
-      - run: ./run-tests.sh test_factory.py test_parallel.py test_job_session.py test_repos.py test_verify_r31.py test_verify_min.py
+      - name: Builder sandbox and offline dependency tests
+        run: ./run-tests.sh test_hooks.py test_repos.py -k 'builder_sandbox or worktree_runner or real_pinned_tools or offline_pytest or linked_git_metadata'
         env:
           UV_PYTHON: "3.12"
           UV_OFFLINE: "1"
+          FACTORY_CI_OFFLINE: "1"
 
       - name: Plugin setup and verifier path regressions
         run: |
@@ -64,12 +64,13 @@ jobs:
           UV_PYTHON: "3.12"
           UV_OFFLINE: "1"
 
-      - name: Builder sandbox and offline dependency tests
-        run: ./run-tests.sh test_hooks.py test_repos.py -k 'builder_sandbox or worktree_runner or real_pinned_tools or offline_pytest or linked_git_metadata'
+      - name: Dashboard integration tests
+        run: uv run --offline --no-project --python 3.12 --with pytest python -m pytest ui/tests -q
+      - run: command -v gitleaks || brew install gitleaks
+      - run: ./run-tests.sh test_factory.py test_parallel.py test_job_session.py test_repos.py test_verify_r31.py test_verify_min.py
         env:
           UV_PYTHON: "3.12"
           UV_OFFLINE: "1"
-          FACTORY_CI_OFFLINE: "1"
 
   version-bump:
     if: github.event_name == 'pull_request'

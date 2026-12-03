@@ -602,7 +602,7 @@ outside, shared_git = map(pathlib.Path, sys.argv[1:])
 assert 'FACTORY_TEST_CREDENTIAL' not in os.environ
 assert pathlib.Path(os.environ['HOME']).is_dir()
 assert pathlib.Path(os.environ['HOME']) != outside.parent
-assert subprocess.check_output(['/usr/bin/git', 'show', 'HEAD:tracked']).strip() == b'initial'
+assert subprocess.check_output(['git', 'show', 'HEAD:tracked']).strip() == b'initial'
 pathlib.Path('link').symlink_to(outside)
 for path, action in [(pathlib.Path('link'), pathlib.Path.read_text),
                      (outside, lambda p: p.write_text('modified')),

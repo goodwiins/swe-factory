@@ -2609,7 +2609,7 @@ def test_edit_eslint_runs_inside_builder_sandbox(root):
     # A configured operator runtime is readable, but its neighboring files are not.
     node = root / "toolchain" / "bin" / "node"
     node.parent.mkdir(parents=True)
-    node.write_text('#!/bin/sh\nexec /usr/bin/python3 "$@"\n')
+    node.write_text('#!/bin/sh\nexec python3 "$@"\n')
     node.chmod(0o755)
     eslint = write_exe(wt / "node_modules" / ".bin" / "eslint", f"""
 import errno, json, os, pathlib, socket
@@ -2668,3 +2668,17 @@ def test_builder_sandbox_limits_selected_developer_directory(monkeypatch, select
 
     monkeypatch.setattr(subprocess, "run", xcode_select)
     assert edit.developer_directory() == expected
+
+
+
+def test_builder_sandbox_selects_direct_tools_from_xcode(monkeypatch):
+    edit = load("factory_edit_xcode_tools", EDIT)
+    developer = "/Applications/Xcode_16.4.app/Contents/Developer"
+    git = developer + "/usr/bin/git"
+    monkeypatch.setattr(os.path, "realpath", lambda path: path)
+    monkeypatch.setattr(os, "access", lambda path, mode: path == git and mode == os.X_OK)
+    env = edit.builder_env("/tmp/fixture")
+    argv, paths = edit.developer_runtime(env, ["/usr/bin/git", "rev-parse", "HEAD"], developer)
+    assert argv == [git, "rev-parse", "HEAD"]
+    assert paths == ("/Applications/Xcode_16.4.app",)
+    assert env["PATH"].split(":").index(developer + "/usr/bin") < env["PATH"].split(":").index("/usr/bin")

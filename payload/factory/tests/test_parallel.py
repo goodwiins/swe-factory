@@ -524,9 +524,12 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     end, the owner's `F set <job> overlap_ok=` with `123`, an empty value
     and `null` (the owner check is faked on M). Goal 3 row i lets them
     differ, and as the last steps they change no other row."""
-    # Session history is tested separately and did not exist in the reference helper.
+    # The commit gates have dedicated tests. Hold their outcomes constant
+    # here so the git trace measures coordination, not scanner preparation.
+    monkeypatch.setattr(M, "staged_secrets", lambda wt, only, **kwargs: False)
     if hasattr(M, "check_commit_tests"):
         monkeypatch.setattr(M, "check_commit_tests", lambda job, wt: None)
+    # Session history is tested separately and did not exist in the reference helper.
     if hasattr(M, "note_session"):
         monkeypatch.setattr(M, "note_session", lambda job, sid: None)
     root.mkdir()

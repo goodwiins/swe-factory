@@ -282,6 +282,35 @@ def developer_directory() -> str | None:
     return None
 
 
+def developer_runtime(env: dict, cmd: list, developer: str | None) -> tuple[list, tuple]:
+    """Use installed tools directly. Xcode's /usr/bin shims can require host preferences."""
+    import shutil
+
+    roots = ()
+    if developer:
+        bundle = (os.path.dirname(os.path.dirname(developer))
+                  if developer.startswith("/Applications/") else developer)
+        roots = (bundle,)
+        bin_dir = os.path.join(developer, "usr", "bin")
+        env["PATH"] = env["PATH"].replace(":/usr/bin:", f":{bin_dir}:/usr/bin:", 1)
+        env["DEVELOPER_DIR"] = developer
+    if cmd[0] not in ("/usr/bin/git", "/usr/bin/python3"):
+        return cmd, roots
+    name = os.path.basename(cmd[0])
+    if developer:
+        direct = os.path.realpath(os.path.join(developer, "usr", "bin", name))
+        if within(direct, roots[0]) and os.access(direct, os.X_OK):
+            return [direct, *cmd[1:]], roots
+    # Homebrew remains usable when a system-selected Xcode lacks the tool.
+    installed = shutil.which(name, path=env["PATH"])
+    if installed:
+        direct = os.path.realpath(installed)
+        if any(within(direct, root) for root in ("/opt/homebrew/Cellar", "/usr/local/Cellar",
+                                                 "/Library/Developer/CommandLineTools")):
+            return [direct, *cmd[1:]], roots
+    return cmd, roots
+
+
 def sandbox_profile(tree: str, scratch: str, reads: tuple) -> str:
     """Restrict the command and its descendants to the job and runtime files."""
     import json
@@ -464,12 +493,8 @@ class Procs:
         with tempfile.TemporaryDirectory(prefix="factory-builder-") as temp:
             scratch = os.path.realpath(temp)
             env = builder_env(scratch, git_only=git_only)
-            developer = developer_directory()
-            if developer:
-                if developer.startswith("/Applications/"):
-                    # Xcode's command-line tools also use the app's shared frameworks.
-                    reads += (os.path.dirname(os.path.dirname(developer)),)
-                env["DEVELOPER_DIR"] = developer
+            cmd, tool_roots = developer_runtime(env, cmd, developer_directory())
+            reads += tool_roots
             node_bin = os.environ.get("FACTORY_NODE_BIN") if node else None
             if node_bin:
                 exe = os.path.join(node_bin, "node")
