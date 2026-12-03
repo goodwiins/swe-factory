@@ -1,0 +1,57 @@
+{
+  "transcripts": 20,
+  "root_transcripts": 13,
+  "subagent_transcripts": 7,
+  "malformed_lines": 0,
+  "malformed_tool_uses": 0,
+  "duplicate_tool_uses": 0,
+  "missing_tool_ids": 0,
+  "tool_uses": 864,
+  "bash": 508,
+  "linear": 3,
+  "fast_path_eligible": 3,
+  "by_scope": {
+    "root": {
+      "bash": 395,
+      "linear": 3,
+      "fast_path_eligible": 3
+    },
+    "subagent": {
+      "bash": 113,
+      "linear": 0,
+      "fast_path_eligible": 0
+    }
+  },
+  "bash_by_category": {
+    "compound": 470,
+    "git": 0,
+    "read": 10,
+    "other": 28,
+    "missing": 0
+  },
+  "linear_by_tool": {
+    "save_comment": 3,
+    "save_diff_comment": 0,
+    "submit_diff_review": 0,
+    "update_diff": 0,
+    "merge_diff": 0
+  },
+  "linear_fallback": 0,
+  "per_session": {
+    "bash": {
+      "sessions_with_any": 13,
+      "median": 32,
+      "max": 133
+    },
+    "linear": {
+      "sessions_with_any": 1,
+      "median": 0,
+      "max": 3
+    },
+    "fast_path_eligible": {
+      "sessions_with_any": 1,
+      "median": 0,
+      "max": 3
+    }
+  }
+}
