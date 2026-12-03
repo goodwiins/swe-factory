@@ -1126,7 +1126,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "aca182556273d87250e9b811dd1a07e4761699263fa866afec2ea3608003ee91",
+      "sha256": "55f4cb2d0e87c8f2bc5dc94455fb33d82448a7339f37258c9974625595d59e04",
       "mode": 420
     },
     {
