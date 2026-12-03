@@ -457,7 +457,7 @@ def test_push_records_when_the_delegated_questions_were_asked(jobs, monkeypatch)
     provisional_job(jobs, monkeypatch, f"ESCALATE\nKIND: POLICY\nHEAD: {H}\n\n## For the human\nx\n")
     F.STORE.docs["j"]["xmodel_dissent"] = {"1": {"head": H, "at": "2026-11-29T10:00:00+00:00"}}
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     F.STORE.docs["j"]["lenses_round"]["1"] = ["code", "security"]
     assert call(F.cmd_push, "j") == 0

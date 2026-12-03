@@ -514,7 +514,7 @@ def test_push_needs_verify_pass_on_the_head_when_gated(gated, monkeypatch, capsy
     prints `PUSH: REFUSED` and names the lens."""
     pushed = []
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: pushed.append(a)
                         or subprocess.CompletedProcess(a, 0, "", ""))
     d = job(gated, phase="approve", lenses=("code", "security"))
@@ -708,7 +708,7 @@ def test_pr_body_needs_the_verification_line_when_gated(gated, monkeypatch, caps
     verify_result(gated, "j", "PASS")
     writes = []
 
-    def fake_gh(*a):
+    def fake_gh(*a, **k):
         if a[:2] == ("pr", "list"):
             return subprocess.CompletedProcess(a, 0, "[]", "")
         writes.append(a)

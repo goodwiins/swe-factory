@@ -344,9 +344,6 @@ set `FACTORY_FRONTEND_SRC` to your real checkout for those tests.
 Known failures in a repo run (`./run-tests.sh`; a plain `pytest` from the
 checkout also fails every test that reads `settings.json`, so use the script):
 
-- `test_verify_r31.py` and `test_verify_min.py` fail to collect. They need
-  `tests/fixtures/verify/draft-a6-goo715-r3.md`, which is real job output and
-  is not exported (see `MANIFEST.tsv`).
 - Four `test_settings_*` tests read the full live
   `settings.json` (other hooks, `permissions.allow`, `autoMode`). The extract
   does not have those keys.

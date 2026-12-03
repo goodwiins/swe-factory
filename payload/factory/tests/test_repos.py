@@ -581,3 +581,62 @@ def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
     r = run()
     assert r.returncode == 0 and "0.2.0 -> 0.2.1" in r.stdout
     assert any(p.startswith(".claude-plugin/") for p in lane["paths"])
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
+def test_related_lane_isolated_with_linked_git_metadata(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=checkout)
+    (checkout / "tracked").write_text("initial\n")
+    sh("git", "add", "tracked", cwd=checkout)
+    sh("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+       "commit", "-qm", "base", cwd=checkout)
+    sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=checkout)
+    sibling = checkout / "operator"
+    sibling.write_text("synthetic secret")
+    lane = r"""
+import errno, os, pathlib, socket, subprocess, sys
+outside, shared_git = map(pathlib.Path, sys.argv[1:])
+assert 'FACTORY_TEST_CREDENTIAL' not in os.environ
+assert pathlib.Path(os.environ['HOME']).is_dir()
+assert pathlib.Path(os.environ['HOME']) != outside.parent
+assert subprocess.check_output(['/usr/bin/git', 'show', 'HEAD:tracked']).strip() == b'initial'
+pathlib.Path('link').symlink_to(outside)
+for path, action in [(pathlib.Path('link'), pathlib.Path.read_text),
+                     (outside, lambda p: p.write_text('modified')),
+                     (pathlib.Path('.git'), lambda p: p.write_text('modified')),
+                     (shared_git / 'config', lambda p: p.write_text('modified'))]:
+    try:
+        action(path)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError(f'sandbox allowed {path}')
+sock = socket.socket()
+try:
+    sock.bind(('127.0.0.1', 0))
+except OSError as e:
+    assert e.errno in {errno.EPERM, errno.EACCES}, e
+else:
+    raise AssertionError('sandbox allowed a listener')
+pathlib.Path(os.environ['TMPDIR'], 'scratch').write_text('ok')
+pathlib.Path('lane-result').write_text('ok')
+"""
+    job = swe_job(tmp_path, [{"name": "isolation", "paths": ["scripts/"],
+                             "argv": [PY39, "-I", "-c", lane, str(sibling), str(checkout / ".git")]}])
+    linked = checkout / ".claude" / "worktrees" / f"factory-{JOB}"
+    linked.parent.mkdir(parents=True)
+    sh("git", "worktree", "add", "-qb", f"factory/{JOB}", linked, cwd=checkout)
+    (linked / "scripts").mkdir()
+    (linked / "scripts" / "changed.py").write_text("pass\n")
+    job_data = json.loads((job["folder"] / "job.json").read_text())
+    job_data["worktree"] = str(linked)
+    (job["folder"] / "job.json").write_text(json.dumps(job_data))
+    job["env"]["FACTORY_TEST_CREDENTIAL"] = "synthetic credential"
+    r = check(job)
+    report = (job["folder"] / "related-tests.md").read_text()
+    assert r.returncode == 0, report
+    assert (linked / "lane-result").read_text() == "ok"
+    assert sibling.read_text() == "synthetic secret"

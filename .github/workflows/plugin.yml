@@ -27,6 +27,24 @@ jobs:
       - name: Plugin tests
         run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
 
+  runtime:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: uv run --no-project --python 3.12 --with pytest python -m pytest ui/tests -q
+      - run: command -v gitleaks || brew install gitleaks
+      - run: ./run-tests.sh test_factory.py test_parallel.py test_job_session.py test_repos.py test_verify_r31.py test_verify_min.py
+        env:
+          UV_PYTHON: "3.12"
+
+      - run: ./run-tests.sh test_hooks.py -k 'builder_sandbox or worktree_runner'
+        env:
+          UV_PYTHON: "3.12"
+
   version-bump:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

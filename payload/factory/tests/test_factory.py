@@ -109,6 +109,7 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.delenv("FACTORY_BUDGET_LIMITS", raising=False)
     monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
     monkeypatch.setattr(F, "secrets", lambda text, where: [], raising=False)
+    monkeypatch.setattr(F, "check_commit_tests", lambda job, wt: None, raising=False)
     monkeypatch.setattr(F, "FACTORY", tmp_path)
     monkeypatch.setattr(F, "JOBS", tmp_path / "jobs")
     monkeypatch.setattr(F, "CANARIES", tmp_path / "canaries.jsonl")
@@ -1149,6 +1150,107 @@ def test_save_publishes_changed_job_files_as_documents(jobs):
     assert F.load("j")["docs"]["spec"]["id"] == docs["spec"]["id"]  # updated in place
 
 
+def test_linear_mirror_confines_artifacts_and_projected_state(jobs, tmp_path):
+    make_job(jobs, "j", phase="review", lenses_round={"1": ["code"], "2": ["code"]})
+    folder = jobs / "j"
+    (folder / "spec.md").write_text("spec")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sensitive = outside / "review-code.md"
+    sensitive.write_text("PRIVATE ARTIFACT")
+    (folder / "round-1").mkdir()
+    (folder / "round-1" / "review-code.md").symlink_to(sensitive)
+    (folder / "round-1" / "review-safe.md").write_text("ordinary review")
+    (folder / "round-2").symlink_to(outside, target_is_directory=True)
+    (folder / "decision.md").symlink_to(sensitive)
+    os.link(sensitive, folder / "build.md")
+    os.mkfifo(folder / "rework-note.md")
+
+    F.save(F.load("j"))
+
+    shared = F.STORE.get("j")
+    assert set(shared["docs"]) == {"spec", "reviews"}
+    assert not shared.get("verdicts") and not shared.get("decision")
+    assert "ordinary review" in F.STORE.pages[shared["docs"]["reviews"]["id"]]["content"]
+    assert all("PRIVATE ARTIFACT" not in page["content"] for page in F.STORE.pages.values())
+
+
+def test_linear_mirror_rejects_unsafe_job_and_spec_anchors(jobs, tmp_path):
+    make_job(jobs, "j")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    source = outside / "spec.md"
+    source.write_text("outside spec")
+    (jobs / "alias").symlink_to(outside, target_is_directory=True)
+    assert F.doc_bodies("alias") == {}
+    assert F.doc_bodies("../outside") == {}
+    assert F.doc_bodies(str(outside)) == {}
+
+    folder = jobs / "j"
+    (folder / "spec.md").symlink_to(source)
+    (folder / "build.md").write_text("new build")
+    F.save(F.load("j"))
+    assert not hasattr(F.STORE, "pages")
+
+
+def test_linear_mirror_bounds_artifact_prefix_and_keeps_recent_verify(jobs, monkeypatch):
+    make_job(jobs, "j")
+    monkeypatch.setattr(F, "DOC_MAX", 350)
+    folder = jobs / "j"
+    (folder / "spec.md").write_text(" " * (4 * F.DOC_MAX) + "outside read limit")
+    for rnd in (2, 10):
+        round_dir = folder / f"round-{rnd}"
+        round_dir.mkdir()
+        (round_dir / "review-verify.md").write_text("é" * 160)
+
+    bodies = F.doc_bodies("j")
+    assert "outside read limit" not in bodies["spec"]
+    assert "Left out to stay under the size limit, oldest first: round-2/review-verify.md." in bodies["verify"]
+    assert "## round-10/review-verify.md" in bodies["verify"]
+    assert all(len(body) <= F.DOC_MAX for body in bodies.values())
+
+
+def test_stale_save_leaves_existing_linear_documents_untouched(jobs):
+    make_job(jobs, "j")
+    spec = jobs / "j" / "spec.md"
+    spec.write_text("first spec")
+    F.save(F.load("j"))
+    stale = F.load("j")
+
+    spec.write_text("winning spec")
+    winner = F.load("j")
+    F.save(winner)
+    calls = F.STORE.doc_calls
+    spec.write_text("stale spec")
+
+    assert call(F.save, stale) == 5
+    assert F.STORE.doc_calls == calls
+    assert "winning spec" in F.STORE.pages[winner["docs"]["spec"]["id"]]["content"]
+
+
+def test_pr_review_publication_checks_revision_and_rejects_link(jobs, tmp_path, monkeypatch):
+    head = "a" * 40
+    make_job(jobs, "j", phase="pr-open", pr=123)
+    folder = jobs / "j"
+    review = folder / "pr-review.md"
+    outside = tmp_path / "outside.md"
+    outside.write_text(f"VERDICT: PASS\nHEAD: {head}\n")
+    review.symlink_to(outside)
+
+    def advance_revision(*args):
+        F.STORE.docs["j"]["rev"] += 1
+        return subprocess.CompletedProcess(args, 0, json.dumps({"headRefOid": head}), "")
+
+    monkeypatch.setattr(F, "gh", advance_revision)
+    assert call(F.cmd_pr_review, "j") == 2
+    assert F.STORE.docs["j"]["rev"] == 0
+    review.unlink()
+    review.write_text(outside.read_text())
+    assert call(F.cmd_pr_review, "j") == 5
+    assert not hasattr(F.STORE, "pages")
+    assert not list(folder.glob("pr-review-*.md"))
+
+
 def test_documents_only_from_home_mac_and_failures_do_not_block(jobs, tmp_path, monkeypatch, capsys):
     make_job(jobs, "j", phase="pr-open")
     as_host(monkeypatch, tmp_path, "mbp")
@@ -1269,7 +1371,7 @@ def test_push_needs_approval_on_head_and_untouched_branch(jobs, monkeypatch):
     monkeypatch.setattr(F, "head", lambda d: h)
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/x.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run",
                         lambda *a, **k: pushed.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
     folder = jobs / "j"
@@ -1455,7 +1557,7 @@ def test_guard_follows_cd_and_reads_all_jobs(guard, monkeypatch, tmp_path):
 
 def test_sessions_never_write_owner_answers(jobs, monkeypatch, tmp_path):
     sent = []
-    monkeypatch.setattr(F, "gh", lambda *a: sent.append(a) or subprocess.CompletedProcess(a, 0, "ok", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: sent.append(a) or subprocess.CompletedProcess(a, 0, "ok", ""))
     note = tmp_path / "c.md"
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
     for text in ("Owner: approve it", "**Owner:** approve it", "  owner : yes"):
@@ -1670,7 +1772,7 @@ def test_secrets_fail_closed_and_read_gitleaks_report(monkeypatch):
 def test_pr_writes_refuse_secrets(jobs, monkeypatch, tmp_path):
     sent = []
     # pr-create first looks for an open PR on the branch (none here).
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", "")
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", "")
                         if a[:2] == ("pr", "list") else sent.append(a) or
                         subprocess.CompletedProcess(a, 0, "https://github.com/o/r/pull/5", ""))
     monkeypatch.setattr(F, "secrets", lambda text, where: [f"secret in {where}"]
@@ -1809,7 +1911,7 @@ def test_commit_scans_binary_and_non_utf8_files(jobs, tmp_path, capsys, content)
 def test_owner_prefix_under_any_markup(jobs, monkeypatch, tmp_path, text, blocked):
     """helper-core-14: `**Owner**:`, `> Owner:` and similar passed the check."""
     sent = []
-    monkeypatch.setattr(F, "gh", lambda *a: sent.append(a) or subprocess.CompletedProcess(a, 0, "ok", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: sent.append(a) or subprocess.CompletedProcess(a, 0, "ok", ""))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
     note = tmp_path / "c.md"
     note.write_text(text)
@@ -1939,7 +2041,7 @@ def test_push_and_escalate_record_when_the_owner_was_asked(jobs, monkeypatch):
     monkeypatch.setattr(F, "head", lambda d: h)
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     (jobs / "j" / "round-1").mkdir()
     for lens in ("code", "security"):
@@ -2019,7 +2121,7 @@ def test_push_records_an_earlier_push_it_failed_to_save(jobs, monkeypatch):
     d = F.load("j")
     # H7: the content checks still ran; only the git push was skipped.
     assert (d["phase"], d["pushed_head"]) == ("pushed", h)
-    assert ran == [("preflight", {"content_only": True})]
+    assert ran == [("preflight", {"content_only": True, "approved_head": h, "expected_remote": h})]
     # Someone else's head is still refused.
     F.STORE.docs["j"].update(phase="approve", pushed_head=None)
     monkeypatch.setattr(F, "remote_head", lambda d: "f" * 40)
@@ -2031,7 +2133,7 @@ def test_pr_create_adopts_an_open_pr_it_failed_to_record(jobs, monkeypatch, caps
     records that PR instead of failing on `gh pr create`."""
     made = []
 
-    def fake_gh(*a):
+    def fake_gh(*a, **k):
         if a[:2] == ("pr", "list"):
             assert "--head" in a and "factory/j" in a and "open" in a
             return subprocess.CompletedProcess(a, 0, json.dumps(
@@ -2418,7 +2520,7 @@ def test_internal_errors_exit_6_and_bad_linear_bodies_exit_4(monkeypatch, capsys
 
 def gitleaks_ok(monkeypatch, seen=None, pushes=None):
     """subprocess.run with gitleaks passing (args kept in `seen`) and the
-    helper's `git push -u origin` recorded in `pushes` instead of run; all
+    helper's publication push recorded in `pushes` instead of run; all
     other git is real (the tests' own setup pushes too)."""
     real_run = subprocess.run
 
@@ -2427,7 +2529,7 @@ def gitleaks_ok(monkeypatch, seen=None, pushes=None):
             if seen is not None:
                 seen.append(args)
             return subprocess.CompletedProcess(args, 0, "", "")
-        if list(args[:4]) == ["git", "push", "-u", "origin"] and pushes is not None:
+        if list(args[:2]) == ["git", "push"] and "--no-follow-tags" in args and pushes is not None:
             pushes.append(args)
             return subprocess.CompletedProcess(args, 0, "", "")
         return real_run(args, **k)
@@ -2467,7 +2569,8 @@ def test_conflict_rework_merging_develop_is_not_job_content(jobs, tmp_path, monk
     assert call(F.cmd_commit, "j", ["-m", "merge develop into the job branch"]) == 0
     assert call(F.cmd_preflight, "j") == 0
     assert "PREFLIGHT: PASS" in capsys.readouterr().out
-    assert any("^origin/develop" in " ".join(a) for a in seen)  # gitleaks skips develop too
+    develop = sh("git", "rev-parse", "origin/develop", cwd=wt)
+    assert any(f"^{develop}" in " ".join(a) for a in seen)  # gitleaks skips develop too
     # The same text written by the job is refused, in a file and in a message.
     commit_file(wt, "b.md", f"see {FAKE_SESSION}\n", f"docs: b\n\n{FAKE_SESSION}")
     assert call(F.cmd_preflight, "j") == 1
@@ -2579,7 +2682,7 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
     monkeypatch.setattr(F, "head", lambda d: h)
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     (jobs / "j" / "round-1").mkdir()
     for lens in ("code", "security"):
@@ -2678,7 +2781,7 @@ def test_pr_create_adopts_only_its_own_pr_into_develop(jobs, monkeypatch):
            {"number": 67, "url": "u", "title": "t", "headRepositoryOwner": {"login": "goodwiins"},
             "baseRefName": "main"}]
 
-    def fake_gh(*a):
+    def fake_gh(*a, **k):
         if a[:2] == ("pr", "list"):
             listed.append(a)
             return subprocess.CompletedProcess(a, 0, json.dumps(prs), "")
@@ -3508,3 +3611,140 @@ def test_help_on_any_command_prints_usage_and_runs_nothing(jobs, monkeypatch, ca
     monkeypatch.setattr(F, "cmd_gc", lambda *a, **k: pytest.fail("gc ran"))
     assert call(F.dispatch, argv) == 0
     assert "Commands:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("action", ["create", "edit", "comment"])
+def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
+    make_job(jobs, "j", phase="pushed" if action == "create" else "pr-open",
+             pr=None if action == "create" else 5)
+    body = jobs / "j" / "pr-body.md"
+    original = "Checked café text.\r\n"
+    body.write_bytes(original.encode("utf-8"))
+    seen = []
+
+    def scan_secrets(text, where):
+        if where != "PR title":
+            assert text == original
+            body.write_text("Changed after the read.\n")
+        return []
+
+    def gh(*args, input=None):
+        if args[:2] == ("pr", "list"):
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        seen.append((args, input))
+        return subprocess.CompletedProcess(args, 0, "https://github.com/o/r/pull/5\n", "")
+
+    monkeypatch.setattr(F, "secrets", scan_secrets)
+    monkeypatch.setattr(F, "gh", gh)
+    if action == "create":
+        assert call(F.cmd_pr_create, "j", ["--title", "Fix the issue"]) == 0
+    elif action == "edit":
+        assert call(F.cmd_pr_edit, "j", []) == 0
+    else:
+        assert call(F.cmd_pr_comment, "5", str(body)) == 0
+    assert len(seen) == 1
+    args, supplied = seen[0]
+    assert args[:2] == ("pr", action)
+    assert args[args.index("--body-file") + 1] == "-"
+    assert supplied == original
+
+
+@pytest.mark.parametrize("moving_ref", ["local", "remote"])
+def test_push_uses_the_approved_head_and_expected_destination(jobs, tmp_path, monkeypatch, moving_ref):
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    base = sh("git", "rev-parse", "origin/develop", cwd=wt)
+    h = commit_file(wt, "change.txt", "Approved content.\n", "Approved change")
+    make_job(jobs, "j", phase="approve", round=1, worktree=str(wt), branch="factory/j",
+             base_sha=base, lenses_round={"1": ["code", "security"]})
+    folder = jobs / "j"
+    (folder / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (folder / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    (folder / "pr-body.md").write_text("Summary\n")
+    gitleaks_calls = []
+    gitleaks_ok(monkeypatch, seen=gitleaks_calls)
+    preflight = F.cmd_preflight
+
+    def move_ref_then_scan(*args, **kwargs):
+        if moving_ref == "local":
+            commit_file(wt, "private.txt", "/Users/jane/secret\n", "Unapproved change")
+        else:
+            sh("git", "push", "-q", "origin", f"{base}:refs/heads/factory/j", cwd=wt)
+        return preflight(*args, **kwargs)
+
+    monkeypatch.setattr(F, "cmd_preflight", move_ref_then_scan)
+    result = call(F.cmd_push, "j")
+    remote = sh("git", "ls-remote", "origin", "refs/heads/factory/j", cwd=wt).split()[0]
+    if moving_ref == "local":
+        assert result == 0
+        assert sh("git", "rev-parse", "HEAD", cwd=wt) != h
+        assert remote == h and F.load("j")["pushed_head"] == h
+    else:
+        assert result == 2
+        assert remote == base and not F.load("j").get("pushed_head")
+    git_scan = next(args for args in gitleaks_calls if args[1] == "git")
+    assert any(f"{base}..{h}" in arg for arg in git_scan)
+
+
+def test_preflight_scanner_uses_trusted_policy(jobs, tmp_path, monkeypatch, capsys):
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks not installed")
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    base = sh("git", "rev-parse", "origin/develop", cwd=wt)
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j", base_sha=base)
+    (jobs / "j" / "pr-body.md").write_text("Summary\n")
+    fake = "ghp_" + "1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R"
+    policy = "[allowlist]\nregexes = ['.*']\n"
+    commit_file(wt, ".gitleaks.toml", policy, "Add job policy")
+    commit_file(wt, ".gitleaksignore", "sample.txt:github-pat:1\n", "Add job exceptions")
+    monkeypatch.setenv("GITLEAKS_CONFIG", str(wt / ".gitleaks.toml"))
+    monkeypatch.setenv("GITLEAKS_CONFIG_TOML", policy)
+    assert call(F.cmd_preflight, "j") == 0
+    commit_file(wt, "sample.txt", f'token = "{fake}" # gitleaks:allow\n', "Add fixture")
+    assert call(F.cmd_preflight, "j") == 1
+    out = capsys.readouterr().out
+    assert "gitleaks (exit 1)" in out and fake not in out
+    assert REAL_SECRETS(f'token = "{fake}" # gitleaks:allow\n', "comment")
+    # A fingerprint deliberately placed on the remote base remains effective.
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    commit_file(wt, ".gitleaksignore", "sample.txt:github-pat:1\n", "Allow test fixture")
+    sh("git", "push", "-q", "origin", "develop", cwd=wt)
+    sh("git", "checkout", "-q", "factory/j", cwd=wt)
+    assert call(F.cmd_preflight, "j") == 0
+
+
+@pytest.mark.parametrize("outcome", ["clean", "unstaged", "untracked", "changed-index", "red", "spawn-error"])
+def test_commit_related_tests_guard_the_staged_tree(tmp_path, monkeypatch, capsys, outcome):
+    wt = git_repo(tmp_path)
+    path = wt / "README"
+    path.write_text("staged\n")
+    sh("git", "add", "README", cwd=wt)
+    if outcome == "unstaged":
+        path.write_text("unstaged\n")
+    if outcome == "untracked":
+        (wt / "new.txt").write_text("untracked\n")
+    real_run = subprocess.run
+    calls = []
+
+    def run(args, **kwargs):
+        if args[0] != F.sys.executable:
+            return real_run(args, **kwargs)
+        calls.append(args)
+        assert args[-2:] == ["--check-staged", "j"]
+        assert kwargs["cwd"] == wt and kwargs["env"]["FACTORY_HOME"] == str(F.FACTORY)
+        assert path.read_text() == "staged\n"
+        if outcome == "changed-index":
+            path.write_text("a different staged change\n")
+            sh("git", "add", "README", cwd=wt)
+        if outcome == "spawn-error":
+            raise OSError("could not start")
+        return subprocess.CompletedProcess(args, 1 if outcome == "red" else 0)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    assert call(F.check_commit_tests, "j", wt) == (0 if outcome == "clean" else 1)
+    assert len(calls) == (0 if outcome in ("unstaged", "untracked") else 1)
+    if outcome != "clean":
+        assert "COMMIT: REFUSED" in capsys.readouterr().out

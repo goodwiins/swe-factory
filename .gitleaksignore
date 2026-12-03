@@ -13,3 +13,4 @@ payload/factory/tests/test_verify_s4.py:generic-api-key:3104
 payload/factory/tests/test_verify_s4.py:generic-api-key:3105
 payload/factory/tests/test_verify_s4.py:generic-api-key:3114
 payload/factory/tests/test_verify_s4.py:jwt:4237
+payload/factory/tests/test_verify_r31.py:generic-api-key:175

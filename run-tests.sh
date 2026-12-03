@@ -15,6 +15,12 @@
 # FACTORY_LIVE=1, and then also set FACTORY_LIVE_TMP / FACTORY_LIVE_TMP_S5.
 set -euo pipefail
 
+pytest_python=""
+if [[ "${1:-}" == "--pytest-python" ]]; then
+    pytest_python="$2"
+    shift 2
+fi
+
 repo="$(cd "$(dirname "$0")" && pwd)"
 real_home="$HOME"
 run="$(mktemp -d "${TMPDIR:-/tmp}/swe-factory-tests.XXXXXX")"
@@ -56,10 +62,11 @@ export GIT_CONFIG_NOSYSTEM=1
 export PYTHONDONTWRITEBYTECODE=1
 export HOME="$home"
 
-uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
 cd "$stage/factory/tests"
-# --continue-on-collection-errors: test_verify_r31.py and test_verify_min.py
-# need a fixture that is not exported (see README); their collection errors
-# are still reported and still fail the run, but the other files run.
+if [[ -n "$pytest_python" ]]; then
+    exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
+fi
+
+uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
 exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
   --continue-on-collection-errors "$@"

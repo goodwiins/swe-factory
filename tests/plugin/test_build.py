@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -49,13 +50,14 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     text = json.dumps(hooks)
     for name in ("gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests",
                  "factory-owner-chat"):
-        assert f"$HOME/.claude/factory/bin/{name}" in text, name
+        assert f"/factory/bin/{name}" in text, name
     guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
               if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
     assert len(guards) == 3
     for cmd in guards:
         assert '/usr/bin/python3 -I "$f"' in cmd
-        assert '|| f="${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/' in cmd
+        assert 'f="${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/' in cmd
+        assert '$HOME/.claude/factory/bin/' not in cmd
         # No fail-open branch for a missing guard, no PATH python3.
         assert '[ -f "$f" ] || exit 0' not in cmd and "cat >/dev/null" not in cmd
         assert " python3 " not in cmd
@@ -127,3 +129,13 @@ def test_lock_ships_the_repo_profiles() -> None:
         assert prof["name"] == Path(dst).stem and e["mode"] == 0o644
     assert json.loads((REPO / "payload/factory/repos/swe-factory.json").read_text())["base"] == "main"
     assert json.loads((REPO / "payload/factory/repos/nous.json").read_text())["base"] == "develop"
+
+def test_export_keeps_only_factory_commands_in_mixed_groups(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+    factory = {"type": "command", "command": "$HOME/.claude/factory/bin/gh-guard"}
+    unrelated = {"type": "command", "command": "personal-hook"}
+    group = {"matcher": "Bash", "hooks": [unrelated, factory]}
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+    export = runpy.run_path(str(REPO / "export.py"))
+    result = json.loads(export["factory_hooks"](settings))
+    assert result["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [factory]}]

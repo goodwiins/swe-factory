@@ -203,3 +203,14 @@ def test_checks_reads_each_repo_at_most_once_a_minute(tmp_path: Path) -> None:
     now[0] += 61
     c.get([NOUS], refresh=True)
     assert (tmp_path / "argv").exists()
+
+
+def test_open_pr_missing_from_github_result_shows_unavailable(factory: Factory, tmp_path: Path) -> None:
+    for running in start(factory, checks=FakeChecks({NOUS: _answer({})})):
+        data = running.get("/api/jobs").json()
+        row = next(r for r in data["rows"] if r["id"] == PR_OPEN)
+        assert row["checks"]["state"] == "unavailable"
+        assert "checks unavailable" in render("jobs", data, tmp_path)["text"]
+        detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+        page = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+        assert "checks unavailable" in page["text"]
