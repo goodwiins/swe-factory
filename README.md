@@ -308,8 +308,8 @@ of this extract (see `skills/factory-setup`).
 
 ## Agent eval
 
-The eval runs the checked-in spec writer, builder, code reviewer, and approver
-prompts on eleven job snapshots. Each case scores one role's output using
+The eval runs the checked-in spec writer, builder, code reviewer, approver, and
+autonomous picker prompts on snapshots. Each case scores the output using
 deterministic checks. Four cases are adapted from Claude Code sessions and their
 job artifacts. They cover CLI help creating a job, lost chat answers, rework
 outside the spec's file scope, and cross-model review dissent at the round cap.

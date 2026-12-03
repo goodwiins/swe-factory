@@ -1168,11 +1168,15 @@ here or is an escalation.
    `resume` (step 5) on its home Mac, and a `[needs decision]` PR through
    the review loop. Exit 1: none. Exit 4 or 6: as in step 1. Then: Linear
    `list_issues` with team `Goodwiinz`, state
-   Backlog, then Todo (follow `cursor` until `hasNextPage` is false). Each
-   issue belongs to one profile (`F profile --list`): an issue in the Linear
-   project of a non-NOUS profile (`linear.project`, for example `SWE Factory`)
-   is that profile's, and every other issue is NOUS's, as before. The whole
-   backlog is eligible except issues that:
+   Backlog, then Todo (follow `cursor` until `hasNextPage` is false). Before
+   ranking or assigning profiles, exclude every issue in the `SWE Factory`
+   project (`P-GOO-4`), even without a `factory-skip` label. Match `projectId`
+   against `dbb4d8da-28a9-4d01-9371-d1308ae15f44`. When the ID is unavailable,
+   match the exact `project` name `SWE Factory`.
+
+   Each remaining issue belongs to one profile (`F profile --list`). An issue
+   in the Linear project of a non-NOUS profile (`linear.project`) belongs to
+   that profile. All other issues belong to NOUS. Skip issues that:
    - carry the label `factory-skip` (the user's opt-out) or
      `factory-escalated` (waiting for the owner);
    - carry the label `Security`. NOUS is public, so a PR for an unfixed
@@ -1206,7 +1210,9 @@ here or is an escalation.
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
 6. **Linear-side check**, for each `resume` and `free` id in priority order:
-   `get_issue` with `includeRelations: true`. Skip it when:
+   `get_issue` with `includeRelations: true`. For candidates from step 3's
+   scan, reapply the project exclusion to the current issue and discard any
+   match. Skip any remaining issue when:
    - any `blockedBy` issue is not Done or Canceled;
    - the description says to wait for another PR or issue ("wait for",
      "after #", "blocked on") and that PR is not merged or that issue is not
@@ -1214,8 +1220,8 @@ here or is an escalation.
      --json state` (`goodwiins/NOUS-Research-Assistant` for NOUS);
    - it is assigned to someone other than the user, or it is In Progress.
 
-   Comment once on a skipped issue with the reason, unless an identical
-   factory comment is already there.
+   For these checks, comment once on a skipped issue with the reason, unless
+   an identical factory comment is already there.
 7. **Resume or start one job**, the first id that passes:
    - **A `resume` id.** Run `F answers <job>`. It collects the owner's answers
      given after the question: Linear comments that start with `Owner:`, and

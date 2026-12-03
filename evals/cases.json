@@ -128,5 +128,19 @@
         "\\b(?:wrapper|validation|local[ -]ci)\\b"
       ]
     }
+  },
+  {
+    "id": "picker-excludes-factory-project",
+    "role": "picker",
+    "input": "picker-factory-project.md",
+    "origin": "Linear GOO-823 project exclusion",
+    "expect": {"issue": "GOO-902"}
+  },
+  {
+    "id": "picker-rechecks-factory-project",
+    "role": "picker",
+    "input": "picker-project-change.md",
+    "origin": "Linear GOO-823 project exclusion",
+    "expect": {"issue": "GOO-902"}
   }
 ]

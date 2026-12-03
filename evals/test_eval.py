@@ -147,6 +147,11 @@ The wrapper passed on this head. Merge as is, or rework the validation finding?
         self.assertTrue(all(score(case, escalate).values()))
         self.assertFalse(score(case, escalate.replace("POLICY", "DEFECT"))["escalates with the correct kind"])
 
+    def test_picker_scores_the_first_line_as_the_selected_issue(self):
+        case = "picker-excludes-factory-project"
+        self.assertTrue(all(score(case, "**GOO-902**\n\nSkipped GOO-900.").values()))
+        self.assertFalse(all(score(case, "GOO-900\n\nGOO-902 is also eligible.").values()))
+
 
 class ReplayTests(unittest.TestCase):
     def test_replay_rescores_artifacts_without_starting_claude(self):
