@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from test_factory import F, call, jobs, make_job, answers_job, gh_comment  # noqa: F401
+from test_factory import F, as_owner, call, git_repo, jobs, make_job, answers_job, gh_comment, sh  # noqa: F401
 
 H = "c" * 40
 B = "b" * 40
@@ -353,6 +353,233 @@ def dissent_job(jobs, monkeypatch, decision):
         review(jobs, 3, lens, "PASS")
     review(jobs, 3, "xmodel", "CHANGES", 1)
     (jobs / "j" / "decision.md").write_text(decision)
+
+
+@pytest.fixture
+def repair_job(jobs, monkeypatch):
+    cap_job(jobs, monkeypatch, rnd=4, cap=4, cap_extended={"round": 3})
+    (jobs / "j" / "spec.md").write_text(
+        "## Acceptance criteria\n1. Confirm every handoff write.\n\n"
+        "## Files\n- `skills/factory.md`\n- `tests/test_sync.py`\n\n"
+        "## Decisions needed\nNone.\n")
+    monkeypatch.setattr(F, "changed_files", lambda d, **kw: ["skills/factory.md", "tests/test_sync.py"])
+    return jobs / "j"
+
+
+def grant_repair(monkeypatch, capsys, rounds="2"):
+    with monkeypatch.context() as owner:
+        for key in F.CODEX_ENV:
+            owner.delenv(key, raising=False)
+        as_owner(owner)
+        owner.setattr(F, "process_ancestor", lambda commands: None, raising=False)
+        assert call(F.dispatch, ["authorize-rework", "j", rounds]) == 0
+    capsys.readouterr()
+
+
+def confirmed_review(folder, monkeypatch, capsys, rnd, sha, finding, kind="DEFECT", code_finding=None):
+    monkeypatch.setattr(F, "head", lambda d: sha)
+    monkeypatch.setattr(F, "job_worktree", lambda d: folder)
+    lenses = ["code", "security", "xmodel"]
+    assert call(F.cmd_set, "j", ["phase=review", f"round={rnd}", f"lenses:{rnd}=" + ",".join(lenses)]) == 0
+    capsys.readouterr()
+    for lens in lenses[:2]:
+        review(folder.parent, rnd, lens, "PASS", head=sha)
+    (folder / f"round-{rnd}" / "review-xmodel.md").write_text(
+        f"VERDICT: CHANGES\nHEAD: {sha}\nBASE: {B}\n\n## Findings\n1. {finding}\n")
+    if code_finding:
+        (folder / f"round-{rnd}" / "review-code.md").write_text(
+            f"VERDICT: CHANGES\nHEAD: {sha}\nBASE: {B}\n\n## Findings\n1. {code_finding}\n")
+    assert call(F.cmd_cap, "j", str(rnd)) == 0
+    assert json.loads(capsys.readouterr().out)["action"] == ("adjudicate" if code_finding else "dissent")
+    assert call(F.cmd_set, "j", ["phase=approve"]) == 0
+    capsys.readouterr()
+    tag = "REWORK: REVIEW\n" if kind == "DEFECT" else ""
+    (folder / "decision.md").write_text(
+        f"ESCALATE\nKIND: {kind}\nHEAD: {sha}\n{tag}\n## Why\nThe finding is real.\n\n"
+        "## For the human\nRepair the handoff.\n")
+
+
+def cap_repair(rnd, capsys, expected=0):
+    assert call(F.dispatch, ["cap", "j", str(rnd), "--repair"]) == expected
+    return json.loads(capsys.readouterr().out)
+
+
+def test_one_grant_covers_successive_confirmed_defects_until_exhausted(repair_job, monkeypatch, capsys):
+    grant_repair(monkeypatch, capsys, "4")
+    rounds = [(4, H, "skills/factory.md:10 [P1] Discover a remote handoff\n"
+                     "2. skills/factory.md:22 [P1] Settle superseded writes"),
+              (5, "d" * 40, "skills/factory.md:32 [P1] Confirm comment writes"),
+              (6, "e" * 40, "skills/factory.md:43 [P1] Restore In Review\n"
+                            "2. skills/factory.md:55 [P1] Recover an interrupted start"),
+              (7, "f" * 40, "skills/factory.md:66 [P1] Defer an unsettled comment\n"
+                            "2. tests/test_sync.py:27 [P1] Cover dispatch ordering"),
+              (8, "a" * 40, "skills/factory.md:77 [P1] Coordinate simultaneous handoffs")]
+    for rnd, sha, finding in rounds:
+        code = {4: "skills/factory.md:10 [P1] Avoid reprocessing settled handoffs",
+                5: "skills/factory.md:37 [P1] Handle a second close"}.get(rnd)
+        confirmed_review(repair_job, monkeypatch, capsys, rnd, sha, finding, code_finding=code)
+        if code:
+            assert str(rnd) not in F.load("j").get("xmodel_dissent", {})
+        assert any("only APPROVE" in p for p in F.approval_problems(F.load("j")))
+        if rnd == 8:
+            assert "exhausted" in cap_repair(rnd, capsys, 1)["why"]
+            assert call(F.cmd_escalate, "j", "DEFECT") == 0
+            break
+        accepted = cap_repair(rnd, capsys)
+        assert accepted["action"] == "repair" and accepted["max_rounds"] == rnd + 1
+        assert accepted["remaining"] == 7 - rnd
+        assert cap_repair(rnd, capsys) == accepted  # lost acknowledgement, same charge
+        assert call(F.cmd_set, "j", ["phase=build", f"round={rnd + 1}"]) == 0
+        assert not (repair_job / "decision.md").exists()
+    state = F.load("j")
+    assert state["phase"] == "escalated" and state["max_rounds"] == 8
+    assert state["review_rework"]["invalidated_at"]
+    assert not any(k in state for k in ("reopens", "answered", "answer_round"))
+
+
+@pytest.mark.parametrize("case,why", [
+    ("no grant", "authorization"),
+    ("new spec", "approved spec"),
+    ("out of scope", "outside"),
+    ("policy", "DEFECT"),
+    ("sensitive", "DEFECT"),
+    ("other blocker", "REWORK: REVIEW"),
+    ("stale decision", "current head"),
+    ("stale lens", "all required reviews current"),
+    ("stale base", "all required reviews current"),
+    ("security changes", "only code and cross-model"),
+    ("P0", "P0"),
+    ("repeated finding", "repeated"),
+    ("unchanged head", "already"),
+    ("more findings", "increased"),
+])
+def test_cap_repair_stops_when_owner_attention_is_needed(repair_job, monkeypatch, capsys, case, why):
+    if case != "no grant":
+        grant_repair(monkeypatch, capsys)
+    first = "skills/factory.md:10 [P1] Confirm state writes"
+    kind = case.upper() if case in ("policy", "sensitive") else "DEFECT"
+    finding = "other/factory.md:10 [P1] Confirm state writes" if case == "out of scope" else first
+    if case == "P0":
+        finding = first.replace("[P1]", "[P0]")
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, finding, kind)
+    if case == "new spec":
+        path = repair_job / "spec.md"
+        path.write_text(path.read_text() + "\nThe scope was revised.\n")
+    if case == "stale decision":
+        path = repair_job / "decision.md"
+        path.write_text(path.read_text().replace(H, "a" * 40))
+    if case == "other blocker":
+        path = repair_job / "decision.md"
+        path.write_text(path.read_text().replace("REWORK: REVIEW\n", ""))
+    if case == "stale lens":
+        review(repair_job.parent, 4, "code", "PASS", head="a" * 40)
+    if case == "stale base":
+        path = repair_job / "round-4" / "review-code.md"
+        path.write_text(path.read_text().replace(B, "a" * 40))
+    if case == "security changes":
+        review(repair_job.parent, 4, "security", "CHANGES", 1)
+    rnd = 4
+    if case in ("repeated finding", "unchanged head", "more findings"):
+        cap_repair(4, capsys)
+        assert call(F.cmd_set, "j", ["phase=build", "round=5"]) == 0
+        rnd = 5
+        sha = H if case == "unchanged head" else "d" * 40
+        finding = (first.replace(":10", ":40") if case == "repeated finding"
+                   else "tests/test_sync.py:9 [P2] Confirm labels")
+        if case == "more findings":
+            finding += "\n2. skills/factory.md:45 [P1] Confirm comments"
+        confirmed_review(repair_job, monkeypatch, capsys, rnd, sha, finding)
+    assert why in cap_repair(rnd, capsys, 1)["why"]
+    state = F.load("j")
+    assert state["phase"] == "approve" and state["max_rounds"] == rnd
+
+
+def test_cap_repair_authorization_requires_owner_and_is_helper_kept(repair_job, monkeypatch, capsys):
+    assert call(F.dispatch, ["authorize-rework", "j", "2"]) == 1
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: None, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "")
+    assert call(F.dispatch, ["authorize-rework", "j", "2"]) == 1
+    capsys.readouterr()
+    grant_repair(monkeypatch, capsys)
+    assert call(F.dispatch, ["authorize-rework", "j", "2"]) == 1  # the Codex marker is restored
+    assert call(F.cmd_set, "j", ["review_rework=x"]) == 2
+    assert "answered" not in F.load("j")
+
+
+def test_parked_defect_can_receive_a_grant_and_reopen_through_the_usual_path(repair_job, monkeypatch, capsys):
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Fix retry")
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    grant_repair(monkeypatch, capsys)
+    state = F.load("j")
+    assert state["phase"] == "escalated" and "answered" not in state
+    note = repair_job / "answers.md"
+    note.write_text("The owner removed the label without a reply. Try again.\n")
+    assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 0
+    confirmed_review(repair_job, monkeypatch, capsys, 5, "d" * 40, "skills/factory.md:20 [P1] Fix sync")
+    assert cap_repair(5, capsys)["remaining"] == 1
+    state = F.load("j")
+    assert len(state["reopens"]) == 1 and "answered" not in state
+
+
+def test_recorded_defect_head_stays_blocked_after_the_repair_round_advances(repair_job, monkeypatch, capsys):
+    grant_repair(monkeypatch, capsys)
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Fix retry")
+    cap_repair(4, capsys)
+    assert call(F.cmd_set, "j", ["phase=build", "round=5"]) == 0
+    assert call(F.cmd_set, "j", ["phase=review", "lenses:5=code,security,xmodel"]) == 0
+    for lens in ("code", "security", "xmodel"):
+        review(repair_job.parent, 5, lens, "PASS")
+    assert call(F.cmd_set, "j", ["phase=approve"]) == 0
+    capsys.readouterr()
+    (repair_job / "decision.md").write_text(f"APPROVE\nHEAD: {H}\n")
+    monkeypatch.setattr(F, "remote_head", lambda d: pytest.fail("push reached GitHub with a defect"))
+    assert call(F.cmd_push, "j") == 1
+    assert "confirmed defect" in capsys.readouterr().out
+    F.STORE.docs["j"].update(phase="pr-open", pr=7, decision={"verdict": "APPROVE", "head": H})
+    monkeypatch.setattr(F, "gh", lambda *args: subprocess.CompletedProcess(
+        args, 0, json.dumps({"headRefName": "factory/j", "headRefOid": H}), ""))
+    assert call(F.cmd_evidence, "7") == 1
+    assert "confirmed defect" in capsys.readouterr().out
+    fresh = "d" * 40
+    monkeypatch.setattr(F, "head", lambda d: fresh)
+    assert F.approval_problems(F.load("j"))  # old review is stale
+    for lens in ("code", "security", "xmodel"):
+        review(repair_job.parent, 5, lens, "PASS", head=fresh)
+    (repair_job / "decision.md").write_text(f"APPROVE\nHEAD: {fresh}\n")
+    assert F.approval_problems(F.load("j")) == []
+    F.STORE.docs["j"]["lenses_round"]["5"] = ["code", "security"]
+    assert any("fresh cross-model review" in p for p in F.approval_problems(F.load("j")))
+
+
+def test_authorized_repair_commit_refuses_files_outside_the_approved_spec(repair_job, tmp_path, monkeypatch, capsys):
+    grant_repair(monkeypatch, capsys)
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Fix retry")
+    cap_repair(4, capsys)
+    assert call(F.cmd_set, "j", ["phase=build", "round=5"]) == 0
+    capsys.readouterr()
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "job_worktree", lambda d: wt)
+    monkeypatch.setattr(F, "staged_secrets", lambda *a, **kw: False)
+    (wt / "README").write_text("Outside the repair scope\n")
+    assert call(F.cmd_commit, "j", ["-m", "fix: repair retry"]) == 1
+    assert "outside the approved Files list" in capsys.readouterr().out
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "base"
+    sh("git", "restore", "README", cwd=wt)
+    (wt / "skills").mkdir()
+    (wt / "skills" / "factory.md").write_text("Scoped repair\n")
+    assert call(F.cmd_commit, "j", ["-m", "fix: repair retry"]) == 0
+
+
+def test_repair_scope_lists_both_sides_of_a_rename(jobs, tmp_path, monkeypatch):
+    wt = git_repo(tmp_path)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    (wt / "skills").mkdir()
+    sh("git", "mv", "README", "skills/factory.md", cwd=wt)
+    sh("git", "commit", "-qm", "Move file", cwd=wt)
+    d = make_job(jobs, "j", worktree=str(wt), base_sha=base)
+    monkeypatch.setattr(F, "job_worktree", lambda d: wt)
+    assert set(F.changed_files(d, include_rename_sources=True)) == {"README", "skills/factory.md"}
 
 
 def test_push_gate_carries_recorded_dissent_only_on_needs_decision(jobs, monkeypatch, capsys):

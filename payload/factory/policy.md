@@ -380,6 +380,16 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   escalates POLICY and the owner decides on the draft PR whether to merge as
   is or rework (one round past the cap, once per job). Anything else
   escalates DEFECT as before.
+- **Job-specific review repairs.** After the spec is agreed, the owner may
+  grant one allowance of one to four rounds from their own terminal with
+  `F authorize-rework <job> <rounds>`. At the cap the approver marks
+  `REWORK: REVIEW` only when confirmed code or cross-model findings are the
+  sole blockers and their repairs fit the approved spec and named files. The helper
+  records each use against the reviewed head, and the repaired head goes
+  through the full review again. A P0, repeated defect, unchanged head,
+  finding count above the first authorized repair, or an exhausted allowance
+  goes to the owner. Parking an escalation or reopening the spec ends the
+  grant. The owner answer and publication gates still apply.
 - **Cross-model findings that are not this change's.** A cross-model P1
   on a defect already on the base branch (this change neither adds nor
   worsens it), or one outside the spec and outside the code the change adds
