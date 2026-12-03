@@ -8,8 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   plugin:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -19,8 +24,6 @@ jobs:
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - name: Generated files are current
         run: uv run --no-project --python ${{ matrix.python }} python -I scripts/build-plugin --check
@@ -28,6 +31,11 @@ jobs:
         run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
 
   runtime:
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [factory, verifier]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,30 +57,42 @@ jobs:
           uvx --no-config --from bandit==1.9.4 python -I -c 'import bandit'
           echo "FACTORY_UVX=$(command -v uvx)" >> "$GITHUB_ENV"
           echo "UV_CACHE_DIR=$(uv cache dir)" >> "$GITHUB_ENV"
-      - name: Builder sandbox and offline dependency tests
-        run: ./run-tests.sh test_hooks.py test_repos.py -k 'builder_sandbox or worktree_runner or real_pinned_tools or offline_pytest or linked_git_metadata'
+      - run: command -v gitleaks || brew install gitleaks
+      - name: Run factory tests
         env:
+          SUITE: ${{ matrix.suite }}
           UV_PYTHON: "3.12"
           UV_OFFLINE: "1"
           FACTORY_CI_OFFLINE: "1"
-
-      - name: Plugin setup and verifier path regressions
         run: |
-          ./run-tests.sh test_hooks.py test_owner_chat.py -k 'settings or setup_documents'
-          ./run-tests.sh test_verify_lib.py::test_plugin_blocks_connect_connect_ex_create_connection_unix_and_lookup test_verify_s2.py::test_verify_env_creates_only_the_base_worktree_with_a_neutral_name
-        env:
-          UV_PYTHON: "3.12"
-          UV_OFFLINE: "1"
+          if [[ "$SUITE" == verifier ]]; then
+            files=(payload/factory/tests/test_verify*.py)
+            ./run-tests.sh "${files[@]##*/}" --durations=10 --junitxml="$RUNNER_TEMP/results.xml"
+          else
+            ./run-tests.sh --ignore-glob='test_verify*.py' --durations=10 --junitxml="$RUNNER_TEMP/results.xml"
+          fi
+      - name: Save failing test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.suite }}-results
+          path: ${{ runner.temp }}/results.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
-      - name: Dashboard integration tests
-        run: uv run --offline --no-project --python 3.12 --with pytest python -m pytest ui/tests -q
-      - run: command -v gitleaks || brew install gitleaks
-      - run: ./run-tests.sh test_factory.py test_parallel.py test_job_session.py test_repos.py test_verify_r31.py test_verify_min.py
-        env:
-          UV_PYTHON: "3.12"
-          UV_OFFLINE: "1"
+  dashboard:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: uv run --no-project --python 3.12 --with pytest python -m pytest ui/tests -q --durations=10
 
   version-bump:
+    timeout-minutes: 5
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
