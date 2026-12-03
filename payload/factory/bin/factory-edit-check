@@ -54,6 +54,7 @@ import json
 import os
 import re
 import sys
+from functools import lru_cache
 
 WORKTREE_RE = re.compile(r"^(.*/\.claude/worktrees/factory-(\d{4}-\d{2}-\d{2}-[a-z0-9-]+))/")
 PY_PINS = (("ruff", "0.15.15"), ("black", "26.5.1"), ("isort", "5.13.2"))
@@ -261,6 +262,26 @@ def safe_root(path: str) -> str:
     return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
+@lru_cache(maxsize=1)
+def developer_directory() -> str | None:
+    """Allow only the system-selected developer tools used by Apple's executable shims."""
+    import subprocess
+
+    try:
+        result = subprocess.run(["/usr/bin/xcode-select", "--print-path"],
+                                cwd="/", env={"PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    path = os.path.realpath(result.stdout.strip())
+    if path == "/Library/Developer/CommandLineTools" or re.fullmatch(
+            r"/Applications/Xcode[^/]*\.app/Contents/Developer", path):
+        return path
+    return None
+
+
 def sandbox_profile(tree: str, scratch: str, reads: tuple) -> str:
     """Restrict the command and its descendants to the job and runtime files."""
     import json
@@ -443,6 +464,12 @@ class Procs:
         with tempfile.TemporaryDirectory(prefix="factory-builder-") as temp:
             scratch = os.path.realpath(temp)
             env = builder_env(scratch, git_only=git_only)
+            developer = developer_directory()
+            if developer:
+                if developer.startswith("/Applications/"):
+                    # Xcode's command-line tools also use the app's shared frameworks.
+                    reads += (os.path.dirname(os.path.dirname(developer)),)
+                env["DEVELOPER_DIR"] = developer
             node_bin = os.environ.get("FACTORY_NODE_BIN") if node else None
             if node_bin:
                 exe = os.path.join(node_bin, "node")

@@ -12457,7 +12457,7 @@ def checked_pr_body(job: str, d: dict | None) -> tuple[str, list[str]]:
 
 def run_gitleaks(*args: str, text: str | None = None, wt: Path | None = None,
                  trusted_base: str | None = None) -> subprocess.CompletedProcess:
-    """Use gitleaks' built-in rules. History scans honor the base commit's
+    """Use gitleaks' built-in rules. Git scans honor the base commit's
     fingerprint exceptions. The private directory keeps the job's config and
     ignore file out of scanner discovery."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("GITLEAKS_")}
@@ -12466,6 +12466,7 @@ def run_gitleaks(*args: str, text: str | None = None, wt: Path | None = None,
     with tempfile.TemporaryDirectory(prefix="factory-gitleaks-") as folder:
         if wt is not None:
             env["GIT_DIR"] = git("rev-parse", "--absolute-git-dir", cwd=wt)
+            env["GIT_WORK_TREE"] = str(wt.resolve())
             if trusted_base is not None:
                 exceptions = git("--no-replace-objects", "show", f"{trusted_base}:.gitleaksignore",
                                  cwd=wt, check=False)
@@ -12542,9 +12543,9 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
         if git("status", "--porcelain", cwd=wt):
             fails.append("worktree has uncommitted changes")
         rng = f"{base}..{current}"
-        if not git("log", "--oneline", rng, cwd=wt):
+        if not git("--no-replace-objects", "log", "--oneline", rng, cwd=wt):
             fails.append("branch has no commits over base")
-        mt = subprocess.run(["git", "merge-tree", "--write-tree", base, current],
+        mt = subprocess.run(["git", "--no-replace-objects", "merge-tree", "--write-tree", base, current],
                             cwd=wt, capture_output=True, text=True)
         if mt.returncode != 0:
             fails.append("merge-tree reports conflicts with " + d["base"])
@@ -12573,18 +12574,19 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
     # diff also covers what a merge commit resolved; lines it has only because
     # develop was merged in are dropped. --text: binary files too.
     patch_flags = ("--text", "--no-ext-diff", "--no-textconv")
-    fails += scan_diff(git("log", "-p", *patch_flags, "--format=", *rng, cwd=wt), "commits", me)
+    history_flags = (*patch_flags, "--diff-merges=remerge")
+    fails += scan_diff(git("--no-replace-objects", "log", "-p", *history_flags, "--format=", *rng, cwd=wt), "commits", me)
     dev = {(p, t) for p, _n, t in added_with_lines(
-        git("diff", *patch_flags, f"{since}...{base}", cwd=wt))}
-    fails += scan_diff(git("diff", *patch_flags, f"{since}...{current}", cwd=wt), "diff", me,
+        git("--no-replace-objects", "diff", *patch_flags, f"{since}...{base}", cwd=wt))}
+    fails += scan_diff(git("--no-replace-objects", "diff", *patch_flags, f"{since}...{current}", cwd=wt), "diff", me,
                        skip=dev)
-    messages = git("log", "--format=%B", *rng, cwd=wt)
+    messages = git("--no-replace-objects", "log", "--format=%B", *rng, cwd=wt)
     fails += scan(messages, "commit messages", me=me)
     if messages:
         fails += secrets(messages, "commit messages")
 
     try:
-        gl = run_gitleaks("git", f"--log-opts=--no-ext-diff --no-textconv {' '.join(rng)}",
+        gl = run_gitleaks("git", f"--log-opts={' '.join((*history_flags, *rng))}",
                           ".", wt=wt, trusted_base=base)
     except (OSError, subprocess.TimeoutExpired):
         fails.append("gitleaks could not scan the commits")
@@ -12608,23 +12610,28 @@ SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_[a-z0-9]+
 UNMERGED = ("DD", "AU", "UD", "UA", "DU", "AA", "UU")  # git status codes of a conflict
 
 
-def staged_secrets(wt: Path, only: set | None) -> bool:
+def staged_secrets(wt: Path, only: set | None, trusted_base: str | None = None) -> bool:
     """Does gitleaks find a secret in the staged changes? `only`: during a
     merge, the paths the merge result changes over the merged commit; a
     finding in any other path is develop's, public already. Fails closed."""
-    gl = subprocess.run(["gitleaks", "git", "--pre-commit", "--staged", "--no-banner",
-                         "--redact", "--exit-code", "3", "--log-level", "error",
-                         "--report-format", "json", "--report-path", "-", "."],
-                        cwd=wt, capture_output=True, text=True)
+    try:
+        gl = run_gitleaks("git", "--pre-commit", "--staged", "--exit-code", "3",
+                          "--log-level", "error", "--report-format", "json", "--report-path", "-",
+                          ".", wt=wt, trusted_base=trusted_base)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
     if gl.returncode == 0:
         return False
     if gl.returncode != 3 or only is None:
         return True
     try:
         found = json.loads(gl.stdout)
-        return any(x.get("File") in only for x in found) or not found
-    except (ValueError, AttributeError, TypeError):
+    except ValueError:
         return True
+    if not isinstance(found, list) or not found:
+        return True
+    return any(not isinstance(hit, dict) or not isinstance(hit.get("File"), str)
+               or not hit["File"] or hit["File"] in only for hit in found)
 
 
 def check_message(msg: str) -> list[str]:
@@ -12762,7 +12769,7 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     if bad:
         unstage()
         refuse("COMMIT", bad)
-    if staged_secrets(wt, mine):
+    if staged_secrets(wt, mine, trusted_base=d.get("base_sha")):
         unstage()
         print("COMMIT: REFUSED\n- gitleaks found a secret in the staged changes")
         sys.exit(1)
@@ -12783,7 +12790,7 @@ def remote_head(d: dict) -> str | None:
 
 
 def is_ancestor(a: str, b: str, wt: Path) -> bool:
-    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=wt,
+    return subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", a, b], cwd=wt,
                           capture_output=True, env=ro_call_env(wt)).returncode == 0
 
 

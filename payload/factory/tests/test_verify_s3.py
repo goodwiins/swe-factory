@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -932,8 +933,9 @@ def test_existing_suite_is_unchanged_in_each_mode(tmp_path):
     # mode, and none read the live verify.mode.
     for key, mode in (("off", "off"), ("shadow", "shadow"), ("gate-later", "gate")):
         seen = (tmp_path / f"mode-seen-{key}.txt").read_text().splitlines()
-        passed = int(res[key][1].strip().splitlines()[-1].split(" passed")[0].split()[-1])
-        assert len(seen) == passed, (key, len(seen), passed)
+        tail = res[key][1].strip().splitlines()[-1]
+        called = sum(int(n) for n in re.findall(r"(\d+) (?:passed|skipped)\b", tail))
+        assert len(seen) == called, (key, len(seen), called)
         for line in seen:
             got, path = line.split(" ", 1)
             assert got == mode and Path(path).is_relative_to(tmp_path / f"bt-{key}"), line

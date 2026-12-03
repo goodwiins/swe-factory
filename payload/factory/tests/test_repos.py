@@ -640,3 +640,20 @@ pathlib.Path('lane-result').write_text('ok')
     assert r.returncode == 0, report
     assert (linked / "lane-result").read_text() == "ok"
     assert sibling.read_text() == "synthetic secret"
+
+
+@pytest.mark.skipif(os.environ.get("FACTORY_CI_OFFLINE") != "1",
+                    reason="requires the offline pytest environments provisioned in CI")
+@pytest.mark.parametrize("version", ["3.9", "3.11", "3.12"])
+def test_related_lane_can_run_offline_pytest(tmp_path, version):
+    lane = {"name": "offline-pytest", "paths": ["scripts/"], "pytest_python": version,
+            "argv": ["{pytest-python}", "-m", "pytest", "scripts/test_cached.py", "-q"]}
+    job = swe_job(tmp_path, [lane])
+    major, minor = map(int, version.split("."))
+    (job["wt"] / "scripts" / "test_cached.py").write_text(
+        f"import sys\n\ndef test_version():\n    assert sys.version_info[:2] == {(major, minor)!r}\n")
+    result = check(job)
+    report = (job["folder"] / "related-tests.md").read_text()
+    assert result.returncode == 0, report
+    assert report.startswith("RELATED: GREEN")
+    assert "## offline-pytest" in report

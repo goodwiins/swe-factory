@@ -89,7 +89,7 @@ def test_plugin_loopback_rule(plugin, host, loop):
     assert plugin.is_loopback(host) is loop
 
 
-def test_plugin_blocks_connect_connect_ex_create_connection_unix_and_lookup(plugin, tmp_path):
+def test_plugin_blocks_connect_connect_ex_create_connection_unix_and_lookup(plugin, tmp_path, monkeypatch):
     """9.1 test 31 (in process): connect raises EPERM, connect_ex returns EPERM
     (the stage 0 hole, fixture pytest-bad-connect-ex-swallowed.json),
     create_connection, AF_UNIX and getaddrinfo of a public name are refused
@@ -108,16 +108,17 @@ def test_plugin_blocks_connect_connect_ex_create_connection_unix_and_lookup(plug
         socket.create_connection(("example.invalid", 443), timeout=1)
     with pytest.raises(socket.gaierror):
         socket.getaddrinfo("openaipublic.blob.core.windows.net", 443)
+    monkeypatch.chdir(tmp_path)  # AF_UNIX encodes the supplied address in a fixed-size buffer.
     u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     with pytest.raises(PermissionError):
-        u.connect(str(tmp_path / "sock"))
-    assert u.connect_ex(str(tmp_path / "sock")) == errno.EPERM
+        u.connect("sock")
+    assert u.connect_ex("sock") == errno.EPERM
     u.close()
     kinds = [(b["kind"], b["host"]) for b in plugin.BLOCKED]
     assert kinds == [
         ("connect", "203.0.113.1"), ("connect_ex", "192.0.2.1"), ("connect", "198.51.100.7"),
         ("lookup", "example.invalid"), ("lookup", "openaipublic.blob.core.windows.net"),
-        ("unix", str(tmp_path / "sock")), ("unix", str(tmp_path / "sock")),
+        ("unix", "sock"), ("unix", "sock"),
     ]
     assert all(b["test"] == "tests/x/test_a.py::test_a" and b["when"] == "call" for b in plugin.BLOCKED)
 

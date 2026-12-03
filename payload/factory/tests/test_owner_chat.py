@@ -672,12 +672,11 @@ def hook_entries(event: str, needle: str) -> list[dict]:
             for h in g["hooks"] if needle in h["command"]]
 
 
-def test_settings_keep_every_hook_and_add_the_chat_hooks():
+def test_settings_register_existing_factory_and_owner_chat_hooks():
     s = settings()
     text = json.dumps(s["hooks"])
-    for old in ("herdr-agent-state.sh", "rtk hook claude", "gh-guard", "linear-guard",
-                "factory-related-tests", "factory-edit-check"):
-        assert old in text
+    for script in ("gh-guard", "linear-guard", "factory-related-tests", "factory-edit-check"):
+        assert script in text
     (ups,) = hook_entries("UserPromptSubmit", "factory-owner-chat")
     (ask,) = hook_entries("PostToolUse", "factory-owner-chat")
     assert ask["matcher"] == "AskUserQuestion" and ups["matcher"] is None

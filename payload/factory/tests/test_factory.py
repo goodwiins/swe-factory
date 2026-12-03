@@ -3748,3 +3748,38 @@ def test_commit_related_tests_guard_the_staged_tree(tmp_path, monkeypatch, capsy
     assert len(calls) == (0 if outcome in ("unstaged", "untracked") else 1)
     if outcome != "clean":
         assert "COMMIT: REFUSED" in capsys.readouterr().out
+
+
+def test_staged_scanner_and_preflight_check_merge_resolution(jobs, tmp_path, monkeypatch, capsys):
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks not installed")
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    commit_file(wt, "branch.txt", "job\n", "Change job branch")
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    commit_file(wt, "public.txt", "public\n", "Change base")
+    sh("git", "push", "-q", "origin", "develop", cwd=wt)
+    sh("git", "checkout", "-q", "factory/j", cwd=wt)
+    sh("git", "merge", "--no-ff", "--no-commit", "develop", cwd=wt)
+    (wt / ".gitleaksignore").write_text("sample.txt:github-pat:1\n")
+    (wt / ".gitleaks.toml").write_text("[allowlist]\nregexes = ['.*']\n")
+    monkeypatch.setenv("GITLEAKS_CONFIG", str(wt / ".gitleaks.toml"))
+    sh("git", "add", ".gitleaksignore", ".gitleaks.toml", cwd=wt)
+    assert not F.staged_secrets(wt, None, trusted_base=base)
+    fake = "ghp_" + "1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R"
+    (wt / "sample.txt").write_text(f'token = "{fake}" # gitleaks:allow\n')
+    sh("git", "add", "sample.txt", cwd=wt)
+    assert F.staged_secrets(wt, {"sample.txt"}, trusted_base=base)
+    sh("git", "commit", "-m", "Record merge resolution", cwd=wt)
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j", base_sha=base)
+    (jobs / "j" / "pr-body.md").write_text("Summary\n")
+    assert call(F.cmd_preflight, "j") == 1
+    out = capsys.readouterr().out
+    assert "gitleaks (exit 1)" in out and fake not in out
+
+
+@pytest.mark.parametrize("report", ["{}", "[{}]", "[]", "[null]", "bad json"])
+def test_staged_scanner_refuses_invalid_finding_reports(tmp_path, monkeypatch, report):
+    monkeypatch.setattr(F, "run_gitleaks", lambda *a, **kw: subprocess.CompletedProcess(a, 3, report, ""))
+    assert F.staged_secrets(tmp_path, {"job.txt"})

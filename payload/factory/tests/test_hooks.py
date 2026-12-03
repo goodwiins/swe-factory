@@ -369,7 +369,8 @@ def test_eslint_in_neither_node_modules_is_silent(ewt):
 
 def _real_tools_available() -> bool:
     try:
-        return all(subprocess.run(["uvx", "--offline", "--from", spec, tool, flag], capture_output=True,
+        uvx = os.environ.get("FACTORY_UVX", "uvx")
+        return all(subprocess.run([uvx, "--offline", "--from", spec, tool, flag], capture_output=True,
                                   timeout=30).returncode == 0
                    for spec, tool, flag in (("ruff==0.15.15", "ruff", "--version"),
                                             ("black==26.5.1", "black", "--version"),
@@ -770,10 +771,9 @@ def hook_command(event: str, needle: str) -> dict:
     raise AssertionError(f"no {event} hook with {needle}")
 
 
-def test_settings_keep_existing_hooks_and_add_ours():
-    settings = json.loads(SETTINGS.read_text())
-    pre = json.dumps(settings["hooks"]["PreToolUse"])
-    assert "gh-guard" in pre and "linear-guard" in pre and "rtk hook claude" in pre
+def test_settings_register_guards_and_builder_hooks():
+    assert hook_command("PreToolUse", "gh-guard")["matcher"] == "Bash"
+    assert hook_command("PreToolUse", "linear-guard")["matcher"].startswith("mcp__claude_ai_Linear__")
     e = hook_command("PostToolUse", "factory-edit-check")
     assert e["matcher"] == "Edit|Write|MultiEdit" and e["timeout"] >= 125
     s = hook_command("SubagentStop", "factory-related-tests")
@@ -1799,11 +1799,10 @@ def test_handback_finds_nested_transcript_and_ignores_others(job):
     assert r.stdout == "" and pytest_calls(job) == n
 
 
-def test_settings_handback_hook_and_allow_rule(job, fake_home):
+def test_settings_handback_hook_runs_only_for_builder(job, fake_home):
     h = hook_command("PreToolUse", "factory-related-tests")
     assert h["matcher"] == "SubagentHandback" and h["timeout"] == 900
     settings = json.loads(SETTINGS.read_text())
-    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in settings["permissions"]["allow"]
     pre = json.dumps(settings["hooks"]["PreToolUse"])
     assert "gh-guard" in pre and "linear-guard" in pre  # existing groups kept
     change_foo(job)
@@ -2564,21 +2563,14 @@ def test_changed_files_total_counts_deletions(job):
     assert "Changed files: 2 (frontend sources 0; deleted 1)" in report(job)
 
 
-def test_settings_allow_the_check_in_both_spellings_and_no_per_job_interpreter():
-    """Auto mode drops per-job interpreter and wildcard-path allow rules
-    (debug log: `Ignoring dangerous permission ... (bypasses classifier)`),
-    and a `~/` rule matches only the `~/` spelling; the check rule survives."""
-    settings = json.loads(SETTINGS.read_text())
-    allow = settings["permissions"]["allow"]
-    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in allow
-    assert f"Bash({Path.home()}/.claude/factory/bin/factory-related-tests --check *)" in allow
-    assert not [r for r in allow if "/venvs/" in r or "node_modules/.bin" in r]
-    auto = settings["autoMode"]["allow"]
-    assert auto[0] == "$defaults"
-    (entry,) = [a for a in auto if a.startswith("Factory Builder Test Reruns:")]
-    for s in ("-P -m pytest", "vitest", "eslint --flag v10_config_lookup_from_file", "python -c", "node -e",
-              "--basetemp", "chained"):
-        assert s in entry, s
+def test_setup_documents_a_scoped_builder_check_allow_rule():
+    setup = SETTINGS.parent / "skills" / "factory-setup" / "SKILL.md"
+    guide = setup.read_text()
+    rules = re.findall(r"`(Bash\([^\n`]+\))`", guide)
+    assert "`permissions.allow`" in guide
+    assert "Bash(~/.claude/factory/bin/factory-related-tests:*)" in rules
+    assert not any("/venvs/" in rule or "node_modules/.bin" in rule for rule in rules)
+    assert "`~/.claude/factory/bin/factory-related-tests --check <job-id>`" in BUILDER_MD.read_text()
 
 
 BUILDER_MD = SETTINGS.parent / "agents" / "factory-builder.md"
@@ -2658,3 +2650,21 @@ def test_builder_worktree_runner_refuses_unsupported_host(root, monkeypatch):
     monkeypatch.setattr(proc, "run", unexpected)
     assert proc.run_worktree(["/usr/bin/true"], str(root), str(root), 1) == (
         None, "", edit.SANDBOX_UNAVAILABLE)
+
+
+@pytest.mark.parametrize(("selected", "expected"), [
+    ("/Library/Developer/CommandLineTools", "/Library/Developer/CommandLineTools"),
+    ("/Applications/Xcode_16.4.app/Contents/Developer", "/Applications/Xcode_16.4.app/Contents/Developer"),
+    ("/Users/operator/private/Developer", None),
+])
+def test_builder_sandbox_limits_selected_developer_directory(monkeypatch, selected, expected):
+    edit = load("factory_edit_xcode", EDIT)
+    monkeypatch.setattr(os.path, "realpath", lambda path: path)
+
+    def xcode_select(argv, **kwargs):
+        assert argv == ["/usr/bin/xcode-select", "--print-path"]
+        assert kwargs["cwd"] == "/" and kwargs["env"] == {"PATH": "/usr/bin:/bin"}
+        return subprocess.CompletedProcess(argv, 0, selected + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", xcode_select)
+    assert edit.developer_directory() == expected

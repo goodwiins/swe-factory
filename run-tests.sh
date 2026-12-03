@@ -47,6 +47,9 @@ with open(repo / "MANIFEST.tsv", newline="") as fh:
 PY
 # Tests read ~/.claude/settings.json for the hook entries.
 cp "$repo/payload/settings/factory-hooks.json" "$stage/settings.json"
+# The public setup guide defines the operator-managed permission rules.
+mkdir -p "$stage/skills/factory-setup"
+cp "$repo/skills/factory-setup/SKILL.md" "$stage/skills/factory-setup/SKILL.md"
 # The helper runs some git calls in ~/development/RAG_system (for example
 # `git config user.email`); an empty repo stands in for the real checkout.
 mkdir -p "$home/development/RAG_system"
