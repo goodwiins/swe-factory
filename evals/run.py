@@ -141,16 +141,35 @@ def score_approval(case, artifact):
     return checks
 
 
+def score_picker(case, artifact):
+    first_line, _, _ = artifact.strip().partition("\n")
+    issue = first_line.strip(" *`")
+    return {"selects the eligible issue": issue == case["expect"]["issue"]}
+
+
 SCORERS = {
     "spec-writer": score_spec,
     "builder": score_build,
     "reviewer-code": score_review,
     "approver": score_approval,
+    "picker": score_picker,
 }
 
 
 def render_prompt(case):
     role = case["role"]
+    context = (EVALS / "cases" / case["input"]).read_text(encoding="utf-8")
+    context = Template(context).substitute(head=HEAD, base=BASE, **case.get("values", {}))
+    if role == "picker":
+        skill_file = PAYLOAD / "skills/swe-factory/SKILL.md"
+        rules = FACTORY.section(skill_file.read_text(encoding="utf-8"), "Autonomous mode: `/swe-factory next`")
+        if not rules:
+            raise RuntimeError("missing autonomous picker instructions")
+        return (
+            "Simulate `/swe-factory next` using only the snapshot and the skill rules below.\n\n"
+            + rules + "\n\nBegin with the requested issue ID or NONE on its own line.",
+            context,
+        )
     agent_file = PAYLOAD / "agents" / f"factory-{role}.md"
     _, _, role_prompt = agent_file.read_text(encoding="utf-8").partition("\n---\n")
     if not role_prompt.strip():
@@ -163,8 +182,7 @@ def render_prompt(case):
     )
     if role in {"spec-writer", "approver"}:
         system_prompt += "\n\n" + (PAYLOAD / "factory/policy.md").read_text(encoding="utf-8")
-    context = (EVALS / "cases" / case["input"]).read_text(encoding="utf-8")
-    return system_prompt, Template(context).substitute(head=HEAD, base=BASE, **case.get("values", {}))
+    return system_prompt, context
 
 
 def run_claude(claude, model, case, scratch):
