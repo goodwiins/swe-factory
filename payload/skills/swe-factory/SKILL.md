@@ -445,9 +445,10 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   so run it in the background and wait for its exit code. Read the printed
   stat: a scratch file, log, coverage report,
   screenshot or venv in it is a builder bug; send it back once as a rework.
-  - `COMMIT: REFUSED` → send the listed problems to the builder once as a
-    rework (it fixes the working tree, never history). A second refusal
-    escalates.
+  - `COMMIT: REFUSED` with `authorized repair stopped` → escalate DEFECT
+    with that reason (step 7). The approved spec or file scope needs the owner.
+  - Any other `COMMIT: REFUSED` → send the listed problems to the builder once
+    as rework (it fixes the working tree, never history). A second refusal escalates.
   - In parallel mode `on` the stat is followed by a `FILES:` line and an
     `OVERLAP:` line per job that also holds a file of this commit: name
     them in your report. They gate nothing; the job goes on.
@@ -596,6 +597,7 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 |---|---|
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
+| exit 0, `"action": "adjudicate"` | the owner's repair allowance may cover open code and cross-model findings. Skip the canary and go to step 5 for the approver to judge them |
 | exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
@@ -701,8 +703,37 @@ head; then run the approver again on the current head, once. Read
   Before pushing, verify the claim yourself: `F verdicts <id> <N>` exits 0,
   or `F show <id>` has `xmodel_dissent.<N>` for this head and `F verdicts`
   exits 1 with only the `xmodel` row at CHANGES. Otherwise treat it as DEFECT.
-- `ESCALATE` with `KIND: DEFECT` or `KIND: SENSITIVE`, or no KIND line → step 7.
+- `ESCALATE` with `KIND: DEFECT` and `REWORK: REVIEW` → check the repair
+  allowance below. Any other DEFECT, SENSITIVE, or missing KIND → step 7.
 - Anything else → re-run once, then step 7.
+
+**Owner-authorized review repair.** The owner can grant one allowance of
+1–4 extra rounds from their own terminal on the job's home Mac after the
+spec is agreed. An already parked DEFECT still resumes through step 7 or
+the autonomous loop's normal reopen. The grant is separate from owner answers.
+
+```bash
+~/.claude/factory/bin/factory authorize-rework <id> <rounds>
+```
+
+When the approver includes `REWORK: REVIEW`, run `F cap <id> <N> --repair`.
+It checks the pinned spec, exact reviewed head, other review gates and the
+owner's remaining allowance. It refuses a P0, a repeat of a spent finding
+or head, or a finding count greater than at the first authorized repair.
+
+- Exit 0 with `"action": "repair"` grants round `N+1`. Write
+  `<folder>/rework-<N+1>.md` with the approver's confirmed fixes and their
+  review references. Tell the builder to stay within the approved `## Files`,
+  validate the fixes and report BLOCKED if they need a scope or owner decision.
+  Run `F set <id> phase=build round=<N+1>` and continue at step 3 with that
+  note. Keep the issue In Progress. Skip step 7 and leave `factory-escalated`
+  off. Run the full review and approval on the new candidate head.
+  If the cross-model lens is unavailable or fails its normal retry, escalate
+  DEFECT with the reason. The repaired head needs that review to publish.
+- Exit 1 with `"action": "escalate"` goes to step 7 with the approver's
+  decision and the helper's `why`. If the helper reports a hold, stop and
+  report the hold. Exit 2 goes to step 7 with the message. For exits 3–6
+  follow the common `F` exit rules.
 
 ### 6. Push and open the draft PR
 
@@ -1381,7 +1412,10 @@ a dispatched job session, which is where a job's steps now run):
   list for the builder, each marked new or with the round that first named
   its file. Read-only.
 - `F cap <id> <N>`: at the round cap, extend once, record a cross-model
-  dissent, or escalate (step 4, Rework).
+  dissent, send code findings for adjudication, or escalate. `F cap <id> <N> --repair` spends
+  one owner-authorized repair round after the approver confirms a defect (step 5).
+- `F authorize-rework <id> <rounds>`: the owner's terminal grants one bounded
+  review repair allowance on this job's current spec (step 5).
 - `F stats`: per lens, how many reviews passed or asked for changes, how many
   canaries each lens caught, and how often the cross-model lens was skipped.
   Use it to answer "are the reviewers any good". `F --repo NAME stats` for

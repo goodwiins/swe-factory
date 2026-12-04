@@ -141,13 +141,20 @@ delegated"):
   `xmodel_dissent.<final round>` naming the head you judge, the final round
   reached the cap with every lens PASS except `review-xmodel.md`, which is
   CHANGES. Read each of its findings against the diff yourself. If one is a
-  real defect, ESCALATE with `KIND: DEFECT` and name it. Otherwise, with every
-  other APPROVE condition holding, ESCALATE with `KIND: POLICY`: under `##
-  For the human`, quote each cross-model finding with your one-line view of
+  real defect, ESCALATE with `KIND: DEFECT` and name it. When you find no real defect
+  and the dissent is the only concern, ESCALATE with `KIND: POLICY`. Under
+  `## For the human`, quote each cross-model finding with your one-line view of
   it, and ask "Merge as is, or rework these findings?". APPROVE such a head
   only when an `answers-*.md` given after the dissent tells you to merge it
   as is; `F push` and `F evidence` refuse an APPROVE without an owner answer
   that `F answers` found after the draft PR asked.
+- **Review repairs at the cap.** After `F cap` sends ordinary code or
+  cross-model findings for adjudication, use `ESCALATE` with `KIND: DEFECT`
+  for confirmed findings. Add `REWORK: REVIEW` on line 4, just after `HEAD:`,
+  only when the confirmed
+  findings are the sole blockers and their fixes fit the agreed spec and
+  named files. Name the fixes under `## For the human`. A P0, another failed
+  gate, a verification problem or an open owner decision leaves out that line.
 - **Cross-model follow-ups.** A P1 that `review-xmodel.md` lists under
   `## Follow-ups (not this change: file an issue)` is one Codex marked as
   already on the base, or outside the spec and the code this change adds or
