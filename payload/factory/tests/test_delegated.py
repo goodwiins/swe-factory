@@ -880,6 +880,14 @@ def test_defect_pause_preserves_unused_grant_for_same_spec(repair_job, monkeypat
     parked = F.load("j")
     assert parked["phase"] == "escalated"
     assert F.active_repair_grant(parked) == d["review_rework"]
+    note = repair_job / "answers.md"
+    note.write_text("The owner removed the label without a reply: try again.\n")
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 0
+    rnd = F.load("j")["round"]
+    confirmed_review(repair_job, monkeypatch, capsys, rnd, "d" * 40,
+                     "skills/factory.md:20 [P1] Confirm the sync",
+                     code_finding="skills/factory.md:20 [P1] Confirm the sync")
+    assert cap_repair(rnd, capsys)["remaining"] == 1
 
 
 @pytest.mark.parametrize("case", ["changed spec", "policy", "sensitive", "hold", "exhausted total", "active grant"])

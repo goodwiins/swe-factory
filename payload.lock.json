@@ -1012,7 +1012,7 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "c8efd9d6849a21eb1821e92d5bde50d73dd10486659708012671b9604cfa814d",
+      "sha256": "104158d7804b4465022ade0660a6cc816f51f742724cec216eeccf481689b613",
       "mode": 420
     },
     {
