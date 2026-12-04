@@ -130,10 +130,14 @@ Commands:
   verdicts <job> <round>          gate a review round
   cap <job> <round>               at the round cap with CHANGES: extend (one more
                                   round, once, when findings fell), dissent (only
-                                  xmodel CHANGES: approver asks the owner), or
-                                  exit 1 escalate
+                                  xmodel CHANGES), adjudicate (authorized
+                                  code review rework), or exit 1 escalate
                                   (no extension when not converging: every finding
                                   is in a file no earlier round named)
+  cap <job> <round> --repair      use one authorized round for a confirmed review
+                                  DEFECT; exit 1 if ineligible
+  authorize-rework <job> <rounds> grant up to four such repair rounds for this
+                                  job's current spec, once, from the owner's terminal
   findings <job> <round>          the round's CHANGES findings as one list,
                                   deduplicated across lenses, each marked new or
                                   with the round that first named its file
@@ -314,6 +318,7 @@ XMODEL_OFF = FACTORY / "xmodel.off"  # create this file to switch the cross-mode
 BIN = Path(__file__).resolve().parent
 BASE = "origin/develop"
 MAX_ROUNDS = 3
+MAX_REPAIR_ROUNDS = 4
 # Owner decision 2026-11-29 (policy.md "Rules the owner delegated"): a
 # spec-stage question that cites only these rules does not park the job when
 # every decision names a recommended option. The factory builds that option
@@ -2381,12 +2386,12 @@ def flag(argv: list[str], name: str) -> str | None:
 CLAUDE_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")
 # The Claude Code CLI as `ps -o comm=` names it (checked 2026-11-24).
 CLAUDE_COMM = ("claude",)
+CODEX_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+CODEX_COMM = ("codex", "codex-app-server")
 
 
-def claude_ancestor() -> int | None:
-    """The pid of the nearest Claude Code process above this one, or None.
-    A session can drop its environment (`env -i`) and fake a terminal, but it
-    cannot leave its own process tree."""
+def process_ancestor(commands: tuple[str, ...]) -> int | None:
+    """The nearest ancestor with one of these executable names, or None."""
     pid, seen = os.getppid(), 0
     while pid > 1 and seen < 64:
         seen += 1
@@ -2398,10 +2403,16 @@ def claude_ancestor() -> int | None:
         parts = res.stdout.strip().split(None, 1)
         if res.returncode != 0 or len(parts) < 2 or not parts[0].isdigit():
             return None
-        if os.path.basename(parts[1].strip()).lower() in CLAUDE_COMM:
+        if os.path.basename(parts[1].strip()).lower() in commands:
             return pid
         pid = int(parts[0])
     return None
+
+
+def claude_ancestor() -> int | None:
+    # A session that drops environment variables or allocates a terminal
+    # still has the CLI in its process tree.
+    return process_ancestor(CLAUDE_COMM)
 
 
 def session_id() -> str | None:
@@ -5607,19 +5618,24 @@ def ui_changed(files: list[str]) -> list[str]:
 
 
 def lens_problems(lenses: list[str], files: list[str], rnd: str,
-                  need_verify: bool = False) -> list[str]:
+                  need_verify: bool = False, need_xmodel: bool = False) -> list[str]:
     """Lenses every round must run: code and security always, UI and UX when
     the change touches rendered frontend source (the rule `lenses` uses), and
-    verify when need_verify (verify_needed)."""
+    verify when need_verify (verify_needed). Authorized repairs need xmodel."""
     need = (ALWAYS_LENSES + (UI_LENSES if ui_changed(files) else [])
             + ([VERIFY_LENS] if need_verify else []))
     missing = [x for x in need if x not in lenses]
-    return [f"round {rnd} lacks the required lens(es) {', '.join(missing)}"] if missing else []
+    problems = [f"round {rnd} lacks the required lens(es) {', '.join(missing)}"] if missing else []
+    if need_xmodel and "xmodel" not in lenses:
+        problems.append("authorized repair needs a fresh cross-model review")
+    return problems
 
 
-def changed_files(d: dict) -> list[str]:
-    out = git("diff", "--name-only", f"{d['base_sha']}...{d['branch']}", cwd=job_worktree(d))
-    return [f for f in out.splitlines() if f]
+def changed_files(d: dict, *, include_rename_sources: bool = False) -> list[str]:
+    opts = ["--no-renames", "-z"] if include_rename_sources else []
+    out = git("diff", "--name-only", *opts, f"{d['base_sha']}...{d['branch']}", cwd=job_worktree(d))
+    files = out.split("\0") if include_rename_sources else out.splitlines()
+    return [f for f in files if f]
 
 
 def xmodel_available() -> str | None:
@@ -5712,7 +5728,7 @@ def cmd_verdicts(job: str, rnd: str) -> None:
     its review file counts only when that entry names the same head, verdict
     and SHA-256 (section 6.5). The verify lens is recorded only in gate mode,
     so jobs without it are judged exactly as before."""
-    d, rows, worst, dispute = round_rows(job, rnd)
+    d, rows, worst, dispute, _ = round_rows(job, rnd)
     if dispute is not None and verify_mode()[0] == "shadow":
         if READ_ONLY:
             print("factory: read-only: the disputed verification plan was not recorded "
@@ -5724,9 +5740,9 @@ def cmd_verdicts(job: str, rnd: str) -> None:
     sys.exit(worst)
 
 
-def round_rows(job: str, rnd: str) -> tuple[dict, list, int, object]:
+def round_rows(job: str, rnd: str) -> tuple[dict, list, int, object, str]:
     """The rows `F verdicts` prints, its exit code and the code reviewer's
-    verification-plan dispute (None when there is none). Records nothing."""
+    verification-plan dispute (None when there is none), and the reviewed head."""
     d = load(job)
     current = head(d)
     lenses = d.get("lenses_round", {}).get(rnd)
@@ -5773,7 +5789,7 @@ def round_rows(job: str, rnd: str) -> tuple[dict, list, int, object]:
             if dispute is not None and verify_gated(d):
                 problem, worst = "verification plan disputed: escalate to the spec", 2
         rows.append((lens, shown, problem))
-    return d, rows, worst, dispute
+    return d, rows, worst, dispute, current
 
 
 def count_findings(job: str, rnd: int, lenses: list[str]) -> int | None:
@@ -5889,7 +5905,175 @@ def cmd_findings(job: str, rnd: str) -> None:
             print(f"   also ({o['lens']}): {o['text'].splitlines()[0]}")
 
 
-def cmd_cap(job: str, rnd: str) -> None:
+def rework_spec(job: str) -> tuple[str | None, set[str]]:
+    """The content hash and explicit file scope of a settled spec."""
+    try:
+        raw = (JOBS / job / "spec.md").read_bytes()
+        spec = raw.decode("utf-8")
+    except (OSError, UnicodeError):
+        return None, set()
+    entries, _ = files_parse(spec)
+    paths, problems = files_normalize(entries)
+    files = {path for path in paths if not path.endswith("/")}
+    if problems or not files or not no_decisions(section(spec, "Decisions needed") or ""):
+        return None, set()
+    return hashlib.sha256(raw).hexdigest(), files
+
+
+def cmd_authorize_rework(job: str, rounds: str) -> None:
+    if (not is_owner() or any(k in os.environ for k in CODEX_ENV)
+            or process_ancestor(CODEX_COMM) is not None):
+        die("authorize-rework runs only from the owner's own terminal", 1)
+    if rounds not in tuple(str(n) for n in range(1, MAX_REPAIR_ROUNDS + 1)):
+        die(f"authorize-rework takes a number of rounds from 1 to {MAX_REPAIR_ROUNDS}")
+    d = load(job)
+    parked_defect = (d.get("phase") == "escalated" and d.get("escalated_stage") == "approve"
+                     and escalation_kind(d) == "DEFECT")
+    if not (d.get("phase") in ("build", "review", "approve") or parked_defect):
+        die("authorize-rework needs a job with an agreed spec in build, review or approval, "
+            "or parked for an approver's DEFECT", 1)
+    if d.get("home") != host() or d.get("hold"):
+        die("authorize-rework needs the job's home Mac and a job without a hold", 1)
+    sha, _ = rework_spec(job)
+    if not sha or provisional_problem(d):
+        die("authorize-rework needs an agreed spec.md with an explicit Files list", 1)
+    if d.get("review_rework"):
+        die("this job already has a repair authorization", 1)
+    d["review_rework"] = {"source": "owner-terminal", "host": host(), "at": stamp(),
+                          "spec_sha": sha, "rounds": int(rounds), "uses": []}
+    save(d)
+    print(json.dumps({"id": job, "review_rework": d["review_rework"]}))
+
+
+def review_rework_uses(d: dict) -> list[dict]:
+    return (d.get("review_rework") or {}).get("uses") or []
+
+
+def active_repair_grant(d: dict) -> dict:
+    grant = d.get("review_rework") or {}
+    return grant if grant.get("source") == "owner-terminal" and not grant.get("invalidated_at") else {}
+
+
+def authorized_repair_round(d: dict) -> bool:
+    uses = active_repair_grant(d).get("uses") or []
+    return bool(uses and uses[-1]["round"] + 1 == d.get("round"))
+
+
+def repair_scope_problem(d: dict, paths: list[str]) -> str | None:
+    if authorized_repair_round(d):
+        sha, allowed = rework_spec(d["id"])
+        if sha != d["review_rework"]["spec_sha"]:
+            return "authorized repair stopped: the approved spec changed"
+        outside = sorted(set(paths) - allowed)
+        if outside:
+            return "authorized repair stopped: outside the approved Files list: " + ", ".join(outside)
+    return None
+
+
+def repair_head_problem(d: dict, current: str) -> str | None:
+    if any(old["head"] == current for old in review_rework_uses(d)):
+        return f"head {current[:9]} has a confirmed defect and went back for repair; review a repaired head"
+    return None
+
+
+def repair_refused(why: str) -> None:
+    print(json.dumps({"action": "escalate", "why": why}))
+    sys.exit(1)
+
+
+def repair_lenses(rows: list) -> list[str]:
+    """The CHANGES lenses that can qualify as routine review repairs."""
+    if not any(lens == "xmodel" for lens, _, _ in rows):
+        return []
+    if any(problem or verdict not in ("PASS", "CHANGES")
+           or (verdict == "CHANGES" and lens not in ("code", "xmodel"))
+           for lens, verdict, problem in rows):
+        return []
+    return [lens for lens, verdict, _ in rows if verdict == "CHANGES"]
+
+
+def cap_repair(d: dict, rnd: str, rows: list, worst: int, dispute: object, current: str) -> None:
+    """Extend the cap for exact-head findings adjudicated as a routine DEFECT."""
+    job, n = d["id"], int(rnd)
+    if d.get("phase") != "approve" or n != d.get("round"):
+        die("F cap --repair needs the current round in approve", 2)
+    if d.get("hold"):
+        die(f"job is on hold: {d['hold']}", 1)
+    grant = active_repair_grant(d)
+    if not grant:
+        repair_refused("no active owner repair authorization for this job")
+    sha, allowed = rework_spec(job)
+    if sha != grant["spec_sha"] or provisional_problem(d):
+        repair_refused("the approved spec changed or has unresolved owner decisions")
+    folder = JOBS / job
+    path = folder / "decision.md"
+    verdict = path.read_text() if path.is_file() else ""
+    lines = verdict.splitlines()
+    if lines[:2] != ["ESCALATE", "KIND: DEFECT"] or not section(verdict, "For the human"):
+        repair_refused("the approver must confirm an ESCALATE / KIND: DEFECT")
+    if decision_head(lines) != current:
+        repair_refused("the DEFECT decision does not cover the current head")
+    if lines[3:4] != ["REWORK: REVIEW"]:
+        repair_refused("the approver did not mark the findings as the sole blockers (REWORK: REVIEW)")
+    changes = repair_lenses(rows)
+    if worst != 1 or dispute is not None or not changes:
+        repair_refused("only code and cross-model findings may be open, with all required reviews current")
+    record = (d.get("xmodel_dissent") or {}).get(rnd) or {}
+    if record.get("asked") or (changes == ["xmodel"] and record.get("head") != current):
+        repair_refused("the cross-model dissent needs a current record with no pending owner ask")
+    files = changed_files({**d, "branch": current}, include_rename_sources=True)
+    if (lens_problems([lens for lens, _, _ in rows], files, rnd, need_verify=verify_needed(d, files))
+            or (verify_gated(d) and not d.get("verify_pin"))):
+        repair_refused("required review or verification evidence is missing")
+    found = round_findings(job, n, changes) or []
+    if {f["lens"] for f in found} != set(changes):
+        repair_refused("each CHANGES review needs numbered findings")
+    if any(f["file"] not in allowed for f in found) or set(files) - allowed:
+        repair_refused("a finding or a candidate file is outside the approved Files list")
+    notes = [f["text"].splitlines()[0] for f in found]
+    if any(re.search(r"(?i)\[P0\]", note) for note in notes):
+        repair_refused("a P0 finding needs the owner")
+    # Fingerprint the headline independently of line shifts and severity changes.
+    signatures = set()
+    for f, note in zip(found, notes):
+        headline = re.sub(r"`|\[P\d+\]", "", FINDING_LOC.sub("", note), flags=re.I)
+        identity = f["file"] + "\n" + " ".join(headline.casefold().split())
+        signatures.add(hashlib.sha256(identity.encode()).hexdigest())
+    sites = {f"{f['file']}:{f['line']}" for f in found}
+    cap = d.get("max_rounds") or MAX_ROUNDS
+    uses = review_rework_uses(d)
+    findings = len(dedupe_findings(found))
+    use = {"round": n, "head": current, "base": d["base_sha"], "findings": findings,
+           "signatures": sorted(signatures), "sites": sorted(sites)}
+    remaining = grant["rounds"] - len(uses)
+    take_lease(d)
+    if head(d) != current:
+        die("candidate head moved during F cap --repair; collect fresh reviews", 5)
+    if uses and cap == n + 1 and all(uses[-1].get(k) == v for k, v in use.items()):
+        # Save succeeded and the caller lost the result before restarting build.
+        print(json.dumps({"action": "repair", "max_rounds": cap, "remaining": remaining}))
+        return
+    if n != cap:
+        die("F cap --repair runs at the round cap", 2)
+    if remaining <= 0:
+        repair_refused("the owner repair authorization is exhausted")
+    prior_head = review_header(folder / f"round-{n - 1}" / "review-xmodel.md")[1]
+    if current == prior_head or repair_head_problem(d, current):
+        repair_refused("the candidate head already went back for a repair")
+    if any(signatures.intersection(old["signatures"]) or sites.intersection(old["sites"]) for old in uses):
+        repair_refused("a finding repeated after an authorized repair")
+    if uses and findings > uses[0]["findings"]:
+        repair_refused("the finding count increased beyond the first authorized repair")
+    why = claim_problem(d, "approve", "build")
+    if why:
+        repair_refused(why)
+    grant["uses"].append({**use, "at": stamp()})
+    d["max_rounds"] = n + 1
+    save(d)
+    print(json.dumps({"action": "repair", "max_rounds": n + 1, "remaining": remaining - 1}))
+
+
+def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     """At the round cap with CHANGES (owner decision 2026-11-29, policy.md
     "Rules the owner delegated"): what happens instead of a DEFECT park.
     Prints one JSON object.
@@ -5898,13 +6082,19 @@ def cmd_cap(job: str, rnd: str) -> None:
       exit 0 {"action": "dissent"}: only the cross-model lens asks for
         changes and every other lens passes on this head; recorded as
         xmodel_dissent.<round>. Go to the approver, who asks the owner on a
-        [needs decision] draft PR.
+        [needs decision] draft PR or confirms a DEFECT.
+      exit 0 {"action": "adjudicate"}: an active grant might cover this round's
+        ordinary code review findings. The approver judges before any round
+        is granted. No dissent or publication exception is recorded.
       exit 1 {"action": "escalate"}: neither; escalate as before.
       exit 2: not at the cap, or the round is not plain CHANGES (run F
         verdicts and follow its row)."""
     if not rnd.isdigit():
         die("cap <job> <round>: the round is a number")
-    d, rows, worst, _ = round_rows(job, rnd)
+    d, rows, worst, dispute, current = round_rows(job, rnd)
+    if repair:
+        cap_repair(d, rnd, rows, worst, dispute, current)
+        return
     if d.get("phase") != "review":
         die(f"job is {d.get('phase')}; F cap runs after F verdicts, in review", 2)
     n, cap = int(rnd), int(d.get("max_rounds") or MAX_ROUNDS)
@@ -5919,7 +6109,7 @@ def cmd_cap(job: str, rnd: str) -> None:
     prev_lenses = (d.get("lenses_round") or {}).get(str(n - 1)) or []
     both = [lens for lens, _, _ in rows if lens in prev_lenses]
     now, prev = count_findings(job, n, both), count_findings(job, n - 1, both)
-    held = ((d.get("xmodel_dissent") or {}).get(str(n)) or {}).get("head") == head(d)
+    held = ((d.get("xmodel_dissent") or {}).get(str(n)) or {}).get("head") == current
     # Not converging: every placed finding of this round is in a file no
     # earlier round's findings named. Fixes are uncovering new defects, not
     # closing old ones, so one more round only finds more: escalate now.
@@ -5931,7 +6121,9 @@ def cmd_cap(job: str, rnd: str) -> None:
     take_lease(d)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
     # `## Findings`) never reads as a fall.
-    if (not d.get("cap_extended") and not held and not diverging and prev is not None
+    after_repair = authorized_repair_round(d)
+    if (not d.get("cap_extended") and not after_repair and not held
+            and not diverging and prev is not None
             and now is not None and 1 <= now < prev):
         d["cap_extended"] = {"round": n, "from": cap, "findings": [prev, now], "at": stamp()}
         d["max_rounds"] = cap + 1
@@ -5942,12 +6134,17 @@ def cmd_cap(job: str, rnd: str) -> None:
     if changes == ["xmodel"]:
         if not held:  # a second F cap on the same head keeps the first record
             d.setdefault("xmodel_dissent", {})[str(n)] = {
-                "head": head(d), "findings": count_findings(job, n, changes), "at": stamp()}
+                "head": current, "findings": count_findings(job, n, changes), "at": stamp()}
             save(d)
         print(json.dumps({"action": "dissent", "round": n,
                           "findings": d["xmodel_dissent"][str(n)].get("findings")}))
         return
-    why = ("the one extra round is used" if d.get("cap_extended") else
+    grant = active_repair_grant(d)
+    if (grant and grant["rounds"] > len(grant["uses"]) and dispute is None and repair_lenses(rows)):
+        print(json.dumps({"action": "adjudicate", "round": n}))
+        return
+    why = ("an authorized repair came back with other open review findings" if after_repair else
+           "the one extra round is used" if d.get("cap_extended") else
            f"not converging: every finding of round {n} is in a file no earlier round named "
            f"({', '.join(sorted(set(placed)))})" if diverging else
            f"the findings did not fall ({prev} then {now})" if prev is not None else
@@ -12716,6 +12913,9 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         if code[0] in "RC":  # rename/copy: next entry is the source, staged already
             seen.append(entries[i + 1]); i += 1
         i += 1
+    scope_problem = repair_scope_problem(d, seen)
+    if scope_problem:
+        refuse("COMMIT", [scope_problem])
     if not seen:
         # Gap N1: after `reopen --to spec` the branch keeps the first spec's
         # commits. Round 1 with nothing new but commits ahead of the base is
@@ -12816,14 +13016,25 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
     if not lenses:
         probs.append(f"round {rnd} has no recorded review")
     current = head(d) if current is None else current
+    head_problem = repair_head_problem(d, current)
+    if head_problem:
+        probs.append(head_problem)
     dh = decision_head(lines)
     if verdict and dh != current:
         probs.append(f"decision.md covers head {dh[:9] if dh else 'none (no HEAD: line)'}, not the "
                      f"current head {current[:9]}: run the approver on this head")
-    files = changed_files({**d, "branch": current})
-    probs += lens_problems(lenses, files, rnd, need_verify=verify_needed(d, files))
+    repair = authorized_repair_round(d)
+    candidate = {**d, "branch": current}
+    files = (changed_files(candidate, include_rename_sources=True) if repair
+             else changed_files(candidate))
+    scope_problem = repair_scope_problem(d, files)
+    if scope_problem:
+        probs.append(scope_problem)
+    probs += lens_problems(lenses, files, rnd, need_verify=verify_needed(d, files), need_xmodel=repair)
     for lens in lenses:
-        v, h, _ = review_header(folder / f"round-{rnd}" / f"review-{lens}.md")
+        v, h, b = review_header(folder / f"round-{rnd}" / f"review-{lens}.md")
+        if repair and lens == "xmodel" and b != d["base_sha"]:
+            probs.append("authorized repair needs a cross-model review on the current base")
         if lens == VERIFY_LENS:
             # The helper-kept result decides (section 6.6); the review file
             # must still be the one verify-collect wrote for this head.
@@ -13022,7 +13233,7 @@ HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verd
                # recorded overlaps are the helper's (F files, F commit, F wake).
                "files", "waits_on", "waiting_since", "overlaps",
                # Rules the owner delegated (2026-11-29): F decisions, F cap.
-               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered")
+               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework")
 # Fields that decide who may move an escalated job, how many rounds it gets,
 # and what the merge gate counts. A session never sets them.
 # verify_reproducible=no is stored as no:<pin spec_sha>; verify_review is one
@@ -13255,6 +13466,8 @@ def cmd_escalate(job: str, kind: str) -> None:
              escalated_at=dt.datetime.now().isoformat(timespec="seconds"))
     if not d.get("asked_at"):
         d["asked_at"] = stamp()
+    if d.get("review_rework"):
+        d["review_rework"].setdefault("invalidated_at", stamp())
     save(d)
     print(json.dumps({"id": job, "phase": "escalated", "kind": kind,
                       "stage": d["escalated_stage"]}))
@@ -13441,6 +13654,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
             stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots")
         if to == "spec":  # a new spec: the next `F decisions` pins its plan again
             stale += ("verify_pin", "verify_reproducible")
+            if d.get("review_rework"):
+                d["review_rework"]["invalidated_at"] = stamp()
         for key in stale:
             d.pop(key, None)
         moved: list[str] = []
@@ -15419,6 +15634,9 @@ def cmd_evidence(pr: str) -> None:
     if info["headRefName"] != job["branch"]:
         print("EVIDENCE: NONE PR head branch is not the job branch"); sys.exit(1)
     head_sha = info["headRefOid"]
+    why = repair_head_problem(job, head_sha)
+    if why:
+        print(f"EVIDENCE: NONE {why}"); sys.exit(1)
     dh = (job.get("decision") or {}).get("head")
     if dh and dh != head_sha:  # a decision without HEAD predates the line: accepted
         print(f"EVIDENCE: NONE the approver decided on head {dh[:9]}, not the PR head "
@@ -15432,7 +15650,8 @@ def cmd_evidence(pr: str) -> None:
         # A Mac left on off or shadow let it through (section 6.6).
         print("EVIDENCE: NONE no verification plan (job created after the gate date)")
         sys.exit(1)
-    probs = lens_problems(lenses, files, rnd, need_verify=verify_needed(job, files))
+    repair = authorized_repair_round(job)
+    probs = lens_problems(lenses, files, rnd, need_verify=verify_needed(job, files), need_xmodel=repair)
     if probs:
         print(f"EVIDENCE: NONE {probs[0]}"); sys.exit(1)
     shots = str(job.get("screenshots") or "")
@@ -15443,6 +15662,9 @@ def cmd_evidence(pr: str) -> None:
     recorded = (job.get("verdicts") or {}).get(rnd) or {}
     for lens in lenses:
         v = recorded.get(lens) or {}
+        if repair and lens == "xmodel" and v.get("base") != job["base_sha"]:
+            print("EVIDENCE: NONE authorized repair needs a cross-model review on the current base")
+            sys.exit(1)
         if lens == VERIFY_LENS:
             why = verify_evidence_problem(job, rnd, v, head_sha)
             if why:
@@ -17431,7 +17653,7 @@ def cmd_doctor() -> None:
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
-    "head", "diffbase", "xreview", "verdicts", "findings", "cap", "commit", "preflight", "push",
+    "head", "diffbase", "xreview", "verdicts", "findings", "cap", "authorize-rework", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
     "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
@@ -17515,6 +17737,8 @@ def dispatch(a: list) -> None:
     elif c == "xreview" and len(rest) == 2: cmd_xreview(*rest)
     elif c == "verdicts" and len(rest) == 2: cmd_verdicts(*rest)
     elif c == "cap" and len(rest) == 2: cmd_cap(*rest)
+    elif c == "cap" and len(rest) == 3 and rest[2] == "--repair": cmd_cap(rest[0], rest[1], repair=True)
+    elif c == "authorize-rework" and len(rest) == 2: cmd_authorize_rework(*rest)
     elif c == "findings" and len(rest) == 2: cmd_findings(*rest)
     elif c == "commit" and rest: cmd_commit(rest[0], rest[1:])
     elif c == "preflight" and rest: cmd_preflight(rest[0])

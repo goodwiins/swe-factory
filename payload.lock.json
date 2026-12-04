@@ -1,10 +1,10 @@
 {
-  "version": "0.2.9",
+  "version": "0.2.12",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "eb165c7cea747299dde7298e974f223479b6480b4161ab6d1fadd54e8279f931",
+      "sha256": "e4e032947ef4dfea69504c7b6b64015d0383edfde518805b6e981b1c3101acf4",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "4b525b3075287928a206c2bbc83d588eddc32fdead9fcb8fa7e5c4596db47fca",
+      "sha256": "1a1928b960d5f411e0965aae0a782893d78e2c30526eaf7a5a6a10c881418ee7",
       "mode": 493
     },
     {
@@ -232,7 +232,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "41b1bc6df9116b8b71e656a5294425f1d1a54056469da29a3ae4310c1ed1e8de",
+      "sha256": "fd45e79b9341e300096ace4c35949135cd7d42c02fceba3ff69c07475e748c52",
       "mode": 420
     },
     {
@@ -1012,7 +1012,7 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "22ae7db636d93494af5e11540e3d8b7bb1843ee10f8d701cc2f842a49510a956",
+      "sha256": "8cc70d3065021ff4163f9229f07f2d81e0a84af2a1cc6a5be5126088f7efc06d",
       "mode": 420
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "d9d9953e6bd49616395191f2d580c7c9f73c9f42fcdfef0568eb4f291a52132a",
+      "sha256": "c0736fbe836ce085f97a44eac45b34bff6994d7da0ad296fe7eb117ee0a5110b",
       "mode": 420
     },
     {
@@ -1318,7 +1318,7 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "2a12f2e1e6e7413687e8ed45ab2ce7a60c96c4e4a0be4273c9d5dca2a1609e20",
+      "sha256": "3d378e3ffb9ae58ee4066cf65873ba3cd7aeb31c0875b9006518117a1be04702",
       "mode": 420
     },
     {

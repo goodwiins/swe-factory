@@ -80,6 +80,19 @@ Then finish the setup (next section), and in a Claude Code session:
 Start jobs from a CLI `claude` session: the usage gate reads the status line,
 which the desktop app does not have yet (GOO-842).
 
+For a job with an agreed spec, grant up to four extra rounds for confirmed
+code or cross-model review defects from your own terminal on the job's home Mac.
+Use the Factory job ID shown by `factory list`.
+
+```bash
+~/.claude/factory/bin/factory authorize-rework <job-id> 4
+```
+
+Factory reviews each repaired head before publication. Owner decisions,
+out-of-scope work and repeated failures still escalate. If the job is
+already parked, grant the allowance and resume it through the usual owner
+retry once.
+
 ## Setup
 
 The plugin installs the code. These parts it cannot set up for you; run

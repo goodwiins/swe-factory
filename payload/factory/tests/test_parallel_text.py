@@ -59,6 +59,21 @@ def part(text: str, start: str, end: str) -> str:
     return flat(text.split(start, 1)[1].split(end, 1)[0])
 
 
+def test_approved_review_repair_starts_build_before_the_escalation_path():
+    sf = skill("swe-factory")
+    repair = part(sf, "**Owner-authorized review repair.**", "### 6. Push")
+    assert "`F cap <id> <N> --repair`" in repair
+    success = repair.split('Exit 0 with `"action": "repair"`', 1)[1].split("Exit 1", 1)[0]
+    assert "`<folder>/rework-<N+1>.md`" in success
+    assert "`F set <id> phase=build round=<N+1>` and continue at step 3" in success
+    assert "Keep the issue In Progress. Skip step 7 and leave `factory-escalated` off." in success
+    assert "Run the full review and approval on the new candidate head." in success
+    assert 'Exit 1 with `"action": "escalate"` goes to step 7' in repair
+    approver = flat((TREE / "agents" / "factory-approver.md").read_text())
+    assert "`REWORK: REVIEW` on line 4, just after `HEAD:`" in approver
+    assert "findings are the sole blockers" in approver
+
+
 def test_skill_text_contract():
     """Step 5 (plan step 5's table): the staged swe-factory skill names
     `F slot`, `F files <id>` with its exit rows, `F claim <job>` in the
