@@ -867,3 +867,62 @@ def test_findings_is_one_deduplicated_list_marked_new_or_seen(jobs, capsys):
     assert "Fix: use <=" in out and "z.py" not in out  # a PASS review adds nothing
     assert "findings" in F.RO_COMMANDS and "findings" in F.JOB_COMMANDS
     assert call(F.cmd_findings, "j", "9") == 2
+
+
+@pytest.mark.parametrize("stage", ["build", "review"])
+def test_defect_pause_preserves_unused_grant_for_same_spec(repair_job, monkeypatch, capsys, stage):
+    grant_repair(monkeypatch, capsys)
+    d = F.load("j")
+    d["phase"] = stage
+    F.save(d)
+    (repair_job / "decision.md").write_text("ESCALATE\nKIND: DEFECT\n\n## For the human\nRetry validation.\n")
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    parked = F.load("j")
+    assert parked["phase"] == "escalated"
+    assert F.active_repair_grant(parked) == d["review_rework"]
+
+
+@pytest.mark.parametrize("case", ["changed spec", "policy", "sensitive", "hold", "exhausted total", "active grant"])
+def test_owner_cannot_renew_with_ineligible_evidence(repair_job, monkeypatch, capsys, case):
+    grant_repair(monkeypatch, capsys, "2")
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Confirm retry")
+    cap_repair(4, capsys)
+    d = F.load("j")
+    d.update(phase="escalated", escalated_stage="review", kind="DEFECT")
+    if case != "active grant":
+        d["review_rework"]["invalidated_at"] = F.stamp()
+    if case == "changed spec":
+        with (repair_job / "spec.md").open("a") as spec:
+            spec.write("\nRevised acceptance criteria.\n")
+    if case in ("policy", "sensitive"):
+        d["kind"] = case.upper()
+    if case == "hold":
+        d["hold"] = "owner hold"
+    F.save(d)
+    before = F.load("j")
+    for key in F.CODEX_ENV:
+        monkeypatch.delenv(key, raising=False)
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: None)
+    total = "1" if case == "exhausted total" else "4"
+    assert call(F.dispatch, ["authorize-rework", "j", total]) == 1
+    assert F.load("j") == before
+
+
+def test_legacy_grant_renewal_preserves_spent_round_and_rejected_head(repair_job, monkeypatch, capsys):
+    grant_repair(monkeypatch, capsys, "4")
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Confirm retry")
+    cap_repair(4, capsys)
+    d = F.load("j")
+    d.update(phase="escalated", escalated_stage="review", kind="DEFECT")
+    d["review_rework"]["invalidated_at"] = F.stamp()
+    F.save(d)
+    assert call(F.dispatch, ["authorize-rework", "j", "4"]) == 1
+    grant_repair(monkeypatch, capsys, "4")
+    renewed = F.load("j")
+    assert renewed["phase"] == "escalated" and "answered" not in renewed
+    grant = F.active_repair_grant(renewed)
+    assert grant["rounds"] - len(grant["uses"]) == 3
+    assert grant["uses"] == d["review_rework"]["uses"]
+    assert grant["renewals"][0]["invalidated_at"] == d["review_rework"]["invalidated_at"]
+    assert F.repair_head_problem(renewed, H)
