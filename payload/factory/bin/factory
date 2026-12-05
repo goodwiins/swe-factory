@@ -15352,12 +15352,31 @@ def _iso_epoch(text) -> float | None:
         return None
 
 
-def ci_freshness(head: str) -> dict:
+def ci_run_for_pr(run: dict, pr: str) -> bool:
+    """Identify the PR whose merge result the configured workflow tested."""
+    path, _, ref = str(run.get("path") or "").partition("@")
+    pulls = run.get("pull_requests", [])
+    if path != CI_WORKFLOW or not isinstance(pulls, list):
+        return False
+    if ref.startswith("refs/pull/"):
+        if ref != f"refs/pull/{pr}/merge":
+            return False
+        if not pulls:
+            return True
+    elif len(pulls) != 1:
+        # A SHA can be in several PRs. A bare workflow path cannot distinguish them.
+        return False
+    return any(isinstance(p, dict) and str(p.get("number")) == pr
+               and isinstance(p.get("base"), dict) and p["base"].get("ref") == BASE_BRANCH
+               for p in pulls)
+
+
+def ci_freshness(pr: str, head: str) -> dict:
     """Did the PR's CI see today's develop? {"verdict": fresh|stale|running|
     unknown, "why", "run_id", "run_created_at", "run_status",
     "run_conclusion", "n", "counted", "exempt", "capped", "tip"}.
 
-    The run: the newest run of CI_WORKFLOW for `head` whose event is
+    The run: the newest run of CI_WORKFLOW for this PR and `head` whose event is
     pull_request (a workflow_dispatch run tests the branch without the
     merge) and that was not cancelled (a reopen cancels the run in
     progress, and Release Gate still reports). Its merge ref was built when
@@ -15396,10 +15415,10 @@ def ci_freshness(head: str) -> dict:
             return out
         runs = [r for r in (data.get("workflow_runs") or []) if isinstance(r, dict)
                 and r.get("event") == "pull_request" and r.get("head_sha") == head
-                and str(r.get("path") or "").split("@")[0] == CI_WORKFLOW
+                and ci_run_for_pr(r, pr)
                 and r.get("conclusion") != "cancelled" and _iso_epoch(r.get("created_at")) is not None]
         if not runs:
-            out["why"] = f"no pull_request run of {CI_WORKFLOW} for head {head[:9]} yet"
+            out["why"] = f"no pull_request run of {CI_WORKFLOW} identifiable for PR #{pr} at head {head[:9]}"
             return out
         run = max(runs, key=lambda r: (_iso_epoch(r["created_at"]), _num(r.get("id"))))
         out.update(run_id=run.get("id"), run_created_at=run["created_at"], run_status=run.get("status"),
@@ -15472,7 +15491,7 @@ def ci_check(job: dict, pr: str, head: str) -> None:
     mode = ci_stale_mode()
     if mode == "off":
         return
-    fr = ci_freshness(head)
+    fr = ci_freshness(pr, head)
     row = {k: fr[k] for k in ("verdict", "run_id", "run_created_at", "run_status", "run_conclusion", "n",
                               "counted", "exempt", "capped", "why")}
     if mode == "shadow":
@@ -15657,7 +15676,7 @@ def cmd_ci_refresh(pr: str) -> None:
     if info.get("state") != "OPEN" or info.get("headRefName") != d.get("branch"):
         refuse(f"PR #{pr} is {info.get('state')} on {info.get('headRefName')}, not the open job branch")
     head = str(info.get("headRefOid") or "")
-    fr = ci_freshness(head)
+    fr = ci_freshness(pr, head)
     if fr["verdict"] != "stale":
         refuse(f"CI is {fr['verdict']}: {fr['why']}")
     old = d.get("ci_refresh") if isinstance(d.get("ci_refresh"), dict) else {}

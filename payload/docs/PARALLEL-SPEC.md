@@ -871,7 +871,10 @@ today's `F evidence` byte for byte, with no extra GitHub call.
 
 - **The check.** It runs after every other check of `F evidence` passed.
   It takes the newest run of `.github/workflows/test-pipeline.yml` for the
-  PR head whose event is `pull_request` and that was not cancelled. GitHub
+  PR head whose event is `pull_request` and that was not cancelled. The run
+  must identify this PR by its merge ref or by a single associated PR on
+  the configured base branch. Conflicting PR metadata disqualifies the run.
+  Without an identifiable run the verdict is `unknown`. GitHub
   built that run's merge ref at its `createdAt`, so the anchor is
   `createdAt` minus 120 s, not Release Gate's start. Each develop commit
   since the anchor counts, unless every file it changes is
