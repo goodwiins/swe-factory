@@ -148,6 +148,10 @@ delegated"):
   only when an `answers-*.md` given after the dissent tells you to merge it
   as is; `F push` and `F evidence` refuse an APPROVE without an owner answer
   that `F answers` found after the draft PR asked.
+- **Scope growth.** When `~/.claude/factory/bin/factory growth <job id>` says
+  `"rebuild": true`, lead `## For the human` with the option "Rebuild narrow:
+  abandon this job and start a fresh one from base on the spec's Requirements
+  only", with its numbers, before any "merge as is" or "more rounds".
 - **Review repairs at the cap.** After `F cap` sends ordinary code or
   cross-model findings for adjudication, use `ESCALATE` with `KIND: DEFECT`
   for confirmed findings. Add `REWORK: REVIEW` on line 4, just after `HEAD:`,

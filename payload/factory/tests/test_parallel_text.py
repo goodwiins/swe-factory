@@ -363,3 +363,12 @@ def test_spec_names_the_watchdog_rules():
     assert "reads the mode by running `F parallel` (20 s timeout), never the mode file itself" in s56
     assert "A failed read (an exit other than 0, bad JSON, the timeout) counts as `off`" in s56
     assert "`factory-2: parallel is <mode>; left alone`" in s56
+
+
+def test_rework_runs_growth_and_leads_with_the_rebuild_option():
+    """GOO-856: every rework round checks scope growth first; a rebuild leads."""
+    rework = part(skill("swe-factory"), "**Rework.**", "If `N >= max_rounds`")
+    assert "factory growth <id>" in rework and "escalate POLICY" in rework
+    assert rework.index("Rebuild narrow: abandon this job") < rework.index('"more rounds"')
+    approver = flat((TREE / "agents" / "factory-approver.md").read_text())
+    assert "factory growth <job id>" in approver and "Rebuild narrow" in approver

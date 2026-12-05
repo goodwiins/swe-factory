@@ -1,10 +1,10 @@
 {
-  "version": "0.2.13",
+  "version": "0.2.14",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "e4e032947ef4dfea69504c7b6b64015d0383edfde518805b6e981b1c3101acf4",
+      "sha256": "81c29d19a52de45e39e73056b36f49735f03a0a776232ad46dec5c023b1ce4ac",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "1a1928b960d5f411e0965aae0a782893d78e2c30526eaf7a5a6a10c881418ee7",
+      "sha256": "465627412d5cbe47d618842091d45bbafc0fd8d0ecf2e86b3097fd4b560ec951",
       "mode": 493
     },
     {
@@ -1012,7 +1012,7 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "8cc70d3065021ff4163f9229f07f2d81e0a84af2a1cc6a5be5126088f7efc06d",
+      "sha256": "56f252431d9bd2eaad2faf119b5aaa69d1504a7fbbcd7cf443ba3bc5086d89fb",
       "mode": 420
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "90cf83cb2bcd69d4b2b45a5aa0e041ddb948e562c433211f2d381240bf76c1a7",
+      "sha256": "5deb699d511fa4a05c68d2b3e048eff97dde43d192aa46881ad5cb38d0976e3a",
       "mode": 420
     },
     {
@@ -1318,7 +1318,7 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "9499c3099ae188317d6462e2967526593ef642f0d6757e4bf48a8186d886ccf4",
+      "sha256": "e5c6e532d90221c9c61f7a4bd0e0cfdedbc71c13b23ca4ac08bd40d5cd598614",
       "mode": 420
     },
     {
