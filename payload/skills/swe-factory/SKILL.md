@@ -1345,6 +1345,7 @@ here or is an escalation.
        abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
        do not add `factory-skip`. `F claimable` then lists the issue as free,
        and step 7 starts a new job from base on the spec's Requirements only.
+       If the job has a PR, leave it; the owner closes it.
        Otherwise reopen (below).
      - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
        the `asked_at` that `F answers` printed other than the factory's or

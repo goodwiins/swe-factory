@@ -645,6 +645,34 @@ def test_claimable_frees_an_issue_abandoned_for_a_narrow_rebuild(jobs, monkeypat
     assert out["resume"] == {"GOO-3": ids[3]}
 
 
+def test_claimable_ignores_the_pr_of_a_job_abandoned_for_a_narrow_rebuild(jobs, monkeypatch, capsys):
+    """GOO-858: `prs_naming` searches PRs in every state, so the rebuilt job's
+    own PR still names the issue. That PR alone does not hold it (the issue is
+    free for the fresh job); any other PR naming the issue still does. A PR
+    recorded as a digit string counts the same as an int; a rebuilt job's PR
+    never frees another issue's hit, nor a PR on a job that is not rebuilt."""
+    make_job(jobs, "2026-12-01-goo-1-r", linear="GOO-1", phase="abandoned", rebuild=True, pr=2400)
+    make_job(jobs, "2026-12-01-goo-2-r", linear="GOO-2", phase="abandoned", rebuild=True, pr=2400)
+    make_job(jobs, "2026-12-01-goo-3-r", linear="GOO-3", phase="abandoned", rebuild=True, pr="2401")
+    make_job(jobs, "2026-12-01-goo-4-n", linear="GOO-4", phase="abandoned", pr=2402)
+    make_job(jobs, "2026-12-01-goo-5-r", linear="GOO-5", phase="abandoned", rebuild=True)  # no PR
+    hits = {"GOO-1": [2400], "GOO-2": [2400, 2500], "GOO-3": [2401], "GOO-4": [2402],
+            "GOO-5": [2600], "GOO-6": [2400]}
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "prs_naming", lambda iss: hits.get(iss, []))
+    F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"])
+    out = json.loads(capsys.readouterr().out)
+    # GOO-4's abandoned job (no rebuild) holds the issue before any PR is looked at.
+    assert out["free"] == ["GOO-1", "GOO-3"]
+    assert out["taken"] == {"GOO-2": "PR #2500 exists",
+                            "GOO-4": "factory job 2026-12-01-goo-4-n is abandoned",
+                            "GOO-5": "PR #2600 exists", "GOO-6": "PR #2400 exists"}
+    # A failed gh lookup still counts as taken, rebuilt job or not.
+    monkeypatch.setattr(F, "prs_naming", lambda iss: None)
+    F.cmd_claimable(["GOO-1"])
+    assert json.loads(capsys.readouterr().out)["taken"] == {"GOO-1": "gh failed; treat as taken"}
+
+
 def test_set_rebuild_goes_only_with_phase_abandoned(jobs, monkeypatch, capsys):
     """GOO-856: `rebuild=yes` is stored as true, in the same call as
     phase=abandoned, for a session and for the owner; anywhere else it exits 1

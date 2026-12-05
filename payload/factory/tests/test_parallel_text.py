@@ -540,6 +540,11 @@ def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
                "free, and step 7 starts a new job from base on the spec's Requirements only.")
     assert handler in exit0
     assert exit0.index("declines the work") < exit0.index(handler) < exit0.index("Otherwise reopen (below)")
+    # GOO-858: the shipped gh-guard denies a close with a comment on a factory
+    # PR, so the session leaves the rebuilt job's PR to the owner.
+    leave = "If the job has a PR, leave it; the owner closes it."
+    assert exit0.index(handler) < exit0.index(leave) < exit0.index("Otherwise reopen (below)")
+    assert "pr close" not in exit0
     chat = part(sf, "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
     assert ("an answer that picks Rebuild narrow abandons it with `F set <job> phase=abandoned "
             "rebuild=yes` and without `factory-skip`, so the next pass starts a fresh job from "

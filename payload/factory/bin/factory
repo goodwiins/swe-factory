@@ -14987,7 +14987,8 @@ def rebuilt(d: dict) -> bool:
 def cmd_claimable(issues: list[str]) -> None:
     """Git-side claim check. Linear-side checks (blockers, state, labels) are
     the orchestrator's job. An issue is free only if no factory job ever
-    touched it, no local branch or worktree names it, and no PR mentions it.
+    touched it, no local branch or worktree names it, and no PR mentions it
+    (the PR of a job abandoned for a narrow rebuild does not count).
     An issue whose job is escalated is resumable: it reappears in the backlog
     only after the owner answered and removed the `factory-escalated` label."""
     jobs = all_jobs()
@@ -15004,6 +15005,13 @@ def cmd_claimable(issues: list[str]) -> None:
     # A job abandoned for a narrow rebuild (GOO-856) keeps its branch until the
     # owner deletes it, and its worktree until `gc`: neither claims the issue.
     ids = {d["id"].lower() for d in jobs if not rebuilt(d)}
+    # Nor does the PR such a job opened: `prs_naming` searches every state, and
+    # the old PR still names the issue. The owner closes or leaves it; the fresh
+    # job's PR is a different number.
+    rebuilt_prs: dict[str, set[int]] = {}
+    for d in jobs:
+        if rebuilt(d) and str(d.get("pr") or "").isdigit():
+            rebuilt_prs.setdefault(d.get("linear"), set()).add(int(d["pr"]))
 
     def orphan(text: str, pattern: str) -> bool:
         """A factory branch (or its worktree) with no job, or only the job
@@ -15054,8 +15062,11 @@ def cmd_claimable(issues: list[str]) -> None:
             prs = prs_naming(iss)
             if prs is None:
                 why = "gh failed; treat as taken"
-            elif prs:
-                why = f"PR #{prs[0]} exists"
+            else:
+                # A rebuilt job's own PR does not hold the issue; any other does.
+                prs = [n for n in prs if n not in rebuilt_prs.get(iss, ())]
+                if prs:
+                    why = f"PR #{prs[0]} exists"
         if why:
             res["taken"][iss] = why
         else:
