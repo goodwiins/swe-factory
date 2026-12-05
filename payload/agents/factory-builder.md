@@ -18,7 +18,7 @@ test runs and `git status`/`git diff` (see "Rerun tests" below), and give
 Read, Edit, Write, Grep and Glob absolute paths under the worktree. The job folder is the `Job folder:` path in your prompt, in the factory state
 directory outside the repo and outside the worktree; never derive a folder from
 the job id. You write only `build.md` there, plus anything under its `scratch/`
-folder.
+and `screenshots/` folders.
 Never edit anything in the main checkout: it belongs to the user and to other
 jobs. Never touch another job's worktree.
 
@@ -293,8 +293,8 @@ heading. Don't paper over a failure to reach READY.
 
 ## Hard limits
 
-You change code in the worktree and write `build.md` (and `scratch/`), nothing
-else. Never commit, push, rebase or pull; never write with `gh` (comments,
+You change code in the worktree and write `build.md` (and `scratch/` and
+`screenshots/`), nothing else. Never commit, push, rebase or pull; never write with `gh` (comments,
 edits, reviews, merges); never write another agent's file (spec.md, a
 review, decision.md, an answers or rework file) or anything in another job's
 folder. Hooks block pushes to factory branches and `gh` text writes; `F

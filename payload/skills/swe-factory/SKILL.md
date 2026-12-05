@@ -100,7 +100,9 @@ Pieces:
   closed or abandoned job never changes phase), `round` (from the current
   round up to `max_rounds`; at the cap, run `F cap`, step 4 Rework), `lenses:<N>` (exactly what
   `F lenses` printed), `pr` (only while unset), `screenshots=<number of
-  states>`, `verify_shots=<number of states>`, `hold` and `model_<role>`.
+  states>`, `verify_shots=<number of states>`, `hold`, `model_<role>` and
+  `rebuild=yes` (only in the same call as `phase=abandoned`: the job was
+  abandoned for a narrow rebuild, so `F claimable` lists its issue as free).
   Every other key, and every `waived` value, is the owner's (exit 1):
   `verify_ok` (the waiver of a by-design verify result or of a PASS
   flagged diff-finding),
@@ -144,8 +146,9 @@ State the job back in one line before starting:
   `gh` reads, Linear tools and agents, and in the job folder you write only
   `pr-body.md`, `decision.md` for your own escalations, `answers.md` (only
   the no-reply case of autonomous step 7; `F answers` writes it otherwise),
-  `rework-note.md` and `upload.json`. Outside it you write only
-  `~/.claude/factory/scan-cursor.txt` (autonomous step 4).
+  `rework-<N>.md` (steps 4 and 5), `rework-note.md` and `upload.json`.
+  Outside it you write only `~/.claude/factory/scan-cursor.txt` (autonomous
+  step 4).
 - The builder never commits. You commit its changes, one commit per round,
   only through `F commit`. Never run `git add` or `git commit` yourself.
 - **The lease.** Each active job belongs to one session. `F init` gives it to
@@ -238,8 +241,16 @@ Run every `F` call as its own Bash call. Read its output; don't guess fields.
 ### 1. Create the job
 
 ```bash
-~/.claude/factory/bin/factory init "<request>" [--linear GOO-nnn] [--repo NAME]
+~/.claude/factory/bin/factory init [--linear GOO-nnn] [--repo NAME] -- "$(cat <<'FACTORY_REQUEST'
+<request>
+FACTORY_REQUEST
+)"
 ```
+
+Always pass the request through this quoted heredoc, after `--`; never inside
+double quotes. In the request, write `owner-chat` as `owner chat` and
+`.claude/projects` as `the Claude transcripts folder`: gh-guard refuses any
+helper call that names them.
 
 `NAME` is a repo profile (`F profile --list`); without `--repo` the job is a
 NOUS job. A Linear issue of another profile's project (for example `SWE
@@ -615,7 +626,18 @@ Once every lens returned (and the verify result is collected), gate:
 | 2, the `verify` row is `MISSING` or `not written by verify-collect` | no collected verify result for this head | run `F verify-collect <id> <N>` once; when it has nothing, `F verify-env <id> <N>` once and follow its answer; still so: escalate DEFECT |
 | 2 | a review is missing, malformed, or stale (`HEAD` ≠ branch head) | re-run only those lenses once with the same prompt; still 2 → escalate |
 
-**Rework.** If `N >= max_rounds` (the job's `max_rounds` from `F show`; a
+**Rework.** Before any rework round, at the cap or not, run
+`~/.claude/factory/bin/factory growth <id>` (read-only, one JSON object).
+When its `rebuild` is true (the change grew 3x or more since round 1 to 300+
+added lines, or 3+ latest rounds had only the cross-model lens asking for
+changes), do not rework: escalate POLICY (step 7, with `KIND: POLICY` and
+`F escalate <id> POLICY`). The FIRST option in the escalation comment is
+"Rebuild narrow: abandon this job and start a fresh one from base on the
+spec's Requirements only", with `first_added`, `now_added`, `ratio` and
+`xmodel_only_streak`; "more rounds" comes after it. `F cap` escalates the
+same way at the cap.
+
+If `N >= max_rounds` (the job's `max_rounds` from `F show`; a
 reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 
 | Result | Action |
@@ -623,9 +645,15 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
 | exit 0, `"action": "adjudicate"` | the owner's repair allowance may cover open code and cross-model findings. Skip the canary and go to step 5 for the approver to judge them |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
+
+Before the SendMessage that resumes the builder, run
+`~/.claude/factory/bin/factory set <id> round=<N+1>` (the same value step 4
+sets again when review N+1 starts), so the resumed builder gets a fresh
+per-round block budget: the hook's budget is per round, and a commit alone
+does not reset it.
 
 `F set round=` refuses a round above `max_rounds` too. Otherwise resume the builder:
 
@@ -652,11 +680,6 @@ into the PR validation notes. 1 goes back to the builder once with the
 report's failure tail, and a second 1 escalates as DEFECT. 3 runs it once
 more. exit 2 or 4: as in step 3. If the builder's result says no report was
 delivered, still read build.md and run --check, as in step 3.
-Before the SendMessage that resumes the builder, run
-`~/.claude/factory/bin/factory set <id> round=<N+1>` (the same value step 4
-sets again when review N+1 starts), so the resumed builder gets a fresh
-per-round block budget: the hook's budget is per round, and a commit alone
-does not reset it.
 
 If the builder can't be resumed (new session, agent gone), write
 `<folder>/rework-<N+1>.md` that names the round folder and lists each
@@ -675,7 +698,9 @@ exactly as in step 3, including `F commit`, and run round N+1.
 ```
 
 Exit 1 means no canary this time (`{"due": false}`, or nothing to mutate): go
-to step 5. Otherwise it planted one known bug in a throwaway copy of the
+to step 5. If the message is `this job already has a canary`, run
+`F canary-score <id>` (it removes the old canary's worktree), then go to
+step 5. Otherwise it planted one known bug in a throwaway copy of the
 branch and printed `folder`, `worktree`, `head`, `base_sha` and `lenses`.
 Run `F set <id> phase=approve`, then in **one message** spawn the approver
 (step 5 prompt) and a `factory-reviewer-code`
@@ -727,9 +752,13 @@ head; then run the approver again on the current head, once. Read
   needs a human decision: the change is clean and only a policy rule fires.
   Before pushing, verify the claim yourself: `F verdicts <id> <N>` exits 0,
   or `F show <id>` has `xmodel_dissent.<N>` for this head and `F verdicts`
-  exits 1 with only the `xmodel` row at CHANGES. Otherwise treat it as DEFECT.
+  exits 1 with only the `xmodel` row at CHANGES. Otherwise rewrite
+  decision.md as your own escalation (step 7): line 2 `KIND: DEFECT`, keep
+  `HEAD:` and the approver's `## For the human`, then go to step 7.
 - `ESCALATE` with `KIND: DEFECT` and `REWORK: REVIEW` → check the repair
-  allowance below. Any other DEFECT, SENSITIVE, or missing KIND → step 7.
+  allowance below. Any other DEFECT or SENSITIVE → step 7. A missing KIND:
+  rewrite decision.md as above (line 2 `KIND: DEFECT`, keep `HEAD:` and the
+  approver's `## For the human`), then go to step 7.
 - Anything else → re-run once, then step 7.
 
 **Owner-authorized review repair.** The owner can grant one allowance of
@@ -893,8 +922,8 @@ or head, or a finding count greater than at the first authorized repair.
    `factory-escalated` and put the "For the human" section in the comment,
    ending with `Answer in a comment that starts with "Owner:", then remove the
    factory-escalated label (or answer in the factory chat: owner: <id>
-   <answer>).` Leave Done to the merge loop. Every Linear
-   comment the factory writes starts with `Factory`.
+   <answer>).` Leave Done to the review loop (/swe-review section 2). Every
+   Linear comment the factory writes starts with `Factory`.
    The state, the label and the comment are required Linear writes (Ground
    rules): go on to step 6 only once the state, the label and the comment ID
    are confirmed. If any is unconfirmed, stop the pass and give the
@@ -969,9 +998,12 @@ spec stage), with the owner in this chat:
    twice.
 3. Exit 0 with `chat.new` or `chat.accepted` at least 1: the owner answered.
    Continue with today's next step without waiting for "go": read
-   `answers.md` as in autonomous step 7 (a declining answer closes the job),
-   then **Reopen** (`F reopen <job> --note <folder>/answers.md`), set the
-   issue In Progress and comment `Factory job <id> resumed with your answer.`
+   `answers.md` as in autonomous step 7 (a declining answer closes the job;
+   an answer that picks Rebuild narrow abandons it with `F set <job>
+   phase=abandoned rebuild=yes` and without `factory-skip`, so the next pass
+   starts a fresh job from base), then **Reopen**
+   (`F reopen <job> --note <folder>/answers.md`), set the issue In Progress
+   and comment `Factory job <id> resumed with your answer.`
    A `[needs decision]` PR (phase `pr-open`, decision `ESCALATE`) goes back
    to the approver instead: `F reopen <job> --to approve --note
    <folder>/answers.md` (a pr-open job refuses a reopen without `--to`), then
@@ -1002,10 +1034,11 @@ answer was recorded.
 Unattended loops (`/loop /swe-factory next`, `/loop /swe-review`) never call
 AskUserQuestion: nobody is there to answer. The owner answers in chat only
 in an attended session; `/swe-factory answers` walks the queue for them:
-`F list`, then for each job waiting on the owner (escalated POLICY or DEFECT,
-or a `[needs decision]` PR) homed here, oldest first, ask its questions as
-in 1 above, then 2 to 4. A SENSITIVE job is never asked in chat: it needs
-the owner's own `F reopen` from their terminal.
+`F --read-only waiting` (one line per job with its kind and where it waits),
+then for each POLICY or DEFECT job waiting on the owner (escalated, or a
+`[needs decision]` PR; `F show <id>` must have `"here": true`), oldest first,
+ask its questions as in 1 above, then 2 to 4. A SENSITIVE job is never asked
+in chat: it needs the owner's own `F reopen` from their terminal.
 
 A chat answer is chat-tier: `F answers` posts it with the last line
 `(from chat, ...)` and its answers.md heading says `(from chat)`. It never
@@ -1069,7 +1102,7 @@ finding the approver holds real.
 |---|---|
 | `spec` | step 2; pass the newest `answers-*.md` as `Owner answers:` |
 | `build` | step 3, round from job.json; pass `rework-<round>.md` when it exists (after an escalation it may end with `## After the escalation`, the owner's answer); add the `Conflict:` line when it names a merge conflict with the base |
-| `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. |
+| `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. When `round-<round>/` has no `review-*.md` and `round-<round-1>/` has a CHANGES review, the builder was mid-rework: follow step 4's 'If the builder can't be resumed' path for round <round>: write `rework-<round>.md` from `F findings <id> <round-1>`, run `F set <id> phase=build round=<round>`, and spawn a fresh builder. |
 | `approve` | step 5, with a fresh `F diffbase` and `F head` (the approver reads any `answers-*.md`) |
 | `pushed` | step 6.3 |
 | `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 with `"respec": false` (spec.md's Files unchanged, the base move touched none of its paths): skip the spec writer, run `F decisions <id>` and follow its row (exit 0 goes to `F files <id>`); exit 0 with `"respec": true`: continue at `spec` (step 2); exit 4 (parallel mode `on`: a holder still blocks it): do not retry, do not re-run the spec, report the `unblock` line from stderr (for an escalated holder that means answering its question, see `F waiting`); exit 3 report "no room to drive it now"; exit 1 report the message |
@@ -1218,8 +1251,9 @@ here or is an escalation.
        its session resumes it (it is in `spec`; with `"respec": false` it
        skips the spec writer and starts at `F decisions <id>`, as in
        "Resuming a job").
-     - exit 4 (a holder still blocks it, so the slot's list was stale):
-       go on without waking it; never set a hold for this.
+     - exit 4 with `"woke": false` on stdout (a holder still blocks it, so
+       the slot's list was stale): go on without waking it; never set a hold
+       for this.
      - exit 3 (no room after all: another loop was faster): stop the pass.
      - exit 1: run `F show <id>`. When the job is still `blocked`, the wake
        failed (a worktree to settle by hand, a git error): run
@@ -1229,7 +1263,7 @@ here or is an escalation.
      - exit 2: retry it once in the next pass; on a second exit 2 set the
        hold as for exit 1.
      - exit 5: go on; the next pass tries again.
-     - exit 4 or 6: as in step 1.
+     - exit 4 without that JSON (Linear down), or 6: as in step 1.
    - exit 0 otherwise: go on. With `"new": false`, step 7 takes `resume` ids
      only; name `why` in the idle line.
 3. **Find candidates.** First post owner answers from chat: run
@@ -1306,7 +1340,13 @@ here or is an escalation.
        owner answered`: each answer verbatim, oldest first). Read it. An answer that declines the work
        ("no", "cancel", "won't do"): `F set <job> phase=abandoned`, add the
        label `factory-skip`, comment `Factory: job <id> closed on your
-       answer.`, and try the next id. Otherwise reopen (below).
+       answer.`, and try the next id. An answer that picks Rebuild narrow:
+       `F set <job> phase=abandoned rebuild=yes`, comment `Factory: job <id>
+       abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
+       do not add `factory-skip`. `F claimable` then lists the issue as free,
+       and step 7 starts a new job from base on the spec's Requirements only.
+       If the job has a PR, leave it; the owner closes it.
+       Otherwise reopen (below).
      - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
        the `asked_at` that `F answers` printed other than the factory's or
        the review loop's own (`Factory...`, `Review loop:`): a plain retry.
@@ -1372,7 +1412,8 @@ here or is an escalation.
      with the issue title plus the full
      description as the request; on `F init` exit 0, dispatch the new job
      (Dispatch, step 1): its session runs steps 2 to 7. For an issue of a non-NOUS profile's project,
-     `F init "<request>" --linear GOO-n --repo NAME`. `F init ... --linear GOO-n` exit 1,
+     use step 1's heredoc form, with `--linear GOO-n --repo NAME` before the
+     `--`. `F init ... --linear GOO-n` exit 1,
      whatever the text: start nothing, print `Factory paused: <message>` and
      stop the pass. Never add `--parallel`. (In parallel mode `on` the text
      is `INIT: REFUSED <reason>`; otherwise it is `unfinished job(s) ...`: a
@@ -1400,8 +1441,8 @@ with the digest `~/.claude/factory/bin/factory --read-only waiting` prints:
 its first line `WAITING ON HUMAN: <n>`, then one line per job that waits on
 a human (escalated, or a `[needs decision]` draft PR), with its id, issue,
 kind, where it waits and the question from decision.md. Print it verbatim
-and add nothing; with `WAITING ON HUMAN: 0` print only that line. Exit 4
-(Linear down) still prints this Mac's cached digest: print it with its
+and add nothing; print every line, the `WAITING ON JOB` block included.
+Exit 4 (Linear down) still prints this Mac's cached digest: print it with its
 `STALE` note. The digest only reads; it never notifies, so the
 notifications below still go out once, when a job parks.
 
@@ -1461,6 +1502,9 @@ a dispatched job session, which is where a job's steps now run):
 - `F cap <id> <N>`: at the round cap, extend once, record a cross-model
   dissent, send code findings for adjudication, or escalate. `F cap <id> <N> --repair` spends
   one owner-authorized repair round after the approver confirms a defect (step 5).
+- `F growth <id>`: added lines at the round-1 head and now, their ratio, the
+  run of xmodel-only rounds, and `rebuild`. Run before every rework round
+  (step 4); `rebuild: true` escalates POLICY with "Rebuild narrow" first. Read-only.
 - `F authorize-rework <id> <rounds>`: the owner's terminal grants one bounded
   review repair allowance on this job's current spec (step 5).
 - `F stats`: per lens, how many reviews passed or asked for changes, how many
