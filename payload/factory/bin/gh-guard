@@ -147,7 +147,8 @@ HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
 
 # The variables the helper's is_owner() and session_id() read.
-OWNER_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")
+OWNER_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID",
+             "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
 OWNER_ASSIGN = re.compile(r"^(?:%s)\+?=" % "|".join(OWNER_ENV))
 OWNER_ENV_RE = re.compile(r"\b(?:%s)\b" % "|".join(OWNER_ENV))
 ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(|"
@@ -2582,9 +2583,11 @@ def main() -> int:
             raw, file_tool = (p if isinstance(p, str) else json.dumps(ti)), True
             why = file_verdict(data.get("tool_input") or {}, data.get("cwd") or "")
         else:
-            cmd = (data.get("tool_input") or {}).get("command") or ""
+            ti = data.get("tool_input") or {}
+            cmd = ti.get("command") or ""
             raw = cmd
-            why = verdict(cmd, data.get("cwd") or "")
+            cwd = data.get("cwd") or ""
+            why = verdict(cmd, os.path.join(cwd, ti["workdir"]) if ti.get("workdir") else cwd)
     except Exception as e:  # deny only what could be a risky write
         log(f"error: {e!r}")
         # Fix round 6: the chat rules fail closed here too, on a loose

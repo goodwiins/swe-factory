@@ -212,6 +212,7 @@
 
   // Why a session has no Remote Control link: [short reason, tooltip].
   const NO_LINK = {
+    codex: ["Codex thread", "This job ran in a Codex thread."],
     ended: [
       "no link: not running here",
       "This session is not running on this Mac and its transcript here names no Remote Control id. " +

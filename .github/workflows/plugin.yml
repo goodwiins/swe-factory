@@ -108,7 +108,8 @@ jobs:
           base = os.environ["BASE"]
           # Claude Code updates an installed plugin only when its version
           # changes: every file it ships counts, not only the payload.
-          SHIPPED = ("payload.lock.json", "hooks/", "scripts/", "skills/", ".claude-plugin/")
+          SHIPPED = ("payload.lock.json", "hooks/", "scripts/", "skills/", ".claude-plugin/",
+                     "codex/", ".codex-plugin/", ".agents/plugins/")
           r = subprocess.run(["git", "show", f"{base}:.claude-plugin/plugin.json"], capture_output=True)
           if r.returncode != 0:
               print("no plugin.json on the base branch: first release")

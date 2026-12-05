@@ -71,7 +71,7 @@ class FakeLinear:
 @pytest.fixture
 def fx(tmp_path, monkeypatch):
     """The helper on a temp factory folder, NOUS constants restored after."""
-    for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID"):
+    for k in F.CLAUDE_ENV + F.CODEX_ENV:
         monkeypatch.delenv(k, raising=False)
     for k in F.REPO_KEYS:
         monkeypatch.setattr(F, k, getattr(F, k))   # undone after the test
@@ -88,6 +88,7 @@ def fx(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "STORE", FakeLinear())
     monkeypatch.setattr(F, "SETTLE", 0)
     monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: None)
     monkeypatch.setenv("FACTORY_HOST", "mini")
     (tmp_path / "jobs").mkdir()
     return tmp_path

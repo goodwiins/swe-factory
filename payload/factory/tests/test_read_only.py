@@ -560,10 +560,11 @@ def test_ask_marker_reads_under_read_only(ro_home):
 def test_is_owner_is_false_under_read_only(monkeypatch):
     """Design review D-g: a read-only run takes no owner step, even at the
     owner's own terminal."""
-    for k in F.CLAUDE_ENV:
+    for k in F.CLAUDE_ENV + F.CODEX_ENV:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(F.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(F, "claude_ancestor", lambda: None)
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: None)
     assert F.is_owner() is True
     monkeypatch.setattr(F, "READ_ONLY", True)
     assert F.is_owner() is False
