@@ -7,6 +7,11 @@ from pathlib import Path
 
 import pytest
 
+try:
+    import tomllib
+except ImportError:  # Python 3.9 gets tomli with pytest.
+    import tomli as tomllib
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -18,6 +23,17 @@ def test_codex_marketplace_and_components():
     assert manifest["version"] == json.loads((ROOT / "payload.lock.json").read_text())["version"]
     assert (plugin_root / manifest["skills"] / "swe-factory/SKILL.md").is_file()
     assert (plugin_root / manifest["hooks"]).is_file()
+
+
+def test_factory_is_disabled_in_its_own_development_checkout():
+    claude_market = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
+    codex_market = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text())
+    claude_id = f'{claude_market["plugins"][0]["name"]}@{claude_market["name"]}'
+    codex_id = f'{codex_market["plugins"][0]["name"]}@{codex_market["name"]}'
+    claude = json.loads((ROOT / ".claude/settings.json").read_text())
+    codex = tomllib.loads((ROOT / ".codex/config.toml").read_text())
+    assert claude["enabledPlugins"][claude_id] is False
+    assert codex["plugins"][codex_id]["enabled"] is False
 
 
 def hook(tmp_path, event, name, args):

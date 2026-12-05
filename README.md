@@ -95,10 +95,11 @@ retry once.
 
 ## Run a job in Codex
 
-From this checkout on the Factory Mac, install the local plugin with the Codex CLI.
+From the target project on the Factory Mac, install the plugin using the path
+to your SWE Factory checkout.
 
 ```bash
-codex plugin marketplace add "$PWD"
+codex plugin marketplace add /path/to/swe-factory
 codex plugin add swe-factory@swe-factory
 ```
 
@@ -113,7 +114,7 @@ adds the shared job folder to the workspace.
 ```text
 $swe-factory:swe-factory doctor
 $swe-factory:swe-factory status
-$swe-factory:swe-factory GOO-123 --repo swe-factory
+$swe-factory:swe-factory GOO-123 --repo nous
 $swe-factory:swe-factory resume <job-id>
 $swe-factory:swe-factory next
 ```
@@ -387,6 +388,10 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 Run `python3 -m unittest discover -s evals` to check the graders offline.
 
 ## Tests
+
+The development checkout disables SWE Factory in both Claude Code and Codex.
+Work directly in the repository and use Linear for codebase notes and reports.
+See [the development instructions](AGENTS.md).
 
 ```bash
 ./run-tests.sh                 # whole suite, about 10 minutes
