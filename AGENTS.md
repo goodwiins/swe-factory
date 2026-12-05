@@ -11,3 +11,26 @@ Use Linear directly for codebase knowledge and reporting. In the SWE Factory
 project (`P-GOO-4`), consult “Developing SWE Factory with Claude Code and Codex”
 for the source map and prior verification. Report findings on the relevant
 issue and record the revision tested, results, and any remaining gaps.
+
+## Development goal loop
+
+Start a goal in either Claude Code or Codex. Replace the bracketed text with
+a Linear issue or a concrete outcome and its acceptance check.
+
+```text
+/goal Finish [issue or outcome] in this checkout. Follow the development goal loop in AGENTS.md. Keep SWE Factory disabled. Continue until [acceptance check] passes and report the evidence.
+```
+
+1. Read the request and any linked Linear context. Compare the acceptance
+   criteria with the current checkout. If the work is already present, verify it.
+2. Pick one unmet criterion, make the smallest change that satisfies it, and
+   run the check that demonstrates the behavior. If it fails, use the failure
+   to choose the next change. On resuming a session, inspect the diff and any
+   running check before repeating work.
+3. When all criteria appear satisfied, review the diff and run the affected
+   suites on the final tree. For a cross-host change, verify Claude Code and
+   Codex separately. Use source tests and isolated fixtures for Factory itself.
+4. Finish with the revision, checks, results, and skips. When a Linear issue
+   is in scope, add that evidence to the issue once. If an external dependency
+   or owner decision prevents further progress, report the exact blocker,
+   what remains unverified, and what would unblock it. Leave the issue open.
