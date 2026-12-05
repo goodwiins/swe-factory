@@ -208,6 +208,25 @@ State the job back in one line before starting:
   <id>`) and `Base SHA:` (the line `F diffbase <id>` printed for this round)
   on every reviewer and approver prompt, and accept a round only through
   `F verdicts`.
+- **Required Linear writes.** A Linear state, label, comment or issue-create step,
+  and each screenshot upload, counts only once confirmed for the intended
+  issue and write. A state or label change is confirmed when the result shows
+  the requested state and labels; when the result omits them, read the issue
+  (`get_issue`) and go on only if it carries them. A comment is confirmed by
+  the created comment's ID. An upload is confirmed by a `prepare_file_upload`
+  result with its upload URL, then `F put-upload` exit 0. A Linear MCP error,
+  a denial (including a hook or permission denial of `F put-upload`), a
+  timeout, a missing result or an acknowledgement that names another issue or
+  write is **unconfirmed**: stop the pass there. Take no later step, and keep
+  the job folder and an already-opened draft PR as they are. Print the
+  stopped-pass report in the chat; it never depends on another Linear write:
+  `Factory job <id> stopped: Linear write unconfirmed. Issue: <GOO-n>. Operation: <the
+  intended write, with its state, label or comment text>. Reason: <one line;
+  no token, signed URL or home path>. Done so far: <the draft PR #<n> <url>
+  already opened, the writes confirmed, or nothing>.` On a later pass, read
+  the issue, its comments and attachments first, and repeat a write only when
+  Linear shows it is absent; never blindly replay a comment, attachment or
+  issue create whose result is unknown.
 - A step that fails twice is an escalation, not a retry loop.
 - The PR is always a **draft** against the job's base (`develop` for NOUS). Never
   mark ready, never merge.
@@ -238,7 +257,10 @@ or prints `INIT: REFUSED <reason>` (exit 1). In a manual run, report that
 line to the user.
 
 If there is a Linear issue: set it to **In Progress** and comment
-`Factory job <id> started on branch factory/<id>.`
+`Factory job <id> started on branch factory/<id>.` Both are required Linear
+writes (Ground rules): go on to step 2 only once the state and the comment ID
+are confirmed; if either is unconfirmed, stop the pass with the stopped-pass
+report.
 
 ### 2. Spec
 
@@ -335,7 +357,10 @@ rule. With a Linear issue and kind POLICY: comment `Factory question (job
 starts with "Owner:", then remove the factory-escalated label; the factory
 resumes this job with your answer.` With kind SENSITIVE: step 7's comment
 instead; the human does that work and the loop never resumes it. Either way
-add the label `factory-escalated` and set the state to **Todo**. When the
+add the label `factory-escalated` and set the state to **Todo**. The comment,
+the label and the state are required Linear writes (Ground rules): if any is
+unconfirmed, stop the pass with the stopped-pass report, which also carries
+the `## For the human` section. Once all three are confirmed, when the
 owner is in this chat, also ask them here, as "Owner answers from chat"
 (under step 7) says, and on new accepted answers resume the job at once.
 Without a Linear issue, ask the user directly. Asking costs one spec; building
@@ -838,6 +863,13 @@ or head, or a finding count greater than at the first authorized repair.
       `F put-upload <sheet path> <folder>/upload.json` (the signed URL lives
       60 seconds).
 
+   These are required Linear writes (Ground rules). Only when every sheet
+   has a confirmed `prepare_file_upload` result and `F put-upload` exit 0,
+   post the comment; only when that comment's ID is confirmed, run the
+   `F set` below. If any of them is unconfirmed, leave `screenshots` (or
+   `verify_shots`) unset and stop the pass; the stopped-pass report names
+   draft PR #<pr>.
+
    Then post one Linear comment: `Factory screenshots for #<pr> (before on the
    left, after on the right):`, each upload's `markdown`, and the state names.
    Then `F set <id> screenshots=<number of states>`. Without a Linear issue,
@@ -847,7 +879,8 @@ or head, or a finding count greater than at the first authorized repair.
    report and leave `screenshots` unset.
 
    When `F sheets <id> --verify` prints sheets (the verifier's Playwright
-   pairs), upload them the same way and post one more comment on the Linear
+   pairs), upload them the same way, under the same confirmation rule, and
+   post one more comment on the Linear
    issue: `Factory verifier screenshots for #<pr> (base on the left, head on
    the right):`, each upload's `markdown`, and the state names. Then
    `F set <id> verify_shots=<number of states>`. They are not a gate of
@@ -862,6 +895,11 @@ or head, or a finding count greater than at the first authorized repair.
    factory-escalated label (or answer in the factory chat: owner: <id>
    <answer>).` Leave Done to the merge loop. Every Linear
    comment the factory writes starts with `Factory`.
+   The state, the label and the comment are required Linear writes (Ground
+   rules): go on to step 6 only once the state, the label and the comment ID
+   are confirmed. If any is unconfirmed, stop the pass and give the
+   stopped-pass report, which names draft PR #<n>, instead of step 6's
+   report.
    When decision.md has a `## Follow-ups` section, file each line as its own
    Linear issue in the profile's team and project (search the open issues
    first and skip one already filed), titled `[Follow-up] <problem>` with
@@ -898,7 +936,10 @@ path. With a Linear issue, post it there too as a comment starting with
 a comment that starts with "Owner:" (or say nothing, for a plain retry of a
 DEFECT), then remove the factory-escalated label (or answer in the factory
 chat: owner: <id> <answer>).` Add the label `factory-escalated`, set the state
-to **Todo**, and add no PR. Don't push the branch. For POLICY and DEFECT, when
+to **Todo**, and add no PR. Don't push the branch. The comment, the label and
+the state are required Linear writes (Ground rules): if any is unconfirmed,
+stop the pass with the stopped-pass report, which also carries the `## For
+the human` section. Once all three are confirmed, for POLICY and DEFECT, when
 the owner is in this chat, also ask them here (below).
 
 #### Owner answers from chat

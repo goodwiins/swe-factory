@@ -73,6 +73,26 @@ never escalate it. 6 helper bug (`factory: INTERNAL ERROR` and a traceback):
 stop the pass and report the traceback under "Stale"; never retry it and never
 read it as a refusal, CHANGES or "nothing to do".
 
+**Required Linear writes.** A Linear state, label, comment or issue-create step,
+and each screenshot upload, counts only once confirmed for the intended
+issue and write. A state or label change is confirmed when the result shows
+the requested state and labels; when the result omits them, read the issue
+(`get_issue`) and go on only if it carries them. A comment is confirmed by
+the created comment's ID. An upload is confirmed by a `prepare_file_upload`
+result with its upload URL, then `F put-upload` exit 0. A Linear MCP error,
+a denial (including a hook or permission denial of `F put-upload`), a
+timeout, a missing result or an acknowledgement that names another issue or
+write is **unconfirmed**: stop the pass there. Take no later step, and keep
+the job folder and an already-opened draft PR as they are. Print the
+stopped-pass report in the chat; it never depends on another Linear write:
+`Review loop stopped: Linear write unconfirmed. Issue: <GOO-n>. Operation: <the
+intended write, with its state, label or comment text>. Reason: <one line;
+no token, signed URL or home path>. Done so far: <the draft PR #<n> <url>
+already opened, the writes confirmed, or nothing>.` On a later pass, read
+the issue, its comments and attachments first, and repeat a write only when
+Linear shows it is absent; never blindly replay a comment, attachment or
+issue create whose result is unknown.
+
 **Holds.** A job with `hold` is left alone: no reopen, no review, no answers.
 Report it under "Stale" with the hold text. Never clear a hold. A session may
 set one (below); only the owner clears it.
@@ -110,7 +130,14 @@ the `## decision-<k>.md` parts before it are older, superseded decisions, so
 never take the first `KIND:` line of the document. The
 Todo row also repairs jobs escalated before the review loop set Todo, and a
 pass that died between `F escalate` and the Linear update. This row is a
-Linear write only, so it runs on either Mac.
+Linear write only, so it does not wait for the job's home Mac.
+
+The writes of this section run only on the Mac mini: when `cat
+~/.config/nous-factory/host` does not print `mini`, skip them and go on to
+section 3. Each is a required Linear write (above): go on to the next issue,
+and then to section 3, only once the state, the label and the comment ID are
+confirmed. If one is unconfirmed, stop the pass with the stopped-pass report
+before any PR maintenance or another issue.
 
 On a merged or closed PR, also remove the label `factory-escalated` if the
 issue carries it (`F gc` moves such a job to merged/closed, but never touches
@@ -230,8 +257,10 @@ Every `F reopen` exit 1 takes exactly one of these branches:
    escalated: <why>. Answer in a comment that starts with "Owner:" (or say
    nothing, for a plain retry), then remove the factory-escalated label, or
    answer in the factory chat: owner: <job id> <answer>; the factory resumes
-   the job.`
-4. Report it under "Needs your decision".
+   the job.` These are required Linear writes (above): if the label, the
+   state or the comment ID is unconfirmed, stop the pass with the
+   stopped-pass report.
+4. Once all three are confirmed, report it under "Needs your decision".
 
 The factory loop finds the issue in Todo once the label is gone (`F
 claimable` → `resume`), collects the answer with `F answers` and reopens the
@@ -541,7 +570,11 @@ creation (else the job's): the output then carries `"asked_from":
 sheets, upload them to the job's Linear issue and set `screenshots` exactly
 as step 6.4 of the swe-factory skill says (`prepare_file_upload`,
 `F put-upload`, one comment, `F set <id> screenshots=<n>`), except that the
-comment starts `Review loop: screenshots for #<pr>`. If there are no pairs,
+comment starts `Review loop: screenshots for #<pr>`. These are required
+Linear writes (above): set `screenshots` only once every sheet's
+`prepare_file_upload` result and `F put-upload` exit 0, and then the
+comment's ID, are confirmed; if any is unconfirmed, leave `screenshots` unset
+and stop the pass with the stopped-pass report. If there are no pairs,
 report the PR under "Stale" as `needs screenshots (take them, or waive from
 your terminal: F set <id> screenshots=waived)`. Only the owner waives, and a
 waiver covers the PR head it was given on; `F` refuses waivers from any
@@ -552,7 +585,11 @@ Claude session.
 upload them and set `verify_shots` exactly as step 6.4 of the swe-factory
 skill says (`prepare_file_upload`, `F put-upload`, one comment,
 `F set <id> verify_shots=<n>`), except that the comment starts `Review loop:
-verifier screenshots for #<pr> (base on the left, head on the right):`. Exit
+verifier screenshots for #<pr> (base on the left, head on the right):`. The
+same rule holds: set `verify_shots` only once every sheet's
+`prepare_file_upload` result and `F put-upload` exit 0, and then the
+comment's ID, are confirmed; if any is unconfirmed, leave `verify_shots`
+unset and stop the pass with the stopped-pass report. Exit
 1 or no sheets: nothing to do, and `verify_shots` stays unset; these pairs
 are not a gate.
 
