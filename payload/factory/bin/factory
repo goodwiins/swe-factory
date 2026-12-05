@@ -168,7 +168,10 @@ Commands:
                                   plus verify when the gate needs it),
                                   pr (once), screenshots=<count>,
                                   verify_shots=<count>, hold (a session
-                                  clears only its own) and model_<role>; every
+                                  clears only its own), model_<role> and
+                                  rebuild=yes (only with phase=abandoned: the
+                                  job was abandoned for a narrow rebuild, so
+                                  `claimable` lists its issue free); every
                                   other key and every `waived` value is the
                                   owner's, from their own terminal (the owner
                                   may also clear pr_review_changes=null; the
@@ -1157,7 +1160,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile", "findings", "who", "waiting")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -6089,7 +6092,7 @@ def added_lines(base: str, tip: str, cwd: Path) -> int | None:
     rows and payload.lock.json left out. None when git cannot tell."""
     if not base or not tip or not cwd.is_dir():
         return None
-    out = git("diff", "--numstat", f"{base}...{tip}", cwd=cwd, check=False)
+    out = git("diff", "--no-ext-diff", "--no-textconv", "--numstat", f"{base}...{tip}", cwd=cwd, check=False)
     if not out:
         return None
     rows = [line.split("\t", 2) for line in out.splitlines()]
@@ -13314,7 +13317,7 @@ OWNER_KEYS = ("kind", "escalated_stage", "escalated_at", "asked_at", "max_rounds
 WAIVABLE = ("pr_review", "screenshots", "verify_ok")
 # The only keys a session sets (every `set` in the skills), each checked in
 # session_set_problem. Everything else is the owner's, from their terminal.
-SESSION_KEYS = ("phase", "round", "pr", "screenshots", "hold", "verify_shots")
+SESSION_KEYS = ("phase", "round", "pr", "screenshots", "hold", "verify_shots", "rebuild")
 MODEL_KEY = re.compile(r"model_[a-z]+")
 PHASES = ACTIVE + PARKED + DONE
 
@@ -13350,6 +13353,10 @@ def session_set_problem(d: dict, k: str, v: str) -> str | None:
     if k == "verify_shots":
         return (None if v.isascii() and v.isdigit()
                 else "verify_shots takes the number of states posted")
+    if k == "rebuild":
+        # GOO-856: the owner picked "Rebuild narrow"; cmd_set also requires
+        # phase=abandoned in the same call.
+        return None if v == "yes" else "rebuild takes only `yes`: rebuild=yes goes with phase=abandoned"
     # hold: a session sets a hold, and changes or clears only a hold a
     # session set. A hold without hold_by is the owner's.
     if d.get("hold") and d.get("hold_by") != "session":
@@ -13404,6 +13411,14 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             updates[k] = list(dict.fromkeys(ids)) if ids else None
         elif k == "verify_ok" and v not in ("waived", "null"):
             die("verify_ok takes `waived` (the owner's waiver for the PR head) or `null`")
+        elif k == "rebuild":
+            # GOO-856: the job was abandoned for a narrow rebuild, so `claimable`
+            # offers its issue again. Session and owner alike; the phase=abandoned
+            # in the same call is checked after the loop.
+            why = session_set_problem(d, k, v)
+            if why:
+                die(why, 1)
+            updates[k] = True
         elif v == "waived" or (k == "pr_review" and v != "null"):
             # A waiver covers the PR head it was given for: new commits need a
             # new review and new screenshots.
@@ -13424,6 +13439,8 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             if k == "hold":
                 updates["hold_by"] = None if v == "null" else ("owner" if owner else "session")
     after = updates.get("phase", before)
+    if updates.get("rebuild") and after != "abandoned":
+        die("rebuild=yes goes with phase=abandoned", 1)
     if before not in ACTIVE and after in ACTIVE:
         die(f"job is {before}; use `reopen {job} --to {after}` to send it back", 1)
     if before == "escalated" and after not in ("escalated", *DONE) and not owner:
@@ -14961,6 +14978,12 @@ def cmd_gc(apply: bool) -> None:
 DAILY_CAP = None  # owner removed the daily job cap 2026-11-24
 
 
+def rebuilt(d: dict) -> bool:
+    """A job abandoned for a narrow rebuild: `F set <job> phase=abandoned
+    rebuild=yes` (GOO-856). Its issue is free for a fresh job from base."""
+    return d.get("phase") == "abandoned" and bool(d.get("rebuild"))
+
+
 def cmd_claimable(issues: list[str]) -> None:
     """Git-side claim check. Linear-side checks (blockers, state, labels) are
     the orchestrator's job. An issue is free only if no factory job ever
@@ -14978,11 +15001,13 @@ def cmd_claimable(issues: list[str]) -> None:
     else:
         # A failed fetch would hide a branch the other Mac pushed: never "free".
         git("fetch", "origin", "--quiet", check=False, net=True)
-    ids = {d["id"].lower() for d in jobs}
+    # A job abandoned for a narrow rebuild (GOO-856) keeps its branch until the
+    # owner deletes it, and its worktree until `gc`: neither claims the issue.
+    ids = {d["id"].lower() for d in jobs if not rebuilt(d)}
 
     def orphan(text: str, pattern: str) -> bool:
-        """A factory branch (or its worktree) with no job: a failed `init`
-        left it. It claims nothing."""
+        """A factory branch (or its worktree) with no job, or only the job
+        abandoned for a rebuild: a failed `init` left it. It claims nothing."""
         m = re.search(pattern, text.strip())
         return bool(m) and m.group(1) not in ids
 
@@ -14997,8 +15022,11 @@ def cmd_claimable(issues: list[str]) -> None:
         key = iss.lower()
         why = None
         # A job init abandoned on its own failure never took the issue: the
-        # next pass may init it again.
-        mine = [d for d in jobs if d.get("linear") == iss and d.get("abandoned_by") != "init"]
+        # next pass may init it again. Nor did a job abandoned for a narrow
+        # rebuild (`F set <job> phase=abandoned rebuild=yes`, GOO-856): the
+        # owner chose a fresh job from base.
+        mine = [d for d in jobs if d.get("linear") == iss and d.get("abandoned_by") != "init"
+                and not rebuilt(d)]
         if mine:
             # The unfinished job speaks for the issue; an abandoned duplicate
             # (see init) never hides it.

@@ -292,4 +292,28 @@ def test_rework_runs_growth_and_leads_with_the_rebuild_option():
     assert "factory growth <id>" in rework and "escalate POLICY" in rework
     assert rework.index("Rebuild narrow: abandon this job") < rework.index('"more rounds"')
     approver = flat((TREE / "agents" / "factory-approver.md").read_text())
-    assert "factory growth <job id>" in approver and "Rebuild narrow" in approver
+    assert "factory --read-only growth <job id>" in approver and "Rebuild narrow" in approver
+
+
+def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
+    """GOO-856: choosing Rebuild narrow abandons the job without `factory-skip`
+    (autonomous step 7 and the chat path); the cap's escalate row sends a
+    `growth.rebuild` job to POLICY instead of DEFECT."""
+    sf = skill("swe-factory")
+    exit0 = part(sf, "- exit 0: it wrote `<folder>/answers.md`", "- exit 1 (no answer), KIND `DEFECT`")
+    handler = ("An answer that picks Rebuild narrow: `F set <job> phase=abandoned rebuild=yes`, "
+               "comment `Factory: job <id> abandoned for a narrow rebuild; the next pass starts a "
+               "fresh job.`, and do not add `factory-skip`. `F claimable` then lists the issue as "
+               "free, and step 7 starts a new job from base on the spec's Requirements only.")
+    assert handler in exit0
+    assert exit0.index("declines the work") < exit0.index(handler) < exit0.index("Otherwise reopen (below)")
+    chat = part(sf, "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
+    assert ("an answer that picks Rebuild narrow abandons it with `F set <job> phase=abandoned "
+            "rebuild=yes` and without `factory-skip`, so the next pass starts a fresh job from "
+            "base") in chat
+    assert "`rebuild=yes` (only in the same call as `phase=abandoned`" in flat(sf)
+    assert chat.index("Rebuild narrow") < chat.index("then **Reopen**")
+    row = part(sf, '| exit 1, `"action": "escalate"` |', "| exit 2 | escalate DEFECT with the message")
+    assert row.startswith("escalate DEFECT with the open findings")
+    assert row.endswith("When its `growth.rebuild` is true, escalate POLICY as in Rework above "
+                        "(Rebuild narrow first) instead. |")
