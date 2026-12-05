@@ -91,7 +91,7 @@ def test_skill_text_contract():
     assert "In parallel mode `on` only `F init`, `F active`, `F claim` and `F wake` take a lease" in rules
     step1 = part(sf, "### 1. Create the job", "### 2. Spec")
     assert "While parallel mode is `on`, `--parallel` has no effect" in step1 and "`INIT: REFUSED <reason>`" in step1
-    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
     assert "| 0 | no decision needed | `F files <id>` (below), then step 3 |" in s2b
     assert "~/.claude/factory/bin/factory files <id>" in s2b
     for row in ("`F set <id> phase=build round=1`, step 3", "the helper parked the job as waiting",
@@ -146,7 +146,7 @@ def test_skill_text_contract():
             "(`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in `F show <job>`. Skip such "
             "entries: they are not a failed check, never stop the loop") in ml
     assert "When the same PR reads unknown on 3 ticks in a row, report it once" in ml
-    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
     assert ("The exit code decides, never the printed JSON. In parallel mode `shadow` the JSON can list "
             "`problems`, hard `relations` or `\"lock_busy\": true` with exit 0") in s2b
     assert "With the mode `off` it prints `{\"mode\": \"off\"}` and exits 0, as before." in s2b
@@ -163,7 +163,7 @@ def test_step_6_text_contract():
     assert ("`F claim` exit 1, 2, 3 (another session took the job, or in mode `on` there is no room to "
             "drive it now), 4, 5 or 6: stop the pass") in auto
     assert "`F reopen` exit 1 (refused): re-add" in auto
-    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
     assert "`job <id> has no current claim: run F files <id>`" in s2b
     assert "(`comment` in the JSON, which ends with `To unblock: ...`)" in s2b
     assert "`OVERLAP:` line per job that also holds a file of this commit" in flat(sf)
@@ -197,6 +197,85 @@ def test_m56_text_contract():
     assert "`F verify-env` exits 5 (`lock busy; run again`) and records nothing, never a fatal skip" in spec
     assert "and so does `F set` for any change of a waiting job's phase by a session" in spec
     assert "GitHub counts as down for the rest of the command" in spec
+
+
+def test_required_linear_writes_stop_the_pass():
+    """GOO-843: a required Linear write counts only once confirmed; an
+    unconfirmed one stops the pass with a report that needs no Linear write,
+    and every step whose next action depends on a write names the rule with
+    both halves: go on once confirmed, stop when not."""
+    sf, rv = skill("swe-factory"), skill("swe-review")
+    assert "- **Required Linear writes.**" in sf, "swe-factory has no required-Linear-write rule"
+    assert "**Required Linear writes.**" in rv, "swe-review has no required-Linear-write rule"
+    rules = {"swe-factory": part(sf, "- **Required Linear writes.**", "- A step that fails twice"),
+             "swe-review": part(rv, "**Required Linear writes.**", "**Holds.**")}
+    for name, rule in rules.items():
+        for s in ("counts only once confirmed for the intended issue and write.",
+                  "when the result omits them, read the issue (`get_issue`) and go on only if it carries them.",
+                  "A comment is confirmed by the created comment's ID.",
+                  "An upload is confirmed by a `prepare_file_upload` result with its upload URL, then "
+                  "`F put-upload` exit 0.",
+                  "A Linear MCP error, a denial (including a hook or permission denial of `F put-upload`), "
+                  "a timeout, a missing result or an acknowledgement that names another issue or write is "
+                  "**unconfirmed**: stop the pass there. Take no later step, and keep the job folder and "
+                  "an already-opened draft PR as they are.",
+                  "Print the stopped-pass report in the chat; it never depends on another Linear write:",
+                  "stopped: Linear write unconfirmed. Issue: <GOO-n>. Operation: <the intended write, with "
+                  "its state, label or comment text>. Reason: <one line; no token, signed URL or home "
+                  "path>. Done so far: <the draft PR #<n> <url> already opened, the writes confirmed, or "
+                  "nothing>.`",
+                  "On a later pass, read the issue, its comments and attachments first, and repeat a write "
+                  "only when Linear shows it is absent; never blindly replay a comment, attachment or "
+                  "issue create whose result is unknown."):
+            assert s in rule, (name, s)
+    step1 = part(sf, "### 1. Create the job", "### 2. Spec")
+    assert ("set it to **In Progress** and comment `Factory job <id> started on branch factory/<id>.` Both "
+            "are required Linear writes (Ground rules): go on to step 2 only once the state and the "
+            "comment ID are confirmed; if either is unconfirmed, stop the pass with the stopped-pass "
+            "report.") in step1
+    shots = part(sf, "4. **Screenshots**", "5. Linear: set the issue")
+    gate = ("These are required Linear writes (Ground rules). Only when every sheet has a confirmed "
+            "`prepare_file_upload` result and `F put-upload` exit 0, post the comment; only when that "
+            "comment's ID is confirmed, run the `F set` below. If any of them is unconfirmed, leave "
+            "`screenshots` (or `verify_shots`) unset and stop the pass; the stopped-pass report names "
+            "draft PR #<pr>.")
+    assert (shots.index("`F put-upload <sheet path> <folder>/upload.json`") < shots.index(gate)
+            < shots.index("Then post one Linear comment: `Factory screenshots for #<pr>")
+            < shots.index("Then `F set <id> screenshots=<number of states>`."))
+    assert (shots.index("upload them the same way, under the same confirmation rule, and post one more comment")
+            < shots.index("Then `F set <id> verify_shots=<number of states>`."))
+    done = part(sf, "5. Linear: set the issue", "`F gc` (run by the watchdog)")
+    stop = ("The state, the label and the comment are required Linear writes (Ground rules): go on to step "
+            "6 only once the state, the label and the comment ID are confirmed. If any is unconfirmed, "
+            "stop the pass and give the stopped-pass report, which names draft PR #<n>, instead of step "
+            "6's report.")
+    assert done.index(stop) < done.index("6. Report: `Factory job <id>: draft PR #<n> <url>.")
+    spec_q = " ".join(part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.").split())
+    assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
+            "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
+            "human` section. Once all three are confirmed, when the owner is in this chat, also ask them "
+            "here") in spec_q
+    esc = part(sf, "### 7. Escalate", "#### Owner answers from chat")
+    assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
+            "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
+            "human` section. Once all three are confirmed, for POLICY and DEFECT, when the owner is in "
+            "this chat, also ask them here (below).") in esc
+    sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
+    assert ("The writes of this section run only on the Mac mini: when `cat ~/.config/nous-factory/host` "
+            "does not print `mini`, skip them and go on to section 3. Each is a required Linear write "
+            "(above): go on to the next issue, and then to section 3, only once the state, the label and "
+            "the comment ID are confirmed. If one is unconfirmed, stop the pass with the stopped-pass "
+            "report before any PR maintenance or another issue.") in sync
+    assert "runs on either Mac" not in sync
+    rework = part(rv, "## 3. Open factory PRs: rework", "## 4. Bugs on the base branch")
+    assert ("These are required Linear writes (above): if the label, the state or the comment ID is "
+            "unconfirmed, stop the pass with the stopped-pass report. 4. Once all three are confirmed, "
+            "report it under \"Needs your decision\".") in rework
+    s6 = part(rv, "## 6. Owner answers and screenshots", "## 7. Report what waits")
+    for field, lead in (("screenshots", "These are required Linear writes (above)"), ("verify_shots", "The same rule holds")):
+        assert (f"{lead}: set `{field}` only once every sheet's `prepare_file_upload` result and "
+                f"`F put-upload` exit 0, and then the comment's ID, are confirmed; if any is unconfirmed, "
+                f"leave `{field}` unset and stop the pass with the stopped-pass report.") in s6, field
 
 
 PLAYWRIGHT = ("Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`, with both "
