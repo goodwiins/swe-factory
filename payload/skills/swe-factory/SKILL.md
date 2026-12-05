@@ -590,7 +590,18 @@ Once every lens returned (and the verify result is collected), gate:
 | 2, the `verify` row is `MISSING` or `not written by verify-collect` | no collected verify result for this head | run `F verify-collect <id> <N>` once; when it has nothing, `F verify-env <id> <N>` once and follow its answer; still so: escalate DEFECT |
 | 2 | a review is missing, malformed, or stale (`HEAD` ≠ branch head) | re-run only those lenses once with the same prompt; still 2 → escalate |
 
-**Rework.** If `N >= max_rounds` (the job's `max_rounds` from `F show`; a
+**Rework.** Before any rework round, at the cap or not, run
+`~/.claude/factory/bin/factory growth <id>` (read-only, one JSON object).
+When its `rebuild` is true (the change grew 3x or more since round 1 to 300+
+added lines, or 3+ latest rounds had only the cross-model lens asking for
+changes), do not rework: escalate POLICY (step 7, with `KIND: POLICY` and
+`F escalate <id> POLICY`). The FIRST option in the escalation comment is
+"Rebuild narrow: abandon this job and start a fresh one from base on the
+spec's Requirements only", with `first_added`, `now_added`, `ratio` and
+`xmodel_only_streak`; "more rounds" comes after it. `F cap` escalates the
+same way at the cap.
+
+If `N >= max_rounds` (the job's `max_rounds` from `F show`; a
 reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 
 | Result | Action |
@@ -1420,6 +1431,9 @@ a dispatched job session, which is where a job's steps now run):
 - `F cap <id> <N>`: at the round cap, extend once, record a cross-model
   dissent, send code findings for adjudication, or escalate. `F cap <id> <N> --repair` spends
   one owner-authorized repair round after the approver confirms a defect (step 5).
+- `F growth <id>`: added lines at the round-1 head and now, their ratio, the
+  run of xmodel-only rounds, and `rebuild`. Run before every rework round
+  (step 4); `rebuild: true` escalates POLICY with "Rebuild narrow" first. Read-only.
 - `F authorize-rework <id> <rounds>`: the owner's terminal grants one bounded
   review repair allowance on this job's current spec (step 5).
 - `F stats`: per lens, how many reviews passed or asked for changes, how many

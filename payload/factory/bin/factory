@@ -141,6 +141,10 @@ Commands:
   findings <job> <round>          the round's CHANGES findings as one list,
                                   deduplicated across lenses, each marked new or
                                   with the round that first named its file
+  growth <job>                    JSON: added lines at the round-1 head and now,
+                                  their ratio, the run of xmodel-only CHANGES
+                                  rounds, and rebuild (true: rebuild narrow
+                                  from base instead of another rework round)
   commit <job> [-m MSG]           commit the builder's changes (MSG defaults to
                                   build.md line 2 COMMIT:)
   preflight <job>                 pre-push privacy + conflict gate
@@ -6073,6 +6077,57 @@ def cap_repair(d: dict, rnd: str, rows: list, worst: int, dispute: object, curre
     print(json.dumps({"action": "repair", "max_rounds": n + 1, "remaining": remaining - 1}))
 
 
+# Scope growth (GOO-856): a job whose change kept growing across review rounds
+# while only the cross-model lens asked for more is rebuilt narrow, not reworked.
+GROWTH_RATIO = 3
+GROWTH_MIN_LINES = 300
+XMODEL_ONLY_STREAK = 3
+
+
+def added_lines(base: str, tip: str, cwd: Path) -> int | None:
+    """Lines added from base to tip (`git diff --numstat base...tip`), binary
+    rows and payload.lock.json left out. None when git cannot tell."""
+    if not base or not tip or not cwd.is_dir():
+        return None
+    out = git("diff", "--numstat", f"{base}...{tip}", cwd=cwd, check=False)
+    if not out:
+        return None
+    rows = [line.split("\t", 2) for line in out.splitlines()]
+    return sum(int(r[0]) for r in rows
+               if len(r) == 3 and r[0].isdigit() and Path(r[2]).name != "payload.lock.json")
+
+
+def growth(d: dict, current: str | None = None) -> dict:
+    """How far the change grew since round 1, and how many of the latest
+    recorded rounds only the cross-model lens asked for changes (`F growth`)."""
+    wt = d.get("worktree")
+    cwd = Path(wt) if wt and Path(wt).is_dir() else REPO
+    verdicts = d.get("verdicts") or {}
+    first_row = next(iter((verdicts.get("1") or {}).values()), None) or {}
+    first = added_lines(first_row.get("base") or "", first_row.get("head") or "", cwd)
+    if current is None and cwd.is_dir():
+        current = git("rev-parse", "--verify", "-q", d.get("branch") or "HEAD",
+                       cwd=cwd, check=False)
+    now = added_lines(d.get("base_sha") or "", current or "", cwd)
+    ratio = round(now / first, 2) if first and now is not None else None
+    streak = 0
+    for rnd in sorted((r for r in verdicts if r.isdigit()), key=int, reverse=True):
+        row = {lens: (v or {}).get("verdict") for lens, v in (verdicts[rnd] or {}).items()}
+        if row.get("xmodel") != "CHANGES" or any(
+                v != "PASS" for lens, v in row.items() if lens != "xmodel"):
+            break
+        streak += 1
+    rebuild = bool(ratio is not None and ratio >= GROWTH_RATIO and now >= GROWTH_MIN_LINES
+                   or streak >= XMODEL_ONLY_STREAK)
+    return {"first_added": first, "now_added": now, "ratio": ratio,
+            "xmodel_only_streak": streak, "rebuild": rebuild}
+
+
+def cmd_growth(job: str) -> None:
+    """Print growth() for the job as one JSON object."""
+    print(json.dumps(growth(load(job))))
+
+
 def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     """At the round cap with CHANGES (owner decision 2026-11-29, policy.md
     "Rules the owner delegated"): what happens instead of a DEFECT park.
@@ -6086,7 +6141,9 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
       exit 0 {"action": "adjudicate"}: an active grant might cover this round's
         ordinary code review findings. The approver judges before any round
         is granted. No dissent or publication exception is recorded.
-      exit 1 {"action": "escalate"}: neither; escalate as before.
+      exit 1 {"action": "escalate"}: neither; escalate as before. Also first,
+        before extend or dissent, when growth() says rebuild (GOO-856).
+      Every JSON object carries "growth" (see growth()).
       exit 2: not at the cap, or the round is not plain CHANGES (run F
         verdicts and follow its row)."""
     if not rnd.isdigit():
@@ -6118,7 +6175,17 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     placed = [f["file"] for f in round_findings(job, n, changes) or [] if f["file"]]
     seen = {Path(p).name for p in earlier_files(job, n)}
     diverging = bool(placed) and n > 1 and not ({Path(p).name for p in placed} & seen)
+    grown = growth(d, current)
     take_lease(d)
+    if grown["rebuild"]:
+        # GOO-856: more rounds only add machinery the spec never asked for.
+        size = (f"scope grew {grown['ratio']}x since round 1 ({grown['first_added']} → "
+                f"{grown['now_added']} added lines)" if grown["ratio"] is not None
+                else "round-1 size unknown")
+        why = (f"{size}; xmodel-only rounds: "
+               f"{grown['xmodel_only_streak']}: rebuild narrow from base")
+        print(json.dumps({"action": "escalate", "why": why, "changes": changes, "growth": grown}))
+        sys.exit(1)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
     # `## Findings`) never reads as a fall.
     after_repair = authorized_repair_round(d)
@@ -6129,7 +6196,7 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
         d["max_rounds"] = cap + 1
         save(d)
         print(json.dumps({"action": "extend", "max_rounds": cap + 1,
-                          "findings": {"previous": prev, "now": now}}))
+                          "findings": {"previous": prev, "now": now}, "growth": grown}))
         return
     if changes == ["xmodel"]:
         if not held:  # a second F cap on the same head keeps the first record
@@ -6137,11 +6204,12 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
                 "head": current, "findings": count_findings(job, n, changes), "at": stamp()}
             save(d)
         print(json.dumps({"action": "dissent", "round": n,
-                          "findings": d["xmodel_dissent"][str(n)].get("findings")}))
+                          "findings": d["xmodel_dissent"][str(n)].get("findings"),
+                          "growth": grown}))
         return
     grant = active_repair_grant(d)
     if (grant and grant["rounds"] > len(grant["uses"]) and dispute is None and repair_lenses(rows)):
-        print(json.dumps({"action": "adjudicate", "round": n}))
+        print(json.dumps({"action": "adjudicate", "round": n, "growth": grown}))
         return
     why = ("an authorized repair came back with other open review findings" if after_repair else
            "the one extra round is used" if d.get("cap_extended") else
@@ -6149,7 +6217,7 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
            f"({', '.join(sorted(set(placed)))})" if diverging else
            f"the findings did not fall ({prev} then {now})" if prev is not None else
            "no earlier round to compare")
-    print(json.dumps({"action": "escalate", "why": why, "changes": changes}))
+    print(json.dumps({"action": "escalate", "why": why, "changes": changes, "growth": grown}))
     sys.exit(1)
 
 
@@ -17653,7 +17721,7 @@ def cmd_doctor() -> None:
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
-    "head", "diffbase", "xreview", "verdicts", "findings", "cap", "authorize-rework", "commit", "preflight", "push",
+    "head", "diffbase", "xreview", "verdicts", "findings", "growth", "cap", "authorize-rework", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
     "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
@@ -17740,6 +17808,7 @@ def dispatch(a: list) -> None:
     elif c == "cap" and len(rest) == 3 and rest[2] == "--repair": cmd_cap(rest[0], rest[1], repair=True)
     elif c == "authorize-rework" and len(rest) == 2: cmd_authorize_rework(*rest)
     elif c == "findings" and len(rest) == 2: cmd_findings(*rest)
+    elif c == "growth" and len(rest) == 1: cmd_growth(rest[0])
     elif c == "commit" and rest: cmd_commit(rest[0], rest[1:])
     elif c == "preflight" and rest: cmd_preflight(rest[0])
     elif c == "push" and rest: cmd_push(rest[0])
