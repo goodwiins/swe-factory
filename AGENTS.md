@@ -21,6 +21,12 @@ a Linear issue or a concrete outcome and its acceptance check.
 /goal Finish [issue or outcome] in this checkout. Follow the development goal loop in AGENTS.md. Keep SWE Factory disabled. Continue until [acceptance check] passes and report the evidence.
 ```
 
+To let Claude Code or Codex choose one open issue, paste this prompt as written.
+
+```text
+/goal Finish one open issue from the SWE Factory Linear project (P-GOO-4) in this checkout. Keep SWE Factory disabled. Read the project codebase notes and check open PRs and work in progress. Pick the highest-priority issue with a gap you can verify and fix without duplicating active work. Follow the development goal loop in AGENTS.md. Report the tested revision and results on the issue, then stop. If none qualifies, report what you checked.
+```
+
 1. Read the request and any linked Linear context. Compare the acceptance
    criteria with the current checkout. If the work is already present, verify it.
 2. Pick one unmet criterion, make the smallest change that satisfies it, and
