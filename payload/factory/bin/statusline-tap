@@ -11,7 +11,9 @@ if [ -n "$rl" ]; then
   line=$(printf '{"seen_at":%s,"rate_limits":%s}' "$(date +%s)" "$rl")
   f="$dir/usage.json"
   printf '%s\n' "$line" > "$f.$$.tmp" && mv "$f.$$.tmp" "$f"
-  sid=$(printf '%s' "$in" | jq -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+  # Match the reader's filename check before passing the ID to the shell.
+  # Stripping characters can overwrite a different session's reading.
+  sid=$(printf '%s' "$in" | jq -r '.session_id | strings | select(length > 0 and (test("[^A-Za-z0-9_-]") | not))' 2>/dev/null)
   if [ -n "$sid" ]; then
     mkdir -p "$dir/usage"
     f="$dir/usage/$sid.json"

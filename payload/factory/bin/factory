@@ -5166,7 +5166,8 @@ def par_usage(sid: str | None = None) -> dict:
         return out
     f = FACTORY / USAGE_DIR / f"{sid}.json" if re.fullmatch(r"[A-Za-z0-9_-]+", sid) else None
     if f is None or not f.is_file():
-        return no("no usage reading from this session")
+        return no("no usage reading from this session. For a second job, use a Claude Code CLI session "
+                  "with its own fresh reading or wait for the running job to finish")
     try:
         data = json.loads(f.read_text())
         seen = int(data.get("seen_at") or 0)

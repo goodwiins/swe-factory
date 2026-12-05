@@ -5769,6 +5769,31 @@ def test_init_parallel_flag(jobs, monkeypatch, tmp_path, capsys):
     capsys.readouterr()
 
 
+@pytest.mark.parametrize(("host_var", "host_id"), [
+    ("CLAUDE_CODE_SESSION_ID", "desktop"),
+    ("CODEX_THREAD_ID", "12345678-1234-1234-1234-123456789abc"),
+])
+def test_init_with_no_host_usage_reading(jobs, monkeypatch, tmp_path, capsys, host_var, host_id):
+    init_env(monkeypatch, tmp_path)
+    on_env(monkeypatch)  # Another session has its own under-limit sample.
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    monkeypatch.setenv(host_var, host_id)
+    assert call(F.cmd_init, ["first"]) == 0
+    capsys.readouterr()
+    assert call(F.cmd_init, ["second"]) == 1
+    output = capsys.readouterr().out
+    assert "INIT: REFUSED usage: no usage reading from this session" in output
+    assert "wait for the running job" in output
+
+    monkeypatch.delenv(host_var)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    usage_file(seven=70)
+    assert call(F.cmd_init, ["second"]) == 1
+    assert "seven_day 70% >= 70%" in capsys.readouterr().out
+    usage_file(seven=69)
+    assert call(F.cmd_init, ["second"]) == 0
+
+
 def test_init_drives_a_queued_job_first(jobs, monkeypatch, tmp_path, capsys):
     """Q7: a new job is refused while a queued job homed here passes admission."""
     init_env(monkeypatch, tmp_path)

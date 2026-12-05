@@ -38,7 +38,10 @@ instructions below apply wherever the shared workflow uses Claude tools.
   under its own lease through the unattended workflow. Finish when it parks or
   opens a draft PR. The Herdr dispatcher, watchdog and recurring wake-ups belong
   to the Claude loop. When a gate asks the loop to wake later, report its
-  reason and retry time and end the pass. Report any missing usage reading.
+  reason and retry time and end the pass. If this Codex session has no usage
+  reading, it can start the first job on its Mac when the other gates pass.
+  If a job is already running, wait for it to finish or start the second job
+  from a Claude Code CLI session with its own fresh, under-limit reading.
 - `answers [<id>]` lists waiting questions or runs `F answers <id>` for the
   named job. For a new decision, show the question and the issue link. The
   owner can comment on the issue starting with `Owner:` and remove the
