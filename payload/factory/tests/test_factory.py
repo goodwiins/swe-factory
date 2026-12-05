@@ -615,6 +615,70 @@ def test_claimable_resumes_escalated_jobs(jobs, monkeypatch, capsys):
     assert "SENSITIVE" in out["taken"]["GOO-5"]
 
 
+def test_claimable_frees_an_issue_abandoned_for_a_narrow_rebuild(jobs, monkeypatch, capsys):
+    """GOO-856: the owner picked Rebuild narrow, the session ran `F set <job>
+    phase=abandoned rebuild=yes`, and the issue is free for a fresh job, though
+    the old job's branch and worktree are still there. An abandoned job without
+    rebuild (a declined one) still holds its issue, and so does a rebuild flag
+    on a job that is not abandoned."""
+    ids = {1: "2026-12-01-goo-1-r", 2: "2026-12-01-goo-2-n", 3: "2026-12-01-goo-3-e",
+           4: "2026-12-01-goo-4-b", 5: "2026-12-01-goo-4-b2"}
+    make_job(jobs, ids[1], linear="GOO-1", phase="abandoned", rebuild=True)
+    make_job(jobs, ids[2], linear="GOO-2", phase="abandoned")
+    make_job(jobs, ids[3], linear="GOO-3", phase="escalated", kind="POLICY", rebuild=True)
+    make_job(jobs, ids[4], linear="GOO-4", phase="abandoned", rebuild=True)
+    make_job(jobs, ids[5], linear="GOO-4", phase="build")  # the fresh job already runs
+
+    def git(*a, **k):
+        if a[0] == "branch":
+            return "develop\n" + "\n".join(f"factory/{j}" for j in ids.values())
+        if a[0] == "worktree":
+            return "\n".join(f"/w/factory-{j} abc123 [factory/{j}]" for j in ids.values())
+        return ""
+    monkeypatch.setattr(F, "git", git)
+    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["free"] == ["GOO-1"]
+    assert out["taken"] == {"GOO-2": f"factory job {ids[2]} is abandoned",
+                            "GOO-4": f"factory job {ids[5]} is build"}
+    assert out["resume"] == {"GOO-3": ids[3]}
+
+
+def test_set_rebuild_goes_only_with_phase_abandoned(jobs, monkeypatch, capsys):
+    """GOO-856: `rebuild=yes` is stored as true, in the same call as
+    phase=abandoned, for a session and for the owner; anywhere else it exits 1
+    and changes nothing."""
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    make_job(jobs, "j", linear="GOO-1", phase="build")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    for pairs in (["rebuild=yes"], ["rebuild=yes", "round=1"], ["rebuild=yes", "phase=build"],
+                  ["rebuild=yes", "phase=abandoned", "phase=build"],
+                  ["rebuild=no", "phase=abandoned"], ["rebuild=true", "phase=abandoned"],
+                  ["rebuild=null", "phase=abandoned"], ["rebuild=", "phase=abandoned"]):
+        capsys.readouterr()
+        assert call(F.cmd_set, "j", pairs) == 1, pairs
+        err = capsys.readouterr().err
+        assert "rebuild" in err and "phase=abandoned" in err, pairs
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "build" and "rebuild" not in d
+    # A session sets it together with the abandon, on an escalated job.
+    make_job(jobs, "e", linear="GOO-2", phase="escalated", kind="POLICY")
+    assert call(F.cmd_set, "e", ["phase=abandoned", "rebuild=yes"]) == 0
+    assert (F.STORE.docs["e"]["phase"], F.STORE.docs["e"]["rebuild"]) == ("abandoned", True)
+    # The owner too, in either order.
+    as_owner(monkeypatch)
+    make_job(jobs, "o", linear="GOO-3", phase="escalated", kind="POLICY")
+    assert call(F.cmd_set, "o", ["rebuild=yes"]) == 1
+    assert call(F.cmd_set, "o", ["rebuild=yes", "phase=abandoned"]) == 0
+    assert (F.STORE.docs["o"]["phase"], F.STORE.docs["o"]["rebuild"]) == ("abandoned", True)
+    # And `claimable` then lists the issues free.
+    capsys.readouterr()
+    F.cmd_claimable(["GOO-2", "GOO-3"])
+    assert json.loads(capsys.readouterr().out)["free"] == ["GOO-2", "GOO-3"]
+
+
 # ------------------------------------------------------------ xreview --
 
 def finding(sev):

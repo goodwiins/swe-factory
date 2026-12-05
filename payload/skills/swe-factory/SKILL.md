@@ -100,7 +100,9 @@ Pieces:
   closed or abandoned job never changes phase), `round` (from the current
   round up to `max_rounds`; at the cap, run `F cap`, step 4 Rework), `lenses:<N>` (exactly what
   `F lenses` printed), `pr` (only while unset), `screenshots=<number of
-  states>`, `verify_shots=<number of states>`, `hold` and `model_<role>`.
+  states>`, `verify_shots=<number of states>`, `hold`, `model_<role>` and
+  `rebuild=yes` (only in the same call as `phase=abandoned`: the job was
+  abandoned for a narrow rebuild, so `F claimable` lists its issue as free).
   Every other key, and every `waived` value, is the owner's (exit 1):
   `verify_ok` (the waiver of a by-design verify result or of a PASS
   flagged diff-finding),
@@ -643,7 +645,7 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
 | exit 0, `"action": "adjudicate"` | the owner's repair allowance may cover open code and cross-model findings. Skip the canary and go to step 5 for the approver to judge them |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
 
@@ -996,9 +998,12 @@ spec stage), with the owner in this chat:
    twice.
 3. Exit 0 with `chat.new` or `chat.accepted` at least 1: the owner answered.
    Continue with today's next step without waiting for "go": read
-   `answers.md` as in autonomous step 7 (a declining answer closes the job),
-   then **Reopen** (`F reopen <job> --note <folder>/answers.md`), set the
-   issue In Progress and comment `Factory job <id> resumed with your answer.`
+   `answers.md` as in autonomous step 7 (a declining answer closes the job;
+   an answer that picks Rebuild narrow abandons it with `F set <job>
+   phase=abandoned rebuild=yes` and without `factory-skip`, so the next pass
+   starts a fresh job from base), then **Reopen**
+   (`F reopen <job> --note <folder>/answers.md`), set the issue In Progress
+   and comment `Factory job <id> resumed with your answer.`
    A `[needs decision]` PR (phase `pr-open`, decision `ESCALATE`) goes back
    to the approver instead: `F reopen <job> --to approve --note
    <folder>/answers.md` (a pr-open job refuses a reopen without `--to`), then
@@ -1335,7 +1340,12 @@ here or is an escalation.
        owner answered`: each answer verbatim, oldest first). Read it. An answer that declines the work
        ("no", "cancel", "won't do"): `F set <job> phase=abandoned`, add the
        label `factory-skip`, comment `Factory: job <id> closed on your
-       answer.`, and try the next id. Otherwise reopen (below).
+       answer.`, and try the next id. An answer that picks Rebuild narrow:
+       `F set <job> phase=abandoned rebuild=yes`, comment `Factory: job <id>
+       abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
+       do not add `factory-skip`. `F claimable` then lists the issue as free,
+       and step 7 starts a new job from base on the spec's Requirements only.
+       Otherwise reopen (below).
      - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
        the `asked_at` that `F answers` printed other than the factory's or
        the review loop's own (`Factory...`, `Review loop:`): a plain retry.
