@@ -357,7 +357,10 @@ rule. With a Linear issue and kind POLICY: comment `Factory question (job
 starts with "Owner:", then remove the factory-escalated label; the factory
 resumes this job with your answer.` With kind SENSITIVE: step 7's comment
 instead; the human does that work and the loop never resumes it. Either way
-add the label `factory-escalated` and set the state to **Todo**. When the
+add the label `factory-escalated` and set the state to **Todo**. The comment,
+the label and the state are required Linear writes (Ground rules): if any is
+unconfirmed, stop the pass with the stopped-pass report, which also carries
+the `## For the human` section. Once all three are confirmed, when the
 owner is in this chat, also ask them here, as "Owner answers from chat"
 (under step 7) says, and on new accepted answers resume the job at once.
 Without a Linear issue, ask the user directly. Asking costs one spec; building

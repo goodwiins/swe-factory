@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "765627e2bbc512ab59aee7e9f45e0445b84bfacc3bee56a313081af3330e8a91",
+      "sha256": "90cf83cb2bcd69d4b2b45a5aa0e041ddb948e562c433211f2d381240bf76c1a7",
       "mode": 420
     },
     {
@@ -1318,7 +1318,7 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "7489028ec7eca908a456ccecedbcfc1962697ce28c3bfffa5af3cbc0c902b420",
+      "sha256": "9499c3099ae188317d6462e2967526593ef642f0d6757e4bf48a8186d886ccf4",
       "mode": 420
     },
     {
