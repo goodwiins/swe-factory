@@ -28,10 +28,10 @@ State the resolved set back in one line before starting:
 
 ## Factory mode: `/nous-merge-loop factory`
 
-Used by the autonomous merge loop. The PR set is every open PR on
-`goodwiins/NOUS-Research-Assistant` whose head branch starts with `factory/`,
-re-listed at every tick (`gh pr list --repo goodwiins/NOUS-Research-Assistant
---state open --json number,headRefName,title`). Skip any whose title starts with
+Used by the autonomous merge loop. The PR set is every open PR whose head
+branch starts with `factory/`, re-listed at every tick for each profile in
+`F profile --list` (`gh pr list --repo <gh_repo> --state open --json
+number,headRefName,title`). Skip any whose title starts with
 `[needs decision]`: those wait for the human, always.
 
 **Job ownership.** Before acting on a factory PR at a tick, ask who drives
@@ -73,7 +73,8 @@ every tick, never remembered from an earlier tick:
     a moment ago): hold it and run `F evidence` again next tick, which
     calls `F ci-refresh` again when the CI is still stale. Exit 2: run it
     again now, once; a second exit 2 is reported (`F gc --apply` reopens a
-    PR that `F ci-refresh` closed). Exit 5: hold it and try next tick.
+    PR that `F ci-refresh` closed). Exit 4: hold it and try next tick. Exit 5:
+    hold it and try next tick. Exit 6: as for `F evidence` exit 6.
   - `EVIDENCE: NONE CI running: ...`: hold it; ask again next tick.
   - `EVIDENCE: NONE CI freshness unknown: ...`: hold it; ask again next tick.
     When the same PR reads unknown on 3 ticks in a row, report it once with
@@ -117,6 +118,11 @@ stop on a failed required check. In factory mode a failed check holds only
 that PR, not the whole loop. Never stop the loop because the set is empty:
 report `Merge loop idle: no factory PRs ready` and wake again in 30 minutes.
 
+**Pacing (factory mode).** Pass `/nous-merge-loop factory` back verbatim, never
+a carried-state prompt. Wake in 300 seconds while a factory PR waits on running
+checks, else 1800. Step 4 and Termination do not apply: factory mode never
+cancels its loop.
+
 ## Ground rules (non-negotiable)
 
 - Repo is `goodwiins/NOUS-Research-Assistant`, base is `develop`. Local `develop` is a diverged
@@ -153,7 +159,8 @@ Classify:
 |---|---|
 | `state == MERGED` | Mark done, next PR. |
 | Checks still running | Wait (step 4). E2E is the slow gate — often 15–25 min. |
-| All checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
+| `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo goodwiins/NOUS-Research-Assistant`, then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
+| `isDraft == false` + all checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
 | `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
 | A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo goodwiins/NOUS-Research-Assistant`), do not merge anything further, do not auto-fix unless the user asks. |
 | `mergeStateStatus == BEHIND` | `gh api repos/goodwiins/NOUS-Research-Assistant/pulls/N/update-branch -X PUT` (or merge origin/develop in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
@@ -211,7 +218,7 @@ git worktree remove --force .claude/worktrees/mergefix-N && git branch -D tmp/me
 If the conflict resolution is not mechanical (semantic overlap, both sides changed
 the same logic), stop and report instead of guessing.
 
-### 4. Waiting between ticks
+### 4. Waiting between ticks (not factory mode)
 
 Do not busy-poll. Schedule the next tick with the `/loop` skill:
 interval `5m` while only fast checks remain, `10m` while E2E is pending.
@@ -228,7 +235,7 @@ Each scheduled prompt must carry full state so any session can pick it up, e.g.:
 Updating the carried state each tick (which PRs merged, which remain) is what
 prevents the stale-prompt drift seen in past loops.
 
-## Termination
+## Termination (not factory mode)
 
 - **Success:** every PR in the set is MERGED. Cancel any scheduled /loop tick.
   Report one line per PR: number, title, merge commit.

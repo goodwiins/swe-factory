@@ -6012,7 +6012,7 @@ def cap_repair(d: dict, rnd: str, rows: list, worst: int, dispute: object, curre
     folder = JOBS / job
     path = folder / "decision.md"
     verdict = path.read_text() if path.is_file() else ""
-    lines = verdict.splitlines()
+    lines = [x.strip() for x in verdict.splitlines()]
     if lines[:2] != ["ESCALATE", "KIND: DEFECT"] or not section(verdict, "For the human"):
         repair_refused("the approver must confirm an ESCALATE / KIND: DEFECT")
     if decision_head(lines) != current:

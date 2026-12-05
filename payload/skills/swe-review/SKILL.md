@@ -188,8 +188,9 @@ the next pass.
    the merge loop never pushes to factory branches, so the fix comes from
    here. Write `<job folder>/rework-note.md`: `Merge conflict with <base
    branch> on <short head>.`, the conflicting files (`git merge-tree
-   --write-tree origin/develop <head>` after `git fetch origin develop`, with
-   the job's own base in place of `develop` for another profile; a git fetch
+   --write-tree origin/develop <head>` after `git fetch origin develop`, both
+   run as `git -C <path from F profile <id>> ...` and, for another profile,
+   with the job's own base in place of `develop`; a git fetch
    that fails on a lock: wait 5 seconds and run it once more), and the line
    `Merge <base> into the job branch and resolve the conflicts.` Add
    any failed checks from step 3 to the same note. Then `F reopen <id> --to
@@ -197,13 +198,17 @@ the next pass.
    `F pr-comment <id> <file>` (the job id, so it goes to the job's own repo): `Conflicts with <base branch> on <short head>.
    Sent back to the factory as rework round <n>.`
 3. **Failed required checks.** Find the failing job's log: `gh run view
-   <run-id> --log-failed`, keep the last 80 lines of each failed step. Decide
+   <run-id> --repo <gh_repo of the job> --log-failed`, keep the last 80 lines of each failed step. Decide
    whether the branch caused it: reproduce the failing test on the base
    (`origin/develop` for NOUS) only if cheap; otherwise say "cause not
    confirmed". Never call a failure flaky or pre-existing without evidence from
    the base branch. Skip the rework when this step or section 4 (including its develop
    bisect) traced the failure to the base: the branch cannot fix it,
    so a rework only burns a round.
+   Before writing the note, search Linear (`list_issues`, team `Goodwiinz`,
+   `query` `[CI]` plus the failing test or check name, state not Canceled or
+   Done). If an open `[CI]` issue covers it, the failure is the base's: skip
+   the rework and comment as in section 4 step 3.
    Otherwise write `<job folder>/rework-note.md`: the PR, the head SHA, each
    failed check with its log excerpt, and your diagnosis. Then `F reopen <id>
    --to build --note <job folder>/rework-note.md`, and comment on the PR once,
@@ -471,8 +476,8 @@ through the factory like any other issue.
    Mac. At most two per pass, oldest first.
 4. For each, `cd` into the job's worktree (it holds the PR head, so the review
    reads the right files; on a Mac without one, `F show` has no `worktree`:
-   use a throwaway `git worktree add --detach` of the PR head under
-   `.claude/worktrees/` and remove it after), then run Claude Code's built-in
+   use a throwaway `git -C <path from F profile <id>> worktree add --detach` of the PR
+   head under `.claude/worktrees/` and remove it after), then run Claude Code's built-in
    review: the Skill `code-review` with args `medium <pr number>`. Never pass
    `--comment` or `--fix`: NOUS is public, PR text goes only through
    `F pr-comment`, and this loop never edits code. The review runs in the
@@ -501,8 +506,9 @@ through the factory like any other issue.
      <job folder>/pr-review.md` (the factory fixes it, re-reviews, re-approves
      and pushes to the same PR; the new head gets a fresh review here). Then
      comment through a file and `F pr-comment <id> <file>`: `Code review on
-     <short head>: <n> finding(s); sent back to the factory as rework round
-     <n>.` A refusal follows "Reopen refusals" (section 3), with the findings
+     <short head>: <k> finding(s); sent back to the factory as rework round
+     <n>.` (`<k>` is the number of findings, `<n>` the `round` that reopen
+     printed.) A refusal follows "Reopen refusals" (section 3), with the findings
      as the `## Why`. With `"here": false`, report `#<pr>: review asked for
      changes; the review loop on <home> sends it back` under "Stale"; step 2
      runs there.
@@ -565,7 +571,7 @@ A job asked before the helper recorded the ask time is counted from the PR's
 creation (else the job's): the output then carries `"asked_from":
 "fallback"`. That is fine: go on as for any exit 0 or 1.
 
-**Screenshots.** For each `pr-open` factory job whose final round ran the
+**Screenshots.** For each `pr-open` factory job with `"here": true` whose final round ran the
 `ui` lens and whose `screenshots` is unset: run `F sheets <id>`. If it prints
 sheets, upload them to the job's Linear issue and set `screenshots` exactly
 as step 6.4 of the swe-factory skill says (`prepare_file_upload`,
@@ -580,7 +586,7 @@ your terminal: F set <id> screenshots=waived)`. Only the owner waives, and a
 waiver covers the PR head it was given on; `F` refuses waivers from any
 Claude session.
 
-**Verifier screenshots.** For each `pr-open` factory job whose
+**Verifier screenshots.** For each `pr-open` factory job with `"here": true` whose
 `verify_shots` is unset: run `F sheets <id> --verify`. If it prints sheets,
 upload them and set `verify_shots` exactly as step 6.4 of the swe-factory
 skill says (`prepare_file_upload`, `F put-upload`, one comment,

@@ -570,6 +570,20 @@ def test_cap_repair_stops_when_owner_attention_is_needed(repair_job, monkeypatch
     assert state["phase"] == "approve" and state["max_rounds"] == rnd
 
 
+def test_cap_repair_accepts_a_decision_with_trailing_blanks(repair_job, monkeypatch, capsys):
+    grant_repair(monkeypatch, capsys)
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Confirm state writes")
+    path = repair_job / "decision.md"
+    text = path.read_text()
+    for line in ("ESCALATE", "KIND: DEFECT", "REWORK: REVIEW"):
+        text = text.replace(f"{line}\n", f"{line}  \n", 1)
+    path.write_text(text)
+    lines = path.read_text().splitlines()
+    assert lines[:2] == ["ESCALATE  ", "KIND: DEFECT  "] and lines[3] == "REWORK: REVIEW  "
+    assert cap_repair(4, capsys)["action"] == "repair"
+    assert F.load("j")["max_rounds"] == 5
+
+
 def test_cap_repair_authorization_requires_owner_and_is_helper_kept(repair_job, monkeypatch, capsys):
     assert call(F.dispatch, ["authorize-rework", "j", "2"]) == 1
     as_owner(monkeypatch)

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.14",
+  "version": "0.2.15",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -10,7 +10,7 @@
     {
       "src": "payload/agents/factory-builder.md",
       "dst": ".claude/agents/factory-builder.md",
-      "sha256": "f5c133f2c04a0a8028a572178186e9c37f6f43ef29a69b16cac41cb5c2b33669",
+      "sha256": "4f5fc8590befcda70b26c9540eb4fb11481b5ff56f8a91c31fb8e0b9bcba80ff",
       "mode": 420
     },
     {
@@ -22,19 +22,19 @@
     {
       "src": "payload/agents/factory-reviewer-security.md",
       "dst": ".claude/agents/factory-reviewer-security.md",
-      "sha256": "a21135ce46b27d4e96ac4ae619f4624167c07cd4446daaa90e6832ebf97d3987",
+      "sha256": "ef9f415312f81c1ca35cd33a385e593a38639d8a52505165b1a57f788903a785",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-ui.md",
       "dst": ".claude/agents/factory-reviewer-ui.md",
-      "sha256": "64c2119c7a5ba796de2313a7fe9690dc542806458ef3717ac11c6fd3608681f2",
+      "sha256": "bdf6233b53b29e146bbb0950b5098daf345832d6696cfb117ef437878fc9308e",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-ux.md",
       "dst": ".claude/agents/factory-reviewer-ux.md",
-      "sha256": "0a1aec81b9cea1aaf3f930e474a336bfbe41f3a6b003b038791d0ce79c23517f",
+      "sha256": "7216c5fa657404f47e841b74b9ac9779a1ebda0c7d25200b2b4ffc2b2cc735fd",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "465627412d5cbe47d618842091d45bbafc0fd8d0ecf2e86b3097fd4b560ec951",
+      "sha256": "f32939cdd924a820631af7ffbce32441b63716e348211234d179bf4a8400aebd",
       "mode": 493
     },
     {
@@ -1012,7 +1012,7 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "56f252431d9bd2eaad2faf119b5aaa69d1504a7fbbcd7cf443ba3bc5086d89fb",
+      "sha256": "f53d50550888e1b7bb1251e0a09f3e7bc3a036a16dca327a9802e989b0e66f27",
       "mode": 420
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "5deb699d511fa4a05c68d2b3e048eff97dde43d192aa46881ad5cb38d0976e3a",
+      "sha256": "deb84d40c484419c02d06fdee9e96a79d9a6db0348314bb213e2b94f896fd2b9",
       "mode": 420
     },
     {
@@ -1312,19 +1312,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "df5d372150819468dc389ca4a1cbe9c86c0f710be1f24bd9ab4442c091ac67e5",
+      "sha256": "d223240df006fa6ec14a26b535b31f479a0aac86b71a54d1a6f60fe5f8665c62",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "e5c6e532d90221c9c61f7a4bd0e0cfdedbc71c13b23ca4ac08bd40d5cd598614",
+      "sha256": "3d1dc7fecf84dddde8e1b1dcdbab50e9383d07228478848c1cb4415749eab0d0",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "75cb7ba58e0477c1e275c7a17c774b4c156efb9b78ed89e7bdf7cc9cc1fcb9aa",
+      "sha256": "be799587236db362c6a5946f62f7f34f7e66302cf08edc8d0fc36f47865b769f",
       "mode": 420
     }
   ],

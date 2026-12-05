@@ -7,6 +7,10 @@ Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -
 """
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+
 import pytest
 
 from test_factory import BIN, F, doc_path
@@ -372,3 +376,153 @@ def test_rework_runs_growth_and_leads_with_the_rebuild_option():
     assert rework.index("Rebuild narrow: abandon this job") < rework.index('"more rounds"')
     approver = flat((TREE / "agents" / "factory-approver.md").read_text())
     assert "factory growth <job id>" in approver and "Rebuild narrow" in approver
+
+
+def bounded(text: str, start: str, end: str) -> str:
+    """part() for a slice that must exist: part() splits the raw text, so an
+    end marker that wraps over a line break never matches and the slice
+    silently runs to the end of the file. Fail on a missing marker instead."""
+    assert text.count(start) == 1, f"start marker not found once: {start!r}"
+    assert end in text.split(start, 1)[1], f"end marker not found after the start: {end!r}"
+    return part(text, start, end)
+
+
+INIT_REQUEST = "Add a `flag`, keep $(date) literal.\n```py\nprint(1)\n```"
+
+
+def run_gh_guard(tmp_path, command: str) -> str:
+    """The shipped gh-guard's verdict on one Bash call, run as the hook runs
+    it under a throwaway HOME: '' when the call is allowed, else the reason."""
+    (tmp_path / ".claude" / "factory" / "jobs").mkdir(parents=True, exist_ok=True)
+    res = subprocess.run([sys.executable, str(BIN / "gh-guard")],
+                         input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": ""}),
+                         capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+    assert res.returncode == 0, res.stderr
+    return (json.loads(res.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+            if res.stdout.strip() else "")
+
+
+def test_init_passes_the_request_through_a_quoted_heredoc(tmp_path):
+    """The request is Linear issue Markdown: inside double quotes the shell would run its backticks and
+    $(). Step 1 and the autonomous free-id step use one quoted heredoc after `--`, and the shipped
+    gh-guard lets that exact call through."""
+    sf = skill("swe-factory")
+    assert 'init "<request>"' not in sf
+    for name in ("swe-review", "nous-merge-loop"):
+        assert 'init "<request>"' not in skill(name), name
+    step = bounded(sf, "### 1. Create the job", "`NAME` is a repo profile")
+    assert ("factory init [--linear GOO-nnn] [--repo NAME] -- \"$(cat <<'FACTORY_REQUEST' "
+            "<request> FACTORY_REQUEST )\"") in step
+    assert ("Always pass the request through this quoted heredoc, after `--`; "
+            "never inside double quotes.") in step
+    free = bounded(sf, "**A `free` id.**", "Never add `--parallel`.")
+    assert "use step 1's heredoc form, with `--linear GOO-n --repo NAME` before the `--`" in free
+    block = sf.split("### 1. Create the job", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+    command = (block.replace("<request>", INIT_REQUEST)
+               .replace("[--linear GOO-nnn] [--repo NAME]", "--linear GOO-1 --repo NOUS")).strip()
+    assert command.startswith("~/.claude/factory/bin/factory init --linear GOO-1 --repo NOUS -- ")
+    assert run_gh_guard(tmp_path, command) == ""
+
+
+def test_init_request_text_avoids_the_names_gh_guard_refuses(tmp_path):
+    """The step tells the orchestrator to reword two names inside the request, because the guard denies
+    a helper call that names them even inside a quoted heredoc."""
+    step = bounded(skill("swe-factory"), "### 1. Create the job", "`NAME` is a repo profile")
+    assert ("In the request, write `owner-chat` as `owner chat` and `.claude/projects` as "
+            "`the Claude transcripts folder`: gh-guard refuses any helper call that names them.") in step
+    cmd = "~/.claude/factory/bin/factory init -- \"$(cat <<'FACTORY_REQUEST'\n{}\nFACTORY_REQUEST\n)\""
+    for named in ("owner-chat", ".claude/projects"):
+        assert run_gh_guard(tmp_path, cmd.format(f"read {named} notes")) != "", named
+    assert run_gh_guard(tmp_path, cmd.format("read owner chat and the Claude transcripts folder")) == ""
+
+
+def test_autonomous_wake_exit_4_has_two_meanings():
+    """Step 2b: `F wake` exit 4 with `"woke": false` on stdout is a holder still blocking the job (go
+    on); an exit 4 without that JSON is the store being down (as in step 1)."""
+    step = bounded(skill("swe-factory"), "**2b. Room for a job.**", "3. **Find candidates.**")
+    wake = bounded(step, "Else run `F wake <first id>`", "exit 0 otherwise: go on")
+    assert ('exit 4 with `"woke": false` on stdout (a holder still blocks it, so the slot\'s list was '
+            "stale): go on without waking it; never set a hold for this.") in wake
+    assert "exit 4 without that JSON (Linear down), or 6: as in step 1." in wake
+    assert "exit 4 or 6: as in step 1" not in wake
+    assert "exit 4 or 6: as in step 1" in step.split("Else run `F wake <first id>`", 1)[0]
+    assert '"woke": False, "blocked_by": still' in (BIN / "factory").read_text()
+
+
+def test_answers_walk_starts_from_the_waiting_digest():
+    """`/swe-factory answers` reads `F --read-only waiting`, not `F list`, and only POLICY or DEFECT jobs
+    whose `F show` says `"here": true`."""
+    walk = bounded(skill("swe-factory"), "`/swe-factory answers` walks the queue for them:",
+                   "A SENSITIVE job is never asked")
+    assert "`F --read-only waiting` (one line per job with its kind and where it waits)" in walk
+    assert ("for each POLICY or DEFECT job waiting on the owner (escalated, or a `[needs decision]` PR; "
+            '`F show <id>` must have `"here": true`)') in walk
+    assert "F list" not in walk and "homed here" not in walk
+
+
+def test_step_5_rewrites_decision_md_when_it_cannot_follow_the_approver():
+    """A POLICY decision that fails the check, or a decision with no KIND, goes to step 7 as the
+    orchestrator's own DEFECT escalation, so decision.md says so."""
+    sf = skill("swe-factory")
+    assert "Otherwise treat it as DEFECT" not in sf
+    read = bounded(sf, "- `APPROVE` → step 6.", "- Anything else → re-run once, then step 7.")
+    rewrite = ("rewrite decision.md as your own escalation (step 7): line 2 `KIND: DEFECT`, keep `HEAD:` "
+               "and the approver's `## For the human`, then go to step 7.")
+    assert f"Otherwise {rewrite}" in read
+    assert ("A missing KIND: rewrite decision.md as above (line 2 `KIND: DEFECT`, keep `HEAD:` and the "
+            "approver's `## For the human`), then go to step 7.") in read
+
+
+def test_waiting_digest_is_printed_whole():
+    """The digest has a `WAITING ON JOB` block after the human lines: every line is printed, also with
+    no job waiting on a human."""
+    digest = bounded(skill("swe-factory"), "**Waiting on the human.**", "Unattended differences from the steps above")
+    assert "print every line, the `WAITING ON JOB` block included" in digest
+    assert "print only that line" not in digest and "WAITING ON HUMAN: 0" not in digest
+
+
+def test_in_review_comment_leaves_done_to_the_review_loop():
+    sf = skill("swe-factory")
+    assert "Leave Done to the merge loop" not in sf
+    step = bounded(sf, "5. Linear: set the issue to **In Review**", "comment the factory writes starts with")
+    assert "Leave Done to the review loop (/swe-review section 2)." in step
+    assert "\n## 2. Sync Linear with the PR\n" in (TREE / "skills" / "swe-review" / "SKILL.md").read_text()
+
+
+def test_resume_review_row_and_rework_paragraph_cover_a_builder_cut_off_mid_rework():
+    sf = skill("swe-factory")
+    row = bounded(sf, "| `review` | step 4, same round", "| `approve` | step 5")
+    assert ("When `round-<round>/` has no `review-*.md` and `round-<round-1>/` has a CHANGES review, the "
+            "builder was mid-rework: follow step 4's 'If the builder can't be resumed' path for round "
+            "<round>: write `rework-<round>.md` from `F findings <id> <round-1>`, run `F set <id> "
+            "phase=build round=<round>`, and spawn a fresh builder.") in row
+    rework = bounded(sf, "**Rework.**", "### 4b. Canary")
+    assert "If the builder can't be resumed" in rework
+    # The round bump comes before the message it belongs to, not after the gate that follows it.
+    assert (rework.index("Before the SendMessage that resumes the builder")
+            < rework.index("SendMessage to builder-<id>:")
+            < rework.index("When the resumed builder returns"))
+
+
+def test_ground_rules_and_canary_cover_their_edge_cases():
+    sf = skill("swe-factory")
+    rules = bounded(sf, "## Ground rules", "- The builder never commits.")
+    assert "`rework-<N>.md` (steps 4 and 5), `rework-note.md` and `upload.json`" in rules
+    canary = bounded(sf, "### 4b. Canary", "### 5. Approve")
+    assert ("If the message is `this job already has a canary`, run `F canary-score <id>` (it removes "
+            "the old canary's worktree), then go to step 5.") in canary
+    assert "this job already has a canary" in (BIN / "factory").read_text()
+
+
+def test_builder_and_lens_agents_name_the_files_they_write():
+    builder = flat((TREE / "agents" / "factory-builder.md").read_text())
+    assert "plus anything under its `scratch/` and `screenshots/` folders." in builder
+    assert "write `build.md` (and `scratch/` and `screenshots/`), nothing else." in builder
+    for lens in ("code", "security", "ui", "ux"):
+        text = flat((TREE / "agents" / f"factory-reviewer-{lens}.md").read_text())
+        assert "VERDICT: PASS | CHANGES HEAD: <head> BASE: <base sha>" in text, lens
+    for lens in ("security", "ui", "ux"):
+        text = flat((TREE / "agents" / f"factory-reviewer-{lens}.md").read_text())
+        assert ("- Write `HEAD: <head>` and `BASE: <base sha>` as lines 2 and 3, exactly as your prompt "
+                "gives `Head:` and `Base SHA:`. Never edit the file after writing it.") in text, lens
+        assert "If your prompt gives `Head:` and `Base SHA:`" not in text, lens
