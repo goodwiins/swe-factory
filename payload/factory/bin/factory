@@ -9,6 +9,7 @@ and push gates, every write to a factory PR, and the cleanup of finished jobs.
 Exit code 3 always means: another live session holds this job's lease.
 
 Commands:
+  session                         print this caller's lease identity (no job or network access)
   init <request...> [--slug S] [--linear GOO-n] [--parallel]
   profile <job> | --repo NAME | --list
                                   print the job's (or NAME's, or every) repo
@@ -127,6 +128,7 @@ Commands:
                                   head: what reviewers diff from (exit 5: fetch
                                   failed, run again)
   xreview <job> <round|canary>    run the cross-model review lens (Codex CLI)
+                                  Codex builds use the Claude CLI for this lens.
   verdicts <job> <round>          gate a review round
   cap <job> <round>               at the round cap with CHANGES: extend (one more
                                   round, once, when findings fell), dissent (only
@@ -166,12 +168,11 @@ Commands:
                                   round (up, to max_rounds), lenses:<N> (code and
                                   security, plus ui,ux for rendered frontend,
                                   plus verify when the gate needs it),
+                                  rebuild=yes with phase=abandoned for a narrow
+                                  rebuild (`claimable` then lists its issue free),
                                   pr (once), screenshots=<count>,
                                   verify_shots=<count>, hold (a session
-                                  clears only its own), model_<role> and
-                                  rebuild=yes (only with phase=abandoned: the
-                                  job was abandoned for a narrow rebuild, so
-                                  `claimable` lists its issue free); every
+                                  clears only its own) and model_<role>; every
                                   other key and every `waived` value is the
                                   owner's, from their own terminal (the owner
                                   may also clear pr_review_changes=null; the
@@ -1160,7 +1161,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -2423,11 +2424,23 @@ def claude_ancestor() -> int | None:
 
 
 def session_id() -> str | None:
-    """The calling Claude Code session. None means the owner at their own
+    """The calling Factory session. None means the owner at their own
     terminal: the owner is never refused by a lease. A caller that is not the
     owner but carries no session id (it removed it, or launchd) gets a
     synthetic id, so leases and the home-Mac check still apply to it."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    thread = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID") or ""
+    valid_thread = re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", thread)
+    if any(k in os.environ for k in CODEX_ENV) and any(k in os.environ for k in CLAUDE_ENV):
+        # Nested CLIs inherit both identities. Use the nearest host. An
+        # indeterminate process chain must never borrow either parent's lease.
+        nearest = process_ancestor(CLAUDE_COMM + CODEX_COMM)
+        if nearest is not None and nearest == claude_ancestor():
+            return sid or f"anon-{host()}-{nearest}"
+        if nearest is None or not valid_thread:
+            return f"anon-{host()}-{os.getppid()}"
+    if valid_thread:
+        return "codex-" + thread.lower()
     if sid:
         return sid
     if is_owner():
@@ -2437,16 +2450,16 @@ def session_id() -> str | None:
 
 def is_owner() -> bool:
     """The owner at their own terminal, for the owner-only steps (reopening a
-    SENSITIVE escalation, waivers, escalation fields): no Claude session
-    variable in the environment, even an empty one, no Claude Code process
-    among the ancestors, and a terminal on stdin. Claude's shell and launchd
+    SENSITIVE escalation, waivers, escalation fields): no agent session
+    marker in the environment, even an empty one, no Claude or Codex process
+    among the ancestors, and a terminal on stdin. Background processes
     have no terminal. Over ssh, use `ssh -t`. Never under --read-only (fix
     round 4, design review D-g): a read-only run takes no owner step."""
     if READ_ONLY:
         return False
-    if any(k in os.environ for k in CLAUDE_ENV) or not sys.stdin.isatty():
+    if any(k in os.environ for k in CLAUDE_ENV + CODEX_ENV) or not sys.stdin.isatty():
         return False
-    return claude_ancestor() is None
+    return claude_ancestor() is None and process_ancestor(CODEX_COMM) is None
 
 
 def last_activity(d: dict) -> float:
@@ -2590,7 +2603,7 @@ def note_session(d: dict, sid: str) -> None:
     if row is None:
         row = {"session": sid, "host": host(), "since": now()}
         rows.append(row)
-    rc = remote_control_id(sid)
+    rc = None if sid.startswith("codex-") else remote_control_id(sid)
     if rc:
         row["rc"] = rc
     d["sessions"] = rows[-SESSIONS_KEEP:]
@@ -5123,6 +5136,13 @@ def _commit_sample(d: dict) -> None:
 # Everything here is advice or a log row: it gates nothing. Mode off reads
 # only this Mac's caches and writes nothing.
 
+def usage_session_id() -> str:
+    """Keep a nested Codex thread from using its parent Claude session's quota sample."""
+    if any(k in os.environ for k in CODEX_ENV):
+        return session_id() or ""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+
+
 def par_usage(sid: str | None = None) -> dict:
     """The second job's usage rule (spec 5.3, D9, Q5), from this session's
     own status-line reading, read here and not through budget_state():
@@ -5133,7 +5153,7 @@ def par_usage(sid: str | None = None) -> dict:
     No reading, an old one (over USAGE_MAX_AGE), an unreadable one, or one
     with no window (or, with PAR_USAGE_BOTH, a missing window) is no."""
     t = now()
-    sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "") if sid is None else sid
+    sid = usage_session_id() if sid is None else sid
     caps, extra = budget_limits()
     limits = {w: min(PAR_LIMITS_EXTRA[w], caps.get(w, PAR_LIMITS_EXTRA[w])) for w in PAR_LIMITS_EXTRA}
     # budget_limits' own `limits` (the first-job caps) never replaces the
@@ -5645,13 +5665,12 @@ def changed_files(d: dict, *, include_rename_sources: bool = False) -> list[str]
     return [f for f in files if f]
 
 
-def xmodel_available() -> str | None:
-    """"codex" when the cross-model lens can run, None when it is off. The
-    CLI picks its own default model; the review records the one it used.
-    (The owner's config.toml names a desktop-app model the CLI rejects.)"""
-    if XMODEL_OFF.exists() or shutil.which("codex") is None:
+def xmodel_available(job: dict) -> str | None:
+    """Select the other reviewer family, including after a different host resumes the job."""
+    reviewer = "claude" if job.get("builder_runtime") == "codex" else "codex"
+    if XMODEL_OFF.exists() or shutil.which(reviewer) is None:
         return None
-    return "codex"
+    return reviewer
 
 
 def codex_failure(text: str) -> str:
@@ -5668,7 +5687,7 @@ def cmd_lenses(job: str) -> None:
     d = load(job)
     files = changed_files(d)
     ui = ui_changed(files)
-    xm = xmodel_available()
+    xm = xmodel_available(d)
     lenses = ALWAYS_LENSES + (["xmodel"] if xm else []) + (UI_LENSES if ui else [])
     need = verify_needed(d, files)
     if need:
@@ -5928,8 +5947,7 @@ def rework_spec(job: str) -> tuple[str | None, set[str]]:
 
 
 def cmd_authorize_rework(job: str, rounds: str) -> None:
-    if (not is_owner() or any(k in os.environ for k in CODEX_ENV)
-            or process_ancestor(CODEX_COMM) is not None):
+    if not is_owner():
         die("authorize-rework runs only from the owner's own terminal", 1)
     if rounds not in tuple(str(n) for n in range(1, MAX_REPAIR_ROUNDS + 1)):
         die(f"authorize-rework takes a number of rounds from 1 to {MAX_REPAIR_ROUNDS}")
@@ -6278,8 +6296,8 @@ def dissent_ok(d: dict, rnd: str, head_sha: str, verdict: str, kind: str | None)
 XREVIEW_PROMPT = """\
 You are one lens in an automated code review pipeline for the git repository in
 your working directory. Another AI agent built this branch. Review only the
-changes it makes over base commit {base}: run `git log --oneline {base}..HEAD`
-and `git diff {base}...HEAD`, and read changed files in full where the diff is
+changes it makes over base commit {base}: {diff_source}.
+Read changed files in full where the diff is
 not enough. Read AGENTS.md, and the nearest AGENTS.md above each changed path,
 for the repo's conventions. Commits that reached the base branch after {base}
 are not part of this change, and a merge keeps them: never diff HEAD against
@@ -6296,7 +6314,7 @@ concrete failure scenario: the input or state, and the wrong result. Severity
 P0 or P1 when it must be fixed before merging, P2 or P3 when it is minor. Do
 not report style, naming or formatting. For every finding set
 preexisting_on_base: true when the same defect is already on the base commit
-and this change neither adds nor worsens it (check `git show {base}:<file>`),
+and this change neither adds nor worsens it ({base_check}),
 else false; and in_spec_scope: false when fixing it is outside these
 acceptance criteria and outside the code this change adds or changes, else
 true. Behaviour this change introduces or alters is always in scope. Set
@@ -6420,7 +6438,7 @@ def is_followup(f: dict) -> bool:
 
 
 def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
-                   dropped: list | None = None) -> tuple[str, str]:
+                   dropped: list | None = None, reviewer: str = "codex") -> tuple[str, str]:
     """review-xmodel.md text. The verdict follows the findings, not the model's
     own verdict field: CHANGES if and only if a P0 or P1 finding exists.
     `dropped`: findings drop_no_pr_findings removed, counted under Checks
@@ -6436,9 +6454,11 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
         return (f"{i}. {f.get('file')}:{f.get('line')} [{f.get('severity')}] {f.get('problem')}"
                 f"\n   Failure: {f.get('failure_scenario')}\n   Fix: {f.get('fix')}")
 
+    method = (f"Claude CLI, model `{model}`, restricted file reads." if reviewer == "claude"
+              else f"Codex CLI `exec`, model `{model}`, read-only sandbox.")
     out = [f"VERDICT: {verdict}", f"HEAD: {head_sha}", f"BASE: {base_sha}", "",
            "## Checks",
-           f"Cross-model review: Codex CLI `exec`, model `{model}`, read-only sandbox."]
+           f"Cross-model review: {method}"]
     if dropped:
         out.append(f"Dropped {len(dropped)} finding(s) about the missing pull request: the "
                    "factory opens it only after approval. They are listed under Dropped.")
@@ -6464,14 +6484,15 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
 
 
 def run_group(args: list[str], timeout: int, cwd: Path, env: dict | None = None,
-              on_start=None) -> subprocess.CompletedProcess:
+              on_start=None, *, input_text: str | None = None) -> subprocess.CompletedProcess:
     """subprocess.run in a process group of its own. On timeout the whole
     group stops: the npm `codex` launcher runs the real binary as a child,
     which a plain run() would leave running. `env` replaces the whole child
     environment (None: inherit). `on_start(pgid)` runs before the wait, so a
     caller can record the group (verify runs, section 4.7); if it raises, the
     group is killed first."""
-    p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    stdin = subprocess.PIPE if input_text is not None else subprocess.DEVNULL
+    p = subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, start_new_session=True, env=env,
                          errors="replace")
     if on_start is not None:
@@ -6485,7 +6506,7 @@ def run_group(args: list[str], timeout: int, cwd: Path, env: dict | None = None,
             p.communicate()
             raise
     try:
-        out, err = p.communicate(timeout=timeout)
+        out, err = p.communicate(input_text, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         # Fix round 1 of step 4: the whole tree, not only this group (a
         # detached child such as Playwright's `next dev` has its own), and
@@ -6501,7 +6522,7 @@ def run_group(args: list[str], timeout: int, cwd: Path, env: dict | None = None,
 
 def cmd_xreview(job: str, rnd: str) -> None:
     """Run the cross-model lens. Prints XREVIEW: PASS|CHANGES|SKIPPED. A skip
-    (Codex missing, failing or slow) drops the lens from that round's recorded
+    (reviewer missing, failing or slow) drops the lens from that round's recorded
     lenses, records why, and exits 0: the round goes on without it."""
     d = load(job)
     canary = rnd == "canary"
@@ -6532,8 +6553,9 @@ def cmd_xreview(job: str, rnd: str) -> None:
         print(f"XREVIEW: SKIPPED {why[:300]}")
         sys.exit(0)
 
-    if not xmodel_available():
-        skip("cross-model lens off (no codex CLI, or xmodel.off present)")
+    reviewer = xmodel_available(d)
+    if not reviewer:
+        skip("cross-model lens off (reviewer CLI unavailable or xmodel.off present)")
     spec = folder / "spec.md"
     criteria = (section(spec.read_text(), "Acceptance criteria") if spec.exists() else None) \
         or "(no spec found)"
@@ -6542,8 +6564,16 @@ def cmd_xreview(job: str, rnd: str) -> None:
     if not canary and rnd.isdigit() and int(rnd) > 1 and build.exists():
         rebuttals = XREVIEW_REBUTTALS.format(build=build.read_text()[:12000])
     pr_note = (XREVIEW_PR_OPEN.format(pr=d["pr"]) if d.get("pr") else XREVIEW_NO_PR_YET)
-    prompt = XREVIEW_PROMPT.format(base=d["base_sha"], base_ref=d.get("base") or BASE, criteria=criteria, rebuttals=rebuttals,
-                                   pr_note=pr_note)
+    base = d["base_sha"]
+    if reviewer == "claude":
+        diff_source = "review the base-to-head git diff supplied at the end of this prompt"
+        base_check = "check the removed lines and unchanged context in the supplied diff"
+    else:
+        diff_source = f"run `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`"
+        base_check = f"check `git show {base}:<file>`"
+    prompt = XREVIEW_PROMPT.format(base=base, base_ref=d.get("base") or BASE, criteria=criteria,
+                                   rebuttals=rebuttals, pr_note=pr_note, diff_source=diff_source,
+                                   base_check=base_check)
     raw = out_dir / "xmodel-raw.json"
     raw.unlink(missing_ok=True)
     try:
@@ -6551,28 +6581,54 @@ def cmd_xreview(job: str, rnd: str) -> None:
         # and loads MCP servers (Linear writes, AWS, computer use), and a hung
         # MCP server stalled a trial run for 20 minutes. A reviewer reading
         # untrusted diffs gets none of that: read-only sandbox, no MCP.
-        res = run_group(
-            ["codex", "exec", "--ephemeral", "--ignore-user-config",
-             "-C", str(wt), "-s", "read-only", "-c", 'approval_policy="never"',
-             "-c", 'model_reasoning_effort="high"', "--output-schema", str(XREVIEW_SCHEMA),
-             "-o", str(raw), prompt], XREVIEW_TIMEOUT, wt)
+        if reviewer == "claude":
+            # Supply the exact diff on stdin. The reviewer may read files
+            # in the worktree for context, but has no shell or MCP tools.
+            diff = git("diff", "--no-ext-diff", "--no-textconv", f"{d['base_sha']}...{head_sha}", cwd=wt)
+            res = run_group(
+                ["claude", "-p", "--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob",
+                 "--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk",
+                 "--output-format", "json", "--json-schema", XREVIEW_SCHEMA.read_text()],
+                XREVIEW_TIMEOUT, wt, input_text=prompt + "\n\n" + diff)
+        else:
+            res = run_group(
+                ["codex", "exec", "--ephemeral", "--ignore-user-config",
+                 "-C", str(wt), "-s", "read-only", "-c", 'approval_policy="never"',
+                 "-c", 'model_reasoning_effort="high"', "--output-schema", str(XREVIEW_SCHEMA),
+                 "-o", str(raw), prompt], XREVIEW_TIMEOUT, wt)
     except subprocess.TimeoutExpired:
-        skip(f"codex timed out after {XREVIEW_TIMEOUT}s")
-    if res.returncode != 0 or not raw.exists():
-        skip(f"codex exit {res.returncode}: {codex_failure(res.stderr or res.stdout or '')}")
-    m = re.search(r"(?m)^model:\s*(\S+)", res.stderr or "")
-    model = m.group(1) if m else "codex default"
+        skip(f"{reviewer} timed out after {XREVIEW_TIMEOUT}s")
+    except OSError as err:
+        skip(f"{reviewer} could not start: {err.strerror}")
+    if res.returncode:
+        if reviewer == "codex":
+            skip(f"codex exit {res.returncode}: {codex_failure(res.stderr or res.stdout or '')}")
+        skip(f"{reviewer} exited with status {res.returncode}")
     try:
-        data = json.loads(raw.read_text())
-    except ValueError:
-        skip("codex output is not JSON")
-    if not isinstance(data, dict):
-        skip("codex output is not a JSON object")
+        if reviewer == "claude":
+            envelope = json.loads(res.stdout)
+            if not isinstance(envelope, dict) or envelope.get("is_error") or envelope.get("subtype") != "success":
+                skip("Claude did not complete its structured review")
+            data = envelope.get("structured_output")
+            usage = envelope.get("modelUsage")
+            model = ", ".join(usage) if isinstance(usage, dict) and usage else "claude default"
+        else:
+            data = json.loads(raw.read_text())
+            m = re.search(r"(?m)^model:\s*(\S+)", res.stderr or "")
+            model = m.group(1) if m else "codex default"
+    except (ValueError, OSError):
+        skip(f"{reviewer} returned no readable JSON review")
+    if (not isinstance(data, dict) or not isinstance(data.get("findings"), list)
+            or any(not isinstance(f, dict) or f.get("severity") not in ("P0", "P1", "P2", "P3")
+                   for f in data["findings"])):
+        skip(f"{reviewer} returned no structured findings")
+    if reviewer == "claude":
+        raw.write_text(json.dumps(data) + "\n")
     dropped = [] if d.get("pr") else drop_no_pr_findings(data)
     current = head_sha if canary else head(load(job))
     if current != head_sha:
         die("the branch head moved during the review; run it again", 2)
-    verdict, text = render_xreview(data, head_sha, d["base_sha"], model, dropped)
+    verdict, text = render_xreview(data, head_sha, d["base_sha"], model, dropped, reviewer)
     (out_dir / "review-xmodel.md").write_text(text)
     if not canary:
         dd = load(job)
@@ -13309,7 +13365,7 @@ def cmd_pr_comment(target: str, path: str) -> None:
 # ------------------------------------------------------ job state moves --
 
 HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verdicts",
-               "decision", "home", "docs", "pr_review_changes", "reworked_heads", "hold_by",
+               "decision", "home", "docs", "pr_review_changes", "reworked_heads", "hold_by", "builder_runtime",
                "verify_pin", "verify_runs", "verify_shadow", "pre_respec",
                # Parallel jobs (spec 8.3): the claim, the park state and the
                # recorded overlaps are the helper's (F files, F commit, F wake).
@@ -13450,6 +13506,11 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             if k == "hold":
                 updates["hold_by"] = None if v == "null" else ("owner" if owner else "session")
     after = updates.get("phase", before)
+    if "model_builder" in updates and not owner:
+        if (session_id() or "").startswith("codex-"):
+            updates["builder_runtime"] = "codex"
+        elif d.get("builder_runtime") == "codex":
+            updates["builder_runtime"] = "claude"
     if updates.get("rebuild") and after != "abandoned":
         die("rebuild=yes goes with phase=abandoned", 1)
     if before not in ACTIVE and after in ACTIVE:
@@ -14041,7 +14102,7 @@ def cmd_canary(job: str, force: bool) -> None:
     for name in ("spec.md", "build.md"):
         if (JOBS / job / name).exists():
             shutil.copy(JOBS / job / name, rdir / name)
-    lenses = ["code"] + (["xmodel"] if xmodel_available() else [])
+    lenses = ["code"] + (["xmodel"] if xmodel_available(d) else [])
     c.update(job=job, worktree=str(path), folder=str(rdir), token=token,
              head=git("rev-parse", "HEAD", cwd=path), base=d["base_sha"], lenses=lenses,
              made=dt.datetime.now().isoformat(timespec="seconds"))
@@ -15177,7 +15238,7 @@ def budget_state() -> dict:
 
 def _budget_state(caps: dict) -> dict:
     t = now()
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    sid = usage_session_id()
     f = FACTORY / USAGE_DIR / f"{sid}.json" if re.fullmatch(r"[A-Za-z0-9_-]+", sid) else None
     if f is None or not f.exists():
         why = "no session id" if f is None else "no reading from this session's status line yet"
@@ -17837,6 +17898,7 @@ def dispatch(a: list) -> None:
                                         and not rest[0].lstrip("#").isdigit()):
         use_repo(repo_of_job(rest[0], pending=True))
     if c == "init": cmd_init(rest)
+    elif c == "session" and not rest: print(json.dumps({"session": session_id()}))
     elif c == "profile": cmd_profile(rest)
     elif c == "show" and rest: cmd_show(rest[0])
     elif c == "adopt" and rest: cmd_adopt(rest[0])

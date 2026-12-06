@@ -6,7 +6,7 @@
 
 <p align="center">
   One request in, one reviewed draft pull request out.<br>
-  A Claude Code plugin that runs a feature request through spec, build and
+  A plugin for Claude Code and Codex that runs a feature request through spec, build and
   parallel review, then opens a draft PR or hands the job to a human.
 </p>
 
@@ -30,7 +30,7 @@ loop, `nous-merge-loop`).
 2. **Build.** `factory-builder` works in its own git worktree. Hooks lint each
    edit and run the related tests before the builder may hand back.
 3. **Review.** Parallel review rounds: code and security every round, UI and
-   UX when rendered frontend code changes, a cross-model review (Codex), and
+   UX when rendered frontend code changes, a cross-model review (Codex or Claude), and
    `factory-verifier` (a reproduction that is red on the base and green on
    the head) where the repo enables it. Findings go back to the builder as
    one deduplicated list.
@@ -95,11 +95,49 @@ retry once. A build or review interruption on the same spec keeps unused
 rounds. To renew an invalidated allowance on that spec, run the same
 command from the home terminal. The number includes rounds already spent.
 
+## Run a job in Codex
+
+From the target project on the Factory Mac, install the plugin using the path
+to your SWE Factory checkout.
+
+```bash
+codex plugin marketplace add /path/to/swe-factory
+codex plugin add swe-factory@swe-factory
+```
+
+Open Codex in the target repository, review the SWE Factory hooks in `/hooks`,
+then start a fresh session. The startup hook installs the shared helper, roles
+and policy under `~/.claude` using the existing checksum and conflict checks.
+Codex needs access to the job worktree and `~/.claude/factory`, the configured
+Factory Linear credentials and Linear tools, and the same GitHub access as the
+Claude workflow. For a workspace-write session, `codex --add-dir "$HOME/.claude/factory"`
+adds the shared job folder to the workspace.
+
+```text
+$swe-factory:swe-factory doctor
+$swe-factory:swe-factory status
+$swe-factory:swe-factory GOO-123 --repo nous
+$swe-factory:swe-factory resume <job-id>
+$swe-factory:swe-factory next
+```
+
+Codex runs the spec writer, builder, selected reviewers and approver as
+independent workers. Its thread holds the job lease. The optional cross-model
+review of a Codex build uses a local Claude CLI supporting `--restricted`.
+The `next` command drives one eligible job in the current conversation.
+The recurring Herdr service and post-PR Claude review still run in Claude Code.
+Codex reports missing quota samples through the existing admission rules.
+Owners record new decisions through the issue or the Factory terminal.
+
+Use `codex plugin remove swe-factory@swe-factory` to uninstall the Codex plugin.
+See the [plugin packaging guide](https://developers.openai.com/plugins/build/plugins)
+and [hook trust instructions](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
+
 ## Setup
 
-The plugin installs the code. These parts it cannot set up for you; run
-`/swe-factory:factory-setup` afterwards, which checks each one (it only reads)
-and gives the exact lines for what is missing.
+The plugin installs the code. Check the remaining prerequisites with
+`/swe-factory:factory-setup` in Claude Code or `$swe-factory:swe-factory doctor`
+in Codex.
 
 ### 1. Linear (required)
 
@@ -122,7 +160,7 @@ You need:
    them in `payload/factory/repos/<name>.json` under `linear`).
 2. The labels `factory-escalated` (a job waits for the owner) and
    `factory-skip` (the autonomous loop leaves the issue alone).
-3. The **Linear MCP connector** enabled in Claude Code: the skills read
+3. The **Linear MCP connector** enabled in the host running the job: the skills read
    issues and post comments through it.
 4. A **Linear personal API key** for the helper, saved as a file under
    `~/.config/nous-factory/` with mode `600`. `factory doctor` names the file
@@ -205,7 +243,7 @@ The new payload is installed when the next session starts.
 
 ## Releasing
 
-1. Change files, then bump `version` in `.claude-plugin/plugin.json`. CI
+1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. CI
    (`version-bump`) fails a PR that changes what the plugin ships without a
    new version. Two open PRs cannot share one version: the one merged second
    takes the next.
@@ -352,6 +390,10 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 Run `python3 -m unittest discover -s evals` to check the graders offline.
 
 ## Tests
+
+The development checkout disables SWE Factory in both Claude Code and Codex.
+Work directly in the repository and use Linear for codebase notes and reports.
+See [the development instructions](AGENTS.md).
 
 ```bash
 ./run-tests.sh                 # whole suite, about 10 minutes

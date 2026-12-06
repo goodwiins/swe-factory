@@ -348,7 +348,7 @@ def test_lenses_lists_verify_only_when_needed(vjobs, monkeypatch, capsys):
     """9.1 test 9: gate mode and a job created on or after the gate date;
     not in shadow; never for Kind: none."""
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/src/api/x.py"])
-    monkeypatch.setattr(F, "xmodel_available", lambda: None)
+    monkeypatch.setattr(F, "xmodel_available", lambda job: None)
     make_job(vjobs, "new", phase="review", created="2026-11-25T08:00:00", verify_pin=PIN)
     make_job(vjobs, "old", phase="review", created="2026-11-24T23:59:00", verify_pin=PIN)
     make_job(vjobs, "none", phase="review", created="2026-11-26T08:00:00",

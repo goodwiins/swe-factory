@@ -103,11 +103,12 @@ CLAUDE_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", 
 def jobs(tmp_path, monkeypatch):
     # The suite itself runs inside a Claude session: shed its marks, so each
     # test decides who the caller is.
-    for k in CLAUDE_ENV:
+    for k in CLAUDE_ENV + getattr(F, "CODEX_ENV", ()):
         monkeypatch.delenv(k, raising=False)
     # The owner's budget knob may be set in the session running the suite.
     monkeypatch.delenv("FACTORY_BUDGET_LIMITS", raising=False)
     monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: None, raising=False)
     monkeypatch.setattr(F, "secrets", lambda text, where: [], raising=False)
     monkeypatch.setattr(F, "check_commit_tests", lambda job, wt: None, raising=False)
     monkeypatch.setattr(F, "FACTORY", tmp_path)
@@ -331,6 +332,71 @@ def test_parking_releases_the_lease(jobs, monkeypatch):
     d["phase"] = "pr-open"
     F.save(d)
     assert F.load("j")["lease"] is None
+
+
+def test_codex_lease_survives_shell_calls_and_excludes_other_threads(jobs, monkeypatch, capsys):
+    thread = "00000000-0000-4000-8000-000000000001"
+    monkeypatch.setenv("CODEX_THREAD_ID", thread)
+    make_job(jobs, "j", phase="build")
+    assert call(F.dispatch, ["claim", "j"]) == 0
+    assert F.load("j")["lease"]["session"] == "codex-" + thread
+    assert call(F.cmd_set, "j", ["model_builder=gpt-test"]) == 0
+    assert F.load("j")["builder_runtime"] == "codex"
+    monkeypatch.setenv("CODEX_THREAD_ID", thread[:-1] + "2")
+    assert call(F.dispatch, ["claim", "j"]) == 3
+    assert call(F.dispatch, ["release", "j"]) == 3
+    as_owner(monkeypatch)
+    assert not F.is_owner()
+    monkeypatch.setenv("CODEX_THREAD_ID", "")
+    assert not F.is_owner()
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: 123 if "codex" in commands else None)
+    assert not F.is_owner()
+
+
+def test_nested_clis_use_the_nearest_hosts_lease(jobs, monkeypatch):
+    thread = "00000000-0000-4000-8000-000000000001"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "outer")
+    monkeypatch.setenv("CODEX_THREAD_ID", thread)
+    monkeypatch.setattr(F, "claude_ancestor", lambda: 22)
+    for pid, expected in ((11, "codex-" + thread), (22, "outer")):
+        monkeypatch.setattr(F, "process_ancestor", lambda commands: pid)
+        assert F.session_id() == F.usage_session_id() == expected
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: 11)
+    for invalid in ("", "broken"):
+        monkeypatch.setenv("CODEX_THREAD_ID", invalid)
+        assert F.session_id().startswith("anon-")
+        assert F.session_id() == F.usage_session_id()
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CODEX_THREAD_ID", thread)
+    monkeypatch.setattr(F, "process_ancestor", lambda commands: 22)
+    assert F.session_id().startswith("anon-")
+
+
+def test_claude_cross_review_of_a_codex_build(jobs, monkeypatch, capsys):
+    sha, base = "a" * 40, "b" * 40
+    make_job(jobs, "j", phase="review", round=1, worktree=str(jobs), base_sha=base,
+             builder_runtime="codex", lenses_round={"1": ["code", "security", "xmodel"]})
+    monkeypatch.setattr(F, "head", lambda d: sha)
+    monkeypatch.setattr(F.shutil, "which", lambda name: "/bin/" + name)
+    patch = "+def changed(): pass"
+    monkeypatch.setattr(F, "git", lambda *a, **kw: patch if a[-1] == base + "..." + sha else "")
+
+    def review(args, timeout, cwd, *, input_text):
+        assert args[0] == "claude" and "--restricted" in args and "--strict-mcp-config" in args
+        assert args[args.index("--tools") + 1] == "Read,Grep,Glob"
+        assert cwd == jobs and patch in input_text
+        return subprocess.CompletedProcess(args, 0, json.dumps({
+            "subtype": "success", "modelUsage": {"claude-test": {}},
+            "structured_output": {"verdict": "CHANGES", "summary": "bad result", "findings": [finding("P1")]},
+        }), "")
+
+    monkeypatch.setattr(F, "run_group", review)
+    assert call(F.cmd_xreview, "j", "1") == 0
+    text = (jobs / "j/round-1/review-xmodel.md").read_text()
+    assert text.startswith(f"VERDICT: CHANGES\nHEAD: {sha}\nBASE: {base}")
+    assert "Claude CLI" in text and F.load("j")["model_xmodel"] == "claude-test"
 
 
 def session_file(jobs: Path, pid: int, sid: str, rc=None) -> None:
@@ -754,7 +820,7 @@ def test_xreview_schema_asks_for_both_scope_fields():
 
 def test_xreview_skip_drops_the_lens(jobs, monkeypatch, capsys):
     make_job(jobs, "j", lenses_round={"1": ["code", "security", "xmodel"]})
-    monkeypatch.setattr(F, "xmodel_available", lambda: None)
+    monkeypatch.setattr(F, "xmodel_available", lambda job: None)
     monkeypatch.setattr(F, "head", lambda d: "h" * 40)
     assert call(F.cmd_xreview, "j", "1") == 0
     d = F.load("j")
@@ -884,7 +950,7 @@ def test_canary_end_to_end_keeps_shared_dependencies(jobs, tmp_path, monkeypatch
     (repo / "node_modules" / "keep.txt").write_text("installed")
     monkeypatch.setattr(F, "REPO", repo)
     monkeypatch.setattr(F, "WORKTREES", tmp_path / "wt")
-    monkeypatch.setattr(F, "xmodel_available", lambda: None)
+    monkeypatch.setattr(F, "xmodel_available", lambda job: None)
     make_job(jobs, "j", worktree=str(repo), base_sha=base, branch="factory/j")
     (jobs / "j" / "spec.md").write_text("# s\n")
 
@@ -1707,8 +1773,12 @@ def test_claude_ancestor_walks_the_process_tree(monkeypatch):
     assert REAL_ANCESTOR() is None and seen[-1] == 300
 
 
-def test_claude_ancestor_finds_this_session():
-    """The suite runs inside Claude Code: the real walk must see it."""
+def test_agent_ancestor_finds_this_session():
+    """Check a real host, including Codex shells with inherited Claude markers."""
+    if os.environ.get("CODEX_THREAD_ID") and hasattr(F, "CODEX_COMM"):
+        assert F.process_ancestor(F.CLAUDE_COMM + F.CODEX_COMM) is not None
+        assert not F.is_owner()
+        return
     if "CLAUDECODE" not in os.environ:
         pytest.skip("not run from a Claude Code session")
     assert REAL_ANCESTOR is not None and REAL_ANCESTOR() is not None
@@ -3360,7 +3430,7 @@ def test_xreview_prompt_and_parser_ignore_the_missing_pr(jobs, monkeypatch, caps
     make_job(jobs, "j", phase="review", round=1, worktree=str(jobs),
              lenses_round={"1": ["code", "security", "xmodel"]})
     (jobs / "j" / "spec.md").write_text(SPEC_CRITERIA.format(criterion="x"))
-    monkeypatch.setattr(F, "xmodel_available", lambda: "codex")
+    monkeypatch.setattr(F, "xmodel_available", lambda job: "codex")
     monkeypatch.setattr(F, "head", lambda d: "h" * 40)
     prompts = []
 
@@ -3391,7 +3461,7 @@ def test_xreview_with_an_open_pr_names_it_and_drops_nothing(jobs, monkeypatch, c
     make_job(jobs, "j", phase="review", round=2, worktree=str(jobs), pr=2354,
              lenses_round={"2": ["code", "security", "xmodel"]})
     (jobs / "j" / "spec.md").write_text(SPEC_CRITERIA.format(criterion="x"))
-    monkeypatch.setattr(F, "xmodel_available", lambda: "codex")
+    monkeypatch.setattr(F, "xmodel_available", lambda job: "codex")
     monkeypatch.setattr(F, "head", lambda d: "h" * 40)
     prompts = []
 

@@ -64,6 +64,11 @@ def test_recorded_sessions_link_newest_first_and_never_show_a_full_id(root: Path
     assert FULL_A not in json.dumps(out) and FULL_B not in json.dumps(out)
 
 
+def test_codex_lease_shows_short_thread_id(root: Path) -> None:
+    row, = sessions.for_job(root, JOB, {"lease": {"session": "codex-" + FULL_A}})
+    assert (row["short"], row["url"], row["why"]) == (FULL_A[:8], None, "codex")
+
+
 def test_a_running_session_supplies_the_link_the_record_lacks(root: Path) -> None:
     live(root, 70731, FULL_B, RC_B)
     live(root, 70732, FULL_A, "https://evil.example/x")  # not a session_ id

@@ -50,6 +50,8 @@ def owner_prefixed(text: str) -> bool:
 
 
 def tool_short(name: str) -> str:
+    if name.startswith("mcp__codex_apps__linear_"):
+        return name[len("mcp__codex_apps__linear_"):].lstrip("_")
     return name[len(PREFIX):] if name.startswith(PREFIX) else name.rsplit("__", 1)[-1]
 
 

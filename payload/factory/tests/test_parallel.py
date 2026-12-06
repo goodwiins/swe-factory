@@ -103,7 +103,7 @@ def _par_fake_bin(tmp_path_factory):
 
 def child_env(root: Path, **extra) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")}
+           if k not in F.CLAUDE_ENV + F.CODEX_ENV}
     env.update(PAR_ROOT=str(root), PYTHONDONTWRITEBYTECODE="1", FACTORY_HOST="mini", **extra)
     if not _FAKE_BIN:
         pytest.fail("child_env: no fake bin (it runs only inside a test of this module)", pytrace=False)
@@ -526,6 +526,8 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     differ, and as the last steps they change no other row."""
     # The commit gates have dedicated tests. Hold their outcomes constant
     # here so the git trace measures coordination, not scanner preparation.
+    for key in F.CODEX_ENV:
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(M, "staged_secrets", lambda wt, only, **kwargs: False)
     if hasattr(M, "check_commit_tests"):
         monkeypatch.setattr(M, "check_commit_tests", lambda job, wt: None)

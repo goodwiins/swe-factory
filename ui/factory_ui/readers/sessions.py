@@ -1,4 +1,4 @@
-"""The Claude Code sessions that drove a job, with their Remote Control ids.
+"""The sessions that drove a job, with Remote Control ids for Claude Code.
 
 The helper records each session that takes a job's lease in the job's
 `sessions` list (`session`, `host`, `since`, and `rc`, the Remote Control id
@@ -238,7 +238,9 @@ def for_job(root: Path, job: str, cache: dict[str, Any], now: float | None = Non
             full = hits[0] if len(hits) == 1 else None
             why = None if full else ("ambiguous" if hits else "unmatched")
         url = rc_url(r.get("rc"))
-        if url is None and full is not None:
+        if full and full.startswith("codex-"):
+            shown, url, why = short(full[len("codex-"):]), None, "codex"
+        elif url is None and full is not None:
             if full in live:
                 url = rc_url(live[full])
                 why = None if url else "rc-off"
