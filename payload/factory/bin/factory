@@ -855,7 +855,7 @@ TIMING_ID = re.compile(r"[0-9a-f]{64}")
 def timing_key() -> bytes | None:
     """The local key enables the collection pilot on an opted-in Mac."""
     try:
-        fd = os.open(PAR_LOG.with_name("attempt-metrics.key"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(FACTORY / "attempt-metrics.key", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -919,7 +919,7 @@ def _record_timing_event(event: str, job: dict, admitted_from: int | None,
         return
     row["event_id"] = timing_id(key, "event", opaque_job, episode, event, row.get("revision"))
     data = (json.dumps(row, separators=(",", ":")) + "\n").encode()
-    path = PAR_LOG.with_name("attempt-metrics.jsonl")
+    path = FACTORY / "attempt-metrics.jsonl"
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
@@ -14493,7 +14493,7 @@ def cmd_stats() -> None:
         out["ci_stale"] = ci_stats()             # ci-stale mode off prints no such key
     if par_mode()[0] != "off":
         out["parallel"] = par_stats(jobs_seen)   # mode off prints no such key (goal 3)
-    if timing_key() or PAR_LOG.with_name("attempt-metrics.jsonl").is_file():
+    if timing_key() or (FACTORY / "attempt-metrics.jsonl").is_file():
         out["attempt_metrics"] = timing_stats()
     print(json.dumps(out, indent=2))
 
@@ -14540,7 +14540,7 @@ def parse_log_rows(text: str) -> tuple[list[dict], int]:
 
 
 def timing_rows() -> tuple[list[dict], int]:
-    path = PAR_LOG.with_name("attempt-metrics.jsonl")
+    path = FACTORY / "attempt-metrics.jsonl"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, encoding="utf-8", errors="replace") as stream:

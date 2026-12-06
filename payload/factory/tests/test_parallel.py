@@ -4936,6 +4936,13 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     previous = log.read_bytes()
     F.timing_event("claimed", job, admitted_from=4, at=151)
     assert log.read_bytes() == previous
+    isolated = jobs.parent / "isolated-eval"
+    isolated.mkdir()
+    monkeypatch.setattr(F, "FACTORY", isolated)
+    monkeypatch.setattr(F, "READ_ONLY", False)
+    assert F.timing_key() is None
+    F.timing_event("owner-escalated", job, at=152)
+    assert log.read_bytes() == previous and not list(isolated.iterdir())
 
 
 @pytest.mark.parametrize("entry_point", ["claim", "active"])
