@@ -2562,18 +2562,20 @@ def test_statusline_tap_writes_a_file_per_session(tmp_path):
     tap = BIN / os.environ.get("FACTORY_TAP", "statusline-tap")
     (tmp_path / ".claude" / "factory").mkdir(parents=True)
     (tmp_path / ".claude" / "hooks").mkdir(parents=True)
-    (tmp_path / ".claude" / "hooks" / "caveman-statusline.sh").write_text("cat >/dev/null; echo ok\n")
+    (tmp_path / ".claude" / "hooks" / "caveman-statusline.sh").write_text("cat\n")
     env = {**os.environ, "HOME": str(tmp_path)}
-    for sid, pct in (("sess-A", 7), ("sess-B", 99)):
+    for sid, pct in (("sess-A", 7), ("sess-B", 99), ("sess-/A", 92), ("sess-A\n", 91),
+                     ("sess-A\u0000", 90), (None, 88), (123, 86)):
         inp = json.dumps({"session_id": sid, "rate_limits": {"seven_day": {
             "used_percentage": pct, "resets_at": 1}}})
         res = subprocess.run(["bash", str(tap)], input=inp, env=env, capture_output=True, text=True)
-        assert res.returncode == 0 and res.stdout.strip() == "ok"
+        assert res.returncode == 0 and res.stdout == inp
     fdir = tmp_path / ".claude" / "factory"
-    a = json.loads((fdir / "usage" / "sess-A.json").read_text())
-    assert a["rate_limits"]["seven_day"]["used_percentage"] == 7
+    samples = {p.stem: json.loads(p.read_text())["rate_limits"]["seven_day"]["used_percentage"]
+               for p in (fdir / "usage").iterdir()}
+    assert samples == {"sess-A": 7, "sess-B": 99}
     assert json.loads((fdir / "usage.json").read_text())["rate_limits"]["seven_day"][
-        "used_percentage"] == 99  # still written, for older readers
+        "used_percentage"] == 86  # still written, for older readers
 
 
 def test_show_says_here_and_pr_review_reaches_linear(jobs, tmp_path, monkeypatch, capsys):

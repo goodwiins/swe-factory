@@ -77,8 +77,13 @@ Then finish the setup (next section), and in a Claude Code session:
 /swe-factory answers                            # answer the jobs waiting on you
 ```
 
-Start jobs from a CLI `claude` session: the usage gate reads the status line,
-which the desktop app does not have yet (GOO-842).
+A Claude desktop or Codex session without a usage reading can start the first
+job on its Mac when the other admission checks pass. Run
+`~/.claude/factory/bin/factory --read-only budget` to see what that session
+can read. In parallel mode, if a job is already running on the Mac, wait for
+it to finish or start the second job from a Claude Code CLI session with its
+own status-line reading from the last 30 minutes. By default the five-hour
+window must be below 50% and the weekly window below 70% when reported.
 
 For a job with an agreed spec, grant up to four extra rounds for confirmed
 code or cross-model review defects from your own terminal on the job's home Mac.
@@ -185,8 +190,9 @@ A plugin cannot edit these; add them by hand:
   `"statusLine": {"type": "command", "command": "\"bash\" \"$HOME/.claude/factory/bin/statusline-tap\""}`.
   `statusline-tap` then hands its input to
   `~/.claude/hooks/caveman-statusline.sh`; without that script the status line
-  is empty. The Claude desktop app has no status line, so start jobs from a CLI
-  `claude` session (Linear GOO-842).
+  is empty. The tap records usage before it calls the display script. Each
+  session's budget reads its own sample. See [Quick start](#quick-start) for
+  starting a job from a session without a reading.
 - **Allow rules** in `permissions.allow`:
   `Bash(~/.claude/factory/bin/factory:*)`,
   `Bash(~/.claude/factory/bin/factory-bisect:*)`,
