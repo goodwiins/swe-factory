@@ -1,0 +1,43 @@
+version: 2.1
+
+commands:
+  test-package:
+    steps:
+      - run:
+          name: Check generated files and test plugin packaging
+          command: |
+            python -I scripts/build-plugin --check
+            python -m pip install --disable-pip-version-check pytest
+            python -m pytest tests/plugin -q --junitxml=test-results/packaging.xml
+
+jobs:
+  packaging-python39:
+    docker:
+      - image: cimg/python:3.9.25
+    resource_class: medium
+    steps:
+      - checkout
+      - test-package
+      - store_test_results:
+          path: test-results
+
+  packaging-and-dashboard-python312:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: medium
+    steps:
+      - checkout
+      - test-package
+      - run:
+          name: Test dashboard with Node
+          command: |
+            node --version
+            python -m pytest ui/tests -q -rs --junitxml=test-results/dashboard.xml
+      - store_test_results:
+          path: test-results
+
+workflows:
+  linux:
+    jobs:
+      - packaging-python39
+      - packaging-and-dashboard-python312
