@@ -1,5 +1,5 @@
 {
-  "version": "0.2.26",
+  "version": "0.2.27",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -70,7 +70,7 @@
     {
       "src": "payload/docs/PARALLEL-SPEC.md",
       "dst": ".claude/factory/PARALLEL-SPEC.md",
-      "sha256": "946f35de947ac31af1dde43fe0a00ad693833957d7b618eac4167b57a3f1e8ef",
+      "sha256": "9310140058db536b47abaa4af23654cd2ad92f4a46c53d4a94f556607dc2a117",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "71593ed918ca67a8dab806a3ea68a5513e85aafb50b34407837f209228851918",
+      "sha256": "389df119f17355121cecfa1643863da72e8263fa5f0d99dd382cc14196cccc60",
       "mode": 493
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "1a80d7a8c119cef60baf9d17491441f42e3061e7fa2578a71d68e2e4d245e571",
+      "sha256": "c6c22ed83357b02b37bb15992623b23593029f810cb3293733d889877d54efe8",
       "mode": 420
     },
     {
