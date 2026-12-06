@@ -491,4 +491,6 @@ Mac can resume a committed build when `F show` reports a current checkpoint.
 An unresolved draft attempt blocks migration to another Mac. Retry
 `F pr-create` on the same Mac to adopt the matching draft. If GitHub shows
 no matching draft or shows a closed or changed one, have the owner reconcile
-its state before starting another publication attempt.
+its state before starting another publication attempt. Once the owner has
+confirmed GitHub has no draft from the attempt, `F pr-create <job>
+--confirm-absent` checks the original branch again and clears the intent.
