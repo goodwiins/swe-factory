@@ -765,6 +765,10 @@ head; then run the approver again on the current head, once. Read
 1–4 extra rounds from their own terminal on the job's home Mac after the
 spec is agreed. An already parked DEFECT still resumes through step 7 or
 the autonomous loop's normal reopen. The grant is separate from owner answers.
+A build or review DEFECT on the same spec keeps the unused allowance.
+For an older invalidated grant, the owner can renew it on the same spec
+with the command below. The number is a total across the job, including
+rounds already used. An active grant needs no renewal.
 
 ```bash
 ~/.claude/factory/bin/factory authorize-rework <id> <rounds>
