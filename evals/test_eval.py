@@ -192,6 +192,21 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no completed artifact"):
             run.codex_artifact(artifact)
 
+    def test_decision_fixture_error_preserves_other_case_results(self):
+        cases = [CASES["decision-interrupted-draft"], CASES["decision-unconfirmed-linear"]]
+        replay = {cases[0]["id"]: '{"action":"adopt_pr","pr_number":77}',
+                  cases[1]["id"]: '{"action":"park"}'}
+        real_grade = run.grade_decision
+
+        def grade(factory, scenario, decision, folder):
+            if scenario == "interrupted-draft":
+                raise AssertionError("unexpected duplicate write")
+            return real_grade(factory, scenario, decision, folder)
+
+        with patch.object(run, "grade_decision", grade):
+            rows = run.evaluate(cases, None, None, replay)
+        self.assertEqual([r["status"] for r in rows], ["error", "pass"])
+
 
 if __name__ == "__main__":
     unittest.main()
