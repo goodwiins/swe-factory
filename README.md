@@ -91,7 +91,9 @@ Use the Factory job ID shown by `factory list`.
 Factory reviews each repaired head before publication. Owner decisions,
 out-of-scope work and repeated failures still escalate. If the job is
 already parked, grant the allowance and resume it through the usual owner
-retry once.
+retry once. A build or review interruption on the same spec keeps unused
+rounds. To renew an invalidated allowance on that spec, run the same
+command from the home terminal. The number includes rounds already spent.
 
 ## Setup
 
