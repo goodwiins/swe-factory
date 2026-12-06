@@ -474,6 +474,12 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   ~/.claude/factory/bin/factory commit <id>
   ```
 
+  If you resume after an interruption, check `F show <id>` once you have
+  claimed the job. A current checkpoint with `next: review` records the
+  committed build and passing related tests for this spec and round.
+  Continue to review that head. If the checkpoint is absent or stale,
+  verify the current worktree and follow the ordinary build steps.
+
   It reads the message from build.md line 2 (`COMMIT: ...`), stages the
   worktree's changed paths by name, refuses secret-looking files, home paths,
   emails and model names, and runs gitleaks on the staged change. It runs

@@ -2316,6 +2316,109 @@ def test_pr_create_adopts_an_open_pr_it_failed_to_record(jobs, monkeypatch, caps
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
 
 
+def test_draft_intent_recovers_a_create_without_repeating_it(jobs, monkeypatch):
+    make_job(jobs, "j", phase="pushed", pushed_head="a" * 40)
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery")
+    monkeypatch.setattr(F, "session_id", lambda: "builder-a")
+    monkeypatch.setattr(F, "remote_head", lambda d: d["pushed_head"])
+    drafts, creates = [], []
+
+    def gh(*args, **kwargs):
+        if args[:2] == ("pr", "list"):
+            assert args[args.index("--state") + 1] == "all"
+            return subprocess.CompletedProcess(args, 0, json.dumps(drafts), "")
+        assert args[:2] == ("pr", "create")
+        creates.append(args)
+        intent = F.STORE.docs["j"]["draft_intent"]
+        assert intent["head_sha"] == "a" * 40
+        drafts.append({
+            "number": 77, "url": "https://github.com/o/r/pull/77", "title": "fix: x",
+            "headRepository": {"nameWithOwner": F.GH_REPO}, "headRefName": "factory/j",
+            "headRefOid": "a" * 40, "baseRefName": "develop", "state": "OPEN",
+            "isDraft": True, "body": kwargs["input"],
+        })
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(F, "gh", gh)
+    with pytest.raises(KeyboardInterrupt):
+        F.cmd_pr_create("j", ["--title", "fix: x"])
+    interrupted = F.load("j")
+    assert interrupted["pr"] is None
+    assert interrupted["draft_intent"]["marker"] in drafts[0]["body"]
+    assert call(F.cmd_release, "j") == 0
+    monkeypatch.setattr(F, "session_id", lambda: "builder-b")
+
+    assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0
+    recovered = F.load("j")
+    assert recovered["pr"] == 77 and "draft_intent" not in recovered
+    assert recovered["lease_generation"] > interrupted["lease_generation"]
+    assert len(creates) == 1
+
+
+def test_draft_intent_parks_before_retry_after_uncertain_create(jobs, monkeypatch):
+    make_job(jobs, "j", phase="pushed", pushed_head="a" * 40)
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery")
+    monkeypatch.setattr(F, "remote_head", lambda d: d["pushed_head"])
+    creates = []
+
+    def gh(*args, **kwargs):
+        if args[:2] == ("pr", "list"):
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        creates.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "request interrupted")
+
+    monkeypatch.setattr(F, "gh", gh)
+    assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
+    assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
+    assert len(creates) == 1 and F.load("j")["draft_intent"]
+
+
+def test_recovery_checkpoint_rejects_new_spec_dirty_tree_and_new_commit(jobs, monkeypatch, tmp_path):
+    wt = git_repo(tmp_path)
+    make_job(jobs, "j", worktree=str(wt))
+    folder = jobs / "j"
+    (folder / "related-tests.md").write_text("RELATED: GREEN\nLINT: CLEAN")
+    spec = folder / "spec.md"
+    original = "# Spec\n\n## Files\n\n- `README`\n\n## Decisions needed\n\nNone\n"
+    spec.write_text(original)
+    monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery")
+    monkeypatch.setattr(F, "session_id", lambda: "builder")
+    d = F.load("j")
+    F.take_lease(d)
+    F.save(d)
+    spec_sha = F.rework_spec("j")[0]
+    assert spec_sha
+    tree = sh("git", "rev-parse", "HEAD^{tree}", cwd=wt)
+    F.save_commit_checkpoint(d, wt, spec_sha, tree)
+    persisted = F.load("j")
+    assert F.checkpoint_current(persisted)
+    spec.write_text(original + "\nUpdated acceptance criteria.\n")
+    assert not F.checkpoint_current(persisted)
+    spec.write_text(original)
+    (wt / "README").write_text("dirty")
+    assert not F.checkpoint_current(persisted)
+    sh("git", "commit", "-qam", "update", cwd=wt)
+    assert not F.checkpoint_current(persisted)
+
+
+def test_recovery_stale_lease_cannot_save_after_takeover(jobs, monkeypatch):
+    make_job(jobs, "j")
+    monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery")
+    monkeypatch.setattr(F, "session_id", lambda: "builder-a")
+    original = F.load("j")
+    F.take_lease(original)
+    F.save(original)
+    assert call(F.cmd_release, "j") == 0
+    monkeypatch.setattr(F, "session_id", lambda: "builder-b")
+    assert call(F.cmd_claim, "j") == 0
+    after = F.load("j")
+    assert after["lease_generation"] > original["lease_generation"]
+    assert call(F.save, original) == 5
+    assert F.load("j")["lease"] == after["lease"]
+
+
 def test_ensure_worktree_never_moves_a_branch_off_unpushed_commits(jobs, tmp_path, monkeypatch):
     """helper-core-07 / agents-liveness-07: the worktree folder is gone and
     the job branch holds commits that never reached GitHub."""

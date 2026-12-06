@@ -889,11 +889,12 @@ class _FileLock:
     The descriptor is not inherited by child processes (os.open's default),
     so a git or a runner the helper starts never holds a lock."""
 
-    def __init__(self, attr: str):
+    def __init__(self, attr: str | Path, *, always: bool = False):
         self.attr, self.fd, self.depth, self._took = attr, None, 0, []
+        self.always = always
 
     def path(self) -> Path:
-        return globals()[self.attr]   # read at use: tests point it elsewhere
+        return self.attr if isinstance(self.attr, Path) else globals()[self.attr]
 
     def acquire(self, wait: float | None = None, where: str | None = None) -> bool | None:
         """None: mode off, nothing taken. True: held (or held already by
@@ -905,7 +906,7 @@ class _FileLock:
         if self.fd is not None:
             self.depth += 1
             return True
-        if READ_ONLY or par_mode()[0] == "off":
+        if READ_ONLY or (not self.always and par_mode()[0] == "off"):
             return None
         if self is _PAR_LOCK and _GIT_LOCK.fd is not None:
             raise RuntimeError("parallel.lock taken while git.lock is held: the order is "
@@ -1691,7 +1692,7 @@ def feature(name: str) -> bool:
     """A NOUS-only feature: on for NOUS, and for another repo only when its
     profile's `features` turns it on."""
     if REPO_NAME == DEFAULT_REPO:
-        return NOUS_FEATURES[name]
+        return NOUS_FEATURES.get(name, False)
     try:
         return bool(read_profile(REPO_NAME).get("features", {}).get(name, False))
     except ProfileError:
@@ -2294,11 +2295,37 @@ def publish_docs(d: dict) -> None:
         docs[kind] = {"id": res["id"], "url": res.get("url"), "sha": sha}
 
 
+JOB_WRITER_LOCKS: dict[Path, _FileLock] = {}
+
+
+def draft_recovery_enabled(d: dict) -> bool:
+    return bool(d.get("draft_intent") or d.get("lease_generation") or feature("draft_recovery"))
+
+
+def job_writer_lock(job: str) -> _FileLock:
+    name = hashlib.sha256(job.encode()).hexdigest()
+    path = FACTORY / "writer-locks" / name
+    return JOB_WRITER_LOCKS.setdefault(path, _FileLock(path, always=True))
+
+
 def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
+    ro_refuse(f"Linear job state of {data.get('id')} (save)")
+    if draft_recovery_enabled(data):
+        with job_writer_lock(data["id"]):
+            save_shared(data, pr_review, fence=True)
+    else:
+        save_shared(data, pr_review, fence=False)
+
+
+def writer_identity(d: dict) -> tuple:
+    lease = d.get("lease") or {}
+    return d.get("home"), lease.get("session"), lease.get("host"), lease.get("since")
+
+
+def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -> None:
     """Write the shared document with emulated compare-and-set: refuse when
     Linear changed since this command read it, then read back after SETTLE and
     make sure our write is the one that stuck."""
-    ro_refuse(f"Linear job state of {data.get('id')} (save)")
     if data.get("phase") not in ACTIVE:
         data["lease"] = None  # parked and finished jobs belong to no session
     try:
@@ -2306,6 +2333,9 @@ def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
         if cur is not None and cur.get("rev", 0) != data.get("rev", 0):
             die(f"job {data['id']} changed in Linear since this command read it "
                 f"(rev {cur.get('rev')} by {cur.get('updated_by')}); run the command again", 5)
+        generation = (cur or {}).get("lease_generation", 0)
+        if fence and data.get("lease_generation", 0) != generation:
+            die(f"job {data['id']} changed writers; reload before saving", 5)
         # Linear document mutations and state writes are separate calls.
         # Refuse known-stale input before touching either one.
         if pr_review is not None:
@@ -2315,6 +2345,9 @@ def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
         project_local(data)
         publish_docs(data)
         doc = {k: v for k, v in data.items() if k not in LOCAL_FIELDS}
+        if fence:
+            new_writer = not generation or writer_identity(cur or {}) != writer_identity(data)
+            doc["lease_generation"] = generation + int(new_writer)
         token = os.urandom(8).hex()
         doc.update(schema=SCHEMA, rev=data.get("rev", 0) + 1, updated_by=host(),
                    updated_at=now(), write_token=token)
@@ -2327,6 +2360,8 @@ def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
         die(f"job {data['id']}: a concurrent write from {back and back.get('updated_by')} won; "
             "run the command again", 5)
     data.update({k: doc[k] for k in ("schema", "rev", "updated_by", "updated_at", "write_token")})
+    if fence:
+        data["lease_generation"] = doc["lease_generation"]
     write_local(data)
 
 
@@ -12977,7 +13012,7 @@ def check_message(msg: str) -> list[str]:
     return bad + scan(msg, "message")
 
 
-def check_commit_tests(job: str, wt: Path) -> None:
+def check_commit_tests(job: str, wt: Path) -> str:
     """Run related tests with the worktree matching the index."""
     def snapshot() -> tuple[str, str, str]:
         status = _git_run(["-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
@@ -13001,6 +13036,45 @@ def check_commit_tests(job: str, wt: Path) -> None:
         refuse("COMMIT", [f"related tests failed (exit {result.returncode}); see related-tests.md"])
     if snapshot() != before:
         refuse("COMMIT", ["the worktree or index changed during related tests; review the changes and retry"])
+    return before[0]
+
+
+def save_commit_checkpoint(d: dict, wt: Path, spec_sha: str, tested_tree: str) -> None:
+    if tested_tree != git("rev-parse", "HEAD^{tree}", cwd=wt) or rework_spec(d["id"])[0] != spec_sha:
+        return
+    try:
+        lines = (JOBS / d["id"] / "related-tests.md").read_text().splitlines()
+    except (OSError, ValueError):
+        return
+    if not lines or lines[0] != "RELATED: GREEN":
+        return
+    d["checkpoint"] = {
+        "phase": d["phase"], "round": d["round"], "head": head(d), "tree": tested_tree,
+        "spec_sha": spec_sha, "checks": {"related_tests": "passed"}, "next": "review",
+    }
+    try:
+        save(d)
+    except SystemExit:
+        d.pop("checkpoint", None)
+        print("factory: commit succeeded but its recovery checkpoint was not confirmed", file=sys.stderr)
+
+
+def checkpoint_current(d: dict) -> bool:
+    saved = d.get("checkpoint") or {}
+    if (not saved or d.get("home") != host() or lease_state(d) != "mine" or lease_expiry(d) <= now()
+            or (saved.get("phase"), saved.get("round")) != (d.get("phase"), d.get("round"))
+            or not saved.get("spec_sha") or saved["spec_sha"] != rework_spec(d["id"])[0]):
+        return False
+    wt = Path(d.get("worktree") or "/nonexistent")
+    if not wt.is_dir() or git("branch", "--show-current", cwd=wt, check=False) != d.get("branch"):
+        return False
+    if git("rev-parse", "HEAD", cwd=wt, check=False) != saved.get("head"):
+        return False
+    if git("rev-parse", "HEAD^{tree}", cwd=wt, check=False) != saved.get("tree"):
+        return False
+    status = _git_run(["-c", "core.fsmonitor=false", "status", "--porcelain",
+                       "--untracked-files=all", "--ignore-submodules=none"], wt, errors="replace")
+    return status.returncode == 0 and not status.stdout
 
 
 def cmd_commit(job: str, argv: list[str]) -> None:
@@ -13112,10 +13186,13 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         unstage()
         print("COMMIT: REFUSED\n- gitleaks found a secret in the staged changes")
         sys.exit(1)
-    check_commit_tests(job, wt)
+    spec_sha = rework_spec(job)[0] if draft_recovery_enabled(d) else None
+    tested_tree = check_commit_tests(job, wt)
     git("commit", "--quiet", "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")
+    if spec_sha:
+        save_commit_checkpoint(d, wt, spec_sha, tested_tree)
     print(f"COMMITTED {head(d)} {msg}")
     print(git("show", "--stat", "--format=", "HEAD", cwd=wt))
     par_after_commit(d, wt)
@@ -13273,6 +13350,15 @@ def cmd_pr_create(job: str, argv: list[str]) -> None:
     if not title:
         die("usage: pr-create <job> --title TITLE")
     d = load(job)
+    if draft_recovery_enabled(d):
+        with job_writer_lock(job):
+            create_recoverable_draft(load(job), title)
+    else:
+        create_legacy_draft(d, title)
+
+
+def create_legacy_draft(d: dict, title: str) -> None:
+    job = d["id"]
     if d.get("pr"):
         die(f"job already has PR #{d['pr']}; use pr-edit", 1)
     if d.get("phase") != "pushed":
@@ -13313,6 +13399,72 @@ def cmd_pr_create(job: str, argv: list[str]) -> None:
     d["pr"], d["pr_title"], d["phase"] = int(m.group(1)), title, "pr-open"
     save(d)
     print(f"PR #{d['pr']} {url}")
+
+
+def draft_candidates(d: dict) -> list:
+    found = gh("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--state", "all",
+               "--limit", "100", "--json",
+               "number,url,title,headRepository,headRefName,headRefOid,baseRefName,state,isDraft,body")
+    if found.returncode:
+        die("could not verify existing drafts on GitHub; retry the lookup", 5)
+    try:
+        rows = json.loads(found.stdout)
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or len(rows) >= 100 or any(not isinstance(p, dict) for p in rows):
+        die("draft lookup was incomplete; reconcile the branch before proceeding", 5)
+    return [p for p in rows if (p.get("headRepository") or {}).get("nameWithOwner", "").lower() == GH_REPO.lower()
+            and p.get("headRefName") == d["branch"]]
+
+
+def record_draft(d: dict, candidates: list, target: dict, title: str, marker: str | None) -> None:
+    if marker:
+        candidates = [p for p in candidates if marker in (p.get("body") or "").splitlines()]
+    if len(candidates) != 1:
+        die("draft creation is unresolved; reconcile the existing attempt before retrying", 5)
+    pr = candidates[0]
+    if (pr.get("baseRefName") != target["base"] or pr.get("headRefOid") != target["head_sha"]
+            or pr.get("state") != "OPEN" or pr.get("isDraft") is not True
+            or type(pr.get("number")) is not int or pr["number"] <= 0):
+        die("existing draft does not match the recorded target; reconcile it before proceeding", 5)
+    d.update(pr=pr["number"], pr_title=pr.get("title") or title, phase="pr-open")
+    d.pop("draft_intent", None)
+    save(d)
+    print(f"PR #{d['pr']} {pr.get('url', '')} (recorded)")
+
+
+def create_recoverable_draft(d: dict, title: str) -> None:
+    if d.get("pr") or d.get("phase") != "pushed":
+        die("draft creation needs a pushed job without a recorded PR", 1)
+    if d.get("home") != host():
+        die("reconcile draft publication on the job's home Mac", 1)
+    take_lease(d)
+    target = {"repository": GH_REPO, "head_branch": d["branch"],
+              "head_sha": d.get("pushed_head"), "base": d["base"].split("/", 1)[-1]}
+    if not target["head_sha"]:
+        die("draft creation needs a recorded pushed head", 1)
+    intent = d.get("draft_intent")
+    if intent and any(intent.get(k) != v for k, v in target.items()):
+        die("the draft target changed while publication was unresolved", 5)
+    candidates = draft_candidates(d)
+    if intent or candidates:
+        record_draft(d, candidates, target, title, intent["marker"] if intent else None)
+        return
+    if remote_head(d) != target["head_sha"]:
+        die("GitHub branch no longer matches the recorded pushed head", 5)
+    text, bad = checked_pr_body(d["id"], d)
+    bad += scan(title, "PR title") + secrets(title, "PR title")
+    if bad:
+        refuse("PR", bad)
+    marker = f"<!-- swe-factory-draft:{os.urandom(16).hex()} -->"
+    d["draft_intent"] = {**target, "marker": marker}
+    save(d)
+    res = gh("pr", "create", "--repo", GH_REPO, "--draft", "--base", target["base"],
+             "--head", d["branch"], "--title", title, "--body-file", "-",
+             input=f"{text.rstrip()}\n\n{marker}\n")
+    if res.returncode:
+        die("draft create did not confirm success; retry to look up the existing attempt", 5)
+    record_draft(d, draft_candidates(d), target, title, marker)
 
 
 def cmd_pr_edit(job: str, argv: list[str]) -> None:
@@ -13366,6 +13518,7 @@ def cmd_pr_comment(target: str, path: str) -> None:
 # ------------------------------------------------------ job state moves --
 
 HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verdicts",
+               "lease_generation", "draft_intent", "checkpoint",
                "decision", "home", "docs", "pr_review_changes", "reworked_heads", "hold_by", "builder_runtime",
                "verify_pin", "verify_runs", "verify_shadow", "pre_respec",
                # Parallel jobs (spec 8.3): the claim, the park state and the
@@ -17453,6 +17606,8 @@ def cmd_show(job: str) -> None:
     # for the recorded CHANGES head (None without a recorded CHANGES).
     ch = d.get("pr_review_changes")
     doc_head = ((d.get("docs") or {}).get("pr-review") or {}).get("head")
+    if d.get("checkpoint"):
+        d["checkpoint_current"] = checkpoint_current(d)
     print(json.dumps({**d, "here": d.get("home") == host(),
                       "pr_review_doc_matches": (doc_head == ch) if ch else None}, indent=2))
 
@@ -17520,6 +17675,8 @@ def cmd_adopt(job: str) -> None:
         die("only the owner moves a job between Macs, from their own terminal; drive it on "
             "its home Mac", 1)
     d = load(job)
+    if d.get("draft_intent"):
+        die("draft publication is unresolved; reconcile it on the job's home Mac before moving it", 5)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; only active jobs live on one Mac", 1)
     if d.get("home") == host():
