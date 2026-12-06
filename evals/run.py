@@ -323,6 +323,8 @@ def evaluate(cases, executable, model, replay, *, host="claude", cli_version=Non
                 row["status"] = "pass" if all(row["checks"].values()) else "fail"
             except RuntimeError as exc:
                 row.update(status="error", error=str(exc))
+            except (AssertionError, FACTORY.StoreError) as exc:
+                row.update(status="error", error=f"decision fixture failed ({type(exc).__name__})")
             except SystemExit as exc:
                 row.update(status="error", error=f"decision fixture exited {exc.code}")
             results.append(row)

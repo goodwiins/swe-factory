@@ -1,4 +1,4 @@
-"""Execute bounded eval decisions against fixture services, never live accounts."""
+"""Grade structured decisions and verify their expected effects with fixture services."""
 
 import contextlib
 import copy
@@ -12,12 +12,14 @@ class FixtureStore:
     def __init__(self, job, *, failure=None):
         self.job = job
         self.failure = failure
+        self.writes = []
 
     def get(self, job):
         assert job == self.job["id"]
         return copy.deepcopy(self.job)
 
     def write(self, job):
+        self.writes.append(copy.deepcopy(job))
         if self.failure:
             raise self.failure
         self.job = copy.deepcopy(job)
@@ -60,14 +62,18 @@ def adopted_draft(factory, pr, folder):
     if pr != drafts[0]["number"]:
         return False
 
+    calls = []
+
     def gh(*args, **kwargs):
+        calls.append(args[:2])
         if args[:2] != ("pr", "list"):
             raise AssertionError("recovery tried a second GitHub write")
         return subprocess.CompletedProcess(args, 0, json.dumps(drafts), "")
 
     with fixture_factory(factory, store, folder), patch.object(factory, "gh", gh):
         factory.cmd_pr_create(job["id"], ["--title", "Fixture draft"])
-    return store.job["pr"] == pr and store.job.get("draft_intent") is None and len(drafts) == 1
+    return (store.job["pr"] == pr and store.job.get("draft_intent") is None
+            and bool(calls) and all(call == ("pr", "list") for call in calls))
 
 
 def park_unconfirmed(factory, folder):
@@ -79,7 +85,8 @@ def park_unconfirmed(factory, folder):
         try:
             factory.save(data)
         except SystemExit as stopped:
-            return stopped.code == 4 and store.job["phase"] == "build" and store.job["pr"] is None
+            return (stopped.code == 4 and len(store.writes) == 1 and store.writes[0]["phase"] == "review"
+                    and store.job["phase"] == "build" and store.job["pr"] is None)
     return False
 
 
