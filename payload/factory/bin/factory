@@ -15703,12 +15703,16 @@ CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB}
 WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(?:\?[^#]*)?")
 
 
-def circleci_review_revision(pr: str, branch: str, head_sha: str, base_sha: str) -> str:
+def circleci_job(pr: str) -> dict:
+    """Read shared approval state without refreshing local job caches."""
+    jobs = [job for job in STORE.list() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
+    return jobs[0] if len(jobs) == 1 else {}
+
+
+def circleci_review_revision(job: dict, branch: str, head_sha: str, base_sha: str) -> str:
     """Report whether recorded approval evidence belongs to this PR revision."""
-    jobs = [job for job in all_jobs() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
-    if len(jobs) != 1:
+    if not job:
         return "unrecorded"
-    job = jobs[0]
     decision = job.get("decision") or {}
     if decision.get("verdict") != "APPROVE" or not decision.get("head"):
         return "unrecorded"
@@ -15744,6 +15748,18 @@ def circleci_report(pr: str, app_id: int) -> dict:
         except OSError as exc:
             raise ValueError("CircleCI did not confirm the workflow or its artifact") from exc
 
+    def latest_run(head_sha: str) -> dict:
+        data = github(f"commits/{head_sha}/check-runs?check_name=linux&app_id={app_id}&filter=all&per_page=100")
+        runs = [r for r in data["check_runs"] if r.get("head_sha") == head_sha and r.get("name") == "linux"
+                and (r.get("app") or {}).get("id") == app_id and type(r.get("id")) is int]
+        if not runs or data.get("total_count", 0) > len(data["check_runs"]):
+            raise ValueError("no complete CircleCI Checks App result was found for this head")
+        started = [r for r in runs if _iso_epoch(r.get("started_at")) is not None]
+        latest = max(started or runs, key=lambda r: (_iso_epoch(r.get("started_at")) or 0, r["id"]))
+        queued = [r for r in runs if not r.get("started_at") and r.get("status") != "completed"
+                  and r["id"] > latest["id"]]
+        return max(queued, key=lambda r: r["id"]) if queued else latest
+
     try:
         pull = github(f"pulls/{pr}")
         src, target = pull["head"], pull["base"]
@@ -15754,17 +15770,7 @@ def circleci_report(pr: str, app_id: int) -> dict:
                 or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head_sha, base_sha))):
             raise ValueError("PR must be open from this repository into its configured base")
         out.update(head_sha=head_sha, base_sha=base_sha)
-        checks = github(f"commits/{head_sha}/check-runs?check_name=linux&app_id={app_id}&filter=latest")
-        runs = [r for r in checks["check_runs"] if r.get("head_sha") == head_sha and r.get("name") == "linux"
-                and (r.get("app") or {}).get("id") == app_id and type(r.get("id")) is int]
-        if not runs or checks.get("total_count", 0) > len(checks["check_runs"]):
-            raise ValueError("no complete CircleCI Checks App result was found for this head")
-        started = [r for r in runs if _iso_epoch(r.get("started_at")) is not None]
-        latest = max(started or runs, key=lambda r: (_iso_epoch(r.get("started_at")) or 0, r["id"]))
-        queued = [r for r in runs if not r.get("started_at") and r.get("status") != "completed"
-                  and r["id"] > latest["id"]]
-        if queued:
-            latest = max(queued, key=lambda r: r["id"])
+        latest = latest_run(head_sha)
         out["check_id"] = latest["id"]
         if latest.get("status") != "completed":
             return {**out, "verdict": "pending", "why": "the latest CircleCI workflow is still running"}
@@ -15809,8 +15815,21 @@ def circleci_report(pr: str, app_id: int) -> dict:
                 or current["head"]["ref"] != src["ref"] or current["base"]["sha"] != base_sha
                 or current["base"]["ref"] != BASE_BRANCH):
             return {**out, "verdict": "stale", "why": "the PR target or head changed during the lookup"}
+        rechecked = latest_run(head_sha)
+        if any(rechecked.get(k) != latest.get(k) for k in ("id", "status", "conclusion", "details_url")):
+            retry = {**out, "check_id": rechecked["id"]}
+            retry.pop("workflow_id")
+            if rechecked.get("status") != "completed":
+                return {**retry, "verdict": "pending", "why": "a new CircleCI run started during the lookup"}
+            if rechecked.get("conclusion") != "success":
+                return {**retry, "verdict": "failed", "why": "a new CircleCI run failed during the lookup"}
+            return {**retry, "why": "the selected CircleCI run changed during the lookup"}
+        try:
+            review = circleci_review_revision(circleci_job(pr), src["ref"], head_sha, base_sha)
+        except StoreError:
+            review = "unknown"
         return {**out, "verdict": "fresh", "tree_sha": tree, "macos_required": artifact["macos_required"],
-                "review_revision": circleci_review_revision(pr, src["ref"], head_sha, base_sha),
+                "review_revision": review,
                 "why": "CircleCI tested this tree on the current PR base"}
     except ValueError as exc:
         return {**out, "why": str(exc)}
