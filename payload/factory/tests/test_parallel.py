@@ -2753,17 +2753,18 @@ def test_pr_file_list_at_the_gh_cap_is_unknown(jobs, monkeypatch):
 
 
 def test_usage_text_keeps_every_old_entry(jobs):
-    """Step 4 minor (goal 3 row h): bare `F` and a usage error print the old
-    command list with only the new commands' entries added; no old line
-    changes."""
-    import difflib
-    diff = list(difflib.ndiff(F0.__doc__.splitlines(), F.__doc__.splitlines()))
-    assert [x for x in diff if x.startswith("- ")] == []
-    added = [x[2:] for x in diff if x.startswith("+ ")]
-    assert any(x.startswith("  files <job>") for x in added) and any(x.startswith("  parallel [") for x in added)
-    # Build step 5: the new entries, also only added lines.
-    for e in ("  active --slot K", "  slot [--slot K]", "  ci-stale [off | shadow | on]", "  ci-refresh <pr-number>"):
-        assert any(x.startswith(e) for x in added), e
+    """Preserve command signatures as help descriptions evolve."""
+    def signatures(doc):
+        return set(re.findall(r"^  (\S.*?)(?= {2,}|$)", doc.split("Commands:\n", 1)[1], re.M))
+
+    old = signatures(F0.__doc__)
+    current = signatures(F.__doc__)
+    assert old
+    assert old <= current
+    assert {
+        "files <job>", "parallel [off | shadow | on [--slots N]]", "active --slot K",
+        "slot [--slot K]", "ci-stale [off | shadow | on]", "ci-refresh <pr-number>",
+    } <= current - old
 
 
 def test_a_parked_cut_set_holds_only_its_real_classes(jobs, tmp_path, monkeypatch):

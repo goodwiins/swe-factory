@@ -1,5 +1,5 @@
 {
-  "version": "0.2.23",
+  "version": "0.2.24",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "106e97e2e8d8e2991ad481e496405f74a56dcde6706b4174524480d4e5856fbd",
+      "sha256": "13896184c15673d613374a17673580bc63b27562ba93580b73c833e72725afbf",
       "mode": 420
     },
     {
