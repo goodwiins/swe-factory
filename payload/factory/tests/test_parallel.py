@@ -4869,6 +4869,72 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
         assert report["review_revision"] == expected.get(scenario, "unrecorded")
 
 
+def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, monkeypatch):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    log = key.with_name("attempt-metrics.jsonl")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    job = make_job(jobs, "private-job-value", request="Private Linear title", branch="private-branch",
+                   worktree="/Users/private/worktree", lease_generation=1)
+    first, second = "a" * 40, "b" * 40
+    F.timing_event("eligible", job, admitted_from=0, at=100)
+    F.timing_event("claimed", job, admitted_from=0, at=105)
+    F.timing_event("build-completed", job, head_sha=first, at=110)
+    F.timing_event("build-completed", job, head_sha=first, at=111)
+    F.timing_event("owner-escalated", job, at=112)
+    # The first build has no CI sample. A handover takes the next generation.
+    job["lease_generation"] = 3
+    F.timing_event("eligible", job, admitted_from=2, at=120)
+    F.timing_event("claimed", job, admitted_from=2, at=129)
+    F.timing_event("build-completed", job, head_sha=second, at=135)
+    job["lease_generation"] = 4  # parking the PR clears the lease
+    F.timing_event("ci-completed", job, head_sha=second, at=145)
+    with log.open("a") as stream:
+        stream.write('{"kind":"eligible","at":17}\n')
+
+    report = F.timing_stats()
+    assert report["duplicates"] == 1 and report["bad"] == 1
+    group, = report["groups"]
+    assert (group["claimed_jobs"], group["attempts"], group["retries"], group["escalations"]) == (1, 2, 1, 1)
+    assert group["owner_intervention_rate"] == 1
+    assert group["eligible_to_claim"] == {
+        "complete": 2, "incomplete": 0, "p50_seconds": 5, "p90_seconds": 9}
+    assert group["claimed_to_build"] == {
+        "complete": 2, "incomplete": 0, "p50_seconds": 5, "p90_seconds": 6}
+    assert group["build_to_ci_observed"] == {
+        "complete": 1, "incomplete": 1, "p50_seconds": 10, "p90_seconds": 10}
+    content = log.read_text()
+    assert not any(raw in content for raw in (job["id"], job["branch"], job["worktree"], job["request"], first, second))
+    assert log.stat().st_mode & 0o777 == 0o600
+
+    monkeypatch.setattr(F, "host", lambda: "different-private-clock")
+    F.timing_event("eligible", job, admitted_from=4, at=150)
+    groups = F.timing_stats()["groups"]
+    other, = [r for r in groups if r["clock"] != group["clock"]]
+    assert other["eligible_to_claim"] == {"complete": 0, "incomplete": 1}
+    assert "different-private-clock" not in log.read_text()
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    previous = log.read_bytes()
+    F.timing_event("claimed", job, admitted_from=4, at=151)
+    assert log.read_bytes() == previous
+
+
+def test_attempt_metrics_claim_logs_confirmed_new_writer_once(jobs, monkeypatch):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    set_par_mode(ON)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "writer-a")
+    make_job(jobs, "waiting", lease_generation=1)
+    monkeypatch.setattr(F, "admit", lambda *args, **kwargs: (True, ""))
+    F.cmd_claim("waiting")
+    F.cmd_claim("waiting")
+    rows, bad = F.timing_rows()
+    assert bad == 0 and [row["kind"] for row in rows] == ["eligible", "claimed"]
+    assert rows[0]["admission"] == rows[1]["admission"]
+    assert F.STORE.docs["waiting"]["lease_generation"] == 2
+
+
 def test_ci_refresh_queue_and_busy_rules(jobs, monkeypatch, capsys):
     """V12: an older approved PR held for running or unknown CI does not go
     first (only stale CI is re-tested). V13: a refresh on a job that is no

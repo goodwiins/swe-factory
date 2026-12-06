@@ -211,7 +211,7 @@ Commands:
                                   and says why in `limits_error`
   evidence <pr-number>            may the merge loop count factory reviews as
                                   review evidence?
-  ci-report <pr-number>           report revision-bound CircleCI evidence for the PR
+  ci-report <pr-number> [--record-timing]  report revision-bound CircleCI evidence for the PR
                                   ci-stale mode shadow: also logs whether the
                                   PR's CI saw today's develop. Mode on: `EVIDENCE:
                                   NONE stale CI`, `CI running` or `CI freshness
@@ -292,6 +292,7 @@ import difflib
 import errno
 import fcntl
 import hashlib
+import hmac
 import json
 import mimetypes
 import math
@@ -844,6 +845,84 @@ def par_log(kind: str, **row) -> None:
             return
         log_row(PAR_LOG, mode, kind, row)
     except Exception:
+        pass
+
+
+TIMING_EVENTS = {"eligible", "claimed", "build-completed", "ci-completed", "owner-escalated"}
+TIMING_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def timing_key() -> bytes | None:
+    """The local key enables the collection pilot on an opted-in Mac."""
+    try:
+        fd = os.open(PAR_LOG.with_name("attempt-metrics.key"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return None
+            key = stream.read(33)
+        return key if len(key) == 32 else None
+    except OSError:
+        return None
+
+
+def timing_id(key: bytes, *parts) -> str:
+    return hmac.new(key, json.dumps(parts, separators=(",", ":")).encode(), hashlib.sha256).hexdigest()
+
+
+def timing_event(event: str, job: dict, *, admitted_from: int | None = None,
+                 head_sha: str | None = None, at: float | None = None) -> None:
+    """Append only pseudonymous timestamps and transition identifiers."""
+    if READ_ONLY or event not in TIMING_EVENTS:
+        return
+    key = timing_key()
+    generation = job.get("lease_generation")
+    repo = job_repo(job)
+    if (not key or not isinstance(repo, str) or not PROFILE_NAME.fullmatch(repo)
+            or not isinstance(job.get("id"), str)):
+        return
+    if event == "eligible" and not draft_recovery_enabled(job):
+        return
+    if event != "eligible" and (type(generation) is not int or generation < 1):
+        return
+    opaque_job = timing_id(key, "job", repo, job["id"])
+    row = {"kind": event, "repo": repo, "job": opaque_job, "host": timing_id(key, "host", host()),
+           "at": time.time() if at is None else at}
+    if admitted_from is not None:
+        row["admission"] = timing_id(key, "admission", opaque_job, admitted_from)
+    if event in {"build-completed", "ci-completed"}:
+        if not head_sha or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+            return
+        row["revision"] = timing_id(key, "revision", opaque_job, head_sha)
+    if event == "ci-completed":
+        # Saving a parked PR clears the writer lease. Recover the originating
+        # attempt from this Mac's build event on the exact observed revision.
+        rows, _ = timing_rows()
+        builds = [r for r in rows if r.get("kind") == "build-completed" and
+                  r.get("revision") == row["revision"] and r.get("host") == row["host"]]
+        if not builds:
+            return
+        attempt = builds[-1].get("attempt")
+        if not isinstance(attempt, str) or not TIMING_ID.fullmatch(attempt):
+            return
+        row["attempt"] = attempt
+    elif event != "eligible":
+        row["attempt"] = timing_id(key, "attempt", opaque_job, generation)
+    episode = row.get("attempt") or row.get("admission")
+    if not episode:
+        return
+    row["event_id"] = timing_id(key, "event", opaque_job, episode, event, row.get("revision"))
+    try:
+        data = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+        path = PAR_LOG.with_name("attempt-metrics.jsonl")
+        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+                os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
         pass
 
 
@@ -2371,6 +2450,8 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
     if fence:
         data["lease_generation"] = doc["lease_generation"]
     write_local(data)
+    if fence and new_writer and (data.get("lease") or {}).get("session") not in (None, "handoff"):
+        timing_event("claimed", data, admitted_from=generation)
 
 
 def all_jobs() -> list[dict]:
@@ -2670,6 +2751,7 @@ def cmd_claim(job: str) -> None:
                 ok, why = admit(d, all_jobs(), False, slots, session_id())
                 if not ok:
                     die(f"no room to drive {job} now: {why}", 3)
+                timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
             take_lease(d, acquire=True)
             save(d)
         print(json.dumps({"id": job, "lease": lease_state(d)}))
@@ -2842,6 +2924,7 @@ def _active_on(k: int) -> None:
                 deferred.append({"id": d["id"], "why": why})
                 continue
             d = load(d["id"])
+            timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
             take_lease(d, acquire=True)
             save(d)
             print(json.dumps({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
@@ -2976,6 +3059,7 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             f"{d['id']} ({d['phase']}, lease {lease_state(d)})" for d in busy)
             + ". Resume or finish them first, or pass --parallel only when the user "
             "asked for a second job at the same time.", 1)
+    eligible_at = time.time()
     if linear:
         dup = [d for d in jobs if d.get("linear") == linear and d.get("phase") not in DONE]
         if dup:
@@ -3035,6 +3119,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         data["registered_at"] = time.time()
         save(data)
         rival = init_rival(data)
+        if not rival:
+            timing_event("eligible", data, admitted_from=0, at=eligible_at)
     except BaseException:
         # Nothing of a job that never reached Linear may stay behind: a
         # leftover branch made `claimable` call the issue taken forever. A job
@@ -4454,6 +4540,7 @@ def cmd_wake(job: str) -> None:
             ok, why = not busy, (f"{busy[0]['id']} is active on this Mac" if busy else "")
         if not ok:
             die(f"no room to drive {job} now: {why}", 3)
+        timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
         ensure_worktree(d)
         wt = job_worktree(d)
         ahead = git("rev-list", "--count", f"{BASE}..HEAD", cwd=wt, check=False)
@@ -5506,6 +5593,10 @@ def cmd_slot(argv: list[str]) -> None:
         sys.exit(1)
     jobs = all_jobs()
     ans = slot_answer(jobs, slots)
+    wakeable = set(ans["wake"])
+    for d in jobs:
+        if d["id"] in wakeable:
+            timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
     for v in ans["_invariant"]:
         par_log("invariant", job=v["jobs"][0], on=v["jobs"][1], why=v["why"], paths=v["paths"])
     par_sample("slot", answer=ans, k=k)
@@ -13199,11 +13290,13 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     git("commit", "--quiet", "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")
-    print(f"COMMITTED {head(d)} {msg}")
+    committed = head(d)
+    print(f"COMMITTED {committed} {msg}")
     print(git("show", "--stat", "--format=", "HEAD", cwd=wt))
     par_after_commit(d, wt)
     if spec_sha:
         save_commit_checkpoint(d, wt, spec_sha, tested_tree)
+    timing_event("build-completed", d, head_sha=committed)
 
 
 def remote_head(d: dict) -> str | None:
@@ -13815,7 +13908,9 @@ def cmd_escalate(job: str, kind: str) -> None:
                       and len(grant["uses"]) < grant["rounds"]
                       and rework_spec(job)[0] == grant["spec_sha"]):
         grant["invalidated_at"] = stamp()
+    escalated_attempt = d.copy()
     save(d)
+    timing_event("owner-escalated", escalated_attempt)
     print(json.dumps({"id": job, "phase": "escalated", "kind": kind,
                       "stage": d["escalated_stage"]}))
 
@@ -14395,6 +14490,8 @@ def cmd_stats() -> None:
         out["ci_stale"] = ci_stats()             # ci-stale mode off prints no such key
     if par_mode()[0] != "off":
         out["parallel"] = par_stats(jobs_seen)   # mode off prints no such key (goal 3)
+    if timing_key() or PAR_LOG.with_name("attempt-metrics.jsonl").is_file():
+        out["attempt_metrics"] = timing_stats()
     print(json.dumps(out, indent=2))
 
 
@@ -14410,12 +14507,12 @@ PAR_NOT_MEASURED = ("related-tests timeouts", "verifier numbers alone against be
                     "exit 5 beside against alone")
 
 
-def par_log_rows() -> tuple[list[dict], int]:
+def par_log_rows(path: Path | None = None) -> tuple[list[dict], int]:
     """The rows of parallel-log.jsonl, and the number of lines that are not
     a JSON object with a string `kind` and a `job` that is a string or
     absent or null."""
     try:
-        text = PAR_LOG.read_text(errors="replace")
+        text = (path or PAR_LOG).read_text(errors="replace")
     except OSError:
         return [], 0
     rows, bad = [], 0
@@ -14433,6 +14530,81 @@ def par_log_rows() -> tuple[list[dict], int]:
         else:
             bad += 1
     return rows, bad
+
+
+def timing_rows() -> tuple[list[dict], int]:
+    path = PAR_LOG.with_name("attempt-metrics.jsonl")
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return [], 0
+    except OSError:
+        return [], 0
+    return par_log_rows(path)
+
+
+def timing_stats() -> dict:
+    rows, bad = timing_rows()
+    # Scope every comparison to the repository and the same local clock.
+    groups: dict[tuple[str, str], dict[str, dict]] = {}
+    duplicates = 0
+    for row in rows:
+        kind = row["kind"]
+        ids = ["event_id", "job", "host"]
+        if kind in {"eligible", "claimed"}:
+            ids.append("admission")
+        if kind != "eligible":
+            ids.append("attempt")
+        if kind in {"build-completed", "ci-completed"}:
+            ids.append("revision")
+        when = row.get("at")
+        repo = row.get("repo")
+        if (kind not in TIMING_EVENTS or not isinstance(repo, str) or not PROFILE_NAME.fullmatch(repo)
+                or type(when) not in (int, float) or not 0 < when < 1e12
+                or not all(isinstance(row.get(k), str) and TIMING_ID.fullmatch(row[k]) for k in ids)):
+            bad += 1
+            continue
+        events = groups.setdefault((repo, row["host"]), {})
+        previous = events.get(row["event_id"])
+        if previous:
+            duplicates += 1
+        if not previous or when < previous["at"]:
+            events[row["event_id"]] = row
+
+    def intervals(first: dict, last: dict) -> dict:
+        elapsed = [last[key] - first[key] for key in first.keys() & last.keys() if last[key] >= first[key]]
+        summary = {"complete": len(elapsed), "incomplete": len(first.keys() | last.keys()) - len(elapsed)}
+        values = sorted(elapsed)
+        if values:
+            for name, fraction in (("p50_seconds", 0.5), ("p90_seconds", 0.9)):
+                summary[name] = round(values[math.ceil(fraction * len(values)) - 1], 2)
+        return summary
+
+    reports = []
+    for (repo, clock), events in sorted(groups.items()):
+        by_kind: dict[str, list[dict]] = {kind: [] for kind in TIMING_EVENTS}
+        for row in sorted(events.values(), key=lambda r: r["at"]):
+            by_kind[row["kind"]].append(row)
+        eligible = {r["admission"]: r["at"] for r in by_kind["eligible"]}
+        claims = by_kind["claimed"]
+        admitted = {r["admission"]: r["at"] for r in claims}
+        attempts = {r["attempt"]: r["at"] for r in claims}
+        built: dict[str, float] = {}
+        revisions = {}
+        for row in by_kind["build-completed"]:
+            built.setdefault(row["attempt"], row["at"])
+            revisions[(row["attempt"], row["revision"])] = row["at"]
+        ci = {(r["attempt"], r["revision"]): r["at"] for r in by_kind["ci-completed"]}
+        jobs = {r["job"] for r in claims}
+        escalated = {r["job"] for r in by_kind["owner-escalated"]}
+        reports.append({"repository": repo, "clock": clock, "claimed_jobs": len(jobs),
+                        "attempts": len(attempts), "retries": len(attempts) - len(jobs),
+                        "escalations": len(by_kind["owner-escalated"]),
+                        "owner_intervention_rate": _rate(len(jobs & escalated), len(jobs)),
+                        "eligible_to_claim": intervals(eligible, admitted),
+                        "claimed_to_build": intervals(attempts, built),
+                        "build_to_ci_observed": intervals(revisions, ci)})
+    return {"duplicates": duplicates, "bad": bad, "groups": reports}
 
 
 def _rate(k: int, n: int) -> float | None:
@@ -15703,12 +15875,8 @@ CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB}
 WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(?:\?[^#]*)?")
 
 
-def circleci_review_revision(pr: str, branch: str, head_sha: str, base_sha: str) -> str:
+def circleci_review_revision(job: dict, branch: str, head_sha: str, base_sha: str) -> str:
     """Report whether recorded approval evidence belongs to this PR revision."""
-    jobs = [job for job in all_jobs() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
-    if len(jobs) != 1:
-        return "unrecorded"
-    job = jobs[0]
     decision = job.get("decision") or {}
     if decision.get("verdict") != "APPROVE" or not decision.get("head"):
         return "unrecorded"
@@ -15718,7 +15886,7 @@ def circleci_review_revision(pr: str, branch: str, head_sha: str, base_sha: str)
     return "matched"
 
 
-def circleci_report(pr: str, app_id: int) -> dict:
+def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dict:
     """Report evidence separately from Factory review approvals."""
     out = {"verdict": "unknown", "repository": GH_REPO, "pr": pr}
     deadline = CI_CLOCK() + CI_CHECK_BUDGET
@@ -15809,8 +15977,12 @@ def circleci_report(pr: str, app_id: int) -> dict:
                 or current["head"]["ref"] != src["ref"] or current["base"]["sha"] != base_sha
                 or current["base"]["ref"] != BASE_BRANCH):
             return {**out, "verdict": "stale", "why": "the PR target or head changed during the lookup"}
+        jobs = [job for job in all_jobs() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
+        job = jobs[0] if len(jobs) == 1 else {}
+        if record_timing and job.get("branch") == src["ref"]:
+            timing_event("ci-completed", job, head_sha=head_sha)
         return {**out, "verdict": "fresh", "tree_sha": tree, "macos_required": artifact["macos_required"],
-                "review_revision": circleci_review_revision(pr, src["ref"], head_sha, base_sha),
+                "review_revision": circleci_review_revision(job, src["ref"], head_sha, base_sha),
                 "why": "CircleCI tested this tree on the current PR base"}
     except ValueError as exc:
         return {**out, "why": str(exc)}
@@ -15818,13 +15990,15 @@ def circleci_report(pr: str, app_id: int) -> dict:
         return {**out, "why": "the CI providers returned incomplete evidence"}
 
 
-def cmd_ci_report(pr: str) -> None:
-    if not re.fullmatch(r"[1-9][0-9]*", pr):
-        die("usage: ci-report <pr-number>", 2)
+def cmd_ci_report(pr: str, argv: list[str]) -> None:
+    if not re.fullmatch(r"[1-9][0-9]*", pr) or argv not in ([], ["--record-timing"]):
+        die("usage: ci-report <pr-number> [--record-timing]", 2)
+    if argv and READ_ONLY:
+        die("--record-timing needs permission to write the local metrics log", 2)
     app_id = read_profile(REPO_NAME).get("circleci_checks_app_id")
     if app_id is None:
         die("this repository profile has no CircleCI Checks App", 2)
-    print(json.dumps(circleci_report(pr, app_id), indent=2))
+    print(json.dumps(circleci_report(pr, app_id, record_timing=bool(argv)), indent=2))
 
 
 def ci_evidence_line(pr: str, fr: dict) -> str:
@@ -15846,6 +16020,8 @@ def ci_check(job: dict, pr: str, head: str) -> None:
     if mode == "off":
         return
     fr = ci_freshness(pr, head)
+    if fr["run_status"] == "completed" and fr["verdict"] in {"fresh", "stale"}:
+        timing_event("ci-completed", job, head_sha=head)
     row = {k: fr[k] for k in ("verdict", "run_id", "run_created_at", "run_status", "run_conclusion", "n",
                               "counted", "exempt", "capped", "why")}
     if mode == "shadow":
@@ -18305,7 +18481,7 @@ def dispatch(a: list) -> None:
     elif c == "gc": cmd_gc("--apply" in rest)
     elif c == "budget": cmd_budget()
     elif c == "evidence" and rest: cmd_evidence(rest[0])
-    elif c == "ci-report" and len(rest) == 1: cmd_ci_report(rest[0])
+    elif c == "ci-report" and rest: cmd_ci_report(rest[0], rest[1:])
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])

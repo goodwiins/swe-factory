@@ -1561,6 +1561,32 @@ The `## Files` section in a spec does no harm to the old flow.
 
 ## 10. Rollout
 
+### Local attempt timing pilot
+
+Enable the pilot on the job's home Mac after opting the repository into draft
+recovery. The recovery code supplies persisted writer generations. On that Mac,
+create the local key once using a private shell.
+
+```sh
+(umask 077; set -C; openssl rand 32 > "$HOME/.claude/factory/attempt-metrics.key")
+```
+
+`F --read-only stats` reports `attempt_metrics` by repository and local clock.
+It pairs the first observed eligibility with a confirmed claim, the claim
+with the first completed build for that writer, and each completed build
+revision with the first confirmed CI observation for that revision. Eligibility
+starts when a Factory command first observes it, and CI time includes the delay
+until observation. Missing or out-of-order events count as incomplete.
+For CircleCI, use `F --repo swe-factory ci-report PR --record-timing` from the
+home Mac with artifact read access. GitHub Actions observations come from the
+existing CI freshness check when enabled.
+
+Keep the key and `attempt-metrics.jsonl` on that Mac. The log contains timestamps,
+event names, repository profile keys and keyed identifiers. Export the aggregate
+only. Keep the same key, hosts, repository selection and slot counts for the
+baseline and the follow-up window. Stop collecting by moving the key out of the
+Factory directory. The existing local report remains readable.
+
 ### 10.0 Preconditions and install
 
 Preconditions, from verifier:2665-2666:
