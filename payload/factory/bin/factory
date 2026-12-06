@@ -15706,7 +15706,9 @@ WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(
 def circleci_job(pr: str) -> dict:
     """Read shared approval state without refreshing local job caches."""
     jobs = [job for job in STORE.list() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
-    return jobs[0] if len(jobs) == 1 else {}
+    if len(jobs) > 1:
+        raise StoreError("more than one Factory job is attached to the PR")
+    return jobs[0] if jobs else {}
 
 
 def circleci_review_revision(job: dict, branch: str, head_sha: str, base_sha: str) -> str:
@@ -15800,16 +15802,19 @@ def circleci_report(pr: str, app_id: int) -> dict:
         if len(urls) != 1 or artifacts.get("next_page_token"):
             raise ValueError("the successful job has no unique checkout evidence artifact")
         artifact = circle(urls[0])
-        if (artifact.get("schema") != 1 or artifact.get("repository", "").lower() != GH_REPO.lower()
+        artifact_base = artifact.get("base_sha")
+        if (type(artifact.get("schema")) is not int or artifact["schema"] != 1
+                or artifact.get("repository", "").lower() != GH_REPO.lower()
                 or artifact.get("workflow_id") != workflow or artifact.get("head_sha") != head_sha
                 or artifact.get("base_ref") != BASE_BRANCH or artifact.get("branch") != src["ref"]
-                or str(artifact.get("job_number")) != str(number)):
+                or str(artifact.get("job_number")) != str(number)
+                or not isinstance(artifact_base, str) or not re.fullmatch(r"[0-9a-f]{40}", artifact_base)):
             raise ValueError("checkout evidence does not belong to this PR head and workflow")
-        if artifact.get("base_sha") != base_sha:
-            return {**out, "verdict": "stale", "why": "the PR base moved after CI tested it"}
         tree = github(f"git/commits/{head_sha}")["tree"]["sha"]
         if artifact.get("tree_sha") != tree or type(artifact.get("macos_required")) is not bool:
             raise ValueError("the artifact did not identify the tested tree and macOS requirement")
+        if artifact_base != base_sha:
+            return {**out, "verdict": "stale", "why": "the PR base moved after CI tested it"}
         current = github(f"pulls/{pr}")
         if (current.get("state") != "open" or current["head"]["sha"] != head_sha
                 or current["head"]["ref"] != src["ref"] or current["base"]["sha"] != base_sha
@@ -15826,11 +15831,11 @@ def circleci_report(pr: str, app_id: int) -> dict:
             return {**retry, "why": "the selected CircleCI run changed during the lookup"}
         try:
             review = circleci_review_revision(circleci_job(pr), src["ref"], head_sha, base_sha)
-        except StoreError:
+        except (StoreError, AttributeError, TypeError, ValueError):
             review = "unknown"
         return {**out, "verdict": "fresh", "tree_sha": tree, "macos_required": artifact["macos_required"],
                 "review_revision": review,
-                "why": "CircleCI tested this tree on the current PR base"}
+                "why": "CircleCI checkout evidence matches this PR head and current base"}
     except ValueError as exc:
         return {**out, "why": str(exc)}
     except (AttributeError, KeyError, TypeError, StopIteration):
