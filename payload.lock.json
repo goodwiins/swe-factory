@@ -1,16 +1,16 @@
 {
-  "version": "0.2.14",
+  "version": "0.2.20",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "e4e032947ef4dfea69504c7b6b64015d0383edfde518805b6e981b1c3101acf4",
+      "sha256": "56804dc7bee349d0ac735d052f805c32abd9902221ade6ffe7f07ee554f341df",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-builder.md",
       "dst": ".claude/agents/factory-builder.md",
-      "sha256": "f5c133f2c04a0a8028a572178186e9c37f6f43ef29a69b16cac41cb5c2b33669",
+      "sha256": "4f5fc8590befcda70b26c9540eb4fb11481b5ff56f8a91c31fb8e0b9bcba80ff",
       "mode": 420
     },
     {
@@ -22,19 +22,19 @@
     {
       "src": "payload/agents/factory-reviewer-security.md",
       "dst": ".claude/agents/factory-reviewer-security.md",
-      "sha256": "a21135ce46b27d4e96ac4ae619f4624167c07cd4446daaa90e6832ebf97d3987",
+      "sha256": "ef9f415312f81c1ca35cd33a385e593a38639d8a52505165b1a57f788903a785",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-ui.md",
       "dst": ".claude/agents/factory-reviewer-ui.md",
-      "sha256": "64c2119c7a5ba796de2313a7fe9690dc542806458ef3717ac11c6fd3608681f2",
+      "sha256": "bdf6233b53b29e146bbb0950b5098daf345832d6696cfb117ef437878fc9308e",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-ux.md",
       "dst": ".claude/agents/factory-reviewer-ux.md",
-      "sha256": "0a1aec81b9cea1aaf3f930e474a336bfbe41f3a6b003b038791d0ce79c23517f",
+      "sha256": "7216c5fa657404f47e841b74b9ac9779a1ebda0c7d25200b2b4ffc2b2cc735fd",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "58ab724e31d5ab94ad5a09601f152e669a2aa9770d8c0f8e88988d7164de8821",
+      "sha256": "fa24c59af91dfbfb1f78f6d6964b543daa40bfe5845d44c23eb9956906ac6488",
       "mode": 493
     },
     {
@@ -1012,13 +1012,13 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "104158d7804b4465022ade0660a6cc816f51f742724cec216eeccf481689b613",
+      "sha256": "26d6af85de0fd5efffd10c885fcda80b768f80b8ee1ae6fb7eba36a7b5dcc2b2",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "f4c35da4b3d4b09c60823ff72b2a90953204b7a9da66cb90b6405732cf7ae1ab",
+      "sha256": "6ce981b6217c5d9156f8cc6c1e3e75924a33204857d1ce8ec71d90010987b6b4",
       "mode": 420
     },
     {
@@ -1054,13 +1054,13 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "c0736fbe836ce085f97a44eac45b34bff6994d7da0ad296fe7eb117ee0a5110b",
+      "sha256": "189c29aa763072cb68431350b823822e09d6341c39803c86462a2c4ef30f9c54",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "eecceaf5a913fa2fb79a4286a519333f415b3089f35d64c4b101cc7ed39a3b9c",
+      "sha256": "07068984778fa2022b86142d2bd897066a25aaa07ce64cd3db6549ccfcd34e98",
       "mode": 420
     },
     {
@@ -1312,19 +1312,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "df5d372150819468dc389ca4a1cbe9c86c0f710be1f24bd9ab4442c091ac67e5",
+      "sha256": "d223240df006fa6ec14a26b535b31f479a0aac86b71a54d1a6f60fe5f8665c62",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "000db4835c5528faf052953392341dbb058ac3f90d3ee58d191749df11a85d21",
+      "sha256": "1cd3abc7de419b3ae7462abc1de50348f0140dcb3598010e8eb85e389e3e5e48",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "0dd51515b195ca7fa009f7ab8f443dc3f9d0ae52a42687bb0ad2c099bcf6539e",
+      "sha256": "be799587236db362c6a5946f62f7f34f7e66302cf08edc8d0fc36f47865b769f",
       "mode": 420
     }
   ],

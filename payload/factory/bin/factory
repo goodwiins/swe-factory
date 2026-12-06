@@ -141,6 +141,10 @@ Commands:
   findings <job> <round>          the round's CHANGES findings as one list,
                                   deduplicated across lenses, each marked new or
                                   with the round that first named its file
+  growth <job>                    JSON: added lines at the round-1 head and now,
+                                  their ratio, the run of xmodel-only CHANGES
+                                  rounds, and rebuild (true: rebuild narrow
+                                  from base instead of another rework round)
   commit <job> [-m MSG]           commit the builder's changes (MSG defaults to
                                   build.md line 2 COMMIT:)
   preflight <job>                 pre-push privacy + conflict gate
@@ -164,7 +168,10 @@ Commands:
                                   plus verify when the gate needs it),
                                   pr (once), screenshots=<count>,
                                   verify_shots=<count>, hold (a session
-                                  clears only its own) and model_<role>; every
+                                  clears only its own), model_<role> and
+                                  rebuild=yes (only with phase=abandoned: the
+                                  job was abandoned for a narrow rebuild, so
+                                  `claimable` lists its issue free); every
                                   other key and every `waived` value is the
                                   owner's, from their own terminal (the owner
                                   may also clear pr_review_changes=null; the
@@ -1153,7 +1160,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile", "findings", "who", "waiting")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -6019,7 +6026,7 @@ def cap_repair(d: dict, rnd: str, rows: list, worst: int, dispute: object, curre
     folder = JOBS / job
     path = folder / "decision.md"
     verdict = path.read_text() if path.is_file() else ""
-    lines = verdict.splitlines()
+    lines = [x.strip() for x in verdict.splitlines()]
     if lines[:2] != ["ESCALATE", "KIND: DEFECT"] or not section(verdict, "For the human"):
         repair_refused("the approver must confirm an ESCALATE / KIND: DEFECT")
     if decision_head(lines) != current:
@@ -6084,6 +6091,57 @@ def cap_repair(d: dict, rnd: str, rows: list, worst: int, dispute: object, curre
     print(json.dumps({"action": "repair", "max_rounds": n + 1, "remaining": remaining - 1}))
 
 
+# Scope growth (GOO-856): a job whose change kept growing across review rounds
+# while only the cross-model lens asked for more is rebuilt narrow, not reworked.
+GROWTH_RATIO = 3
+GROWTH_MIN_LINES = 300
+XMODEL_ONLY_STREAK = 3
+
+
+def added_lines(base: str, tip: str, cwd: Path) -> int | None:
+    """Lines added from base to tip (`git diff --numstat base...tip`), binary
+    rows and payload.lock.json left out. None when git cannot tell."""
+    if not base or not tip or not cwd.is_dir():
+        return None
+    out = git("diff", "--no-ext-diff", "--no-textconv", "--numstat", f"{base}...{tip}", cwd=cwd, check=False)
+    if not out:
+        return None
+    rows = [line.split("\t", 2) for line in out.splitlines()]
+    return sum(int(r[0]) for r in rows
+               if len(r) == 3 and r[0].isdigit() and Path(r[2]).name != "payload.lock.json")
+
+
+def growth(d: dict, current: str | None = None) -> dict:
+    """How far the change grew since round 1, and how many of the latest
+    recorded rounds only the cross-model lens asked for changes (`F growth`)."""
+    wt = d.get("worktree")
+    cwd = Path(wt) if wt and Path(wt).is_dir() else REPO
+    verdicts = d.get("verdicts") or {}
+    first_row = next(iter((verdicts.get("1") or {}).values()), None) or {}
+    first = added_lines(first_row.get("base") or "", first_row.get("head") or "", cwd)
+    if current is None and cwd.is_dir():
+        current = git("rev-parse", "--verify", "-q", d.get("branch") or "HEAD",
+                       cwd=cwd, check=False)
+    now = added_lines(d.get("base_sha") or "", current or "", cwd)
+    ratio = round(now / first, 2) if first and now is not None else None
+    streak = 0
+    for rnd in sorted((r for r in verdicts if r.isdigit()), key=int, reverse=True):
+        row = {lens: (v or {}).get("verdict") for lens, v in (verdicts[rnd] or {}).items()}
+        if row.get("xmodel") != "CHANGES" or any(
+                v != "PASS" for lens, v in row.items() if lens != "xmodel"):
+            break
+        streak += 1
+    rebuild = bool(ratio is not None and ratio >= GROWTH_RATIO and now >= GROWTH_MIN_LINES
+                   or streak >= XMODEL_ONLY_STREAK)
+    return {"first_added": first, "now_added": now, "ratio": ratio,
+            "xmodel_only_streak": streak, "rebuild": rebuild}
+
+
+def cmd_growth(job: str) -> None:
+    """Print growth() for the job as one JSON object."""
+    print(json.dumps(growth(load(job))))
+
+
 def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     """At the round cap with CHANGES (owner decision 2026-11-29, policy.md
     "Rules the owner delegated"): what happens instead of a DEFECT park.
@@ -6097,7 +6155,9 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
       exit 0 {"action": "adjudicate"}: an active grant might cover this round's
         ordinary code review findings. The approver judges before any round
         is granted. No dissent or publication exception is recorded.
-      exit 1 {"action": "escalate"}: neither; escalate as before.
+      exit 1 {"action": "escalate"}: neither; escalate as before. Also first,
+        before extend or dissent, when growth() says rebuild (GOO-856).
+      Every JSON object carries "growth" (see growth()).
       exit 2: not at the cap, or the round is not plain CHANGES (run F
         verdicts and follow its row)."""
     if not rnd.isdigit():
@@ -6129,7 +6189,17 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     placed = [f["file"] for f in round_findings(job, n, changes) or [] if f["file"]]
     seen = {Path(p).name for p in earlier_files(job, n)}
     diverging = bool(placed) and n > 1 and not ({Path(p).name for p in placed} & seen)
+    grown = growth(d, current)
     take_lease(d)
+    if grown["rebuild"]:
+        # GOO-856: more rounds only add machinery the spec never asked for.
+        size = (f"scope grew {grown['ratio']}x since round 1 ({grown['first_added']} → "
+                f"{grown['now_added']} added lines)" if grown["ratio"] is not None
+                else "round-1 size unknown")
+        why = (f"{size}; xmodel-only rounds: "
+               f"{grown['xmodel_only_streak']}: rebuild narrow from base")
+        print(json.dumps({"action": "escalate", "why": why, "changes": changes, "growth": grown}))
+        sys.exit(1)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
     # `## Findings`) never reads as a fall.
     after_repair = authorized_repair_round(d)
@@ -6140,7 +6210,7 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
         d["max_rounds"] = cap + 1
         save(d)
         print(json.dumps({"action": "extend", "max_rounds": cap + 1,
-                          "findings": {"previous": prev, "now": now}}))
+                          "findings": {"previous": prev, "now": now}, "growth": grown}))
         return
     if changes == ["xmodel"]:
         if not held:  # a second F cap on the same head keeps the first record
@@ -6148,11 +6218,12 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
                 "head": current, "findings": count_findings(job, n, changes), "at": stamp()}
             save(d)
         print(json.dumps({"action": "dissent", "round": n,
-                          "findings": d["xmodel_dissent"][str(n)].get("findings")}))
+                          "findings": d["xmodel_dissent"][str(n)].get("findings"),
+                          "growth": grown}))
         return
     grant = active_repair_grant(d)
     if (grant and grant["rounds"] > len(grant["uses"]) and dispute is None and repair_lenses(rows)):
-        print(json.dumps({"action": "adjudicate", "round": n}))
+        print(json.dumps({"action": "adjudicate", "round": n, "growth": grown}))
         return
     why = ("an authorized repair came back with other open review findings" if after_repair else
            "the one extra round is used" if d.get("cap_extended") else
@@ -6160,7 +6231,7 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
            f"({', '.join(sorted(set(placed)))})" if diverging else
            f"the findings did not fall ({prev} then {now})" if prev is not None else
            "no earlier round to compare")
-    print(json.dumps({"action": "escalate", "why": why, "changes": changes}))
+    print(json.dumps({"action": "escalate", "why": why, "changes": changes, "growth": grown}))
     sys.exit(1)
 
 
@@ -13257,7 +13328,7 @@ OWNER_KEYS = ("kind", "escalated_stage", "escalated_at", "asked_at", "max_rounds
 WAIVABLE = ("pr_review", "screenshots", "verify_ok")
 # The only keys a session sets (every `set` in the skills), each checked in
 # session_set_problem. Everything else is the owner's, from their terminal.
-SESSION_KEYS = ("phase", "round", "pr", "screenshots", "hold", "verify_shots")
+SESSION_KEYS = ("phase", "round", "pr", "screenshots", "hold", "verify_shots", "rebuild")
 MODEL_KEY = re.compile(r"model_[a-z]+")
 PHASES = ACTIVE + PARKED + DONE
 
@@ -13293,6 +13364,10 @@ def session_set_problem(d: dict, k: str, v: str) -> str | None:
     if k == "verify_shots":
         return (None if v.isascii() and v.isdigit()
                 else "verify_shots takes the number of states posted")
+    if k == "rebuild":
+        # GOO-856: the owner picked "Rebuild narrow"; cmd_set also requires
+        # phase=abandoned in the same call.
+        return None if v == "yes" else "rebuild takes only `yes`: rebuild=yes goes with phase=abandoned"
     # hold: a session sets a hold, and changes or clears only a hold a
     # session set. A hold without hold_by is the owner's.
     if d.get("hold") and d.get("hold_by") != "session":
@@ -13347,6 +13422,14 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             updates[k] = list(dict.fromkeys(ids)) if ids else None
         elif k == "verify_ok" and v not in ("waived", "null"):
             die("verify_ok takes `waived` (the owner's waiver for the PR head) or `null`")
+        elif k == "rebuild":
+            # GOO-856: the job was abandoned for a narrow rebuild, so `claimable`
+            # offers its issue again. Session and owner alike; the phase=abandoned
+            # in the same call is checked after the loop.
+            why = session_set_problem(d, k, v)
+            if why:
+                die(why, 1)
+            updates[k] = True
         elif v == "waived" or (k == "pr_review" and v != "null"):
             # A waiver covers the PR head it was given for: new commits need a
             # new review and new screenshots.
@@ -13367,6 +13450,8 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             if k == "hold":
                 updates["hold_by"] = None if v == "null" else ("owner" if owner else "session")
     after = updates.get("phase", before)
+    if updates.get("rebuild") and after != "abandoned":
+        die("rebuild=yes goes with phase=abandoned", 1)
     if before not in ACTIVE and after in ACTIVE:
         die(f"job is {before}; use `reopen {job} --to {after}` to send it back", 1)
     if before == "escalated" and after not in ("escalated", *DONE) and not owner:
@@ -14909,10 +14994,17 @@ def cmd_gc(apply: bool) -> None:
 DAILY_CAP = None  # owner removed the daily job cap 2026-11-24
 
 
+def rebuilt(d: dict) -> bool:
+    """A job abandoned for a narrow rebuild: `F set <job> phase=abandoned
+    rebuild=yes` (GOO-856). Its issue is free for a fresh job from base."""
+    return d.get("phase") == "abandoned" and bool(d.get("rebuild"))
+
+
 def cmd_claimable(issues: list[str]) -> None:
     """Git-side claim check. Linear-side checks (blockers, state, labels) are
     the orchestrator's job. An issue is free only if no factory job ever
-    touched it, no local branch or worktree names it, and no PR mentions it.
+    touched it, no local branch or worktree names it, and no PR mentions it
+    (the PR of a job abandoned for a narrow rebuild does not count).
     An issue whose job is escalated is resumable: it reappears in the backlog
     only after the owner answered and removed the `factory-escalated` label."""
     jobs = all_jobs()
@@ -14926,11 +15018,20 @@ def cmd_claimable(issues: list[str]) -> None:
     else:
         # A failed fetch would hide a branch the other Mac pushed: never "free".
         git("fetch", "origin", "--quiet", check=False, net=True)
-    ids = {d["id"].lower() for d in jobs}
+    # A job abandoned for a narrow rebuild (GOO-856) keeps its branch until the
+    # owner deletes it, and its worktree until `gc`: neither claims the issue.
+    ids = {d["id"].lower() for d in jobs if not rebuilt(d)}
+    # Nor does the PR such a job opened: `prs_naming` searches every state, and
+    # the old PR still names the issue. The owner closes or leaves it; the fresh
+    # job's PR is a different number.
+    rebuilt_prs: dict[str, set[int]] = {}
+    for d in jobs:
+        if rebuilt(d) and str(d.get("pr") or "").isdigit():
+            rebuilt_prs.setdefault(d.get("linear"), set()).add(int(d["pr"]))
 
     def orphan(text: str, pattern: str) -> bool:
-        """A factory branch (or its worktree) with no job: a failed `init`
-        left it. It claims nothing."""
+        """A factory branch (or its worktree) with no job, or only the job
+        abandoned for a rebuild: a failed `init` left it. It claims nothing."""
         m = re.search(pattern, text.strip())
         return bool(m) and m.group(1) not in ids
 
@@ -14945,8 +15046,11 @@ def cmd_claimable(issues: list[str]) -> None:
         key = iss.lower()
         why = None
         # A job init abandoned on its own failure never took the issue: the
-        # next pass may init it again.
-        mine = [d for d in jobs if d.get("linear") == iss and d.get("abandoned_by") != "init"]
+        # next pass may init it again. Nor did a job abandoned for a narrow
+        # rebuild (`F set <job> phase=abandoned rebuild=yes`, GOO-856): the
+        # owner chose a fresh job from base.
+        mine = [d for d in jobs if d.get("linear") == iss and d.get("abandoned_by") != "init"
+                and not rebuilt(d)]
         if mine:
             # The unfinished job speaks for the issue; an abandoned duplicate
             # (see init) never hides it.
@@ -14974,8 +15078,11 @@ def cmd_claimable(issues: list[str]) -> None:
             prs = prs_naming(iss)
             if prs is None:
                 why = "gh failed; treat as taken"
-            elif prs:
-                why = f"PR #{prs[0]} exists"
+            else:
+                # A rebuilt job's own PR does not hold the issue; any other does.
+                prs = [n for n in prs if n not in rebuilt_prs.get(iss, ())]
+                if prs:
+                    why = f"PR #{prs[0]} exists"
         if why:
             res["taken"][iss] = why
         else:
@@ -17669,7 +17776,7 @@ def cmd_doctor() -> None:
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
-    "head", "diffbase", "xreview", "verdicts", "findings", "cap", "authorize-rework", "commit", "preflight", "push",
+    "head", "diffbase", "xreview", "verdicts", "findings", "growth", "cap", "authorize-rework", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
     "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
@@ -17756,6 +17863,7 @@ def dispatch(a: list) -> None:
     elif c == "cap" and len(rest) == 3 and rest[2] == "--repair": cmd_cap(rest[0], rest[1], repair=True)
     elif c == "authorize-rework" and len(rest) == 2: cmd_authorize_rework(*rest)
     elif c == "findings" and len(rest) == 2: cmd_findings(*rest)
+    elif c == "growth" and len(rest) == 1: cmd_growth(rest[0])
     elif c == "commit" and rest: cmd_commit(rest[0], rest[1:])
     elif c == "preflight" and rest: cmd_preflight(rest[0])
     elif c == "push" and rest: cmd_push(rest[0])

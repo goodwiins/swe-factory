@@ -7,6 +7,10 @@ Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -
 """
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+
 import pytest
 
 from test_factory import BIN, F, doc_path
@@ -91,7 +95,7 @@ def test_skill_text_contract():
     assert "In parallel mode `on` only `F init`, `F active`, `F claim` and `F wake` take a lease" in rules
     step1 = part(sf, "### 1. Create the job", "### 2. Spec")
     assert "While parallel mode is `on`, `--parallel` has no effect" in step1 and "`INIT: REFUSED <reason>`" in step1
-    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
     assert "| 0 | no decision needed | `F files <id>` (below), then step 3 |" in s2b
     assert "~/.claude/factory/bin/factory files <id>" in s2b
     for row in ("`F set <id> phase=build round=1`, step 3", "the helper parked the job as waiting",
@@ -146,7 +150,7 @@ def test_skill_text_contract():
             "(`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in `F show <job>`. Skip such "
             "entries: they are not a failed check, never stop the loop") in ml
     assert "When the same PR reads unknown on 3 ticks in a row, report it once" in ml
-    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
     assert ("The exit code decides, never the printed JSON. In parallel mode `shadow` the JSON can list "
             "`problems`, hard `relations` or `\"lock_busy\": true` with exit 0") in s2b
     assert "With the mode `off` it prints `{\"mode\": \"off\"}` and exits 0, as before." in s2b
@@ -163,7 +167,7 @@ def test_step_6_text_contract():
     assert ("`F claim` exit 1, 2, 3 (another session took the job, or in mode `on` there is no room to "
             "drive it now), 4, 5 or 6: stop the pass") in auto
     assert "`F reopen` exit 1 (refused): re-add" in auto
-    s2b = part(sf, "### 2b. Owner decisions before building", "## Why")
+    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
     assert "`job <id> has no current claim: run F files <id>`" in s2b
     assert "(`comment` in the JSON, which ends with `To unblock: ...`)" in s2b
     assert "`OVERLAP:` line per job that also holds a file of this commit" in flat(sf)
@@ -197,6 +201,85 @@ def test_m56_text_contract():
     assert "`F verify-env` exits 5 (`lock busy; run again`) and records nothing, never a fatal skip" in spec
     assert "and so does `F set` for any change of a waiting job's phase by a session" in spec
     assert "GitHub counts as down for the rest of the command" in spec
+
+
+def test_required_linear_writes_stop_the_pass():
+    """GOO-843: a required Linear write counts only once confirmed; an
+    unconfirmed one stops the pass with a report that needs no Linear write,
+    and every step whose next action depends on a write names the rule with
+    both halves: go on once confirmed, stop when not."""
+    sf, rv = skill("swe-factory"), skill("swe-review")
+    assert "- **Required Linear writes.**" in sf, "swe-factory has no required-Linear-write rule"
+    assert "**Required Linear writes.**" in rv, "swe-review has no required-Linear-write rule"
+    rules = {"swe-factory": part(sf, "- **Required Linear writes.**", "- A step that fails twice"),
+             "swe-review": part(rv, "**Required Linear writes.**", "**Holds.**")}
+    for name, rule in rules.items():
+        for s in ("counts only once confirmed for the intended issue and write.",
+                  "when the result omits them, read the issue (`get_issue`) and go on only if it carries them.",
+                  "A comment is confirmed by the created comment's ID.",
+                  "An upload is confirmed by a `prepare_file_upload` result with its upload URL, then "
+                  "`F put-upload` exit 0.",
+                  "A Linear MCP error, a denial (including a hook or permission denial of `F put-upload`), "
+                  "a timeout, a missing result or an acknowledgement that names another issue or write is "
+                  "**unconfirmed**: stop the pass there. Take no later step, and keep the job folder and "
+                  "an already-opened draft PR as they are.",
+                  "Print the stopped-pass report in the chat; it never depends on another Linear write:",
+                  "stopped: Linear write unconfirmed. Issue: <GOO-n>. Operation: <the intended write, with "
+                  "its state, label or comment text>. Reason: <one line; no token, signed URL or home "
+                  "path>. Done so far: <the draft PR #<n> <url> already opened, the writes confirmed, or "
+                  "nothing>.`",
+                  "On a later pass, read the issue, its comments and attachments first, and repeat a write "
+                  "only when Linear shows it is absent; never blindly replay a comment, attachment or "
+                  "issue create whose result is unknown."):
+            assert s in rule, (name, s)
+    step1 = part(sf, "### 1. Create the job", "### 2. Spec")
+    assert ("set it to **In Progress** and comment `Factory job <id> started on branch factory/<id>.` Both "
+            "are required Linear writes (Ground rules): go on to step 2 only once the state and the "
+            "comment ID are confirmed; if either is unconfirmed, stop the pass with the stopped-pass "
+            "report.") in step1
+    shots = part(sf, "4. **Screenshots**", "5. Linear: set the issue")
+    gate = ("These are required Linear writes (Ground rules). Only when every sheet has a confirmed "
+            "`prepare_file_upload` result and `F put-upload` exit 0, post the comment; only when that "
+            "comment's ID is confirmed, run the `F set` below. If any of them is unconfirmed, leave "
+            "`screenshots` (or `verify_shots`) unset and stop the pass; the stopped-pass report names "
+            "draft PR #<pr>.")
+    assert (shots.index("`F put-upload <sheet path> <folder>/upload.json`") < shots.index(gate)
+            < shots.index("Then post one Linear comment: `Factory screenshots for #<pr>")
+            < shots.index("Then `F set <id> screenshots=<number of states>`."))
+    assert (shots.index("upload them the same way, under the same confirmation rule, and post one more comment")
+            < shots.index("Then `F set <id> verify_shots=<number of states>`."))
+    done = part(sf, "5. Linear: set the issue", "`F gc` (run by the watchdog)")
+    stop = ("The state, the label and the comment are required Linear writes (Ground rules): go on to step "
+            "6 only once the state, the label and the comment ID are confirmed. If any is unconfirmed, "
+            "stop the pass and give the stopped-pass report, which names draft PR #<n>, instead of step "
+            "6's report.")
+    assert done.index(stop) < done.index("6. Report: `Factory job <id>: draft PR #<n> <url>.")
+    spec_q = " ".join(part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.").split())
+    assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
+            "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
+            "human` section. Once all three are confirmed, when the owner is in this chat, also ask them "
+            "here") in spec_q
+    esc = part(sf, "### 7. Escalate", "#### Owner answers from chat")
+    assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
+            "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
+            "human` section. Once all three are confirmed, for POLICY and DEFECT, when the owner is in "
+            "this chat, also ask them here (below).") in esc
+    sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
+    assert ("The writes of this section run only on the Mac mini: when `cat ~/.config/nous-factory/host` "
+            "does not print `mini`, skip them and go on to section 3. Each is a required Linear write "
+            "(above): go on to the next issue, and then to section 3, only once the state, the label and "
+            "the comment ID are confirmed. If one is unconfirmed, stop the pass with the stopped-pass "
+            "report before any PR maintenance or another issue.") in sync
+    assert "runs on either Mac" not in sync
+    rework = part(rv, "## 3. Open factory PRs: rework", "## 4. Bugs on the base branch")
+    assert ("These are required Linear writes (above): if the label, the state or the comment ID is "
+            "unconfirmed, stop the pass with the stopped-pass report. 4. Once all three are confirmed, "
+            "report it under \"Needs your decision\".") in rework
+    s6 = part(rv, "## 6. Owner answers and screenshots", "## 7. Report what waits")
+    for field, lead in (("screenshots", "These are required Linear writes (above)"), ("verify_shots", "The same rule holds")):
+        assert (f"{lead}: set `{field}` only once every sheet's `prepare_file_upload` result and "
+                f"`F put-upload` exit 0, and then the comment's ID, are confirmed; if any is unconfirmed, "
+                f"leave `{field}` unset and stop the pass with the stopped-pass report.") in s6, field
 
 
 PLAYWRIGHT = ("Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`, with both "
@@ -284,3 +367,191 @@ def test_spec_names_the_watchdog_rules():
     assert "reads the mode by running `F parallel` (20 s timeout), never the mode file itself" in s56
     assert "A failed read (an exit other than 0, bad JSON, the timeout) counts as `off`" in s56
     assert "`factory-2: parallel is <mode>; left alone`" in s56
+
+
+def test_rework_runs_growth_and_leads_with_the_rebuild_option():
+    """GOO-856: every rework round checks scope growth first; a rebuild leads."""
+    rework = part(skill("swe-factory"), "**Rework.**", "If `N >= max_rounds`")
+    assert "factory growth <id>" in rework and "escalate POLICY" in rework
+    assert rework.index("Rebuild narrow: abandon this job") < rework.index('"more rounds"')
+    approver = flat((TREE / "agents" / "factory-approver.md").read_text())
+    assert "factory --read-only growth <job id>" in approver and "Rebuild narrow" in approver
+
+
+def bounded(text: str, start: str, end: str) -> str:
+    """part() for a slice that must exist: part() splits the raw text, so an
+    end marker that wraps over a line break never matches and the slice
+    silently runs to the end of the file. Fail on a missing marker instead."""
+    assert text.count(start) == 1, f"start marker not found once: {start!r}"
+    assert end in text.split(start, 1)[1], f"end marker not found after the start: {end!r}"
+    return part(text, start, end)
+
+
+INIT_REQUEST = "Add a `flag`, keep $(date) literal.\n```py\nprint(1)\n```"
+
+
+def run_gh_guard(tmp_path, command: str) -> str:
+    """The shipped gh-guard's verdict on one Bash call, run as the hook runs
+    it under a throwaway HOME: '' when the call is allowed, else the reason."""
+    (tmp_path / ".claude" / "factory" / "jobs").mkdir(parents=True, exist_ok=True)
+    res = subprocess.run([sys.executable, str(BIN / "gh-guard")],
+                         input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": ""}),
+                         capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+    assert res.returncode == 0, res.stderr
+    return (json.loads(res.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+            if res.stdout.strip() else "")
+
+
+def test_init_passes_the_request_through_a_quoted_heredoc(tmp_path):
+    """The request is Linear issue Markdown: inside double quotes the shell would run its backticks and
+    $(). Step 1 and the autonomous free-id step use one quoted heredoc after `--`, and the shipped
+    gh-guard lets that exact call through."""
+    sf = skill("swe-factory")
+    assert 'init "<request>"' not in sf
+    for name in ("swe-review", "nous-merge-loop"):
+        assert 'init "<request>"' not in skill(name), name
+    step = bounded(sf, "### 1. Create the job", "`NAME` is a repo profile")
+    assert ("factory init [--linear GOO-nnn] [--repo NAME] -- \"$(cat <<'FACTORY_REQUEST' "
+            "<request> FACTORY_REQUEST )\"") in step
+    assert ("Always pass the request through this quoted heredoc, after `--`; "
+            "never inside double quotes.") in step
+    free = bounded(sf, "**A `free` id.**", "Never add `--parallel`.")
+    assert "use step 1's heredoc form, with `--linear GOO-n --repo NAME` before the `--`" in free
+    block = sf.split("### 1. Create the job", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+    command = (block.replace("<request>", INIT_REQUEST)
+               .replace("[--linear GOO-nnn] [--repo NAME]", "--linear GOO-1 --repo NOUS")).strip()
+    assert command.startswith("~/.claude/factory/bin/factory init --linear GOO-1 --repo NOUS -- ")
+    assert run_gh_guard(tmp_path, command) == ""
+
+
+def test_init_request_text_avoids_the_names_gh_guard_refuses(tmp_path):
+    """The step tells the orchestrator to reword two names inside the request, because the guard denies
+    a helper call that names them even inside a quoted heredoc."""
+    step = bounded(skill("swe-factory"), "### 1. Create the job", "`NAME` is a repo profile")
+    assert ("In the request, write `owner-chat` as `owner chat` and `.claude/projects` as "
+            "`the Claude transcripts folder`: gh-guard refuses any helper call that names them.") in step
+    cmd = "~/.claude/factory/bin/factory init -- \"$(cat <<'FACTORY_REQUEST'\n{}\nFACTORY_REQUEST\n)\""
+    for named in ("owner-chat", ".claude/projects"):
+        assert run_gh_guard(tmp_path, cmd.format(f"read {named} notes")) != "", named
+    assert run_gh_guard(tmp_path, cmd.format("read owner chat and the Claude transcripts folder")) == ""
+
+
+def test_autonomous_wake_exit_4_has_two_meanings():
+    """Step 2b: `F wake` exit 4 with `"woke": false` on stdout is a holder still blocking the job (go
+    on); an exit 4 without that JSON is the store being down (as in step 1)."""
+    step = bounded(skill("swe-factory"), "**2b. Room for a job.**", "3. **Find candidates.**")
+    wake = bounded(step, "Else run `F wake <first id>`", "exit 0 otherwise: go on")
+    assert ('exit 4 with `"woke": false` on stdout (a holder still blocks it, so the slot\'s list was '
+            "stale): go on without waking it; never set a hold for this.") in wake
+    assert "exit 4 without that JSON (Linear down), or 6: as in step 1." in wake
+    assert "exit 4 or 6: as in step 1" not in wake
+    assert "exit 4 or 6: as in step 1" in step.split("Else run `F wake <first id>`", 1)[0]
+    assert '"woke": False, "blocked_by": still' in (BIN / "factory").read_text()
+
+
+def test_answers_walk_starts_from_the_waiting_digest():
+    """`/swe-factory answers` reads `F --read-only waiting`, not `F list`, and only POLICY or DEFECT jobs
+    whose `F show` says `"here": true`."""
+    walk = bounded(skill("swe-factory"), "`/swe-factory answers` walks the queue for them:",
+                   "A SENSITIVE job is never asked")
+    assert "`F --read-only waiting` (one line per job with its kind and where it waits)" in walk
+    assert ("for each POLICY or DEFECT job waiting on the owner (escalated, or a `[needs decision]` PR; "
+            '`F show <id>` must have `"here": true`)') in walk
+    assert "F list" not in walk and "homed here" not in walk
+
+
+def test_step_5_rewrites_decision_md_when_it_cannot_follow_the_approver():
+    """A POLICY decision that fails the check, or a decision with no KIND, goes to step 7 as the
+    orchestrator's own DEFECT escalation, so decision.md says so."""
+    sf = skill("swe-factory")
+    assert "Otherwise treat it as DEFECT" not in sf
+    read = bounded(sf, "- `APPROVE` → step 6.", "- Anything else → re-run once, then step 7.")
+    rewrite = ("rewrite decision.md as your own escalation (step 7): line 2 `KIND: DEFECT`, keep `HEAD:` "
+               "and the approver's `## For the human`, then go to step 7.")
+    assert f"Otherwise {rewrite}" in read
+    assert ("A missing KIND: rewrite decision.md as above (line 2 `KIND: DEFECT`, keep `HEAD:` and the "
+            "approver's `## For the human`), then go to step 7.") in read
+
+
+def test_waiting_digest_is_printed_whole():
+    """The digest has a `WAITING ON JOB` block after the human lines: every line is printed, also with
+    no job waiting on a human."""
+    digest = bounded(skill("swe-factory"), "**Waiting on the human.**", "Unattended differences from the steps above")
+    assert "print every line, the `WAITING ON JOB` block included" in digest
+    assert "print only that line" not in digest and "WAITING ON HUMAN: 0" not in digest
+
+
+def test_in_review_comment_leaves_done_to_the_review_loop():
+    sf = skill("swe-factory")
+    assert "Leave Done to the merge loop" not in sf
+    step = bounded(sf, "5. Linear: set the issue to **In Review**", "comment the factory writes starts with")
+    assert "Leave Done to the review loop (/swe-review section 2)." in step
+    assert "\n## 2. Sync Linear with the PR\n" in (TREE / "skills" / "swe-review" / "SKILL.md").read_text()
+
+
+def test_resume_review_row_and_rework_paragraph_cover_a_builder_cut_off_mid_rework():
+    sf = skill("swe-factory")
+    row = bounded(sf, "| `review` | step 4, same round", "| `approve` | step 5")
+    assert ("When `round-<round>/` has no `review-*.md` and `round-<round-1>/` has a CHANGES review, the "
+            "builder was mid-rework: follow step 4's 'If the builder can't be resumed' path for round "
+            "<round>: write `rework-<round>.md` from `F findings <id> <round-1>`, run `F set <id> "
+            "phase=build round=<round>`, and spawn a fresh builder.") in row
+    rework = bounded(sf, "**Rework.**", "### 4b. Canary")
+    assert "If the builder can't be resumed" in rework
+    # The round bump comes before the message it belongs to, not after the gate that follows it.
+    assert (rework.index("Before the SendMessage that resumes the builder")
+            < rework.index("SendMessage to builder-<id>:")
+            < rework.index("When the resumed builder returns"))
+
+
+def test_ground_rules_and_canary_cover_their_edge_cases():
+    sf = skill("swe-factory")
+    rules = bounded(sf, "## Ground rules", "- The builder never commits.")
+    assert "`rework-<N>.md` (steps 4 and 5), `rework-note.md` and `upload.json`" in rules
+    canary = bounded(sf, "### 4b. Canary", "### 5. Approve")
+    assert ("If the message is `this job already has a canary`, run `F canary-score <id>` (it removes "
+            "the old canary's worktree), then go to step 5.") in canary
+    assert "this job already has a canary" in (BIN / "factory").read_text()
+
+
+def test_builder_and_lens_agents_name_the_files_they_write():
+    builder = flat((TREE / "agents" / "factory-builder.md").read_text())
+    assert "plus anything under its `scratch/` and `screenshots/` folders." in builder
+    assert "write `build.md` (and `scratch/` and `screenshots/`), nothing else." in builder
+    for lens in ("code", "security", "ui", "ux"):
+        text = flat((TREE / "agents" / f"factory-reviewer-{lens}.md").read_text())
+        assert "VERDICT: PASS | CHANGES HEAD: <head> BASE: <base sha>" in text, lens
+    for lens in ("security", "ui", "ux"):
+        text = flat((TREE / "agents" / f"factory-reviewer-{lens}.md").read_text())
+        assert ("- Write `HEAD: <head>` and `BASE: <base sha>` as lines 2 and 3, exactly as your prompt "
+                "gives `Head:` and `Base SHA:`. Never edit the file after writing it.") in text, lens
+        assert "If your prompt gives `Head:` and `Base SHA:`" not in text, lens
+
+
+def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
+    """GOO-856: choosing Rebuild narrow abandons the job without `factory-skip`
+    (autonomous step 7 and the chat path); the cap's escalate row sends a
+    `growth.rebuild` job to POLICY instead of DEFECT."""
+    sf = skill("swe-factory")
+    exit0 = part(sf, "- exit 0: it wrote `<folder>/answers.md`", "- exit 1 (no answer), KIND `DEFECT`")
+    handler = ("An answer that picks Rebuild narrow: `F set <job> phase=abandoned rebuild=yes`, "
+               "comment `Factory: job <id> abandoned for a narrow rebuild; the next pass starts a "
+               "fresh job.`, and do not add `factory-skip`. `F claimable` then lists the issue as "
+               "free, and step 7 starts a new job from base on the spec's Requirements only.")
+    assert handler in exit0
+    assert exit0.index("declines the work") < exit0.index(handler) < exit0.index("Otherwise reopen (below)")
+    # GOO-858: the shipped gh-guard denies a close with a comment on a factory
+    # PR, so the session leaves the rebuilt job's PR to the owner.
+    leave = "If the job has a PR, leave it; the owner closes it."
+    assert exit0.index(handler) < exit0.index(leave) < exit0.index("Otherwise reopen (below)")
+    assert "pr close" not in exit0
+    chat = part(sf, "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
+    assert ("an answer that picks Rebuild narrow abandons it with `F set <job> phase=abandoned "
+            "rebuild=yes` and without `factory-skip`, so the next pass starts a fresh job from "
+            "base") in chat
+    assert "`rebuild=yes` (only in the same call as `phase=abandoned`" in flat(sf)
+    assert chat.index("Rebuild narrow") < chat.index("then **Reopen**")
+    row = part(sf, '| exit 1, `"action": "escalate"` |', "| exit 2 | escalate DEFECT with the message")
+    assert row.startswith("escalate DEFECT with the open findings")
+    assert row.endswith("When its `growth.rebuild` is true, escalate POLICY as in Rework above "
+                        "(Rebuild narrow first) instead. |")

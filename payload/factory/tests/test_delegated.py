@@ -192,13 +192,13 @@ def test_provisional_md_travels_with_the_spec_document(jobs):
 
 # ------------------------------------------------------------ round cap --
 
-def review(jobs, rnd, lens, verdict, findings=0, jid="j", head=H, numbered=True):
+def review(jobs, rnd, lens, verdict, findings=0, jid="j", head=H, numbered=True, base=B):
     folder = jobs / jid / f"round-{rnd}"
     folder.mkdir(exist_ok=True)
     items = "".join((f"{i}. " if numbered else "") + f"a.py:{i} [P1] finding {i}\n   Failure: x\n"
                     for i in range(1, findings + 1))
     (folder / f"review-{lens}.md").write_text(
-        f"VERDICT: {verdict}\nHEAD: {head}\nBASE: {B}\n\n## Findings\n{items or 'None.'}\n\n"
+        f"VERDICT: {verdict}\nHEAD: {head}\nBASE: {base}\n\n## Findings\n{items or 'None.'}\n\n"
         "## Notes\n1. not a finding\n")
 
 
@@ -219,6 +219,7 @@ def test_cap_extends_once_when_findings_fell(jobs, monkeypatch, capsys):
     review(jobs, 3, "xmodel", "PASS")
     assert call(F.cmd_cap, "j", "3") == 0
     out = json.loads(capsys.readouterr().out)
+    assert out.pop("growth")["rebuild"] is False  # no round-1 data: never a rebuild
     assert out == {"action": "extend", "max_rounds": 4, "findings": {"previous": 5, "now": 1}}
     d = F.load("j")
     assert d["max_rounds"] == 4 and d["cap_extended"]["round"] == 3
@@ -309,6 +310,81 @@ def test_cap_records_xmodel_only_dissent_once_per_head(jobs, monkeypatch, capsys
     F.STORE.docs["j"]["xmodel_dissent"]["3"]["asked"] = ASKED
     assert call(F.cmd_cap, "j", "3") == 0  # run again on the same head
     assert F.load("j")["xmodel_dissent"]["3"] == {**first, "asked": ASKED}
+
+
+# ---------------------------------------------- scope growth (GOO-856) --
+
+def grown_repo(tmp_path):
+    """base, then a round-1 head adding 100 lines, then a head adding 300
+    more plus a 5000-line payload.lock.json the count leaves out."""
+    wt = git_repo(tmp_path)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    heads = []
+    for name, n in (("a.py", 100), ("b.py", 300)):
+        (wt / name).write_text("x\n" * n)
+        if name == "b.py":
+            (wt / "payload.lock.json").write_text("{}\n" * 5000)
+        sh("git", "add", ".", cwd=wt)
+        sh("git", "commit", "-qm", name, cwd=wt)
+        heads.append(sh("git", "rev-parse", "HEAD", cwd=wt))
+    return wt, base, heads
+
+
+def row(code="PASS", xmodel="CHANGES", head=H, base=B):
+    return {"code": {"verdict": code, "head": head, "base": base},
+            "security": {"verdict": "PASS", "head": head, "base": base},
+            "xmodel": {"verdict": xmodel, "head": head, "base": base}}
+
+
+def test_growth_compares_the_round_one_head_with_now_without_the_lockfile(jobs, tmp_path):
+    wt, base, (first, now) = grown_repo(tmp_path)
+    d = make_job(jobs, "j", worktree=str(wt), base_sha=base,
+                 verdicts={"1": row("CHANGES", head=first, base=base)})
+    g = F.growth(d, now)
+    assert (g["first_added"], g["now_added"], g["ratio"]) == (100, 400, 4.0)
+    assert g["xmodel_only_streak"] == 0 and g["rebuild"] is True
+    assert F.growth({**d, "verdicts": {"1": row("CHANGES", head=first, base=base)}},
+                    first)["rebuild"] is False  # 1x
+
+
+def test_growth_counts_the_latest_xmodel_only_rounds():
+    v = {"1": row("CHANGES"), "2": row(), "3": row("CHANGES"), "4": row(), "5": row()}
+    assert F.growth({"verdicts": v}, "")["xmodel_only_streak"] == 2
+    v["6"] = row()
+    g = F.growth({"verdicts": v}, "")
+    assert g["xmodel_only_streak"] == 3 and g["rebuild"] is True
+    v["7"] = row(xmodel="PASS")  # every lens PASS ends the run
+    assert F.growth({"verdicts": v}, "")["xmodel_only_streak"] == 0
+
+
+def test_cap_escalates_a_rebuild_even_when_findings_fell(jobs, tmp_path, monkeypatch, capsys):
+    wt, base, (first, now) = grown_repo(tmp_path)
+    cap_job(jobs, monkeypatch, worktree=str(wt), base_sha=base,
+            verdicts={"1": row("CHANGES", head=first, base=base)})
+    monkeypatch.setattr(F, "head", lambda d: now)
+    review(jobs, 2, "code", "CHANGES", 3, head=now, base=base)
+    review(jobs, 3, "code", "CHANGES", 1, head=now, base=base)  # fell: would extend
+    for r in (2, 3):
+        for lens in ("security", "xmodel"):
+            review(jobs, r, lens, "PASS", head=now, base=base)
+    assert call(F.cmd_cap, "j", "3") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "escalate" and out["growth"]["rebuild"] is True
+    assert out["why"] == ("scope grew 4.0x since round 1 (100 → 400 added lines); "
+                          "xmodel-only rounds: 0: rebuild narrow from base")
+    assert F.load("j")["max_rounds"] == 3 and "cap_extended" not in F.load("j")
+
+
+def test_growth_without_round_one_data_never_rebuilds(jobs, tmp_path, capsys):
+    wt, base, (first, now) = grown_repo(tmp_path)
+    make_job(jobs, "j", worktree=str(wt), base_sha=base, verdicts={"2": row("CHANGES")})
+    assert call(F.dispatch, ["growth", "j"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "first_added": None, "now_added": 400, "ratio": None, "xmodel_only_streak": 0,
+        "rebuild": False}
+    d = make_job(jobs, "k", base_sha=base, verdicts={"1": row(head="d" * 40, base=base)})
+    g = F.growth(d, "e" * 40)  # git cannot resolve either head
+    assert (g["first_added"], g["now_added"], g["ratio"], g["rebuild"]) == (None, None, None, False)
 
 
 @pytest.mark.parametrize("rnd,cap,code", [(2, 3, 2), (3, 3, 0)])
@@ -492,6 +568,20 @@ def test_cap_repair_stops_when_owner_attention_is_needed(repair_job, monkeypatch
     assert why in cap_repair(rnd, capsys, 1)["why"]
     state = F.load("j")
     assert state["phase"] == "approve" and state["max_rounds"] == rnd
+
+
+def test_cap_repair_accepts_a_decision_with_trailing_blanks(repair_job, monkeypatch, capsys):
+    grant_repair(monkeypatch, capsys)
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H, "skills/factory.md:10 [P1] Confirm state writes")
+    path = repair_job / "decision.md"
+    text = path.read_text()
+    for line in ("ESCALATE", "KIND: DEFECT", "REWORK: REVIEW"):
+        text = text.replace(f"{line}\n", f"{line}  \n", 1)
+    path.write_text(text)
+    lines = path.read_text().splitlines()
+    assert lines[:2] == ["ESCALATE  ", "KIND: DEFECT  "] and lines[3] == "REWORK: REVIEW  "
+    assert cap_repair(4, capsys)["action"] == "repair"
+    assert F.load("j")["max_rounds"] == 5
 
 
 def test_cap_repair_authorization_requires_owner_and_is_helper_kept(repair_job, monkeypatch, capsys):
