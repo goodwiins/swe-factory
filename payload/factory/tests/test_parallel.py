@@ -3968,37 +3968,37 @@ def test_ci_freshness_verdicts(jobs, monkeypatch):
     fresh, unknown. Every gh call has a timeout."""
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "fresh" and fr["run_id"] == 11
     commit(g, "c" * 40, T_RUN_EPOCH - F.CI_STALE_MARGIN - 60)        # before the anchor
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh"
     commit(g, "g" * 40, T_RUN_EPOCH + 30, *F.CI_STALE_EXEMPT)          # the gitops bump only
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "fresh" and fr["exempt"] == 1
     commit(g, "d" * 40, T_RUN_EPOCH - 60)                              # inside the margin: counted
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["n"] == 1 and fr["counted"] == ["d" * 9]
     assert fr["tip"] == "g" * 40
     g.runs = [FakeGH.run(status="in_progress", conclusion=None)]
-    assert F.ci_freshness(HEAD)["verdict"] == "stale"                  # running but develop moved
+    assert F.ci_freshness("7", HEAD)["verdict"] == "stale"                  # running but develop moved
     g.commits = []
-    assert F.ci_freshness(HEAD)["verdict"] == "running"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "running"
     # A cancelled newer run (a reopen cancels the old one) is skipped; a
     # dispatch run or another workflow is not this PR's test.
     g.runs = [FakeGH.run(), FakeGH.run(id=12, created_at="2026-11-26T11:00:00Z", conclusion="cancelled"),
               FakeGH.run(id=13, created_at="2026-11-26T12:00:00Z", event="workflow_dispatch"),
               FakeGH.run(id=14, created_at="2026-11-26T12:00:00Z", path=".github/workflows/x.yml")]
-    assert F.ci_freshness(HEAD)["run_id"] == 11
+    assert F.ci_freshness("7", HEAD)["run_id"] == 11
     g.runs = [FakeGH.run(event="workflow_dispatch")]
-    assert F.ci_freshness(HEAD)["verdict"] == "unknown"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
     g.runs = []
-    assert "no pull_request run" in F.ci_freshness(HEAD)["why"]
+    assert "no pull_request run" in F.ci_freshness("7", HEAD)["why"]
     g.runs = [FakeGH.run()]
     for what in ("api",):
         g.fail = {what}
-        assert F.ci_freshness(HEAD)["verdict"] == "unknown"
+        assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
     g.fail = set()
-    assert F.ci_freshness("HEAD")["verdict"] == "unknown"
+    assert F.ci_freshness("7", "HEAD")["verdict"] == "unknown"
     assert all(t == F.CI_GH_TIMEOUT for _, t in g.calls)
 
 
@@ -4009,7 +4009,7 @@ def test_ci_freshness_anchors_on_the_runs_created_at_not_release_gates_start(job
     monkeypatch.setattr(F, "gh", g)
     g.runs = [FakeGH.run(run_started_at="2026-11-26T10:30:00Z")]
     commit(g, "d" * 40, T_RUN_EPOCH + 600)                             # between create and start
-    assert F.ci_freshness(HEAD)["verdict"] == "stale"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "stale"
 
 
 def test_ci_freshness_caps_the_commits_it_reads(jobs, monkeypatch):
@@ -4017,7 +4017,7 @@ def test_ci_freshness_caps_the_commits_it_reads(jobs, monkeypatch):
     monkeypatch.setattr(F, "gh", g)
     for i in range(F.CI_STALE_MAX_COMMITS + 5):
         commit(g, f"{i:040x}", T_RUN_EPOCH + i, *F.CI_STALE_EXEMPT)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["capped"] is True and fr["n"] == 5     # never fresh past the cap
     assert sum(1 for a, _ in g.calls if a[0] == "api" and "/commits/" in a[1]) == F.CI_STALE_MAX_COMMITS
 
@@ -4108,6 +4108,52 @@ def test_ci_stale_mode_is_set_only_by_the_owner(jobs, monkeypatch, capsys):
         assert call(F.cmd_ci_stale, bad) == 2
     Path(F.CI_STALE_MODE_FILE).write_text("on please\n")
     assert F.ci_stale_mode() == "off"
+
+
+@pytest.mark.parametrize(("host_env", "session"), [
+    ("CLAUDE_CODE_SESSION_ID", "claude-ci"),
+    ("CODEX_THREAD_ID", "12345678-1234-1234-1234-123456789abc"),
+])
+def test_ci_evidence_and_refresh_use_only_the_requested_pr(jobs, monkeypatch, capsys, host_env, session):
+    monkeypatch.setenv(host_env, session)
+    evidence_job(jobs)
+    g = FakeGH()
+    monkeypatch.setattr(F, "gh", g)
+    set_ci_mode("on")
+    workflow = ".github/workflows/test-pipeline.yml"
+    ours = {"number": 7, "base": {"ref": "develop"}}
+    other = {"number": 8, "base": {"ref": "develop"}}
+    commit(g, "d" * 40, T_RUN_EPOCH + 600)
+    newer = FakeGH.run(id=12, created_at=iso(T_RUN_EPOCH + 3600), path=workflow, pull_requests=[other])
+    g.runs = [FakeGH.run(path=workflow, pull_requests=[ours]), newer]
+    assert call(F.cmd_evidence, "7") == 1
+    assert "stale CI" in capsys.readouterr().out
+    assert ci_rows()[-1]["run_id"] == 11
+
+    for metadata in (
+        {"path": workflow, "pull_requests": [other]},
+        {"path": workflow, "pull_requests": []},
+        {"path": workflow, "pull_requests": [ours, other]},
+        {"path": workflow, "pull_requests": [{"number": 7, "base": {"ref": "release"}}]},
+        {"path": workflow + "@refs/pull/8/merge", "pull_requests": [ours]},
+    ):
+        g.runs = [FakeGH.run(**metadata)]
+        assert call(F.cmd_evidence, "7") == 1
+        assert "CI freshness unknown" in capsys.readouterr().out
+        assert call(F.cmd_ci_refresh, "7") == 1
+        assert "CI is unknown" in capsys.readouterr().out
+    assert "ci_refresh" not in F.STORE.docs["j"]
+    assert not any(a[:2] in (("pr", "close"), ("pr", "reopen")) for a, _ in g.calls)
+
+    g.commits = []
+    for metadata in (
+        {"path": workflow, "pull_requests": [ours]},
+        {"path": workflow + "@refs/pull/7/merge", "pull_requests": []},
+        {"path": workflow + "@refs/pull/7/merge", "pull_requests": [ours, other]},
+    ):
+        g.runs = [FakeGH.run(**metadata)]
+        assert call(F.cmd_evidence, "7") == 0
+        assert capsys.readouterr().out.startswith("EVIDENCE: OK")
 
 
 def refresh_job(jobs: Path, **kw) -> None:
@@ -4295,7 +4341,7 @@ def test_ci_refresh_waits_until_the_newest_commit_is_past_the_margin(jobs, monke
     assert capsys.readouterr().out.startswith("CI-REFRESH: OK")
     assert call(F.cmd_evidence, "7") == 0
     assert capsys.readouterr().out.startswith("EVIDENCE: OK")
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "fresh" and fr["run_id"] == 12
 
 
@@ -4307,18 +4353,18 @@ def test_ci_freshness_counts_a_mixed_or_empty_commit_and_a_full_page(jobs, monke
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
     commit(g, "m" * 40, T_RUN_EPOCH + 30, F.CI_STALE_EXEMPT[0], "backend/x.py")
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["n"] == 1 and fr["exempt"] == 0
     assert fr["newest_at"] is None                              # the list has no dates
     g.dates = True
-    assert F.ci_freshness(HEAD)["newest_at"] == T_RUN_EPOCH + 30
+    assert F.ci_freshness("7", HEAD)["newest_at"] == T_RUN_EPOCH + 30
     g.commits = [{"sha": "0" * 40, "at": T_RUN_EPOCH + 30, "files": []}]
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["exempt"] == 0
     g.commits, g.calls = [], []
     for i in range(100):
         commit(g, f"{i:040x}", T_RUN_EPOCH + i, *F.CI_STALE_EXEMPT)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["capped"] is True and fr["n"] == 100 and fr["exempt"] == 0
     assert not [a for a, _ in g.calls if a[0] == "api" and "/commits/" in a[1]]
 
@@ -4339,12 +4385,12 @@ def test_ci_freshness_has_one_budget_for_the_whole_check(jobs, monkeypatch):
         return inner(*a, timeout=timeout, **kw)
     monkeypatch.setattr(F, "gh", slow)
     monkeypatch.setattr(F, "CI_CLOCK", lambda: clock[0])
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "unknown" and "budget" in fr["why"], fr
     assert seen == [F.CI_GH_TIMEOUT, F.CI_GH_TIMEOUT, 10]       # the last call gets what is left
     clock[0], seen[:] = 0.0, []
     monkeypatch.setattr(F, "gh", lambda *a, timeout=None, **kw: (seen.append(timeout), inner(*a, **kw))[1])
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh" and seen == [F.CI_GH_TIMEOUT] * 7
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh" and seen == [F.CI_GH_TIMEOUT] * 7
 
 
 def test_ci_refresh_more_refusals_and_what_they_do_not_refuse(jobs, monkeypatch, capsys):
@@ -4731,9 +4777,9 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
     g.runs = [FakeGH.run(), FakeGH.run(id=30, head_sha="f" * 40, created_at="2026-11-26T12:00:00Z")]
-    assert F.ci_freshness(HEAD)["run_id"] == 11
+    assert F.ci_freshness("7", HEAD)["run_id"] == 11
     g.runs = [FakeGH.run(id=30, head_sha="f" * 40)]
-    assert F.ci_freshness(HEAD)["verdict"] == "unknown"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
 
 
 def test_ci_refresh_queue_and_busy_rules(jobs, monkeypatch, capsys):
@@ -5474,10 +5520,10 @@ def test_a_rename_into_the_exempt_gitops_file_counts(jobs, monkeypatch):
             res = subprocess.CompletedProcess(a, 0, json.dumps(body), "")
         return res
     monkeypatch.setattr(F, "gh", gh)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["exempt"] == 0, fr
     monkeypatch.setattr(F, "gh", g)
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh"
 
 
 def test_files_docstring_and_spec_name_the_shadow_exits():
@@ -7120,10 +7166,10 @@ def test_k_d06_a_helper_bug_in_ci_freshness_reads_unknown(jobs, monkeypatch):
     exception inside the check is `unknown`, never `fresh`."""
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh"
     commit(g, "g" * 40, T_RUN_EPOCH + 30, *F.CI_STALE_EXEMPT)
     monkeypatch.setattr(F, "CI_STALE_EXEMPT", None)       # `n in None` raises TypeError inside the try
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "unknown" and "TypeError" in fr["why"]
 
 
