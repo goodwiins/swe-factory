@@ -1,0 +1,38 @@
+# SWE Factory CI
+
+The CircleCI `linux` workflow checks packaging on Python 3.9 and 3.12,
+release versions, the eval grader, and the dashboard. Open its
+`packaging-and-dashboard-python312` job to download `checkout-evidence.json`.
+The artifact identifies the tested head and tree, the fetched base SHA,
+and whether changed paths require macOS tests. A candidate that falls
+behind `main` must be updated and tested again.
+
+## macOS verification
+
+Run this from a worktree at the PR head on an isolated Mac with `uv`,
+Python 3.12, Node.js 24, and `gitleaks`. Use the base SHA recorded by the
+CircleCI job.
+
+```sh
+results_dir=$(mktemp -d)
+bash .circleci/run-macos-tests.sh "$base_sha" focused "$results_dir"
+```
+
+Use `full` for a pre-release or scheduled runtime and verifier run. The
+runner saves JUnit reports and writes `macos-result.json` after both commands
+pass and the sandbox tests actually run. The runner fetches `main` to confirm
+that the supplied base is current.
+
+## Merge verification
+
+1. Verify the PR's current head has a successful `linux` check from the
+   CircleCI Checks GitHub App and inspect that run's artifact.
+2. Check that the artifact head is the PR head and that its base matches the
+   current target branch SHA. Update the PR and rerun CI when the base moves.
+3. If `macos_required` is true, require a successful macOS result for the same
+   head, tree and base. A change to the CI config or macOS path policy also
+   needs owner review, since the PR supplies the config that emits evidence.
+
+Where GitHub rulesets support it, pin the required `linux` check to the
+CircleCI Checks App and require an up-to-date branch. Keep the two job-level
+commit statuses for diagnostics.
