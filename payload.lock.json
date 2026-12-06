@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "f27573332c8c6a62c7be4962db664a1778adb462b20c92d41f0546581d0fa049",
+      "sha256": "c65e6bf8180f6cce5c09fcd4c7b198725007b55773313d5b7347fc8ad67c8465",
       "mode": 493
     },
     {
