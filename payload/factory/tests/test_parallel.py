@@ -4783,6 +4783,103 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
 
 
+@pytest.mark.parametrize(("scenario", "verdict"), [
+    ("current", "fresh"), ("base moved", "stale"), ("wrong branch", "unknown"),
+    ("mismatched issuer", "unknown"), ("newer queued", "pending"),
+    ("newer failed", "failed"), ("wrong workflow", "unknown"),
+    ("missing token", "unknown"), ("wrong base ref", "unknown"), ("moved during lookup", "stale"),
+    ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
+    ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
+    ("rerun queued during lookup", "pending"),
+])
+def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypatch, scenario, verdict):
+    head, base, tree = "a" * 40, "b" * 40, "c" * 40
+    workflow = "1b1de939-d219-41bc-b164-5e93750315d6"
+    url = f"https://app.circleci.com/workflow/{workflow}"
+    download = "https://dl.circleci.com/private/output/checkout-evidence.json"
+    app_id = 18001
+    run = {
+        "name": "linux", "id": 20, "head_sha": head, "status": "completed",
+        "conclusion": "success", "app": {"id": app_id}, "details_url": url,
+        "started_at": "2026-12-06T10:00:00Z",
+    }
+    if scenario == "mismatched issuer":
+        run["app"] = {"id": 99}
+    runs = [run]
+    if scenario == "newer queued":
+        runs.append({**run, "id": 21, "status": "queued", "conclusion": None, "started_at": None})
+    if scenario == "newer failed":
+        runs.append({**run, "id": 21, "conclusion": "failure"})
+    if scenario == "older late start":
+        runs.append({**run, "id": 19, "conclusion": "failure", "started_at": "2026-12-06T10:01:00Z"})
+    if scenario.startswith("approved"):
+        make_job(jobs, "linked", pr=(78 if "different PR" in scenario else 77), branch="topic",
+                 base_sha=("d" * 40 if "stale base" in scenario else base),
+                 decision={"verdict": "APPROVE", "head": head}, pr_review=head)
+
+    pr_reads = []
+    check_reads = []
+
+    def github(*args, **kwargs):
+        path = args[1].split(f"repos/{F.GH_REPO}/", 1)[1]
+        if path == "pulls/77":
+            pr_reads.append(path)
+            current_base = "d" * 40 if scenario == "moved during lookup" and len(pr_reads) > 1 else base
+            return {
+                "state": "open",
+                "head": {"repo": {"full_name": F.GH_REPO}, "sha": head, "ref": "topic"},
+                "base": {"repo": {"full_name": F.GH_REPO}, "sha": current_base, "ref": "main"},
+            }, None
+        if path.startswith(f"commits/{head}/check-runs?"):
+            check_reads.append(path)
+            returned_runs = runs
+            if scenario == "rerun queued during lookup" and len(check_reads) > 1:
+                returned_runs = [*runs, {**run, "id": 21, "status": "queued", "started_at": None}]
+            return {"check_runs": returned_runs, "total_count": len(returned_runs)}, None
+        assert path == f"git/commits/{head}"
+        return {"tree": {"sha": tree}}, None
+
+    def circle(url, token, timeout):
+        assert token == "fixture" and timeout > 0
+        if url.endswith(f"/workflow/{workflow}/job"):
+            return {"items": [
+                {"name": "packaging-python39", "status": "success"},
+                {"name": F.CIRCLECI_JOB, "status": "success", "job_number": 12, "project_slug": f"gh/{F.GH_REPO}"},
+            ]}
+        if url.endswith("/12/artifacts"):
+            return {"items": [{"path": "checkout-evidence.json", "url": download}]}
+        assert url == download
+        return {
+            "schema": 1, "repository": F.GH_REPO, "head_sha": head, "tree_sha": tree,
+            "base_sha": ("d" * 40 if scenario == "base moved" else base),
+            "base_ref": ("develop" if scenario == "wrong base ref" else "main"),
+            "workflow_id": ("wrong" if scenario == "wrong workflow" else workflow),
+            "branch": ("different-topic" if scenario == "wrong branch" else "topic"),
+            "job_number": "12", "macos_required": True,
+        }
+
+    monkeypatch.setattr(F, "BASE_BRANCH", "main")
+    monkeypatch.setattr(F, "_gh_json", github)
+    monkeypatch.setattr(F, "circleci_json", circle)
+    if scenario == "Linear unavailable":
+        def linear_unavailable():
+            raise F.StoreError("Linear failed")
+        monkeypatch.setattr(F.STORE, "list", linear_unavailable)
+    if scenario == "missing token":
+        monkeypatch.delenv("FACTORY_CIRCLECI_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("FACTORY_CIRCLECI_TOKEN", "fixture")
+    report = F.circleci_report("77", app_id)
+    assert report["verdict"] == verdict, report
+    assert (report["repository"], report["pr"], report["head_sha"], report["base_sha"]) == (
+        F.GH_REPO, "77", head, base)
+    if verdict == "fresh":
+        assert report["tree_sha"] == tree and report["macos_required"]
+        expected = {"approved same revision": "matched", "approved stale base": "mismatched",
+                    "Linear unavailable": "unknown"}
+        assert report["review_revision"] == expected.get(scenario, "unrecorded")
+
+
 def test_ci_refresh_queue_and_busy_rules(jobs, monkeypatch, capsys):
     """V12: an older approved PR held for running or unknown CI does not go
     first (only stale CI is re-tested). V13: a refresh on a job that is no

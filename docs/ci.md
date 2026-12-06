@@ -36,3 +36,15 @@ that the supplied base is current.
 Where GitHub rulesets support it, pin the required `linux` check to the
 CircleCI Checks App and require an up-to-date branch. Keep the two job-level
 commit statuses for diagnostics.
+
+## Factory CI report
+
+`factory --repo swe-factory --read-only ci-report <pr-number>` reports the
+head, base, workflow and check verdict. A fresh result also reports whether
+the recorded Factory approval matches that PR revision. The command returns
+`unknown` when artifact access or identity cannot be confirmed.
+Configure `FACTORY_CIRCLECI_TOKEN` through the operator's secret
+store with access to the project's artifacts, and keep it out of model
+sessions. The report supplies evidence for the owner and leaves the existing
+merge approval rules in place. Compare its results with five manual merge
+decisions before considering enforcement.

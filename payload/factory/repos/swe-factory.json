@@ -10,6 +10,7 @@
     "project": "SWE Factory"
   },
   "ci_workflow": ".github/workflows/plugin.yml",
+  "circleci_checks_app_id": 18001,
   "ui_path": null,
   "features": {
     "verify": false,
