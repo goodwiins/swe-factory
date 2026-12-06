@@ -20,6 +20,18 @@ if [[ -n "$(git status --porcelain)" || -e "$results/macos-result.json" ]]; then
     exit 2
 fi
 
+git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+head=$(git rev-parse HEAD)
+main=$(git rev-parse origin/main)
+expected_base="$main"
+if [[ "$head" == "$main" ]]; then
+    expected_base=$(git rev-parse HEAD^)
+fi
+if [[ "$base" != "$expected_base" ]]; then
+    echo "Pass the full current CircleCI base SHA ($expected_base) for this checkout." >&2
+    exit 1
+fi
+
 python3 -I .circleci/checkout-evidence.py \
     --repository "${CIRCLE_PROJECT_USERNAME:-goodwiins}/${CIRCLE_PROJECT_REPONAME:-swe-factory}" \
     --base "$base" --workflow-id "${CIRCLE_WORKFLOW_ID:-local}" \
@@ -36,6 +48,11 @@ env -u CLAUDECODE UV_PYTHON=3.12 ./run-tests.sh "$@" \
 uv run --no-project --python 3.12 --with pytest python -m pytest \
     ui/tests/test_run_sh.py -q -rs --junitxml="$results/dashboard-sandbox.xml"
 
+if [[ "$(git rev-parse HEAD)" != "$head" || -n "$(git status --porcelain)" ]]; then
+    echo "The checkout changed while the macOS suites were running." >&2
+    exit 1
+fi
+
 python3 -I - "$results" "$suite" <<'PY'
 import json
 import sys
@@ -43,6 +60,9 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 results = Path(sys.argv[1])
+runtime = list(ElementTree.parse(results / "runtime.xml").iter("testcase"))
+if not any(case.find("skipped") is None for case in runtime):
+    sys.exit("The macOS runtime suite must run to produce merge evidence.")
 report = ElementTree.parse(results / "dashboard-sandbox.xml")
 sandbox_cases = [case for case in report.iter("testcase")
                  if case.get("name", "").startswith("test_sandbox_denies_")]

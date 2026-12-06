@@ -15,7 +15,8 @@ def checkout(tmp_path):
 
     def git(*args):
         return subprocess.check_output(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+             "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
             cwd=repo, text=True, stderr=subprocess.PIPE,
         ).strip()
 
@@ -24,7 +25,7 @@ def checkout(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("fixture\n", encoding="utf-8")
         git("add", path)
-        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", path)
+        git("commit", "-m", path)
         return git("rev-parse", "HEAD")
 
     git("init", "-b", "main")

@@ -15,12 +15,13 @@ CircleCI job.
 
 ```sh
 results_dir=$(mktemp -d)
-bash .circleci/run-macos-tests.sh <base-sha> focused "$results_dir"
+bash .circleci/run-macos-tests.sh "$base_sha" focused "$results_dir"
 ```
 
 Use `full` for a pre-release or scheduled runtime and verifier run. The
 runner saves JUnit reports and writes `macos-result.json` after both commands
-pass. Review the sandbox report for skipped tests before accepting the result.
+pass and the sandbox tests actually run. The runner fetches `main` to confirm
+that the supplied base is current.
 
 ## Merge verification
 

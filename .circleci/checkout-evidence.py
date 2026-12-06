@@ -7,11 +7,11 @@ from pathlib import Path
 
 MACOS_PREFIXES = (
     ".agents/plugins/", ".circleci/", ".claude/", ".claude-plugin/", ".codex/",
-    ".codex-plugin/", "codex/", "hooks/",
-    "payload/factory/", "payload/settings/", "scripts/", "skills/",
+    ".codex-plugin/", "codex/", "hooks/", "payload/", "scripts/", "skills/", "tests/plugin/",
 )
 MACOS_FILES = {
-    ".github/workflows/plugin.yml", "run-tests.sh", "ui/run.sh", "ui/tests/test_run_sh.py",
+    ".github/workflows/plugin.yml", "payload.lock.json", "pyproject.toml", "run-tests.sh",
+    "ui/run.sh", "ui/tests/test_run_sh.py", "uv.lock",
 }
 
 
@@ -45,12 +45,18 @@ def main():
     parser.add_argument("--base-ref", default="main")
     parser.add_argument("--base", required=True)
     parser.add_argument("--workflow-id", required=True)
+    parser.add_argument("--branch")
+    parser.add_argument("--job-number")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         evidence = checkout_evidence(args.repository, args.base_ref, args.base, args.workflow_id)
     except (ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
+    if args.branch:
+        evidence["branch"] = args.branch
+    if args.job_number:
+        evidence["job_number"] = args.job_number
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
 
