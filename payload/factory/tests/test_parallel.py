@@ -4789,7 +4789,8 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     ("newer failed", "failed"), ("wrong workflow", "unknown"),
     ("missing token", "unknown"), ("wrong base ref", "unknown"), ("moved during lookup", "stale"),
     ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
-    ("approved different PR same head", "fresh"),
+    ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
+    ("rerun queued during lookup", "pending"),
 ])
 def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypatch, scenario, verdict):
     head, base, tree = "a" * 40, "b" * 40, "c" * 40
@@ -4817,6 +4818,7 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
                  decision={"verdict": "APPROVE", "head": head}, pr_review=head)
 
     pr_reads = []
+    check_reads = []
 
     def github(*args, **kwargs):
         path = args[1].split(f"repos/{F.GH_REPO}/", 1)[1]
@@ -4829,7 +4831,11 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
                 "base": {"repo": {"full_name": F.GH_REPO}, "sha": current_base, "ref": "main"},
             }, None
         if path.startswith(f"commits/{head}/check-runs?"):
-            return {"check_runs": runs, "total_count": len(runs)}, None
+            check_reads.append(path)
+            returned_runs = runs
+            if scenario == "rerun queued during lookup" and len(check_reads) > 1:
+                returned_runs = [*runs, {**run, "id": 21, "status": "queued", "started_at": None}]
+            return {"check_runs": returned_runs, "total_count": len(returned_runs)}, None
         assert path == f"git/commits/{head}"
         return {"tree": {"sha": tree}}, None
 
@@ -4855,6 +4861,10 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
     monkeypatch.setattr(F, "BASE_BRANCH", "main")
     monkeypatch.setattr(F, "_gh_json", github)
     monkeypatch.setattr(F, "circleci_json", circle)
+    if scenario == "Linear unavailable":
+        def linear_unavailable():
+            raise F.StoreError("Linear failed")
+        monkeypatch.setattr(F.STORE, "list", linear_unavailable)
     if scenario == "missing token":
         monkeypatch.delenv("FACTORY_CIRCLECI_TOKEN", raising=False)
     else:
@@ -4865,7 +4875,8 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
         F.GH_REPO, "77", head, base)
     if verdict == "fresh":
         assert report["tree_sha"] == tree and report["macos_required"]
-        expected = {"approved same revision": "matched", "approved stale base": "mismatched"}
+        expected = {"approved same revision": "matched", "approved stale base": "mismatched",
+                    "Linear unavailable": "unknown"}
         assert report["review_revision"] == expected.get(scenario, "unrecorded")
 
 
