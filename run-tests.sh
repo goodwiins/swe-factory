@@ -24,6 +24,7 @@ fi
 repo="$(cd "$(dirname "$0")" && pwd)"
 real_home="$HOME"
 run="$(mktemp -d "${TMPDIR:-/tmp}/swe-factory-tests.XXXXXX")"
+trap 'rm -rf -- "$run"' EXIT
 # The helper takes the owner account name from the home folder name; one
 # test skips (and the mode-parity test then miscounts) when it is short.
 home="$run/factorytester"
@@ -65,11 +66,13 @@ export GIT_CONFIG_NOSYSTEM=1
 export PYTHONDONTWRITEBYTECODE=1
 export HOME="$home"
 
-cd "$stage/factory/tests"
-if [[ -n "$pytest_python" ]]; then
-    exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
-fi
+(
+    cd "$stage/factory/tests"
+    if [[ -n "$pytest_python" ]]; then
+        exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
+    fi
 
-uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
-exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
-  --continue-on-collection-errors "$@"
+    uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
+    exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
+      --continue-on-collection-errors "$@"
+)
