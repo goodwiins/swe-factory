@@ -26,12 +26,12 @@ python3 -I .circleci/checkout-evidence.py \
     --output "$results/checkout-evidence.json"
 
 if [[ "$suite" == focused ]]; then
-    runtime=(test_factory.py test_delegated.py test_verify_min.py)
+    set -- test_factory.py test_delegated.py test_verify_min.py
 else
-    runtime=()
+    set --
 fi
 
-env -u CLAUDECODE UV_PYTHON=3.12 ./run-tests.sh "${runtime[@]}" \
+env -u CLAUDECODE UV_PYTHON=3.12 ./run-tests.sh "$@" \
     --junitxml="$results/runtime.xml"
 uv run --no-project --python 3.12 --with pytest python -m pytest \
     ui/tests/test_run_sh.py -q -rs --junitxml="$results/dashboard-sandbox.xml"
