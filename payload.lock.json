@@ -70,7 +70,7 @@
     {
       "src": "payload/docs/PARALLEL-SPEC.md",
       "dst": ".claude/factory/PARALLEL-SPEC.md",
-      "sha256": "792d7b5fed58b9f77cf7e08658886cb216635adace35500547fdde34ab91ec9e",
+      "sha256": "9310140058db536b47abaa4af23654cd2ad92f4a46c53d4a94f556607dc2a117",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "eb2b11d3de50265772fd94919d56465a98d9a2bbafd4720b5122421aa6bb7524",
+      "sha256": "f27573332c8c6a62c7be4962db664a1778adb462b20c92d41f0546581d0fa049",
       "mode": 493
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "aea71d65697ea91bfc9c5c18bf2a52a20eecb1507a51cdbbed00e1f50836f242",
+      "sha256": "37869b725912c30f92d9e97da17beafabab151aeec08b8cd0234c329a2088e99",
       "mode": 420
     },
     {

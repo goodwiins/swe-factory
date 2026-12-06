@@ -1577,9 +1577,10 @@ with the first completed build for that writer, and each completed build
 revision with the first confirmed CI observation for that revision. Eligibility
 starts when a Factory command first observes it, and CI time includes the delay
 until observation. Missing or out-of-order events count as incomplete.
+CI on a revised head without a matching local build counts as unattributed.
 For CircleCI, use `F --repo swe-factory ci-report PR --record-timing` from the
 home Mac with artifact read access. GitHub Actions observations come from the
-existing CI freshness check when enabled.
+existing CI freshness check when enabled. Both record completed, fresh CI.
 
 Keep the key and `attempt-metrics.jsonl` on that Mac. The log contains timestamps,
 event names, repository profile keys and keyed identifiers. Export the aggregate

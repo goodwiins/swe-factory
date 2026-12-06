@@ -873,6 +873,14 @@ def timing_id(key: bytes, *parts) -> str:
 def timing_event(event: str, job: dict, *, admitted_from: int | None = None,
                  head_sha: str | None = None, at: float | None = None) -> None:
     """Append only pseudonymous timestamps and transition identifiers."""
+    try:
+        _record_timing_event(event, job, admitted_from, head_sha, at)
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass  # measurements must not change a workflow outcome
+
+
+def _record_timing_event(event: str, job: dict, admitted_from: int | None,
+                         head_sha: str | None, at: float | None) -> None:
     if READ_ONLY or event not in TIMING_EVENTS:
         return
     key = timing_key()
@@ -881,7 +889,7 @@ def timing_event(event: str, job: dict, *, admitted_from: int | None = None,
     if (not key or not isinstance(repo, str) or not PROFILE_NAME.fullmatch(repo)
             or not isinstance(job.get("id"), str)):
         return
-    if event == "eligible" and not draft_recovery_enabled(job):
+    if not draft_recovery_enabled(job):
         return
     if event != "eligible" and (type(generation) is not int or generation < 1):
         return
@@ -900,11 +908,9 @@ def timing_event(event: str, job: dict, *, admitted_from: int | None = None,
         rows, _ = timing_rows()
         builds = [r for r in rows if r.get("kind") == "build-completed" and
                   r.get("revision") == row["revision"] and r.get("host") == row["host"]]
-        if not builds:
-            return
-        attempt = builds[-1].get("attempt")
+        attempt = builds[-1].get("attempt") if builds else None
         if not isinstance(attempt, str) or not TIMING_ID.fullmatch(attempt):
-            return
+            attempt = timing_id(key, "unattributed-ci", opaque_job, row["revision"])
         row["attempt"] = attempt
     elif event != "eligible":
         row["attempt"] = timing_id(key, "attempt", opaque_job, generation)
@@ -912,18 +918,15 @@ def timing_event(event: str, job: dict, *, admitted_from: int | None = None,
     if not episode:
         return
     row["event_id"] = timing_id(key, "event", opaque_job, episode, event, row.get("revision"))
+    data = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    path = PAR_LOG.with_name("attempt-metrics.jsonl")
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        data = (json.dumps(row, separators=(",", ":")) + "\n").encode()
-        path = PAR_LOG.with_name("attempt-metrics.jsonl")
-        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        try:
-            info = os.fstat(fd)
-            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
-                os.write(fd, data)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+            os.write(fd, data)
+    finally:
+        os.close(fd)
 
 
 def log_row(path: Path, mode: str, kind: str, row: dict) -> None:
@@ -14507,14 +14510,18 @@ PAR_NOT_MEASURED = ("related-tests timeouts", "verifier numbers alone against be
                     "exit 5 beside against alone")
 
 
-def par_log_rows(path: Path | None = None) -> tuple[list[dict], int]:
+def par_log_rows() -> tuple[list[dict], int]:
     """The rows of parallel-log.jsonl, and the number of lines that are not
     a JSON object with a string `kind` and a `job` that is a string or
     absent or null."""
     try:
-        text = (path or PAR_LOG).read_text(errors="replace")
+        text = PAR_LOG.read_text(errors="replace")
     except OSError:
         return [], 0
+    return parse_log_rows(text)
+
+
+def parse_log_rows(text: str) -> tuple[list[dict], int]:
     rows, bad = [], 0
     for line in text.splitlines():
         if not line.strip():
@@ -14535,12 +14542,14 @@ def par_log_rows(path: Path | None = None) -> tuple[list[dict], int]:
 def timing_rows() -> tuple[list[dict], int]:
     path = PAR_LOG.with_name("attempt-metrics.jsonl")
     try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            return [], 0
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return [], 0
+            return parse_log_rows(stream.read())
     except OSError:
         return [], 0
-    return par_log_rows(path)
 
 
 def timing_stats() -> dict:
@@ -14600,6 +14609,7 @@ def timing_stats() -> dict:
         reports.append({"repository": repo, "clock": clock, "claimed_jobs": len(jobs),
                         "attempts": len(attempts), "retries": len(attempts) - len(jobs),
                         "escalations": len(by_kind["owner-escalated"]),
+                        "ci_unattributed": len(ci.keys() - revisions.keys()),
                         "owner_intervention_rate": _rate(len(jobs & escalated), len(jobs)),
                         "eligible_to_claim": intervals(eligible, admitted),
                         "claimed_to_build": intervals(attempts, built),
@@ -16040,7 +16050,7 @@ def ci_check(job: dict, pr: str, head: str) -> None:
     if mode == "off":
         return
     fr = ci_freshness(pr, head)
-    if fr["run_status"] == "completed" and fr["verdict"] in {"fresh", "stale"}:
+    if fr["run_status"] == "completed" and fr["verdict"] == "fresh":
         timing_event("ci-completed", job, head_sha=head)
     row = {k: fr[k] for k in ("verdict", "run_id", "run_created_at", "run_status", "run_conclusion", "n",
                               "counted", "exempt", "capped", "why")}

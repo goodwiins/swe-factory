@@ -4861,6 +4861,8 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
     monkeypatch.setattr(F, "BASE_BRANCH", "main")
     monkeypatch.setattr(F, "_gh_json", github)
     monkeypatch.setattr(F, "circleci_json", circle)
+    observed = []
+    monkeypatch.setattr(F, "timing_event", lambda *args, **kwargs: observed.append((args, kwargs)))
     if scenario == "Linear unavailable":
         def linear_unavailable():
             raise F.StoreError("Linear failed")
@@ -4869,7 +4871,7 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
         monkeypatch.delenv("FACTORY_CIRCLECI_TOKEN", raising=False)
     else:
         monkeypatch.setenv("FACTORY_CIRCLECI_TOKEN", "fixture")
-    report = F.circleci_report("77", app_id)
+    report = F.circleci_report("77", app_id, record_timing=scenario.startswith("approved"))
     assert report["verdict"] == verdict, report
     assert (report["repository"], report["pr"], report["head_sha"], report["base_sha"]) == (
         F.GH_REPO, "77", head, base)
@@ -4878,6 +4880,10 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
         expected = {"approved same revision": "matched", "approved stale base": "mismatched",
                     "Linear unavailable": "unknown"}
         assert report["review_revision"] == expected.get(scenario, "unrecorded")
+    if scenario in ("approved same revision", "approved stale base"):
+        assert [(args[0], kwargs["head_sha"]) for args, kwargs in observed] == [("ci-completed", head)]
+    else:
+        assert not observed
 
 
 def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, monkeypatch):
@@ -4900,6 +4906,7 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     F.timing_event("build-completed", job, head_sha=second, at=135)
     job["lease_generation"] = 4  # parking the PR clears the lease
     F.timing_event("ci-completed", job, head_sha=second, at=145)
+    F.timing_event("ci-completed", job, head_sha="c" * 40, at=149)
     with log.open("a") as stream:
         stream.write('{"kind":"eligible","at":17}\n')
 
@@ -4913,7 +4920,8 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     assert group["claimed_to_build"] == {
         "complete": 2, "incomplete": 0, "p50_seconds": 5, "p90_seconds": 6}
     assert group["build_to_ci_observed"] == {
-        "complete": 1, "incomplete": 1, "p50_seconds": 10, "p90_seconds": 10}
+        "complete": 1, "incomplete": 2, "p50_seconds": 10, "p90_seconds": 10}
+    assert group["ci_unattributed"] == 1
     content = log.read_text()
     assert not any(raw in content for raw in (job["id"], job["branch"], job["worktree"], job["request"], first, second))
     assert log.stat().st_mode & 0o777 == 0o600
@@ -4930,7 +4938,8 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     assert log.read_bytes() == previous
 
 
-def test_attempt_metrics_claim_logs_confirmed_new_writer_once(jobs, monkeypatch):
+@pytest.mark.parametrize("entry_point", ["claim", "active"])
+def test_attempt_metrics_claim_logs_confirmed_new_writer_once(jobs, monkeypatch, entry_point):
     key = F.PAR_LOG.with_name("attempt-metrics.key")
     key.write_bytes(b"k" * 32)
     key.chmod(0o600)
@@ -4938,12 +4947,46 @@ def test_attempt_metrics_claim_logs_confirmed_new_writer_once(jobs, monkeypatch)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "writer-a")
     make_job(jobs, "waiting", lease_generation=1)
     monkeypatch.setattr(F, "admit", lambda *args, **kwargs: (True, ""))
-    F.cmd_claim("waiting")
-    F.cmd_claim("waiting")
+    for _ in range(2):
+        if entry_point == "claim":
+            F.cmd_claim("waiting")
+        else:
+            assert call(F.cmd_active, []) == 0
     rows, bad = F.timing_rows()
     assert bad == 0 and [row["kind"] for row in rows] == ["eligible", "claimed"]
     assert rows[0]["admission"] == rows[1]["admission"]
     assert F.STORE.docs["waiting"]["lease_generation"] == 2
+
+
+def test_attempt_metrics_slot_and_wake_share_an_admission_episode(jobs, tmp_path, monkeypatch):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    wake_job(jobs, tmp_path, monkeypatch)
+    F.STORE.docs["j"]["lease_generation"] = 2
+    on_env(monkeypatch)
+    assert call(F.cmd_slot, []) == 0
+    assert call(F.cmd_wake, "j") == 0
+    rows, bad = F.timing_rows()
+    assert not bad and [r["kind"] for r in rows] == ["eligible", "eligible", "claimed"]
+    assert len({r["admission"] for r in rows}) == 1
+    assert F.STORE.docs["j"]["lease_generation"] == 3
+
+
+def test_attempt_metrics_init_pairs_generation_zero_with_the_first_lease(jobs, tmp_path, monkeypatch, capsys):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    init_env(monkeypatch, tmp_path)
+    original_feature = F.feature
+    monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery" or original_feature(name))
+    on_env(monkeypatch)
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    rows, bad = F.timing_rows()
+    assert not bad and [r["kind"] for r in rows] == ["claimed", "eligible"]
+    assert len({r["admission"] for r in rows}) == 1
+    assert F.STORE.docs[data["id"]]["lease_generation"] == 1
 
 
 def test_ci_refresh_queue_and_busy_rules(jobs, monkeypatch, capsys):
