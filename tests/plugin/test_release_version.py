@@ -35,3 +35,5 @@ def test_release_check(tmp_path, old, new, shipped, expected):
 
     result = subprocess.run([sys.executable, "-I", str(CHECK), "HEAD^"], cwd=tmp_path, capture_output=True)
     assert result.returncode == expected, result.stderr.decode()
+    if expected:
+        assert result.stderr.decode().strip() == f"Shipped plugin changes require a version newer than {old}. Found {new}."
