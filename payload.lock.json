@@ -1,5 +1,5 @@
 {
-  "version": "0.2.25",
+  "version": "0.2.26",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "fc4219fea8afdc7d64a455017207cfe6a78e02eb30902f5dd49e47fb56243377",
+      "sha256": "a8331a3bcb87aa3f26a6d7ba5317e6fbc6778cdeb74a603e22b35165ae0e299c",
       "mode": 493
     },
     {
@@ -244,7 +244,7 @@
     {
       "src": "payload/factory/repos/swe-factory.json",
       "dst": ".claude/factory/repos/swe-factory.json",
-      "sha256": "0d2a928b35603a0e03b5acf5f97c416beb5333156411ea14032b44fbaa9c9e5b",
+      "sha256": "5951676f33be4a4bf8d5a7d0b5fd0f0eb9b394819161d642aa05008e0437db9e",
       "mode": 420
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "13896184c15673d613374a17673580bc63b27562ba93580b73c833e72725afbf",
+      "sha256": "d826594fce7859f684785097bba421d40816e8e47dc0fa7f7f0f785af85fbc8c",
       "mode": 420
     },
     {

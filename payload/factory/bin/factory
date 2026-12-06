@@ -211,6 +211,7 @@ Commands:
                                   and says why in `limits_error`
   evidence <pr-number>            may the merge loop count factory reviews as
                                   review evidence?
+  ci-report <pr-number>           report revision-bound CircleCI evidence for the PR
                                   ci-stale mode shadow: also logs whether the
                                   PR's CI saw today's develop. Mode on: `EVIDENCE:
                                   NONE stale CI`, `CI running` or `CI freshness
@@ -1165,7 +1166,7 @@ def stamp() -> str:
 READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
-RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "gc",
+RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
                "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
@@ -1660,6 +1661,9 @@ def read_profile(name: str) -> dict:
             raise ProfileError(f"repo profile {name!r}: bad `ui_path`") from None
     if not isinstance(prof.get("ci_workflow", ""), (str, type(None))):
         raise ProfileError(f"repo profile {name!r}: bad `ci_workflow`")
+    circleci_app = prof.get("circleci_checks_app_id")
+    if circleci_app is not None and (type(circleci_app) is not int or circleci_app <= 0):
+        raise ProfileError(f"repo profile {name!r}: bad `circleci_checks_app_id`")
     feats = prof.get("features", {})
     if not isinstance(feats, dict) or any(not isinstance(v, bool) for v in feats.values()):
         raise ProfileError(f"repo profile {name!r}: bad `features`")
@@ -15669,6 +15673,160 @@ def ci_freshness(pr: str, head: str) -> dict:
         return out
 
 
+def circleci_json(url: str, token: str, timeout: float) -> dict:
+    import urllib.parse
+    import urllib.request
+
+    parsed = urllib.parse.urlsplit(url)
+    domain = parsed.hostname or ""
+    permitted = (domain in {"circleci.com", "dl.circleci.com"} or
+                 re.fullmatch(r"[a-z0-9-]+\.circle-artifacts\.com", domain))
+    if parsed.scheme != "https" or parsed.netloc != domain or not permitted:
+        raise ValueError("CircleCI returned an unexpected download host")
+    class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urllib.parse.urlsplit(newurl).scheme != "https":
+                raise ValueError("CircleCI attempted a non-HTTPS redirect")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    request = urllib.request.Request(url)
+    request.add_unredirected_header("Circle-Token", token)
+    with urllib.request.build_opener(HTTPSRedirect()).open(request, timeout=timeout) as response:
+        value = json.loads(response.read(2_000_000))
+    if not isinstance(value, dict):
+        raise ValueError("CircleCI returned an unexpected payload")
+    return value
+
+
+CIRCLECI_JOB = "packaging-and-dashboard-python312"
+CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB}
+WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(?:\?[^#]*)?")
+
+
+def circleci_review_revision(pr: str, branch: str, head_sha: str, base_sha: str) -> str:
+    """Report whether recorded approval evidence belongs to this PR revision."""
+    jobs = [job for job in all_jobs() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
+    if len(jobs) != 1:
+        return "unrecorded"
+    job = jobs[0]
+    decision = job.get("decision") or {}
+    if decision.get("verdict") != "APPROVE" or not decision.get("head"):
+        return "unrecorded"
+    if (job.get("branch") != branch or decision["head"] != head_sha or job.get("base_sha") != base_sha
+            or job.get("pr_review") not in (head_sha, f"waived:{head_sha}")):
+        return "mismatched"
+    return "matched"
+
+
+def circleci_report(pr: str, app_id: int) -> dict:
+    """Report evidence separately from Factory review approvals."""
+    out = {"verdict": "unknown", "repository": GH_REPO, "pr": pr}
+    deadline = CI_CLOCK() + CI_CHECK_BUDGET
+
+    def remaining() -> float:
+        left = deadline - CI_CLOCK()
+        if left < 1:
+            raise ValueError("CI evidence lookup timed out")
+        return min(CI_GH_TIMEOUT, left)
+
+    def github(path: str) -> dict:
+        value, error = _gh_json("api", f"repos/{GH_REPO}/{path}", timeout=remaining())
+        if error or not isinstance(value, dict):
+            raise ValueError("GitHub did not confirm the requested PR evidence")
+        return value
+
+    def circle(url: str) -> dict:
+        token = os.environ.get("FACTORY_CIRCLECI_TOKEN")
+        if not token:
+            raise ValueError("CircleCI artifact access requires FACTORY_CIRCLECI_TOKEN")
+        try:
+            return circleci_json(url, token, remaining())
+        except OSError as exc:
+            raise ValueError("CircleCI did not confirm the workflow or its artifact") from exc
+
+    try:
+        pull = github(f"pulls/{pr}")
+        src, target = pull["head"], pull["base"]
+        head_sha, base_sha = src["sha"], target["sha"]
+        if (pull.get("state") != "open" or target["ref"] != BASE_BRANCH
+                or src["repo"]["full_name"].lower() != GH_REPO.lower()
+                or target["repo"]["full_name"].lower() != GH_REPO.lower()
+                or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head_sha, base_sha))):
+            raise ValueError("PR must be open from this repository into its configured base")
+        out.update(head_sha=head_sha, base_sha=base_sha)
+        checks = github(f"commits/{head_sha}/check-runs?check_name=linux&app_id={app_id}&filter=latest")
+        runs = [r for r in checks["check_runs"] if r.get("head_sha") == head_sha and r.get("name") == "linux"
+                and (r.get("app") or {}).get("id") == app_id and type(r.get("id")) is int]
+        if not runs or checks.get("total_count", 0) > len(checks["check_runs"]):
+            raise ValueError("no complete CircleCI Checks App result was found for this head")
+        started = [r for r in runs if _iso_epoch(r.get("started_at")) is not None]
+        latest = max(started or runs, key=lambda r: (_iso_epoch(r.get("started_at")) or 0, r["id"]))
+        queued = [r for r in runs if not r.get("started_at") and r.get("status") != "completed"
+                  and r["id"] > latest["id"]]
+        if queued:
+            latest = max(queued, key=lambda r: r["id"])
+        out["check_id"] = latest["id"]
+        if latest.get("status") != "completed":
+            return {**out, "verdict": "pending", "why": "the latest CircleCI workflow is still running"}
+        if latest.get("conclusion") != "success":
+            return {**out, "verdict": "failed", "why": "the latest CircleCI workflow did not pass"}
+        link = WORKFLOW_URL.fullmatch(latest.get("details_url") or "")
+        if not link:
+            raise ValueError("the CircleCI check did not identify its workflow")
+        workflow = link[1]
+        out["workflow_id"] = workflow
+        api = "https://circleci.com/api/v2"
+        jobs = circle(f"{api}/workflow/{workflow}/job")
+        matching = [row for row in jobs["items"] if row["name"] in CIRCLECI_JOBS]
+        if (jobs.get("next_page_token") or len(matching) != len(CIRCLECI_JOBS)
+                or {row["name"] for row in matching} != CIRCLECI_JOBS
+                or any(row.get("status") != "success" for row in matching)):
+            raise ValueError("the workflow did not confirm both expected jobs")
+        job = next(row for row in matching if row["name"] == CIRCLECI_JOB)
+        slug, number = job["project_slug"], job["job_number"]
+        if not (type(number) is int and number > 0 and (
+                slug.lower() == f"gh/{GH_REPO.lower()}" or
+                slug.lower() == f"github/{GH_REPO.lower()}" or
+                re.fullmatch(r"circleci/[a-f0-9-]{36}/[a-f0-9-]{36}", slug))):
+            raise ValueError("the CircleCI job did not identify its project")
+        artifacts = circle(f"{api}/project/{slug}/{number}/artifacts")
+        urls = [row["url"] for row in artifacts["items"] if row["path"] == "checkout-evidence.json"]
+        if len(urls) != 1 or artifacts.get("next_page_token"):
+            raise ValueError("the successful job has no unique checkout evidence artifact")
+        artifact = circle(urls[0])
+        if (artifact.get("schema") != 1 or artifact.get("repository", "").lower() != GH_REPO.lower()
+                or artifact.get("workflow_id") != workflow or artifact.get("head_sha") != head_sha
+                or artifact.get("base_ref") != BASE_BRANCH or artifact.get("branch") != src["ref"]
+                or str(artifact.get("job_number")) != str(number)):
+            raise ValueError("checkout evidence does not belong to this PR head and workflow")
+        if artifact.get("base_sha") != base_sha:
+            return {**out, "verdict": "stale", "why": "the PR base moved after CI tested it"}
+        tree = github(f"git/commits/{head_sha}")["tree"]["sha"]
+        if artifact.get("tree_sha") != tree or type(artifact.get("macos_required")) is not bool:
+            raise ValueError("the artifact did not identify the tested tree and macOS requirement")
+        current = github(f"pulls/{pr}")
+        if (current.get("state") != "open" or current["head"]["sha"] != head_sha
+                or current["head"]["ref"] != src["ref"] or current["base"]["sha"] != base_sha
+                or current["base"]["ref"] != BASE_BRANCH):
+            return {**out, "verdict": "stale", "why": "the PR target or head changed during the lookup"}
+        return {**out, "verdict": "fresh", "tree_sha": tree, "macos_required": artifact["macos_required"],
+                "review_revision": circleci_review_revision(pr, src["ref"], head_sha, base_sha),
+                "why": "CircleCI tested this tree on the current PR base"}
+    except ValueError as exc:
+        return {**out, "why": str(exc)}
+    except (AttributeError, KeyError, TypeError, StopIteration):
+        return {**out, "why": "the CI providers returned incomplete evidence"}
+
+
+def cmd_ci_report(pr: str) -> None:
+    if not re.fullmatch(r"[1-9][0-9]*", pr):
+        die("usage: ci-report <pr-number>", 2)
+    app_id = read_profile(REPO_NAME).get("circleci_checks_app_id")
+    if app_id is None:
+        die("this repository profile has no CircleCI Checks App", 2)
+    print(json.dumps(circleci_report(pr, app_id), indent=2))
+
+
 def ci_evidence_line(pr: str, fr: dict) -> str:
     """The `EVIDENCE: NONE` line of mode on for a verdict that is not fresh."""
     if fr["verdict"] == "stale":
@@ -18147,6 +18305,7 @@ def dispatch(a: list) -> None:
     elif c == "gc": cmd_gc("--apply" in rest)
     elif c == "budget": cmd_budget()
     elif c == "evidence" and rest: cmd_evidence(rest[0])
+    elif c == "ci-report" and len(rest) == 1: cmd_ci_report(rest[0])
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
