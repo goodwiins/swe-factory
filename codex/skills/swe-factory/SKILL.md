@@ -68,8 +68,10 @@ blocked stage before starting work that requires them.
 1. Run the spec writer, then `F decisions` and `F files`. Run the builder
    with the exact build prompt from `F profile <id>`. At every READY handback
    run `~/.claude/factory/bin/factory-related-tests --check <id>` and wait for
-   the exit status. Commit only through `F commit`. For rework, resume the
-   builder or start a fresh one with the saved rework file.
+   the exit status. Commit only through `F commit`. After claiming an
+   interrupted job, use `F show` to check for a current checkpoint with
+   `next: review`. If it is current, review that committed head. For rework,
+   resume the builder or start a fresh one with the saved rework file.
 2. Obtain the review base and head from `F diffbase` and `F head`. Dispatch
    the code and security reviewers and any UI, UX or verification work selected
    by `F lenses`. Preserve the verifier's restricted prompt and run protocol.

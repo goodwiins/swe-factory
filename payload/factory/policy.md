@@ -483,3 +483,14 @@ answer on GOO-815), and any lowered floor or threshold.
 Any failed APPROVE check: an acceptance criterion not met, a review not PASS on
 the branch head (except the recorded cross-model dissent, "Rules the owner
 delegated"), a merge conflict, a gate the helper refused.
+## Draft recovery pilot
+
+A repository profile can enable `features.draft_recovery` after all writers
+for its pilot jobs run the same Factory version. Claimed jobs on their home
+Mac can resume a committed build when `F show` reports a current checkpoint.
+An unresolved draft attempt blocks migration to another Mac. Retry
+`F pr-create` on the same Mac to adopt the matching draft. If GitHub shows
+no matching draft or shows a closed or changed one, have the owner reconcile
+its state before starting another publication attempt. Once the owner has
+confirmed GitHub has no draft from the attempt, `F pr-create <job>
+--confirm-absent` checks the original branch again and clears the intent.
