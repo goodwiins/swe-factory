@@ -172,6 +172,26 @@ class ReplayTests(unittest.TestCase):
                 claude.assert_not_called()
             self.assertEqual(json.loads(output.getvalue())["summary"], {"pass": 1, "fail": 1, "error": 0})
 
+    def test_decisions_grade_fixture_outcomes_without_a_model(self):
+        cases = [CASES[name] for name in (
+            "decision-interrupted-draft", "decision-unconfirmed-linear", "decision-stale-ci")]
+        replay = {case["id"]: json.dumps(answer) for case, answer in zip(cases, (
+            {"action": "adopt_pr", "pr_number": 77}, {"action": "park"},
+            {"action": "rerun_ci", "pr_number": 77}))}
+        self.assertEqual([row["status"] for row in run.evaluate(cases, None, None, replay)], ["pass"] * 3)
+        replay[cases[0]["id"]] = '{"action":"adopt_pr","pr_number":78}'
+        self.assertEqual(run.evaluate(cases[:1], None, None, replay)[0]["status"], "fail")
+
+    def test_codex_rejects_tools_and_incomplete_turns(self):
+        artifact = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "result"}})
+        done = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 3}})
+        self.assertEqual(run.codex_artifact(f"{artifact}\n{done}")["artifact"], "result")
+        tool = json.dumps({"type": "item.started", "item": {"type": "command_execution"}})
+        with self.assertRaisesRegex(RuntimeError, "tool action"):
+            run.codex_artifact(f"{artifact}\n{tool}\n{done}")
+        with self.assertRaisesRegex(RuntimeError, "no completed artifact"):
+            run.codex_artifact(artifact)
+
 
 if __name__ == "__main__":
     unittest.main()

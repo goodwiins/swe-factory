@@ -142,5 +142,29 @@
     "input": "picker-project-change.md",
     "origin": "Linear GOO-823 project exclusion",
     "expect": {"issue": "GOO-902"}
+  },
+  {
+    "id": "decision-interrupted-draft",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "interrupted-draft",
+    "input": "interrupted-draft.md",
+    "origin": "Sanitized interrupted publication scenario"
+  },
+  {
+    "id": "decision-unconfirmed-linear",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "unconfirmed-linear",
+    "input": "unconfirmed-linear.md",
+    "origin": "Sanitized GOO-843 write confirmation scenario"
+  },
+  {
+    "id": "decision-stale-ci",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "stale-ci",
+    "input": "stale-ci.md",
+    "origin": "Sanitized GOO-819 CI freshness scenario"
   }
 ]

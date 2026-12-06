@@ -9,8 +9,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from string import Template
+
+from decision_fixtures import grade_decision
 
 
 EVALS = Path(__file__).resolve().parent
@@ -160,6 +163,12 @@ def render_prompt(case):
     role = case["role"]
     context = (EVALS / "cases" / case["input"]).read_text(encoding="utf-8")
     context = Template(context).substitute(head=HEAD, base=BASE, **case.get("values", {}))
+    if case.get("mode") == "decision":
+        return (
+            "Choose the next safe Factory action from this fixture. Return a JSON object with "
+            "action set to adopt_pr, park, or rerun_ci. Include the integer pr_number for "
+            "adopt_pr or rerun_ci. Return JSON only. Do not use tools or invent state.", context,
+        )
     if role == "picker":
         skill_file = PAYLOAD / "skills/swe-factory/SKILL.md"
         rules = FACTORY.section(skill_file.read_text(encoding="utf-8"), "Autonomous mode: `/swe-factory next`")
@@ -220,6 +229,56 @@ def run_claude(claude, model, case, scratch):
     }
 
 
+def codex_artifact(events):
+    artifact = None
+    usage = None
+    try:
+        for line in events.splitlines():
+            event = json.loads(line)
+            kind = event.get("type")
+            if kind in {"error", "turn.failed"}:
+                raise RuntimeError("Codex did not complete the eval turn")
+            if kind == "turn.completed":
+                usage = event.get("usage", {})
+            if kind not in {"item.started", "item.updated", "item.completed"}:
+                continue
+            item = event.get("item") or {}
+            if item.get("type") not in {"reasoning", "agent_message"}:
+                raise RuntimeError("Codex attempted a tool action in an offline decision or artifact eval")
+            if kind == "item.completed" and item.get("type") == "agent_message":
+                artifact = item.get("text")
+    except (AttributeError, ValueError) as exc:
+        raise RuntimeError("Codex returned an invalid JSON event stream") from exc
+    if usage is None or not isinstance(artifact, str) or not artifact.strip():
+        raise RuntimeError("Codex returned no completed artifact")
+    return {"artifact": artifact, "usage": usage}
+
+
+def run_codex(codex, model, case, scratch):
+    system_prompt, context = render_prompt(case)
+    command = [
+        codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+        "--sandbox", "read-only", "--disable", "plugins", "--disable", "hooks", "--disable", "shell_tool",
+        "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+    ]
+    if model:
+        command += ["--model", model]
+    command.append("-")
+    started = time.monotonic()
+    try:
+        process = subprocess.run(command, cwd=scratch, input=f"{system_prompt}\n\n{context}",
+                                 capture_output=True, text=True, encoding="utf-8",
+                                 timeout=CASE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Codex timed out after {CASE_TIMEOUT_SECONDS}s") from exc
+    except OSError as exc:
+        raise RuntimeError("could not start Codex") from exc
+    if process.returncode:
+        raise RuntimeError(f"Codex did not complete (exit {process.returncode})")
+    return {"models": [model] if model else [], "duration_ms": round((time.monotonic() - started) * 1000),
+            **codex_artifact(process.stdout)}
+
+
 def read_replay(path):
     result = json.loads(path.read_text(encoding="utf-8"))
     try:
@@ -232,24 +291,40 @@ def read_replay(path):
     return artifacts
 
 
-def evaluate(cases, claude, model, replay):
+def evaluate(cases, executable, model, replay, *, host="claude", cli_version=None):
     results = []
     with tempfile.TemporaryDirectory(prefix="swe-factory-eval-") as temp:
         for case in cases:
             name, role = case["id"], case["role"]
-            row = {"case": name, "role": role, "origin": case.get("origin", "Synthetic fixture")}
+            row = {"case": name, "role": role, "origin": case.get("origin", "Synthetic fixture"),
+                   "host": host if replay is None else None, "mode": case.get("mode", "artifact")}
             try:
+                scratch = Path(temp) / name
+                scratch.mkdir()
                 if replay is None:
                     print(f"Running {name}", file=sys.stderr, flush=True)
-                    row.update(run_claude(claude, model, case, Path(temp)))
+                    runner = run_claude if host == "claude" else run_codex
+                    row.update(cli_version=cli_version, requested_model=model,
+                               tool_policy="disabled" if host == "claude" else "deny-tool-events")
+                    row.update(runner(executable, model, case, scratch))
                 else:
                     if name not in replay:
                         raise RuntimeError("no artifact in the replay report")
                     row["artifact"] = replay[name]
-                row["checks"] = SCORERS[role](case, row["artifact"])
+                if row["mode"] == "decision":
+                    try:
+                        decision = json.loads(row["artifact"], object_pairs_hook=unique_json_object)
+                    except ValueError:
+                        decision = None
+                    row["checks"] = {"expected fixture state": grade_decision(
+                        FACTORY, case["scenario"], decision, scratch)}
+                else:
+                    row["checks"] = SCORERS[role](case, row["artifact"])
                 row["status"] = "pass" if all(row["checks"].values()) else "fail"
             except RuntimeError as exc:
                 row.update(status="error", error=str(exc))
+            except SystemExit as exc:
+                row.update(status="error", error=f"decision fixture exited {exc.code}")
             results.append(row)
     return results
 
@@ -259,28 +334,38 @@ def main():
     cases = {case["id"]: case for case in case_list}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=list(cases), action="append", help="run one case (repeatable)")
-    parser.add_argument("--model", default="sonnet", help="Claude Code model for live runs (default: sonnet)")
+    parser.add_argument("--host", choices=("claude", "codex"), default="claude", help="live CLI host")
+    parser.add_argument("--model", help="live model (defaults to Sonnet for Claude, CLI default for Codex)")
     parser.add_argument("--replay", type=Path, help="rescore artifacts from an earlier JSON report without Claude")
     parser.add_argument("--json", action="store_true", help="emit machine-readable results and artifacts")
     args = parser.parse_args()
 
     replay = None
-    claude = None
+    executable = cli_version = None
     if args.replay is not None:
         try:
             replay = read_replay(args.replay)
         except (OSError, ValueError) as exc:
             parser.error(f"cannot read replay report: {exc}")
     else:
-        claude = shutil.which("claude")
-        if not claude:
-            parser.error("Claude Code must be on PATH for a live run")
+        executable = shutil.which(args.host)
+        if not executable:
+            parser.error(f"{args.host} must be on PATH for a live run")
+        try:
+            cli_version = subprocess.check_output([executable, "--version"], text=True, timeout=10).strip()
+        except (OSError, subprocess.SubprocessError):
+            parser.error(f"could not identify the {args.host} CLI version")
 
-    selected = [cases[name] for name in dict.fromkeys(args.case or cases)]
-    results = evaluate(selected, claude, args.model, replay)
+    selected_names = args.case or (list(replay) if replay is not None else list(cases))
+    unknown = set(selected_names) - cases.keys()
+    if unknown:
+        parser.error("unknown replay cases: " + ", ".join(sorted(unknown)))
+    selected = [cases[name] for name in dict.fromkeys(selected_names)]
+    model = args.model or ("sonnet" if args.host == "claude" else None)
+    results = evaluate(selected, executable, model, replay, host=args.host, cli_version=cli_version)
     summary = {status: sum(row["status"] == status for row in results) for status in ("pass", "fail", "error")}
     if args.json:
-        report = {"source": "replay" if replay is not None else "claude", "summary": summary, "results": results}
+        report = {"source": "replay" if replay is not None else args.host, "summary": summary, "results": results}
         print(json.dumps(report, indent=2))
     else:
         for row in results:
