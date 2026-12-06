@@ -26,8 +26,23 @@ jobs:
       - image: cimg/python:3.12.16-node
     resource_class: medium
     steps:
-      - checkout
+      - checkout:
+          method: full
+      - run:
+          name: Require newer versions for plugin changes
+          command: |
+            if [ -n "${CIRCLE_TAG:-}" ]; then
+              echo "Version check applies to branch builds."
+            elif [ "${CIRCLE_BRANCH:-}" = main ]; then
+              python -I .circleci/check-release-version.py HEAD^
+            else
+              git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+              python -I .circleci/check-release-version.py origin/main
+            fi
       - test-package
+      - run:
+          name: Test the offline eval grader
+          command: python -m unittest discover -s evals -p 'test_*.py'
       - run:
           name: Test dashboard with Node
           command: |

@@ -5952,20 +5952,31 @@ def cmd_authorize_rework(job: str, rounds: str) -> None:
     if rounds not in tuple(str(n) for n in range(1, MAX_REPAIR_ROUNDS + 1)):
         die(f"authorize-rework takes a number of rounds from 1 to {MAX_REPAIR_ROUNDS}")
     d = load(job)
-    parked_defect = (d.get("phase") == "escalated" and d.get("escalated_stage") == "approve"
+    parked_defect = (d.get("phase") == "escalated" and d.get("escalated_stage") in ("build", "review", "approve")
                      and escalation_kind(d) == "DEFECT")
     if not (d.get("phase") in ("build", "review", "approve") or parked_defect):
         die("authorize-rework needs a job with an agreed spec in build, review or approval, "
-            "or parked for an approver's DEFECT", 1)
+            "or parked for a build, review or approval DEFECT", 1)
     if d.get("home") != host() or d.get("hold"):
         die("authorize-rework needs the job's home Mac and a job without a hold", 1)
     sha, _ = rework_spec(job)
     if not sha or provisional_problem(d):
         die("authorize-rework needs an agreed spec.md with an explicit Files list", 1)
-    if d.get("review_rework"):
-        die("this job already has a repair authorization", 1)
-    d["review_rework"] = {"source": "owner-terminal", "host": host(), "at": stamp(),
-                          "spec_sha": sha, "rounds": int(rounds), "uses": []}
+    grant = d.get("review_rework")
+    if grant:
+        if not grant.get("invalidated_at"):
+            die("this job already has a repair authorization", 1)
+        if grant.get("source") != "owner-terminal" or grant.get("spec_sha") != sha:
+            die("cannot renew a repair authorization for a different spec or source", 1)
+        if int(rounds) <= len(grant["uses"]):
+            die("the requested total leaves no unused repair rounds", 1)
+        grant.setdefault("renewals", []).append(
+            {key: grant[key] for key in ("at", "host", "rounds", "invalidated_at")})
+        del grant["invalidated_at"]
+        grant.update(host=host(), at=stamp(), rounds=int(rounds))
+    else:
+        d["review_rework"] = {"source": "owner-terminal", "host": host(), "at": stamp(),
+                              "spec_sha": sha, "rounds": int(rounds), "uses": []}
     save(d)
     print(json.dumps({"id": job, "review_rework": d["review_rework"]}))
 
@@ -13612,8 +13623,13 @@ def cmd_escalate(job: str, kind: str) -> None:
              escalated_at=dt.datetime.now().isoformat(timespec="seconds"))
     if not d.get("asked_at"):
         d["asked_at"] = stamp()
-    if d.get("review_rework"):
-        d["review_rework"].setdefault("invalidated_at", stamp())
+    grant = active_repair_grant(d)
+    # Parking still stops the job. A build or review interruption leaves
+    # unused rounds available after an ordinary, owner-authorized reopen.
+    if grant and not (kind == "DEFECT" and d["escalated_stage"] in ("build", "review")
+                      and len(grant["uses"]) < grant["rounds"]
+                      and rework_spec(job)[0] == grant["spec_sha"]):
+        grant["invalidated_at"] = stamp()
     save(d)
     print(json.dumps({"id": job, "phase": "escalated", "kind": kind,
                       "stage": d["escalated_stage"]}))

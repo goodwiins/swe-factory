@@ -388,8 +388,12 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   records each use against the reviewed head, and the repaired head goes
   through the full review again. A P0, repeated defect, unchanged head,
   finding count above the first authorized repair, or an exhausted allowance
-  goes to the owner. Parking an escalation or reopening the spec ends the
-  grant. The owner answer and publication gates still apply.
+  goes to the owner. A build or review DEFECT on the same spec preserves
+  unused rounds for the normal owner-authorized reopen. Other escalations
+  and reopening the spec end the grant. Only the owner on the home terminal
+  can renew an invalidated grant on the same spec. The requested total
+  includes all spent rounds and the helper retains every rejected head and
+  finding. The owner answer and publication gates still apply.
 - **Cross-model findings that are not this change's.** A cross-model P1
   on a defect already on the base branch (this change neither adds nor
   worsens it), or one outside the spec and outside the code the change adds
