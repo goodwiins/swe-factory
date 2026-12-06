@@ -33,6 +33,7 @@ def load_module(name: str, path: Path):
 
 
 F = load_module("factory_helper", BIN / os.environ.get("FACTORY_BIN", "factory"))
+REAL_CHECK_COMMIT_TESTS = F.check_commit_tests
 
 
 class FakeLinear:
@@ -2373,6 +2374,11 @@ def test_draft_intent_parks_before_retry_after_uncertain_create(jobs, monkeypatc
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
     assert len(creates) == 1 and F.load("j")["draft_intent"]
+    monkeypatch.setattr(F, "is_owner", lambda: True)
+    monkeypatch.setattr(F, "session_id", lambda: None)
+    assert call(F.cmd_pr_create, "j", ["--confirm-absent"]) == 0
+    assert "draft_intent" not in F.load("j")
+    assert len(creates) == 1
 
 
 def test_recovery_checkpoint_rejects_new_spec_dirty_tree_and_new_commit(jobs, monkeypatch, tmp_path):
@@ -2384,14 +2390,19 @@ def test_recovery_checkpoint_rejects_new_spec_dirty_tree_and_new_commit(jobs, mo
     original = "# Spec\n\n## Files\n\n- `README`\n\n## Decisions needed\n\nNone\n"
     spec.write_text(original)
     monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery")
+    monkeypatch.setattr(F, "check_commit_tests", REAL_CHECK_COMMIT_TESTS)
     monkeypatch.setattr(F, "session_id", lambda: "builder")
-    d = F.load("j")
-    F.take_lease(d)
-    F.save(d)
-    spec_sha = F.rework_spec("j")[0]
-    assert spec_sha
-    tree = sh("git", "rev-parse", "HEAD^{tree}", cwd=wt)
-    F.save_commit_checkpoint(d, wt, spec_sha, tree)
+    monkeypatch.setattr(F, "staged_secrets", lambda *args, **kwargs: False)
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if len(args) > 2 and str(args[2]).endswith("/factory-related-tests"):
+            return subprocess.CompletedProcess(args, 0)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    (wt / "README").write_text("verified change\n")
+    assert call(F.cmd_commit, "j", ["-m", "Update README"]) == 0
     persisted = F.load("j")
     assert F.checkpoint_current(persisted)
     spec.write_text(original + "\nUpdated acceptance criteria.\n")

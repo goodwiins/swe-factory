@@ -152,6 +152,8 @@ Commands:
   preflight <job>                 pre-push privacy + conflict gate
   push <job>                      preflight, then push the job branch
   pr-create <job> --title T       open the draft PR with pr-body.md
+  pr-create <job> --confirm-absent
+                                  owner-only: clear an unresolved draft attempt after checking GitHub
   pr-edit <job> [--title T]       replace the PR body with pr-body.md
   pr-comment <job|PR> <file>      comment on a PR through the privacy scan
   escalate <job> <KIND>           park an active or pr-open job as escalated;
@@ -911,6 +913,8 @@ class _FileLock:
         if self is _PAR_LOCK and _GIT_LOCK.fd is not None:
             raise RuntimeError("parallel.lock taken while git.lock is held: the order is "
                                "parallel.lock, then git.lock (a helper bug)")
+        if self in (_PAR_LOCK, _GIT_LOCK) and any(lock.fd is not None for lock in JOB_WRITER_LOCKS.values()):
+            raise RuntimeError("take parallel and git locks before the job writer lock")
         p = self.path()
         p.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o600)
@@ -13191,11 +13195,11 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     git("commit", "--quiet", "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")
-    if spec_sha:
-        save_commit_checkpoint(d, wt, spec_sha, tested_tree)
     print(f"COMMITTED {head(d)} {msg}")
     print(git("show", "--stat", "--format=", "HEAD", cwd=wt))
     par_after_commit(d, wt)
+    if spec_sha:
+        save_commit_checkpoint(d, wt, spec_sha, tested_tree)
 
 
 def remote_head(d: dict) -> str | None:
@@ -13346,6 +13350,12 @@ def cmd_push(job: str) -> None:
 # PRs, so these commands are the only way in.
 
 def cmd_pr_create(job: str, argv: list[str]) -> None:
+    if argv == ["--confirm-absent"]:
+        if not is_owner() or session_id():
+            die("only the owner at their own terminal can clear an unresolved draft", 1)
+        with job_writer_lock(job):
+            confirm_draft_absent(load(job))
+        return
     title = flag(argv, "--title")
     if not title:
         die("usage: pr-create <job> --title TITLE")
@@ -13404,7 +13414,8 @@ def create_legacy_draft(d: dict, title: str) -> None:
 def draft_candidates(d: dict) -> list:
     found = gh("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--state", "all",
                "--limit", "100", "--json",
-               "number,url,title,headRepository,headRefName,headRefOid,baseRefName,state,isDraft,body")
+               "number,url,title,headRepository,headRefName,headRefOid,baseRefName,state,isDraft,body",
+               timeout=30)
     if found.returncode:
         die("could not verify existing drafts on GitHub; retry the lookup", 5)
     try:
@@ -13415,6 +13426,20 @@ def draft_candidates(d: dict) -> list:
         die("draft lookup was incomplete; reconcile the branch before proceeding", 5)
     return [p for p in rows if (p.get("headRepository") or {}).get("nameWithOwner", "").lower() == GH_REPO.lower()
             and p.get("headRefName") == d["branch"]]
+
+
+def confirm_draft_absent(d: dict) -> None:
+    intent = d.get("draft_intent")
+    if not intent or d.get("home") != host() or d.get("pr") or d.get("phase") != "pushed":
+        die("clearing a draft attempt requires an unresolved pushed job on its home Mac", 1)
+    if intent["repository"] != GH_REPO or intent["head_branch"] != d["branch"]:
+        die("draft target changed; reconcile on the original repository and branch", 5)
+    if any(p.get("state") == "OPEN" or intent["marker"] in (p.get("body") or "").splitlines()
+           for p in draft_candidates(d)):
+        die("an open PR or a matching draft exists; reconcile it before clearing the attempt", 5)
+    d.pop("draft_intent")
+    save(d)
+    print("Confirmed the draft is absent; publication can be attempted again.")
 
 
 def record_draft(d: dict, candidates: list, target: dict, title: str, marker: str | None) -> None:
@@ -13447,6 +13472,8 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     if intent and any(intent.get(k) != v for k, v in target.items()):
         die("the draft target changed while publication was unresolved", 5)
     candidates = draft_candidates(d)
+    if not intent:
+        candidates = [p for p in candidates if p.get("state") == "OPEN"]
     if intent or candidates:
         record_draft(d, candidates, target, title, intent["marker"] if intent else None)
         return
@@ -13461,7 +13488,7 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     save(d)
     res = gh("pr", "create", "--repo", GH_REPO, "--draft", "--base", target["base"],
              "--head", d["branch"], "--title", title, "--body-file", "-",
-             input=f"{text.rstrip()}\n\n{marker}\n")
+             input=f"{text.rstrip()}\n\n{marker}\n", timeout=60)
     if res.returncode:
         die("draft create did not confirm success; retry to look up the existing attempt", 5)
     record_draft(d, draft_candidates(d), target, title, marker)
