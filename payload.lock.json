@@ -1018,7 +1018,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "622e38ffa7b335d22e858d00a6c033a52da52507834af9b17ceba8d3a475c258",
+      "sha256": "fb7e1f0452077e37a27e3b1e26030ef3350bce768c6f3bdbb9a1627508d95b06",
       "mode": 420
     },
     {
@@ -1030,7 +1030,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "ad33d8b001b6a9de86fbefdf5b27c103c033a4771a7d351fcfcf0425a2c96112",
+      "sha256": "272aa4c59a5e4f06d130ea7097c6c6232497eb0f898e886807d548b0adc146e4",
       "mode": 420
     },
     {
@@ -1042,7 +1042,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "5ad2c0a69518bf1b4d065167c473dbae72f8fa0cba4625a349f4ffcb1067a5fb",
+      "sha256": "3af110ff1ae2ce8e7bd2da1ac0b23d316b2669d16ff8e3fb133cf374641fdd51",
       "mode": 420
     },
     {
@@ -1072,7 +1072,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "1fc4c6397e35765513cd343db9aaa34b674b6fda08ff4d9c625febd3b3a182b9",
+      "sha256": "8e5ed7ee9323b425a01f022c2916cc0cd29f5d21b32ba9d854004d2367c5b70c",
       "mode": 420
     },
     {

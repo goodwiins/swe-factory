@@ -380,6 +380,8 @@ def _real_tools_available() -> bool:
 
 
 @pytest.mark.skipif(not _real_tools_available(), reason="pinned ruff/black/isort not in the uv cache")
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
 def test_edit_real_pinned_tools(root):
     wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
     (wt / "backend" / "src").mkdir(parents=True)
