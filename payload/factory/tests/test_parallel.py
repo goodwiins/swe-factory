@@ -10,7 +10,7 @@ are the tests of spec section 11.1.
 
 Mode off, or no mode file, must stay today's behaviour byte for byte: the
 differential test runs the same scripted commands through
-`bin/factory.pre-parallel` and the new helper and compares what they print,
+`tests/reference/factory.pre-parallel` and the new helper and compares what they print,
 their exit codes, the stored documents and every git call they make.
 
 Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
@@ -489,7 +489,7 @@ def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypa
 
 # ------------------------------------------------- 1: mode off is today --
 
-F0 = load_module("factory_pre_parallel", BIN / "factory.pre-parallel")
+F0 = load_module("factory_pre_parallel", BIN.parent / "tests" / "reference" / "factory.pre-parallel")
 # Fresh loads whose paths are still the import-time ones (the conftest guard
 # moves some of F's before a test runs): par_driver.point reads them.
 REF = {F.__name__: load_module("factory_ref", BIN / os.environ.get("FACTORY_BIN", "factory"))}
@@ -673,7 +673,7 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
 @pytest.mark.parametrize("mode", [None, "off"])
 def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     """1 (first part): the same scripted pass through the old helper
-    (bin/factory.pre-parallel) and the new one, with time, randomness and
+    (tests/reference/factory.pre-parallel) and the new one, with time, randomness and
     the date frozen, gives the same stdout, stderr, exit codes, stored
     documents and git calls, with no mode file and with `off`. No git call
     gets a timeout and no lock or log file is made."""
@@ -720,6 +720,8 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
             "mode": "off", "slots": None, "since": None, "version": F.PAR_VERSION}
         assert isinstance(blk["free_gb"], float)
         assert (blk["waiting"], blk["migration_holders"], blk["warnings"]) == ([], [], [])
+        # GOO-866: and `plugin`, just before it.
+        assert list(out)[-1] == "plugin" and set(out.pop("plugin")) >= {"claude", "codex"}
         b["out"] = json.dumps(out, indent=2) + "\n"
     # Goal 3 row i (Step 3 fix round, item 8): the owner's overlap_ok. The
     # old helper stores any value as written (`123` as a number, an empty
@@ -987,8 +989,9 @@ def test_doctor_has_the_parallel_block_and_keeps_its_exit_code(jobs, monkeypatch
     F.STORE.offline = True
     code, out = run_doctor(capsys)
     assert code == 1 and out["linear"].startswith("Linear unreachable")
-    # Merge stage-final: stage-ro's owner_chat key sits between them.
-    assert list(out)[-3:] == ["verify", "owner_chat", "parallel"]
+    # Merge stage-final: stage-ro's owner_chat key sits between them, and
+    # (GOO-866) the plugin's state just before parallel.
+    assert list(out)[-4:] == ["verify", "owner_chat", "plugin", "parallel"]
     blk = out["parallel"]
     assert list(blk) == ["mode", "slots", "since", "version", "free_gb", "waiting",
                          "migration_holders", "warnings"]

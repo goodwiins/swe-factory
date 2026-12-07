@@ -7,15 +7,25 @@
 payload.lock.json lists every file factory-sync installs: the MANIFEST.tsv
 rows that are exported (copy, redact, scrub), each at its live path, plus
 ui/ under ~/.claude/factory/ui/. Each entry has the file's sha256 and mode.
-"retired" lists what earlier locks shipped and this one does not: the only
-paths factory-sync may delete. It is carried from the current
-payload.lock.json, so never hand-edit or delete that file. The new lock is
-checked with factory-sync's own rules before it is written.
+Every file git tracks under payload/{factory,agents,skills,docs} must have a
+MANIFEST.tsv row (copy, redact, scrub or exclude): a file with none would
+never be installed, so the build and --check fail on it.
+
+"history" lists, per path, every hash an earlier release shipped there; it
+grows when the version changes (the current lock's files join it) and was
+seeded once from the git history of payload.lock.json. factory-sync treats
+those hashes as the plugin's own content: replaced without a backup,
+removed once retired. "retired" is every path in the history (or an earlier
+retired list) that this lock does not ship: the only paths factory-sync may
+delete. Both are carried from the current payload.lock.json, so never
+hand-edit or delete that file. The new lock is checked with factory-sync's
+own rules before it is written.
 
 hooks/hooks.json is the factory's hook entries (payload/settings/
 factory-hooks.json, the same entries the tests check) with the plugin's
-SessionStart sync first. The statusLine is not a plugin part; see
-skills/factory-setup.
+SessionStart sync first, the write guards run from the plugin's own copy,
+and the builder gates failing closed where they apply (see GATE_REWRITES).
+The statusLine is not a plugin part; see skills/factory-setup.
 
 Python 3.9 standard library only.
 """
@@ -75,19 +85,38 @@ def entry(src: Path, dst: str) -> dict:
     }
 
 
+MANIFEST_ROOTS = ("factory/", "agents/", "skills/", "docs/")
+
+
+def unlisted(rows: list, tracked: list) -> list:
+    """Files git tracks under payload/{factory,agents,skills,docs} (paths
+    relative to payload/) that no MANIFEST.tsv row names."""
+    listed = {row["repo_path"] for row in rows}
+    return sorted(t for t in tracked if t.startswith(MANIFEST_ROOTS) and t not in listed)
+
+
+def git_files(*paths: str) -> list:
+    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", "--", *paths],
+                         capture_output=True, check=True).stdout.decode()
+    return sorted(filter(None, out.split("\0")))
+
+
 def build_lock() -> dict:
     files = []
     with open(REPO / "MANIFEST.tsv", newline="") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            if row["action"] not in EXPORTED:
-                continue
-            files.append(entry(PAYLOAD / row["repo_path"], live_dst(row["source"])))
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    missing = unlisted(rows, [p[len("payload/"):] for p in git_files("payload")])
+    if missing:
+        raise SystemExit("build-plugin: tracked under payload/ with no MANIFEST.tsv row (add a copy "
+                         "or an exclude row): " + ", ".join(missing))
+    for row in rows:
+        if row["action"] not in EXPORTED:
+            continue
+        files.append(entry(PAYLOAD / row["repo_path"], live_dst(row["source"])))
     # Only what git tracks under ui/ (never a local venv, cache or log), and
     # not its tests: the UI never runs them, and a test-only change must not
     # change the payload.
-    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", "--", "ui"],
-                         capture_output=True, check=True).stdout.decode()
-    for rel in sorted(filter(None, out.split("\0"))):
+    for rel in git_files("ui"):
         if rel.startswith(UI_DEV_ONLY):
             continue
         p = REPO / rel
@@ -96,7 +125,9 @@ def build_lock() -> dict:
         files.append(entry(p, ".claude/factory/ui/" + p.relative_to(REPO / "ui").as_posix()))
     version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
     lock = {"version": version, "files": sorted(files, key=lambda e: e["dst"])}
-    lock["retired"] = retired(lock)
+    old = current_lock()
+    lock["history"] = history(lock, old)
+    lock["retired"] = retired(lock, old)
     validate(lock)
     return lock
 
@@ -111,15 +142,60 @@ def sync_module():
     return mod
 
 
-def retired(lock: dict) -> list:
-    """Every path an earlier lock shipped that this one does not, except what
-    the sync must never delete (guards, runtime state)."""
+def current_lock() -> dict:
     try:
-        old = json.loads(LOCK.read_text())
+        return json.loads(LOCK.read_text())
     except FileNotFoundError:
-        old = {}
+        return {}
+
+
+def committed_locks() -> list:
+    """Every committed version of payload.lock.json, newest first (the seed
+    of the history, used once: when the current lock has none)."""
+    try:
+        revs = subprocess.run(["git", "-C", str(REPO), "log", "--format=%H", "--", LOCK.name],
+                              capture_output=True, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    out = []
+    for rev in revs:
+        res = subprocess.run(["git", "-C", str(REPO), "show", f"{rev}:{LOCK.name}"],
+                             capture_output=True, text=True)
+        try:
+            out.append(json.loads(res.stdout))
+        except ValueError:
+            continue
+    return out
+
+
+def history(lock: dict, old: dict) -> dict:
+    """Per path, every hash an earlier release shipped there. Carried from the
+    current lock; when the version changes, the current lock's files join it
+    (so rebuilding one version never records its work-in-progress hashes).
+    A lock from before the history existed seeds it from git."""
+    seen: dict = {}
+
+    def add(entries) -> None:
+        for e in entries:
+            if isinstance(e, dict) and isinstance(e.get("dst"), str) and isinstance(e.get("sha256"), str):
+                seen.setdefault(e["dst"], set()).add(e["sha256"])
+
+    if isinstance(old.get("history"), dict):
+        for dst, hashes in old["history"].items():
+            seen.setdefault(dst, set()).update(hashes)
+        if old.get("version") != lock["version"]:
+            add(old.get("files", []))
+    else:
+        for past in committed_locks() + [old]:
+            add(past.get("files", []) if isinstance(past, dict) else [])
+    return {dst: sorted(hashes) for dst, hashes in sorted(seen.items())}
+
+
+def retired(lock: dict, old: dict) -> list:
+    """Every path an earlier release shipped that this one does not, except
+    what the sync must never delete (guards, runtime state)."""
     shipped = {e["dst"] for e in lock["files"]}
-    was = set(old.get("retired", [])) | {e["dst"] for e in old.get("files", [])}
+    was = set(old.get("retired", [])) | set(lock["history"]) | {e["dst"] for e in old.get("files", [])}
     sync = sync_module()
     return sorted(d for d in was - shipped if sync.removable(d))
 
@@ -147,15 +223,64 @@ GUARD_REWRITES = [
 ]
 
 
-def harden_guards(hooks: dict) -> dict:
+# The builder gates stay at their fixed paths under ~/.claude (the owner's
+# decision), but fail closed where they apply: when the gate file is
+# missing, a symlink or not a regular file, a hook that would have run it
+# exits 2 with a message (PreToolUse: the tool call is refused; SubagentStop:
+# the builder may not stop; PostToolUse: Claude sees it) instead of exit 0.
+# Where a gate applies is what its own hook already checks before running
+# it: factory-related-tests for a factory builder (SubagentStop with no
+# agent_type is left to the gate's transcript check, so it stays open),
+# factory-edit-check for an edit in a factory worktree, factory-owner-chat
+# for an AskUserQuestion that carries an [owner-answer ...] marker.
+# Ordinary sessions never reach these branches.
+GATE_MISSING = ('if [ -L "$f" ] || [ ! -f "$f" ]; then '
+                'echo "swe-factory: $f is missing or not a regular file, so this factory check '
+                'cannot run; start a new session to restore it, or run factory-sync --status" >&2; '
+                'exit 2; fi; ')
+BUILDER = ("*'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*"
+           "|*':factory-builder\"'*")
+GATE_REWRITES = [
+    # PreToolUse SubagentHandback: only a factory builder reaches the gate.
+    (f'input=$(cat); case "$input" in {BUILDER}) ;; *) exit 0;; esac; '
+     'f="$HOME/.claude/factory/bin/factory-related-tests"; [ -f "$f" ] || exit 0; exec ',
+     f'input=$(cat); case "$input" in {BUILDER}) ;; *) exit 0;; esac; '
+     'f="$HOME/.claude/factory/bin/factory-related-tests"; ' + GATE_MISSING + 'exec '),
+    # SubagentStop: fail closed for a named builder only.
+    (f'input=$(cat); case "$input" in {BUILDER}) ;; *\'"agent_type"\'*) exit 0;; esac; '
+     'f="$HOME/.claude/factory/bin/factory-related-tests"; [ -f "$f" ] || exit 0; exec ',
+     f'input=$(cat); b=0; case "$input" in {BUILDER}) b=1;; *\'"agent_type"\'*) exit 0;; esac; '
+     'f="$HOME/.claude/factory/bin/factory-related-tests"; '
+     'if [ "$b" = 0 ] && { [ -L "$f" ] || [ ! -f "$f" ]; }; then exit 0; fi; '
+     + GATE_MISSING + 'exec '),
+    # PostToolUse edit in a factory worktree.
+    ('input=$(cat); case "$input" in *\'/.claude/worktrees/factory-\'*) ;; *) exit 0;; esac; '
+     'f="$HOME/.claude/factory/bin/factory-edit-check"; [ -f "$f" ] || exit 0; exec ',
+     'input=$(cat); case "$input" in *\'/.claude/worktrees/factory-\'*) ;; *) exit 0;; esac; '
+     'f="$HOME/.claude/factory/bin/factory-edit-check"; ' + GATE_MISSING + 'exec '),
+    # PreToolUse AskUserQuestion: only a marked owner question needs the gate.
+    ('f="$HOME/.claude/factory/bin/factory-owner-chat"; fi; [ -f "$f" ] || exit 0; '
+     'exec /usr/bin/python3 -I "$f"',
+     'f="$HOME/.claude/factory/bin/factory-owner-chat"; fi; '
+     'if [ -L "$f" ] || [ ! -f "$f" ]; then case "$(cat)" in '
+     '*[Oo][Ww][Nn][Ee][Rr]-[Aa][Nn][Ss][Ww][Ee][Rr]*) ;; *) exit 0;; esac; fi; '
+     + GATE_MISSING + 'exec /usr/bin/python3 -I "$f"'),
+]
+
+
+def rewrite(hooks: dict, rewrites: list, what: str) -> dict:
     text = json.dumps(hooks)
-    for old, new in GUARD_REWRITES:
+    for old, new in rewrites:
         o, n = json.dumps(old)[1:-1], json.dumps(new)[1:-1]
         if text.count(o) != 1:
-            raise SystemExit(f"build-plugin: guard hook not found exactly once "
-                             f"(the source hook changed; update GUARD_REWRITES): {old[:60]}...")
+            raise SystemExit(f"build-plugin: {what} hook not found exactly once "
+                             f"(the source hook changed; update the rewrites): {old[:60]}...")
         text = text.replace(o, n)
     return json.loads(text)
+
+
+def harden_guards(hooks: dict) -> dict:
+    return rewrite(rewrite(hooks, GUARD_REWRITES, "guard"), GATE_REWRITES, "gate")
 
 
 def build_hooks() -> dict:
