@@ -33,7 +33,9 @@ def load_module(name: str, path: Path):
 
 
 F = load_module("factory_helper", BIN / os.environ.get("FACTORY_BIN", "factory"))
-REAL_CHECK_COMMIT_TESTS = F.check_commit_tests
+# getattr: ro_driver.py imports this module against the frozen factory.pre-ro,
+# which predates check_commit_tests.
+REAL_CHECK_COMMIT_TESTS = getattr(F, "check_commit_tests", None)
 
 
 class FakeLinear:
@@ -3228,6 +3230,30 @@ def test_merge_commit_stages_resolutions_and_skips_develops_files(jobs, tmp_path
     (wt / ".env.prod").write_text("A=1\n")
     assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
     assert "refusing secret-looking file: .env.prod" in capsys.readouterr().out
+
+
+def test_commit_refuses_a_merge_head_that_is_not_the_base(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-864 2: any MERGE_HEAD scoped the commit's file-name, privacy and
+    gitleaks checks to the diff against it. A commit of the staged tree
+    written there made that diff empty and the secret-looking file passed."""
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    gitleaks_ok(monkeypatch)
+    make_job(jobs, "j", phase="build", worktree=str(wt), branch="factory/j",
+             base_sha=sh("git", "rev-parse", "develop", cwd=wt))
+    (wt / ".env.prod").write_text("A=1\n")
+    sh("git", "add", ".env.prod", cwd=wt)
+    forged = sh("git", "commit-tree", sh("git", "write-tree", cwd=wt), "-p", "HEAD", "-m", "forged", cwd=wt)
+    (wt / ".git" / "MERGE_HEAD").write_text(forged + "\n")
+    head_before = sh("git", "rev-parse", "HEAD", cwd=wt)
+    assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
+    out = capsys.readouterr().out
+    assert "COMMIT: REFUSED" in out and f"MERGE_HEAD {forged[:12]}" in out
+    assert sh("git", "rev-parse", "HEAD", cwd=wt) == head_before
+    # a commit the base already holds and HEAD holds too merges nothing in: refused as well
+    (wt / ".git" / "MERGE_HEAD").write_text(sh("git", "rev-parse", "origin/develop", cwd=wt) + "\n")
+    assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
+    assert "is not a commit of origin/develop that HEAD lacks" in capsys.readouterr().out
 
 
 def test_push_records_a_landed_push_despite_conflicts_and_a_dirty_tree(jobs, tmp_path, monkeypatch, capsys):
