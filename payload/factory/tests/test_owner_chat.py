@@ -33,6 +33,8 @@ LATER = "2026-11-24T11:00:00.000Z"
 JOB = "2026-11-20-some-job"
 SID = "8f0c2b1e-1111-2222-3333-444455556666"
 needs_sys_py = pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
+# libproc lives in the dyld shared cache (no file on disk): ask for it.
+CODESIGN_OK = Path("/usr/bin/codesign").exists() and H.pidpath(os.getpid()) is not None
 
 
 # ================================================================ the hook
@@ -2363,8 +2365,8 @@ def test_hook_records_the_chain_field(tmp_path):
         assert p["sig"] is None or set(p["sig"]) == {"id", "team", "anchor"}
 
 
-@pytest.mark.skipif(not Path("/bin/ps").exists() or not shutil.which("cc"),
-                    reason="needs /bin/ps and cc")
+@pytest.mark.skipif(not Path("/bin/ps").exists() or not shutil.which("cc") or not CODESIGN_OK,
+                    reason="needs /bin/ps, cc, codesign and libproc (macOS)")
 def test_an_orphaned_claude_is_rejected_on_a_real_process_tree(tmp_path):
     """Review 4.1's probe on a real tree: a program named claude started with
     `( nohup ... & )` is adopted by launchd once the subshell exits. The hook
@@ -2652,10 +2654,6 @@ def test_hook_signature_reads_codesign(monkeypatch):
     assert H.signature(80, far)["anchor"] is None
 
 
-# libproc lives in the dyld shared cache (no file on disk): ask for it.
-CODESIGN_OK = Path("/usr/bin/codesign").exists() and H.pidpath(os.getpid()) is not None
-
-
 @pytest.mark.skipif(not CODESIGN_OK, reason="needs codesign and libproc (macOS)")
 def test_real_path_and_signature_ignore_argv0(tmp_path):
     """On a real process: a link to /bin/sleep run under the Terminal's path
@@ -2758,7 +2756,13 @@ def test_the_hook_walk_signs_this_session(tmp_path):
     signed = [p for p in info["chain"] or [] if H.signed_claude(p["sig"])]
     if not signed:
         pytest.skip("not run from a Claude Code session")
-    assert len(signed) == 1 and info["claude_ancestors"] == 1
+    if len(signed) > 1:
+        # Remote Control (`claude rc` runs the session as a child
+        # `claude --sdk-url ...`) or a session started by a session: the
+        # helper rejects more than one signed Claude ancestor on purpose.
+        pytest.skip(f"run from nested Claude Code sessions ({len(signed)} signed "
+                    "ancestors: Remote Control, or a session started by a session)")
+    assert info["claude_ancestors"] == 1
     assert signed[0]["path"].startswith("/") and "/tmp/x/cc" not in signed[0]["path"]
 
 
