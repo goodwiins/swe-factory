@@ -1,5 +1,5 @@
 {
-  "version": "0.2.28",
+  "version": "0.2.36",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "389df119f17355121cecfa1643863da72e8263fa5f0d99dd382cc14196cccc60",
+      "sha256": "171eaec5bde37775a9570ba054411ce8d8a60328f9afb08e1cc2072501263dd7",
       "mode": 493
     },
     {
@@ -1018,7 +1018,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "622e38ffa7b335d22e858d00a6c033a52da52507834af9b17ceba8d3a475c258",
+      "sha256": "c7a080d9bc42475eb32f734e6cffdc82555d28514027bdf41bba9c576e5cef11",
       "mode": 420
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "f75a1c8392da2e5fe15314bfe22e9adb56be8e130d9b38bd32e7fb954102d8a0",
+      "sha256": "88f932d38998f85b0d40536248518b30240a64fac0598ac5687c4eadf3168ac0",
       "mode": 420
     },
     {
@@ -1312,19 +1312,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "d223240df006fa6ec14a26b535b31f479a0aac86b71a54d1a6f60fe5f8665c62",
+      "sha256": "2b73cd0f690c3d6bd306e20edcdefe21a07809f8d7cb753c1e1710b659f3562e",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "76ee7bad2d94c9b9ffc951f4e6d1e08745de3834378c116619aa02217d6b731b",
+      "sha256": "5825ead466444ddbfcabba322dba7639fea832d3b409901b787fc5e2f51c754a",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "0ff9d550b7fafb78cbb1933f3ff28ff1375a90f475ef70e7bfed563d7e0e0f7e",
+      "sha256": "e54e683fba37ddf1756e0f1d1a6d6c77b7841b39d13af48326b42ec4d4bfc54b",
       "mode": 420
     }
   ],

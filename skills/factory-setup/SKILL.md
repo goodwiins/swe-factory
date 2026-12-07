@@ -54,12 +54,18 @@ yourself: give the owner the exact lines.
   a hard-coded path: a Mac without that script shows an empty status line.)
 - **Allow rules** in `permissions.allow`: `Bash(~/.claude/factory/bin/factory:*)`,
   `Bash(~/.claude/factory/bin/factory-bisect:*)`,
-  `Bash(~/.claude/factory/bin/factory-related-tests:*)`.
+  `Bash(~/.claude/factory/bin/factory-related-tests:*)`,
+  `Bash(~/.claude/factory/bin/factory-job-session:*)` (the loop opens each
+  job's session with it).
 - **No duplicate hooks**: `~/.claude/settings.json` must no longer hold the
   factory's own hook entries (gh-guard, linear-guard, factory-edit-check,
   factory-related-tests, factory-owner-chat). The plugin's `hooks/hooks.json`
   now carries them; both together run every check twice and the builder's
   test gate twice.
+- **Host name**: `~/.claude/factory/bin/factory --read-only host` prints
+  the name the helper and the loops use for this Mac. On the Mac mini it
+  must print `mini` (the review loop's Linear sync runs only there): if it
+  does not, the owner writes `mini` into `~/.config/nous-factory/host`.
 - **Linear key**: the helper reads its Linear API key from the file it
   names (`F doctor` reports `key_file` and a mode check, never the key).
   Never open or print that file.

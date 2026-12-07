@@ -127,3 +127,86 @@ def test_review_comment_template_tells_findings_from_rounds():
             "round <n>.` (`<k>` is the number of findings, `<n>` the `round` that reopen printed.)"
             ) in s5
     assert "<n> finding(s)" not in s5
+
+
+# --- GOO-869 ---------------------------------------------------------------
+
+def test_merge_loop_factory_mode_keys_on_evidence_and_templates_the_profile():
+    """GOO-869 findings 4 and 5: a `[needs decision]` PR is held through
+    `F evidence` (its ESCALATE decision), never through the title, and the
+    evidence and merge commands name the PR's own profile and repo."""
+    factory = part(skill("nous-merge-loop"), "## Factory mode", "## Ground rules")
+    assert "Skip any whose title starts with" not in factory
+    assert ("A PR whose job waits on the owner (`F evidence` prints `EVIDENCE: NONE decision is "
+            "ESCALATE, needs the human`;") in factory
+    assert "Key on `F evidence`, never on the title." in factory
+    assert "`~/.claude/factory/bin/factory --repo <profile> evidence <pr-number>`" in factory \
+        or "~/.claude/factory/bin/factory --repo <profile> evidence <pr-number>" in factory
+    assert "~/.claude/factory/bin/factory evidence <pr-number>" not in factory
+    assert "`gh pr merge N --repo <gh_repo> --squash --match-head-commit <that head sha>`" in factory
+    assert "gh pr merge N --repo goodwiins/NOUS-Research-Assistant" not in factory
+    # the helper's own text for a held escalation is what the skill quotes
+    helper = (TREE / "factory" / "bin" / "factory").read_text()
+    assert 'EVIDENCE: NONE decision is {first or \'missing\'}, needs the human' in helper
+
+
+def test_swe_review_gates_on_the_helper_host_and_lists_every_write():
+    """GOO-869 findings 3 and 8: the Linear sync asks the helper for the host
+    name, and the "only writes" list names the issues, the digest and the git
+    writes in the primary checkout."""
+    sr = skill("swe-review")
+    sync = part(sr, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
+    assert "when `~/.claude/factory/bin/factory --read-only host` does not print `mini`" in sync
+    assert "cat ~/.config/nous-factory/host" not in flat(sr)
+    writes = flat(sr.split("Its only writes are", 1)[1].split("Every Linear comment it writes", 1)[0])
+    for item in ("the `[CI]` Linear issues it files", "`~/.claude/factory/review-digest.md` (section 7)",
+                 "`git fetch` in a profile's primary checkout (section 3)",
+                 "a throwaway `git worktree add --detach` there for a review (section 5"):
+        assert item in writes, item
+    s3 = part(sr, "## 3. Open factory PRs: rework", "## 4. Bugs on the base branch")
+    assert "On the Linear issue: add the label" not in s3
+
+
+def test_factory_setup_checks_the_job_session_rule_and_the_host():
+    """GOO-869 findings 3 and 7."""
+    guide = (TREE / "skills" / "factory-setup" / "SKILL.md").read_text()
+    allow = flat(guide.split("**Allow rules**", 1)[1].split("\n- **", 1)[0])
+    assert "`Bash(~/.claude/factory/bin/factory-job-session:*)`" in allow
+    host = flat(guide.split("**Host name**", 1)[1].split("\n- **", 1)[0])
+    assert "`~/.claude/factory/bin/factory --read-only host`" in host
+    assert "must print `mini`" in host and "`~/.config/nous-factory/host`" in host
+
+
+def test_autonomous_steps_are_a_numbered_and_build_nous_only():
+    """GOO-869 findings 2 and 6: the autonomous steps are A1..A8, so "step 7"
+    always means `## Steps`; non-NOUS profiles are manual-only (the SWE
+    Factory project exclusion stays)."""
+    sf = skill("swe-factory")
+    auto = sf.split("## Autonomous mode: `/swe-factory next`", 1)[1].split("**Waiting on the human.**", 1)[0]
+    heads = [line.split(".", 1)[0] for line in auto.splitlines() if line[:1] == "A" and ". **" in line[:8]]
+    assert heads == ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"]
+    assert "**A2b. Room for a job.**" in auto
+    assert "\n1. **Resume first.**" not in auto and "\n7. **Resume or start one job**" not in auto
+    for old in ("autonomous step 7", "autonomous step 4", "autonomous\nstep 3", "autonomous\n  step 4"):
+        assert old not in sf, old
+    a3 = flat(auto.split("A3. **Find candidates.**", 1)[1].split("A4. **Windows.**", 1)[0])
+    assert "exclude every issue in the `SWE Factory` project (`P-GOO-4`)" in a3
+    assert "`dbb4d8da-28a9-4d01-9371-d1308ae15f44`" in a3
+    assert ("Autonomous mode builds NOUS issues only. The other profiles (`F profile --list`) are "
+            "manual-only: the owner starts their jobs with `/swe-factory <request> --repo NAME`") in a3
+    assert "belongs to that profile" not in a3
+    assert "--repo NAME claimable" not in flat(auto)
+
+
+def test_escalation_label_and_needs_decision_prefix_are_the_helpers():
+    """GOO-869 findings 1 and 4: the model never writes the escalation label
+    or the `[needs decision]` prefix; F escalate and pr-create/pr-edit do."""
+    sf = skill("swe-factory")
+    s6 = part(sf, "### 6. Push and open the draft PR", "### 7. Escalate")
+    assert "prefix the title with `[needs decision] `" not in s6
+    assert '--title "<title without [needs decision] >"' not in flat(sf)
+    assert ("Never write `[needs decision]` yourself: `F pr-create` and `F pr-edit` add that prefix "
+            "when decision.md is `ESCALATE` and drop it when it is `APPROVE`.") in s6
+    auto = flat(sf.split("## Autonomous mode: `/swe-factory next`", 1)[1])
+    assert "re-add `factory-escalated`" not in auto
+    assert "run `F escalate <job> <KIND>` again" in auto

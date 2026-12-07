@@ -45,10 +45,37 @@ class FakeLinear:
         self.issues: list[str] = []
         self.on_write = None
         self.offline = False
+        # Issue labels and workflow states (F escalate, claimable); `failing`
+        # names the calls that fail as Linear would.
+        self.tags: dict[str, list[str]] = {}
+        self.states: dict[str, str] = {}
+        self.failing: set[str] = set()
 
-    def _check(self):
-        if self.offline:
+    def _check(self, call=None):
+        if self.offline or call in self.failing:
             raise F.StoreError("Linear unreachable: test offline")
+
+    def issue_labels(self, linear):
+        self._check("issue_labels")
+        return list(self.tags.get(linear, []))
+
+    def add_label(self, linear, name):
+        self._check("add_label")
+        have = self.tags.setdefault(linear, [])
+        if name in have:
+            return False
+        have.append(name)
+        return True
+
+    def remove_label(self, linear, name):
+        self._check("remove_label")
+        had = name in self.tags.get(linear, [])
+        self.tags[linear] = [x for x in self.tags.get(linear, []) if x != name]
+        return had
+
+    def set_state(self, linear, name):
+        self._check("set_state")
+        self.states[linear] = name
 
     def get(self, job):
         self._check()
@@ -588,6 +615,113 @@ def test_escalate_records_stage(jobs):
     assert call(F.cmd_escalate, "j", "POLICY") == 0
     d = F.load("j")
     assert (d["phase"], d["kind"], d["escalated_stage"]) == ("escalated", "POLICY", "spec")
+
+
+def test_escalate_flags_the_issue_itself_before_it_parks(jobs, capsys):
+    """GOO-869 (P0): the helper, not the session, puts `factory-escalated` on
+    the issue and moves it to Todo, before the job parks. A write Linear does
+    not confirm exits 4 and leaves the job where it was, so no escalation
+    waits without its label. On an escalated job the call only puts the
+    label and Todo back."""
+    make_job(jobs, "j", phase="build", round=1, linear="GOO-7")
+    (jobs / "j" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
+    for failing in ("add_label", "set_state"):
+        F.STORE.failing = {failing}
+        assert call(F.cmd_escalate, "j", "DEFECT") == 4, failing
+        assert "job is unchanged (build)" in capsys.readouterr().err
+        assert F.load("j")["phase"] == "build"
+    F.STORE.failing = set()
+    F.STORE.tags["GOO-7"] = []
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    d = F.load("j")
+    assert d["phase"] == "escalated"
+    assert F.STORE.tags["GOO-7"] == ["factory-escalated"] and F.STORE.states["GOO-7"] == "Todo"
+    # The owner took the label off without a reply, and the issue drifted:
+    # the same call puts both back and changes nothing else.
+    F.STORE.tags["GOO-7"], F.STORE.states["GOO-7"] = ["Bug"], "Backlog"
+    capsys.readouterr()
+    parked = json.dumps(F.STORE.docs["j"], sort_keys=True)
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    assert json.loads(capsys.readouterr().out)["flagged"] == "GOO-7"
+    assert F.STORE.tags["GOO-7"] == ["Bug", "factory-escalated"] and F.STORE.states["GOO-7"] == "Todo"
+    assert json.dumps(F.STORE.docs["j"], sort_keys=True) == parked and d["escalated_at"]
+    assert call(F.cmd_escalate, "j", "POLICY") == 1  # another kind is no repair
+    F.STORE.failing = {"add_label"}
+    assert call(F.cmd_escalate, "j", "DEFECT") == 4
+    assert json.dumps(F.STORE.docs["j"], sort_keys=True) == parked
+
+
+def test_claimable_resumes_an_escalation_only_once_its_label_is_off(jobs, monkeypatch, capsys):
+    """GOO-869 (P0): `resume` stands for the owner's answer, so `claimable`
+    reads the label itself. While `factory-escalated` is on the issue the
+    job waits (taken), whatever the backlog scan saw; once the owner (or
+    `F answers`, after an answer from chat) took it off, it resumes."""
+    make_job(jobs, "p", linear="GOO-1", phase="escalated", kind="POLICY")
+    make_job(jobs, "d", linear="GOO-2", phase="escalated", kind="DEFECT")
+    F.STORE.tags.update({"GOO-1": ["factory-escalated"], "GOO-2": ["Bug", "factory-escalated"]})
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    F.cmd_claimable(["GOO-1", "GOO-2"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["resume"] == {} and out["free"] == []
+    assert out["taken"]["GOO-1"] == ("factory job p is escalated (POLICY) and waits on the owner: "
+                                     "factory-escalated is on GOO-1")
+    assert set(out["taken"]) == {"GOO-1", "GOO-2"}
+    F.STORE.tags["GOO-2"] = ["Bug"]
+    F.cmd_claimable(["GOO-1", "GOO-2"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["resume"] == {"GOO-2": "d"} and set(out["taken"]) == {"GOO-1"}
+    F.STORE.failing = {"issue_labels"}
+    assert call(F.cmd_claimable, ["GOO-2"]) == 4  # an unread label is never an answer
+
+
+def test_an_escalation_with_no_answer_goes_back_at_most_twice(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-869 (P0), the loop the audit found: escalate, the label comes off
+    with no reply, `claimable` says resume, a plain DEFECT retry reopens it,
+    it escalates again, and so on, one build per turn. A session sends an
+    escalation back without a recorded owner answer at most twice; the third
+    reopen refuses, `F escalate` puts the label back and the job waits.
+    An owner answer that `F answers` recorded, or the owner's own terminal,
+    still sends it back."""
+    make_job(jobs, "j", phase="build", round=1, linear="GOO-3")
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    retry = tmp_path / "answers.md"
+    retry.write_text("## The factory asked\nx\n\n## The owner answered\n"
+                     "The owner removed the label without a reply: try again.\n")
+    for turn in range(3):
+        (jobs / "j" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
+        assert call(F.cmd_escalate, "j", "DEFECT") == 0
+        assert F.STORE.tags["GOO-3"] == ["factory-escalated"]
+        F.STORE.tags["GOO-3"] = []          # the label comes off, no reply
+        capsys.readouterr()
+        F.cmd_claimable(["GOO-3"])
+        assert json.loads(capsys.readouterr().out)["resume"] == {"GOO-3": "j"}
+        rc = call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)])
+        if turn < 2:
+            assert rc == 0 and F.load("j")["phase"] == "build", turn
+    assert rc == 1
+    assert "went back 2 times after an escalation with no owner answer" in capsys.readouterr().err
+    assert F.load("j")["phase"] == "escalated"
+    assert [r.get("answered") for r in F.load("j")["reopens"]] == [False, False]
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0     # the refused resume puts the label back
+    capsys.readouterr()
+    F.cmd_claimable(["GOO-3"])
+    assert json.loads(capsys.readouterr().out)["resume"] == {}
+    # The owner answers: F answers recorded that answers.md after the ask.
+    owner = tmp_path / "owner.md"
+    owner.write_text("## The factory asked\nx\n\n## The owner answered\n### Linear GOO-3, now\n"
+                     "Owner: use the other port\n")
+    F.record_answered("j", time.time() + 5, 1, F.file_sha(owner))
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)]) == 1  # not that file
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(owner)]) == 0
+    assert F.load("j")["reopens"][-1]["answered"] is True
+    # And the owner's own terminal sends a plain retry back past the cap.
+    (jobs / "j" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)]) == 1
+    as_owner(monkeypatch)
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)]) == 0
 
 
 def test_reopen_ci_rework(jobs, tmp_path):
@@ -3925,6 +4059,94 @@ def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
     assert args[:2] == ("pr", action)
     assert args[args.index("--body-file") + 1] == "-"
     assert supplied == original
+
+
+def test_needs_decision_prefix_follows_the_decision(jobs, monkeypatch):
+    """GOO-869: the `[needs decision] ` title prefix is the helper's, from
+    decision.md line 1: ESCALATE (a POLICY question on the draft PR) adds it,
+    APPROVE drops it, whatever title the session passed, and `pr-edit`
+    without --title fixes the recorded title when the decision moved. A
+    forgotten edit once left an approved PR titled as waiting."""
+    sent = []
+
+    def gh(*args, input=None):
+        if args[:2] == ("pr", "list"):
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        sent.append(args)
+        return subprocess.CompletedProcess(args, 0, "https://github.com/o/r/pull/5\n", "")
+
+    def title():
+        args = sent[-1]
+        return args[args.index("--title") + 1] if "--title" in args else None
+    monkeypatch.setattr(F, "gh", gh)
+    make_job(jobs, "j", phase="pushed", pr=None)
+    (jobs / "j" / "pr-body.md").write_text("Summary\n")
+    dec = jobs / "j" / "decision.md"
+    dec.write_text("ESCALATE\nKIND: POLICY\nHEAD: x\n")
+    assert call(F.cmd_pr_create, "j", ["--title", "feat: add x"]) == 0
+    assert title() == "[needs decision] feat: add x" == F.load("j")["pr_title"]
+    dec.write_text("APPROVE\nHEAD: x\n")      # the owner answered; the approver approved
+    assert call(F.cmd_pr_edit, "j", []) == 0
+    assert title() == "feat: add x" == F.load("j")["pr_title"]
+    assert call(F.cmd_pr_edit, "j", []) == 0 and title() is None   # nothing moved
+    assert call(F.cmd_pr_edit, "j", ["--title", "[needs decision] feat: add y"]) == 0
+    assert title() == "feat: add y"
+    dec.write_text("ESCALATE\nKIND: POLICY\nHEAD: x\n")
+    assert call(F.cmd_pr_edit, "j", ["--title", "[Needs decision] [needs decision] feat: add y"]) == 0
+    assert title() == "[needs decision] feat: add y"
+    assert call(F.cmd_pr_edit, "j", ["--title", "[needs decision] "]) == 2
+
+
+def test_host_prints_the_name_the_helper_uses(jobs, monkeypatch, capsys, tmp_path):
+    """GOO-869: the review loop's mini check reads `F --read-only host`, the
+    helper's own host(): ~/.config/nous-factory/host, else the hostname (no
+    setup step writes that file), FACTORY_HOST over both."""
+    monkeypatch.setattr(F, "HOME", tmp_path)
+    monkeypatch.delenv("FACTORY_HOST")
+    monkeypatch.setattr(F.socket, "gethostname", lambda: "Mac-Mini.local")
+    assert call(F.dispatch, ["host"]) == 0 and capsys.readouterr().out == "mac-mini\n"
+    (tmp_path / ".config" / "nous-factory").mkdir(parents=True)
+    (tmp_path / ".config" / "nous-factory" / "host").write_text("mini\n")
+    assert call(F.dispatch, ["host"]) == 0 and capsys.readouterr().out == "mini\n"
+    # `--read-only host` runs as a real process: --read-only in this process
+    # would leave its audit hook installed for every later test.
+    import sandbox_guard
+    env = sandbox_guard.env_with(sandbox_guard.make_fake_bin(tmp_path / "fakebin"))
+    env["HOME"] = str(tmp_path)
+    env.pop("FACTORY_HOST", None)
+    res = subprocess.run(["python3", str(BIN / os.environ.get("FACTORY_BIN", "factory")), "--read-only", "host"],
+                         capture_output=True, text=True, env=env)
+    assert (res.returncode, res.stdout) == (0, "mini\n"), res.stderr
+    monkeypatch.setenv("FACTORY_HOST", "MBP")
+    assert call(F.dispatch, ["host"]) == 0 and capsys.readouterr().out == "mbp\n"
+    assert call(F.dispatch, ["host", "x"]) == 2
+
+
+def test_usage_text_lists_every_read_only_command_and_its_own_entries():
+    """GOO-869: the --read-only paragraph names exactly RO_COMMANDS (it
+    lacked eight); `evidence` keeps its own stale-CI lines, `ci-report`
+    describes itself, and `sheets` has its --verify form."""
+    doc = F.__doc__
+    para = doc.split("  --read-only <cmd> ...", 1)[1].split("temp file):", 1)[1].split(". Any other", 1)[0]
+    named = {item.split()[0] for item in " ".join(para.split()).split(",")}
+    assert named == set(F.RO_COMMANDS)
+    ev = doc.split("\n  evidence <pr-number>", 1)[1].split("\n  ci-report", 1)[0]
+    cr = doc.split("\n  ci-report <pr-number>", 1)[1].split("\n  ci-stale", 1)[0]
+    assert "stale CI" in ev and "stale CI" not in cr and "CircleCI" in cr
+    assert "\n  sheets <job> --verify " in doc
+
+
+def test_bad_usage_prints_one_usage_line_not_the_whole_text(jobs, capsys):
+    """GOO-869: a bad call printed the whole 20 KB usage text. Now it prints
+    the command's usage line and where the rest is; --help prints it all."""
+    for argv, line in ((["wake"], "usage: factory wake <job>\n"),
+                       (["claimable"], "usage: factory claimable GOO-n [GOO-m ...]\n"),
+                       (["release"], "usage: factory claim <job> | release <job>\n"),
+                       (["frobnicate"], "")):
+        assert call(F.dispatch, argv) == 2
+        err = capsys.readouterr().err
+        assert err == f"factory: bad usage: {argv[0]}\n{line}`factory --help` lists every command\n", argv
+    assert call(F.dispatch, ["--help"]) == 0 and "Commands:" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("moving_ref", ["local", "remote"])
