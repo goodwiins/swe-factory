@@ -291,7 +291,9 @@ factory can:
      excerpts in a collapsible `Agent notes` section.
    - Relate it to the Linear issues of the PRs it hit (`relatedTo`).
 3. On each affected PR, comment once with `F --repo <profile> pr-comment <pr> <file>`
-   (`<profile>` is the repo of that PR: a bare PR number goes to NOUS):
+   (`<profile>` is the repo of that PR: a bare PR number goes to NOUS; only a
+   factory job's PR: `pr-comment` refuses any other number, so name the other
+   PRs in the report instead):
    `This failure comes from <base branch>, not this branch: GOO-<n>. Re-run the
    failed job; it should pass.`
 

@@ -451,7 +451,7 @@ def test_unknown_verify_mode_text_is_off(vjobs, text):
 def test_only_the_owner_sets_verify_ok_reproducible_and_review(vjobs, monkeypatch):
     """9.1 test 59."""
     h = "a" * 40
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": h}), ""))
     make_job(vjobs, "j", phase="pr-open", pr=5, verify_pin=PIN)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")

@@ -8,7 +8,8 @@ import subprocess
 
 import pytest
 
-from test_factory import F, as_owner, call, git_repo, jobs, make_job, answers_job, gh_comment, sh  # noqa: F401
+from test_factory import (F, LINEAR_ME, as_owner, call, git_repo, jobs, make_job, answers_job,  # noqa: F401
+                          gh_comment, sh)
 
 H = "c" * 40
 B = "b" * 40
@@ -627,7 +628,7 @@ def test_recorded_defect_head_stays_blocked_after_the_repair_round_advances(repa
     assert call(F.cmd_push, "j") == 1
     assert "confirmed defect" in capsys.readouterr().out
     F.STORE.docs["j"].update(phase="pr-open", pr=7, decision={"verdict": "APPROVE", "head": H})
-    monkeypatch.setattr(F, "gh", lambda *args: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *args, **k: subprocess.CompletedProcess(
         args, 0, json.dumps({"headRefName": "factory/j", "headRefOid": H}), ""))
     assert call(F.cmd_evidence, "7") == 1
     assert "confirmed defect" in capsys.readouterr().out
@@ -702,7 +703,7 @@ def test_evidence_takes_dissent_only_after_owner_answer_and_approve(jobs, monkey
     d = F.load("j")
     d.update(phase="pr-open", pr=7, pr_review=H)
     F.save(d)
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": H, "headRefName": "factory/j", "files": []}), ""))
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
     capsys.readouterr()
@@ -756,7 +757,7 @@ def test_evidence_holds_provisional_decisions_until_the_owner_answers(jobs, monk
     d = F.load("j")
     d["phase"] = "pr-open"
     F.save(d)
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": H, "headRefName": "factory/j", "files": []}), ""))
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
     capsys.readouterr()
@@ -773,7 +774,7 @@ def test_evidence_holds_provisional_decisions_until_the_owner_answers(jobs, monk
 def test_push_records_when_the_delegated_questions_were_asked(jobs, monkeypatch):
     provisional_job(jobs, monkeypatch, f"ESCALATE\nKIND: POLICY\nHEAD: {H}\n\n## For the human\nx\n")
     F.STORE.docs["j"]["xmodel_dissent"] = {"1": {"head": H, "at": "2026-11-29T10:00:00+00:00"}}
-    monkeypatch.setattr(F, "remote_head", lambda d: None)
+    monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))  # GitHub has what was pushed
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     F.STORE.docs["j"]["lenses_round"]["1"] = ["code", "security"]
@@ -788,7 +789,7 @@ def test_push_records_when_the_delegated_questions_were_asked(jobs, monkeypatch)
 
 def test_answers_records_the_latest_owner_answer_for_a_parked_job(jobs, monkeypatch, capsys):
     answers_job(jobs, monkeypatch, [gh_comment("Owner: (a) for both.", "2026-11-24T12:00:00Z")],
-                [{"body": "Owner: yes", "createdAt": "2026-11-24T11:30:00.000Z"},
+                [{"body": "Owner: yes", "createdAt": "2026-11-24T11:30:00.000Z", "user": LINEAR_ME},
                  {"body": "Factory: still waiting", "createdAt": "2026-11-24T13:00:00.000Z"}])
     assert call(F.cmd_answers, "j") == 0
     rec = F.load("j")["answered"]

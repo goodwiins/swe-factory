@@ -34,6 +34,7 @@ def load_module(name: str, path: Path):
 
 F = load_module("factory_helper", BIN / os.environ.get("FACTORY_BIN", "factory"))
 REAL_CHECK_COMMIT_TESTS = F.check_commit_tests
+LINEAR_ME = "user-owner"  # FakeLinear's viewer: the owner, whose API key the factory uses
 
 
 class FakeLinear:
@@ -76,6 +77,11 @@ class FakeLinear:
     def ping(self):
         self._check()
         return "ok"
+
+    def viewer_id(self):
+        """The Linear user of the factory's API key (the owner)."""
+        self._check()
+        return LINEAR_ME
 
     def put_doc(self, linear, doc_id, title, content):
         self._check()
@@ -674,7 +680,7 @@ def test_claimable_resumes_escalated_jobs(jobs, monkeypatch, capsys):
     make_job(jobs, "j6", linear="GOO-6", phase="escalated")
     (jobs / "j6" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"])
     out = json.loads(capsys.readouterr().out)
     assert out["resume"] == {"GOO-1": "j1", "GOO-6": "j6"}
@@ -703,7 +709,7 @@ def test_claimable_frees_an_issue_abandoned_for_a_narrow_rebuild(jobs, monkeypat
             return "\n".join(f"/w/factory-{j} abc123 [factory/{j}]" for j in ids.values())
         return ""
     monkeypatch.setattr(F, "git", git)
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4"])
     out = json.loads(capsys.readouterr().out)
     assert out["free"] == ["GOO-1"]
@@ -745,7 +751,7 @@ def test_set_rebuild_goes_only_with_phase_abandoned(jobs, monkeypatch, capsys):
     phase=abandoned, for a session and for the owner; anywhere else it exits 1
     and changes nothing."""
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     make_job(jobs, "j", linear="GOO-1", phase="build")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
     for pairs in (["rebuild=yes"], ["rebuild=yes", "round=1"], ["rebuild=yes", "phase=build"],
@@ -857,11 +863,12 @@ def test_sheets_pair_before_and_after(jobs, capsys):
 
 
 def test_put_upload_only_sends_factory_files(jobs, tmp_path, monkeypatch, capsys):
-    inside = tmp_path / "jobs" / "s.png"
-    inside.write_bytes(b"x")
+    inside = tmp_path / "jobs" / "j" / "screenshots" / "sheets" / "s.png"
+    inside.parent.mkdir(parents=True)
+    png(inside, 4, 4, (0, 0, 0))
     outside = tmp_path.parent / "elsewhere.png"
-    outside.write_bytes(b"x")
-    ok = json.dumps({"uploadRequest": {"url": "https://up.example/x",
+    png(outside, 4, 4, (0, 0, 0))
+    ok = json.dumps({"uploadRequest": {"url": UPLOAD_URL,
                                        "headers": [{"key": "x-goog-meta", "value": "1"}]}})
     assert call(F.cmd_put_upload, str(outside), ok) == 1
     assert call(F.cmd_put_upload, str(inside), ok.replace("https", "http")) == 1
@@ -870,7 +877,76 @@ def test_put_upload_only_sends_factory_files(jobs, tmp_path, monkeypatch, capsys
                         or subprocess.CompletedProcess(args, 0, "200", ""))
     assert call(F.cmd_put_upload, str(inside), ok) == 0
     assert "x-goog-meta: 1" in seen[0] and "Content-Type: image/png" in seen[0]
-    assert seen[0][-1] == "https://up.example/x" and "UPLOADED" in capsys.readouterr().out
+    assert seen[0][-1] == UPLOAD_URL and "UPLOADED" in capsys.readouterr().out
+
+
+UPLOAD_URL = "https://storage.googleapis.com/uploads.linear.app/org/file?X-Goog-Signature=abc"
+
+
+def upload_spec(url=UPLOAD_URL):
+    return json.dumps({"uploadRequest": {"url": url, "headers": [
+        {"key": "content-type", "value": "image/png"},
+        {"key": "x-goog-content-length-range", "value": "1,999"}]}})
+
+
+def test_put_upload_sends_only_job_screenshots_to_linear_uploads(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-868 (3): any file under the factory folder (job state, private
+    verify records, the canary's planted bug) could be PUT to any https URL.
+    Now only a PNG or JPEG under a job's screenshots/ folder (where `F
+    sheets` writes), to Linear's signed upload bucket."""
+    make_job(jobs, "j")
+    sheet = jobs / "j" / "screenshots" / "sheets" / "sheet-01.png"
+    vsheet = jobs / "j" / "verify" / "screenshots" / "sheets" / "sheet-01.png"
+    for f in (sheet, vsheet):
+        f.parent.mkdir(parents=True)
+        png(f, 4, 4, (0, 0, 0))
+    spec = jobs / "j" / "spec.md"
+    spec.write_text("# spec\n")
+    not_an_image = jobs / "j" / "screenshots" / "notes.png"
+    not_an_image.write_text("not an image\n")
+    outside_shots = jobs / "j" / "state.png"
+    png(outside_shots, 4, 4, (0, 0, 0))
+    canary = tmp_path / "canary" / "j" / "screenshots" / "x.png"
+    canary.parent.mkdir(parents=True)
+    png(canary, 4, 4, (0, 0, 0))
+    link = jobs / "j" / "screenshots" / "link.png"
+    link.symlink_to(canary)
+    seen = []
+    monkeypatch.setattr(F.subprocess, "run", lambda args, **k: seen.append(args)
+                        or subprocess.CompletedProcess(args, 0, "200", ""))
+    for f in (spec, not_an_image, outside_shots, canary, link):
+        assert call(F.cmd_put_upload, str(f), upload_spec()) == 1, f
+    for url in ("https://up.example/x", "https://storage.googleapis.com/other-bucket/x",
+                "https://storage.googleapis.com.evil.example/uploads.linear.app/x",
+                "https://user@storage.googleapis.com/uploads.linear.app/x",
+                "https://storage.googleapis.com:8443/uploads.linear.app/x",
+                "http://storage.googleapis.com/uploads.linear.app/x"):
+        assert call(F.cmd_put_upload, str(sheet), upload_spec(url)) == 1, url
+    assert not seen
+    for f in (sheet, vsheet):
+        assert call(F.cmd_put_upload, str(f), upload_spec()) == 0
+    assert [a[-1] for a in seen] == [UPLOAD_URL, UPLOAD_URL]
+    assert "content-type: image/png" in seen[0] and "UPLOADED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("spec", [
+    "{not json", "[1, 2]", '{"uploadRequest": 5}',
+    '{"uploadRequest": {"url": "' + UPLOAD_URL + '", "headers": [{"k": 1}]}}',
+])
+def test_put_upload_bad_json_is_a_usage_error_not_a_crash(jobs, spec):
+    """GOO-868 (13): a malformed upload result crashed the helper (exit 6)."""
+    make_job(jobs, "j")
+    sheet = jobs / "j" / "screenshots" / "sheets" / "sheet-01.png"
+    sheet.parent.mkdir(parents=True)
+    png(sheet, 4, 4, (0, 0, 0))
+    assert call(F.cmd_put_upload, str(sheet), spec) == 2
+
+
+def test_sheets_refuses_a_job_name_that_is_a_path(jobs):
+    """GOO-868 (10): `F sheets ../../x` used its argument as a folder path
+    without checking it names a job."""
+    for bad in ("../../x", "../j", "a/b", ".hidden", ""):
+        assert call(F.cmd_sheets, bad) == 2, bad
 
 
 def test_run_group_stops_grandchildren_on_timeout(tmp_path):
@@ -983,6 +1059,47 @@ def test_canary_end_to_end_keeps_shared_dependencies(jobs, tmp_path, monkeypatch
     assert F.canary_due() is False
 
 
+def test_canary_bad_record_lines_and_a_missing_canary_are_clear_refusals(jobs, capsys):
+    """GOO-868 (13): one bad line in canaries.jsonl, or canary-score on a job
+    that has no canary, crashed the helper (exit 6)."""
+    make_job(jobs, "j")
+    assert call(F.cmd_canary_score, "j") == 1
+    assert "no canary" in capsys.readouterr().err
+    for bad in ("{oops", "5", '{"job": "a", "lens": "code"}'):
+        F.CANARIES.write_text('{"job": "a", "lens": "code", "result": "caught"}\n' + bad + "\n")
+        assert call(F.canary_due) == 2, bad
+        assert call(F.cmd_stats) == 2, bad
+        assert "canaries.jsonl line 2" in capsys.readouterr().err
+
+
+def test_canary_score_rerun_after_a_crash_adds_no_second_row(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-868 (14): canary-score appended its rows before it marked the
+    canary scored; a crash in between and a rerun counted it twice."""
+    make_job(jobs, "j", worktree=str(tmp_path))
+    cdir, rdir = tmp_path / "canary" / "j", tmp_path / "review" / "tok"
+    (rdir / "round-1").mkdir(parents=True)
+    (rdir / "round-1" / "review-code.md").write_text("VERDICT: PASS\nHEAD: h\n")
+    cdir.mkdir(parents=True)
+    (cdir / "canary.json").write_text(json.dumps({
+        "file": "src/a.py", "line": 2, "after": "    if count >= limit:", "op": "> -> >=",
+        "lenses": ["code"], "folder": str(rdir), "worktree": str(tmp_path / "gone"), "token": "tok"}))
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    real_move = F.shutil.move
+
+    def crash(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(F.shutil, "move", crash)
+    with pytest.raises(KeyboardInterrupt):
+        F.cmd_canary_score("j")
+    monkeypatch.setattr(F.shutil, "move", real_move)
+    capsys.readouterr()
+    assert call(F.cmd_canary_score, "j") == 0
+    rows = [json.loads(line) for line in F.CANARIES.read_text().splitlines()]
+    assert [r["result"] for r in rows] == ["missed"]
+    assert json.loads((cdir / "canary.json").read_text())["scored"] is True
+    assert call(F.cmd_canary_score, "j") == 1  # scored already
+
+
 # ----------------------------------------------------------------- gc --
 
 def test_venv_owner_longest_prefix():
@@ -1001,7 +1118,7 @@ def test_gc_marks_merged_and_removes_its_venv(jobs, tmp_path, monkeypatch):
         (tmp_path / "venvs" / name).mkdir(parents=True)
     monkeypatch.setattr(F, "WORKTREES", tmp_path / "wt")
     states = {"1": "MERGED", "2": "OPEN"}
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"state": states[a[2]]}), ""))
     assert call(F.cmd_gc, True) == 0
     assert F.load("a")["phase"] == "merged" and F.load("b")["phase"] == "pr-open"
@@ -1019,7 +1136,7 @@ def test_evidence_requires_screenshots_for_ui(jobs, monkeypatch, capsys):
     for lens in ("code", "security", "ui"):
         (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(
             f"VERDICT: PASS\nHEAD: {h}\nBASE: {'b' * 40}\n")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": h, "headRefName": "factory/j"}), ""))
     assert call(F.cmd_evidence, "7") == 1  # files not yet published to Linear
     assert "decision is missing" in capsys.readouterr().out
@@ -1046,7 +1163,7 @@ def test_evidence_requires_screenshots_for_ui(jobs, monkeypatch, capsys):
 def test_pr_review_records_pass_on_current_head_only(jobs, monkeypatch):
     h = "e" * 40
     make_job(jobs, "j", phase="pr-open", pr=9)
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": h}), ""))
     review = jobs / "j" / "pr-review.md"
     review.write_text(f"VERDICT: CHANGES\nHEAD: {h}\n\n## Findings\n1. a.py:3 bug\n")
@@ -1142,7 +1259,7 @@ def test_evidence_same_on_both_macs_and_moved_head_refused(jobs, tmp_path, monke
             f"VERDICT: PASS\nHEAD: {approved}\nBASE: {'b' * 40}\n")
     F.save(F.load("j"))
     pr_head = {"v": approved}
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": pr_head["v"], "headRefName": "factory/j"}), ""))
     # The review loop on the MacBook Pro records the PR review.
     as_host(monkeypatch, tmp_path, "mbp")
@@ -1506,7 +1623,7 @@ def test_active_ignores_jobs_on_the_other_mac_and_takes_the_lease(jobs, monkeypa
 
 def test_set_guards_owner_fields_and_waivers(jobs, monkeypatch):
     h = "a" * 40
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": h}), ""))
     make_job(jobs, "j", phase="pr-open", pr=5)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
@@ -1557,6 +1674,29 @@ def test_push_needs_approval_on_head_and_untouched_branch(jobs, monkeypatch):
     assert F.load("j")["phase"] == "pushed" and len(pushed) == 1
     make_job(jobs, "b", phase="build")
     assert call(F.cmd_push, "b") == 1  # nothing unreviewed is ever published
+
+
+def test_push_never_recreates_a_pr_branch_deleted_on_github(jobs, monkeypatch):
+    """GOO-868 (7): with the branch gone from GitHub but pushed_head on
+    record, `if remote and remote not in (...)` let the push through, and
+    it recreated a branch someone deleted."""
+    h = "c" * 40
+    make_job(jobs, "j", phase="pushed", round=1, pushed_head="e" * 40,
+             lenses_round={"1": ["code", "security"]})
+    pushed = []
+    monkeypatch.setattr(F, "head", lambda d: h)
+    monkeypatch.setattr(F, "changed_files", lambda d: ["backend/x.py"])
+    monkeypatch.setattr(F, "remote_head", lambda d: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
+    monkeypatch.setattr(F.subprocess, "run",
+                        lambda *a, **k: pushed.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    folder = jobs / "j"
+    (folder / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (folder / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nBASE: b\n")
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    assert call(F.cmd_push, "j") == 1
+    assert not pushed and F.load("j")["pushed_head"] == "e" * 40
 
 
 def test_reopen_reworks_a_head_once_and_clears_stale_evidence(jobs, tmp_path):
@@ -1639,17 +1779,117 @@ def test_commit_handles_git_mv_and_git_rm(jobs, tmp_path):
     assert set(sh("git", "ls-files", cwd=repo).split()) == {"c.py", "d.py"}
 
 
+@pytest.mark.parametrize("name", ["notes-jane.doe@gmail.com.txt", "logs/-Users-jane-dev-/run.txt"])
+def test_commit_scans_file_names(jobs, tmp_path, capsys, name):
+    """GOO-868 (4): the privacy scan read added lines only: an email address
+    or a home path in a file name was committed, and pushed, unscanned."""
+    wt = git_repo(tmp_path)
+    (wt / name).parent.mkdir(parents=True, exist_ok=True)
+    (wt / name).write_text("clean\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "test: add a fixture"]) == 1
+    assert "in file path" in capsys.readouterr().out
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "base"
+    assert sh("git", "diff", "--cached", "--name-only", cwd=wt) == ""  # unstaged again
+
+
+def test_commit_scans_a_rename_target(jobs, tmp_path, capsys):
+    """GOO-868 (4): a pure rename adds no line, so its new name was never read."""
+    wt = git_repo(tmp_path)
+    sh("git", "mv", "README", "README-jane.doe@gmail.com", cwd=wt)
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "docs: rename the readme"]) == 1
+    assert "email address in file path: README-jane.doe@gmail.com" in capsys.readouterr().out
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "base"
+
+
+def test_preflight_scans_the_file_names_of_every_commit(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-868 (4): preflight read no file names; a name a later commit
+    renamed away is still in the pushed history."""
+    wt = git_repo(tmp_path)
+    commit_file(wt, "jane.doe@gmail.com.txt", "clean\n", "test: add a fixture")
+    sh("git", "mv", "jane.doe@gmail.com.txt", "fixture.txt", cwd=wt)
+    sh("git", "commit", "-qm", "test: rename the fixture", cwd=wt)
+    monkeypatch.setattr(F, "REPO", wt)
+    gitleaks_ok(monkeypatch)
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j",
+             base_sha=sh("git", "rev-parse", "develop", cwd=wt))
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    assert call(F.cmd_preflight, "j") == 1
+    out = capsys.readouterr().out
+    assert "PREFLIGHT: FAIL" in out and "email address in file path: jane.doe@gmail.com" in out
+
+
+def test_commit_scan_ignores_textconv_and_external_diff_drivers(jobs, tmp_path, capsys):
+    """GOO-868 (6): the commit-time scan ran `git diff --cached --text` with
+    the repo's textconv driver, which can hide every line; preflight
+    already passes --no-ext-diff --no-textconv."""
+    wt = git_repo(tmp_path)
+    (wt / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (wt / ".git" / "info" / "attributes").write_text("*.txt diff=hide\n")
+    sh("git", "config", "diff.hide.textconv", "true", cwd=wt)
+    (wt / "log.txt").write_text("/Users/jane/dev/app.log\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "test: add a log fixture"]) == 1
+    assert "absolute home path" in capsys.readouterr().out
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "base"
+
+
+@pytest.mark.parametrize("name", [".DS_Store", "debug.log", "frontend/upload-error-before.png",
+                                  "test-results/run/trace.zip", "notes.txt~"])
+def test_commit_refuses_untracked_scratch_files(jobs, tmp_path, capsys, name):
+    """GOO-868 (11): commit stages every untracked file `git status` shows
+    (`add -A` in effect). An untracked scratch file (an OS or editor file,
+    a log, a screenshot that belongs in the job folder, a test report) is
+    refused by name; one staged on purpose (`git add`) is committed."""
+    wt = git_repo(tmp_path)
+    (wt / "a.py").write_text("x = 1\n")
+    p = wt / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"scratch\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "feat: a"]) == 1
+    assert name in capsys.readouterr().out
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "base"
+    sh("git", "add", "--", name, cwd=wt)
+    assert call(F.cmd_commit, "j", ["-m", "feat: a"]) == 0
+    assert name in sh("git", "show", "--name-only", "--format=", "HEAD", cwd=wt).splitlines()
+
+
+def test_changed_files_keeps_non_ascii_names_unquoted(jobs, tmp_path):
+    """GOO-868 (12): `git diff --name-only` without -z C-quotes a non-ASCII
+    name ("frontend/app/\\303\\251.tsx"): it missed ^frontend/, and the UI,
+    UX and verify lenses were skipped."""
+    wt = git_repo(tmp_path)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    (wt / "frontend" / "app").mkdir(parents=True)
+    commit_file(wt, "frontend/app/é.tsx", "export const a = 1\n", "feat: ui")
+    d = make_job(jobs, "j", worktree=str(wt), branch="factory/j", base_sha=base)
+    assert F.changed_files(d) == ["frontend/app/é.tsx"]
+    assert F.ui_changed(F.changed_files(d)) == ["frontend/app/é.tsx"]
+    assert F.changed_files(d, include_rename_sources=True) == ["frontend/app/é.tsx"]
+
+
+def test_commit_without_build_md_is_a_clear_refusal(jobs, tmp_path, capsys):
+    """GOO-868 (13): `F commit <job>` with no build.md crashed (exit 6)."""
+    wt = git_repo(tmp_path)
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", []) == 1
+    assert "build.md" in capsys.readouterr().err
+
+
 def test_claimable_ignores_prs_that_only_share_digits(jobs, monkeypatch, capsys):
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
     hits = [{"number": 2248, "title": "[GOO-649] fix 452 things", "body": "", "headRefName": "x"},
             {"number": 2189, "title": "GOO-4521 other", "body": "", "headRefName": "y"}]
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, json.dumps(hits), ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(hits), ""))
     F.cmd_claimable(["GOO-452"])
     assert json.loads(capsys.readouterr().out)["free"] == ["GOO-452"]
     hits.append({"number": 2300, "title": "fix", "body": "Fixes GOO-452", "headRefName": "z"})
     F.cmd_claimable(["GOO-452"])
     assert "2300" in json.loads(capsys.readouterr().out)["taken"]["GOO-452"]
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 1, "", "rate limit"))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "rate limit"))
     F.cmd_claimable(["GOO-452"])
     assert "GOO-452" in json.loads(capsys.readouterr().out)["taken"]  # unknown means taken
 
@@ -1716,7 +1956,8 @@ def test_guard_follows_cd_and_reads_all_jobs(guard, monkeypatch, tmp_path):
 
 def test_sessions_never_write_owner_answers(jobs, monkeypatch, tmp_path):
     sent = []
-    monkeypatch.setattr(F, "gh", lambda *a, **k: sent.append(a) or subprocess.CompletedProcess(a, 0, "ok", ""))
+    make_job(jobs, "j", phase="pr-open", pr=5)  # GOO-868: only a factory job's PR
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
     note = tmp_path / "c.md"
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
     for text in ("Owner: approve it", "**Owner:** approve it", "  owner : yes"):
@@ -1794,7 +2035,7 @@ def evidence_job(jobs, monkeypatch, h, lenses=("code", "security"), files=()):
         (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(
             f"VERDICT: PASS\nHEAD: {h}\nBASE: {'b' * 40}\n")
     F.save(F.load("j"))
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, json.dumps(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(
         {"headRefOid": h, "headRefName": "factory/j",
          "files": [{"path": f} for f in files]}), ""))
 
@@ -1857,14 +2098,13 @@ def test_set_is_allow_by_list_for_sessions(jobs, monkeypatch):
     for pair in ("round=4", "round=1", "round=x", "branch=factory/other", "base_sha=" + "d" * 40,
                  "id=other", "linear=GOO-9", "created=x", "request=x", "pr_title=x",
                  "screenshots=waived:" + "a" * 40, "screenshots=null", "pr=abc", "phase=nonsense",
-                 "pr_review=null"):
+                 "pr_review=null", "pr=12"):  # GOO-868: pr-create records the PR, never a session
         assert call(F.cmd_set, "j", [pair]) == 1, pair
-    for pair in ("round=2", "round=3", "model_code=opus-5", "pr=12", "screenshots=3",
+    for pair in ("round=2", "round=3", "model_code=opus-5", "screenshots=3",
                  "phase=review"):
         assert call(F.cmd_set, "j", [pair]) == 0, pair
-    assert call(F.cmd_set, "j", ["pr=13"]) == 1  # only while unset
     d = F.load("j")
-    assert (d["round"], d["pr"], d["screenshots"], d["model_code"]) == (3, 12, 3, "opus-5")
+    assert (d["round"], d["pr"], d["screenshots"], d["model_code"]) == (3, None, 3, "opus-5")
     # Holds: a session sets one and clears its own; the owner's stays.
     make_job(jobs, "h", phase="pr-open", pr=5)
     assert call(F.cmd_set, "h", ["hold=screenshots missing"]) == 0
@@ -1881,6 +2121,33 @@ def test_set_is_allow_by_list_for_sessions(jobs, monkeypatch):
     assert call(F.cmd_set, "j", ["round=9"]) == 0  # the owner is not bound by the list
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
     assert call(F.cmd_set, "h", ["hold=null"]) == 1
+
+
+def test_a_session_never_sets_the_pr_number(jobs, monkeypatch):
+    """GOO-868 (1): `F set <job> pr=<any number>` from a session pointed the
+    job at any PR, and pr-edit, pr-comment, gc and answers then acted on it.
+    pr-create records the PR (and adopts one it failed to record); only the
+    owner sets `pr`."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    make_job(jobs, "j", phase="pushed", pr=None)
+    assert call(F.cmd_set, "j", ["pr=4242"]) == 1
+    assert F.load("j")["pr"] is None
+    as_owner(monkeypatch)
+    assert call(F.cmd_set, "j", ["pr=12"]) == 0 and F.load("j")["pr"] == 12
+
+
+def test_set_refuses_numbers_that_are_not_ascii_digits(jobs, monkeypatch):
+    """GOO-868 (13): `set round=²` passed str.isdigit and then int() raised:
+    a helper crash (exit 6) on ordinary bad input."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    make_job(jobs, "j", phase="build", round=1, max_rounds=3)
+    for pair in ("round=²", "screenshots=²", "verify_shots=²"):
+        assert call(F.cmd_set, "j", [pair]) == 1, pair
+    as_owner(monkeypatch)
+    for pair in ("round=²", "max_rounds=³"):
+        assert call(F.cmd_set, "j", [pair]) == 2, pair
+    d = F.load("j")
+    assert (d["round"], d["max_rounds"]) == (1, 3)
 
 
 def test_sensitive_escalation_cannot_hop_through_a_finished_phase(jobs, monkeypatch, tmp_path):
@@ -1934,10 +2201,9 @@ def test_secrets_fail_closed_and_read_gitleaks_report(monkeypatch):
 
 def test_pr_writes_refuse_secrets(jobs, monkeypatch, tmp_path):
     sent = []
-    # pr-create first looks for an open PR on the branch (none here).
-    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", "")
-                        if a[:2] == ("pr", "list") else sent.append(a) or
-                        subprocess.CompletedProcess(a, 0, "https://github.com/o/r/pull/5", ""))
+    # pr-create first looks for an open PR on the branch (none here); pr-edit
+    # and pr-comment read the PR's head first (GOO-868).
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
     monkeypatch.setattr(F, "secrets", lambda text, where: [f"secret in {where}"]
                         if "ghp_" in text else [], raising=False)
     make_job(jobs, "j", phase="pushed", pr=None)
@@ -2074,7 +2340,8 @@ def test_commit_scans_binary_and_non_utf8_files(jobs, tmp_path, capsys, content)
 def test_owner_prefix_under_any_markup(jobs, monkeypatch, tmp_path, text, blocked):
     """helper-core-14: `**Owner**:`, `> Owner:` and similar passed the check."""
     sent = []
-    monkeypatch.setattr(F, "gh", lambda *a, **k: sent.append(a) or subprocess.CompletedProcess(a, 0, "ok", ""))
+    make_job(jobs, "j", phase="pr-open", pr=5)  # GOO-868: only a factory job's PR
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
     note = tmp_path / "c.md"
     note.write_text(text)
@@ -2135,7 +2402,7 @@ def answers_job(jobs, monkeypatch, gh_comments, linear_comments, **kw):
     (jobs / "j" / "decision.md").write_text(
         "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay CI skip e2e on docs PRs?\n")
     calls = []
-    monkeypatch.setattr(F, "gh", lambda *a: calls.append(a) or subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(
         a, 0, json.dumps({"comments": gh_comments}), ""))
     F.STORE.comments = lambda issue: [c for c in linear_comments]
     return calls
@@ -2157,7 +2424,7 @@ def test_answers_collects_owner_replies_only(jobs, monkeypatch, capsys):
         gh_comment("Factory screenshots for #5", "2026-11-24T12:30:00Z"),
     ], [
         {"body": "Factory escalated (job j): ...", "createdAt": "2026-11-24T10:00:01.000Z"},
-        {"body": "Owner: yes, docs only.", "createdAt": "2026-11-24T11:30:00.000Z"},
+        {"body": "Owner: yes, docs only.", "createdAt": "2026-11-24T11:30:00.000Z", "user": LINEAR_ME},
         {"body": "Review loop: still waiting", "createdAt": "2026-11-24T13:00:00.000Z"},
     ])
     assert call(F.cmd_answers, "j") == 0
@@ -2178,7 +2445,7 @@ def test_answers_collects_owner_replies_only(jobs, monkeypatch, capsys):
 
 def test_answers_exit_codes(jobs, monkeypatch, capsys):
     answers_job(jobs, monkeypatch, [gh_comment("Owner: yes", "2026-11-24T11:00:00Z", "NONE")],
-                [{"body": "Owner: before", "createdAt": "2026-11-24T09:59:59.000Z"}])
+                [{"body": "Owner: before", "createdAt": "2026-11-24T09:59:59.000Z", "user": LINEAR_ME}])
     assert call(F.cmd_answers, "j") == 1  # none: a stranger and an old reply
     assert not (jobs / "j" / "answers.md").exists()
 
@@ -2186,16 +2453,57 @@ def test_answers_exit_codes(jobs, monkeypatch, capsys):
         raise F.StoreError("Linear unreachable: test")
     F.STORE.comments = down
     assert call(F.cmd_answers, "j") == 4
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 1, "", "rate limit"))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "rate limit"))
     assert call(F.cmd_answers, "j") == 4
     F.STORE.docs["j"].pop("escalated_at")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
     assert call(F.cmd_answers, "j") == 2  # no ask, no PR createdAt, no creation time
     F.STORE.docs["j"]["asked_at"] = ASKED
-    F.STORE.comments = lambda issue: [{"body": "Owner: go", "createdAt": "2026-11-24T10:00:05Z"}]
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
+    F.STORE.comments = lambda issue: [{"body": "Owner: go", "createdAt": "2026-11-24T10:00:05Z", "user": LINEAR_ME}]
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
     assert call(F.cmd_answers, "j") == 0
     assert F.epoch("2026-11-24T10:00:00") == F.dt.datetime(2026, 11, 24, 10).astimezone().timestamp()
+
+
+def test_answers_take_linear_owner_comments_from_the_owner_only(jobs, monkeypatch, capsys):
+    """GOO-868 (8): any Linear comment that started `Owner:` was an answer:
+    another workspace member's, or an integration's relaying a stranger's
+    GitHub comment. Only the Linear user of the factory's API key (the
+    owner), never a bot, answers there."""
+    answers_job(jobs, monkeypatch, [], [
+        {"body": "Owner: from a teammate", "createdAt": "2026-11-24T11:00:00.000Z",
+         "user": "user-teammate"},
+        {"body": "Owner: synced from GitHub", "createdAt": "2026-11-24T11:10:00.000Z",
+         "user": None, "bot": True},
+        {"body": "Owner: a bot under the key's user", "createdAt": "2026-11-24T11:15:00.000Z",
+         "user": LINEAR_ME, "bot": True},
+        {"body": "Owner: no author on record", "createdAt": "2026-11-24T11:20:00.000Z"},
+        {"body": "Owner: yes, docs only.", "createdAt": "2026-11-24T11:30:00.000Z", "user": LINEAR_ME},
+    ])
+    assert call(F.cmd_answers, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [a["body"] for a in out["answers"]] == ["Owner: yes, docs only."]
+
+
+def test_linear_comments_carry_their_author_and_the_viewer_is_read_once(monkeypatch):
+    """GOO-868 (8): the comments query fetched only body and createdAt."""
+    s = F.LinearStore()
+    queries = []
+
+    def gql(q, v=None):
+        queries.append(q)
+        if "viewer" in q:
+            return {"viewer": {"id": "u1"}}
+        return {"issue": {"comments": {"nodes": [
+            {"body": "Owner: y", "createdAt": "t1", "user": {"id": "u1"}, "botActor": None},
+            {"body": "Owner: z", "createdAt": "t2", "user": None, "botActor": {"id": "b1"}}],
+            "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
+    monkeypatch.setattr(s, "gql", gql)
+    assert s.viewer_id() == "u1" and s.viewer_id() == "u1"
+    assert sum("viewer" in q for q in queries) == 1
+    assert [(c["user"], c["bot"]) for c in s.comments("GOO-1")] == [("u1", False), (None, True)]
+    assert "user{id}" in queries[-1] and "botActor{id}" in queries[-1]
+    assert "viewer_id" in F.ReadOnlyStore.READS
 
 
 def test_push_and_escalate_record_when_the_owner_was_asked(jobs, monkeypatch):
@@ -2313,7 +2621,7 @@ def test_pr_create_adopts_an_open_pr_it_failed_to_record(jobs, monkeypatch, caps
     assert (d["pr"], d["phase"], d["pr_title"]) == (77, "pr-open", "fix: x") and not made
     # GitHub unreachable: run again later, never a refusal.
     F.STORE.docs["j"].update(phase="pushed", pr=None)
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 1, "", "timeout"))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "timeout"))
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
 
 
@@ -2496,7 +2804,7 @@ def test_claimable_never_offers_a_resume_reopen_refuses(jobs, monkeypatch, capsy
     make_job(jobs, "held", linear="GOO-8", phase="escalated", kind="DEFECT", hold="owner lock")
     make_job(jobs, "here", linear="GOO-9", phase="escalated", kind="POLICY")
     stub_git(monkeypatch)
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     F.cmd_claimable(["GOO-7", "GOO-8", "GOO-9"])
     out = json.loads(capsys.readouterr().out)
     assert out["resume"] == {"GOO-9": "here"}
@@ -2521,7 +2829,7 @@ def test_git_remote_failure_is_never_an_answer(jobs, tmp_path, monkeypatch):
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 5
     assert F.load("j")["phase"] == "pr-open"
     assert call(F.remote_head, d) == 5
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     assert call(F.cmd_claimable, ["GOO-1"]) == 5
 
 
@@ -2552,7 +2860,7 @@ def test_init_rolls_back_and_orphans_claim_nothing(jobs, tmp_path, monkeypatch, 
     assert [p.name for p in (tmp_path / "trash").iterdir()] == [
         f"{F.dt.date.today().isoformat()}-goo-812-fix-the-thing"]
     monkeypatch.setattr(F.STORE, "list", FakeLinear.list.__get__(F.STORE))
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     # A leftover from before the fix: a factory branch and worktree with no job.
     sh("git", "worktree", "add", "-q", "-b", "factory/2026-01-01-goo-813-x",
        str(tmp_path / "wts" / "factory-2026-01-01-goo-813-x"), "develop", cwd=wt)
@@ -2601,7 +2909,7 @@ def test_gc_closes_escalated_and_blocked_jobs_whose_pr_finished(jobs, tmp_path, 
     make_job(jobs, "open", phase="escalated", kind="DEFECT", pr=3)
     monkeypatch.setattr(F, "WORKTREES", tmp_path / "wt")
     states = {"1": "MERGED", "2": "CLOSED", "3": "OPEN"}
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"state": states[a[2]]}), ""))
     assert call(F.cmd_gc, True) == 0
     assert [F.load(j)["phase"] for j in ("esc", "blk", "open")] == ["merged", "closed", "escalated"]
@@ -2703,7 +3011,7 @@ def test_show_says_here_and_pr_review_reaches_linear(jobs, tmp_path, monkeypatch
     as_host(monkeypatch, tmp_path, "mbp")
     F.cmd_show("j")
     assert json.loads(capsys.readouterr().out)["here"] is False
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": h}), ""))
     (F.JOBS / "j").mkdir(exist_ok=True)
     (F.JOBS / "j" / "pr-review.md").write_text(f"VERDICT: CHANGES\nHEAD: {h}\n\n1. x.py:3 crash\n")
@@ -2935,7 +3243,7 @@ def test_answers_fall_back_for_jobs_asked_before_asked_at(jobs, monkeypatch, cap
     comments = [gh_comment("Owner: older than the PR", "2026-11-19T12:00:00Z"),
                 gh_comment("Owner: ship it", "2026-11-20T12:00:00Z")]
     make_job(jobs, "j", phase="pr-open", pr=5)
-    monkeypatch.setattr(F, "gh", lambda *a: calls.append(a) or subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(
         a, 0, json.dumps({"comments": comments, "createdAt": "2026-11-20T00:00:00Z"}), ""))
     F.STORE.comments = lambda issue: []
     assert call(F.cmd_answers, "j") == 0
@@ -2944,8 +3252,8 @@ def test_answers_fall_back_for_jobs_asked_before_asked_at(jobs, monkeypatch, cap
     assert "comments,createdAt" in calls[0]
     # No PR: the job's creation time.
     make_job(jobs, "k", phase="escalated", created="2026-11-20T00:00:00")
-    F.STORE.comments = lambda issue: [{"body": "Owner: before", "createdAt": "2026-11-01T00:00:00Z"},
-                                      {"body": "Owner: yes", "createdAt": "2026-11-21T00:00:00Z"}]
+    F.STORE.comments = lambda issue: [{"body": "Owner: before", "createdAt": "2026-11-01T00:00:00Z", "user": LINEAR_ME},
+                                      {"body": "Owner: yes", "createdAt": "2026-11-21T00:00:00Z", "user": LINEAR_ME}]
     assert call(F.cmd_answers, "k") == 0
     out = json.loads(capsys.readouterr().out)
     assert out["asked_from"] == "fallback" and [a["body"] for a in out["answers"]] == ["Owner: yes"]
@@ -2959,7 +3267,7 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
              asked_at=ASKED)
     monkeypatch.setattr(F, "head", lambda d: h)
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
-    monkeypatch.setattr(F, "remote_head", lambda d: None)
+    monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))  # GitHub has what was pushed
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     (jobs / "j" / "round-1").mkdir()
@@ -3074,6 +3382,32 @@ def test_pr_create_adopts_only_its_own_pr_into_develop(jobs, monkeypatch):
     assert a[a.index("--base") + 1] == "develop" and "headRepositoryOwner" in a[a.index("--json") + 1]
 
 
+def test_repo_identity_follows_the_owner_rename_and_ignores_case(jobs, monkeypatch):
+    """GOO-868 (9): GH_REPO names the old owner (Goodwiinz), GitHub answers
+    with today's login (goodwiins/NOUS-Research-Assistant), and the
+    comparisons were plain string compares: the draft lookup found
+    nothing."""
+    assert F.same_gh_repo("goodwiins/NOUS-Research-Assistant")
+    assert F.same_gh_repo("GOODWIINZ/nous-research-assistant")
+    for other in ("mallory/NOUS-Research-Assistant", "goodwiins/other", "", None, "goodwiins"):
+        assert not F.same_gh_repo(other), other
+    d = make_job(jobs, "j", phase="pushed")
+    rows = [{"number": 7, "headRepository": {"nameWithOwner": "goodwiins/NOUS-Research-Assistant"},
+             "headRefName": "factory/j"},
+            {"number": 8, "headRepository": {"nameWithOwner": "mallory/NOUS-Research-Assistant"},
+             "headRefName": "factory/j"}]
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(rows), ""))
+    assert [p["number"] for p in F.draft_candidates(d)] == [7]
+    # The login GitHub returns matches GH_OWNER in any case (a profile's
+    # `gh_owner` as written).
+    monkeypatch.setattr(F, "GH_OWNER", "GoodWiins")
+    prs = [{"number": 66, "url": "u", "title": "t", "headRepositoryOwner": {"login": "goodwiins"},
+            "baseRefName": "develop"}]
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(prs), ""))
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0 and F.load("j")["pr"] == 66
+
+
 def test_legacy_changes_without_a_document_is_reviewed_again(jobs, monkeypatch, capsys):
     """H9: a CHANGES recorded before reviews reached Linear left no findings
     to rework from, and pr-review refused every later PASS on that head."""
@@ -3109,7 +3443,7 @@ def test_init_never_rolls_back_on_a_guess(jobs, tmp_path, monkeypatch, capsys):
     sh("git", "checkout", "-q", "develop", cwd=wt)
     monkeypatch.setattr(F, "REPO", wt)
     monkeypatch.setattr(F, "WORKTREES", tmp_path / "wts")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     real_get, real_write, fail = F.STORE.get, F.STORE.write, {"n": 0}
 
     def get(job):
@@ -3272,7 +3606,7 @@ def test_approve_push_clears_the_old_question(jobs, monkeypatch, capsys):
              asked_at=ASKED)
     monkeypatch.setattr(F, "head", lambda d: h)
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
-    monkeypatch.setattr(F, "remote_head", lambda d: None)
+    monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))  # GitHub has what was pushed
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     (jobs / "j" / "round-1").mkdir()
@@ -3854,6 +4188,38 @@ def test_respec_with_a_failed_store_move_retries_into_the_same_folder(jobs, tmp_
         "pre-respec-1", "pre-respec-1/1", "pre-respec-1/1.json", "pre-respec-1/2", "pre-respec-1/2.json"]
 
 
+def test_reopen_rerun_after_a_failed_save_appends_the_answer_once(jobs, tmp_path, monkeypatch):
+    """GOO-868 (14): reopen wrote the rework note before its save; a save
+    that failed, then a rerun, appended `## After the escalation` twice."""
+    make_job(jobs, "j", phase="escalated", kind="DEFECT", round=2,
+             lenses_round={"1": ["code", "security"]})
+    (jobs / "j" / "rework-2.md").write_text("Fix the flaky test.\n")
+    note = tmp_path / "n.md"
+    note.write_text("Owner: use the retry helper.\n")
+    real_save = F.save
+
+    def fail_once(d, **k):
+        monkeypatch.setattr(F, "save", real_save)
+        F.die("Linear unreachable: test", 4)
+    monkeypatch.setattr(F, "save", fail_once)
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 4
+    assert F.load("j")["phase"] == "escalated"
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 0
+    text = (jobs / "j" / "rework-2.md").read_text()
+    assert text.count("## After the escalation") == 1 and text.count("use the retry helper") == 1
+    assert text.startswith("Fix the flaky test.\n")
+
+
+def test_migrate_names_a_corrupt_job_file(jobs, capsys):
+    """GOO-868 (13): one corrupt job.json crashed `F migrate` (exit 6)."""
+    (jobs / "bad").mkdir()
+    (jobs / "bad" / "job.json").write_text("{oops")
+    assert call(F.cmd_migrate, ["--dry-run"]) == 2
+    assert "bad/job.json" in capsys.readouterr().err
+    (jobs / "bad" / "job.json").write_text('{"phase": "build"}')  # no id
+    assert call(F.cmd_migrate, ["--dry-run"]) == 2
+
+
 def test_reopen_to_build_keeps_round_folders(jobs, tmp_path):
     make_job(jobs, "j", phase="escalated", kind="DEFECT", round=1, escalated_stage="build",
              lenses_round={"1": ["code"]})
@@ -3898,7 +4264,6 @@ def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
     body = jobs / "j" / "pr-body.md"
     original = "Checked café text.\r\n"
     body.write_bytes(original.encode("utf-8"))
-    seen = []
 
     def scan_secrets(text, where):
         if where != "PR title":
@@ -3906,25 +4271,167 @@ def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
             body.write_text("Changed after the read.\n")
         return []
 
-    def gh(*args, input=None):
-        if args[:2] == ("pr", "list"):
-            return subprocess.CompletedProcess(args, 0, "[]", "")
-        seen.append((args, input))
-        return subprocess.CompletedProcess(args, 0, "https://github.com/o/r/pull/5\n", "")
-
+    sent = []
     monkeypatch.setattr(F, "secrets", scan_secrets)
-    monkeypatch.setattr(F, "gh", gh)
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
     if action == "create":
         assert call(F.cmd_pr_create, "j", ["--title", "Fix the issue"]) == 0
     elif action == "edit":
         assert call(F.cmd_pr_edit, "j", []) == 0
     else:
         assert call(F.cmd_pr_comment, "5", str(body)) == 0
+    seen = [(args, kw.get("input")) for args, kw in sent]
     assert len(seen) == 1
     args, supplied = seen[0]
     assert args[:2] == ("pr", action)
     assert args[args.index("--body-file") + 1] == "-"
-    assert supplied == original
+    if action == "comment":
+        # GOO-868: the checked text, then the hidden marker a rerun looks for.
+        assert supplied.startswith(original) and "swe-factory-comment:" in supplied[len(original):]
+    else:
+        assert supplied == original
+
+
+def pr_gh(sent, *, head="factory/j", repo=None, comments=None):
+    """gh for the PR commands: `pr view` answers the PR's head branch, head
+    repository and comments; `pr list` finds none; every other call is
+    kept in `sent` as (args, kwargs) and succeeds. A comment posted joins
+    `comments`, as on GitHub."""
+    comments = [] if comments is None else comments
+
+    def gh(*a, **k):
+        if a[:2] == ("pr", "view"):
+            return subprocess.CompletedProcess(a, 0, json.dumps({
+                "headRefName": head, "headRepository": {"nameWithOwner": repo or F.GH_REPO},
+                "comments": [{"body": b} for b in comments]}), "")
+        if a[:2] == ("pr", "list"):
+            return subprocess.CompletedProcess(a, 0, "[]", "")
+        sent.append((a, k))
+        if a[:2] == ("pr", "comment"):
+            comments.append(k.get("input"))
+        return subprocess.CompletedProcess(a, 0, "https://github.com/o/r/pull/5\n", "")
+    return gh
+
+
+def test_pr_comment_by_number_goes_only_to_a_factory_job_of_this_repo(jobs, monkeypatch, tmp_path):
+    """GOO-868 (2): a bare PR number skipped the job lookup and posted to the
+    built-in NOUS repo, whatever PR it named, factory job or not."""
+    sent = []
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
+    note = tmp_path / "c.md"
+    note.write_text("CI failed on abc1234: Unit Tests.")
+    assert call(F.cmd_pr_comment, "9", str(note)) == 1  # no job has PR #9
+    make_job(jobs, "other", phase="pr-open", pr=9, repo="swe-factory")
+    assert call(F.cmd_pr_comment, "#9", str(note)) == 1  # another repo's PR #9
+    assert not sent
+    make_job(jobs, "j", phase="pr-open", pr=9)
+    assert call(F.cmd_pr_comment, "9", str(note)) == 0
+    (args, _), = sent
+    assert args[:3] == ("pr", "comment", "9") and args[args.index("--repo") + 1] == F.GH_REPO
+
+
+def test_pr_comment_and_edit_check_the_pr_head(jobs, monkeypatch, tmp_path):
+    """GOO-868 (1): the PR a job names is checked before anything is written
+    to it: its head branch is the job branch, in this repository."""
+    make_job(jobs, "j", phase="pr-open", pr=5)
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    note = tmp_path / "c.md"
+    note.write_text("CI failed on abc1234: Unit Tests.")
+    sent = []
+    for head, repo in (("factory/other", None), ("factory/j", "mallory/NOUS-Research-Assistant")):
+        monkeypatch.setattr(F, "gh", pr_gh(sent, head=head, repo=repo))
+        assert call(F.cmd_pr_edit, "j", []) == 1, (head, repo)
+        assert call(F.cmd_pr_comment, "j", str(note)) == 1, (head, repo)
+        assert call(F.cmd_pr_comment, "5", str(note)) == 1, (head, repo)
+    assert not sent
+
+
+def test_pr_edit_needs_an_approved_phase_no_hold_and_the_home_mac(jobs, monkeypatch):
+    """GOO-868 (1): pr-edit rewrote the PR's title and body in any phase (an
+    unreviewed build), on hold, and from any Mac."""
+    make_job(jobs, "j", phase="pr-open", pr=5)
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    sent = []
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
+    for change in ({"phase": "build"}, {"phase": "escalated"}, {"hold": "owner: wait"},
+                   {"home": "mbp"}):
+        F.STORE.docs["j"].update(change)
+        assert call(F.cmd_pr_edit, "j", []) == 1, change
+        F.STORE.docs["j"].update(phase="pr-open", hold=None, home="mini")
+    assert not sent
+    for phase in ("approve", "pushed", "pr-open"):
+        F.STORE.docs["j"]["phase"] = phase
+        assert call(F.cmd_pr_edit, "j", []) == 0, phase
+    assert len(sent) == 3
+
+
+def test_pr_title_with_the_ci_skip_token_is_refused(jobs, monkeypatch):
+    """GOO-868 (5): the PR title got the privacy and secret scans, but not
+    the CI-skip check that the body and the commit message get."""
+    F.CI_STALE_MODE_FILE.write_text("on\n")
+    sent = []
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
+    make_job(jobs, "j", phase="pushed", pr=None, pushed_head="a" * 40)
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    assert call(F.cmd_pr_create, "j", ["--title", "fix: x [skip ci]"]) == 1
+    monkeypatch.setattr(F, "feature", lambda name: name in ("draft_recovery", "ci_stale"))
+    monkeypatch.setattr(F, "remote_head", lambda d: d["pushed_head"])
+    assert call(F.cmd_pr_create, "j", ["--title", "fix: x [skip ci]"]) == 1
+    monkeypatch.setattr(F, "feature", lambda name: name == "ci_stale")
+    F.STORE.docs["j"].update(pr=5, phase="pr-open")
+    assert call(F.cmd_pr_edit, "j", ["--title", "fix: x [ci skip]"]) == 1
+    assert not sent
+
+
+def test_pr_comment_rerun_posts_nothing_twice(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-868 (14): a rerun of pr-comment (after a cut call, or an exit the
+    caller could not read) posted the same comment again. The body ends in
+    a hidden marker, which the next run looks for first."""
+    make_job(jobs, "j", phase="pr-open", pr=5, pushed_head="a" * 40)
+    note = tmp_path / "c.md"
+    note.write_text("Rework round 2 pushed: abc1234.\n")
+    sent = []
+    monkeypatch.setattr(F, "gh", pr_gh(sent))
+    assert call(F.cmd_pr_comment, "j", str(note)) == 0
+    assert call(F.cmd_pr_comment, "5", str(note)) == 0
+    assert len(sent) == 1 and "already on PR #5" in capsys.readouterr().out
+    (args, kw), = sent
+    assert kw["input"].startswith("Rework round 2 pushed: abc1234.\n")
+    assert kw["input"].rstrip().splitlines()[-1].startswith("<!-- swe-factory-comment:")
+    note.write_text("Rework round 3 pushed: def5678.\n")
+    assert call(F.cmd_pr_comment, "j", str(note)) == 0 and len(sent) == 2
+
+
+@pytest.mark.parametrize("action,code", [("create", 5), ("edit", 5), ("comment", 5), ("waive", 2),
+                                         ("evidence", 2), ("gc", 0), ("answers", 4)])
+def test_pr_commands_put_a_timeout_on_every_github_call(jobs, monkeypatch, tmp_path, action, code):
+    """GOO-868 (14): the gh calls of pr-create, pr-edit, pr-comment, the
+    owner's waiver (pr_head), evidence, gc and answers had no timeout, so a
+    stalled GitHub hung the loop. A timeout is a failed call (exit 5 for a
+    write: run it again), never a hang or a helper crash (exit 6)."""
+    kws = []
+
+    def gh(*a, **k):
+        kws.append(k.get("timeout"))
+        raise subprocess.TimeoutExpired(["gh", *a], k.get("timeout") or 0)
+    monkeypatch.setattr(F, "gh", gh)
+    make_job(jobs, "j", phase="pushed" if action == "create" else "pr-open",
+             pr=None if action == "create" else 5, decision={"verdict": "APPROVE"},
+             escalated_at="2026-11-24T10:00:00+00:00")
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    note = tmp_path / "c.md"
+    note.write_text("CI failed.")
+    if action == "waive":
+        as_owner(monkeypatch)
+    run = {"create": lambda: F.cmd_pr_create("j", ["--title", "fix: x"]),
+           "edit": lambda: F.cmd_pr_edit("j", []),
+           "comment": lambda: F.cmd_pr_comment("j", str(note)),
+           "waive": lambda: F.cmd_set("j", ["screenshots=waived"]),
+           "evidence": lambda: F.cmd_evidence("5"),
+           "gc": lambda: F.cmd_gc(False),
+           "answers": lambda: F.cmd_answers("j")}[action]
+    assert call(run) == code
+    assert kws and all(t and 0 < t <= 120 for t in kws), kws
 
 
 @pytest.mark.parametrize("moving_ref", ["local", "remote"])
