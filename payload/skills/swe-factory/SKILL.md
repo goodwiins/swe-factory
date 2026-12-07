@@ -192,10 +192,10 @@ State the job back in one line before starting:
   Never read answers by hand: `F answers <id>` applies both rules to the
   comments made after the question. Never start a comment or note line with
   `Owner:`, not even to quote an answer (`F pr-comment` and a hook refuse it);
-  paraphrase it instead. The owner may also answer in this chat (see
-  "Owner answers from chat" under step 7): `F answers` checks those against
-  the session transcript and posts them to Linear as `Owner:` comments
-  itself. Never write under `~/.claude/factory/owner-chat/`, never write a
+  paraphrase it instead. The owner may also answer in a Claude Code session
+  they started directly. `F answers` checks the session transcript and posts
+  verified answers to Linear as `Owner:` comments (step 7). Never write
+  under `~/.claude/factory/owner-chat/`, never write a
   transcript under `~/.claude/projects/`, never run `factory-owner-chat`
   (hooks refuse all three).
 - Record which model ran each role, because the user weighs PRs by the
@@ -371,10 +371,10 @@ instead; the human does that work and the loop never resumes it. Either way
 add the label `factory-escalated` and set the state to **Todo**. The comment,
 the label and the state are required Linear writes (Ground rules): if any is
 unconfirmed, stop the pass with the stopped-pass report, which also carries
-the `## For the human` section. Once all three are confirmed, when the
-owner is in this chat, also ask them here, as "Owner answers from chat"
+the `## For the human` section. Once all three are confirmed, for POLICY in an attended
+session the owner started directly, ask the owner here, as "Owner answers from chat"
 (under step 7) says, and on new accepted answers resume the job at once.
-Without a Linear issue, ask the user directly. Asking costs one spec; building
+Without a Linear issue, give the owner the job ID and the channel for its kind. Asking costs one spec; building
 first and asking afterwards costs a whole build and review.
 
 ### 3. Build
@@ -931,8 +931,8 @@ or head, or a finding count greater than at the first authorized repair.
    #<n> <url>`. For a POLICY escalation, also add the label
    `factory-escalated` and put the "For the human" section in the comment,
    ending with `Answer in a comment that starts with "Owner:", then remove the
-   factory-escalated label (or answer in the factory chat: owner: <id>
-   <answer>).` Leave Done to the review loop (/swe-review section 2). Every
+   factory-escalated label. To answer in chat, start Claude Code directly
+   and run /swe-factory answers.` Leave Done to the review loop (/swe-review section 2). Every
    Linear comment the factory writes starts with `Factory`.
    The state, the label and the comment are required Linear writes (Ground
    rules): go on to step 6 only once the state, the label and the comment ID
@@ -973,21 +973,22 @@ Post the `## For the human` section to the user verbatim, with the job folder
 path. With a Linear issue, post it there too as a comment starting with
 `Factory escalated (job <id>):`; for POLICY and DEFECT end it with `Answer in
 a comment that starts with "Owner:" (or say nothing, for a plain retry of a
-DEFECT), then remove the factory-escalated label (or answer in the factory
-chat: owner: <id> <answer>).` Add the label `factory-escalated`, set the state
+DEFECT), then remove the factory-escalated label. To answer in chat, start Claude Code directly
+and run /swe-factory answers.` Add the label `factory-escalated`, set the state
 to **Todo**, and add no PR. Don't push the branch. The comment, the label and
 the state are required Linear writes (Ground rules): if any is unconfirmed,
 stop the pass with the stopped-pass report, which also carries the `## For
 the human` section. Once all three are confirmed, for POLICY and DEFECT, when
-the owner is in this chat, also ask them here (below).
+the owner started this attended session directly, ask them here (below).
 
 #### Owner answers from chat
 
 The owner chose on 2026-11-26 to answer in chat too ("chat hook, no tap"):
 a hook records the owner's own prompts and AskUserQuestion answers, and
 `F answers` accepts a record only when this session's transcript holds it.
-At an escalation waiting on owner answers (POLICY or DEFECT, here or at the
-spec stage), with the owner in this chat:
+Ask chat questions for POLICY and DEFECT only in an attended Claude Code
+session the owner started directly. The plugin checks process ancestry
+before showing a marked AskUserQuestion dialog.
 
 1. Ask with AskUserQuestion: one question per decision from "For the human",
    each question's text that decision's words copied exactly from "For the
@@ -1036,14 +1037,21 @@ spec stage), with the owner in this chat:
    only `F answers` writes it (the one hand-written `answers.md`, autonomous
    step 7's no-reply note, holds no owner answer).
 
+If the hook denies the dialog or `F answers` rejects the session's ancestry,
+stop the chat answer queue for this session. Share the affected Linear issue
+links. The owner can post a comment beginning with `Owner:` on each issue,
+then remove `factory-escalated`. They can also start Claude Code directly and
+run `/swe-factory answers`. Continue normal loop passes to pick up answers
+from those channels.
+
 No `owner answer recorded for <id>` line after the owner's answer means
 nothing was recorded (no marker, a malformed prompt, or the hook is not
-installed): ask again, or have the owner answer on Linear. Never assume an
-answer was recorded.
+installed). Use the Linear path if the session cannot record answers. Never
+assume an answer was recorded.
 
 Unattended loops (`/loop /swe-factory next`, `/loop /swe-review`) never call
 AskUserQuestion: nobody is there to answer. The owner answers in chat only
-in an attended session; `/swe-factory answers` walks the queue for them:
+in an attended session they started directly; `/swe-factory answers` walks the queue for them:
 `F --read-only waiting` (one line per job with its kind and where it waits),
 then for each POLICY or DEFECT job waiting on the owner (escalated, or a
 `[needs decision]` PR; `F show <id>` must have `"here": true`), oldest first,
@@ -1059,11 +1067,10 @@ The Linear `Owner:` comment path stays valid; the owner may use either.
 
 **A recorded answer is always posted.** The hook only records; it adds the
 line `owner answer recorded for <id>; post it now: ...` to the session that
-received the answer. That session may not be the one that asked (the owner
-may type `owner: <id> ...` into any interactive session; `F answers` rejects
-one typed into, or given on the command line of, a `claude --bg` session, so
-never start a session with an owner answer as its prompt), and may run in any mode. In
-every mode, autonomous too, when that line appears: run `F chat-pending`,
+received the answer. The owner may type `owner: <id> ...` into a Claude Code
+session they started directly, including a different session from the one
+that asked. The owner types the answer after the session opens. In every
+mode, autonomous too, when that line appears: run `F chat-pending`,
 then `F answers <job id>` for each job it lists (its `id`; a record filed
 under a `GOO-n` id is listed under its job), then go on as in step 3 or 4
 above for a job homed here that this session drives, else go back to what
@@ -1135,10 +1142,9 @@ comes from the loop (Autonomous mode, "Dispatch"), through
 `factory-job-session open`, into this job's own session. Resume the job as
 above, starting with `F claim <id>`, with these differences:
 
-- Nobody watches: "Unattended differences" (end of Autonomous mode) hold,
-  and you never call AskUserQuestion or stop to ask a question. When the
-  owner later types into this session themselves, they are in this chat
-  from that message on ("Owner answers from chat").
+- Follow "Unattended differences" (end of Autonomous mode). Keep owner
+  decisions in the Linear escalation or an owner-started Claude Code
+  session, even when the owner later types into this dispatched session.
 - `F claim <id>` takes the lease the loop handed over (`F handoff`), with
   no admission. Exit 3 on the first try: another session got there first,
   or the hand-over lapsed and the loop took the job back. Wait 60 seconds and run `F claim <id>` once more; on a

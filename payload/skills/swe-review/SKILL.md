@@ -36,15 +36,14 @@ an owner's answer is only a comment that starts with `Owner:`, and this loop
 never starts a comment with it. NOUS is public, so on GitHub the author
 must also be the repo owner: anyone can comment on a PR. Never read answers by
 hand: `F answers <id>` applies both rules and collects only comments made
-after the question. The owner may also answer in a factory session's chat
-(`owner: <job id> <answer>`, or an AskUserQuestion carrying the marker `F
-ask-marker <job id>` prints): `F answers` on that Mac checks the answer against the session
-transcript and posts it to Linear as an `Owner:` comment, so this loop sees it
-as one. Never write under `~/.claude/factory/owner-chat/` or a transcript
+after the question. It also verifies chat answers from an owner-started
+Claude Code session and posts them to Linear. Never write under
+`~/.claude/factory/owner-chat/` or a transcript
 under `~/.claude/projects/` (hooks refuse it). Never use raw `gh pr
 comment`: `F pr-comment` runs the privacy scan (a hook blocks raw comments on factory PRs).
-This loop runs unattended: it never calls AskUserQuestion, and never writes
-`answers.md` itself (`F answers` does).
+This loop runs unattended even when the owner is reading its updates. It
+never calls AskUserQuestion or runs `/swe-factory answers` to ask in this
+session. Use `F answers` to collect submitted decisions and write `answers.md`.
 
 `F` is `~/.claude/factory/bin/factory`. Job state lives in Linear (one
 attachment per job on its issue), so `F show`, `F list`, `F pr-review` and
@@ -260,9 +259,8 @@ Every `F reopen` exit 1 takes exactly one of these branches:
 3. On the Linear issue: add the label `factory-escalated`, set the state to
    **Todo** (section 2 keeps it there), and comment `Review loop: #<pr>
    escalated: <why>. Answer in a comment that starts with "Owner:" (or say
-   nothing, for a plain retry), then remove the factory-escalated label, or
-   answer in the factory chat: owner: <job id> <answer>; the factory resumes
-   the job.` These are required Linear writes (above): if the label, the
+   nothing, for a plain retry), then remove the factory-escalated label. To
+   answer in chat, start Claude Code directly and run /swe-factory answers.` These are required Linear writes (above): if the label, the
    state or the comment ID is unconfirmed, stop the pass with the
    stopped-pass report.
 4. Once all three are confirmed, report it under "Needs your decision".
@@ -532,8 +530,11 @@ answer against its session transcript, posts the accepted ones to Linear as
 `Owner:` comments and takes `factory-escalated` off, so the steps below (and
 the factory loop, and the job's home Mac) see an answered question. Report
 answers it rejected (`chat.rejected`, with the reasons) under "Needs your
-decision". Exit 1: nothing waits. Exit 4: end the pass, as for any `F`
-exit 4.
+decision" with the relevant Linear issue links. For a session ancestry
+rejection, direct the owner to comment with `Owner:` and remove
+`factory-escalated`, or start Claude Code directly and run `/swe-factory answers`.
+Continue the review pass. Exit 1: nothing waits. Exit 4: end the pass, as for
+any `F` exit 4.
 
 **Answered decisions.** For each open `[needs decision]` factory PR (job
 `pr-open`, `"here": true`, no `hold`, `decision.md` line 1 `ESCALATE`): if its
@@ -558,8 +559,8 @@ answered. Run `F answers <id>`:
 - exit 1 (no answer after the question): re-add the label and comment
   `Review loop: no reply starting with "Owner:" found on #<pr> or this issue
   after the question; still waiting. Answer in a comment that starts with
-  "Owner:", then remove the label, or answer in the factory chat: owner:
-  <job id> <answer>.`
+  "Owner:", then remove the label, or start Claude Code directly and run
+  /swe-factory answers.`
 - exit 2 (no question on record: no recorded ask, no PR and no job creation
   time): report `#<pr>: no question on record` under "Stale".
 - exit 4: end the pass, as for any `F` exit 4.
@@ -606,7 +607,7 @@ Write `~/.claude/factory/review-digest.md` (overwrite each pass) and print it:
 ```markdown
 # Review digest <date time>
 ## Needs your decision
-<factory PRs titled [needs decision] or whose job decision is ESCALATE: PR, issue, job id, one line from "For the human"; answer with an `Owner:` comment on the issue, or in the factory chat: `owner: <job id> <answer>`>
+<factory PRs titled [needs decision] or whose job decision is ESCALATE. Include the PR, Linear issue link, job ID, and one line from "For the human". The owner can post an `Owner:` comment on the issue and remove `factory-escalated`, or start Claude Code directly and run `/swe-factory answers`.>
 <each pr-open job whose verify_runs.<round>.verdict is INCONCLUSIVE and whose verify_ok is not waived:<PR head>: "#<pr>: not reproduced (<reason>); waive from your terminal (F set <id> verify_ok=waived), or answer with steps">
 <each pr-open job whose verify_runs.<round> is a PASS with flags holding diff-finding and whose verify_ok is not waived:<PR head>: "#<pr>: verifier diff-finding; read round-<N>/review-verify.md, then waive from your terminal (F set <id> verify_ok=waived) or send it back">
 ## CI failing

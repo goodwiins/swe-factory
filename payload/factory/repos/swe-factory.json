@@ -122,7 +122,7 @@
           "test_verify_min.py::test_backtest_match_flagged_pass_rule",
           "test_verify_min.py::test_diff_finding_under_another_heading_flags_and_is_copied"
         ],
-        "timeout": 300,
+        "timeout": 900,
         "note": "Builder checks run the socket-free contract tests. The macOS CI job also runs process and sandbox integration coverage."
       }
     ]

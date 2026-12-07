@@ -36,6 +36,17 @@
         ]
       },
       {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then f=\"$CLAUDE_PLUGIN_ROOT/payload/factory/bin/factory-owner-chat\"; else f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; fi; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\"",
+            "timeout": 15,
+            "statusMessage": "Checking the factory owner question"
+          }
+        ]
+      },
+      {
         "matcher": "SubagentHandback",
         "hooks": [
           {

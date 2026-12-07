@@ -121,6 +121,19 @@ QUESTIONS = [
 ]
 
 
+def test_ordinary_question_skips_owner_preflight(monkeypatch, capsys):
+    def unexpected_process_check():
+        pytest.fail("ordinary questions should not read the process chain")
+
+    monkeypatch.setattr(H, "process_chain", unexpected_process_check)
+    data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [QUESTIONS[1]]}}
+    monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
+
+    assert H.main() == 0
+    assert capsys.readouterr().out == ""
+
+
 @needs_sys_py
 @pytest.mark.parametrize("as_string", [False, True])
 def test_hook_records_marked_ask_answers(tmp_path, as_string):
@@ -184,7 +197,7 @@ def test_hook_refuses_a_linked_record_file(tmp_path):
     assert target.read_text() == ""
 
 
-def test_hook_makes_no_network_call_and_never_blocks_by_design():
+def test_owner_chat_hook_uses_only_local_process_checks():
     src = HOOK.read_text()
     for mod in ("socket", "urllib", "http", "requests"):
         assert f"import {mod}" not in src and f"from {mod}" not in src
@@ -193,7 +206,7 @@ def test_hook_makes_no_network_call_and_never_blocks_by_design():
     assert H.PS == "/bin/ps" and H.CODESIGN == "/usr/bin/codesign"
     assert src.count("subprocess.run(") == 4
     assert src.count("subprocess.run([PS,") == 2 and src.count("subprocess.run([CODESIGN,") == 2
-    assert '"decision"' not in src and "permissionDecision" not in src
+    assert '"decision"' not in src and '"updatedInput"' not in src
     assert "sys.exit(0)" in src
 
 
@@ -279,6 +292,40 @@ TERM_CHAIN = [_p("/bin/sh"), _p("claude", True), _p("-zsh"), _p(HERDR)]
 DESKTOP_CHAIN = [_p("/bin/sh"), _p(DESKTOP_CC, True), _p(F.CHAT_DESKTOP_HELPER),
                  _p(F.CHAT_DESKTOP_APP)]
 VSCODE_CHAIN = [_p("/bin/sh"), _p("claude", True), _p(VSC_HELPER), _p(F.CHAT_VSCODE[0])]
+
+
+@pytest.mark.parametrize("count,chain,reason", [
+    (1, TERM_CHAIN, None),
+    (1, [_p("claude", True), _p("/usr/bin/python3")], "session does not run under"),
+    (2, [{"claude": True}, {"claude": True}], "2 Claude Code processes"),
+    (1, None, "could not verify"),
+    (0, [], "could not verify"),
+    (None, None, "could not verify"),
+])
+def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys, tmp_path,
+                                                            count, chain, reason):
+    monkeypatch.setattr(H, "CHAT_DIR", tmp_path / "owner-chat")
+    monkeypatch.setattr(H, "process_chain", lambda: (count, chain))
+    data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": QUESTIONS}}
+    monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
+
+    assert H.main() == 0
+
+    stdout = capsys.readouterr().out
+    if reason is None:
+        assert stdout == ""
+    else:
+        result = json.loads(stdout)["hookSpecificOutput"]
+        assert result["hookEventName"] == "PreToolUse"
+        assert result["permissionDecision"] == "deny"
+        assert "updatedInput" not in result
+        guidance = result["permissionDecisionReason"]
+        assert reason in guidance
+        assert "Linear" in guidance and "Owner:" in guidance and "factory-escalated" in guidance
+        assert "/swe-factory answers" in guidance
+        assert Q1 not in stdout
+    assert not H.CHAT_DIR.exists()
 
 
 def set_chain(monkeypatch, n=1, chain=TERM_CHAIN):
@@ -678,8 +725,10 @@ def test_settings_register_existing_factory_and_owner_chat_hooks():
     for script in ("gh-guard", "linear-guard", "factory-related-tests", "factory-edit-check"):
         assert script in text
     (ups,) = hook_entries("UserPromptSubmit", "factory-owner-chat")
+    (preflight,) = hook_entries("PreToolUse", "factory-owner-chat")
     (ask,) = hook_entries("PostToolUse", "factory-owner-chat")
-    assert ask["matcher"] == "AskUserQuestion" and ups["matcher"] is None
+    assert ask["matcher"] == preflight["matcher"] == "AskUserQuestion"
+    assert ups["matcher"] is None
     files = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] != "Bash"]
     assert [e["matcher"] for e in files] == ["Write|Edit|MultiEdit|NotebookEdit"]
     bash = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] == "Bash"]
@@ -752,13 +801,16 @@ def test_linear_guard_still_blocks_session_owner_comments(monkeypatch, capsys, t
         assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_skills_tell_the_orchestrator_to_ask_in_chat():
+def test_skills_route_owner_answers_to_an_owner_started_session():
     s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
     assert "`[owner-answer <job id> q=<hash>]`" in s and "`owner: <job id> <answers>`" in s
     assert 'without waiting for "go"' in s and "`F reopen <job> --note <folder>/answers.md`" in s
     assert "The Linear `Owner:` comment path stays valid" in s
+    assert "session the owner started directly" in s
+    assert "stop the chat answer queue for this session" in s
     r = " ".join((STAGE / "skills" / "swe-review" / "SKILL.md").read_text().split())
-    assert "or in the factory chat: `owner: <job id> <answer>`" in r
+    assert "never calls AskUserQuestion" in r
+    assert "start Claude Code directly and run `/swe-factory answers`" in r
 
 
 def test_policy_states_the_residual_risk():
