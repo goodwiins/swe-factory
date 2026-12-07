@@ -99,7 +99,7 @@ Pieces:
 - **What a session may `F set`.** Only `phase` (a known phase; a merged,
   closed or abandoned job never changes phase), `round` (from the current
   round up to `max_rounds`; at the cap, run `F cap`, step 4 Rework), `lenses:<N>` (exactly what
-  `F lenses` printed), `pr` (only while unset), `screenshots=<number of
+  `F lenses` printed), `screenshots=<number of
   states>`, `verify_shots=<number of states>`, `hold`, `model_<role>` and
   `rebuild=yes` (only in the same call as `phase=abandoned`: the job was
   abandoned for a narrow rebuild, so `F claimable` lists its issue as free).

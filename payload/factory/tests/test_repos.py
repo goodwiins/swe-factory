@@ -135,6 +135,11 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     {"gh_repo": "no-slash"}, {"path": "/abs/path"},
     {"linear": {"team": "goo", "project": "X"}}, {"linear": {"team": "GOO", "project": 'a"b'}},
     {"ui_path": "("}, {"features": {"verify": "yes"}},
+    # GOO-868 (15): fields the helper and the agents read were never checked.
+    {"path": "~/../../etc"}, {"path": "~/dev/../x"}, {"path": "dev/x"},
+    {"gh_owner": "bad owner"}, {"gh_owner": 5}, {"gh_owner": "-x"},
+    {"lenses": ["code", "nope"]}, {"lenses": "code"}, {"lenses": []},
+    {"public": "yes"}, {"related_tests": "x"}, {"lint": []}, {"build_prompt": 5},
 ])
 def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     d = fx / "repos"
@@ -146,6 +151,19 @@ def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     with pytest.raises(F.ProfileError):
         F.read_profile("swe-factory")
     assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
+
+
+def test_a_profile_owner_is_compared_in_lower_case(fx, monkeypatch):
+    """GOO-868 (9): GitHub logins are case-insensitive; a profile writing
+    the owner `GoodWiins` made every owner check fail."""
+    d = fx / "repos"
+    d.mkdir()
+    prof = json.loads((REPOS / "swe-factory.json").read_text())
+    prof["gh_owner"] = "GoodWiins"
+    (d / "swe-factory.json").write_text(json.dumps(prof))
+    monkeypatch.setattr(F, "REPOS_DIR", d)
+    assert F.read_profile("swe-factory")["gh_owner"] == "goodwiins"
+    assert call(F.use_repo, "swe-factory") == 0 and F.GH_OWNER == "goodwiins"
 
 
 def test_unknown_and_badly_named_profiles_are_refused(fx):

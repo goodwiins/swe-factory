@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import F, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
+from test_factory import F, LINEAR_ME, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
 
 TESTS = Path(__file__).resolve().parent
 BIN = TESTS.parent / "bin"
@@ -241,7 +241,8 @@ class ChatLinear(FakeLinear):
             raise F.StoreError("Linear unreachable: test")
         self.posted.append((linear, body))
         self.notes.setdefault(linear, []).append(
-            {"body": body, "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat()})
+            {"body": body, "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat(),
+             "user": LINEAR_ME})  # GOO-868: the API key's user wrote it
         return f"c{len(self.posted)}"
 
     def remove_label(self, linear, name):
@@ -349,7 +350,7 @@ def chat(jobs, monkeypatch, tmp_path):
     monkeypatch.setattr(F, "CLAUDE_PROJECTS", projects)
     monkeypatch.setattr(H, "CHAT_DIR", F.FACTORY / "owner-chat")
     monkeypatch.setattr(H, "LOG", tmp_path / "logs" / "owner-chat.log")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
     make_job(jobs, JOB, phase="escalated", kind="POLICY", escalated_at=ASKED, linear="GOO-1")
     (jobs / JOB / "decision.md").write_text(
         "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay CI skip e2e on docs PRs?\n")
@@ -610,7 +611,7 @@ def test_label_removal_left_pending_is_retried(chat, monkeypatch, capsys):
 def test_answers_without_chat_records_is_unchanged(chat, capsys):
     code, out = answers(capsys)
     assert code == 1 and "chat" not in out
-    chat["store"].notes["GOO-1"] = [{"body": "Owner: yes", "createdAt": LATER}]
+    chat["store"].notes["GOO-1"] = [{"body": "Owner: yes", "createdAt": LATER, "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and "chat" not in out and chat["store"].posted == []
 
@@ -1904,7 +1905,7 @@ def test_answers_md_marks_chat_answers_chat_tier(chat, monkeypatch, capsys):
     hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
     s = chat["store"]
     s.notes["GOO-1"] = [{"body": "Owner: and from Linear itself",
-                         "createdAt": "2026-11-24T12:00:00.000Z"}]
+                         "createdAt": "2026-11-24T12:00:00.000Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0
     assert [a["source"] for a in out["answers"]] == ["Linear GOO-1", "Linear GOO-1 (from chat)"]
@@ -3069,7 +3070,7 @@ def test_r5_ref_recovery_needs_the_owner_prefix(chat, monkeypatch, capsys):
     (r,) = F.chat_records(JOB)
     F.chat_mark(JOB, {"key": r["key"], "label": "posting"})
     s.notes["GOO-1"] = [{"body": f"note\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
-                         "createdAt": "2026-11-24T11:01:00Z"}]
+                         "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0, out
     assert len(s.posted) == 1 and F.owner_prefixed(s.posted[0][1]), s.posted
@@ -3086,7 +3087,7 @@ def test_r5_ref_recovery_still_takes_the_owner_comment(chat, monkeypatch, capsys
     (r,) = F.chat_records(JOB)
     F.chat_mark(JOB, {"key": r["key"], "label": "posting"})
     s.notes["GOO-1"] = [{"body": f"Owner: yes\n\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
-                         "createdAt": "2026-11-24T11:01:00Z"}]
+                         "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and s.posted == [] and s.removed == [("GOO-1", "factory-escalated")], out
 

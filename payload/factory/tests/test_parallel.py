@@ -670,6 +670,23 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     return rows
 
 
+GOO_868_NAMES = ["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d"]
+
+
+def pre_goo_868(calls: list) -> list:
+    """A commit's git trace as it was before GOO-868: no file-name scan,
+    and the staged diff read with textconv and external diff drivers."""
+    out = []
+    for c in map(json.loads, calls):
+        argv = c[1]
+        if any(argv[i:i + len(GOO_868_NAMES)] == GOO_868_NAMES for i in range(len(argv))):
+            continue
+        if "--cached" in argv and "--text" in argv:
+            c[1] = [x for x in argv if x not in ("--no-ext-diff", "--no-textconv")]
+        out.append(c)
+    return out
+
+
 @pytest.mark.parametrize("mode", [None, "off"])
 def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     """1 (first part): the same scripted pass through the old helper
@@ -739,7 +756,7 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert n2["docs"] == n1["docs"] and n2["out"] == ""
     assert "overlap_ok takes job ids" in n2["err"] and o2["err"] == ""
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
-    push_call_delta = 0
+    push_call_delta = goo_868_delta = 0
     for a, b in zip(old, new):
         if a["argv"].startswith("push "):
             # The publication guard deliberately changed the git calls. Keep
@@ -755,12 +772,19 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
                                 f"--force-with-lease={dest}:", "origin", f"{head}:{dest}"]
             push_call_delta = len(b["git"]) - len(a["git"])
             assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+        elif a["argv"].startswith("commit "):
+            # GOO-868: the commit's personal-data scan reads the staged diff
+            # without textconv or an external diff driver, and scans the
+            # staged file names too. Every other git call stays the same.
+            assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+            assert [json.loads(c) for c in a["git"]] == pre_goo_868(b["git"]), a["argv"]
+            goo_868_delta += len(b["git"]) - len(a["git"])
         else:
             assert a == b, a["argv"]
     # The port pick ran (two inits made a job, so each asked a port block).
     assert sum(1 for r in new if r["ports"]) >= 2, [r["argv"] for r in new if r["ports"]]
     assert not any("timeout" in c[3] for c in git_log), [c for c in git_log if "timeout" in c[3]]
-    assert n_old * 2 + push_call_delta == len(git_log)
+    assert n_old * 2 + push_call_delta + goo_868_delta == len(git_log)
     fac = tmp_path / "new" / "factory"
     assert not (fac / "parallel.lock").exists() and not (fac / "git.lock").exists()
     assert not (fac / "parallel-log.jsonl").exists()
@@ -4619,9 +4643,10 @@ def test_every_new_gh_call_of_evidence_ci_refresh_and_gc_has_a_timeout(jobs, mon
     capsys.readouterr()
     kinds = {a[:2] for a, _ in g.calls}
     assert {("pr", "close"), ("pr", "reopen"), ("pr", "view")} <= kinds and any(a[0] == "api" for a, _ in g.calls)
-    bad = [a for a, t in g.calls if t is None and tuple(a) not in OLD_GH]
+    bad = [a for a, t in g.calls if t is None]
     assert bad == [], bad
-    assert all(t is None or 0 < t <= F.CI_GH_TIMEOUT for _, t in g.calls)
+    # GOO-868: the older PR reads now carry the PR writes' timeout too.
+    assert all(0 < t <= (F.PR_GH_TIMEOUT if tuple(a) in OLD_GH else F.CI_GH_TIMEOUT) for a, t in g.calls)
 
 
 def test_shadow_slot_answers_from_the_caches_when_linear_fails(jobs, monkeypatch, capsys):

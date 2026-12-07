@@ -1504,7 +1504,7 @@ def _ro_audit(event: str, args: tuple) -> None:
 class ReadOnlyStore:
     """STORE under --read-only: reads pass to the store, every other call
     raises ReadOnlyViolation (FakeLinear in tests is wrapped the same way)."""
-    READS = ("get", "list", "comments", "issue_labels", "ping", "key")
+    READS = ("get", "list", "comments", "issue_labels", "ping", "key", "viewer_id")
 
     def __init__(self, inner) -> None:
         self._inner = inner
@@ -1701,6 +1701,8 @@ PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 PROFILE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 PROFILE_GH_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 PROFILE_TEAM = re.compile(r"[A-Z][A-Z0-9]{0,9}")
+PROFILE_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")  # a GitHub login
+PROFILE_LENSES = (*ALWAYS_LENSES, *UI_LENSES, "xmodel", VERIFY_LENS)  # every lens the factory runs
 # The module names a profile sets; repo_ctx saves and restores exactly these.
 REPO_KEYS = ("REPO_NAME", "REPO", "GH_REPO", "GH_OWNER", "WORKTREES", "BASE", "BASE_BRANCH",
              "JOB_URL", "LINEAR_TEAM", "LINEAR_PROJECT", "CI_WORKFLOW", "UI_PATH")
@@ -1739,8 +1741,26 @@ def read_profile(name: str) -> dict:
     for key, rx in (("gh_repo", PROFILE_GH_REPO), ("base", PROFILE_BRANCH)):
         if not isinstance(prof.get(key), str) or not rx.fullmatch(prof[key]) or ".." in prof[key]:
             raise ProfileError(f"repo profile {name!r}: bad `{key}`")
-    if not isinstance(prof.get("path"), str) or not prof["path"].startswith("~/"):
-        raise ProfileError(f"repo profile {name!r}: `path` must start with ~/")
+    if (not isinstance(prof.get("path"), str) or not prof["path"].startswith("~/")
+            or ".." in prof["path"].split("/")):
+        raise ProfileError(f"repo profile {name!r}: `path` must start with ~/ and hold no `..`")
+    owner = prof.get("gh_owner")
+    if owner is not None:
+        if not isinstance(owner, str) or not PROFILE_OWNER.fullmatch(owner):
+            raise ProfileError(f"repo profile {name!r}: bad `gh_owner` (a GitHub login)")
+        prof["gh_owner"] = owner.lower()  # GOO-868: compared with GitHub's logins in any case
+    # `lenses` and `public` are for the agents (`F profile`); the helper
+    # decides the lenses by its own rules (`F lenses`) and reads neither.
+    # GOO-868: both are checked here, so a profile cannot carry nonsense.
+    lenses = prof.get("lenses")
+    if lenses is not None and (not isinstance(lenses, list) or not lenses
+                               or any(x not in PROFILE_LENSES for x in lenses)):
+        raise ProfileError(f"repo profile {name!r}: bad `lenses` (a list of {', '.join(PROFILE_LENSES)})")
+    if not isinstance(prof.get("public", False), bool):
+        raise ProfileError(f"repo profile {name!r}: bad `public` (true or false)")
+    for key, kind in (("related_tests", dict), ("lint", dict), ("build_prompt", str)):
+        if prof.get(key) is not None and not isinstance(prof[key], kind):
+            raise ProfileError(f"repo profile {name!r}: bad `{key}`")
     lin = prof.get("linear")
     if not (isinstance(lin, dict) and isinstance(lin.get("team"), str)
             and PROFILE_TEAM.fullmatch(lin["team"]) and isinstance(lin.get("project"), str)
@@ -1817,7 +1837,7 @@ def use_repo(name: str) -> None:
     path = HOME / prof["path"][2:]
     globals().update(
         REPO_NAME=name, REPO=path, GH_REPO=prof["gh_repo"],
-        GH_OWNER=prof.get("gh_owner") or prof["gh_repo"].split("/")[0],
+        GH_OWNER=(prof.get("gh_owner") or prof["gh_repo"].split("/")[0]).lower(),
         WORKTREES=path / ".claude" / "worktrees",
         BASE=f"origin/{prof['base']}", BASE_BRANCH=prof["base"],
         JOB_URL=f"https://github.com/{prof['gh_repo']}/tree/factory/",
@@ -1952,6 +1972,7 @@ class LinearStore:
     def __init__(self) -> None:
         self._key: str | None = None
         self._ids: dict[str, str] = {}  # job id -> attachment id
+        self._viewer: str | None = None  # the key's own Linear user id (viewer_id)
 
     def key(self) -> str:
         if self._key is None:
@@ -2080,16 +2101,20 @@ class LinearStore:
         return r["documentCreate"]["document"]
 
     def comments(self, linear: str) -> list[dict]:
-        """Every comment on the issue: [{body, createdAt}], oldest first."""
+        """Every comment on the issue: [{body, createdAt, user, bot}], oldest
+        first. `user`: the author's user id (None for an integration's);
+        `bot`: an integration or bot wrote it (GOO-868: answers count only
+        the key's own user, never a bot)."""
         out, after = [], None
         while True:
             data = self.gql("query($i:String!,$a:String){issue(id:$i){comments(first:100,after:$a)"
-                            "{nodes{body createdAt}pageInfo{hasNextPage endCursor}}}}",
+                            "{nodes{body createdAt user{id} botActor{id}}pageInfo{hasNextPage endCursor}}}}",
                             {"i": linear, "a": after})
             page = (data.get("issue") or {}).get("comments")
             if page is None:
                 raise StoreError(f"Linear issue {linear} not found")
-            out += [{"body": n.get("body") or "", "createdAt": n.get("createdAt")}
+            out += [{"body": n.get("body") or "", "createdAt": n.get("createdAt"),
+                     "user": (n.get("user") or {}).get("id"), "bot": n.get("botActor") is not None}
                     for n in page["nodes"]]
             if not page["pageInfo"]["hasNextPage"]:
                 return sorted(out, key=lambda c: c["createdAt"] or "")
@@ -2135,6 +2160,16 @@ class LinearStore:
 
     def ping(self) -> str:
         return self.gql("query{viewer{id}}")["viewer"]["id"] and "ok"
+
+    def viewer_id(self) -> str:
+        """The Linear user id of the factory's API key (the owner's), read
+        once per process."""
+        if self._viewer is None:
+            vid = (self.gql("query{viewer{id}}").get("viewer") or {}).get("id")
+            if not isinstance(vid, str) or not vid:
+                raise StoreError("Linear did not name the API key's user")
+            self._viewer = vid
+        return self._viewer
 
 
 STORE = LinearStore()
@@ -5978,10 +6013,11 @@ def lens_problems(lenses: list[str], files: list[str], rnd: str,
 
 
 def changed_files(d: dict, *, include_rename_sources: bool = False) -> list[str]:
-    opts = ["--no-renames", "-z"] if include_rename_sources else []
+    # -z always (GOO-868): without it git C-quotes a non-ASCII name
+    # ("frontend/app/\303\251.tsx"), which then misses UI_PATH.
+    opts = ["--no-renames", "-z"] if include_rename_sources else ["-z"]
     out = git("diff", "--name-only", *opts, f"{d['base_sha']}...{d['branch']}", cwd=job_worktree(d))
-    files = out.split("\0") if include_rename_sources else out.splitlines()
-    return [f for f in files if f]
+    return [f for f in out.split("\0") if f]
 
 
 def xmodel_available(job: dict) -> str | None:
@@ -13302,6 +13338,17 @@ def scan_diff(diff: str, where: str, me: str = "", skip: set | None = None) -> l
     return bad
 
 
+def scan_paths(names: str, me: str = "") -> list[str]:
+    """GOO-868: home paths, the owner's name, emails and session links in
+    file names, once per distinct name. `names`: git's -z name output, so
+    no name is C-quoted. Model names are fine (as in code)."""
+    bad = []
+    for path in sorted(set(names.split("\0")) - {""}):
+        for b in scan(path.replace("\x00", ""), "file path", me=me, models=False):
+            bad.append(f"{b}: {path[:100]}" if b.startswith("absolute home") else b)
+    return bad
+
+
 def scan_pr_body(job: str, d: dict | None = None) -> list[str]:
     return checked_pr_body(job, d)[1]
 
@@ -13447,6 +13494,14 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
         git("--no-replace-objects", "diff", *patch_flags, f"{since}...{base}", cwd=wt))}
     fails += scan_diff(git("--no-replace-objects", "diff", *patch_flags, f"{since}...{current}", cwd=wt), "diff", me,
                        skip=dev)
+    # GOO-868: file names too (rename targets included), of every commit and
+    # of the net change; names develop brought in are develop's.
+    name_flags = ("--name-only", "-z", "--no-renames", "--diff-filter=d")
+    dev_names = set(git("--no-replace-objects", "diff", *name_flags, f"{since}...{base}", cwd=wt).split("\0"))
+    fails += scan_paths(git("--no-replace-objects", "log", *name_flags, "--diff-merges=remerge", "--format=",
+                            *rng, cwd=wt), me)
+    fails += scan_paths("\0".join(set(git("--no-replace-objects", "diff", *name_flags, f"{since}...{current}",
+                                           cwd=wt).split("\0")) - dev_names), me)
     messages = git("--no-replace-objects", "log", "--format=%B", *rng, cwd=wt)
     fails += scan(messages, "commit messages", me=me)
     if messages:
@@ -13472,6 +13527,12 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
 
 
 SECRET_FILE = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_[a-z0-9]+|credentials[^/]*)$")
+# GOO-868: untracked files commit refuses to stage (it stages every untracked
+# file `git status` shows): OS and editor files, logs, the factory's own
+# screenshot names (they belong in the job folder) and test-runner reports.
+# A file the change needs is staged on purpose with `git add` first.
+SCRATCH_FILE = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|[^/]*\.(log|swp|swo|orig|rej)|[^/]*~"
+                          r"|[^/]*-(before|after)\.png|(test-results|playwright-report)/.*)$")
 
 
 UNMERGED = ("DD", "AU", "UD", "UA", "DU", "AA", "UU")  # git status codes of a conflict
@@ -13595,7 +13656,11 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     elif argv:
         die("usage: commit <job> [-m MSG]")
     if msg is None:
-        lines = (JOBS / job / "build.md").read_text().splitlines() + [""]
+        try:
+            lines = (JOBS / job / "build.md").read_text().splitlines() + [""]
+        except (OSError, UnicodeError):  # GOO-868: was a crash (exit 6)
+            die(f"build.md is missing or unreadable in {JOBS / job}: the builder writes it "
+                "(STATUS: READY, then COMMIT: <message>)", 1)
         if lines[0].strip() != "STATUS: READY":
             die("build.md is not STATUS: READY")
         if not lines[1].startswith("COMMIT:"):
@@ -13616,7 +13681,7 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         # the same rule for its diff base.
         refuse("COMMIT", [f"MERGE_HEAD {merging[:12]} is not a commit of {d.get('base') or BASE} "
                           "that HEAD lacks: only a merge of the job's base is committed here"])
-    entries, paths, gone, seen = out.split("\0"), [], [], []
+    entries, paths, gone, seen, scratch = out.split("\0"), [], [], [], []
     i = 0
     while i < len(entries):
         e = entries[i]
@@ -13624,6 +13689,8 @@ def cmd_commit(job: str, argv: list[str]) -> None:
             i += 1; continue
         code, path = e[:2], e[3:]
         seen.append(path)
+        if code == "??" and SCRATCH_FILE.search(path):
+            scratch.append(path)  # GOO-868: untracked, so never staged on purpose
         if code in UNMERGED:
             # A conflict the builder resolved: stage the file as it is on
             # disk, or its removal when the builder left it deleted.
@@ -13656,6 +13723,9 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         for pth in seen:
             if SECRET_FILE.search(pth):
                 bad.append(f"refusing secret-looking file: {pth}")
+    for pth in scratch:
+        bad.append(f"refusing untracked scratch file: {pth} (delete it, or `git add` it if the "
+                   "change needs it)")
     if bad:
         refuse("COMMIT", bad)
     if paths:
@@ -13687,8 +13757,13 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     # Personal data must never enter history: once committed, a fix commit
     # still leaves it in the pushed branch.
     me = git("config", "user.email", check=False).lower()
-    bad = scan_diff(git("diff", "--cached", "--text", *([merging] if merging else []), cwd=wt),
+    # GOO-868: no textconv or external diff driver (they can hide lines), as
+    # in preflight; and the file names, rename targets included.
+    against = [merging] if merging else []
+    bad = scan_diff(git("diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", *against, cwd=wt),
                     "change", me)
+    bad += scan_paths(git("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d",
+                          *against, cwd=wt), me)
     if bad:
         unstage()
         refuse("COMMIT", bad)
@@ -13802,6 +13877,12 @@ def cmd_push(job: str) -> None:
     if probs:
         refuse("PUSH", probs)
     remote = remote_head(d)
+    if d.get("pushed_head") and not remote:
+        # GOO-868: the factory pushed this branch before and GitHub no longer
+        # has it: someone deleted it. A push would recreate it.
+        die(f"the PR branch {branch} is gone from GitHub, but the factory pushed "
+            f"{d['pushed_head'][:9]} to it: someone deleted it. Never recreate it; whether it comes "
+            "back is the owner's decision: escalate DEFECT with this message.", 1)
     if remote and remote not in (d.get("pushed_head"), current):
         die(f"the PR branch is at {remote[:9]}, not the factory's last push "
             f"{(d.get('pushed_head') or 'none')[:9]}: someone else changed it. Never push over "
@@ -13860,6 +13941,67 @@ def cmd_push(job: str) -> None:
 # public. The gh-guard hook blocks raw `gh pr create/edit/comment` on factory
 # PRs, so these commands are the only way in.
 
+# GOO-868: the gh calls of pr-create, pr-edit, pr-comment, the owner's
+# waiver (pr_head), evidence, gc and answers had no timeout: a stalled
+# GitHub hung the loop. GH_TIMED_OUT is the exit code gh_pr gives a call
+# that did not answer (gh itself never exits 124).
+PR_GH_TIMEOUT = 60
+GH_TIMED_OUT = 124
+# The phases in which a job's PR may be edited: after an approve (pr-edit
+# runs before `F set phase=pr-open`, or on an approve that follows the
+# owner's answer to a [needs decision] PR).
+PR_EDIT_PHASES = ("approve", "pushed", "pr-open")
+
+
+def gh_pr(*args: str, input: str | None = None,
+          timeout: float = PR_GH_TIMEOUT) -> subprocess.CompletedProcess:
+    """gh(...) with a timeout. A timeout or a missing gh is a failed call
+    (exit GH_TIMED_OUT), which the callers handle as any failed gh call:
+    never a hang, never a helper crash (exit 6)."""
+    try:
+        return gh(*args, timeout=timeout, **({} if input is None else {"input": input}))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(["gh", *args], GH_TIMED_OUT, "",
+                                           f"gh {' '.join(args[:2])}: {type(e).__name__}")
+
+
+def same_gh_repo(name_with_owner) -> bool:
+    """GOO-868: is `owner/name`, as GitHub returns it, this repository
+    (GH_REPO)? In any case, and under the owner's login today (GH_OWNER):
+    GH_REPO may name an old login that redirects (NOUS's Goodwiinz, which
+    GitHub answers as goodwiins)."""
+    if not isinstance(name_with_owner, str):
+        return False
+    owner, _, name = name_with_owner.casefold().partition("/")
+    want_owner, _, want_name = GH_REPO.casefold().partition("/")
+    return bool(name) and name == want_name and owner in (want_owner, GH_OWNER.casefold())
+
+
+def pr_view_checked(d: dict, pr: str, fields: tuple[str, ...] = ()) -> dict:
+    """GOO-868: PR `pr` as GitHub has it, checked to be job d's own before
+    anything is written to it: its head branch is the job branch, in this
+    repository (not a fork's branch of the same name). Exit 5 when GitHub
+    cannot be read, 1 when the PR is not the job's."""
+    res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json",
+                ",".join(("headRefName", "headRepository", *fields)))
+    if res.returncode != 0:
+        die(f"could not read PR #{pr} on GitHub ({' '.join((res.stderr or '').split())[-200:]}); "
+            "nothing was written: run it again later", 5)
+    try:
+        info = json.loads(res.stdout)
+    except ValueError:
+        info = None
+    if not isinstance(info, dict):
+        die(f"GitHub's answer for PR #{pr} is not readable; nothing was written: run it again later", 5)
+    hr = info.get("headRepository")
+    repo = hr.get("nameWithOwner") if isinstance(hr, dict) else None
+    if info.get("headRefName") != d.get("branch") or not same_gh_repo(repo):
+        die(f"PR #{pr} is not job {d['id']}'s: its head is {repo or '?'}:{info.get('headRefName') or '?'}, "
+            f"not {GH_REPO}:{d.get('branch')}. Nothing was written; report it (the owner sets the "
+            "job's `pr`).", 1)
+    return info
+
+
 def cmd_pr_create(job: str, argv: list[str]) -> None:
     if argv == ["--confirm-absent"]:
         if not is_owner() or session_id():
@@ -13890,13 +14032,13 @@ def create_legacy_draft(d: dict, title: str) -> None:
     # Only a PR from the repository's own branch into develop: on a public
     # repo anyone can open a PR from a fork branch named factory/<job>.
     base = d["base"].split("/", 1)[-1]
-    found = gh("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--base", base,
-               "--state", "open", "--json", "number,url,title,headRepositoryOwner,baseRefName")
+    found = gh_pr("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--base", base,
+                  "--state", "open", "--json", "number,url,title,headRepositoryOwner,baseRefName")
     if found.returncode != 0:
         die("gh pr list failed (GitHub unreachable?): " + found.stderr.strip()[-200:]
             + "; run again later", 5)
     prs = [p for p in json.loads(found.stdout or "[]")
-           if ((p.get("headRepositoryOwner") or {}).get("login") or "").lower() == GH_OWNER
+           if ((p.get("headRepositoryOwner") or {}).get("login") or "").casefold() == GH_OWNER.casefold()
            and p.get("baseRefName") == base]
     if prs:
         p = prs[0]
@@ -13905,12 +14047,14 @@ def create_legacy_draft(d: dict, title: str) -> None:
         print(f"PR #{d['pr']} {p.get('url', '')} (already open; recorded)")
         return
     text, bad = checked_pr_body(job, d)
-    bad += scan(title, "PR title") + secrets(title, "PR title")
+    bad += scan(title, "PR title") + secrets(title, "PR title") + ci_skip_problems(title, "PR title")
     if bad:
         refuse("PR", bad)
-    res = gh("pr", "create", "--repo", GH_REPO, "--draft",
-             "--base", d["base"].split("/", 1)[-1], "--head", d["branch"],
-             "--title", title, "--body-file", "-", input=text)
+    res = gh_pr("pr", "create", "--repo", GH_REPO, "--draft",
+                "--base", d["base"].split("/", 1)[-1], "--head", d["branch"],
+                "--title", title, "--body-file", "-", input=text)
+    if res.returncode == GH_TIMED_OUT:
+        die("gh pr create did not answer in time; run pr-create again: it adopts a PR it opened", 5)
     if res.returncode != 0:
         die("gh pr create failed: " + res.stderr.strip()[-300:], 1)
     url = res.stdout.strip().splitlines()[-1]
@@ -13923,10 +14067,10 @@ def create_legacy_draft(d: dict, title: str) -> None:
 
 
 def draft_candidates(d: dict) -> list:
-    found = gh("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--state", "all",
-               "--limit", "100", "--json",
-               "number,url,title,headRepository,headRefName,headRefOid,baseRefName,state,isDraft,body",
-               timeout=30)
+    found = gh_pr("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--state", "all",
+                  "--limit", "100", "--json",
+                  "number,url,title,headRepository,headRefName,headRefOid,baseRefName,state,isDraft,body",
+                  timeout=30)
     if found.returncode:
         die("could not verify existing drafts on GitHub; retry the lookup", 5)
     try:
@@ -13935,7 +14079,7 @@ def draft_candidates(d: dict) -> list:
         rows = None
     if not isinstance(rows, list) or len(rows) >= 100 or any(not isinstance(p, dict) for p in rows):
         die("draft lookup was incomplete; reconcile the branch before proceeding", 5)
-    return [p for p in rows if (p.get("headRepository") or {}).get("nameWithOwner", "").lower() == GH_REPO.lower()
+    return [p for p in rows if same_gh_repo((p.get("headRepository") or {}).get("nameWithOwner"))
             and p.get("headRefName") == d["branch"]]
 
 
@@ -13943,7 +14087,7 @@ def confirm_draft_absent(d: dict) -> None:
     intent = d.get("draft_intent")
     if not intent or d.get("home") != host() or d.get("pr") or d.get("phase") != "pushed":
         die("clearing a draft attempt requires an unresolved pushed job on its home Mac", 1)
-    if intent["repository"] != GH_REPO or intent["head_branch"] != d["branch"]:
+    if str(intent["repository"]).casefold() != GH_REPO.casefold() or intent["head_branch"] != d["branch"]:
         die("draft target changed; reconcile on the original repository and branch", 5)
     if any(p.get("state") == "OPEN" or intent["marker"] in (p.get("body") or "").splitlines()
            for p in draft_candidates(d)):
@@ -13991,15 +14135,15 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     if remote_head(d) != target["head_sha"]:
         die("GitHub branch no longer matches the recorded pushed head", 5)
     text, bad = checked_pr_body(d["id"], d)
-    bad += scan(title, "PR title") + secrets(title, "PR title")
+    bad += scan(title, "PR title") + secrets(title, "PR title") + ci_skip_problems(title, "PR title")
     if bad:
         refuse("PR", bad)
     marker = f"<!-- swe-factory-draft:{os.urandom(16).hex()} -->"
     d["draft_intent"] = {**target, "marker": marker}
     save(d)
-    res = gh("pr", "create", "--repo", GH_REPO, "--draft", "--base", target["base"],
-             "--head", d["branch"], "--title", title, "--body-file", "-",
-             input=f"{text.rstrip()}\n\n{marker}\n", timeout=60)
+    res = gh_pr("pr", "create", "--repo", GH_REPO, "--draft", "--base", target["base"],
+                "--head", d["branch"], "--title", title, "--body-file", "-",
+                input=f"{text.rstrip()}\n\n{marker}\n", timeout=60)
     if res.returncode:
         die("draft create did not confirm success; retry to look up the existing attempt", 5)
     record_draft(d, draft_candidates(d), target, title, marker)
@@ -14010,20 +14154,31 @@ def cmd_pr_edit(job: str, argv: list[str]) -> None:
     d = load(job)
     if not d.get("pr"):
         die("job has no PR yet; use pr-create", 1)
+    # GOO-868: only an approved change's PR, never on hold, from the job's
+    # home Mac (where its pr-body.md is).
+    if d.get("phase") not in PR_EDIT_PHASES:
+        die(f"job is {d.get('phase')}; its PR is edited only after an approve "
+            f"({', '.join(PR_EDIT_PHASES)})", 1)
+    if d.get("hold"):
+        die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
+    if d.get("home") not in (None, host()):
+        die(f"job {job} lives on {d.get('home')}, with its pr-body.md: edit its PR there", 1)
     if d.get("phase") in ACTIVE:
         take_lease(d)
     text, bad = checked_pr_body(job, d)
     if title:
-        bad += scan(title, "PR title") + secrets(title, "PR title")
+        bad += scan(title, "PR title") + secrets(title, "PR title") + ci_skip_problems(title, "PR title")
     if bad:
         refuse("PR", bad)
+    pr_view_checked(d, str(d["pr"]))
     args = ["pr", "edit", str(d["pr"]), "--repo", GH_REPO,
             "--body-file", "-"]
     if title:
         args += ["--title", title]
-    res = gh(*args, input=text)
+    res = gh_pr(*args, input=text)
     if res.returncode != 0:
-        die("gh pr edit failed: " + res.stderr.strip()[-300:], 1)
+        die("gh pr edit failed: " + res.stderr.strip()[-300:],
+            5 if res.returncode == GH_TIMED_OUT else 1)
     if title:
         d["pr_title"] = title
     save(d)
@@ -14033,8 +14188,16 @@ def cmd_pr_edit(job: str, argv: list[str]) -> None:
 def cmd_pr_comment(target: str, path: str) -> None:
     if target.lstrip("#").isdigit():
         pr = target.lstrip("#")
+        # GOO-868: a bare number names a factory job's PR in this repo (NOUS,
+        # or the one `F --repo <profile>` names), never just any PR.
+        d = next((j for j in all_jobs() if str(j.get("pr")) == pr and job_repo(j) == REPO_NAME),
+                 None)
+        if d is None:
+            die(f"no factory job of repo {REPO_NAME} has PR #{pr}: pr-comment writes only on "
+                "factory PRs (another repo's: F --repo <profile> pr-comment <pr> <file>)", 1)
     else:
-        pr = str(load(target).get("pr") or "")
+        d = load(target)
+        pr = str(d.get("pr") or "")
         if not pr:
             die("job has no PR", 1)
     try:
@@ -14047,9 +14210,21 @@ def cmd_pr_comment(target: str, path: str) -> None:
                    "as their answer")
     if bad:
         refuse("COMMENT", bad)
-    res = gh("pr", "comment", pr, "--repo", GH_REPO, "--body-file", "-", input=text)
+    # GOO-868: a rerun (a cut call, an exit the caller could not read) posts
+    # nothing twice. The body ends in a hidden marker of the job, its pushed
+    # head and the text, which a run looks for on the PR first.
+    digest = hashlib.sha256("\n".join((d["id"], pr, str(d.get("pushed_head") or ""), text))
+                            .encode()).hexdigest()[:24]
+    marker = f"<!-- swe-factory-comment:{digest} -->"
+    info = pr_view_checked(d, pr, ("comments",))
+    if any(isinstance(c, dict) and marker in (c.get("body") or "") for c in info.get("comments") or []):
+        print(f"COMMENTED PR #{pr}: already on PR #{pr}, not posted again")
+        return
+    body = text + ("" if text.endswith("\n") else "\n") + f"\n{marker}\n"
+    res = gh_pr("pr", "comment", pr, "--repo", GH_REPO, "--body-file", "-", input=body)
     if res.returncode != 0:
-        die("gh pr comment failed: " + res.stderr.strip()[-300:], 1)
+        die("gh pr comment failed: " + res.stderr.strip()[-300:] + "; a rerun posts it at most once",
+            5 if res.returncode == GH_TIMED_OUT else 1)
     print(f"COMMENTED PR #{pr} {res.stdout.strip()}")
 
 
@@ -14076,13 +14251,16 @@ OWNER_KEYS = ("kind", "escalated_stage", "escalated_at", "asked_at", "max_rounds
 WAIVABLE = ("pr_review", "screenshots", "verify_ok")
 # The only keys a session sets (every `set` in the skills), each checked in
 # session_set_problem. Everything else is the owner's, from their terminal.
-SESSION_KEYS = ("phase", "round", "pr", "screenshots", "hold", "verify_shots", "rebuild")
+# Not `pr` (GOO-868): pr-create records the PR, and adopts one it opened but
+# failed to record; a session's `pr=<n>` pointed pr-edit, pr-comment, gc and
+# answers at any PR.
+SESSION_KEYS = ("phase", "round", "screenshots", "hold", "verify_shots", "rebuild")
 MODEL_KEY = re.compile(r"model_[a-z]+")
 PHASES = ACTIVE + PARKED + DONE
 
 
 def pr_head(d: dict) -> str:
-    res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
     if res.returncode != 0:
         die("gh pr view failed", 2)
     return json.loads(res.stdout)["headRefOid"]
@@ -14099,16 +14277,13 @@ def session_set_problem(d: dict, k: str, v: str) -> str | None:
         return None if v in PHASES else f"unknown phase {v!r}"
     if k == "round":
         cur, cap = int(d.get("round") or 0), int(d.get("max_rounds") or MAX_ROUNDS)
-        if not v.isdigit() or not cur <= int(v) <= cap:
+        if not (v.isascii() and v.isdigit()) or not cur <= int(v) <= cap:
             return (f"round goes only up, from {cur} to at most max_rounds {cap}; at the cap, "
                     "run `F cap <job> <round>`")
         return None
-    if k == "pr":
-        if d.get("pr"):
-            return f"the job already has PR #{d['pr']}"
-        return None if v.isdigit() else "pr must be a PR number"
     if k == "screenshots":
-        return None if v.isdigit() else "screenshots takes the number of states; only the owner waives"
+        return (None if v.isascii() and v.isdigit()
+                else "screenshots takes the number of states; only the owner waives")
     if k == "verify_shots":
         return (None if v.isascii() and v.isdigit()
                 else "verify_shots takes the number of states posted")
@@ -14206,6 +14381,8 @@ def cmd_set(job: str, pairs: list[str]) -> None:
                 why = session_set_problem(d, k, v)
                 if why:
                     die(why, 1)
+            if v.isdigit() and not v.isascii():
+                die(f"{k}={v}: a number is written in ASCII digits (0-9)")  # GOO-868: int() raised
             updates[k] = int(v) if v.isdigit() else (None if v == "null" else v)
             if k == "hold":
                 updates["hold_by"] = None if v == "null" else ("owner" if owner else "session")
@@ -14498,7 +14675,9 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if note and Path(note).resolve() != dest.resolve():
             text = Path(note).read_text()
             if to in ("build", "review") and unreviewed and dest.exists():
-                text = (dest.read_text().rstrip() + "\n\n## After the escalation\n\n" + text)
+                # GOO-868: a rerun after a failed save appends nothing twice.
+                old, block = dest.read_text().rstrip(), "\n\n## After the escalation\n\n" + text
+                text = old + "\n" if old.endswith(block.rstrip()) else old + block
             dest.write_text(text)
         ans = folder / f"answers-{k}.md"
         if note and dest != ans and "## The owner answered" in Path(note).read_text():
@@ -14671,6 +14850,8 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
     usage error."""
     if extra and extra != ["--verify"]:
         die("usage: sheets <job>", 2)
+    if not JOB_ID.fullmatch(job):  # GOO-868: `F sheets ../../x` was a path
+        die(f"bad job id {job!r}", 2)
     folder = JOBS / job
     if extra:
         src = folder / "verify" / "screenshots"
@@ -14697,20 +14878,71 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
                       "states": json.loads((out / "index.json").read_text())}))
 
 
+# GOO-868: put-upload sends a job's screenshots (what `F sheets` writes, in
+# <job>/screenshots/ or <job>/verify/screenshots/) to the signed URL Linear's
+# prepare_file_upload returns, which points into its upload bucket on Google
+# Cloud Storage. Nothing else, nowhere else.
+UPLOAD_HOST, UPLOAD_PATH = "storage.googleapis.com", "/uploads.linear.app/"
+UPLOAD_IMAGES = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",)}
+
+
+def upload_file_problem(f: Path) -> str | None:
+    """Why the resolved file `f` is not a job screenshot put-upload sends."""
+    try:
+        parts = f.relative_to(JOBS.resolve()).parts
+    except ValueError:
+        return "put-upload only sends a job's screenshots (from the factory's jobs folder)"
+    if len(parts) < 3 or not JOB_ID.fullmatch(parts[0]) or "screenshots" not in parts[1:-1]:
+        return "put-upload only sends files under a job's screenshots/ folder"
+    magic = UPLOAD_IMAGES.get(f.suffix.lower())
+    try:
+        with f.open("rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        head = b""
+    if not magic or not f.is_file() or not head.startswith(magic):
+        return "put-upload only sends PNG or JPEG images"
+    return None
+
+
+def upload_url_problem(url) -> str | None:
+    """Why `url` is not a signed URL into Linear's upload bucket."""
+    import urllib.parse
+    try:
+        u = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+        port = u.port if u else None
+    except ValueError:
+        u = port = None
+    if (u is None or u.scheme != "https" or u.hostname != UPLOAD_HOST or u.netloc != UPLOAD_HOST
+            or port is not None or not u.path.startswith(UPLOAD_PATH)):
+        return f"upload URL must be https://{UPLOAD_HOST}{UPLOAD_PATH}... (Linear's prepare_file_upload)"
+    return None
+
+
 def cmd_put_upload(path: str, spec: str) -> None:
     """PUT one file to a signed upload URL, with the signed headers verbatim.
-    Only files under the factory folder: this never uploads repo or home files."""
+    Only a job's screenshot images, only to Linear's upload bucket: this never
+    uploads repo, home or other factory files."""
     f = Path(path).resolve()
-    if FACTORY.resolve() not in f.parents or not f.is_file():
-        die("put-upload only sends files from the factory folder", 1)
-    raw = Path(spec).read_text() if Path(spec).is_file() else spec
-    data = json.loads(raw)
-    req = data.get("uploadRequest", data)
-    url, headers = req.get("url", ""), req.get("headers") or {}
-    if not url.startswith("https://"):
-        die("upload URL must be https", 1)
-    if isinstance(headers, list):
-        headers = {h["key"]: h["value"] for h in headers}
+    why = upload_file_problem(f)
+    if why:
+        die(why, 1)
+    try:
+        raw = Path(spec).read_text() if Path(spec).is_file() else spec
+        data = json.loads(raw)
+        req = data.get("uploadRequest", data)
+        url, headers = req.get("url", ""), req.get("headers") or {}
+        if isinstance(headers, list):
+            headers = {h["key"]: h["value"] for h in headers}
+        if not isinstance(headers, dict) or not all(isinstance(v, str) for v in (*headers, *headers.values())):
+            raise TypeError("headers")
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        # GOO-868: was a crash (exit 6)
+        die(f"the upload spec is not prepare_file_upload's JSON result ({type(e).__name__}); "
+            "write the tool's result to a file and pass it", 2)
+    why = upload_url_problem(url)
+    if why:
+        die(why, 1)
     if not any(k.lower() == "content-type" for k in headers):
         # curl would otherwise send a form content type and break the signature
         headers["Content-Type"] = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
@@ -14761,11 +14993,29 @@ def mutation_candidates(diff: str) -> list[dict]:
     return out
 
 
+def canary_rows() -> list[dict]:
+    """The rows of canaries.jsonl. GOO-868: a line that is not a JSON object
+    with a string `result` was a crash (exit 6); now exit 2, naming it."""
+    rows = []
+    if not CANARIES.exists():
+        return rows
+    for n, line in enumerate(CANARIES.read_text(errors="replace").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            r = None
+        if not isinstance(r, dict) or not isinstance(r.get("result"), str):
+            die(f"{CANARIES.name} line {n} is not a canary row (a JSON object with a `result`): "
+                f"fix or remove it in {CANARIES}")
+        rows.append(r)
+    return rows
+
+
 def canary_due() -> bool:
     reviewed = [d for d in all_jobs() if (JOBS / d["id"] / "round-1").is_dir()]
-    done = set()
-    if CANARIES.exists():
-        done = {json.loads(l).get("job") for l in CANARIES.read_text().splitlines() if l.strip()}
+    done = {r.get("job") for r in canary_rows()}
     return len(done) < math.ceil(len(reviewed) / CANARY_EVERY)
 
 
@@ -14834,12 +15084,19 @@ def pointed_at(text: str, c: dict) -> bool:
 def cmd_canary_score(job: str) -> None:
     d = load(job)
     cdir = CANARY_DIR / job
-    c = json.loads((cdir / "canary.json").read_text())
+    try:
+        c = json.loads((cdir / "canary.json").read_text())
+    except FileNotFoundError:  # GOO-868: was a crash (exit 6)
+        die(f"job {job} has no canary (no {cdir / 'canary.json'}): run `F canary {job}` first", 1)
+    except (OSError, ValueError) as e:
+        die(f"{cdir / 'canary.json'} is unreadable ({type(e).__name__}); fix or remove it", 2)
     if c.get("scored"):
         die("canary already scored", 1)
     if xreview_running(cdir):
         die("the cross-model canary review is still running; score after it ends", 5)
     rdir = Path(c.get("folder") or cdir)
+    if not rdir.is_dir() and (cdir / "review").is_dir():
+        rdir = cdir / "review"  # a run that died after the move below
     rows = []
     for lens in c["lenses"]:
         f = rdir / "round-1" / f"review-{lens}.md"
@@ -14863,10 +15120,15 @@ def cmd_canary_score(job: str) -> None:
             model = d.get(f"model_{lens}")
         rows.append({"job": job, "lens": lens, "model": model, "op": c["op"],
                      "file": c["file"], "result": result, "verdict": verdict,
-                     "at": dt.datetime.now().isoformat(timespec="seconds")})
-    with CANARIES.open("a") as fh:
-        for r in rows:
-            fh.write(json.dumps(r) + "\n")
+                     "at": dt.datetime.now().isoformat(timespec="seconds"), "token": c.get("token")})
+    # GOO-868: the rows go in before `scored` is set: a run that died in
+    # between left them, and a rerun appends nothing twice (rows carry the
+    # canary's token).
+    if not c.get("token") or not any(r.get("job") == job and r.get("token") == c["token"]
+                                     for r in canary_rows()):
+        with CANARIES.open("a") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
     git("worktree", "remove", "--force", c["worktree"], cwd=Path(d["worktree"]), check=False)
     if rdir != cdir and rdir.is_dir():
         shutil.move(str(rdir), str(cdir / "review"))
@@ -14900,16 +15162,13 @@ def cmd_stats() -> None:
             s["reviews"] += 1
             s[v] = s.get(v, 0) + 1
     canary: dict[str, dict] = {}
-    if CANARIES.exists():
-        for line in CANARIES.read_text().splitlines():
-            if line.strip():
-                r = json.loads(line)
-                if r["result"] == "no-review":
-                    continue
-                s = canary.setdefault(r["lens"], {"runs": 0, "caught": 0, "flagged-file": 0})
-                s["runs"] += 1
-                if r["result"] in s:
-                    s[r["result"]] += 1
+    for r in canary_rows():
+        if r["result"] == "no-review":
+            continue
+        s = canary.setdefault(str(r.get("lens")), {"runs": 0, "caught": 0, "flagged-file": 0})
+        s["runs"] += 1
+        if r["result"] in s:
+            s[r["result"]] += 1
     out = {"reviews": lenses, "canaries": canary, "xmodel_skipped_rounds": skipped,
            "verify": verify_stats(jobs_seen)}
     if ci_stale_mode() != "off":
@@ -15770,7 +16029,7 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
     # Escalated and blocked jobs too: the owner may answer by merging or
     # closing the PR by hand.
     if d.get("pr") and d.get("phase") in ("pr-open", "pushed", "escalated", "blocked"):
-        res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state")
+        res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state")
         state = json.loads(res.stdout).get("state") if res.returncode == 0 else None
         new = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "")
         if new == "closed" and ci_refresh_pending(d):
@@ -16801,7 +17060,7 @@ def cmd_evidence(pr: str) -> None:
     why = provisional_problem(job)
     if why:
         print(f"EVIDENCE: NONE {why}"); sys.exit(1)
-    res = gh("pr", "view", pr, "--repo", GH_REPO, "--json", "headRefOid,headRefName,files")
+    res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json", "headRefOid,headRefName,files")
     if res.returncode != 0:
         die("gh pr view failed")
     info = json.loads(res.stdout)
@@ -18145,6 +18404,12 @@ def chat_tier(body: str) -> bool:
     return bool(lines and CHAT_TRAILER.match(lines[-1].strip()))
 
 
+def owner_linear(c: dict, me: str) -> bool:
+    """GOO-868: a Linear comment the owner wrote: by the Linear user of the
+    factory's API key (`me`, STORE.viewer_id), not by a bot or integration."""
+    return bool(me) and c.get("user") == me and not c.get("bot")
+
+
 def chat_post(d: dict, chat: dict) -> dict:
     """Post each accepted, unused record once as a Linear `Owner:` comment,
     mark it used, and remove factory-escalated when the job waits on the
@@ -18175,8 +18440,9 @@ def chat_post(d: dict, chat: dict) -> dict:
             # a session's own comment with the ref (linear-guard allows one
             # without the prefix) is not the post.
             try:
+                me = STORE.viewer_id()
                 there = any(chat_ref(c.get("body") or "") == ref
-                            and owner_prefixed(c.get("body") or "")
+                            and owner_prefixed(c.get("body") or "") and owner_linear(c, me)
                             for c in STORE.comments(d["linear"]))
             except StoreError as e:
                 store_fail(e)
@@ -18277,8 +18543,8 @@ def cmd_answers(job: str) -> None:
     fallback = epoch(asked_s) is None
     found, pr_data = [], {}
     if d.get("pr"):
-        res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json",
-                 "comments,createdAt" if fallback else "comments")
+        res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json",
+                    "comments,createdAt" if fallback else "comments")
         if res.returncode != 0:
             die("gh pr view failed: " + res.stderr.strip()[-200:], 4)
         pr_data = json.loads(res.stdout or "{}")
@@ -18320,11 +18586,16 @@ def cmd_answers(job: str) -> None:
     if d.get("linear"):
         try:
             comments = STORE.comments(d["linear"])
+            me = STORE.viewer_id()
         except StoreError as e:
             store_fail(e)
         for c in comments:
             t = epoch(c.get("createdAt"))
-            if owner_prefixed(c.get("body") or "") and t is not None and t > asked:
+            # GOO-868: the prefix tells the owner from sessions; the author
+            # (the key's own user, never an integration or bot relaying
+            # someone else's text) tells the owner from everyone else.
+            if (owner_linear(c, me) and owner_prefixed(c.get("body") or "")
+                    and t is not None and t > asked):
                 # Fix round 4 (design review D-e): an answer posted from chat
                 # is chat-tier, named in its source (answers.md headings).
                 tier = " (from chat)" if chat_tier(c["body"]) else ""
@@ -18538,7 +18809,13 @@ def cmd_migrate(argv: list[str]) -> None:
     built them. Jobs already in Linear are left alone."""
     dry, skip_done = "--dry-run" in argv, "--skip-done" in argv
     for jf in sorted(JOBS.glob("*/job.json")):
-        old = json.loads(jf.read_text())
+        try:
+            old = json.loads(jf.read_text())
+            if not isinstance(old, dict) or ("cache" not in old and not isinstance(old.get("id"), str)):
+                raise ValueError("no job id")
+        except (OSError, ValueError) as e:  # GOO-868: was a crash (exit 6)
+            die(f"{jf.parent.name}/job.json is not a job file ({e}); fix or move it, "
+                "then run migrate again (jobs done so far are skipped)")
         if "cache" in old:
             continue  # already a cache file
         jid = old["id"]
