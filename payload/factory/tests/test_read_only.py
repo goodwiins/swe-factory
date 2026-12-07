@@ -14,7 +14,7 @@ build).
 - other commands under --read-only exit 2 `read-only: <cmd> changes state`;
 - a forced write of every kind under --read-only exits 2 naming it;
 - without the flag, each command behaves exactly as the untouched copy
-  bin/factory.pre-ro (differential: exit code, output, Linear writes and
+  tests/reference/factory.pre-ro (differential: exit code, output, Linear writes and
   state, and every file afterwards).
 """
 from __future__ import annotations
@@ -35,7 +35,10 @@ from test_factory import F, call, jobs, make_job  # noqa: F401  (jobs is a fixtu
 TESTS = Path(__file__).resolve().parent
 BIN = TESTS.parent / "bin"
 DRIVER = TESTS / "ro_driver.py"
-PRE_RO = BIN / "factory.pre-ro"
+# The untouched helper copy, kept outside bin/ and not executable (GOO-866);
+# FACTORY_BIN names it relative to bin/ for ro_driver.
+PRE_RO_BIN = "../tests/reference/factory.pre-ro"
+PRE_RO = BIN / PRE_RO_BIN
 J1, J2, J3, J4 = "2026-11-01-a-job", "2026-11-02-b-job", "2026-10-01-c-job", "2026-11-03-d-job"
 GIT_DATE = "2026-11-01T10:00:00+00:00"
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -373,11 +376,11 @@ DIFF_CMDS = RO_CMDS + [["gc", "--apply"], ["active"], ["claim", J1], ["release",
 @pytest.mark.parametrize("argv", DIFF_CMDS, ids=lambda a: " ".join(a))
 def test_without_the_flag_behaves_as_before(tmp_path, argv):
     """Differential: the same command on two identical fake homes, one run by
-    the untouched copy bin/factory.pre-ro, one by bin/factory."""
+    the untouched copy tests/reference/factory.pre-ro, one by bin/factory."""
     assert PRE_RO.exists()
     runs = {}
-    for binary in ("factory.pre-ro", "factory"):
-        root = tmp_path / binary
+    for binary in (PRE_RO_BIN, "factory"):
+        root = tmp_path / Path(binary).name
         root.mkdir()
         built = build_home(root)
         out = drive(root, built, argv, binary=binary, tag="d")
@@ -386,7 +389,7 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
                         "stderr": norm_text(out["stderr"], h),
                         "calls": norm(out["calls"], h), "docs": norm(out["docs"], h),
                         "tree": tree(built["home"]), "git": git_state(built["home"])}
-    old, new = runs["factory.pre-ro"], runs["factory"]
+    old, new = runs[PRE_RO_BIN], runs["factory"]
     if argv == ["doctor"]:
         # Fix round 4: doctor gained one key, the transcript shape check
         # (test_owner_chat.py); everything else is unchanged.
@@ -395,6 +398,8 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         # Merge stage-final: and the parallel block (stage-parallel step 2),
         # mode off here (no parallel.mode in the fake home).
         assert got.pop("parallel")["mode"] == "off"
+        # GOO-866: and the plugin block (the fake home enables it nowhere).
+        assert got.pop("plugin")["claude"] == "not listed"
         new["stdout"] = json.dumps(got, indent=2) + "\n"
     # A command that takes the lease now also notes the session on the job
     # (`sessions`, which the UI links to); everything else is unchanged.

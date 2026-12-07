@@ -158,8 +158,13 @@ PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osas
                 "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
 PTY_CODE = re.compile(r"\bpty\b|openpty|forkpty|\bspawn\b|node-pty|\bPTY\b|\btty\b")
 # The factory helper by path, or the `F` the skills call it.
-HELPER = re.compile(r"factory/bin/factory(?![\w-])|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
-HELPER_PATH = re.compile(r"factory/bin/factory(?![\w-])")
+# A path that goes on with a word character, '-' or '.' names another file
+# (factory-up, factory-bisect): not the helper. The untouched old helper
+# copies the parity tests load (tests/reference/factory.pre-*) are still
+# helpers to run (GOO-866).
+HELPER = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*"
+                    r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
+HELPER_PATH = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*")
 HELPER_REMOTE = re.compile(HELPER.pattern + r"|(?:^|[\s;&|(`'\"/])factory(?=[\s;&|)`'\"]|$)")
 HELPER_WORDS = {"F", "$F", "${F}", "factory"}
 # A factory job's worktree: <repo>/.claude/worktrees/factory-<id>, where the
