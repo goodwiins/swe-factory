@@ -311,7 +311,7 @@ After exit 0, check the spec's `## Files` section:
 | Exit | Meaning | Action |
 |---|---|---|
 | 0 | the file list is fine, or parallel mode is `off` (`{"mode": "off"}`: nothing read) | `F set <id> phase=build round=1`, step 3 |
-| 1 | the helper parked the job as waiting on another job's files | comment the waiting line it printed (`comment` in the JSON, which ends with `To unblock: ...`) on the Linear issue, and stop: the job waits. Tell the owner that `To unblock` action, never "run `F wake`": the loop wakes the job by itself once the holder lets go, and `F wake` refuses (exit 4) while it still holds the files |
+| 1 | the helper parked the job as waiting on another job's files | comment the waiting line it printed (`comment` in the JSON, which ends with `To unblock: ...`) on the Linear issue, and stop: the job waits. Tell the owner that `To unblock` action, never "run `F wake`": the loop wakes the job by itself once the holder lets go, and `F wake` refuses (exit 7) while it still holds the files |
 | 2 | the `## Files` section has problems (printed) | re-run the spec writer once with the problems; a second exit 2 escalates DEFECT |
 | 3 | another session holds the lease | stop touching the job |
 | 4 | Linear unreachable | stop the pass |
@@ -596,7 +596,8 @@ Port: <port+1 for ui, port+2 for ux; omit for code and security>
 
 `xreview` prints `XREVIEW: PASS`, `CHANGES` or `SKIPPED <why>`. A skip (Codex
 missing, failing or too slow) removes `xmodel` from the round's lenses and
-records why; the PR body says so (step 6.1).
+records why; the PR body says so (step 6.1). When a review of the same head
+and base is already on file, the skip keeps the lens and that review stands.
 
 When `verify-env` started or resumed an env: after every lens returned and
 `verify-confirm` exited, and before `F verdicts`, collect it, with the token
@@ -1122,7 +1123,7 @@ finding the approver holds real.
 | `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. When `round-<round>/` has no `review-*.md` and `round-<round-1>/` has a CHANGES review, the builder was mid-rework: follow step 4's 'If the builder can't be resumed' path for round <round>: write `rework-<round>.md` from `F findings <id> <round-1>`, run `F set <id> phase=build round=<round>`, and spawn a fresh builder. |
 | `approve` | step 5, with a fresh `F diffbase` and `F head` (the approver reads any `answers-*.md`) |
 | `pushed` | step 6.3 |
-| `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 with `"respec": false` (spec.md's Files unchanged, the base move touched none of its paths): skip the spec writer, run `F decisions <id>` and follow its row (exit 0 goes to `F files <id>`); exit 0 with `"respec": true`: continue at `spec` (step 2); exit 4 (parallel mode `on`: a holder still blocks it): do not retry, do not re-run the spec, report the `unblock` line from stderr (for an escalated holder that means answering its question, see `F waiting`); exit 3 report "no room to drive it now"; exit 1 report the message |
+| `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 with `"respec": false` (spec.md's Files unchanged, the base move touched none of its paths): skip the spec writer, run `F decisions <id>` and follow its row (exit 0 goes to `F files <id>`); exit 0 with `"respec": true`: continue at `spec` (step 2); exit 7 (parallel mode `on`: a holder still blocks it): do not retry, do not re-run the spec, report the `unblock` line from stderr (for an escalated holder that means answering its question, see `F waiting`); exit 3 report "no room to drive it now"; exit 1 report the message |
 
 Before you resume a job that is already active, run `F claim <id>`; after an
 `F reopen` of a parked job, run `F claim <id>` too. Drive the job only on
@@ -1267,7 +1268,7 @@ here or is an escalation.
        its session resumes it (it is in `spec`; with `"respec": false` it
        skips the spec writer and starts at `F decisions <id>`, as in
        "Resuming a job").
-     - exit 4 with `"woke": false` on stdout (a holder still blocks it, so
+     - exit 7 with `"woke": false` on stdout (a holder still blocks it, so
        the slot's list was stale): go on without waking it; never set a hold
        for this.
      - exit 3 (no room after all: another loop was faster): stop the pass.
@@ -1279,7 +1280,7 @@ here or is an escalation.
      - exit 2: retry it once in the next pass; on a second exit 2 set the
        hold as for exit 1.
      - exit 5: go on; the next pass tries again.
-     - exit 4 without that JSON (Linear down), or 6: as in step 1.
+     - exit 4 (Linear down) or 6: as in step 1.
    - exit 0 otherwise: go on. With `"new": false`, step 7 takes `resume` ids
      only; name `why` in the idle line.
 3. **Find candidates.** First post owner answers from chat: run

@@ -326,13 +326,14 @@ Once per pass, check whether develop itself went red. `B` is
    Canceled and Done. If an open `[CI]` issue already covers this failure
    (with a culprit or "bisect inconclusive"), do not bisect again. If the bad
    SHA is new, add one comment (`Review loop: still red at <short bad>, run
-   <url>`). Then stop. Never run `B` twice for the same bad SHA and test
-   once it has a result: the tool remembers each result caused by the code
-   (a culprit, the test passing at bad, the test failing at good, or a test
-   new since good) in `~/.claude/factory/bisect-history.jsonl` and refuses a
-   rerun (step 5). It does not remember machine failures (a failed install,
-   a timeout, the time limit, a missing program, a crash), so those may run
-   again (step 5 says when).
+   <url>`). Then stop. Never run `B` twice for the same good SHA, bad SHA
+   and test once it has a result: the tool remembers each result caused by
+   the code (a culprit its reruns confirmed, the test passing at bad, the
+   test failing at good, or a test new since good) in
+   `~/.claude/factory/bisect-history.jsonl` and refuses a rerun (step 5). It
+   does not remember machine failures (a failed install, a timeout, the time
+   limit, a missing program, a crash) or a culprit its reruns did not
+   confirm, so those may run again (step 5 says when).
 3. **Failing test ids.** Run `gh run view <databaseId> --log-failed`. Bisect
    only test failures. A lint, type-check, build or migration-guard failure
    goes under "CI failing" with its log excerpt, without a bisect.
@@ -368,15 +369,16 @@ Once per pass, check whether develop itself went red. `B` is
    test output lines.
 5. **Read the exit code.**
    - 0: a culprit. Go to step 6.
-   - 1 with `reason` starting `already bisected`: this bad SHA and test were
-     bisected before. Do not run it again and never pass `--force`. Use
+   - 1 with `reason` starting `already bisected`: this good SHA, bad SHA and
+     test were bisected before. Do not run it again and never pass `--force`. Use
      `previous` (the stored result) for step 6 if no `[CI]` issue exists yet;
      otherwise do nothing.
    - 1 with `reason` starting `uv not found`: this Mac cannot build the
      backend venv. Report it under "Stale" and file nothing.
    - 1 with `remembered` false, `previous_attempts` 0, and a `reason` that
      ends in `dependency install failed` or `the test timed out`, or starts
-     with `time limit reached`: a machine or budget failure, not remembered.
+     with `time limit reached` or `culprit not confirmed`: a machine or budget
+     failure, or a flaky test, not remembered.
      Report it under "CI failing" as "bisect retries next pass: <reason>"
      and file nothing; the next pass runs the same `B` call again. When
      `previous_attempts` is 1 or more, an earlier run of the same command
@@ -391,7 +393,12 @@ Once per pass, check whether develop itself went red. `B` is
      - `new test since good`: the failing test did not exist at good, so
        bisect cannot apply. `added_in` (when present) names the commit that
        added it: name it as the likely source, not as a bisected culprit.
+     - `config error at good`: pytest could not run the test at good
+       although it exists there. Say so.
      - `no single culprit`: list the `candidates`.
+     - `culprit not confirmed`: reruns at the commit git bisect named and at
+       its parent gave no stable bad/good pair, so the test is flaky there.
+       Name `unconfirmed` as a suspect only, never as the culprit.
      - `requirements churn`, `max steps reached` or `time limit reached`:
        say so.
    - 2: your arguments are wrong (bad SHAs, a test program not found, or

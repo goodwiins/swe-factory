@@ -215,6 +215,10 @@ The verify folder holds what the helper put there, and nothing else:
   (`launchOptions`, `executablePath`, `chromium.launch...`,
   `connectOverCDP`), Chromium switches such as `--renderer-cmd-prefix`,
   and computed access to `globalThis`: use the `page` fixture.
+- The lint refuses the ways to swallow an error, too (GOO-863): an
+  `__exit__` or `__aexit__` that can return a true value, `return`,
+  `break` or `continue` in a `finally` block, `.exception()` on a future,
+  and `return_exceptions=True`. Let the error reach the test.
 - Every process your run starts ends with the run, also one that detaches
   itself: the helper kills what is left in the run's sandbox.
 - Stop when `verify-run` answers `refused: limit`.

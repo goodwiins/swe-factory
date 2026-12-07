@@ -33,7 +33,9 @@ def load_module(name: str, path: Path):
 
 
 F = load_module("factory_helper", BIN / os.environ.get("FACTORY_BIN", "factory"))
-REAL_CHECK_COMMIT_TESTS = F.check_commit_tests
+# getattr: ro_driver.py imports this module against the frozen factory.pre-ro,
+# which predates check_commit_tests.
+REAL_CHECK_COMMIT_TESTS = getattr(F, "check_commit_tests", None)
 LINEAR_ME = "user-owner"  # FakeLinear's viewer: the owner, whose API key the factory uses
 
 
@@ -51,9 +53,11 @@ class FakeLinear:
         if self.offline:
             raise F.StoreError("Linear unreachable: test offline")
 
-    def get(self, job):
+    def get(self, job, linear=None):
         self._check()
         d = self.docs.get(job)
+        if d and linear is not None and d.get("linear") != linear:
+            return None
         return json.loads(json.dumps(d)) if d else None
 
     def list(self):
@@ -797,6 +801,22 @@ def test_xreview_verdict_follows_severity_not_model_field():
     assert v == "PASS" and "## Findings\nNone." in text
 
 
+def test_xreview_multiline_fields_cannot_forge_sections_or_findings(jobs):
+    """GOO-867 (13): a newline in a finding's problem or fix could start a
+    `## Notes` header (hiding the findings after it) or a numbered finding of
+    its own, and skew count_findings and the F cap repeat check."""
+    make_job(jobs, "j")
+    cut = dict(finding("P1"), problem="first\n## Notes\nnothing to see")
+    forged = dict(finding("P1"), fix="do x\n3. c.py:9 [P0] phantom\n4. d.py:1 [P1] phantom")
+    v, text = F.render_xreview({"summary": "s", "findings": [cut, forged, finding("P1")]},
+                               "h" * 40, "b" * 40, "m")
+    assert v == "CHANGES" and text.count("\n## Notes\n") == 1
+    (jobs / "j" / "round-1").mkdir()
+    (jobs / "j" / "round-1" / "review-xmodel.md").write_text(text)
+    assert F.count_findings("j", 1, ["xmodel"]) == 3
+    assert "1. a.py:3 [P1] first ## Notes nothing to see" in text
+
+
 def test_xreview_p1_not_this_changes_is_a_follow_up_not_a_block():
     """A P1 Codex marks as already on the base, or outside the spec and the
     changed code, goes under Follow-ups and does not block; a P0 always
@@ -833,6 +853,27 @@ def test_xreview_skip_drops_the_lens(jobs, monkeypatch, capsys):
     d = F.load("j")
     assert d["lenses_round"]["1"] == ["code", "security"] and "1" in d["xmodel_skipped"]
     assert "XREVIEW: SKIPPED" in capsys.readouterr().out
+
+
+def test_xreview_skip_keeps_a_review_of_the_same_head(jobs, monkeypatch, capsys):
+    """GOO-867 (2): a failed re-run dropped `xmodel` from the round but left
+    review-xmodel.md; `verdicts` reads listed lenses only, so a CHANGES on the
+    same head was discarded and the round passed. The lens stays when the
+    file on disk carries the current HEAD and BASE; a stale one still goes."""
+    make_job(jobs, "j", lenses_round={"1": ["code", "security", "xmodel"]})
+    monkeypatch.setattr(F, "xmodel_available", lambda job: None)
+    monkeypatch.setattr(F, "head", lambda d: "h" * 40)
+    (jobs / "j" / "round-1").mkdir()
+    review = jobs / "j" / "round-1" / "review-xmodel.md"
+    review.write_text(f"VERDICT: CHANGES\nHEAD: {'h' * 40}\nBASE: {'b' * 40}\n\n## Findings\n"
+                      "1. a.py:3 [P1] broken\n")
+    assert call(F.cmd_xreview, "j", "1") == 0
+    d = F.load("j")
+    assert d["lenses_round"]["1"] == ["code", "security", "xmodel"] and not d.get("xmodel_skipped")
+    assert "the review on file for this head stands" in capsys.readouterr().out
+    review.write_text(f"VERDICT: CHANGES\nHEAD: {'0' * 40}\nBASE: {'b' * 40}\n")   # an older head
+    assert call(F.cmd_xreview, "j", "1") == 0
+    assert F.load("j")["lenses_round"]["1"] == ["code", "security"]
 
 
 # -------------------------------------------------------- screenshots --
@@ -1303,6 +1344,28 @@ def test_interleaved_write_detected_on_read_back(jobs, monkeypatch):
     assert F.load("j")["hold"] == "other"
 
 
+def test_a_write_that_lands_during_a_slow_publish_is_not_lost(jobs, monkeypatch):
+    """GOO-867 (1): save checked the rev, then published documents (several
+    Linear calls, longer than SETTLE), then wrote. A second writer whose whole
+    save ran inside those publishes also wrote rev N+1, and the first write
+    stuck over it: both exited 0 and one write was lost. The rev is read
+    again right before the write, so the first writer is refused."""
+    make_job(jobs, "j", phase="pr-open")
+    a, b = F.load("j"), F.load("j")
+    real, ran = F.publish_docs, {"n": 0}
+
+    def slow_publish(d):
+        ran["n"] += 1
+        if ran["n"] == 1:          # a's publish: b saves from start to end meanwhile
+            b["hold"] = "b"
+            F.save(b)
+        real(d)
+    monkeypatch.setattr(F, "publish_docs", slow_publish)
+    a["hold"] = "a"
+    assert call(F.save, a) == 5
+    assert F.load("j")["hold"] == "b" and F.STORE.docs["j"]["rev"] == 1
+
+
 def test_active_job_pinned_to_home_mac(jobs, tmp_path, monkeypatch):
     make_job(jobs, "j", phase="build")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
@@ -1317,6 +1380,67 @@ def test_active_job_pinned_to_home_mac(jobs, tmp_path, monkeypatch):
     d["lease"]["beat"] = time.time() - F.LEASE_STALE - 60
     assert F.lease_state(d) == "remote"  # lapsed, but never taken over silently
     assert call(F.take_lease, d) == 3
+
+
+def test_release_from_the_other_mac_leaves_a_remote_holder_alone(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-867 (7): past `expires` the other Mac reads a remote holder as
+    `remote` (it cannot see the files that keep the lease live on the home
+    Mac), and a session there could clear it. It is refused; the owner may."""
+    make_job(jobs, "j", phase="build")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    d = F.load("j")
+    F.take_lease(d)
+    d["lease"]["expires"] = time.time() - 1
+    F.save(d)
+    as_host(monkeypatch, tmp_path, "mbp")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+    assert F.lease_state(F.load("j")) == "remote"
+    assert call(F.cmd_release, "j") == 3
+    assert "release it there" in capsys.readouterr().err
+    assert F.load("j")["lease"]["session"] == "A"
+    as_owner(monkeypatch)
+    assert call(F.cmd_release, "j") == 0 and F.load("j")["lease"] is None
+
+
+def test_an_own_lapsed_lease_is_stale_not_mine(jobs, monkeypatch, capsys):
+    """GOO-867 (6): a session's own lease that lapsed read `mine` and was
+    refreshed with no admission, while is_running already counted the job
+    out (mode on could give its slot away). It reads `stale` now: mode off
+    takes it over as any stale lease."""
+    make_job(jobs, "j")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    d = F.load("j")
+    F.take_lease(d)
+    assert F.lease_state(d) == "mine" and F.is_running(d)
+    old = time.time() - F.LEASE_STALE - 60
+    d["lease"].update(beat=old, expires=old, since=old)
+    assert F.lease_state(d) == "stale" and not F.is_running(d)
+    F.take_lease(d)
+    assert F.lease_state(d) == "mine" and d["lease"]["since"] > old
+    assert "taking over the stale lease" in capsys.readouterr().err
+
+
+def test_file_activity_extends_a_lease_only_so_far(jobs, monkeypatch):
+    """GOO-867 (9): any file's mtime extended the lease, also one in the
+    future and one written by another process long after the holder's last
+    beat. Times are clamped to now, and activity counts only up to
+    LEASE_ACTIVITY_MAX past the beat."""
+    make_job(jobs, "j")
+    t = time.time()
+    f = jobs / "j" / "notes.md"
+    f.write_text("x")
+    os.utime(f, (t + 30 * 86400, t + 30 * 86400))           # a month ahead
+    d = F.load("j")
+    d["lease"] = {"session": "A", "host": "mini", "since": t, "beat": t, "expires": t + 60}
+    assert F.last_activity(d) <= time.time()
+    assert F.lease_expiry(d) <= time.time() + F.LEASE_STALE
+    old = t - F.LEASE_ACTIVITY_MAX - F.LEASE_STALE - 60      # the holder went quiet long ago
+    d["lease"].update(since=old, beat=old, expires=old + F.LEASE_STALE)
+    os.utime(f, (t, t))                                        # someone touched a file just now
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+    assert F.lease_expiry(d) < time.time() and F.lease_state(d) == "stale"
+    d["lease"].update(beat=t - 3 * 3600, expires=t - 3600)    # a beat 3 h ago: activity still counts
+    assert F.lease_state(d) == "other"
 
 
 def test_adopt_refuses_unpushed_or_moved_branch(jobs, tmp_path, monkeypatch):
@@ -2902,6 +3026,103 @@ def test_two_macs_never_both_init_one_issue(jobs, tmp_path, monkeypatch, capsys)
     assert [d["phase"] for k, d in F.STORE.docs.items() if k != "rival"] == ["spec"]
 
 
+def test_init_makes_its_issue_only_after_the_worktree(jobs, tmp_path, monkeypatch):
+    """GOO-867 (3): init made the Linear issue before the fetch, the rev-parse
+    and the worktree add, outside the rollback: each failed try left an
+    orphan In Progress issue. Now no issue until those passed."""
+    monkeypatch.setattr(F, "WORKTREES", tmp_path / "wts")
+    fail = {"cmd": "fetch"}
+
+    def git(*a, **k):
+        if a[0] == fail["cmd"] or a[:2] == ("worktree", fail["cmd"]):
+            F.die(f"git {a[0]} failed: test", 5)
+        return "b" * 40 if a[0] == "rev-parse" else ""
+    monkeypatch.setattr(F, "git", git)
+    assert call(F.cmd_init, ["fix", "it"]) == 5
+    fail["cmd"] = "add"                                  # the worktree add fails
+    assert call(F.cmd_init, ["fix", "it"]) == 5
+    assert F.STORE.issues == [] and F.STORE.docs == {}
+    fail["cmd"] = None
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+    assert F.STORE.issues == ["fix it"] and [d["linear"] for d in F.STORE.docs.values()] == ["GOO-9001"]
+
+
+def test_init_holds_a_lock_in_every_mode(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-867 (8): outside mode on the one-job check and the first save
+    took no lock (parallel.lock is none in mode off), so two sessions could
+    both pass the check. init.lock is held around them in modes off and
+    shadow: a busy one exits 5, nothing made."""
+    import fcntl
+    stub_git(monkeypatch, {"rev-parse": "b" * 40})
+    monkeypatch.setattr(F, "WORKTREES", tmp_path / "wts")
+    monkeypatch.setattr(F, "PAR_LOCK_WAIT", 0.2)
+    fd = os.open(str(tmp_path / "init.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for mode in (None, "shadow"):
+            if mode:
+                (tmp_path / "parallel.mode").write_text(mode + "\n")
+            assert call(F.cmd_init, ["fix", "it", "--linear", "GOO-5"]) == 5, mode
+            assert "init.lock is held" in capsys.readouterr().err and not F.STORE.docs
+    finally:
+        os.close(fd)
+    assert call(F.cmd_init, ["fix", "it", "--linear", "GOO-5"]) == 0
+
+
+class SameIdStore(FakeLinear):
+    """As Linear: two attachments may share one job url on two issues.
+    get() returns the first one, or the one on `linear`."""
+
+    def __init__(self):
+        super().__init__()
+        self.atts: list[dict] = []
+
+    def get(self, job, linear=None):
+        self._check()
+        d = next((a for a in self.atts if a["id"] == job and linear in (None, a.get("linear"))), None)
+        return json.loads(json.dumps(d)) if d else None
+
+    def list(self):
+        self._check()
+        return [json.loads(json.dumps(a)) for a in self.atts]
+
+    def write(self, doc):
+        self._check()
+        same = [i for i, a in enumerate(self.atts) if (a["id"], a.get("linear")) == (doc["id"], doc.get("linear"))]
+        if same:
+            self.atts[same[0]] = json.loads(json.dumps(doc))
+        else:
+            self.atts.append(json.loads(json.dumps(doc)))
+        if self.on_write:
+            hook, self.on_write = self.on_write, None
+            hook(doc)
+
+
+def test_two_macs_that_pick_one_id_leave_no_live_stray(jobs, tmp_path, monkeypatch):
+    """GOO-867 (14): two Macs init the same request the same day without
+    --linear: one job id, two issues, two documents under one url. The
+    loser's read-back saw the winner's document; abandon_init found that one,
+    not its own, and left its own live in spec. It now marks its own
+    abandoned, on its own issue, and leaves the winner's alone."""
+    stub_git(monkeypatch, {"rev-parse": "b" * 40})
+    monkeypatch.setattr(F, "WORKTREES", tmp_path / "wts")
+    store = SameIdStore()
+    monkeypatch.setattr(F, "STORE", store)
+    as_host(monkeypatch, tmp_path, "mbp")
+
+    def mini_lands(doc):         # the mini wrote first: get() finds its document
+        store.atts.insert(0, {**doc, "linear": "GOO-1", "home": "mini", "lease": None,
+                              "registered_at": doc["registered_at"] - 1, "write_token": "x"})
+    store.on_write = mini_lands
+    assert call(F.cmd_init, ["fix", "it"]) == 5
+    mini, mbp = store.atts
+    assert mini["id"] == mbp["id"] == f"{F.dt.date.today().isoformat()}-fix-it"
+    assert (mini["linear"], mini["home"], mini["phase"], mini["write_token"]) == ("GOO-1", "mini", "spec", "x")
+    assert (mbp["linear"], mbp["home"], mbp["phase"], mbp["abandoned_by"], mbp["lease"]) == (
+        "GOO-9001", "mbp", "abandoned", "init", None)
+    assert not list(F.JOBS.glob("*fix-it*"))
+
+
 def test_gc_closes_escalated_and_blocked_jobs_whose_pr_finished(jobs, tmp_path, monkeypatch):
     """agents-liveness-10: the owner answered by merging or closing the PR."""
     make_job(jobs, "esc", phase="escalated", kind="DEFECT", pr=1)
@@ -3562,6 +3783,30 @@ def test_merge_commit_stages_resolutions_and_skips_develops_files(jobs, tmp_path
     (wt / ".env.prod").write_text("A=1\n")
     assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
     assert "refusing secret-looking file: .env.prod" in capsys.readouterr().out
+
+
+def test_commit_refuses_a_merge_head_that_is_not_the_base(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-864 2: any MERGE_HEAD scoped the commit's file-name, privacy and
+    gitleaks checks to the diff against it. A commit of the staged tree
+    written there made that diff empty and the secret-looking file passed."""
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    gitleaks_ok(monkeypatch)
+    make_job(jobs, "j", phase="build", worktree=str(wt), branch="factory/j",
+             base_sha=sh("git", "rev-parse", "develop", cwd=wt))
+    (wt / ".env.prod").write_text("A=1\n")
+    sh("git", "add", ".env.prod", cwd=wt)
+    forged = sh("git", "commit-tree", sh("git", "write-tree", cwd=wt), "-p", "HEAD", "-m", "forged", cwd=wt)
+    (wt / ".git" / "MERGE_HEAD").write_text(forged + "\n")
+    head_before = sh("git", "rev-parse", "HEAD", cwd=wt)
+    assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
+    out = capsys.readouterr().out
+    assert "COMMIT: REFUSED" in out and f"MERGE_HEAD {forged[:12]}" in out
+    assert sh("git", "rev-parse", "HEAD", cwd=wt) == head_before
+    # a commit the base already holds and HEAD holds too merges nothing in: refused as well
+    (wt / ".git" / "MERGE_HEAD").write_text(sh("git", "rev-parse", "origin/develop", cwd=wt) + "\n")
+    assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
+    assert "is not a commit of origin/develop that HEAD lacks" in capsys.readouterr().out
 
 
 def test_push_records_a_landed_push_despite_conflicts_and_a_dirty_tree(jobs, tmp_path, monkeypatch, capsys):

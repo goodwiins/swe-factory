@@ -650,6 +650,14 @@ def test_evidence_needs_a_plan_for_jobs_created_after_the_gate_date(gated, monke
     pr_job(gated, monkeypatch, "n", pr=10, lenses=("code", "security"),
            pin={**PIN, "kind": "none", "reproducible": None, "proof": None})
     publish("n")
+    # GOO-863 (4): Kind none on a change to backend source needs the owner.
+    assert evidence("10", capsys=capsys) == (
+        1, "EVIDENCE: NONE Kind: none, but the change touches backend/src/a.py: the owner "
+           "accepts it (F set n verify_none_ok=yes) or reopens the spec")
+    pr_job(gated, monkeypatch, "n", pr=10, lenses=("code", "security"),
+           pin={**PIN, "kind": "none", "reproducible": None, "proof": None},
+           verify_none_ok="yes:" + "a" * 64)
+    publish("n")
     assert evidence("10", capsys=capsys)[0] == 0
     for mode in ("shadow", "off"):
         set_mode(mode)

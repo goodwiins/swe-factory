@@ -232,8 +232,12 @@ The factory's guards, allow rules and docs name fixed paths under `~/.claude`,
 so the plugin does not run code from its versioned cache folder. Its
 SessionStart hook (`scripts/factory-sync`) installs `payload/` at the live
 paths, as `payload.lock.json` lists them, and never overwrites a file that
-differs from what it last installed (it reports a conflict instead). The
-plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
+differs from what it last installed or from what any release shipped (it
+reports a conflict instead). The guards and gates are the exception: one that
+differs or was swapped for a link is put back (old content backed up). In
+your own terminal, `factory-sync --reinstall` backs up and replaces every
+file the plugin ships; it is also the rollback (see [CUTOVER.md](CUTOVER.md)).
+The plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 `/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
 (check the install). A Mac that ran the hand install moves over with
 [CUTOVER.md](CUTOVER.md).
@@ -257,8 +261,9 @@ The new payload is installed when the next session starts.
    `hooks/hooks.json`); `--check` must pass.
 3. Merge, then tag `v<version>` on `main` and create a GitHub release.
 
-Until the cutover, the live copy under `~/.claude` is what runs and
-`export.py` copies it here; after it, this repo is the source of truth.
+This repo is the source of truth: a change reaches `~/.claude` only through a
+plugin release (the cutover retired `export.py`, which copied the live files
+here).
 
 ## Layout
 
@@ -278,8 +283,7 @@ Until the cutover, the live copy under `~/.claude` is what runs and
 | `payload/agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
 | `payload/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` | `swe-factory`, `swe-review`, `nous-merge-loop` |
 | `payload/settings/factory-hooks.json` | `~/.claude/settings.json` | only the factory hook entries and the `statusLine` |
-| `MANIFEST.tsv` | | every exported file and every excluded path, with the reason |
-| `export.py` | | the export and drift check |
+| `MANIFEST.tsv` | | every payload file and every excluded path, with the reason |
 | `run-tests.sh` | | runs the suite from this checkout |
 | `docs/assets/` | | README images |
 
@@ -290,10 +294,10 @@ agents would load as `swe-factory:factory-*` twins of the installed ones.
 
 ### Skills also live in claude-shared
 
-Until the cutover, `swe-factory` and `swe-review` are canonical in the
-separate `claude-shared` repo (`~/.claude/skills/<name>` points there) and
-the copies here are snapshots taken by `export.py`. The cutover removes those
-links; from then on the copies in `payload/skills/` are canonical.
+Before the cutover, `swe-factory` and `swe-review` were canonical in the
+separate `claude-shared` repo (`~/.claude/skills/<name>` pointed there). The
+cutover removes those links; from then on the copies in `payload/skills/` are
+canonical.
 
 ### Runtime state is never committed
 
@@ -301,66 +305,34 @@ Job folders, verify records, usage files, venvs, caches, canaries, review
 digests, owner answers, backups and the mode files (`verify.mode`, ...) stay in
 `~/.claude/factory` only. `MANIFEST.tsv` lists them as `exclude` rows, and
 `.gitignore` ignores them in case one is copied here by hand. Secrets are never
-read: the Linear key under `~/.config/nous-factory/` is outside the export roots,
-and `export.py` refuses any source outside `~/.claude` and `~/claude-shared`
-(sources with `..` are refused, and symlinks are resolved before the check).
+shipped: the Linear key under `~/.config/nous-factory/` is outside the
+payload, and the sync refuses any destination outside `~/.claude/factory`,
+`~/.claude/agents` and `~/.claude/skills`.
 
-## Export
+## MANIFEST.tsv
 
-```bash
-/usr/bin/python3 export.py           # copy live files into the repo
-/usr/bin/python3 export.py --check   # change nothing; exit 1 on drift
-```
+Every file git tracks under `payload/factory/`, `payload/agents/`,
+`payload/skills/` and `payload/docs/` has one row: `scripts/build-plugin`
+(and its `--check`) fails on a file without one, since it would never be
+installed. Columns: `source` (the live path, starting with `~/`),
+`repo_path` (under `payload/`), `action`, `reason`. The actions:
 
-`export.py` reads `MANIFEST.tsv` and copies each listed file from the live
-install. Python 3.9 standard library only. It only reads the live folders.
-
-- `copy` rows are byte-for-byte copies: code, tests, fixtures, schemas.
-- `redact` rows are code files copied with the `REDACT` rules in `export.py`
-  applied. Four live test files hold personal data: a real session id used as
-  scan-test input, two scratch-folder defaults for the live tests, and a
-  hardcoded checkout path. Each rule rewrites one of these into a synthetic
-  value or an environment lookup. A rule that stops matching fails the export.
-  Once the live file is fixed, switch its row back to `copy`.
-- `scrub` rows (docs, agents, skills) are text copies. The home folder becomes
-  `~` and a session scratch folder becomes `<scratch>`.
-- The `hooks` row writes `settings/factory-hooks.json`. It keeps each hook group
-  whose command runs a file in `~/.claude/factory/bin/`, plus the `statusLine`.
-  The home folder becomes `$HOME`. No other key of `settings.json` is read
-  into it.
-- File modes follow the live file.
-- Before anything is written, every exported file is checked for the home
-  path, the account name, a session scratch path and real session ids. A hit
-  stops the export with exit 2. The message names the file and line, never
-  the value.
-- A file under `factory/`, `docs/`, `agents/`, `skills/` or `settings/` that the
-  manifest no longer lists is moved to `.export-trash/<timestamp>/`. That folder
-  is ignored by git. Nothing is deleted.
-
-`--check` reports four kinds of drift and exits 1 when any is found:
-
-- changed content or mode
-- repo files the manifest does not list
-- missing live sources
-- live factory files with no manifest row
-
-To fix the last one, add a `copy` or `exclude` row. The check scans
-`~/.claude/factory/{bin,lib,tests}`, the top level of `~/.claude/factory` and
-`~/.claude/agents/factory-*.md`.
-
-A typical update:
-
-```bash
-/usr/bin/python3 export.py --check || /usr/bin/python3 export.py
-git diff --stat && git add -A && git commit -m "Sync from live"
-```
+- `copy`, `redact`, `scrub`: installed at the live path. `redact` and `scrub`
+  rows were copied from the live install with personal data rewritten
+  (synthetic session ids, `~` for the home folder); the repo copy is now the
+  source.
+- `hooks`: `payload/settings/factory-hooks.json`, the factory hook entries
+  and the `statusLine` for a hand install. The plugin's `hooks/hooks.json` is
+  generated from it.
+- `exclude`: never shipped; the row records why (state, job data, backups).
 
 ## Install the hooks by hand (without the plugin)
 
 Prefer the plugin: its `hooks/hooks.json` is these entries. By hand, merge
 `payload/settings/factory-hooks.json` into `~/.claude/settings.json` after
 `payload/factory/` is at `~/.claude/factory/`: the linear-guard,
-related-tests and edit-check hooks exit 0 when their script is missing. The
+related-tests and edit-check hooks exit 0 when their script is missing (the
+plugin's generated hooks fail closed instead, where each applies). The
 live `settings.json` also has permission and auto-mode allow rules for the
 factory, such as `Bash(~/.claude/factory/bin/factory:*)`; they are not part
 of this extract (see `skills/factory-setup`).

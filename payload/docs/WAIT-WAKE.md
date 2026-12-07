@@ -43,7 +43,7 @@ the spec run was wasted. The skill had also told the owner to run
    holder merges, closes, is abandoned or drops the files. So the next
    `/swe-factory next` pass wakes the job with no owner step. The skill
    now tells the owner the unblock action instead of "run `F wake`".
-   In the loop, an exit 4 from `F wake` is a stale slot list: go on,
+   In the loop, an exit 7 from `F wake` is a stale slot list: go on,
    with no hold.
 
 ## Policy: an escalated holder keeps its migration lock

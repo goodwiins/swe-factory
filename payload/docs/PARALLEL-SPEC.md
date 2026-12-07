@@ -275,7 +275,9 @@ New rules in the spec writer's `## Rules` (spec-writer:75-99):
 
 The helper parses every line of the form ``- `<path>` <free text>``, at
 the start of the line. Other lines are prose and are ignored, an indented
-line too, also on the first line of the section.
+line too, also on the first line of the section. A list item at the line
+start (`-`, `*`, `+`, `1.`) that is not of that form is a problem (GOO-867):
+prose goes without a list marker.
 
 Why a list in the spec and not a guess from the diff: the claim is needed
 before the build, and the diff does not exist then. Today's specs already

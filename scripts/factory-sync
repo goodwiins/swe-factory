@@ -11,42 +11,66 @@ the payload there, as payload.lock.json lists it.
     factory-sync --status            what is installed, what differs
     factory-sync --force PATH...     replace these conflicting files with the
                                      plugin's copy (owner only: needs a terminal)
+    factory-sync --reinstall         back up and replace every file the plugin
+                                     ships, whatever its state, and rewrite the
+                                     state file (owner only: needs a terminal).
+                                     The rollback: install the plugin version
+                                     you want, then run this.
 
 Rules:
 - Every run checks the files on disk, not only the state file: a deleted
   file comes back, a file with the wrong mode gets the lock's mode, and a
-  file changed after the install is reported (the guards' hooks fail open
-  when their script is missing, so a lost guard must not go unnoticed).
-- A file is replaced only when it is missing, or when it still holds what
-  the last sync wrote (its hash is in .plugin-sync.json). A file that
-  differs any other way was changed by hand: it is left alone and reported
-  as a conflict at every session start until the owner resolves it.
+  file changed after the install is reported.
+- The lock's "history" lists, per path, every hash a release ever shipped
+  there (build-plugin carries it from lock to lock). A file holding one of
+  them is the plugin's own content, never a hand edit.
+- A file is replaced only when it is missing, holds a hash from the history,
+  or still holds what the last sync wrote (its hash is in .plugin-sync.json).
+  A file that differs any other way was changed by hand: it is left alone and
+  reported as a conflict at every session start until the owner resolves it.
+  Whatever replaces a regular file whose content is not in the history backs
+  it up first (the state file is not trusted to say what is safe to lose).
 - The guards and gates (REQUIRED) must be in the lock, or nothing is
   installed. A guard that differs from the plugin is not a conflict: it is
   backed up and replaced, because a guard that lets everything through must
-  not survive a session start.
+  not survive a session start. A guard that is a symlink or a hard link is
+  replaced by a regular file: the link itself is replaced (atomically, never
+  followed) and what it pointed to is left alone, so it needs no backup.
 - A file the plugin no longer ships is removed only when the lock lists it
-  under "retired" (build-plugin carries that list from lock to lock) and it
-  still holds what the last sync wrote; changed by hand, it is kept and
-  reported as an orphan. The state file alone never causes a delete, and the
-  guards and runtime state (PROTECTED) are never deleted.
+  under "retired" (build-plugin derives that list from the history) and it
+  holds a hash from the history or what the last sync wrote; folders it
+  leaves empty go too. A recorded one changed by hand is kept and reported
+  as an orphan. The state file alone never causes a delete, and the guards
+  and runtime state (PROTECTED) are never deleted.
 - One file that cannot be written (permissions, a folder in its place) is
   reported as an error; the others still install and the state is saved.
-- --force backs up each file it replaces under
-  ~/.claude/factory/.plugin-sync-bak/<time>/. Its terminal check is
+- --force and --reinstall back up each file they replace under
+  ~/.claude/factory/.plugin-sync-bak/<time>/. Their terminal check is
   advisory: it stops an agent's plain Bash call, nothing more.
-- Nothing is written through a symlink: a symlinked target or folder below
-  ~/.claude is a conflict. The check runs again right before each write.
+- Nothing is written through a symlink: a symlinked target (the guards
+  excepted, see above; --reinstall replaces the link too) or folder below
+  ~/.claude is a conflict. ~/.claude itself may be a link (dotfiles) to a
+  directory this user owns: it is resolved once, and links below it are
+  still refused.
 - Every payload file must match its lock checksum, and every destination
   must be a canonical relative path under ~/.claude/factory/,
   ~/.claude/agents/ or ~/.claude/skills/; otherwise nothing at all is
   installed.
-- Writes are atomic (temp file in the same folder, then rename), one sync
-  at a time (flock). A newer recorded release prevents older clients with
-  this check from installing. Disable any active pre-check hook clients
-  before upgrading, since those clients can still overwrite the install.
+- Writes are atomic (temp file in the same folder, then rename, all through
+  folder descriptors that never follow a link), one sync at a time (flock).
+  A temp file a killed sync left behind is removed under the lock.
+- A newer recorded release prevents an older client from installing, and
+  the same release with a different lock (two plugin copies that disagree)
+  installs nothing until the owner runs --reinstall. Either way the guards
+  and gates are still checked and a missing one is reported.
+- An upgrade waits while a factory job is running on this Mac (a live lease
+  in an active phase in the jobs' local job.json, or a held parallel.lock),
+  so a job never runs half old, half new; --force and --reinstall do not.
+- An unreadable state file is backed up and the sync starts from the files
+  on disk.
 - In hook mode the script always exits 0: it never blocks a session. It
-  reports through {"systemMessage": ...} on stdout.
+  reports through {"systemMessage": ...} on stdout. When another sync holds
+  the lock it waits 5 s, then only checks the guards and gates.
 
 FACTORY_SYNC_HOME replaces the home folder (tests). Python 3.9 standard
 library only.
@@ -59,9 +83,9 @@ import hashlib
 import json
 import os
 import re
+import socket
 import stat
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -70,12 +94,15 @@ PLUGIN = Path(__file__).resolve().parent.parent
 LOCK_FILE = PLUGIN / "payload.lock.json"
 ALLOWED_ROOTS = (".claude/factory/", ".claude/agents/", ".claude/skills/")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-WAIT_SECONDS = 30
+WAIT_SECONDS = 30           # --force, --reinstall
+SESSION_WAIT_SECONDS = 5    # the SessionStart hook: never stall a session
 SYNC_DIR = (".claude", "factory")
 SYNC_PREFIX = ".claude/factory/.plugin-sync"
 STATE_NAME = ".plugin-sync.json"
+STATE_DST = ".claude/factory/" + STATE_NAME
 LOCK_NAME = ".plugin-sync.lock"
 BACKUP_NAME = ".plugin-sync-bak"
+TMP_SUFFIX = ".sync-tmp"
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                         r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
@@ -88,6 +115,11 @@ REQUIRED = tuple(".claude/factory/bin/" + n for n in (
 # Runtime state the sync never removes, whatever the lock or state file say.
 PROTECTED = (".claude/factory/jobs/", ".claude/factory/owner-chat/", ".claude/factory/verify",
              ".claude/factory/usage/", SYNC_PREFIX)
+# A running job (bin/factory): a lease in one of these phases, renewed less
+# than LEASE_STALE ago, held from this Mac.
+ACTIVE_PHASES = ("spec", "build", "review", "approve", "pushed")
+LEASE_STALE = 2 * 3600
+JOBS_SCANNED = 5000
 
 
 class Refused(Exception):
@@ -106,7 +138,7 @@ def sha_file(p: Path) -> str | None:
     """The file's hash; None when it does not exist. A symlink is never
     followed: it hashes as None only when missing, else raises."""
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     with os.fdopen(fd, "rb") as fh:
@@ -146,6 +178,21 @@ def check_downgrade(lock: dict, st: dict) -> None:
         raise Refused(f"downgrade from installed version {installed} to {lock['version']} refused")
 
 
+def check_same_version(lock: dict, lock_sha: str, st: dict) -> None:
+    """The release already installed, from a lock that is not this one: two
+    copies of the plugin share a version and disagree. Installing either
+    would flip the files back and forth at every start."""
+    if st.get("version") != lock["version"]:
+        return
+    known = (st.get("lock_shas") or {}).get(lock["version"]) or st.get("lock_sha")
+    if isinstance(known, str) and known != lock_sha:
+        raise Refused(f"version {lock['version']} is already installed from a different "
+                      f"payload.lock.json (sha256 {known[:12]}, this plugin's {lock_sha[:12]}): "
+                      f"two copies of the plugin share one version and disagree, so nothing was "
+                      f"replaced. Run `/usr/bin/python3 -I {PLUGIN}/scripts/factory-sync "
+                      f"--reinstall` in a terminal to install this copy")
+
+
 def validate_lock(lock: object) -> None:
     """Refuse a lock the sync must not act on (build-plugin runs this too)."""
     if not isinstance(lock, dict) or not isinstance(lock.get("files"), list):
@@ -167,6 +214,14 @@ def validate_lock(lock: object) -> None:
         check_path("retired", dst)
         if dst in seen or not removable(dst):
             raise Refused(f"refused: retired {dst} is shipped, a guard or runtime state")
+    history = lock.setdefault("history", {})
+    if not isinstance(history, dict):
+        raise Refused("refused: history is not an object")
+    for dst, hashes in history.items():
+        check_path("history", dst)
+        if not isinstance(hashes, list) or not all(
+                isinstance(h, str) and SHA_RE.fullmatch(h) for h in hashes):
+            raise Refused(f"refused: history of {dst} is not a list of sha256")
 
 
 def check_path(name: str, value: object) -> None:
@@ -219,13 +274,71 @@ def verify_payload(lock: dict) -> dict[str, bytes]:
     return out
 
 
-# --------------------------------------------------------------- state --
+def shipped_before(lock: dict, dst: str) -> set:
+    """Every hash some release shipped at this path."""
+    return set(lock.get("history", {}).get(dst, ()))
+
+
+def removable_hashes(lock: dict, dst: str, recorded: str | None) -> set:
+    """What a retired file may hold to be deleted: a hash a release shipped
+    there. Only a lock with no history for the path (older locks) falls back
+    on the state file's record."""
+    history = lock.get("history", {})
+    if dst in history:
+        return set(history[dst])
+    return {recorded} if recorded else set()
+
+
+# --------------------------------------------------------------- paths --
+
+
+_CLAUDE: dict = {}
+
+
+def claude_dir(h: Path) -> Path:
+    """~/.claude, or, when ~/.claude itself is a symlink (dotfiles), the
+    directory it resolves to, once per run. That directory must be this
+    user's own; any link below it is still refused."""
+    key = str(h)
+    if key not in _CLAUDE:
+        p = h / ".claude"
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            return p
+        if stat.S_ISLNK(st.st_mode):
+            target = Path(os.path.realpath(p))
+            try:
+                tst = os.lstat(target)
+            except OSError:
+                tst = None
+            if tst is None or not stat.S_ISDIR(tst.st_mode) or tst.st_uid != os.getuid():
+                raise Refused(f"~/.claude is a symlink to {target}, which is not a directory "
+                              f"you own; the sync installs nothing through it")
+            p = target
+        _CLAUDE[key] = p
+    return _CLAUDE[key]
+
+
+def anchor(h: Path, parts) -> tuple[Path, tuple]:
+    """Where a walk below the home starts: ~/.claude (resolved) and the parts
+    below it, for a path that starts with .claude."""
+    parts = tuple(parts)
+    if parts and parts[0] == ".claude":
+        return claude_dir(h), parts[1:]
+    return h, parts
 
 
 @contextmanager
 def directory_fd(h: Path, parts: tuple[str, ...], create_mode: int | None = None):
-    """Walk each component below the home without following links."""
-    fd = os.open(h, DIR_FLAGS)
+    """Walk each component below ~/.claude without following links."""
+    base, parts = anchor(h, parts)
+    if create_mode is not None:
+        try:
+            os.mkdir(base, create_mode)
+        except FileExistsError:
+            pass
+    fd = os.open(base, DIR_FLAGS)
     try:
         for part in parts:
             if create_mode is not None:
@@ -239,6 +352,11 @@ def directory_fd(h: Path, parts: tuple[str, ...], create_mode: int | None = None
         yield fd
     finally:
         os.close(fd)
+
+
+def split(dst: str) -> tuple[tuple[str, ...], str]:
+    *folders, name = PurePosixPath(dst).parts
+    return tuple(folders), name
 
 
 def regular_stat(dir_fd: int, name: str, *, missing: bool = False) -> None:
@@ -264,51 +382,74 @@ def regular_fd(dir_fd: int, name: str, flags: int = os.O_RDONLY):
         os.close(fd)
 
 
+def look(h: Path, dst: str) -> tuple[str, str | None, int | None, int]:
+    """(kind, sha, mode, hard links) of the live path. kind: "folder-link" (a
+    folder below ~/.claude on the way is a symlink), "link" (the path itself
+    is one), "missing", "other" (not a regular file) or "file"."""
+    folders, name = split(dst)
+    cur, below = anchor(h, folders)
+    for part in below:
+        cur = cur / part
+        try:
+            if stat.S_ISLNK(os.lstat(cur).st_mode):
+                return "folder-link", None, None, 0
+        except FileNotFoundError:
+            return "missing", None, None, 0
+    p = cur / name
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return "missing", None, None, 0
+    if stat.S_ISLNK(st.st_mode):
+        return "link", None, None, 0
+    if not stat.S_ISREG(st.st_mode):
+        return "other", None, None, 0
+    return "file", sha_file(p), stat.S_IMODE(st.st_mode), st.st_nlink
+
+
+# --------------------------------------------------------------- state --
+
+
 def load_state(h: Path) -> dict:
+    """The state file. Missing: empty. Unreadable (truncated, garbled): empty
+    with "unreadable" set; apply() backs the old one up before replacing it.
+    A link, hard link or anything but a regular file is refused."""
     try:
         with directory_fd(h, SYNC_DIR) as parent:
             with regular_fd(parent, STATE_NAME) as fd:
                 with os.fdopen(fd, "rb", closefd=False) as fh:
-                    st = json.load(fh)
+                    raw = fh.read()
     except FileNotFoundError:
         return empty_state()
-    except ValueError:
-        raise Refused(f"{STATE_NAME} is unreadable") from None
-    if not isinstance(st, dict) or not isinstance(st.get("files"), dict):
-        raise Refused(f"{STATE_NAME} has no file records")
-    if st.get("version") is not None:
-        version_key(st["version"])
+    try:
+        st = json.loads(raw)
+        if not isinstance(st, dict) or not isinstance(st.get("files"), dict):
+            raise ValueError
+        if st.get("version") is not None:
+            version_key(st["version"])
+    except (ValueError, Refused):
+        return {**empty_state(), "unreadable": True}
     st.setdefault("conflicts", [])
     st.setdefault("errors", {})
     st.setdefault("orphans", [])
+    if not isinstance(st.get("lock_shas"), dict):
+        st["lock_shas"] = {}
     return st
 
 
 def empty_state() -> dict:
-    return {"version": None, "lock_sha": None, "files": {}, "conflicts": [], "errors": {}, "orphans": []}
+    return {"version": None, "lock_sha": None, "lock_shas": {}, "files": {}, "conflicts": [],
+            "errors": {}, "orphans": []}
 
 
-def write_atomic(target: Path, data: bytes, mode: int) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".sync-tmp")
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-def write_metadata(parent: int, name: str, data: bytes, mode: int) -> None:
-    regular_stat(parent, name, missing=True)
-    temp = f".{name}.{os.urandom(12).hex()}.sync-tmp"
+def write_metadata(parent: int, name: str, data: bytes, mode: int, *, check: bool = True) -> None:
+    """Write `name` in the folder `parent` atomically: a new temp file, then a
+    rename over the old entry. The rename replaces a link itself, never what
+    it points to. With `check`, the old entry must be a regular file with one
+    hard link (or missing)."""
+    if check:
+        regular_stat(parent, name, missing=True)
+    temp = f".{name}.{os.urandom(12).hex()}{TMP_SUFFIX}"
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -330,8 +471,9 @@ def save_state(h: Path, st: dict) -> None:
 
 
 class SyncLock:
-    def __init__(self, h: Path) -> None:
+    def __init__(self, h: Path, wait: float = WAIT_SECONDS) -> None:
         self.h = h
+        self.wait = wait
         self.file = None
 
     def __enter__(self) -> bool:
@@ -339,7 +481,7 @@ class SyncLock:
             self.file = regular_fd(parent, LOCK_NAME, os.O_WRONLY | os.O_CREAT)
             fd = self.file.__enter__()
         try:
-            deadline = time.monotonic() + WAIT_SECONDS
+            deadline = time.monotonic() + self.wait
             while True:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -359,20 +501,6 @@ class SyncLock:
 # ---------------------------------------------------------------- sync --
 
 
-def symlink_on_path(h: Path, dst: str) -> bool:
-    """A symlink at the target or at any folder below ~/.claude on its way."""
-    parts = PurePosixPath(dst).parts
-    cur = h
-    for part in parts:
-        cur = cur / part
-        try:
-            if stat.S_ISLNK(os.lstat(cur).st_mode):
-                return True
-        except FileNotFoundError:
-            return False
-    return False
-
-
 def safe_record(dst: object) -> bool:
     """A state-file key the sync may act on (the state file is not trusted)."""
     try:
@@ -382,79 +510,105 @@ def safe_record(dst: object) -> bool:
     return True
 
 
-def look(h: Path, dst: str) -> tuple[str, str | None, int | None]:
-    """("link"|"missing"|"other"|"file", sha, mode) for the live path."""
-    if symlink_on_path(h, dst):
-        return "link", None, None
-    try:
-        st = os.lstat(h / dst)
-    except FileNotFoundError:
-        return "missing", None, None
-    if not stat.S_ISREG(st.st_mode):
-        return "other", None, None
-    return "file", sha_file(h / dst), stat.S_IMODE(st.st_mode)
+def stale_temps(h: Path, lock: dict) -> list:
+    """Temp files a killed sync left (.<name>.<random>.sync-tmp), in the
+    folders the lock writes to and the state folder: (folder, name) pairs."""
+    folders = {SYNC_DIR}
+    for dst in [e["dst"] for e in lock["files"]] + list(lock.get("retired", [])):
+        folders.add(split(dst)[0])
+    out = []
+    for folder in sorted(folders):
+        try:
+            with directory_fd(h, folder) as fd:
+                names = os.listdir(fd)
+                for name in sorted(names):
+                    if name.startswith(".") and name.endswith(TMP_SUFFIX):
+                        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                            out.append((folder, name))
+        except OSError:
+            continue
+    return out
 
 
-def plan(h: Path, lock: dict, st: dict) -> dict:
+def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
     """What a sync would do, without changing anything."""
     out = {"write": [], "chmod": [], "ok": {}, "conflicts": {}, "errors": {},
-           "remove": [], "drop": [], "orphans": [], "restore": []}
+           "remove": [], "drop": [], "orphans": [], "restore": [], "sweep": []}
     recorded = st.get("files", {})
     for e in lock["files"]:
         dst = e["dst"]
         try:
-            kind, cur, mode = look(h, dst)
+            kind, cur, mode, links = look(h, dst)
         except OSError as err:
             out["errors"][dst] = err.strerror or type(err).__name__
             continue
-        if kind == "link":
+        guard = dst in REQUIRED
+        if kind == "folder-link":
             out["conflicts"][dst] = "symlink on the path"
         elif kind == "other":
             out["errors"][dst] = "not a regular file"
+        elif kind == "link" or (guard and links > 1):
+            # A guard reached through a link can be changed through its other
+            # name: the link itself is replaced by the plugin's copy, and what
+            # it points to stays as it is.
+            if guard or reinstall:
+                out["write"].append(e)
+                if guard:
+                    out["restore"].append(dst)
+            else:
+                out["conflicts"][dst] = "symlink on the path"
         elif cur == e["sha256"]:
             out["ok"][dst] = cur
             if mode != e["mode"]:
                 out["chmod"].append(e)
-        elif kind == "missing" or recorded.get(dst) == cur:
+        elif kind == "missing":
             out["write"].append(e)
-        elif dst in REQUIRED:
-            # A guard that differs could let a write through: put the
-            # plugin's copy back and keep the old one as a backup.
-            out["restore"].append(e)
+        elif cur in shipped_before(lock, dst) or recorded.get(dst) == cur or guard or reinstall:
+            out["write"].append(e)
+            if guard and cur not in shipped_before(lock, dst) and recorded.get(dst) != cur:
+                # A guard that differs could let a write through: put the
+                # plugin's copy back and keep the old one as a backup.
+                out["restore"].append(dst)
         else:
             out["conflicts"][dst] = "changed by hand, or not written by this plugin"
     shipped = {e["dst"] for e in lock["files"]}
     retired = set(lock.get("retired", []))
-    for dst, was in sorted(recorded.items()):
-        if dst in shipped:
-            continue
+    for dst in sorted(recorded):
         # The state file is not trusted: only a path the lock itself says
         # the plugin stopped shipping is ever deleted. Any other record is
         # forgotten and its file left alone.
-        if not safe_record(dst) or dst not in retired or not removable(dst):
+        if dst not in shipped and (not safe_record(dst) or dst not in retired or not removable(dst)):
             out["drop"].append(dst)
+    for dst in sorted(retired - shipped):
+        if not removable(dst):
             continue
+        was = recorded.get(dst)
         try:
-            kind, cur, _ = look(h, dst)
+            kind, cur, _, links = look(h, dst)
         except OSError:
-            out["orphans"].append(dst)
+            if was is not None:
+                out["orphans"].append(dst)
             continue
         if kind == "missing":
-            out["drop"].append(dst)
-        elif kind == "file" and cur == was:
+            if was is not None:
+                out["drop"].append(dst)
+        elif kind == "file" and links == 1 and cur in removable_hashes(lock, dst, was):
             out["remove"].append(dst)
-        else:
+        elif was is not None:
             out["orphans"].append(dst)
+        # Not recorded and not plugin content: someone else's file, left alone.
+    out["sweep"] = stale_temps(h, lock)
     return out
 
 
 def busy(p: dict) -> bool:
-    return bool(p["write"] or p["chmod"] or p["remove"] or p["drop"] or p["restore"])
+    return bool(p["write"] or p["chmod"] or p["remove"] or p["drop"] or p["sweep"])
 
 
 def backup(h: Path, dst: str, stamp: str) -> None:
-    *folders, name = PurePosixPath(dst).parts
-    with directory_fd(h, tuple(folders)) as parent:
+    folders, name = split(dst)
+    with directory_fd(h, folders) as parent:
         with regular_fd(parent, name) as fd:
             with os.fdopen(fd, "rb", closefd=False) as fh:
                 data = fh.read()
@@ -462,92 +616,167 @@ def backup(h: Path, dst: str, stamp: str) -> None:
         write_metadata(parent, name, data, 0o600)
 
 
+class LinkFound(Exception):
+    """A symlink appeared where the plan expected none."""
+
+
+def put_file(h: Path, dst: str, data: bytes, mode: int, replace_link: bool) -> None:
+    """Write one payload file through folder descriptors (no link followed;
+    missing folders made 0755). An old entry that is a symlink is replaced
+    only with `replace_link`; a hard link is replaced as an entry (its other
+    names keep their content)."""
+    folders, name = split(dst)
+    with directory_fd(h, folders, create_mode=0o755) as parent:
+        try:
+            st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                if not replace_link:
+                    raise LinkFound(dst)
+            elif not stat.S_ISREG(st.st_mode):
+                raise Refused("not a regular file")
+        write_metadata(parent, name, data, mode, check=False)
+
+
+def set_mode(h: Path, dst: str, mode: int) -> None:
+    folders, name = split(dst)
+    with directory_fd(h, folders) as parent:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused("not a regular file")
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+
+
+def remove_file(h: Path, dst: str, hashes: set) -> bool:
+    """Delete a retired file when it still holds one of `hashes`, then the
+    folders it leaves empty below the allowed root. False: it changed."""
+    folders, name = split(dst)
+    with directory_fd(h, folders) as parent:
+        with regular_fd(parent, name) as fd:
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                if sha_bytes(fh.read()) not in hashes:
+                    return False
+        os.unlink(name, dir_fd=parent)
+    up = list(folders)
+    while len(up) > 2:  # never .claude/factory, .claude/agents, .claude/skills
+        last = up.pop()
+        try:
+            with directory_fd(h, tuple(up)) as parent:
+                os.rmdir(last, dir_fd=parent)
+        except OSError:
+            break
+    return True
+
+
 def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
-          force: set[str] | None = None) -> dict:
+          force: set[str] | None = None, reinstall: bool = False) -> dict:
     """Plan again (under the sync lock) and carry it out, one file at a time.
     The state is saved whatever happens, with what was really done."""
     st = load_state(h)
-    check_downgrade(lock, st)
-    p = plan(h, lock, st)
+    if not reinstall:
+        check_downgrade(lock, st)
+        check_same_version(lock, lock_sha, st)
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(6).hex()}"
+    reset = bool(st.get("unreadable"))
+    if reset:
+        backup(h, STATE_DST, stamp)  # a failure stops the run: nothing is lost
+    p = plan(h, lock, st, reinstall=reinstall)
     recorded = st.get("files", {})
     files = dict(p["ok"])
     errors = dict(p["errors"])
     conflicts = dict(p["conflicts"])
     orphans = list(p["orphans"])
-    done = {"written": 0, "chmod": 0, "removed": 0}
+    done = {"written": 0, "chmod": 0, "removed": 0, "swept": 0}
     writes = list(p["write"])
     forcing: set[str] = set()
     forced: list[str] = []
-    restoring: set[str] = set()
     restored: list[str] = []
-    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(6).hex()}"
-    for e in p["restore"]:
-        try:
-            backup(h, e["dst"], stamp)
-        except (OSError, Refused) as err:
-            errors[e["dst"]] = f"guard differs; backup failed: {err}"
-            continue
-        writes.append(e)
-        restoring.add(e["dst"])
+    backed_up: list[str] = []
     if force:
         by_dst = {e["dst"]: e for e in lock["files"]}
         for dst in sorted(force & set(conflicts)):
-            if symlink_on_path(h, dst):
-                continue  # never write through a link, even when forced
-            try:
-                backup(h, dst, stamp)
-            except (OSError, Refused) as err:
-                errors[dst] = f"backup failed: {err}"
-                continue
             writes.append(by_dst[dst])
             forcing.add(dst)
             del conflicts[dst]
     try:
+        for folder, name in p["sweep"]:
+            try:
+                with directory_fd(h, folder) as parent:
+                    os.unlink(name, dir_fd=parent)
+                done["swept"] += 1
+            except OSError:
+                pass
         for e in writes:
             dst = e["dst"]
+            replace_link = dst in REQUIRED or reinstall
             try:
-                if symlink_on_path(h, dst):  # it may have appeared since the plan
+                kind, cur, _, links = look(h, dst)
+                # Look again right before the write: a link may have appeared.
+                if kind == "folder-link" or (kind == "link" and not replace_link):
                     conflicts[dst] = "symlink on the path"
                     continue
-                write_atomic(h / dst, payload[dst], e["mode"])
-            except OSError as err:
-                errors[dst] = err.strerror or type(err).__name__
+                if (kind == "file" and links == 1 and cur != e["sha256"]
+                        and cur not in shipped_before(lock, dst)):
+                    # Content no release shipped: keep a copy before it goes.
+                    try:
+                        backup(h, dst, stamp)
+                    except (OSError, Refused) as err:
+                        why = "guard differs; " if dst in REQUIRED else ""
+                        errors[dst] = f"{why}backup failed: {err}"
+                        continue
+                    backed_up.append(dst)
+                put_file(h, dst, payload[dst], e["mode"], replace_link)
+            except LinkFound:
+                conflicts[dst] = "symlink on the path"
+                continue
+            except (OSError, Refused) as err:
+                errors[dst] = (err.strerror if isinstance(err, OSError) else None) or str(err) \
+                    or type(err).__name__
                 continue
             files[dst] = e["sha256"]
             done["written"] += 1
             if dst in forcing:
                 forced.append(dst)
-            if dst in restoring:
+            if dst in p["restore"]:
                 restored.append(dst)
         for e in p["chmod"]:
             dst = e["dst"]
             try:
-                if symlink_on_path(h, dst):
+                if look(h, dst)[0] != "file":
                     conflicts[dst] = "symlink on the path"
                     files.pop(dst, None)
                     continue
-                os.chmod(h / dst, e["mode"])
+                set_mode(h, dst, e["mode"])
                 done["chmod"] += 1
-            except OSError as err:
-                errors[dst] = err.strerror or type(err).__name__
+            except (OSError, Refused) as err:
+                errors[dst] = (err.strerror if isinstance(err, OSError) else None) or str(err)
         for dst in p["remove"]:
             try:
-                if symlink_on_path(h, dst) or sha_file(h / dst) != recorded[dst]:
+                if remove_file(h, dst, removable_hashes(lock, dst, recorded.get(dst))):
+                    done["removed"] += 1
+                elif dst in recorded:
                     orphans.append(dst)
-                    continue
-                os.unlink(h / dst)
-                done["removed"] += 1
             except FileNotFoundError:
                 pass
-            except OSError:
-                orphans.append(dst)
+            except (OSError, Refused):
+                if dst in recorded:
+                    orphans.append(dst)
     finally:
         keep_records(files, recorded, [*conflicts, *errors, *orphans])
-        new = {"version": lock["version"], "lock_sha": lock_sha, "files": files,
-               "conflicts": sorted(conflicts), "errors": dict(sorted(errors.items())),
-               "orphans": sorted(orphans), "at": int(time.time())}
+        lock_shas = dict(st.get("lock_shas") or {})
+        lock_shas[lock["version"]] = lock_sha
+        new = {"version": lock["version"], "lock_sha": lock_sha, "lock_shas": lock_shas,
+               "files": files, "conflicts": sorted(conflicts),
+               "errors": dict(sorted(errors.items())), "orphans": sorted(orphans),
+               "at": int(time.time())}
         save_state(h, new)
     return {**done, "forced": sorted(forced), "restored": sorted(restored),
+            "backed_up": sorted(backed_up), "reset": reset,
             "conflicts": sorted(conflicts), "errors": errors,
             "orphans": sorted(orphans), "version": lock["version"]}
 
@@ -564,11 +793,112 @@ def keep_records(files: dict, recorded: dict, dsts) -> dict:
 def unchanged(st: dict, p: dict, lock: dict, lock_sha: str) -> bool:
     """Nothing to do and the state already says so: skip the lock and the write."""
     files = keep_records(dict(p["ok"]), st["files"], [*p["conflicts"], *p["errors"], *p["orphans"]])
-    return (not busy(p) and st.get("lock_sha") == lock_sha
+    return (not busy(p) and not st.get("unreadable") and st.get("lock_sha") == lock_sha
             and st.get("version") == lock["version"] and st["files"] == files
             and st["conflicts"] == sorted(p["conflicts"])
             and st["errors"] == dict(sorted(p["errors"].items()))
             and st["orphans"] == sorted(p["orphans"]))
+
+
+# ------------------------------------------------- checks without a write --
+
+
+def required_problems(h: Path) -> list[str]:
+    """The guards and gates that are not regular files in place, read only.
+    Nothing when ~/.claude itself cannot be read safely (that is reported)."""
+    out = []
+    try:
+        claude_dir(h)
+    except Refused:
+        return out
+    for dst in REQUIRED:
+        try:
+            kind, _, _, links = look(h, dst)
+        except (OSError, Refused):
+            out.append(f"{dst} (unreadable)")
+            continue
+        why = {"missing": "missing", "link": "a symlink", "folder-link": "a symlink on the path",
+               "other": "not a regular file"}.get(kind)
+        if why is None and links > 1:
+            why = "a hard link"
+        if why:
+            out.append(f"{dst} ({why})")
+    return out
+
+
+def required_note(h: Path) -> str:
+    try:
+        bad = required_problems(h)
+    except Exception:  # never let the check itself hide the first message
+        return ""
+    if not bad:
+        return ""
+    return (f"; {len(bad)} guard/gate file(s) not in place: {listing(bad)}: the factory's "
+            f"guards refuse and its gates block until they are restored (start a new session "
+            f"or run factory-sync --reinstall)")
+
+
+def this_host(h: Path) -> str:
+    """The Mac's short name as bin/factory computes it."""
+    name = os.environ.get("FACTORY_HOST")
+    if not name:
+        try:
+            name = (h / ".config" / "nous-factory" / "host").read_text().strip()
+        except OSError:
+            name = ""
+        name = name or socket.gethostname().split(".")[0]
+    return name.lower()
+
+
+def jobs_running(h: Path) -> list[str]:
+    """Cheap local signs that factory work is running on this Mac: a held
+    parallel.lock, or a job whose cached state (jobs/<id>/job.json) shows a
+    live lease from this Mac in an active phase. Read only; any doubt about
+    one job's file skips that job."""
+    out = []
+    try:
+        fac = claude_dir(h) / "factory"
+    except Refused:
+        return out
+    try:
+        fd = os.open(fac / "parallel.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        fd = None
+    if fd is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except BlockingIOError:
+            out.append("parallel.lock is held")
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    me, now = this_host(h), time.time()
+    try:
+        names = sorted(os.listdir(fac / "jobs"))[:JOBS_SCANNED]
+    except OSError:
+        names = []
+    for job in names:
+        p = fac / "jobs" / job / "job.json"
+        try:
+            if not stat.S_ISREG(os.lstat(p).st_mode):
+                continue
+            doc = json.loads(p.read_text()).get("cache") or {}
+            lease = doc.get("lease") or {}
+            if doc.get("phase") not in ACTIVE_PHASES or not lease.get("session"):
+                continue
+            if str(lease.get("host") or "").lower() != me:
+                continue
+            expires = float(lease.get("expires") or (float(lease.get("beat") or 0) + LEASE_STALE))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if expires > now:
+            out.append(f"job {job} ({doc.get('phase')})")
+    return out
+
+
+# -------------------------------------------------------------- report --
 
 
 def listing(paths: list[str]) -> str:
@@ -577,14 +907,22 @@ def listing(paths: list[str]) -> str:
 
 def report(res: dict) -> list[str]:
     parts = []
+    if res.get("reset"):
+        parts.append(f"{STATE_NAME} was unreadable: backed up under "
+                     f"~/.claude/factory/{BACKUP_NAME}/ and rebuilt from the files on disk")
     if res.get("written"):
         parts.append(f"installed {res['version']} ({res['written']} file(s))")
     if res.get("chmod"):
         parts.append(f"fixed the mode of {res['chmod']} file(s)")
     if res.get("restored"):
         parts.append(f"restored {len(res['restored'])} guard(s) that differed from the plugin "
-                     f"(old copies under ~/.claude/factory/.plugin-sync-bak/): "
-                     f"{listing(res['restored'])}")
+                     f"(old copies under ~/.claude/factory/{BACKUP_NAME}/; a link is replaced, "
+                     f"what it pointed to is untouched): {listing(res['restored'])}")
+    others = [d for d in res.get("backed_up", []) if d not in res.get("restored", [])
+              and d not in res.get("forced", [])]
+    if others:
+        parts.append(f"replaced {len(others)} file(s) holding content no release shipped "
+                     f"(old copies under ~/.claude/factory/{BACKUP_NAME}/): {listing(others)}")
     if res.get("removed"):
         parts.append(f"removed {res['removed']} file(s) the plugin no longer ships")
     if res["conflicts"]:
@@ -607,25 +945,33 @@ def session_start() -> int:
         lock, lock_sha = load_lock()
         st = load_state(h)
         check_downgrade(lock, st)
+        check_same_version(lock, lock_sha, st)
         payload = verify_payload(lock)
         p = plan(h, lock, st)
         if unchanged(st, p, lock, lock_sha):
             res = {"conflicts": sorted(p["conflicts"]), "errors": p["errors"],
                    "orphans": sorted(p["orphans"]), "version": lock["version"]}
         else:
-            with SyncLock(h) as got:
+            installed = st.get("version")
+            running = jobs_running(h) if installed not in (None, lock["version"]) else []
+            if running:
+                emit(f"factory work is running on this Mac ({listing(running)}): the upgrade "
+                     f"from {installed} to {lock['version']} waits for a later session start"
+                     + required_note(h))
+                return 0
+            with SyncLock(h, SESSION_WAIT_SECONDS) as got:
                 if not got:
-                    emit("another sync is running; skipped this time")
+                    emit("another sync is running; skipped this time" + required_note(h))
                     return 0
                 res = apply(h, lock, lock_sha, payload)
     except Refused as e:
-        emit(f"nothing installed: {e}")
+        emit(f"nothing installed: {e}" + required_note(h))
         return 0
     except OSError as e:
-        emit(f"sync failed ({type(e).__name__}: {e.strerror or e})")
+        emit(f"sync failed ({type(e).__name__}: {e.strerror or e})" + required_note(h))
         return 0
     except Exception as e:  # never block a session
-        emit(f"sync failed ({type(e).__name__})")
+        emit(f"sync failed ({type(e).__name__})" + required_note(h))
         return 0
     parts = report(res)
     if parts:
@@ -641,20 +987,25 @@ def status() -> int:
     h = home()
     try:
         st = load_state(h)
-        lock, _ = load_lock()
+        lock, lock_sha = load_lock()
         check_downgrade(lock, st)
+        check_same_version(lock, lock_sha, st)
     except (Refused, OSError) as e:
         print(f"plugin: {e}")
+        for line in required_problems_safe(h):
+            print(f"  guard/gate not in place: {line}")
         return 1
     p = plan(h, lock, st)
     print(f"plugin version:    {lock['version']} ({len(lock['files'])} files)")
     print(f"installed version: {st.get('version') or '-'}")
+    if st.get("unreadable"):
+        print(f"state file:        unreadable (the next sync backs it up and rebuilds it)")
     print(f"to install:        {len(p['write'])}  (mode fixes: {len(p['chmod'])}, to remove: {len(p['remove'])})")
     if p["restore"]:
-        print(f"guards to restore: {len(p['restore'])}  (they differ from the plugin; the next "
-              f"sync backs them up and puts the plugin's copy back)")
-        for e in p["restore"]:
-            print(f"  {e['dst']}")
+        print(f"guards to restore: {len(p['restore'])}  (they differ from the plugin or are links; "
+              f"the next sync puts the plugin's copy back, backing up any content it replaces)")
+        for dst in p["restore"]:
+            print(f"  {dst}")
     print(f"conflicts:         {len(p['conflicts'])}")
     for dst, why in sorted(p["conflicts"].items()):
         print(f"  {dst}  ({why})")
@@ -666,16 +1017,29 @@ def status() -> int:
         print(f"  {dst}  (no longer shipped, changed by hand: kept)")
     if p["conflicts"]:
         print(f"\nTo replace one with the plugin's copy (the old file is backed up under "
-              f"~/.claude/factory/.plugin-sync-bak/):\n"
+              f"~/.claude/factory/{BACKUP_NAME}/):\n"
               f"  /usr/bin/python3 -I {PLUGIN}/scripts/factory-sync --force <path>")
     return 0
 
 
-def force(paths: list[str]) -> int:
+def required_problems_safe(h: Path) -> list[str]:
+    try:
+        return required_problems(h)
+    except Exception:
+        return []
+
+
+def owner_terminal(flag: str) -> bool:
     # Advisory only: it stops an agent's plain Bash call, not a determined
     # caller with a pty. The backup is the real safety net.
-    if not sys.stdin.isatty():
-        print("factory-sync: --force needs the owner's terminal on stdin", file=sys.stderr)
+    if sys.stdin.isatty():
+        return True
+    print(f"factory-sync: {flag} needs the owner's terminal on stdin", file=sys.stderr)
+    return False
+
+
+def force(paths: list[str]) -> int:
+    if not owner_terminal("--force"):
         return 2
     h = home()
     try:
@@ -703,12 +1067,44 @@ def force(paths: list[str]) -> int:
     other = [p for p in paths if p not in replaced and p not in left]
     print(f"replaced {len(replaced)}: {', '.join(replaced) or 'none'}")
     if replaced:
-        print("old copies: ~/.claude/factory/.plugin-sync-bak/")
+        print(f"old copies: ~/.claude/factory/{BACKUP_NAME}/")
     if other:
         print(f"not a conflict, nothing to force: {', '.join(other)}")
     if left:
         print(f"still not replaced: {', '.join(left)}")
     return 1 if left else 0
+
+
+def reinstall() -> int:
+    """Back up and replace every shipped file that differs, whatever the
+    state file, the installed version or a running job says; then rewrite
+    the state. Never through a symlinked folder."""
+    if not owner_terminal("--reinstall"):
+        return 2
+    h = home()
+    try:
+        lock, lock_sha = load_lock()
+        payload = verify_payload(lock)
+        with SyncLock(h) as got:
+            if not got:
+                print("factory-sync: another sync is running", file=sys.stderr)
+                return 1
+            res = apply(h, lock, lock_sha, payload, reinstall=True)
+    except (Refused, OSError) as e:
+        print(f"factory-sync: {e}", file=sys.stderr)
+        return 2
+    print(f"reinstalled {res['version']}: {res['written']} file(s) written, "
+          f"{res['chmod']} mode fix(es), {res['removed']} retired file(s) removed")
+    if res["backed_up"] or res["reset"]:
+        print(f"old copies: ~/.claude/factory/{BACKUP_NAME}/ ({len(res['backed_up'])} file(s)"
+              f"{', and the unreadable state file' if res['reset'] else ''})")
+    for dst in res["conflicts"]:
+        print(f"not replaced (a symlinked folder on the path): {dst}")
+    for dst, why in sorted(res["errors"].items()):
+        print(f"could not install: {dst} ({why})")
+    for dst in res["orphans"]:
+        print(f"orphan kept (no longer shipped, changed by hand): {dst}")
+    return 1 if res["conflicts"] or res["errors"] else 0
 
 
 def main() -> int:
@@ -717,6 +1113,7 @@ def main() -> int:
     g.add_argument("--session-start", action="store_true")
     g.add_argument("--status", action="store_true")
     g.add_argument("--force", nargs="+", metavar="PATH")
+    g.add_argument("--reinstall", action="store_true")
     a = ap.parse_args()
     if a.session_start:
         # Hook mode: drain stdin (the hook input), never fail the session.
@@ -728,6 +1125,8 @@ def main() -> int:
         return session_start()
     if a.status:
         return status()
+    if a.reinstall:
+        return reinstall()
     return force(a.force)
 
 

@@ -39,10 +39,12 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     first = hooks["SessionStart"][0]["hooks"][0]
     assert "scripts/factory-sync" in first["command"] and "--session-start" in first["command"]
     src = json.loads((REPO / "payload" / "settings" / "factory-hooks.json").read_text())["hooks"]
+    build = runpy.run_path(str(REPO / "scripts" / "build-plugin"))
+    rewritten = [old for old, _ in build["GUARD_REWRITES"] + build["GATE_REWRITES"]]
     for event, entries in src.items():
         for e in entries:
             cmds = " ".join(k["command"] for k in e["hooks"])
-            if "gh-guard" in cmds or "linear-guard" in cmds:
+            if any(old in cmds for old in rewritten):
                 continue  # rewritten by build-plugin; checked below
             assert e in hooks[event]
     # Every guard and gate is wired, and the write guards fail closed: they
@@ -106,18 +108,6 @@ def test_lock_covers_every_exported_file_and_the_ui() -> None:
             assert not d.endswith((".jsonl", ".mode", ".lock", ".json")) or d.endswith("xreview-schema.json"), d
 
 
-def test_export_refuses_once_the_plugin_manages_the_live_files(tmp_path: Path) -> None:
-    (tmp_path / ".claude" / "factory").mkdir(parents=True)
-    (tmp_path / ".claude" / "factory" / ".plugin-sync.json").write_text("{}")
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
-    res = subprocess.run([sys.executable, "-I", str(REPO / "export.py")],
-                         capture_output=True, text=True, env=env, timeout=120)
-    assert res.returncode == 2 and "repo is the source" in res.stderr
-    res = subprocess.run([sys.executable, "-I", str(REPO / "export.py"), "--check"],
-                         capture_output=True, text=True, env=env, timeout=120)
-    assert "repo is the source" not in res.stderr
-
-
 def test_lock_ships_the_repo_profiles() -> None:
     """Phase 2: the guards and helpers read ~/.claude/factory/repos/*.json;
     NOUS and swe-factory ship, each a valid profile naming its own file."""
@@ -130,12 +120,173 @@ def test_lock_ships_the_repo_profiles() -> None:
     assert json.loads((REPO / "payload/factory/repos/swe-factory.json").read_text())["base"] == "main"
     assert json.loads((REPO / "payload/factory/repos/nous.json").read_text())["base"] == "develop"
 
-def test_export_keeps_only_factory_commands_in_mixed_groups(tmp_path: Path) -> None:
-    settings = tmp_path / "settings.json"
-    factory = {"type": "command", "command": "$HOME/.claude/factory/bin/gh-guard"}
-    unrelated = {"type": "command", "command": "personal-hook"}
-    group = {"matcher": "Bash", "hooks": [unrelated, factory]}
-    settings.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
-    export = runpy.run_path(str(REPO / "export.py"))
-    result = json.loads(export["factory_hooks"](settings))
-    assert result["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [factory]}]
+
+# ------------------------------------------------------------ GOO-866 --
+
+import csv  # noqa: E402
+
+import pytest  # noqa: E402
+
+BUILDER_IN = '{"hook_event_name": "SubagentStop", "agent_type": "factory-builder", "agent_id": "a1"}'
+GATE_CASES = [
+    # (event, matcher or None, gate, stdin, applies)
+    ("PreToolUse", "SubagentHandback", "factory-related-tests",
+     '{"tool_name": "SubagentHandback", "agent_type": "factory-builder"}', True),
+    ("PreToolUse", "SubagentHandback", "factory-related-tests",
+     '{"tool_name": "SubagentHandback", "agent_type": "Explore"}', False),
+    ("SubagentStop", None, "factory-related-tests", BUILDER_IN, True),
+    ("SubagentStop", None, "factory-related-tests", '{"agent_type": "general-purpose"}', False),
+    # No agent_type: the gate's own transcript check decides; never closed here.
+    ("SubagentStop", None, "factory-related-tests", '{"agent_id": "a1"}', False),
+    ("PostToolUse", "Edit|Write|MultiEdit", "factory-edit-check",
+     '{"tool_input": {"file_path": "/r/.claude/worktrees/factory-2026-12-01-x/a.py"}}', True),
+    ("PostToolUse", "Edit|Write|MultiEdit", "factory-edit-check",
+     '{"tool_input": {"file_path": "/r/src/a.py"}}', False),
+    ("PreToolUse", "AskUserQuestion", "factory-owner-chat",
+     '{"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Ship? [owner-answer GOO-1]"}]}}',
+     True),
+    ("PreToolUse", "AskUserQuestion", "factory-owner-chat",
+     '{"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which color?"}]}}', False),
+]
+
+
+def gate_command(event: str, matcher, gate: str) -> str:
+    hooks = json.loads((REPO / "hooks" / "hooks.json").read_text())["hooks"]
+    cmds = [k["command"] for e in hooks[event] if e.get("matcher") == matcher
+            for k in e["hooks"] if gate in k["command"]]
+    assert len(cmds) == 1, (event, matcher, gate, cmds)
+    return cmds[0]
+
+
+def run_gate(cmd: str, stdin: str, home: Path, plugin_root: Path, shell: str):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_PLUGIN_ROOT": str(plugin_root)}
+    return subprocess.run([shell, "-c", cmd], input=stdin, capture_output=True, text=True,
+                          env=env, timeout=30)
+
+
+def gate_path(gate: str, home: Path, plugin_root: Path) -> Path:
+    if gate == "factory-owner-chat":  # PreToolUse runs the plugin's own copy
+        return plugin_root / "payload/factory/bin" / gate
+    return home / ".claude/factory/bin" / gate
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+@pytest.mark.parametrize("event, matcher, gate, stdin, applies", GATE_CASES)
+@pytest.mark.parametrize("state", ["missing", "symlink", "folder", "present"])
+def test_gate_hooks_fail_closed_only_where_they_apply(tmp_path: Path, shell, event, matcher, gate,
+                                                      stdin, applies, state) -> None:
+    # GOO-866: a missing gate made its hook exit 0 (fail open). Where the gate
+    # applies (a factory builder, an edit in a factory worktree, a marked
+    # owner question) a gate that is missing, a symlink or not a regular file
+    # now stops the call with exit 2; everywhere else the hook stays out of
+    # the way. A gate in place runs as before.
+    home, plugin_root = tmp_path / "home", tmp_path / "plugin"
+    path = gate_path(gate, home, plugin_root)
+    path.parent.mkdir(parents=True)
+    real = tmp_path / "real-gate"
+    real.write_text("import sys\nsys.stdin.read()\nprint('gate ran')\n")
+    if state == "symlink":
+        path.symlink_to(real)
+    elif state == "folder":
+        path.mkdir()
+    elif state == "present":
+        path.write_text(real.read_text())
+    res = run_gate(gate_command(event, matcher, gate), stdin, home, plugin_root, shell)
+    if state == "present":
+        # The hook's own filter is unchanged: the gate runs wherever it ran
+        # before (with no agent_type, or for any question, it decides itself).
+        runs = applies or (gate == "factory-related-tests" and '"agent_type"' not in stdin) \
+            or gate == "factory-owner-chat"
+        assert res.returncode == 0 and ("gate ran" in res.stdout) == runs, res
+    elif applies:
+        assert res.returncode == 2, res
+        assert "missing or not a regular file" in res.stderr and "gate ran" not in res.stdout
+    else:
+        assert res.returncode == 0 and res.stdout == "" and res.stderr == "", res
+
+
+def manifest_rows() -> list:
+    with open(REPO / "MANIFEST.tsv", newline="") as fh:
+        return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def test_every_tracked_payload_file_has_a_manifest_row() -> None:
+    # GOO-866: test_review_text.py had no row, so it was never installed and
+    # --check still passed. The build now fails on such a file.
+    build = runpy.run_path(str(REPO / "scripts" / "build-plugin"))
+    tracked = [t[len("payload/"):] for t in build["git_files"]("payload")]
+    assert "factory/tests/test_review_text.py" in tracked
+    assert build["unlisted"](manifest_rows(), tracked) == []
+    assert build["unlisted"](manifest_rows(), tracked + ["factory/tests/test_new.py", "settings/x.json"]) \
+        == ["factory/tests/test_new.py"]
+    real = build["git_files"]
+    build["build_lock"].__globals__["git_files"] = \
+        lambda *p: real(*p) + (["payload/agents/factory-new.md"] if p == ("payload",) else [])
+    with pytest.raises(SystemExit, match="no MANIFEST.tsv row.*agents/factory-new.md"):
+        build["build_lock"]()
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    assert ".claude/factory/tests/test_review_text.py" in {e["dst"] for e in lock["files"]}
+
+
+def test_draft_fixture_stays_excluded_and_unread() -> None:
+    rows = {r["repo_path"]: r for r in manifest_rows()}
+    assert rows["factory/tests/fixtures/verify/draft-a6-goo715-r3.md"]["action"] == "exclude"
+    text = (REPO / "payload/factory/tests/test_verify_r31.py").read_text()
+    assert "draft-a6-goo715-r3" not in text
+
+
+def committed_locks() -> list:
+    revs = subprocess.run(["git", "-C", str(REPO), "log", "--format=%H", "--", "payload.lock.json"],
+                          capture_output=True, text=True).stdout.split()
+    out = []
+    for rev in revs:
+        res = subprocess.run(["git", "-C", str(REPO), "show", f"{rev}:payload.lock.json"],
+                             capture_output=True, text=True)
+        if res.returncode == 0:
+            out.append(json.loads(res.stdout))
+    return out
+
+
+def test_lock_history_and_retired_cover_every_earlier_release() -> None:
+    # GOO-866: 0.1.0 shipped ui/tests/* and the retired list stayed empty, so
+    # they lingered. Every path and hash an earlier lock shipped is in the
+    # history; every such path this lock does not ship is retired.
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    shipped = {e["dst"] for e in lock["files"]}
+    history, retired = lock["history"], set(lock["retired"])
+    assert not retired & shipped
+    for name in ("conftest.py", "test_server.py", "dom_harness.js"):
+        assert f".claude/factory/ui/tests/{name}" in retired
+    for name in ("factory.pre-ro", "factory.pre-parallel", "factory-up.pre-parallel"):
+        assert f".claude/factory/bin/{name}" in retired
+    past = [old for old in committed_locks() if old.get("version") != lock["version"]]
+    if len(past) < 2:
+        pytest.skip("shallow clone: no lock history to compare")
+    for old in past:
+        for e in old.get("files", []):
+            assert e["sha256"] in history.get(e["dst"], []), (old["version"], e["dst"])
+            if e["dst"] not in shipped and e["dst"] not in (
+                    ".claude/factory/bin/gh-guard", ".claude/factory/bin/linear-guard"):
+                assert e["dst"] in retired, e["dst"]
+
+
+def test_rebuilding_one_version_never_records_work_in_progress() -> None:
+    build = runpy.run_path(str(REPO / "scripts" / "build-plugin"))
+    old = {"version": "1.0.0", "history": {".claude/factory/a": ["a" * 64]},
+           "files": [{"dst": ".claude/factory/a", "sha256": "b" * 64}]}
+    same = {"version": "1.0.0", "files": [{"dst": ".claude/factory/a", "sha256": "c" * 64}]}
+    assert build["history"](same, old) == {".claude/factory/a": ["a" * 64]}
+    bumped = {"version": "1.0.1", "files": same["files"]}
+    assert build["history"](bumped, old) == {".claude/factory/a": ["a" * 64, "b" * 64]}
+
+
+def test_reference_helpers_ship_outside_bin_and_not_executable() -> None:
+    # GOO-866: three old helper copies installed 0755 into ~/.claude/factory/bin
+    # for the parity tests alone, and gh-guard took factory.pre-ro for the helper.
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    modes = {e["dst"]: e["mode"] for e in lock["files"]}
+    for name in ("factory.pre-ro", "factory.pre-parallel", "factory-up.pre-parallel"):
+        assert f".claude/factory/bin/{name}" not in modes
+        assert modes[f".claude/factory/tests/reference/{name}"] == 0o644
+    assert not [d for d in modes if d.startswith(".claude/factory/bin/") and ".pre-" in d]
+    assert not (REPO / "export.py").exists()

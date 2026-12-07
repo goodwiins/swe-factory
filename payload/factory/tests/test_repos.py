@@ -19,6 +19,12 @@ BIN = Path(__file__).resolve().parent.parent / "bin"
 REPOS = BIN.parent / "repos"
 PY39 = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
 JOB = "2026-11-30-profile-job"
+# Related tests and the edit hook's lint run builder commands under
+# sandbox-exec; elsewhere they report "macOS builder command sandbox
+# unavailable" and run nothing.
+needs_builder_sandbox = pytest.mark.skipif(
+    sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+    reason="requires the macOS builder sandbox")
 
 
 def load_module(name: str, path: Path):
@@ -516,6 +522,7 @@ def check(job):
                           stdin=subprocess.DEVNULL)
 
 
+@needs_builder_sandbox
 def test_related_tests_run_the_profiles_lanes_green(tmp_path):
     job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_OK, "timeout": 60},
                              {"name": "ui", "paths": ["ui/"], "argv": LANE_RED, "timeout": 60}])
@@ -528,12 +535,14 @@ def test_related_tests_run_the_profiles_lanes_green(tmp_path):
     assert "backend" not in rep.split("## lint")[0].split("## plugin")[1]
 
 
+@needs_builder_sandbox
 def test_related_tests_red_lane_fails_the_check(tmp_path):
     job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_RED, "timeout": 60}])
     r = check(job)
     assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
 
 
+@needs_builder_sandbox
 def test_related_tests_refuse_an_unreadable_profile(tmp_path):
     job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_OK}])
     (job["home"] / "repos" / "swe-factory.json").write_text("{bad")
@@ -549,6 +558,7 @@ def test_related_tests_keep_nous_jobs_on_the_nous_mapping(tmp_path):
     assert RT.lanes_of(None) is None
 
 
+@needs_builder_sandbox
 def test_edit_check_skips_the_nous_lint_for_a_swe_factory_job(tmp_path):
     job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_OK}],
                   change="scripts/x.py")
@@ -602,8 +612,7 @@ def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
     assert any(p.startswith(".claude-plugin/") for p in lane["paths"])
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
-                    reason="requires the macOS builder sandbox")
+@needs_builder_sandbox
 def test_related_lane_isolated_with_linked_git_metadata(tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
@@ -663,6 +672,7 @@ pathlib.Path('lane-result').write_text('ok')
 
 @pytest.mark.skipif(os.environ.get("FACTORY_CI_OFFLINE") != "1",
                     reason="requires the offline pytest environments provisioned in CI")
+@needs_builder_sandbox
 @pytest.mark.parametrize("version", ["3.9", "3.11", "3.12"])
 def test_related_lane_can_run_offline_pytest(tmp_path, version):
     lane = {"name": "offline-pytest", "paths": ["scripts/"], "pytest_python": version,

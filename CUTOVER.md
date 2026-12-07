@@ -16,9 +16,10 @@ files are touched.
 - Merge the plugin branch and tag the release (`v0.1.0`).
 - On the Mac: `gh auth status` works and `gh auth setup-git` is done (the
   repo is private; Claude Code clones it with your git credentials).
-- Any change made under `~/.claude/factory` since the last export is in the
-  repo (`/usr/bin/python3 export.py --check` says `in sync`). Otherwise the
-  sync reports those files as conflicts and leaves them alone.
+- Any change made under `~/.claude/factory` by hand is in the repo (the
+  drift check, `export.py --check`, was retired in 0.2.33: the conflicts
+  step 3 lists are now the check). A file that differs is reported as a
+  conflict and left alone.
 
 ## 1. Pause the loops, back up
 
@@ -116,6 +117,30 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.swe-factory.up.pli
 
 ## Rollback
 
+### To an earlier plugin release
+
+The sync refuses to install an older release over a newer one (and the same
+version from a different lock), so a rollback is explicit. Install the
+release you want, then, in your own terminal (it needs a terminal on stdin;
+an agent's Bash call is refused):
+
+```bash
+claude plugin install swe-factory@swe-factory   # at the release to go back to
+plugin="$(ls -d ~/.claude/plugins/cache/*/swe-factory/<version>/)"
+/usr/bin/python3 -I "${plugin}scripts/factory-sync" --reinstall
+/usr/bin/python3 -I "${plugin}scripts/factory-sync" --status
+```
+
+`--reinstall` backs up every file it replaces whose content no release
+shipped (under `~/.claude/factory/.plugin-sync-bak/<time>/`), replaces every
+shipped file whatever the state file, the installed version or a running job
+says, removes the retired files that still hold shipped content, and
+rewrites the state file. It never writes through a symlinked folder (it
+reports those). Run it too when the state file is lost or two plugin copies
+of one version disagree.
+
+### Back to the hand install
+
 ```bash
 claude plugin uninstall swe-factory@swe-factory
 cp ~/factory-cutover-<ts>/settings.json ~/.claude/settings.json
@@ -139,9 +164,14 @@ Files the plugin added that the backup did not hold (for example
 
 ## After the cutover
 
-- `export.py` is retired: nothing copies from `~/.claude` into the repo any
-  more. A file someone changes by hand under `~/.claude/factory` shows as a
-  conflict at every session start until it goes through a PR.
+- `export.py` is retired (deleted in 0.2.33): nothing copies from
+  `~/.claude` into the repo any more. A file someone changes by hand under
+  `~/.claude/factory` shows as a conflict at every session start until it
+  goes through a PR.
+- With the plugin disabled or uninstalled, its hooks (the guards and gates)
+  stop but the files under `~/.claude` stay. `factory doctor` reports the
+  plugin's state, and the helper refuses state-changing commands from a
+  session whose settings disable the plugin.
 - The factory design session's staging and `install-*` flow ships through a
   PR here, then a version bump in `.claude-plugin/plugin.json` and
   `python3 scripts/build-plugin`.
