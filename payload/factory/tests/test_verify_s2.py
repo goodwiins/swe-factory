@@ -2366,7 +2366,10 @@ def live_pytest_venv(root):
     v = Path(os.environ.get("FACTORY_LIVE_PYTEST_VENV", root / "venv-pytest"))
     if not (v / "bin" / "python").exists():
         v.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["uv", "venv", "--quiet", "--python", "3.11", str(v)], check=True)
+        env = os.environ.copy()
+        if "FACTORY_LIVE_PYTEST_VENV" in env:
+            env["UV_PYTHON_INSTALL_DIR"] = str(Path.home() / ".local/share/uv/python")
+        subprocess.run(["uv", "venv", "--quiet", "--python", "3.11", str(v)], env=env, check=True)
         args = ["uv", "pip", "install", "--quiet", "--python", str(v / "bin" / "python"),
                 "pytest", "pytest-cov"]
         res = subprocess.run(args, env={**os.environ, "UV_OFFLINE": "1"}, capture_output=True)

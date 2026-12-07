@@ -65,12 +65,11 @@ if [[ "${FACTORY_LIVE:-}" == 1 && "$(uname -s)" == Darwin ]]; then
     # The verifier reads uv's Python 3.11 inside the staged home. A venv
     # linked to the developer's managed installation cannot run there.
     live_python=$("$uv" python find --system --managed-python --no-python-downloads 3.11 2>/dev/null || true)
-    export UV_PYTHON_INSTALL_DIR="$home/.local/share/uv/python"
     export FACTORY_LIVE_PYTEST_VENV="$run/venv-pytest"
     if [[ -n "$live_python" ]]; then
         live_prefix=$("$live_python" -I -c 'from pathlib import Path; import sys; print(Path(sys.base_prefix).resolve())')
-        mkdir -p "$UV_PYTHON_INSTALL_DIR"
-        cp -R "$live_prefix" "$UV_PYTHON_INSTALL_DIR/"
+        mkdir -p "$home/.local/share/uv/python"
+        cp -R "$live_prefix" "$home/.local/share/uv/python/"
     fi
 fi
 export GIT_AUTHOR_NAME="factory-tests" GIT_AUTHOR_EMAIL="factory-tests@example.invalid"
