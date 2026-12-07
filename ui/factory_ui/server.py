@@ -199,17 +199,18 @@ class App:
     def health(self, refresh: bool) -> dict[str, Any]:
         res = self.runner.get("doctor", refresh)
         data = res.get("data")
+        command = _command(res)
         return {
-            "command": _command(res),
+            "command": command,
             "doctor": health.doctor(data),
-            "problems": health.problems(data),
+            "problems": health.problems(data, command),
         }
 
 
 def _command(res: dict[str, Any]) -> dict[str, Any]:
     return {
         k: res.get(k)
-        for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at")
+        for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at", "running")
     }
 
 
@@ -241,8 +242,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, body: bool) -> None:
         port = self.server.server_address[1]
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        host = self.headers.get("Host")
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             self._send(403, {"error": "forbidden host"}, body=body)
+            return
+        # Any page in the owner's browser can send a GET here (a link, an
+        # img, a fetch), and a GET can start the helper or gh. The browser
+        # names where a request comes from: refuse every other site.
+        site = self.headers.get("Sec-Fetch-Site")
+        origin = self.headers.get("Origin")
+        if (site is not None and site not in ("same-origin", "none")) or (
+            origin is not None and origin != f"http://{host}"
+        ):
+            self._send(403, {"error": "cross-site request refused: open the UI from the address bar"}, body=body)
             return
         path, _, query = self.path.partition("?")
         try:

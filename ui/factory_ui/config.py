@@ -64,20 +64,25 @@ TITLE_CHARS = 100
 @dataclass(frozen=True)
 class Policy:
     """Cache TTL, minimum interval between runs and timeout, in seconds.
-    `serve_stale`: answer with the old result while a refresh runs."""
+    `serve_stale`: answer with the old result while a refresh runs, and
+    wait for a run at most `wait` seconds: past that the request answers
+    with the old result, or "loading" when there is none yet, and the run
+    goes on for a later request. Without serve_stale a request waits for
+    the run, up to its timeout."""
 
     ttl: float
     min_interval: float
     timeout: float
     serve_stale: bool
+    wait: float = 2
 
 
 COMMANDS = {
-    "doctor": Policy(ttl=300, min_interval=60, timeout=120, serve_stale=True),
+    "doctor": Policy(ttl=300, min_interval=60, timeout=120, serve_stale=True, wait=2),
     "budget": Policy(ttl=15, min_interval=10, timeout=10, serve_stale=False),
     # Reads Linear: at most once a minute, whatever the tabs or clicks.
-    "list": Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True),
+    "list": Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True, wait=2),
 }
 # The PR checks (gh pr list, one per repo): GitHub's API, at most once a
 # minute per repo.
-CHECKS = Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True)
+CHECKS = Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True, wait=2)

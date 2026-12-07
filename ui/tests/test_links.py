@@ -84,6 +84,40 @@ def test_page_links_only_https(running: Running, tmp_path: Path) -> None:
     assert "GOO-1001" in html  # the id still shows, as text
 
 
+def test_file_text_links_only_to_github_and_linear(tmp_path: Path) -> None:
+    """Spec, review and PR-body text is written by agents: only a GitHub or a
+    Linear https link becomes a link, opened in a new tab. Any other URL shows
+    as text, in full, so the owner sees where it points."""
+    text = (
+        "[pr](https://github.com/o/r/pull/1) "
+        "[issue](https://linear.app/t/issue/GOO-1) "
+        "[other](https://example.org/x) "
+        "[plain](http://github.com/o/r) "
+        "[lookalike](https://github.com.evil.example/o) "
+        "[userinfo](https://github.com@evil.example/o) "
+        "[section](#notes)"
+    )
+    out = render("markdown", {"text": text}, tmp_path)
+    assert out["hrefs"] == [
+        "https://github.com/o/r/pull/1",
+        "https://linear.app/t/issue/GOO-1",
+        "#notes",
+    ]
+    html = out["html"]
+    new_tab = 'target="_blank" rel="noopener noreferrer"'
+    assert f'<a href="https://github.com/o/r/pull/1" {new_tab}>pr</a>' in html
+    assert f'<a href="https://linear.app/t/issue/GOO-1" {new_tab}>issue</a>' in html
+    # An in-page anchor stays on the page.
+    assert '<a href="#notes">section</a>' in html
+    for url in (
+        "https://example.org/x",
+        "http://github.com/o/r",
+        "https://github.com.evil.example/o",
+        "https://github.com@evil.example/o",
+    ):
+        assert url in out["text"]
+
+
 SWE = "https://github.com/goodwiins/swe-factory"
 OTHER = "2026-01-23-example-other-repo"
 
