@@ -14,8 +14,12 @@ shows:
   backtests block and the verify runs per round, including those a re-spec
   archived.
 - **Budget**: `F budget` for the newest usage reading, plus every reading of
-  the last 6 hours.
-- **Health**: `F doctor` problems, leftovers and residuals.
+  the last 6 hours. The newest reading can be any Claude Code session on this
+  Mac, not necessarily the factory loop's: the page names the session the
+  answer is for and marks its reading.
+- **Health**: `F doctor` problems, leftovers and residuals. A doctor run
+  that gave no answer (a timeout, an error, a helper bug) is the first
+  problem.
 - **Parallel**: a placeholder for parallel slots, claims and waiting jobs,
   from `parallel.mode` and `parallel-log.jsonl` once they exist.
 
@@ -54,7 +58,12 @@ helper's protected service ports (5432, 5433, 6379, 6333, 6334, 7474, 7687,
 `0.0.0.0`) ends the start with an error; the server never picks another
 port. It binds with `SO_REUSEADDR` after that check, so a restart is not
 held up by the old server's connections in TIME_WAIT. A request whose `Host` is not `127.0.0.1:<port>` or
-`localhost:<port>` gets 403.
+`localhost:<port>` gets 403. So does a request from another site: any page
+open in the owner's browser can send a GET here, and a GET can start the
+helper or gh, so a `Sec-Fetch-Site` other than `same-origin` or `none`, or an
+`Origin` other than `http://<Host>`, gets 403 before any route runs. Open the
+UI from the address bar, a bookmark or the terminal; a link to it on a web
+page is refused.
 
 ## Allowlist
 
@@ -154,7 +163,8 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   `config.py`). The server builds each URL (`links.py`) only from a value
   that matches a closed pattern (a PR number of 1 to 9 digits, an id like
   `GOO-123`); the page links only `https://` URLs, in a new tab with
-  `rel="noopener noreferrer"`. Anything else shows as text.
+  `rel="noopener noreferrer"`. Anything else shows as text. Links inside
+  a file (spec, reviews, PR body) follow **Rendering** below.
 - **Session links.** Next to the cache age, the job page links each Claude
   Code session that drove the job (newest first, at most 3) to its Remote
   Control page, `https://claude.ai/code/<session_...>`, which needs the
@@ -183,8 +193,11 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   environment values; open the file on disk" in both the rendered and the
   raw view.
 - **Rendering.** `static/render.js` builds DOM nodes from markdown, so no
-  HTML in a file becomes an element; links keep only `http:`, `https:` and
-  `#` targets. The page sends GET requests only and has no form.
+  HTML in a file becomes an element. Agents write those files, so a link is
+  live only to `https://github.com/` or `https://linear.app/` (in a new tab,
+  `rel="noopener noreferrer"`) or to an in-page `#` target; any other link
+  shows as text with its full URL. The page sends GET requests only and has
+  no form.
 - **Cache and rate limit**, enforced by the runner whatever the number of
   tabs or refresh clicks, one run per command at a time:
 
@@ -194,6 +207,11 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   | `budget` | 15 s | 10 s | 10 s |
   | `list` | 60 s (stale result served while one refresh runs) | 60 s | 30 s |
 
+  A run goes on a thread of its own. For `doctor`, `list` and the PR checks
+  a request waits for it at most 2 s (`Policy.wait`), then answers with the
+  last result, or "loading" when there is none yet, and the page asks again
+  every 2 s until the answer lands: a first read never holds a page for the
+  whole timeout. `budget` waits for its run (at most its 10 s timeout).
   A failure or timeout is cached like a result. On timeout the server sends
   SIGTERM to the process group it started (SIGKILL after 5 s if it is still
   there). Output is read with bounded buffers; stdout over 1 MB stops the

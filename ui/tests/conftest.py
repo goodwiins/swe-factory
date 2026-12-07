@@ -617,12 +617,15 @@ def raw_request(
     path: str | bytes,
     method: str = "GET",
     host: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Response:
     """Send one request byte for byte, so encoded and odd paths reach the
-    server unchanged."""
+    server unchanged. `headers` are sent after Host."""
     target = path if isinstance(path, bytes) else path.encode("latin-1")
     host_line = (host if host is not None else f"127.0.0.1:{port}").encode()
     req = method.encode() + b" " + target + b" HTTP/1.0\r\nHost: " + host_line
+    for k, v in (headers or {}).items():
+        req += f"\r\n{k}: {v}".encode("latin-1")
     req += b"\r\n\r\n"
     with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
         s.sendall(req)
@@ -640,8 +643,8 @@ def raw_request(
     for line in lines[1:]:
         k, _, v = line.partition(":")
         header_list.append((k.strip(), v.strip()))
-    headers = {k.lower(): v for k, v in header_list}
-    return Response(status, headers, header_list, body)
+    by_name = {k.lower(): v for k, v in header_list}
+    return Response(status, by_name, header_list, body)
 
 
 @dataclass

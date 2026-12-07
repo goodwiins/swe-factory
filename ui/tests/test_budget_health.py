@@ -21,7 +21,7 @@ from conftest import (
     start,
 )
 from dom import render
-from factory_ui import config
+from factory_ui import config, runner
 
 
 @pytest.mark.parametrize(
@@ -186,3 +186,61 @@ def test_exit_6_is_a_helper_bug_whatever_stdout_holds(
         cmd = running.get("/api/health").json()["command"]
     assert cmd["status"] == "helper bug"
     assert cmd["exit"] == 6
+
+
+@pytest.mark.parametrize(
+    "spec,want",
+    [
+        ({"raw": "not json", "exit": 0}, "F doctor failed: error: output is not JSON (exit 0)"),
+        ({"out": {"x": 1}, "exit": 6}, "F doctor failed: helper bug (exit 6)"),
+        ({"out": {"x": 1}, "exit": 2}, "F doctor failed: error (exit 2)"),
+    ],
+)
+def test_a_failed_doctor_is_a_problem(
+    factory: Factory, tmp_path: Path, spec: dict, want: str
+) -> None:
+    """Health never says "no problems" when F doctor gave no answer."""
+    factory.set_control("doctor", **spec)
+    for running in start(factory):
+        data = running.get("/api/health").json()
+    assert data["problems"][0] == want
+    text = render("health", data, tmp_path)["text"]
+    assert want in text.split("Problems", 1)[1]
+
+
+def test_a_doctor_timeout_is_a_problem(factory: Factory) -> None:
+    factory.set_control("doctor", out=DOCTOR_OK, sleep=3)
+    r = runner.Runner(factory.root)
+    r._timeouts["doctor"] = 0.5
+    for running in start(factory, r):
+        data = running.get("/api/health").json()
+    assert data["command"]["status"] == "timeout"
+    assert data["problems"] == ["F doctor failed: timeout: no answer within 0.5 s"]
+
+
+def test_budget_names_whose_reading_the_answer_used(
+    running: Running, tmp_path: Path
+) -> None:
+    """F budget answers for the session with the newest usage reading on this
+    Mac, whichever session that is: the page says so, names the session, and
+    marks its row among the readings."""
+    data = running.get("/api/budget").json()
+    short = NEWEST_SESSION[:8]
+    out = render("budget", data, tmp_path)
+    answer = out["text"].split("Window", 1)[0]
+    assert f"Answer for session {short}" in answer
+    assert "not necessarily the factory loop's" in answer
+    readings = out["html"].split("Readings of the last 6 hours", 1)[1]
+    assert f"<td>{short} (used for the answer)</td>" in readings
+    assert f"<td>{SESSIONS['onewin'][:8]}</td>" in readings
+
+
+def test_budget_without_a_reading_says_so(factory: Factory, tmp_path: Path) -> None:
+    for f in (factory.root / "usage").iterdir():
+        f.unlink()
+    factory.set_control("budget", out=BUDGET_NO_DATA)
+    for running in start(factory):
+        data = running.get("/api/budget").json()
+    text = render("budget", data, tmp_path)["text"]
+    assert "No usage reading on this Mac" in text.split("Window", 1)[0]
+    assert "Answer for session" not in text

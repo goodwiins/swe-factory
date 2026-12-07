@@ -27,13 +27,31 @@ def doctor(data: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
-def problems(data: dict[str, Any] | None) -> list[str]:
-    """`verify.problems`, then a Linear status other than ok, then a key
-    that is not present."""
+def failure(command: dict[str, Any] | None) -> str | None:
+    """The doctor run as a problem when it gave no answer: a timeout, an
+    error, a helper bug. None when it answered or is still running."""
+    if command is None:
+        return None
+    status = command.get("status")
+    if status in ("answer", "loading"):
+        return None
+    out = f"F doctor failed: {status or 'no answer'}"
+    if command.get("error"):
+        out += f": {command['error']}"
+    if command.get("exit") is not None:
+        out += f" (exit {command['exit']})"
+    return out
+
+
+def problems(data: dict[str, Any] | None, command: dict[str, Any] | None = None) -> list[str]:
+    """The doctor run's failure (`command`), then `verify.problems`, then a
+    Linear status other than ok, then a key that is not present."""
+    failed = failure(command)
+    out = [failed] if failed else []
     if data is None:
-        return []
+        return out
     verify = as_dict(data.get("verify"))
-    out = [str(p) for p in as_list(verify.get("problems")) if p]
+    out += [str(p) for p in as_list(verify.get("problems")) if p]
     linear = data.get("linear")
     if linear is not None and linear != "ok":
         out.append(str(linear))

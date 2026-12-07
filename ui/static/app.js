@@ -4,6 +4,7 @@
   "use strict";
 
   const FILE_REFRESH_MS = 15000;
+  const PENDING_RETRY_MS = 2000;
   const FILE_VIEWS = ["jobs", "job", "verifier", "parallel"];
 
   // ------------------------------------------------------------ helpers --
@@ -111,12 +112,21 @@
         class: "asof",
         title: "read at " + fmtTime(cmd.as_of) + "; next refresh possible at " + fmtTime(cmd.next_refresh_at),
       },
-      "updated " + fmtAge(now - cmd.as_of) + " ago · refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now"),
+      "updated " + fmtAge(now - cmd.as_of) + " ago · " +
+        (cmd.running ? "refreshing now" : "refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now")),
     );
+  }
+
+  // The server's first run of a command is still going: no answer yet.
+  function isLoading(cmd) {
+    return Boolean(cmd) && cmd.status === "loading";
   }
 
   function commandStatus(cmd) {
     if (cmd.status === "answer") return null;
+    if (isLoading(cmd)) {
+      return h("p", { class: "note loading" }, "Reading… this page fills in when the answer arrives.");
+    }
     return h(
       "p",
       { class: "error" },
@@ -296,12 +306,22 @@
     const bad = Object.entries(status || {}).filter(([, c]) => c && c.status !== "answer");
     if (!bad.length) return null;
     return bad.map(([slug, c]) =>
-      h("p", { class: "note" }, "PR checks for " + slug + " not shown: " + (c.error || c.status || "no answer")),
+      isLoading(c)
+        ? h("p", { class: "note loading" }, "PR checks for " + slug + ": reading from GitHub…")
+        : h("p", { class: "note" }, "PR checks for " + slug + " not shown: " + (c.error || c.status || "no answer")),
     );
   }
 
   function jobsSource(data) {
     const cmd = data.command || {};
+    if (data.source !== "live" && isLoading(cmd)) {
+      return h(
+        "p",
+        { class: "banner" },
+        "This list is this Mac's cache (job.json) while the live list is read from Linear " +
+          "(F --read-only list); it fills in when the answer arrives.",
+      );
+    }
     if (data.source === "live") {
       return [
         h(
@@ -955,7 +975,10 @@
       h(
         "p",
         { class: "note" },
-        "session " + dash(data.session) + " (newest usage reading when the answer was made)",
+        data.session
+          ? "Answer for session " + data.session + ": the session with the newest usage reading on this Mac " +
+              "when the answer was made. That can be any Claude Code session here, not necessarily the factory loop's."
+          : "No usage reading on this Mac: F budget ran with no session id.",
       ),
       table(
         ["Window", "Used", "Resets", "Default limit"],
@@ -966,7 +989,7 @@
         ? table(
             ["Session", "Seen", "five_hour", "five_hour resets", "seven_day", "seven_day resets"],
             data.readings.map((r) => [
-              r.session,
+              r.session === data.session ? r.session + " (used for the answer)" : r.session,
               fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
               ...windowCells(r.windows.five_hour),
               ...windowCells(r.windows.seven_day),
@@ -994,7 +1017,9 @@
       refreshButton(data.actions),
       commandStatus(cmd),
       h("h2", null, "Problems"),
-      listOrNone(data.problems),
+      isLoading(cmd)
+        ? h("p", { class: "note" }, "not known yet: F doctor has not answered")
+        : listOrNone(data.problems),
       data.doctor
         ? [
             h("h2", null, "Doctor"),
@@ -1263,6 +1288,19 @@
       });
   }
 
+  // A command the server is still running (a first read, or a refresh
+  // longer than the request's wait): ask again soon for its answer. The
+  // retry is dropped once any other load has started.
+  function pending(data) {
+    const cmds = [data && data.command, ...Object.values((data && data.checks_status) || {})];
+    return cmds.some((c) => c && (isLoading(c) || c.running));
+  }
+
+  function retryIfPending(data, seq) {
+    if (!pending(data)) return;
+    root.setTimeout(() => (seq === state.seq ? load(false) : null), PENDING_RETRY_MS);
+  }
+
   function load(refresh) {
     const route = state.route;
     const seq = ++state.seq;
@@ -1278,6 +1316,7 @@
           if (!res.ok) return showError("no such job: " + route.id);
           ui.detail = res.body;
           drawJob();
+          retryIfPending(res.body, seq);
           return Promise.all([...ui.open].map(loadArtifact));
         })
         .catch(() => {
@@ -1293,6 +1332,7 @@
         const data = res.body;
         const view = Object.hasOwn(views, route.view) ? views[route.view] : null;
         if (typeof view !== "function") return showError("not found");
+        retryIfPending(data, seq);
         if (route.view === "jobs") {
           state.jobs = data;
           return drawJobs();

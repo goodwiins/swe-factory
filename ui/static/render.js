@@ -1,7 +1,8 @@
 // Escape-first markdown renderer. It builds DOM nodes and sets text with
 // text nodes only, so no HTML in a file ever becomes an element. Headings,
-// lists, tables, code, quotes, emphasis and links; a link keeps its href
-// only for http:, https: or an in-page "#" target.
+// lists, tables, code, quotes, emphasis and links. Agents write the files,
+// so a link is live only to GitHub or Linear over https (in a new tab) or
+// to an in-page "#" target; any other link shows as text, URL and all.
 (function (root) {
   "use strict";
 
@@ -15,10 +16,21 @@
     return root.document.createTextNode(s);
   }
 
+  const LINK_HOSTS = ["github.com", "linear.app"];
+
+  // The href a file's link may keep: an https URL on GitHub or Linear, or
+  // an in-page "#" target. Null for anything else.
   function safeHref(href) {
     const h = String(href).trim();
-    if (/^https?:/i.test(h) || h.startsWith("#")) return h;
-    return null;
+    if (h.startsWith("#")) return h;
+    let u;
+    try {
+      u = new URL(h);
+    } catch (e) {
+      return null;
+    }
+    if (u.protocol !== "https:" || u.username || u.password || u.port) return null;
+    return LINK_HOSTS.includes(u.hostname) ? u.href : null;
   }
 
   const INLINE =
@@ -50,11 +62,15 @@
         if (href) {
           const a = el("a");
           a.setAttribute("href", href);
-          a.setAttribute("rel", "noreferrer noopener");
+          if (!href.startsWith("#")) {
+            a.setAttribute("target", "_blank");
+            a.setAttribute("rel", "noopener noreferrer");
+          }
           inline(m[5], a);
           parent.appendChild(a);
         } else {
-          parent.appendChild(text(m[0]));
+          inline(m[5], parent);
+          parent.appendChild(text(" (" + m[6] + ")"));
         }
       }
       rest = rest.slice(m.index + m[0].length);

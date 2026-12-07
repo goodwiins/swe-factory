@@ -57,6 +57,41 @@ def test_wrong_host_answers_403(running: Running) -> None:
     assert running.get("/", host=f"localhost:{running.port}").status == 200
 
 
+def test_cross_site_requests_answer_403(running: Running) -> None:
+    """Any page in the owner's browser can send a GET here (a link, an img, a
+    fetch): when the browser's Sec-Fetch-Site or Origin names another site,
+    the server refuses it before any route runs, so it starts no helper and
+    no gh."""
+    port = running.port
+    refused = [
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": f"http://127.0.0.1:{port + 1}"},
+        # The Host is 127.0.0.1: localhost is another origin.
+        {"Origin": f"http://localhost:{port}"},
+    ]
+    for headers in refused:
+        for path in ("/api/jobs?refresh=1", "/api/health?refresh=1", "/api/budget", "/"):
+            for method in ("GET", "HEAD"):
+                res = running.get(path, method=method, headers=headers)
+                assert res.status == 403, (headers, path, method)
+                _check_headers(res.header_list)
+    assert running.factory.calls() == []
+    allowed = [
+        {},
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Site": "none"},
+        {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"},
+    ]
+    for headers in allowed:
+        assert running.get("/api/parallel", headers=headers).status == 200, headers
+    own = {"Origin": f"http://localhost:{port}", "Sec-Fetch-Site": "same-origin"}
+    assert running.get("/", host=f"localhost:{port}", headers=own).status == 200
+
+
 def test_default_port_and_bind_address(factory: Factory) -> None:
     assert config.DEFAULT_PORT == 9417
     assert config.HOST == "127.0.0.1"
