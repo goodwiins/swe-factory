@@ -145,10 +145,10 @@ State the job back in one line before starting:
   worktree. You run `F`,
   `gh` reads, Linear tools and agents, and in the job folder you write only
   `pr-body.md`, `decision.md` for your own escalations, `answers.md` (only
-  the no-reply case of autonomous step 7; `F answers` writes it otherwise),
+  the no-reply case of autonomous A7; `F answers` writes it otherwise),
   `rework-<N>.md` (steps 4 and 5), `rework-note.md` and `upload.json`.
   Outside it you write only `~/.claude/factory/scan-cursor.txt` (autonomous
-  step 4).
+  A4).
 - The builder never commits. You commit its changes, one commit per round,
   only through `F commit`. Never run `git add` or `git commit` yourself.
 - **The lease.** Each active job belongs to one session. `F init` gives it to
@@ -363,15 +363,19 @@ The spec needs owner decisions before anything is built (rules <rules>).
 ```
 
 Then `F escalate <id> <kind>`; it refuses POLICY when the spec cites an S
-rule. With a Linear issue and kind POLICY: comment `Factory question (job
+rule. It puts the label `factory-escalated` on the Linear issue and sets the
+state to **Todo** itself, before it parks the job; never write that label or
+state yourself. Its exit 4 means Linear did not confirm them and the job is
+unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
+<id> <kind>`), which also carries the `## For the human` section. With a
+Linear issue and kind POLICY: comment `Factory question (job
 <id>): <the For the human section>` and end it with `Answer in a comment that
 starts with "Owner:", then remove the factory-escalated label; the factory
 resumes this job with your answer.` With kind SENSITIVE: step 7's comment
-instead; the human does that work and the loop never resumes it. Either way
-add the label `factory-escalated` and set the state to **Todo**. The comment,
-the label and the state are required Linear writes (Ground rules): if any is
-unconfirmed, stop the pass with the stopped-pass report, which also carries
-the `## For the human` section. Once all three are confirmed, for POLICY in an attended
+instead; the human does that work and the loop never resumes it. The comment
+is a required Linear write (Ground rules): if it is unconfirmed, stop the
+pass with the stopped-pass report, which also carries the `## For the human`
+section. Once it is confirmed, for POLICY in an attended
 session the owner started directly, ask the owner here, as "Owner answers from chat"
 (under step 7) says, and on new accepted answers resume the job at once.
 Without a Linear issue, give the owner the job ID and the channel for its kind. Asking costs one spec; building
@@ -879,17 +883,18 @@ or head, or a finding count greater than at the first authorized repair.
 
 3. Open or update the PR:
    - New PR: `F pr-create <id> --title "<type>: <spec title>"`. `<type>` is
-     `feat`, `fix`, `refactor`, `docs` or `test`, matching the change. For a
-     POLICY escalation, prefix the title with `[needs decision] `. It sets
-     `phase=pr-open` and `pr`. Exit 4 or 5: run the same `F pr-create` again;
+     `feat`, `fix`, `refactor`, `docs` or `test`, matching the change. Never
+     write `[needs decision]` yourself: `F pr-create` and `F pr-edit` add
+     that prefix when decision.md is `ESCALATE` and drop it when it is
+     `APPROVE`. It sets `phase=pr-open` and `pr`. Exit 4 or 5: run the same `F pr-create` again;
      it adopts a PR it opened but failed to record (`PR #<n> <url> (already
      open; recorded)`). Never set `pr=` by hand.
    - `job.json` already has a `pr` (a rework on an open PR): `F pr-edit <id>`
      (when decision.md is `APPROVE` and the PR title starts with `[needs
      decision]`, after a rework the owner's answer asked for: rewrite
      `pr-body.md` without `## Needs your decision` and with `## Owner
-     decisions`, and run `F pr-edit <id> --title "<title without [needs
-     decision] >"`; on `ESCALATE` / `KIND: POLICY` keep the prefix),
+     decisions`; `F pr-edit <id>` then drops the prefix itself, and on
+     `ESCALATE` / `KIND: POLICY` keeps it),
      write `<folder>/rework-note.md` (`Rework round <N> pushed: <short head>.`
      and one line per finding, conflict or CI failure fixed), `F pr-comment
      <id> <folder>/rework-note.md`, then `F set <id> phase=pr-open`.
@@ -970,17 +975,24 @@ write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
 ~/.claude/factory/bin/factory escalate <id> <KIND>
 ```
 
+`F escalate` puts the label `factory-escalated` on the Linear issue and sets
+the state to **Todo** itself, before it parks the job; never write that label
+or state yourself. Its exit 4 means Linear did not confirm them and the job is
+unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
+<id> <KIND>`), which also carries the `## For the human` section.
+
 Post the `## For the human` section to the user verbatim, with the job folder
 path. With a Linear issue, post it there too as a comment starting with
 `Factory escalated (job <id>):`; for POLICY and DEFECT end it with `Answer in
 a comment that starts with "Owner:" (or say nothing, for a plain retry of a
 DEFECT), then remove the factory-escalated label. To answer in chat, start Claude Code directly
-and run /swe-factory answers.` Add the label `factory-escalated`, set the state
-to **Todo**, and add no PR. Don't push the branch. The comment, the label and
-the state are required Linear writes (Ground rules): if any is unconfirmed,
+and run /swe-factory answers.` Add no PR. Don't push the branch. The comment
+is a required Linear write (Ground rules): if it is unconfirmed,
 stop the pass with the stopped-pass report, which also carries the `## For
-the human` section. Once all three are confirmed, for POLICY and DEFECT, when
+the human` section. Once it is confirmed, for POLICY and DEFECT, when
 the owner started this attended session directly, ask them here (below).
+A DEFECT goes back without an owner answer (a plain retry) at most twice;
+then `F reopen` refuses and the job waits for an `Owner:` answer.
 
 #### Owner answers from chat
 
@@ -1010,7 +1022,7 @@ before showing a marked AskUserQuestion dialog.
    twice.
 3. Exit 0 with `chat.new` or `chat.accepted` at least 1: the owner answered.
    Continue with today's next step without waiting for "go": read
-   `answers.md` as in autonomous step 7 (a declining answer closes the job;
+   `answers.md` as in autonomous A7 (a declining answer closes the job;
    an answer that picks Rebuild narrow abandons it with `F set <job>
    phase=abandoned rebuild=yes` and without `factory-skip`, so the next pass
    starts a fresh job from base), then **Reopen**
@@ -1036,7 +1048,7 @@ before showing a marked AskUserQuestion dialog.
    yourself, never retry by writing a record, and never quote the owner with
    a leading `Owner:`. Never write `answers.md` from a chat answer yourself:
    only `F answers` writes it (the one hand-written `answers.md`, autonomous
-   step 7's no-reply note, holds no owner answer).
+   A7's no-reply note, holds no owner answer).
 
 If the hook denies the dialog or `F answers` rejects the session's ancestry,
 stop the chat answer queue for this session. Share the affected Linear issue
@@ -1076,7 +1088,7 @@ then `F answers <job id>` for each job it lists (its `id`; a record filed
 under a `GOO-n` id is listed under its job), then go on as in step 3 or 4
 above for a job homed here that this session drives, else go back to what
 you were doing. The loops also run `F chat-pending` every pass (autonomous
-step 3, swe-review section 6), so an answer whose session moved on is
+A3, swe-review section 6), so an answer whose session moved on is
 posted on the next pass, and the watchdog `factory-up` runs both every 30
 minutes too (its log names what it posted and why a record was rejected).
 Keep the step even when an earlier pass's answers were rejected: a later
@@ -1163,8 +1175,8 @@ above, starting with `F claim <id>`, with these differences:
 After an approve that follows the owner's answer to a `[needs decision]` PR
 (the review loop reopens those): on `APPROVE`, rewrite `pr-body.md` without
 `## Needs your decision` and with `## Owner decisions`, run
-`F pr-edit <id> --title "<title without [needs decision] >"`, then
-`F set <id> phase=pr-open`. The head did not change, so nothing is pushed.
+`F pr-edit <id>` (it drops the `[needs decision]` prefix, since decision.md
+is `APPROVE`), then `F set <id> phase=pr-open`. The head did not change, so nothing is pushed.
 
 ## Autonomous mode: `/swe-factory next`
 
@@ -1172,13 +1184,13 @@ One call does one unit of work and returns. Drive it with
 `/loop /swe-factory next` in the herdr agent `factory` on the Mac mini; the
 watchdog `~/.claude/factory/bin/factory-up` keeps it alive. The loop finds
 and prepares jobs and never drives one: each job runs in its own Claude Code
-session, one workspace per job ("Dispatch", under step 1), and the loop
+session, one workspace per job ("Dispatch", under A1), and the loop
 keeps the scans, the owner answers and its own bookkeeping. No human watches,
 so every judgment call goes the safe way: when unsure, skip or escalate,
 never guess. Never stop to ask the user a question: every choice has a rule
 here or is an escalation.
 
-1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
+A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
    pass `--slot K` when this loop was started with it):
    - exit 0 → dispatch the printed job (Dispatch, below), then stop the
      pass. Its own session resumes it (Resuming a job, above) until it
@@ -1204,8 +1216,8 @@ here or is an escalation.
      pass.
 
    **Dispatch: one session per job.** Whenever a pass holds a job to drive
-   (step 1 exit 0; `F wake` exit 0 in step 2b; `F claim` exit 0 after a
-   reopen, and `F init` exit 0, in step 7), hand it to the job's own
+   (A1 exit 0; `F wake` exit 0 in A2b; `F claim` exit 0 after a
+   reopen, and `F init` exit 0, in A7), hand it to the job's own
    session. Never drive a job in the loop's own session, also not as a
    fallback when a step below fails. Parallel slots and the usage budget
    still decide how many jobs run: `F active`, `F slot`, `F claim` and
@@ -1239,7 +1251,7 @@ here or is an escalation.
    command yourself, never launch Claude Code from a shell, and never type
    into another session by hand (gh-guard denies those). A dispatch ends the
    pass, whatever its exit.
-2. **Check the usage budget** before starting new work. Run `F budget` from
+A2. **Check the usage budget** before starting new work. Run `F budget` from
    this loop's own session: it reads only this session's status-line reading
    (`~/.claude/factory/usage/<session id>.json`). Exit 1 prints `{"go":
    false, "why", "wake_at", "stale", "reading"}`: print `Factory paused:
@@ -1251,14 +1263,14 @@ here or is an escalation.
    other than `own` in the pass's report. A job that hits the hard limit
    mid-run resumes on its own after the reset (`autoContinueAtUsageLimit`).
 
-   **2b. Room for a job.** `F slot [--slot K]` (the same K as step 1). It
+   **A2b. Room for a job.** `F slot [--slot K]` (the same K as A1). It
    takes no lease and no lock. With parallel mode `off` it prints `{"mode":
    "off", "go": true, "new": true, "resume": true}` (exit 0) and you go on.
    - exit 1: print `Factory paused: <why>` and wake after `retry_s` seconds
      (60 to 3600). When the same `why` paused the previous pass too, wake
      after twice the previous wait instead, up to 3600 seconds.
    - exit 2: stop the pass and report the message.
-   - exit 4 or 6: as in step 1.
+   - exit 4 or 6: as in A1.
    - exit 5: go on; the next pass asks again.
    - exit 0 with a `wake` id: first run step 6's Linear-side checks on the
      waiting job's issue, except "In Progress"; when it fails them, go on
@@ -1281,25 +1293,28 @@ here or is an escalation.
        hold as for exit 1.
      - exit 5: go on; the next pass tries again.
      - exit 4 (Linear down) or 6: as in step 1.
-   - exit 0 otherwise: go on. With `"new": false`, step 7 takes `resume` ids
+   - exit 0 otherwise: go on. With `"new": false`, A7 takes `resume` ids
      only; name `why` in the idle line.
-3. **Find candidates.** First post owner answers from chat: run
+A3. **Find candidates.** First post owner answers from chat: run
    `F chat-pending`. Exit 0: for each job it lists, run `F answers <job id>`
    (whatever its home; it posts the chat answer to Linear as an `Owner:`
    comment and takes `factory-escalated` off), and do nothing more with its
    output here: an escalated job then comes back through `F claimable` →
-   `resume` (step 5) on its home Mac, and a `[needs decision]` PR through
-   the review loop. Exit 1: none. Exit 4 or 6: as in step 1. Then: Linear
+   `resume` (A5) on its home Mac, and a `[needs decision]` PR through
+   the review loop. Exit 1: none. Exit 4 or 6: as in A1. Then: Linear
    `list_issues` with team `Goodwiinz`, state
    Backlog, then Todo (follow `cursor` until `hasNextPage` is false). Before
-   ranking or assigning profiles, exclude every issue in the `SWE Factory`
+   ranking, exclude every issue in the `SWE Factory`
    project (`P-GOO-4`), even without a `factory-skip` label. Match `projectId`
    against `dbb4d8da-28a9-4d01-9371-d1308ae15f44`. When the ID is unavailable,
    match the exact `project` name `SWE Factory`.
 
-   Each remaining issue belongs to one profile (`F profile --list`). An issue
-   in the Linear project of a non-NOUS profile (`linear.project`) belongs to
-   that profile. All other issues belong to NOUS. Skip issues that:
+   Autonomous mode builds NOUS issues only. The other profiles
+   (`F profile --list`) are manual-only: the owner starts their jobs with
+   `/swe-factory <request> --repo NAME` (or `--linear GOO-n --repo NAME`).
+   Every command below runs without `--repo`. Exclude an issue in the
+   Linear project of any other profile (its `linear.project`) the same way.
+   Skip issues that:
    - carry the label `factory-skip` (the user's opt-out) or
      `factory-escalated` (waiting for the owner);
    - carry the label `Security`. NOUS is public, so a PR for an unfixed
@@ -1310,7 +1325,7 @@ here or is an escalation.
 
    Order: priority Urgent, High, Medium, Low, then None; oldest first within
    a priority. Call it the list.
-4. **Windows.** Check the list in windows of 15 ids, at most 4 windows (60
+A4. **Windows.** Check the list in windows of 15 ids, at most 4 windows (60
    ids) per call, so `F claimable` and `get_issue` stay bounded while blocked
    or taken issues at the top never hide the rest:
    - Window 1 is always the top 15 of the list.
@@ -1320,20 +1335,20 @@ here or is an escalation.
      this call, and wrap to the top at the end of the list. After each of
      these windows, write its last id to `scan-cursor.txt`.
 
-   For each window in turn, run steps 5 to 7 on it. Step 7 takes the first
-   id that passes step 6, and a job it starts or resumes ends the call. When
+   For each window in turn, run A5 to A7 on it. A7 takes the first
+   id that passes A6, and a job it starts or resumes ends the call. When
    no id of a window gets that far, take the next window; after the last
-   window, step 8.
-5. **Git-side check.** `F claimable <the window's ids>` (for the ids of a
-   non-NOUS profile's project, `F --repo NAME claimable <those ids>`: one call
-   per profile in the window, then read the outputs together) prints `{"cap_left",
+   window, A8.
+A5. **Git-side check.** `F claimable <the window's ids>` prints `{"cap_left",
    "free", "resume", "elsewhere", "held", "taken"}`. `resume` maps an issue to
-   its escalated POLICY or DEFECT job, homed here and not on hold: the owner
-   removed `factory-escalated`, which means "answered, go on". `elsewhere`
+   its escalated POLICY or DEFECT job, homed here and not on hold, whose
+   issue no longer carries `factory-escalated`: the owner removed it, which
+   means "answered, go on". A job whose issue still carries the label is
+   under `taken` (it waits on the owner). `elsewhere`
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
-6. **Linear-side check**, for each `resume` and `free` id in priority order:
-   `get_issue` with `includeRelations: true`. For candidates from step 3's
+A6. **Linear-side check**, for each `resume` and `free` id in priority order:
+   `get_issue` with `includeRelations: true`. For candidates from A3's
    scan, reapply the project exclusion to the current issue and discard any
    match. Skip any remaining issue when:
    - any `blockedBy` issue is not Done or Canceled;
@@ -1345,7 +1360,7 @@ here or is an escalation.
 
    For these checks, comment once on a skipped issue with the reason, unless
    an identical factory comment is already there.
-7. **Resume or start one job**, the first id that passes:
+A7. **Resume or start one job**, the first id that passes:
    - **A `resume` id.** Run `F answers <job>`. It collects the owner's answers
      given after the question: Linear comments that start with `Owner:`, and
      PR comments that start with `Owner:` written by the repo owner's account
@@ -1361,7 +1376,7 @@ here or is an escalation.
        `F set <job> phase=abandoned rebuild=yes`, comment `Factory: job <id>
        abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
        do not add `factory-skip`. `F claimable` then lists the issue as free,
-       and step 7 starts a new job from base on the spec's Requirements only.
+       and A7 starts a new job from base on the spec's Requirements only.
        If the job has a PR, leave it; the owner closes it.
        Otherwise reopen (below).
      - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
@@ -1386,13 +1401,15 @@ here or is an escalation.
 
        Then reopen (below).
      - exit 1 otherwise (KIND `POLICY`, or a DEFECT with other comments but
-       no answer): re-add `factory-escalated`, comment `Factory: no reply
+       no answer): run `F escalate <job> <KIND>` again (on an escalated job
+       it only puts `factory-escalated` back and sets **Todo**; exit 4: stop
+       the pass, as in A1), comment `Factory: no reply
        starting with "Owner:" found after the question; still waiting.
        Answer in a comment that starts with "Owner:", then remove the
        label.`, and try the next id.
      - exit 2 (no question on record: no recorded ask, no PR and no job
        creation time): as a refused reopen, below.
-     - exit 4 or 6: as in step 1.
+     - exit 4 or 6: as in A1.
      - exit 5 (`answers.md` written, the `answered` record lost to a
        concurrent write): run `F answers <job>` again; no reopen before it
        exits 0.
@@ -1413,28 +1430,30 @@ here or is an escalation.
      do both whatever it answered: the job is reopened either way. `F claim`
      exit 0: dispatch as said above. `F claim` exit 1, 2, 3 (another
      session took the job, or in mode `on` there is no room to drive it
-     now), 4, 5 or 6: stop the pass (4 and 6 are reported as in step 1);
+     now), 4, 5 or 6: stop the pass (4 and 6 are reported as in A1);
      the job is queued and a later `F active` hands it out. `F reopen`
-     exit 1 (refused): re-add
-     `factory-escalated`, comment once `Factory: cannot resume job <id>:
+     exit 1 (refused; also when the job already went back twice after an
+     escalation with no owner answer, so only the owner can send it back):
+     run `F escalate <job> <KIND>` again to put `factory-escalated` back,
+     comment once `Factory: cannot resume job <id>:
      <message>` (unless that comment is already there), and try the next id.
      Never retry it in the same pass. Exit 2 (`usage: reopen ...` or `note
      file ... not found`): this pass built the command wrong. Check that
      `<folder>/answers.md` exists and that the command has no other flag,
      and run it once more, corrected. A second exit 2 is handled like exit
-     1. Exit 4 or 6: as in step 1. Exit 5 (a concurrent write, or GitHub
+     1. Exit 4 or 6: as in A1. Exit 5 (a concurrent write, or GitHub
      unreachable): print `Factory paused: <message>` and wake in 1800
      seconds; the next pass finds the same `resume` id and runs it again.
    - **A `free` id.** Step 1 of `## Steps` (`F init` and the issue update),
      with the issue title plus the full
      description as the request; on `F init` exit 0, dispatch the new job
-     (Dispatch, step 1): its session runs steps 2 to 7. For an issue of a non-NOUS profile's project,
-     use step 1's heredoc form, with `--linear GOO-n --repo NAME` before the
-     `--`. `F init ... --linear GOO-n` exit 1,
+     (Dispatch, step 1): its session runs steps 2 to 7 of `## Steps`. Use
+     step 1's heredoc form, with `--linear GOO-n` before the `--` (never
+     `--repo`: autonomous mode builds NOUS issues only). `F init ... --linear GOO-n` exit 1,
      whatever the text: start nothing, print `Factory paused: <message>` and
      stop the pass. Never add `--parallel`. (In parallel mode `on` the text
      is `INIT: REFUSED <reason>`; otherwise it is `unfinished job(s) ...`: a
-     job became active on this Mac after step 1, and the next pass's
+     job became active on this Mac after A1, and the next pass's
      `F active` resumes it.) Exit 3 (the
      issue already has an unfinished job, or the other Mac registered one
      first): don't start it, don't retry with other wording; try the next id.
@@ -1450,7 +1469,7 @@ here or is an escalation.
 
    Stop the pass after the dispatch. The job's session stops after the job
    reaches `pr-open`, `escalated` or `blocked`.
-8. **Nothing eligible** in any window → print `Factory idle: <n> checked,
+A8. **Nothing eligible** in any window → print `Factory idle: <n> checked,
    <n> labelled, <reasons>.` and stop.
 
 **Waiting on the human.** End every pass's output, whatever stopped it,

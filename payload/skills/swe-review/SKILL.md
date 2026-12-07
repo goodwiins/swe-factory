@@ -23,9 +23,13 @@ It is also the factory's PR reviewer: Claude Code's built-in review replaced
 CodeRabbit on 2026-11-24, and `F evidence` lets no factory PR merge without a
 passing review on its current head. It never merges, never marks a PR ready,
 never pushes to a branch, and never edits code. Its only writes are Linear
-states, labels and comments, PR comments through `F pr-comment`, `F reopen`,
+states, labels and comments, the `[CI]` Linear issues it files and their
+relations (section 4), PR comments through `F pr-comment`, `F reopen`,
 `F escalate` and `F set` calls on parked factory jobs, the job-folder
-files named below, and `factory-bisect`'s throwaway worktree, venvs, logs and
+files named below, `~/.claude/factory/review-digest.md` (section 7),
+`git fetch` in a profile's primary checkout (section 3), a throwaway
+`git worktree add --detach` there for a review (section 5; removed after),
+and `factory-bisect`'s throwaway worktree, venvs, logs and
 result history `~/.claude/factory/bisect-history.jsonl` (section 4; it
 removes the worktree and venvs itself). Every Linear comment it writes starts
 with `Review loop:`.
@@ -131,9 +135,9 @@ Todo row also repairs jobs escalated before the review loop set Todo, and a
 pass that died between `F escalate` and the Linear update. This row is a
 Linear write only, so it does not wait for the job's home Mac.
 
-The writes of this section run only on the Mac mini: when `cat
-~/.config/nous-factory/host` does not print `mini`, skip them and go on to
-section 3. Each is a required Linear write (above): go on to the next issue,
+The writes of this section run only on the Mac mini: when
+`~/.claude/factory/bin/factory --read-only host` does not print `mini`, skip
+them and go on to section 3. Each is a required Linear write (above): go on to the next issue,
 and then to section 3, only once the state, the label and the comment ID are
 confirmed. If one is unconfirmed, stop the pass with the stopped-pass report
 before any PR maintenance or another issue.
@@ -255,15 +259,17 @@ Every `F reopen` exit 1 takes exactly one of these branches:
    <the decision you need: raise the round cap, take the fix by hand, or close the PR>
    ```
 
-2. `F escalate <id> DEFECT`.
-3. On the Linear issue: add the label `factory-escalated`, set the state to
-   **Todo** (section 2 keeps it there), and comment `Review loop: #<pr>
+2. `F escalate <id> DEFECT`. It adds the label `factory-escalated` and sets
+   the state to **Todo** (section 2 keeps it there) itself, before it parks
+   the job; never write them yourself. Exit 4: Linear did not confirm them
+   and the job is unchanged; stop the pass with the stopped-pass report.
+3. On the Linear issue, comment `Review loop: #<pr>
    escalated: <why>. Answer in a comment that starts with "Owner:" (or say
    nothing, for a plain retry), then remove the factory-escalated label. To
-   answer in chat, start Claude Code directly and run /swe-factory answers.` These are required Linear writes (above): if the label, the
-   state or the comment ID is unconfirmed, stop the pass with the
+   answer in chat, start Claude Code directly and run /swe-factory answers.` This is a required Linear write (above): if the
+   comment ID is unconfirmed, stop the pass with the
    stopped-pass report.
-4. Once all three are confirmed, report it under "Needs your decision".
+4. Once it is confirmed, report it under "Needs your decision".
 
 The factory loop finds the issue in Todo once the label is gone (`F
 claimable` → `resume`), collects the answer with `F answers` and reopens the

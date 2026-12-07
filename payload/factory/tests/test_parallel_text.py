@@ -114,9 +114,9 @@ def test_skill_text_contract():
     assert "run `F wake <first id>`" in auto and "except \"In Progress\"" in auto
     # Fix round 1: F slot's own exits 4, 5 and 6, and the back-off on a
     # repeated refusal (F slot and INIT: REFUSED).
-    s2 = auto.split("**2b. Room for a job.**", 1)[1].split("3. **Find candidates.**", 1)[0]
+    s2 = auto.split("**A2b. Room for a job.**", 1)[1].split("A3. **Find candidates.**", 1)[0]
     s2 = s2.split("exit 0 with a `wake` id", 1)[0]
-    assert "exit 4 or 6: as in step 1." in s2 and "exit 5: go on; the next pass asks again." in s2
+    assert "exit 4 or 6: as in A1." in s2 and "exit 5: go on; the next pass asks again." in s2
     assert "When the same `why` paused the previous pass too, wake after twice the previous wait" in s2
     assert ("except an `INIT: REFUSED <reason>` (parallel mode `on` only): wake in 1800 seconds, and when "
             "the same reason refused the previous pass too, after twice the previous wait, up to 3600 "
@@ -166,7 +166,9 @@ def test_step_6_text_contract():
     auto = part(sf, "## Autonomous mode", "## Job inventory and health")
     assert ("`F claim` exit 1, 2, 3 (another session took the job, or in mode `on` there is no room to "
             "drive it now), 4, 5 or 6: stop the pass") in auto
-    assert "`F reopen` exit 1 (refused): re-add" in auto
+    assert ("`F reopen` exit 1 (refused; also when the job already went back twice after an escalation "
+            "with no owner answer, so only the owner can send it back): run `F escalate <job> <KIND>` again "
+            "to put `factory-escalated` back") in auto
     s2b = part(sf, "### 2b. Owner decisions before building", "### 3. Build")
     assert "`job <id> has no current claim: run F files <id>`" in s2b
     assert "(`comment` in the JSON, which ends with `To unblock: ...`)" in s2b
@@ -255,26 +257,35 @@ def test_required_linear_writes_stop_the_pass():
             "6's report.")
     assert done.index(stop) < done.index("6. Report: `Factory job <id>: draft PR #<n> <url>.")
     spec_q = " ".join(part(sf, "### 2b. Owner decisions before building", "### 3. Build").split())
-    assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
-            "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
-            "human` section. Once all three are confirmed, for POLICY in an attended session the owner "
-            "started directly, ask the owner here") in spec_q
+    assert ("It puts the label `factory-escalated` on the Linear issue and sets the state to **Todo** "
+            "itself, before it parks the job; never write that label or state yourself. Its exit 4 means "
+            "Linear did not confirm them and the job is unchanged") in spec_q
+    assert ("The comment is a required Linear write (Ground rules): if it is unconfirmed, stop the pass "
+            "with the stopped-pass report, which also carries the `## For the human` section. Once it is "
+            "confirmed, for POLICY in an attended session the owner started directly, ask the owner here") in spec_q
+    assert "add the label `factory-escalated`" not in spec_q
     esc = part(sf, "### 7. Escalate", "#### Owner answers from chat")
-    assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
-            "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
-            "human` section. Once all three are confirmed, for POLICY and DEFECT, when the owner started "
-            "this attended session directly, ask them here (below).") in esc
+    assert ("`F escalate` puts the label `factory-escalated` on the Linear issue and sets the state to "
+            "**Todo** itself, before it parks the job; never write that label or state yourself.") in esc
+    assert ("The comment is a required Linear write (Ground rules): if it is unconfirmed, stop the pass "
+            "with the stopped-pass report, which also carries the `## For the human` section. Once it is "
+            "confirmed, for POLICY and DEFECT, when the owner started this attended session directly, ask "
+            "them here (below).") in esc
+    assert "Add the label `factory-escalated`" not in esc
     sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
-    assert ("The writes of this section run only on the Mac mini: when `cat ~/.config/nous-factory/host` "
-            "does not print `mini`, skip them and go on to section 3. Each is a required Linear write "
+    assert ("The writes of this section run only on the Mac mini: when "
+            "`~/.claude/factory/bin/factory --read-only host` does not print `mini`, skip them and go on to section 3. Each is a required Linear write "
             "(above): go on to the next issue, and then to section 3, only once the state, the label and "
             "the comment ID are confirmed. If one is unconfirmed, stop the pass with the stopped-pass "
             "report before any PR maintenance or another issue.") in sync
     assert "runs on either Mac" not in sync
     rework = part(rv, "## 3. Open factory PRs: rework", "## 4. Bugs on the base branch")
-    assert ("These are required Linear writes (above): if the label, the state or the comment ID is "
-            "unconfirmed, stop the pass with the stopped-pass report. 4. Once all three are confirmed, "
-            "report it under \"Needs your decision\".") in rework
+    assert ("`F escalate <id> DEFECT`. It adds the label `factory-escalated` and sets the state to "
+            "**Todo** (section 2 keeps it there) itself, before it parks the job; never write them "
+            "yourself.") in rework
+    assert ("This is a required Linear write (above): if the comment ID is unconfirmed, stop the pass "
+            "with the stopped-pass report. 4. Once it is confirmed, report it under \"Needs your "
+            "decision\".") in rework
     s6 = part(rv, "## 6. Owner answers and screenshots", "## 7. Report what waits")
     for field, lead in (("screenshots", "These are required Linear writes (above)"), ("verify_shots", "The same rule holds")):
         assert (f"{lead}: set `{field}` only once every sheet's `prepare_file_upload` result and "
@@ -416,7 +427,8 @@ def test_init_passes_the_request_through_a_quoted_heredoc(tmp_path):
     assert ("Always pass the request through this quoted heredoc, after `--`; "
             "never inside double quotes.") in step
     free = bounded(sf, "**A `free` id.**", "Never add `--parallel`.")
-    assert "use step 1's heredoc form, with `--linear GOO-n --repo NAME` before the `--`" in free
+    assert "step 1's heredoc form, with `--linear GOO-n` before the `--`" in free
+    assert "--repo NAME" not in free
     block = sf.split("### 1. Create the job", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
     command = (block.replace("<request>", INIT_REQUEST)
                .replace("[--linear GOO-nnn] [--repo NAME]", "--linear GOO-1 --repo NOUS")).strip()
@@ -439,13 +451,13 @@ def test_init_request_text_avoids_the_names_gh_guard_refuses(tmp_path):
 def test_autonomous_wake_exit_7_is_a_holder_and_4_is_linear():
     """Step 2b: `F wake` exit 7 (with `"woke": false` on stdout) is a holder still blocking the job (go
     on); exit 4 is only the store being down (as in step 1). GOO-867 (12): both were exit 4."""
-    step = bounded(skill("swe-factory"), "**2b. Room for a job.**", "3. **Find candidates.**")
+    step = bounded(skill("swe-factory"), "**A2b. Room for a job.**", "A3. **Find candidates.**")
     wake = bounded(step, "Else run `F wake <first id>`", "exit 0 otherwise: go on")
     assert ('exit 7 with `"woke": false` on stdout (a holder still blocks it, so the slot\'s list was '
             "stale): go on without waking it; never set a hold for this.") in wake
     assert "exit 4 (Linear down) or 6: as in step 1." in wake
     assert "exit 4 with" not in wake and "exit 4 or 6: as in step 1" not in wake
-    assert "exit 4 or 6: as in step 1" in step.split("Else run `F wake <first id>`", 1)[0]
+    assert "exit 4 or 6: as in A1" in step.split("Else run `F wake <first id>`", 1)[0]
     assert "{still[0]['unblock']}\", 7)" in (BIN / "factory").read_text()
     assert '"woke": False, "blocked_by": still' in (BIN / "factory").read_text()
 
@@ -538,7 +550,7 @@ def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
     handler = ("An answer that picks Rebuild narrow: `F set <job> phase=abandoned rebuild=yes`, "
                "comment `Factory: job <id> abandoned for a narrow rebuild; the next pass starts a "
                "fresh job.`, and do not add `factory-skip`. `F claimable` then lists the issue as "
-               "free, and step 7 starts a new job from base on the spec's Requirements only.")
+               "free, and A7 starts a new job from base on the spec's Requirements only.")
     assert handler in exit0
     assert exit0.index("declines the work") < exit0.index(handler) < exit0.index("Otherwise reopen (below)")
     # GOO-858: the shipped gh-guard denies a close with a comment on a factory

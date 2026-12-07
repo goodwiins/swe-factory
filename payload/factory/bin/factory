@@ -155,10 +155,18 @@ Commands:
   pr-create <job> --confirm-absent
                                   owner-only: clear an unresolved draft attempt after checking GitHub
   pr-edit <job> [--title T]       replace the PR body with pr-body.md
+                                  (pr-create and pr-edit set the title's
+                                  `[needs decision] ` prefix from decision.md:
+                                  ESCALATE adds it, APPROVE drops it)
   pr-comment <job|PR> <file>      comment on a PR through the privacy scan
   escalate <job> <KIND>           park an active or pr-open job as escalated;
                                   decision.md must start ESCALATE / KIND:
-                                  POLICY|DEFECT|SENSITIVE
+                                  POLICY|DEFECT|SENSITIVE. It first puts the
+                                  label factory-escalated on the job's issue
+                                  and moves it to Todo (exit 4, job unchanged,
+                                  when Linear does not confirm both). On an
+                                  escalated job of that KIND it only puts the
+                                  label and Todo back
   reopen <job> --to spec|build|review|approve [--note FILE]
                                   send a parked job back into the pipeline
                                   (review: re-review commits pushed to its PR
@@ -188,6 +196,8 @@ Commands:
                                   or pushed needs a current claim; no session
                                   moves a waiting job's phase)
   sheets <job>                    before/after screenshot sheets for the human
+  sheets <job> --verify           the verifier's base/head pairs, from
+                                  verify/screenshots/ (exit 1: none)
   put-upload <file> <json|file>   PUT a file to a signed upload URL (Linear)
   canary <job> [--force]          seed a known bug in a throwaway copy of the
                                   branch, for a hidden test of the reviewers
@@ -200,7 +210,9 @@ Commands:
                                   (dry run without --apply)
   claimable GOO-n [GOO-m ...]     which issues are free to start or to resume
                                   (escalated jobs homed on the other Mac or on
-                                  hold are listed under elsewhere / held)
+                                  hold are listed under elsewhere / held; one
+                                  whose issue still carries factory-escalated
+                                  is taken: the owner has not answered)
   budget                          may a new job start, given the account's
                                   Claude usage limits? FACTORY_BUDGET_LIMITS
                                   (e.g. "five_hour=90,seven_day=97") is an
@@ -210,12 +222,15 @@ Commands:
                                   never set it. A bad value keeps every default
                                   and says why in `limits_error`
   evidence <pr-number>            may the merge loop count factory reviews as
-                                  review evidence?
+                                  review evidence? (`--repo NAME evidence` for
+                                  another profile's PR.) ci-stale mode shadow:
+                                  also logs whether the PR's CI saw today's
+                                  develop. Mode on: `EVIDENCE: NONE stale CI`,
+                                  `CI running` or `CI freshness unknown` (exit 1)
+                                  hold the merge
   ci-report <pr-number> [--record-timing]  report revision-bound CircleCI evidence for the PR
-                                  ci-stale mode shadow: also logs whether the
-                                  PR's CI saw today's develop. Mode on: `EVIDENCE:
-                                  NONE stale CI`, `CI running` or `CI freshness
-                                  unknown` (exit 1) hold the merge
+                                  (a profile with a CircleCI Checks App);
+                                  --record-timing also logs the timing locally
   ci-stale [off | shadow | on]    print this Mac's ci-stale mode; with an
                                   argument the owner sets it from their own
                                   terminal
@@ -265,12 +280,18 @@ Commands:
                                   job.json cache, factory-targets.json, Linear,
                                   git ref, lock, log or temp file): list, show,
                                   stats, verdicts, doctor, budget, evidence,
-                                  chat-pending, claimable (ls-remote, no fetch), gc without
-                                  --apply. Any other command exits 2
-                                  `read-only: <cmd> changes state`; a write
-                                  attempt is an internal error, exit 2
+                                  ci-report, gc without --apply, claimable (git
+                                  ls-remote in place of a fetch), chat-pending,
+                                  ask-marker, profile, findings, growth, who,
+                                  waiting, session, host. Any other command
+                                  exits 2 `read-only: <cmd> changes state`; a
+                                  write attempt is an internal error, exit 2
   doctor                          host name, Linear key present, Linear reachable;
                                   the verify mode, its tools and leftovers
+  host                            this Mac's name as the helper uses it (homes,
+                                  leases; `mini` on the Mac mini):
+                                  ~/.config/nous-factory/host, else the
+                                  hostname; FACTORY_HOST overrides
   publish <job>                   mirror spec, build notes, reviews and decisions
                                   into Linear documents on the issue (save does
                                   this too, on the job's home Mac)
@@ -1260,7 +1281,8 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
-               "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session")
+               "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
+               "host")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -2157,6 +2179,52 @@ class LinearStore:
             if not (r.get("issueRemoveLabel") or {}).get("success"):
                 raise StoreError(f"Linear did not remove the label {name} from {linear}")
         return bool(ids)
+
+    def add_label(self, linear: str, name: str) -> bool:
+        """Put the label `name` (the issue's team's, else the workspace's) on
+        the issue; False when it carries it already. Confirmed only when the
+        result lists the label on the issue (GOO-869: F escalate)."""
+        data = self.gql("query($i:String!){issue(id:$i){id team{id} labels(first:50){nodes{name}}}}",
+                        {"i": linear})
+        iss = data.get("issue")
+        if not iss:
+            raise StoreError(f"Linear issue {linear} not found")
+        if any(n.get("name") == name for n in (iss.get("labels") or {}).get("nodes") or []):
+            return False
+        team = (iss.get("team") or {}).get("id")
+        found = (self.gql("query($n:String!){issueLabels(first:50,filter:{name:{eq:$n}})"
+                          "{nodes{id team{id}}}}", {"n": name}).get("issueLabels") or {}).get("nodes") or []
+        lid = (next((n["id"] for n in found if (n.get("team") or {}).get("id") == team), None)
+               or next((n["id"] for n in found if not n.get("team")), None))
+        if not lid:
+            raise StoreError(f"Linear has no label {name} for the team of {linear}")
+        r = self.gql("mutation($i:String!,$l:String!){issueAddLabel(id:$i,labelId:$l)"
+                     "{success issue{labels(first:50){nodes{name}}}}}", {"i": iss["id"], "l": lid})
+        res = r.get("issueAddLabel") or {}
+        names = [n.get("name") for n in ((res.get("issue") or {}).get("labels") or {}).get("nodes") or []]
+        if not res.get("success") or name not in names:
+            raise StoreError(f"Linear did not confirm the label {name} on {linear}")
+        return True
+
+    def set_state(self, linear: str, name: str) -> None:
+        """Move the issue to its team's workflow state `name` (Todo, ...).
+        Confirmed only when the result names that state (GOO-869)."""
+        data = self.gql("query($i:String!){issue(id:$i){id state{name} team{states{nodes{id name}}}}}",
+                        {"i": linear})
+        iss = data.get("issue")
+        if not iss:
+            raise StoreError(f"Linear issue {linear} not found")
+        if (iss.get("state") or {}).get("name") == name:
+            return
+        sid = next((s["id"] for s in ((iss.get("team") or {}).get("states") or {}).get("nodes") or []
+                    if s.get("name") == name), None)
+        if not sid:
+            raise StoreError(f"Linear has no state {name} for the team of {linear}")
+        r = self.gql("mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s})"
+                     "{success issue{state{name}}}}", {"i": iss["id"], "s": sid})
+        res = r.get("issueUpdate") or {}
+        if not res.get("success") or ((res.get("issue") or {}).get("state") or {}).get("name") != name:
+            raise StoreError(f"Linear did not confirm {linear} in {name}")
 
     def ping(self) -> str:
         return self.gql("query{viewer{id}}")["viewer"]["id"] and "ok"
@@ -14002,6 +14070,28 @@ def pr_view_checked(d: dict, pr: str, fields: tuple[str, ...] = ()) -> dict:
     return info
 
 
+NEEDS_DECISION = "[needs decision] "
+
+
+def decided_title(d: dict, title: str) -> str:
+    """GOO-869: the PR title with the `[needs decision] ` prefix the job's
+    decision calls for, whatever the caller wrote: decision.md line 1 on this
+    Mac (else the shared decision) ESCALATE adds it (a POLICY question asked
+    on the draft PR), anything else drops it. A label for people only: the
+    merge loop holds such a PR on `F evidence`, never on its title."""
+    bare = re.sub(r"(?i)^(?:\s*\[needs decision\]\s*)+", "", title).strip()
+    if not bare:
+        die("the PR title is empty without the [needs decision] prefix")
+    dec = JOBS / d["id"] / "decision.md"
+    try:
+        verdict = (dec.read_text().splitlines() or [""])[0].strip() if dec.is_file() else None
+    except OSError:
+        verdict = None
+    if verdict is None:
+        verdict = decision_verdict(d)
+    return NEEDS_DECISION + bare if verdict.startswith("ESCALATE") else bare
+
+
 def cmd_pr_create(job: str, argv: list[str]) -> None:
     if argv == ["--confirm-absent"]:
         if not is_owner() or session_id():
@@ -14013,6 +14103,7 @@ def cmd_pr_create(job: str, argv: list[str]) -> None:
     if not title:
         die("usage: pr-create <job> --title TITLE")
     d = load(job)
+    title = decided_title(d, title)
     if draft_recovery_enabled(d):
         with job_writer_lock(job):
             create_recoverable_draft(load(job), title)
@@ -14165,6 +14256,12 @@ def cmd_pr_edit(job: str, argv: list[str]) -> None:
         die(f"job {job} lives on {d.get('home')}, with its pr-body.md: edit its PR there", 1)
     if d.get("phase") in ACTIVE:
         take_lease(d)
+    # GOO-869: the [needs decision] prefix follows decision.md, also without
+    # --title: the recorded title changes only when the decision moved.
+    if title is not None or d.get("pr_title"):
+        title = decided_title(d, title if title is not None else d["pr_title"])
+        if flag(argv, "--title") is None and title == d.get("pr_title"):
+            title = None
     text, bad = checked_pr_body(job, d)
     if title:
         bad += scan(title, "PR title") + secrets(title, "PR title") + ci_skip_problems(title, "PR title")
@@ -14483,6 +14580,31 @@ def cmd_escalate(job: str, kind: str) -> None:
     if kind not in KINDS:
         die(f"kind must be one of {', '.join(KINDS)}")
     d = load(job)
+
+    def flag_issue() -> None:
+        # GOO-869 (P0): the helper, not the session, puts factory-escalated
+        # on the issue and moves it to Todo, before the job parks. `claimable`
+        # resumes an escalation only once that label is off again (the
+        # owner's answer), so an escalation never waits without it: a write
+        # Linear does not confirm exits 4 with the job unchanged.
+        if not d.get("linear"):
+            return
+        try:
+            STORE.add_label(d["linear"], ESCALATED_LABEL)
+            STORE.set_state(d["linear"], "Todo")
+        except StoreError as e:
+            die(f"{e}; the job is unchanged ({d.get('phase')}): run `F escalate {job} {kind}` "
+                "again", 4)
+
+    if d.get("phase") == "escalated":
+        # On a parked escalation the call only puts the label and the Todo
+        # state back (the owner took the label off without an answer, or a
+        # resume was refused); the ask time and everything else stay.
+        if escalation_kind(d) != kind:
+            die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
+        flag_issue()
+        print(json.dumps({"id": job, "phase": "escalated", "kind": kind, "flagged": d.get("linear")}))
+        return
     if d.get("phase") not in ACTIVE and d.get("phase") != "pr-open":
         die(f"job is {d.get('phase')}; only an active or pr-open job escalates", 1)
     if d.get("phase") in ACTIVE:
@@ -14500,6 +14622,7 @@ def cmd_escalate(job: str, kind: str) -> None:
             and decision_kind(cited_rules(needed)) == "SENSITIVE"):
         die(f"spec.md's decisions cite {', '.join(cited_rules(needed))}: escalate SENSITIVE, "
             f"not {kind}", 1)
+    flag_issue()
     d.update(phase="escalated", kind=kind, escalated_stage=d["phase"],
              escalated_at=dt.datetime.now().isoformat(timespec="seconds"))
     if not d.get("asked_at"):
@@ -14565,6 +14688,11 @@ def sync_worktree(d: dict) -> str | None:
     return f"worktree moved from {local[:9]} to the PR head {remote[:9]}"
 
 
+# GOO-869 (P0): how often a session may send an escalation back without an
+# owner answer (a plain DEFECT retry) before only the owner can.
+ESCALATED_RESUMES = 2
+
+
 def cmd_reopen(job: str, argv: list[str]) -> None:
     """Send a parked job back: CI or review rework on an open PR (--to build),
     a fresh review of commits pushed to its PR outside the factory (--to
@@ -14617,6 +14745,22 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         die(f"reopen --to {to} needs --note with the reason", 1)
     if note and not Path(note).exists():
         die(f"note file {note} not found")
+    answered = False
+    if ph == "escalated":
+        # GOO-869 (P0): an escalation goes back on the owner's answer, the
+        # answers.md that F answers recorded (`answered`, after the ask). A
+        # resume without one (a DEFECT retried because the label came off
+        # with no reply) is capped: past ESCALATED_RESUMES of them a session's
+        # reopen refuses, and the job waits for the owner.
+        rec = d.get("answered") or {}
+        answered = (bool(note) and Path(note).is_file() and file_sha(Path(note)) == rec.get("sha")
+                    and (epoch(rec.get("at")) or 0) > (epoch(d.get("escalated_at")) or 0))
+        bare = sum(1 for r in d.get("reopens") or []
+                   if r.get("from") == "escalated" and r.get("answered") is False)
+        if not answered and bare >= ESCALATED_RESUMES and not is_owner():
+            die(f"job {job} went back {bare} times after an escalation with no owner answer; it "
+                "waits for the owner: an answer in a comment that starts with \"Owner:\", or a "
+                "reopen from the owner's own terminal", 1)
     rnd, cap = d.get("round", 0), d.get("max_rounds", MAX_ROUNDS)
     # Rules the owner delegated (2026-11-29): the owner's answer on a
     # [needs decision] PR that the factory built on a recommended option, or
@@ -14689,7 +14833,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
             d["port"] = allocate_port(job)
         reopens.append({"from": ph, "to": to,
                         "note": dest.name if (note or to in ("build", "review")) else None,
-                        "at": dt.datetime.now().isoformat(timespec="seconds")})
+                        "at": dt.datetime.now().isoformat(timespec="seconds"),
+                        **({"answered": answered} if ph == "escalated" else {})})
         d["phase"], d["lease"] = to, None
         d["decision"] = None
         stale = ("kind", "escalated_stage", "escalated_at")
@@ -14849,7 +14994,7 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
     falls back to the builder's screenshots/. Any other extra argument is a
     usage error."""
     if extra and extra != ["--verify"]:
-        die("usage: sheets <job>", 2)
+        die("usage: sheets <job> [--verify]", 2)
     if not JOB_ID.fullmatch(job):  # GOO-868: `F sheets ../../x` was a path
         die(f"bad job id {job!r}", 2)
     folder = JOBS / job
@@ -16113,8 +16258,10 @@ def cmd_claimable(issues: list[str]) -> None:
     the orchestrator's job. An issue is free only if no factory job ever
     touched it, no local branch or worktree names it, and no PR mentions it
     (the PR of a job abandoned for a narrow rebuild does not count).
-    An issue whose job is escalated is resumable: it reappears in the backlog
-    only after the owner answered and removed the `factory-escalated` label."""
+    An issue whose job is escalated POLICY or DEFECT is resumable only once
+    the `factory-escalated` label that F escalate put on it is off again (the
+    owner answered, or took it off for a retry): this command reads the label
+    itself (GOO-869), and lists the issue as taken while the label is on."""
     jobs = all_jobs()
     remote = ""
     if READ_ONLY:
@@ -16173,7 +16320,15 @@ def cmd_claimable(issues: list[str]) -> None:
                     res["elsewhere"][iss] = (f"{last['id']} escalated on {last.get('home')}: "
                                              "resume it there")
                 else:
-                    res["resume"][iss] = last["id"]
+                    try:
+                        flagged = ESCALATED_LABEL in STORE.issue_labels(iss)
+                    except StoreError as e:
+                        store_fail(e)
+                    if flagged:
+                        res["taken"][iss] = (f"factory job {last['id']} is escalated ({kind}) and "
+                                             f"waits on the owner: {ESCALATED_LABEL} is on {iss}")
+                    else:
+                        res["resume"][iss] = last["id"]
                 continue
             why = f"factory job {last['id']} is {last.get('phase')}" + (
                 f" ({kind or 'unclassified'}; the human does it)"
@@ -19287,6 +19442,7 @@ def dispatch(a: list) -> None:
         use_repo(repo_of_job(rest[0], pending=True))
     if c == "init": cmd_init(rest)
     elif c == "session" and not rest: print(json.dumps({"session": session_id()}))
+    elif c == "host" and not rest: print(host())
     elif c == "profile": cmd_profile(rest)
     elif c == "show" and rest: cmd_show(rest[0])
     elif c == "adopt" and rest: cmd_adopt(rest[0])
@@ -19347,7 +19503,20 @@ def dispatch(a: list) -> None:
     elif c == "verify-run": cmd_verify_run_entry(rest)
     elif c == "verify-confirm" and len(rest) == 2: cmd_verify_confirm(*rest)
     elif c == "verify-collect" and rest: cmd_verify_collect(rest[0], rest[1:])
-    else: die(f"bad usage: {' '.join(a)}\n{__doc__}")
+    else:
+        # GOO-869: one usage line, not the whole 20 KB text (`--help` prints that).
+        line = usage_line(c)
+        die(f"bad usage: {' '.join(a)}\n" + (f"usage: factory {line}\n" if line else "")
+            + "`factory --help` lists every command")
+
+
+def usage_line(c: str) -> str | None:
+    """The usage text's signature line for command `c`, or None."""
+    for line in (__doc__ or "").split("Commands:\n", 1)[-1].splitlines():
+        m = re.match(r"  (\S.*?)(?= {2,}|$)", line)
+        if m and any(alt.split()[:1] == [c] for alt in m.group(1).split(" | ")):
+            return m.group(1)
+    return None
 
 
 def run() -> None:
