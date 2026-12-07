@@ -33,7 +33,9 @@ def load_module(name: str, path: Path):
 
 
 F = load_module("factory_helper", BIN / os.environ.get("FACTORY_BIN", "factory"))
-REAL_CHECK_COMMIT_TESTS = F.check_commit_tests
+# getattr: ro_driver.py imports this module against the frozen factory.pre-ro,
+# which predates check_commit_tests.
+REAL_CHECK_COMMIT_TESTS = getattr(F, "check_commit_tests", None)
 
 
 class FakeLinear:

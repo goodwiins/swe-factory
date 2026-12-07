@@ -391,21 +391,17 @@ def test_env_blocked_needs_every_red_run_voided():
 
 
 def env_blocking(inner):
-    """Wrap the fake runner: every pytest report gets a bind ::1 blocked
-    outside every test, and its tests become wrong-fail, as the pre-1.3
-    plugin did for urllib3's probe."""
-    def runner(args, timeout, cwd, env=None, on_start=None):
-        res = inner(args, timeout, cwd, env, on_start)
-        out = Path((env or {}).get("FACTORY_VERIFY_OUT") or "/nonexistent")
-        if out.exists() and not any(str(a).endswith("verify_imports.py") for a in args):
-            rep = json.loads(out.read_text())
-            rep["blocked"] = [{"test": None, "when": None, "kind": "bind", "host": "::1", "port": 0,
-                               "thread": "main", "in_repro": False}]
-            for row in rep["tests"].values():
-                row.update(status="wrong-fail", why="network call blocked outside a test: bind ::1")
-            out.write_text(json.dumps(rep))
-        return res
-    return runner
+    """Make the fake runner's every pytest report get a bind ::1 blocked
+    outside every test, and its tests wrong-fail, as the pre-1.3 plugin did
+    for urllib3's probe. (GOO-863: the report goes to the helper's pipe, so
+    it is changed before it is written, not rewritten after.)"""
+    def hook(rep):
+        rep["blocked"] = [{"test": None, "when": None, "kind": "bind", "host": "::1", "port": 0,
+                           "thread": "main", "in_repro": False}]
+        for row in rep["tests"].values():
+            row.update(status="wrong-fail", why="network call blocked outside a test: bind ::1")
+    inner.report_hook = hook
+    return inner
 
 
 def test_round_collect_env_blocked_is_final_with_no_retry(vt, capsys, monkeypatch):
