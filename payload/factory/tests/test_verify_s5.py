@@ -1,5 +1,5 @@
 """Verifier v1, build step 5: the fix-only control, the mutants on every
-PASS (reported; VERIFY_MUTANT_GATE stays False), the similarity line, the
+PASS (VERIFY_MUTANT_GATE on since GOO-863), the similarity line, the
 backtest (`verify-env <job> backtest`, `verify-collect <job> backtest`),
 `F stats` and `F doctor` (VERIFIER-SPEC.md sections 4.6, 6.3, 6.7, 8.1,
 8.2 and 8.4).
@@ -349,12 +349,14 @@ def test_fix_only_still_refuses_a_link_on_the_way_of_a_base_only_file(vjobs, tmp
 def test_mutant_control_reports_killed_and_gates_only_when_switched_on(v5, capsys, monkeypatch):
     """9.1 test 43: up to three one-line mutants of the fix, each one run of
     the frozen reproduction on the head; killed when a flipped test stops
-    passing. Reported k/n; with VERIFY_MUTANT_GATE False it never decides."""
+    passing. Reported k/n; with VERIFY_MUTANT_GATE False it never decides.
+    GOO-863: the gate is on, so a PASS with no killed mutant is INCONCLUSIVE."""
     cands = F.verify_mutants(JID, "pytest", v5.base, v5.head)
     assert {c["file"] for c in cands} == {"backend/calc.py"} and len(cands) == 3
     assert cands == F.verify_mutants(JID, "pytest", v5.base, v5.head)   # a fixed order
     assert {c["file"] for c in F.verify_mutants(JID, "vitest", v5.base, v5.head)} == {"frontend/src/flag.ts"}
     red_and_flip(v5, capsys)
+    v5.runner.mutant = None   # only the hook below kills one
     stale = []
 
     def when(c):
@@ -380,14 +382,16 @@ def test_mutant_control_reports_killed_and_gates_only_when_switched_on(v5, capsy
     text = (v5.jobs / JID / "round-1" / "shadow-verify.md").read_text()
     assert "Mutants: killed 1 of 3\n" in text
     assert any(l.startswith("- `backend/calc.py:2` `") and "killed (" in l for l in text.splitlines())
-    # The gate: off, a PASS with no mutant killed stays a PASS; on, it is
-    # INCONCLUSIVE no-mutant-killed; none possible never gates.
+    # The gate (on since GOO-863): a PASS needs a killed mutant, so none
+    # killed is INCONCLUSIVE no-mutant-killed; switched off, it stays a
+    # PASS; none possible never gates.
     rec["confirm"]["controls"].update(mutants_killed=0, mutants="killed 0 of 3")
-    assert F.verify_verdict(rec)["verdict"] == "PASS"
-    assert F.VERIFY_MUTANT_GATE is False and F.VERIFY_COMMITTED_FLIP is False
-    monkeypatch.setattr(F, "VERIFY_MUTANT_GATE", True)
+    assert F.VERIFY_MUTANT_GATE is True and F.VERIFY_COMMITTED_FLIP is False
     v = F.verify_verdict(rec)
     assert (v["verdict"], v["why"], v["row"]) == ("INCONCLUSIVE", "no-mutant-killed", 7)
+    monkeypatch.setattr(F, "VERIFY_MUTANT_GATE", False)
+    assert F.verify_verdict(rec)["verdict"] == "PASS"
+    monkeypatch.setattr(F, "VERIFY_MUTANT_GATE", True)
     rec["confirm"]["controls"].update(mutants_killed=1)
     assert F.verify_verdict(rec)["verdict"] == "PASS"
     rec["confirm"]["controls"].update(mutants_killed=0, mutant_candidates=0, mutants="none possible")
@@ -417,12 +421,70 @@ def test_mutants_skip_a_line_that_does_not_match_and_need_a_flip(v5, capsys, mon
     assert v5.runner.calls == []
 
 
+def test_mutant_outcome_counts_only_an_assertion_as_a_kill():
+    """GOO-863 (3): a mutant whose run timed out, crashed or gave no result
+    was read as killed (control_failure's "no result" is not None). Only a
+    flipped test that fails by assertion kills a mutant now."""
+    flips = ["backend/tests/unit/test_verify_calc.py::test_add"]
+    t = flips[0]
+
+    def res(status, invalid=None):
+        return {"exit": 1, "invalid": invalid, "tests": {t: {"status": status, "why": "w", "line": "l"}}}
+    assert F.mutant_outcome(res("assert-fail"), flips).startswith("killed (assert-fail: test_add")
+    assert F.mutant_outcome(res("pass"), flips) == "survived"
+    for got in (None, res("wrong-fail"), res("pass", invalid="timeout: the helper stopped the run"),
+                {"exit": None, "invalid": "no readable report (a crash or a kill)", "tests": {}}):
+        out = F.mutant_outcome(got, flips)
+        assert out.startswith("not killed ("), (got, out)
+
+
+def test_a_mutant_that_times_out_or_crashes_is_not_killed(v5, capsys, monkeypatch):
+    """GOO-863 (3), through verify-confirm: every mutant run times out or
+    crashes; none is killed, and with the gate on (now the default) the
+    result is INCONCLUSIVE no-mutant-killed, not a PASS."""
+    red_and_flip(v5, capsys)
+    v5.runner.mutant = None
+    steps = iter(["timeout", "wrong-fail", "timeout"])
+
+    def hook(c):
+        if c["side"] == "head" and head_calc(c) != CALC_HEAD:
+            v5.runner.plan["head"].insert(0, next(steps))
+    v5.runner.hook = hook
+    rec, out = confirm_and_collect(v5, capsys, last_attempt=True)
+    ctl = rec["confirm"]["controls"]
+    assert ctl["mutants"] == "killed 0 of 3" and ctl["mutants_killed"] == 0, ctl
+    assert all(r["result"].startswith("not killed (") for r in ctl["mutant_rows"]), ctl["mutant_rows"]
+    assert F.VERIFY_MUTANT_GATE is True
+    assert out.startswith("VERIFY: INCONCLUSIVE (shadow, no-mutant-killed"), out
+
+
+def test_controls_not_run_for_time_are_inconclusive(v5, capsys, monkeypatch):
+    """GOO-863 (3): a fix-only tree or mutants not run for time leave the
+    result unproven: INCONCLUSIVE controls-not-run, not a PASS."""
+    red_and_flip(v5, capsys)
+    rec = rec_of("1")
+    red, green = F.agent_counted(rec)
+    rec["confirm"] = {"results": {"base": list(red), "head": list(green)},
+                      "committed": {"files": ["backend/tests/unit/test_calc.py"], "rows": {}},
+                      "controls": {"fix_only": "not run: time", "mutants": "killed 1 of 1",
+                                   "mutants_killed": 1, "mutants_total": 1, "mutant_candidates": 3}}
+    v = F.verify_verdict(rec)
+    assert (v["verdict"], v["why"], v["row"]) == ("INCONCLUSIVE", "controls-not-run", 7), v
+    rec["confirm"]["controls"].update(fix_only="passes", mutants="not run: time", mutants_killed=0,
+                                      mutants_total=0)
+    v = F.verify_verdict(rec)
+    assert (v["verdict"], v["why"]) == ("INCONCLUSIVE", "controls-not-run"), v
+    rec["confirm"]["controls"].update(mutants="killed 1 of 3", mutants_killed=1, mutants_total=3)
+    assert F.verify_verdict(rec)["verdict"] == "PASS"
+
+
 # ------------------------------------------------------ the wall (44) --
 
 def test_controls_are_dropped_first_at_the_confirm_wall(v5, capsys, monkeypatch):
     """9.1 test 44: the committed tests run, then time runs short: the
-    fix-only tree and every mutant are `not run: time`; the result still
-    stands (PASS). With less time the committed tests go too."""
+    fix-only tree and every mutant are `not run: time`. GOO-863 (3): the
+    result is then INCONCLUSIVE controls-not-run, no longer a PASS. With
+    less time the committed tests go too."""
     skew = {"s": 0.0}
     real = F.control_fits
     monkeypatch.setattr(F, "control_fits", lambda wall, need: real(wall - skew["s"], need))
@@ -433,13 +495,13 @@ def test_controls_are_dropped_first_at_the_confirm_wall(v5, capsys, monkeypatch)
     v5.runner.hook = hook
     monkeypatch.setattr(F, "VERIFY_CONFIRM_WALL", 2 * F.control_worst("pytest") + F.VERIFY_CONTROL_RESERVE + 40)
     red_and_flip(v5, capsys)
-    rec, out = confirm_and_collect(v5, capsys)
+    rec, out = confirm_and_collect(v5, capsys, last_attempt=True)
     conf = rec["confirm"]
     assert conf["committed"]["note"] is None and conf["committed"]["rows"]
     assert conf["controls"]["fix_only"] == "not run: time"
     assert conf["controls"]["mutants"] == "not run: time"
     assert [r["result"] for r in conf["controls"]["mutant_rows"]] == ["not run: time"] * 3
-    assert out.startswith("VERIFY: PASS (shadow, flip"), out
+    assert out.startswith("VERIFY: INCONCLUSIVE (shadow, controls-not-run"), out
 
 
 def test_less_time_drops_the_committed_tests_and_every_control(v5, capsys, monkeypatch):
@@ -525,7 +587,8 @@ def test_backtest_runs_without_worktree_and_venv_and_writes_no_state(v5, capsys,
         JID, v5.head, v5.base, "pytest", "PASS", "flip")
     assert (r["tokens"], r["agent_secs"], r["expect"], r["match"], r["claimed"]) == (900, 60, "PASS", True, "PASS")
     assert r["owner_verdict"] is None and r["owner_note"] is None
-    assert r["controls"]["mutants"] == "killed 0 of 3" and r["controls"]["fix_only"] == "passes"
+    # The fake runner fails the reproduction on every mutant (GOO-863: the gate needs a kill).
+    assert r["controls"]["mutants"] == "killed 3 of 3" and r["controls"]["fix_only"] == "passes"
     review = F.VERIFY_BACKTEST.parent / r["review"]
     assert review.parent.parent == F.backtest_dir()
     text = review.read_text()
