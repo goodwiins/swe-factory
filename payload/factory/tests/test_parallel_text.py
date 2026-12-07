@@ -104,7 +104,7 @@ def test_skill_text_contract():
         assert row in s2b, row
     res = part(sf, "### Resuming a job", "## Autonomous mode")
     assert "`F wake <id>`: exit 0 with `\"respec\": false`" in res
-    assert "exit 4 (parallel mode `on`: a holder still blocks it)" in res
+    assert "exit 7 (parallel mode `on`: a holder still blocks it)" in res
     assert "Before you resume a job that is already active, run `F claim <id>`" in res
     auto = part(sf, "## Autonomous mode", "## Job inventory and health")
     assert "`F active [--slot K]`" in auto and "`F slot [--slot K]`" in auto
@@ -436,16 +436,17 @@ def test_init_request_text_avoids_the_names_gh_guard_refuses(tmp_path):
     assert run_gh_guard(tmp_path, cmd.format("read owner chat and the Claude transcripts folder")) == ""
 
 
-def test_autonomous_wake_exit_4_has_two_meanings():
-    """Step 2b: `F wake` exit 4 with `"woke": false` on stdout is a holder still blocking the job (go
-    on); an exit 4 without that JSON is the store being down (as in step 1)."""
+def test_autonomous_wake_exit_7_is_a_holder_and_4_is_linear():
+    """Step 2b: `F wake` exit 7 (with `"woke": false` on stdout) is a holder still blocking the job (go
+    on); exit 4 is only the store being down (as in step 1). GOO-867 (12): both were exit 4."""
     step = bounded(skill("swe-factory"), "**2b. Room for a job.**", "3. **Find candidates.**")
     wake = bounded(step, "Else run `F wake <first id>`", "exit 0 otherwise: go on")
-    assert ('exit 4 with `"woke": false` on stdout (a holder still blocks it, so the slot\'s list was '
+    assert ('exit 7 with `"woke": false` on stdout (a holder still blocks it, so the slot\'s list was '
             "stale): go on without waking it; never set a hold for this.") in wake
-    assert "exit 4 without that JSON (Linear down), or 6: as in step 1." in wake
-    assert "exit 4 or 6: as in step 1" not in wake
+    assert "exit 4 (Linear down) or 6: as in step 1." in wake
+    assert "exit 4 with" not in wake and "exit 4 or 6: as in step 1" not in wake
     assert "exit 4 or 6: as in step 1" in step.split("Else run `F wake <first id>`", 1)[0]
+    assert "{still[0]['unblock']}\", 7)" in (BIN / "factory").read_text()
     assert '"woke": False, "blocked_by": still' in (BIN / "factory").read_text()
 
 
