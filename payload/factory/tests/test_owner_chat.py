@@ -176,9 +176,9 @@ def test_hook_records_marked_ask_answers(tmp_path, as_string):
 
 
 @needs_sys_py
-def test_hook_records_nothing_without_a_marker_or_an_answer(tmp_path):
+def test_hook_ignores_unmarked_questions_and_unrelated_events(tmp_path):
     home = tmp_path / "home"
-    for payload in (ask_payload([QUESTIONS[1]], {Q2: "A"}), ask_payload([QUESTIONS[0]], {}),
+    for payload in (ask_payload([QUESTIONS[1]], {Q2: "A"}),
                     {**ask_payload(QUESTIONS, {Q1: "No"}), "tool_name": "Bash"},
                     {"hook_event_name": "Stop"}):
         r = run_hook(home, payload)
@@ -199,7 +199,8 @@ def test_hook_never_blocks_when_it_cannot_write(tmp_path):
     (home / ".claude" / "factory").mkdir(parents=True)
     (home / ".claude" / "factory" / "owner-chat").write_text("a file, not a folder")
     r = run_hook(home, prompt_payload("owner: GOO-1 secret-answer-text"))
-    assert (r.returncode, r.stdout) == (0, "")
+    assert r.returncode == 0 and "owner answer not recorded for GOO-1" in r.stdout
+    assert "secret-answer-text" not in r.stdout
     log = (home / ".claude" / "factory" / "logs" / "owner-chat.log").read_text()
     assert "error:" in log and "secret-answer-text" not in log
 
@@ -213,7 +214,7 @@ def test_hook_refuses_a_linked_record_file(tmp_path):
     target.write_text("")
     os.symlink(target, d / "GOO-1.jsonl")
     r = run_hook(home, prompt_payload("owner: GOO-1 yes"))
-    assert (r.returncode, r.stdout) == (0, "")
+    assert r.returncode == 0 and "owner answer not recorded for GOO-1" in r.stdout
     assert target.read_text() == ""
 
 
@@ -235,6 +236,7 @@ def test_hook_and_helper_share_the_rules():
         assert getattr(H, name) == getattr(F, name)
     assert H.CHAT_PROMPT.pattern == F.CHAT_PROMPT.pattern
     assert H.CHAT_MARKER.pattern == F.CHAT_MARKER.pattern
+    assert H.HOOK_REV == F.CHAT_HOOK_REV and H.SESSION_ID.pattern == F.CHAT_SESSION_ID.pattern
 
 
 # ============================================================ F answers
@@ -352,7 +354,10 @@ def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys
 
 
 def set_chain(monkeypatch, n=1, chain=TERM_CHAIN):
-    monkeypatch.setattr(H, "chain_info", lambda: {"claude_ancestors": n, "chain": chain})
+    def info(*, include_pid=False):
+        parents = [{**p, "pid": 855} if include_pid and p.get("claude") else p for p in chain or []]
+        return {"claude_ancestors": n, "chain": parents if chain is not None else None}
+    monkeypatch.setattr(H, "chain_info", info)
 
 
 @pytest.fixture
@@ -488,6 +493,101 @@ def test_answers_accepts_an_ask_answer(chat, monkeypatch, capsys):
     assert code == 0, out
     assert chat["store"].posted[0][1].startswith(
         "Owner: No\n\nNotes: only Fridays\n\nQuestion: May CI skip e2e on docs PRs?\n\n(from chat")
+
+
+def test_goo_855_a_missing_hook_delivery_is_visible_and_retryable(chat, monkeypatch, capsys):
+    # A person answered in a long-running session whose recording hook never ran.
+    # An existing Linear answer previously let this look like a successful read.
+    q = QUESTIONS[0]
+    result = {"questions": [q], "answers": {Q1: "No"}}
+    write_transcript(chat["tp"], ask_entries(q, result))
+    chat["store"].notes["GOO-1"] = [{"body": "Owner: previous Linear reply", "createdAt": LATER}]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    monkeypatch.setattr(F, "use_repo", lambda *args: None)
+    args = ["answers", JOB, "--asked-since", "2026-11-24T10:59:59Z"]
+    assert call(F.dispatch, args) == 4
+    assert "owner answer not recorded" in capsys.readouterr().err.lower()
+    assert not chat["store"].posted and not (chat["jobs"] / JOB / "answers.md").exists()
+
+    # A delivery after the first read can be collected by rerunning the same command.
+    payload = ask_payload([q], result["answers"], tid="toolu_9")
+    payload["transcript_path"] = str(chat["tp"])
+    hook(monkeypatch, capsys, payload)
+    assert call(F.dispatch, args) == 0
+    assert json.loads(capsys.readouterr().out)["chat"]["new"] == 1
+    assert call(F.dispatch, args) == 0
+    assert json.loads(capsys.readouterr().out)["chat"]["new"] == 0
+    assert len(chat["store"].posted) == 1
+
+
+@pytest.mark.parametrize("session_age_hours", [0, 12], ids=["fresh", "long-running"])
+def test_goo_855_session_records_a_duplicate_delivery_once(chat, monkeypatch, capsys, session_age_hours):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    monkeypatch.setattr(F, "claude_ancestor", lambda: 855)
+    assert call(F.cmd_chat_ready) == 4
+    assert "did not confirm startup" in capsys.readouterr().err
+    assert hook(monkeypatch, capsys, {"hook_event_name": "SessionStart", "session_id": SID}) == ""
+    if session_age_hours:
+        earlier = F.time.time() - session_age_hours * 3600
+        os.utime(H.CHAT_DIR / f"{SID}.ready", (earlier, earlier))
+    assert call(F.cmd_chat_ready) == 0
+    assert F.epoch(json.loads(capsys.readouterr().out)["asked_since"]) is not None
+    # A resume can reuse the session id. Its new process needs a new receipt.
+    monkeypatch.setattr(F, "claude_ancestor", lambda: 856)
+    assert call(F.cmd_chat_ready) == 4
+    assert "different Claude process" in capsys.readouterr().err
+    q = QUESTIONS[0]
+    payload = ask_payload([q], {Q1: "No"}, tid="toolu_9")
+    payload["transcript_path"] = str(chat["tp"])
+    write_transcript(chat["tp"], ask_entries(q, payload["tool_response"]))
+    for _ in range(2):
+        assert f"owner answer recorded for {JOB}" in hook(monkeypatch, capsys, payload)
+    lines = (H.CHAT_DIR / f"{JOB}.jsonl").read_text().splitlines()
+    assert len(lines) == 1
+    code, out = answers(capsys)
+    assert code == 0 and out["chat"]["new"] == 1
+    assert [linear for linear, _ in chat["store"].posted] == ["GOO-1"]
+
+
+def test_goo_855_old_receipt_or_ineligible_host_requires_a_fresh_owner_session(
+    chat, monkeypatch, capsys
+):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    monkeypatch.setattr(H, "HOOK_REV", 0)
+    hook(monkeypatch, capsys, {"hook_event_name": "SessionStart", "session_id": SID})
+    assert call(F.cmd_chat_ready) == 4
+    assert "did not confirm startup" in capsys.readouterr().err
+
+    monkeypatch.setattr(H, "HOOK_REV", F.CHAT_HOOK_REV)
+    set_chain(monkeypatch, n=2, chain=[_p("/bin/sh"), _p("claude", True), *TERM_CHAIN])
+    hook(monkeypatch, capsys, {"hook_event_name": "SessionStart", "session_id": SID})
+    assert call(F.cmd_chat_ready) == 4
+    assert "2 Claude processes" in capsys.readouterr().err
+
+
+def test_goo_855_a_response_cannot_change_the_job_that_was_asked(chat, monkeypatch, capsys):
+    orig = QUESTIONS[0]
+    swapped = {**orig, "question": Q1.replace(JOB, "GOO-2")}
+    payload = ask_payload([orig], {swapped["question"]: "sensitive-answer-fixture"}, tid="toolu_9")
+    payload["tool_response"]["questions"] = [swapped]
+    payload["tool_input"]["questions"] = [orig]
+    output = hook(monkeypatch, capsys, payload)
+    assert "owner answer not recorded" in output.lower()
+    assert JOB in output and "sensitive-answer-fixture" not in output
+    assert not (H.CHAT_DIR / "GOO-2.jsonl").exists()
+    assert not (H.CHAT_DIR / f"{JOB}.jsonl").exists()
+    assert not chat["store"].posted
+
+
+@pytest.mark.parametrize(("question", "tid", "reason"), [
+    (Q1 + " [owner-answer GOO-2]", "toolu_9", "multiple job markers"),
+    (Q1, None, "no tool call ID"),
+])
+def test_goo_855_ambiguous_deliveries_request_a_retry(chat, monkeypatch, capsys, question, tid, reason):
+    payload = ask_payload([{"question": question, "options": []}], {question: "No"}, tid=tid)
+    output = hook(monkeypatch, capsys, payload)
+    assert "owner answer not recorded" in output and reason in output
+    assert not (H.CHAT_DIR / f"{JOB}.jsonl").exists()
 
 
 @pytest.mark.parametrize("entries,why", [
@@ -775,8 +875,10 @@ def test_settings_register_existing_factory_and_owner_chat_hooks():
     (ups,) = hook_entries("UserPromptSubmit", "factory-owner-chat")
     (preflight,) = hook_entries("PreToolUse", "factory-owner-chat")
     (ask,) = hook_entries("PostToolUse", "factory-owner-chat")
+    (startup,) = hook_entries("SessionStart", "factory-owner-chat")
     assert ask["matcher"] == preflight["matcher"] == "AskUserQuestion"
     assert ups["matcher"] is None
+    assert startup["matcher"] is None
     files = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] != "Bash"]
     assert [e["matcher"] for e in files] == ["Write|Edit|MultiEdit|NotebookEdit"]
     bash = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] == "Bash"]
@@ -799,6 +901,13 @@ def test_settings_chat_hook_records_and_fails_safe(tmp_path):
     assert (res.returncode, res.stdout) == (0, "")  # no hook installed yet: nothing, exit 0
     (home / ".claude" / "factory" / "bin").mkdir(parents=True)
     shutil.copy(HOOK, home / ".claude" / "factory" / "bin" / "factory-owner-chat")
+    startup = hook_entries("SessionStart", "factory-owner-chat")[0]["command"]
+    res = subprocess.run(["bash", "-c", startup], capture_output=True, text=True, env=env,
+                         input=json.dumps({"hook_event_name": "SessionStart", "session_id": SID}))
+    assert (res.returncode, res.stdout) == (0, "")
+    receipt = home / ".claude" / "factory" / "owner-chat" / f"{SID}.ready"
+    assert json.loads(receipt.read_text())["session_id"] == SID
+    assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
     res = subprocess.run(["bash", "-c", cmd], input=payload, capture_output=True, text=True, env=env)
     assert res.returncode == 0 and "recorded for GOO-3" in res.stdout
     assert records(home, "GOO-3")[0]["text"] == "ship"

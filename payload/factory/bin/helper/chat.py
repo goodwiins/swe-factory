@@ -37,6 +37,9 @@ from pathlib import Path
 # the residual risk policy.md states).
 CLAUDE_PROJECTS = HOME / ".claude" / "projects"
 OWNER_CHAT_NAME = "owner-chat"
+CHAT_HOOK_REV = 1  # matched by HOOK_REV in bin/factory-owner-chat
+CHAT_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
+CHAT_RETRY = "Retry from a fresh owner session or answer on the job's Linear issue."
 ESCALATED_LABEL = "factory-escalated"
 CHAT_ID = r"(?:\d{4}-\d{2}-\d{2}-[a-z0-9](?:[a-z0-9-]{0,100}[a-z0-9])?|goo-\d{1,7})"
 CHAT_PROMPT = re.compile(r"[ \t]*owner[ \t]*:[ \t]*(" + CHAT_ID + r")(?![a-z0-9-])[ \t]*(.*)",
@@ -1401,7 +1404,29 @@ def cmd_chat_pending() -> None:
         sys.exit(1)
 
 
-def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = False) -> None:
+def cmd_chat_ready() -> None:
+    """Check the startup receipt and apply the same host policy as collection."""
+    sid = session_id()
+    if not sid or not CHAT_SESSION_ID.fullmatch(sid):
+        die(f"No Claude session for owner-chat. {CHAT_RETRY}", 4)
+    try:
+        receipt = json.loads(chat_read(f"{sid}.ready") or "null")
+    except (ChatStoreError, ValueError):
+        die(f"This session's owner-chat startup receipt could not be read. {CHAT_RETRY}", 4)
+    if (not isinstance(receipt, dict) or receipt.get("session_id") != sid
+            or receipt.get("revision") != CHAT_HOOK_REV):
+        die(f"The current owner-chat hook did not confirm startup for this session. {CHAT_RETRY}", 4)
+    _, why = chat_host(receipt)
+    if why:
+        die(f"This session cannot record an owner answer: {why}. {CHAT_RETRY}", 4)
+    hook_pid = next((p.get("pid") for p in receipt["chain"] if p.get("claude")), None)
+    if type(hook_pid) is not int or hook_pid != claude_ancestor():
+        die(f"The owner-chat startup receipt is from a different Claude process. {CHAT_RETRY}", 4)
+    print(json.dumps({"asked_since": dt.datetime.now(dt.timezone.utc).isoformat()}))
+
+
+def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = False,
+                asked_since: str | None = None) -> None:
     """Collect the owner's answers to the job's question, deterministically.
     `posted` (GOO-827, F resolve): `Owner:` comment bodies this process just
     posted to the job's Linear issue, kept when Linear does not list them yet.
@@ -1413,7 +1438,13 @@ def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = Fa
     <folder>/answers.md. Exit 0: answers found. 1: none. 4: Linear or GitHub
     failing. 2: usage, or no question on record. 5: answers.md was written,
     but a concurrent write kept the `answered` record of a job built on a
-    rule the owner delegated: run it again before any reopen."""
+    rule the owner delegated: run it again before any reopen.
+    `asked_since` (GOO-855, from `F chat-ready`): only a dialog answer this
+    session recorded after that time counts; none is exit 4, not success."""
+    sid = session_id() if asked_since is not None else None
+    since = epoch(asked_since)
+    if asked_since is not None and (not sid or not CHAT_SESSION_ID.fullmatch(sid) or since is None):
+        die("answers --asked-since needs the asking Claude session and the timestamp from chat-ready")
     d = load(job)
     asked_s = d.get("escalated_at") or d.get("asked_at")
     # Jobs parked before asked_at existed: count from the PR's creation, else
@@ -1448,6 +1479,16 @@ def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = Fa
             store_fail(e)
     with chat_lock(d):
         chat = chat_answers(d, asked, others)
+        if since is not None:
+            chat["accepted"] = [a for a in chat["accepted"]
+                                if a["rec"].get("source") == "ask" and a["rec"].get("session_id") == sid
+                                and a["t"] >= since]
+            if not chat["accepted"] or not d.get("linear"):
+                why = chat["rejected"][-1]["why"] if chat["rejected"] else "no matching dialog answer"
+                if not d.get("linear"):
+                    why = "the job has no Linear issue"
+                die(f"Owner answer not recorded for {job} in this session ({why}). "
+                    f"Retry this command after delivery or use the job's Linear issue.", 4)
         sent = (chat_post(d, chat, keep_label=keep_label) if chat["accepted"]
                 else {"posted": [], "label_removed": False})
     if chat["accepted"] or chat["rejected"]:

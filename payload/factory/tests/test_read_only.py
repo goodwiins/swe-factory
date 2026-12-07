@@ -52,7 +52,7 @@ RO_CMDS = [
     ["evidence", "41"], ["gc"], ["claimable", "GOO-1", "GOO-3", "GOO-4", "GOO-9"],
 ]
 # fix round 2: new read commands (not in the differential: factory.pre-ro lacks them)
-RO_NEW = [["chat-pending"], ["ask-marker", J4], ["growth", J1]]  # ask-marker: fix round 4
+RO_NEW = [["chat-pending"], ["chat-ready"], ["ask-marker", J4], ["growth", J1]]  # ask-marker: fix round 4
 # GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
 RO_NEW += [["list", "--json"], ["constants"]]
 REFUSED = [
