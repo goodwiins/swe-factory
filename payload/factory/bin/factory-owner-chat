@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit and PostToolUse (AskUserQuestion) hook: record the owner's
-answers to a factory question given in chat (GAPS G4; the owner chose "chat
-hook, no tap" on 2026-11-26: fully automatic, weaker than a Linear comment).
+"""Hooks for owner answers to factory questions given in chat (GAPS G4;
+the owner chose "chat hook, no tap" on 2026-11-26).
 
+- PreToolUse AskUserQuestion: check the process ancestry before presenting
+  a marked owner question. Redirect nested sessions to an owner-started
+  Claude Code session or to Linear.
 - UserPromptSubmit: a prompt whose first line is `owner:` (any case), then a
   job id (2026-11-26-some-slug) or a Linear id (GOO-123), then the answer
   (the rest of that line and every later line) is recorded. Anything else is
@@ -29,12 +31,13 @@ notes when there are notes). `F answers <job>` accepts a record
 only when that session transcript holds the entry the harness wrote, posts
 it once to Linear as an `Owner:` comment and marks it used.
 
-The hook never blocks, prints nothing but a short additionalContext line on
-success ("owner answer recorded for <id>", then the step that posts it:
+The recording hooks print a short additionalContext line on success
+("owner answer recorded for <id>", then the step that posts it:
 `F chat-pending` lists the waiting jobs, `F answers <job>` posts; fix round
-2), never prints an answer, makes no
-network call and exits 0 even on error (logged by type to
-logs/owner-chat.log). Runs under /usr/bin/python3 (3.9) with -I.
+2). The preflight can deny a dialog before the user sees it. All events
+make no network call, keep answer text out of their output and exit 0 even
+on error (logged by type to logs/owner-chat.log). Runs under
+/usr/bin/python3 (3.9) with -I.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import stat
 import sys
 import time
@@ -254,6 +258,47 @@ def as_dict(v) -> dict:
     return v if isinstance(v, dict) else {}
 
 
+def preflight_owner_question(data: dict) -> None:
+    """Block marked dialogs when the hook cannot establish single-session ancestry."""
+    if data.get("tool_name") != "AskUserQuestion":
+        return
+    questions = as_dict(data.get("tool_input")).get("questions")
+    if not isinstance(questions, list):
+        return
+    for question in questions:
+        text = question.get("question") if isinstance(question, dict) else None
+        if isinstance(text, str) and CHAT_MARKER.search(text):
+            break
+    else:
+        return
+
+    count, chain = process_chain()
+    if count == 1 and chain:
+        # Use the same host policy as F answers. One Claude process can also
+        # be an unattended session started by another application.
+        try:
+            check_host = runpy.run_path(str(Path(__file__).with_name("factory")))["chat_host"]
+            _, reason = check_host({"chain": chain})
+        except (OSError, KeyError, ImportError, SyntaxError):
+            reason = "The hook could not load the factory host check."
+        if reason is None:
+            return
+    elif count is not None and count > 1:
+        reason = f"This session is nested ({count} Claude Code processes above the hook)."
+    else:
+        reason = "The hook could not verify a single Claude Code session in the process chain."
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            f"{reason} End the owner-question queue in this session. Give the owner the "
+            "Linear issue links. They can add an `Owner:` comment and remove the "
+            "`factory-escalated` label, or start Claude Code directly and run "
+            "`/swe-factory answers`."
+        ),
+    }}))
+
+
 def prompt_records(data: dict) -> list[dict]:
     prompt = data.get("prompt")
     got = parse_prompt(prompt)
@@ -332,6 +377,9 @@ def main() -> int:
         if not isinstance(data, dict):
             return 0
         event = data.get("hook_event_name")
+        if event == "PreToolUse":
+            preflight_owner_question(data)
+            return 0
         if event == "UserPromptSubmit":
             recs = prompt_records(data)
         elif event == "PostToolUse":
