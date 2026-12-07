@@ -9,7 +9,9 @@ test. A failed test is `assert-fail` only when all of these hold:
     raised);
 (b) the innermost traceback frame outside pytest, pluggy and unittest.mock is
     in a reproduction file (FACTORY_VERIFY_TARGETS): an assert in production
-    code or in a library (respx "not mocked") is not the reproduction's;
+    code or in a library (respx "not mocked") is not the reproduction's.
+    For this rule the frames of unittest's case.py are skipped too
+    (GOO-863): a TestCase assert method raises there;
 (c) its exception chain (`__cause__` and `__context__`, every link) holds no
     ImportError or NameError, and no AttributeError or TypeError whose
     innermost frame outside pytest, pluggy and unittest.mock is in a
@@ -98,8 +100,23 @@ A run the helper kills writes no report. `<FACTORY_VERIFY_OUT>.partial` then
 names the test that was running; the helper treats a missing report as
 `wrong-fail` (timeout) and may quote the partial file as evidence.
 
+GOO-863 (report forgery): the report file sat in a folder the test process
+may write, so a test could rewrite it (an atexit hook after the session).
+Under the helper the report goes instead to FACTORY_VERIFY_REPORT_FD, the
+write end of a pipe the helper holds, with FACTORY_VERIFY_NONCE in it. The
+plugin reads both variables when it loads, before any conftest or test
+module, and takes them out of os.environ. The helper reads exactly one
+JSON document from the pipe and refuses one without its nonce, so a test
+that writes there too voids the run instead of changing it. Without the
+pipe (the plugin's own tests) the report goes to FACTORY_VERIFY_OUT as
+before. Test code that reaches into this module's state stays a known
+limit (the lint refuses it).
+
 Environment:
-  FACTORY_VERIFY_OUT      report path (no report when unset)
+  FACTORY_VERIFY_OUT      report path (no report when unset and no pipe);
+                          the .partial file is always written beside it
+  FACTORY_VERIFY_REPORT_FD  the helper's report pipe (optional; GOO-863)
+  FACTORY_VERIFY_NONCE    the nonce the report on the pipe carries
   FACTORY_VERIFY_TARGETS  reproduction files, os.pathsep-separated; absolute,
                           or relative to FACTORY_VERIFY_TREE
   FACTORY_VERIFY_TREE     the side's worktree root (default: the cwd)
@@ -126,9 +143,25 @@ import pytest
 PLUGIN_VERSION = 6  # prototype 3 was the stage 0 plugin; 5 = fix round 1 (s2 fix round 2 kept 5: see its log); 6 = spec 1.3 (probes)
 
 QUIET = ("/_pytest/", "/pluggy/", "/unittest/mock.py")
+# Rule (b) only (GOO-863): unittest's assert methods raise from case.py.
+ORIGIN_QUIET = QUIET + ("/unittest/case.py",)
 LOOPBACK_NAMES = ("localhost", "localhost.", "ip6-localhost", "ip6-loopback")
 
 OUT = os.environ.get("FACTORY_VERIFY_OUT") or None
+
+
+def _report_channel():
+    """(fd, nonce) of the helper's report pipe, or (None, None). Read once
+    at load and taken out of the environment (GOO-863): the code under test
+    never finds them in os.environ."""
+    raw = os.environ.pop("FACTORY_VERIFY_REPORT_FD", None)
+    nonce = os.environ.pop("FACTORY_VERIFY_NONCE", None)
+    if raw is None or not raw.strip().isdigit():
+        return None, None
+    return int(raw), nonce or ""
+
+
+REPORT_FD, REPORT_NONCE = _report_channel()
 HERE = os.path.realpath(os.environ.get("FACTORY_VERIFY_TREE") or os.getcwd())
 FOREIGN = (os.path.realpath(os.environ["FACTORY_VERIFY_FOREIGN"])
            if os.environ.get("FACTORY_VERIFY_FOREIGN") else None)
@@ -592,7 +625,7 @@ def origin_frame(excinfo):
     frames = []
     for entry in excinfo.traceback:
         p = str(entry.path)
-        if not _quiet(p):
+        if not any(q in p for q in ORIGIN_QUIET):
             frames.append(os.path.realpath(p))
     return frames[-1] if frames else None
 
@@ -659,6 +692,22 @@ def _write_json(path: str, data) -> None:
     with open(tmp, "w") as fh:
         json.dump(data, fh, indent=1)
     os.replace(tmp, path)
+
+
+def _write_pipe(fd: int, data) -> None:
+    """The whole report on the helper's pipe, then the pipe closed. A write
+    that fails (the code under test closed the fd) leaves the helper no
+    report, which it reads as no result."""
+    buf = json.dumps(data).encode()
+    try:
+        while buf:
+            buf = buf[os.write(fd, buf):]
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 
 
 # ----------------------------------------------------------------------- hooks
@@ -784,7 +833,7 @@ def pytest_sessionfinish(session, exitstatus):
     # built, and the rows must agree with the blocked list they are shown with.
     blocked = list(BLOCKED)
     mark_blocked(ROWS, blocked)
-    if not OUT:
+    if not OUT and REPORT_FD is None:
         return
     rootdir = _ROOTDIR[0]
     report = {
@@ -802,11 +851,15 @@ def pytest_sessionfinish(session, exitstatus):
         "probes": list(PROBES)[:50],
         "foreign_modules": _foreign_modules(),
     }
-    _write_json(OUT, report)
-    try:
-        os.remove(OUT + ".partial")
-    except OSError:
-        pass
+    if REPORT_FD is not None:
+        _write_pipe(REPORT_FD, {**report, "nonce": REPORT_NONCE})
+    else:
+        _write_json(OUT, report)
+    if OUT:
+        try:
+            os.remove(OUT + ".partial")
+        except OSError:
+            pass
 
 
 # Spec 1.3 (F1, belt and braces): modules whose import runs a capability

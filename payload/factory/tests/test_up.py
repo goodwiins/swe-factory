@@ -5,7 +5,7 @@ herdr and the helper calls are faked at the module's `subprocess`; no real
 herdr, Claude agent or Linear call is made. One test runs the real helper in
 a subprocess, with HOME set to a tmp folder and the sandbox fake bin first
 on PATH (sandbox_guard), to read the mode files. The
-reference is `bin/factory-up.pre-parallel`, the watchdog as it was before
+reference is `tests/reference/factory-up.pre-parallel`, the watchdog as it was before
 this layer (md5 65599ce4...): with the mode absent or off, the new watchdog
 must start, prompt and write exactly what the old one does.
 
@@ -28,7 +28,7 @@ import sandbox_guard
 from test_factory import BIN, load_module
 
 UP_PATH = BIN / os.environ.get("FACTORY_UP_BIN", "factory-up")
-UP0_PATH = BIN / "factory-up.pre-parallel"
+UP0_PATH = BIN.parent / "tests" / "reference" / "factory-up.pre-parallel"
 REAL_FACTORY = os.path.realpath(os.path.expanduser("~/.claude/factory"))
 EXTRA_PROMPT = "/loop /swe-factory next --slot 2"
 OLD_LOOPS = ("factory", "merge", "review")
@@ -160,6 +160,10 @@ def run_up(path: Path, tmp: Path, world: World, monkeypatch, capsys, dry=False, 
     fixed at T_UP; returns the log lines without their timestamps and the
     state file afterwards."""
     mod = _load(path)
+    if path == UP0_PATH:
+        # GOO-866 moved the reference out of bin/; its `gc` runs the
+        # `factory` beside its own file, so it runs as if it still sat there.
+        monkeypatch.setattr(mod, "__file__", str(UP_PATH.resolve().parent / UP0_PATH.name))
     folder = tmp / tag
     folder.mkdir(exist_ok=True)
     monkeypatch.setattr(mod, "STATE", folder / "up-state.json")

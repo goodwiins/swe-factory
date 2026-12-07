@@ -305,6 +305,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from fnmatch import fnmatchcase
@@ -716,7 +717,7 @@ VERIFY_SECRET_ASSIGN = re.compile(
 VERIFY_SECRET_URL = re.compile(r"(://[^/\s:@]*:)([^/\s@]+)(@)")
 VERIFY_CLEAN_CMDS = ("verify-env", "verify-prep", "verify-run", "verify-confirm")
 VERIFY_COMMITTED_FLIP = False   # D3: report a committed test's flip; gate on it later
-VERIFY_MUTANT_GATE = False      # D11: report mutants killed; gate on them later
+VERIFY_MUTANT_GATE = True       # D11, on since GOO-863: a PASS needs a killed mutant when one exists
 VERIFY_BYDESIGN_ATTEMPT = True  # D12: one agent attempt on a job not reproducible by design
 # Limits (section 4.7).
 VERIFY_CALL_MAX = 540           # s: one verify-run call in total, waiting for verify-prep included
@@ -3283,22 +3284,38 @@ def rollback_init(job: str, branch: str, worktree: Path) -> None:
 # proved (VERIFIER-SPEC.md sections 3 and 6.4). `F decisions` pins the parsed
 # plan in the shared state; every later step reads the pin, never spec.md.
 
+def verify_mode_read() -> tuple[tuple[str, str | None], str | None]:
+    """(verify_mode's answer, None), or (("off", None), why the file is
+    unusable). GOO-863 (4): an absent file is off; a file that cannot be
+    read or holds anything but `off`, `shadow` or `gate YYYY-MM-DD` was
+    read as off too, so a typo switched the gate off without a word."""
+    if not feature("verify"):
+        return ("off", None), None
+    try:
+        text = VERIFY_MODE_FILE.read_text()
+    except FileNotFoundError:
+        return ("off", None), None
+    except (OSError, ValueError) as e:
+        return ("off", None), f"{VERIFY_MODE_FILE} cannot be read ({getattr(e, 'strerror', None) or e})"
+    words = text.split()
+    if words in (["off"], ["shadow"]):
+        return (words[0], None), None
+    if len(words) == 2 and words[0] == "gate" and valid_date(words[1]):
+        return ("gate", words[1]), None
+    return ("off", None), f"{VERIFY_MODE_FILE} is malformed: {text.strip()[:60]!r}"
+
+
 def verify_mode() -> tuple[str, str | None]:
     """This Mac's verify mode and gate date: ("off", None), ("shadow", None)
-    or ("gate", "YYYY-MM-DD"). An absent, unreadable or unknown file is off,
-    and so is a repo whose profile leaves the verify feature off (its
-    runners know the NOUS layout only)."""
-    if not feature("verify"):
-        return ("off", None)
-    try:
-        words = VERIFY_MODE_FILE.read_text().split()
-    except (OSError, ValueError):
-        return ("off", None)
-    if words in (["off"], ["shadow"]):
-        return (words[0], None)
-    if len(words) == 2 and words[0] == "gate" and valid_date(words[1]):
-        return ("gate", words[1])
-    return ("off", None)
+    or ("gate", "YYYY-MM-DD"). An absent file is off, and so is a repo whose
+    profile leaves the verify feature off (its runners know the NOUS layout
+    only). A file that cannot be read or is malformed stops the command
+    (exit 2, GOO-863 (4)); the owner writes it again with `F verify-mode`."""
+    mode, problem = verify_mode_read()
+    if problem:
+        die(f"{problem}; the owner sets the verify mode again: "
+            "F verify-mode off | shadow | gate --since YYYY-MM-DD", 2)
+    return mode
 
 
 def valid_date(text: str) -> bool:
@@ -3577,6 +3594,30 @@ def verify_by_design(d: dict, files: list[str]) -> str | None:
     if pin.get("spec_sha") and d.get("verify_reproducible") == f"no:{pin['spec_sha']}":
         return "owner"
     return None
+
+
+VERIFY_DOC_SUFFIX = (".md", ".mdx", ".txt", ".rst")
+
+
+def verify_none_problem(d: dict, files: list[str]) -> str | None:
+    """GOO-863 (4): why a job pinned `Kind: none` may not go on, or None.
+    Kind none skipped the verify lens whatever the change touched. In gate
+    mode (a job created on or after the gate date), a change to backend/ or
+    frontend/ source (not a test, fixture, instruction or text file) under
+    Kind none needs the owner's `verify_none_ok=yes` for the pinned spec."""
+    pin = d.get("verify_pin") or {}
+    if pin.get("kind") != "none" or not verify_gated(d):
+        return None
+    if pin.get("spec_sha") and d.get("verify_none_ok") == f"yes:{pin['spec_sha']}":
+        return None
+    src = [f for f in files if f.startswith(("backend/", "frontend/")) and not TEST_FILE.search(f)
+           and not VERIFY_TEST_INFRA.search(f) and not VERIFY_INSTRUCTION_FILES.search(f)
+           and not f.lower().endswith(VERIFY_DOC_SUFFIX)]
+    if not src:
+        return None
+    return (f"Kind: none, but the change touches {src[0]}"
+            + (f" and {len(src) - 1} more source file(s)" if len(src) > 1 else "")
+            + f": the owner accepts it (F set {d.get('id')} verify_none_ok=yes) or reopens the spec")
 
 
 def verify_label_problem(d: dict, plan: dict) -> str | None:
@@ -6337,7 +6378,7 @@ def cap_repair(d: dict, rnd: str, rows: list, worst: int, dispute: object, curre
         repair_refused("the cross-model dissent needs a current record with no pending owner ask")
     files = changed_files({**d, "branch": current}, include_rename_sources=True)
     if (lens_problems([lens for lens, _, _ in rows], files, rnd, need_verify=verify_needed(d, files))
-            or (verify_gated(d) and not d.get("verify_pin"))):
+            or (verify_gated(d) and not d.get("verify_pin")) or verify_none_problem(d, files)):
         repair_refused("required review or verification evidence is missing")
     found = round_findings(job, n, changes) or []
     if {f["lens"] for f in found} != set(changes):
@@ -6774,11 +6815,14 @@ def run_group(args: list[str], timeout: int, cwd: Path, env: dict | None = None,
     which a plain run() would leave running. `env` replaces the whole child
     environment (None: inherit). `on_start(pgid)` runs before the wait, so a
     caller can record the group (verify runs, section 4.7); if it raises, the
-    group is killed first."""
+    group is killed first. A child env that names FACTORY_VERIFY_REPORT_FD
+    (the helper's report pipe of a pytest verify run, GOO-863) gets that fd
+    and no other."""
     stdin = subprocess.PIPE if input_text is not None else subprocess.DEVNULL
+    fd = str((env or {}).get("FACTORY_VERIFY_REPORT_FD") or "")
     p = subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, start_new_session=True, env=env,
-                         errors="replace")
+                         errors="replace", pass_fds=(int(fd),) if fd.isdigit() else ())
     if on_start is not None:
         try:
             on_start(p.pid)
@@ -7056,18 +7100,81 @@ def verify_call_lock(job: str, key: str, wait: float = 0, during_wait=None):
         time.sleep(1)
 
 
-def rec_read(job: str, key: str) -> dict | None:
+VERIFY_REC_KEY = ".record-key"   # GOO-863 (6): VERIFY_PRIV/<this>, 32 random bytes, mode 0600
+VERIFY_REC_MAC = "_mac"          # the record field that holds its HMAC-SHA256
+_REC_KEYS: dict = {}             # VERIFY_PRIV -> its key, read once per process
+
+
+def verify_rec_key() -> bytes:
+    """The key that signs the private records (GOO-863 (6)). Made by the
+    first helper that needs it, 0600, under verify-private, which the
+    sandbox never lets a run read and the verifier agent is told never to
+    read; never followed through a link. A key file that is not 32 bytes
+    stops the command: no record can be trusted then."""
+    where = str(VERIFY_PRIV)
+    if where in _REC_KEYS:
+        return _REC_KEYS[where]
+    path = VERIFY_PRIV / VERIFY_REC_KEY
+    VERIFY_PRIV.mkdir(parents=True, exist_ok=True)
     try:
-        return json.loads(verify_rec_path(job, key).read_text())
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        # Made aside and linked in: two helpers starting at once agree on one key.
+        tmp = path.with_name(f"{VERIFY_REC_KEY}.{os.getpid()}.tmp")
+        wfd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(wfd, "wb") as fh:
+            fh.write(os.urandom(32))
+        try:
+            os.link(str(tmp), str(path))
+        except FileExistsError:
+            pass
+        finally:
+            tmp.unlink()
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        die(f"the verify record key cannot be read ({e.strerror or e})", 2)
+    with os.fdopen(fd, "rb") as fh:
+        key = fh.read(64)
+    if len(key) != 32:
+        die(f"the verify record key {path} is damaged: no verify record can be trusted", 2)
+    _REC_KEYS[where] = key
+    return key
+
+
+def _rec_mac(rec: dict) -> str:
+    body = json.dumps({k: v for k, v in rec.items() if k != VERIFY_REC_MAC}, sort_keys=True,
+                      separators=(",", ":"))
+    return hmac.new(verify_rec_key(), body.encode(), hashlib.sha256).hexdigest()
+
+
+def rec_load(path: Path) -> dict | None:
+    """A private record file, or None when it is missing, unreadable, or
+    was changed outside the helper (no MAC, or a MAC that does not match:
+    GOO-863 (6), refused with a note on stderr)."""
+    try:
+        rec = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
+    if not isinstance(rec, dict):
+        return None
+    mac = rec.pop(VERIFY_REC_MAC, None)
+    if not isinstance(mac, str) or not hmac.compare_digest(mac, _rec_mac(rec)):
+        print(f"factory: verify record {Path(path).parent.name}/{Path(path).name} was changed "
+              "outside the helper (its MAC does not match): refused", file=sys.stderr)
+        return None
+    return rec
+
+
+def rec_read(job: str, key: str) -> dict | None:
+    return rec_load(verify_rec_path(job, key))
 
 
 def rec_write(rec: dict) -> None:
     p = verify_rec_path(rec["job"], str(rec["key"]))
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(rec, indent=1) + "\n")
+    body = {k: v for k, v in rec.items() if k != VERIFY_REC_MAC}
+    tmp.write_text(json.dumps({**body, VERIFY_REC_MAC: _rec_mac(body)}, indent=1) + "\n")
     tmp.replace(p)
 
 
@@ -7086,9 +7193,8 @@ def rec_by_token(token: str) -> dict | None:
     if not re.fullmatch(r"[0-9a-f]{6,32}", token or ""):
         return None
     for p in sorted(VERIFY_PRIV.glob("*/*.json")):
-        try:
-            rec = json.loads(p.read_text())
-        except (OSError, ValueError):
+        rec = rec_load(p)
+        if rec is None:
             continue
         if rec.get("token") == token and rec.get("state") not in ("collected", "removed", "retry"):
             return rec
@@ -8858,6 +8964,7 @@ def _lint_dunder_bad(attr: str) -> bool:
     return bool(re.match(r"^_[A-Za-z0-9]\w*[A-Za-z0-9]_$", attr))   # sunder: _member_names_, _value_
 
 
+LINT_EXIT = {"__exit__", "__aexit__"}   # GOO-863 (2): a true return swallows the error
 LINT_PROBES = {"exists", "is_file", "is_dir", "is_symlink"}   # Path existence probes
 LINT_TMP_ROOTS = {"tmp_path", "tmpdir", "tmp_path_factory"}  # pytest's own temporary folders
 
@@ -8992,9 +9099,44 @@ def lint_python(name: str, text: str) -> tuple[list[str], list[str]]:
         else:
             bad(node, f"{what} with a computed type")
 
+    def true_return(fn) -> bool:
+        """`fn` (an __exit__) may return something other than None or False."""
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Return) and n.value is not None and not (
+                    isinstance(n.value, ast.Constant) and n.value.value in (None, False)):
+                return True
+        return False
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in LINT_DUNDER:
             bad(node, f"names {node.value}")   # getattr(m, "__dict__"), attrgetter("__file__")
+        # GOO-863 (2): ways to swallow the AttributeError of a missing name
+        # and then fail by assertion: a context manager whose __exit__
+        # returns true, a `return` (or break, continue) in a finally block,
+        # a future's exception(), gather(return_exceptions=True).
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in LINT_EXIT \
+                and true_return(node):
+            bad(node, f"{node.name} that can return a true value (it swallows the error)")
+        elif isinstance(node, ast.Constant) and node.value in LINT_EXIT:
+            bad(node, f"names {node.value}")
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and any(
+                isinstance(t, ast.Name) and t.id in LINT_EXIT
+                for t in (node.targets if isinstance(node, ast.Assign) else [node.target])):
+            bad(node, "an __exit__ that is not a plain method")
+        elif isinstance(node, ast.Try) and node.finalbody:
+            for n in node.finalbody:
+                for x in ast.walk(n):
+                    if isinstance(x, (ast.Return, ast.Break, ast.Continue)):
+                        bad(x, f"{type(x).__name__.lower()} in a finally block (it swallows the error)")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "exception" and not (
+                    node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            bad(node, ".exception() (a future keeps the error instead of raising it)")
+        if isinstance(node, ast.Call) and any(
+                kw.arg == "return_exceptions" and not (isinstance(kw.value, ast.Constant)
+                                                       and kw.value.value in (False, None))
+                for kw in node.keywords):
+            bad(node, "return_exceptions=True (the errors become results)")
         if isinstance(node, ast.ExceptHandler):
             if node.type is None:
                 bad(node, "bare except")
@@ -9358,6 +9500,14 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
     elif exit_code not in (0, 1):
         skips = "; ".join(str(s.get("reason") or "")[:120] for s in report.get("collect_skipped") or [])
         out["invalid"] = f"pytest exit {exit_code}" + (f": {skips}" if skips else "")
+    elif exit_code == 0 and any(r["status"] == "assert-fail" for r in out["tests"].values()):
+        # GOO-863 (1): the rows are written inside the test process, the
+        # exit code is not. Rule (d) may make a passing test wrong-fail, so
+        # only an assert-fail row disagrees with exit 0.
+        out["invalid"] = "the report disagrees with pytest's exit code 0: a test failed by assertion"
+    elif exit_code == 1 and out["tests"] and all(r["status"] in ("pass", "skipped")
+                                                 for r in out["tests"].values()):
+        out["invalid"] = "the report disagrees with pytest's exit code 1: no test failed"
     elif "targets" in report and targets and not report.get("targets"):
         out["invalid"] = "the plugin saw no reproduction targets"
     elif not out["tests"]:
@@ -10503,30 +10653,54 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
     out_dir.mkdir(parents=True, exist_ok=True)
     report_f = out_dir / "report.json"
     env = verify_child_env(runner, envdir, report_f, tree, targets, ports=rec.get("ports"))
+    # GOO-863 (report forgery): the run may write out_dir, so the report no
+    # longer comes from there. The plugin writes it to a pipe this process
+    # holds, with a nonce only the plugin was given (it takes both out of
+    # the environment when it loads); report.json is never read.
+    nonce = os.urandom(16).hex()
+    rfd, wfd = os.pipe()
+    env.update(FACTORY_VERIFY_REPORT_FD=str(wfd), FACTORY_VERIFY_NONCE=nonce)
+    chunks: list[bytes] = []
+    reader = threading.Thread(target=_drain_fd, args=(rfd, chunks, VERIFY_OUT_MAX), daemon=True)
+    reader.start()
     argv = pytest_argv(venv, targets)
     timeout = VERIFY_TIMEOUT[runner]
     if deadline is not None:
         timeout = max(1, min(timeout, deadline - time.monotonic()))
-    full = verify_wrap(argv, verify_profile(tree, envdir, venv, rec.get("ports") or [], out=out_dir),
-                       envdir)
     out_real = _real_under(out_dir)
     part: dict = {}
-    res, secs, to = run_recorded(job, key, full, timeout, tree, env, partial=part)
+    try:
+        full = verify_wrap(argv, verify_profile(tree, envdir, venv, rec.get("ports") or [], out=out_dir),
+                           envdir)
+        res, secs, to = run_recorded(job, key, full, timeout, tree, env, partial=part)
+    finally:
+        try:
+            os.close(wfd)
+        except OSError:
+            pass
+    reader.join(timeout=10)
     o, e = ((res.stdout or ""), (res.stderr or "")) if res else (part.get("stdout", ""), part.get("stderr", ""))
     log = ANSI.sub("", (o + "\n" + e) if (res or o or e) else "") + verify_reap_note(part)
     (ev / f"{label}.log").write_text(cut_log(scrub_log(log, venv, envdir)))
-    report = None
-    data = out_file(report_f, out_real)
-    if data is not None:
+    report, forged = None, None
+    data = b"".join(chunks) if not reader.is_alive() else b""
+    if len(data) > VERIFY_OUT_MAX:
+        forged = "the report is over its size cap"
+    elif data:
+        text = data.decode("utf-8", errors="replace")
+        # Fix round 1 of the final review (minor): the evidence copy, which
+        # the agent's folder receives, goes through scrub_log; the verdict
+        # is computed from `report`, read here.
+        (ev / f"{label}.json").write_text(scrub_log(text, venv, envdir))
         try:
-            report = json.loads(data.decode("utf-8", errors="replace"))
-            # Fix round 1 of the final review (minor): the evidence copy, which
-            # the agent's folder receives, goes through scrub_log; the
-            # verdict is computed from `report`, read above.
-            (ev / f"{label}.json").write_text(scrub_log(data.decode("utf-8", errors="replace"),
-                                                        venv, envdir))
-        except ValueError:
-            pass
+            got = json.loads(text)
+        except ValueError as exc:
+            forged = f"the pipe held no single report ({str(exc)[:80]})"
+        else:
+            if isinstance(got, dict) and hmac.compare_digest(str(got.pop("nonce", "")), nonce):
+                report = got
+            else:
+                forged = "the report does not carry this run's nonce"
     data = out_file(Path(str(report_f) + ".partial"), out_real)
     if data is not None:
         (ev / f"{label}.partial.json").write_text(scrub_log(data.decode("utf-8", errors="replace"),
@@ -10540,9 +10714,30 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
         # Fix round 2 of step 4: the report is written inside the sandbox.
         r = {"exit": res.returncode if res else None, "tests": {},
              "invalid": "malformed run output (report row)"}
+    if forged and not to:
+        r.update(tests={}, invalid=f"forged or damaged report: {forged}")
     r.update(secs=secs, side=side, log=f"{label}.log",
              versions={"python": (report or {}).get("python"), "pytest": (report or {}).get("pytest")})
     return r
+
+
+def _drain_fd(fd: int, chunks: list, cap: int) -> None:
+    """Read the report pipe to its end (GOO-863), keeping one byte over
+    `cap` at most, so a run cannot fill the pipe and stall, nor the helper's
+    memory."""
+    size = 0
+    try:
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            if size <= cap:
+                chunks.append(b[:cap + 1 - size])
+                size += len(chunks[-1])
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def node_argv(runner: str, targets: list[str], report_f, repeat_each: int | None = None) -> list[str]:
@@ -10663,10 +10858,21 @@ def run_type_check(job: str, key: str, rec: dict, tree: Path, envdir: Path, targ
     if res is None:
         return {}, "type check gave no result"
     missing, soft = parse_typecheck(out, counted, tree)
-    if not soft and res.returncode != 0 and not any(TSC_DIAG.match(x) for x in ANSI.sub("", out).splitlines()):
+    if res.returncode != 0 and not any(TSC_DIAG.match(x) for x in ANSI.sub("", out).splitlines()):
+        # GOO-863 (5): tsc failed with no diagnostic of a file (its config,
+        # its install): it checked nothing, whatever parse_typecheck noted.
         tail = (err.strip().splitlines() or ["?"])[-1][:200]
-        soft = f"type check gave no result (exit {res.returncode}): {tail}"
+        soft = f"type check gave no result (exit {res.returncode}): {soft or tail}"
     return missing, soft
+
+
+def check_gave_no_result(soft: str | None) -> bool:
+    """GOO-863 (5): the import check's or the type check's flag says it
+    found nothing because it did not run to the end (a timeout, a crash, a
+    config error), not because nothing is missing. Its side is then
+    invalid. An unparsable line beside tsc's diagnostics stays a note."""
+    return bool(soft) and str(soft).startswith(
+        ("import check", "type check timed out", "type check gave no result", "type check failed"))
 
 
 SHOT_DIFF = r"""
@@ -10918,24 +11124,33 @@ def run_side(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, 
             else:
                 imports, soft = run_type_check(job, key, rec, tree, envdir, targets, ev, deadline,
                                                files)
-            if isinstance(check_imports, dict):
+            # GOO-863 (5): a check with no result is not reused, and it
+            # voids this side's results (void, below).
+            if isinstance(check_imports, dict) and not check_gave_no_result(soft):
                 check_imports.update(done=True, missing=imports)
+
+        def void(got: list[dict]) -> list[dict]:
+            if check_gave_no_result(soft):
+                for r in got:
+                    if isinstance(r, dict) and not r.get("invalid"):
+                        r["invalid"] = soft
+            return got
         if runner != "pytest":
             # Node runners: vitest once per counted result; playwright once
             # per side with --repeat-each (section 6.3).
             calls = 1 if runner == "playwright" else repeat
             for i in range(calls):
-                results += invoke_node(job, key, rec, runner, side, tree, envdir, targets, ev,
-                                       f"result-{len(list(ev.glob('result-*.log'))) + 1}", imports,
-                                       deadline, repeat)
+                results += void(invoke_node(job, key, rec, runner, side, tree, envdir, targets, ev,
+                                            f"result-{len(list(ev.glob('result-*.log'))) + 1}", imports,
+                                            deadline, repeat))
                 probs = tree_problems(tree, sha, files, modified)
                 if probs:
                     return results, "; ".join(probs), soft
             return results, None, soft
         for i in range(repeat):
-            results.append(invoke(job, key, rec, runner, side, tree, envdir, venv, targets, ev,
-                                  f"result-{len(list(ev.glob('result-*.log'))) + 1}", imports,
-                                  deadline))
+            results += void([invoke(job, key, rec, runner, side, tree, envdir, venv, targets, ev,
+                                    f"result-{len(list(ev.glob('result-*.log'))) + 1}", imports,
+                                    deadline)])
             probs = tree_problems(tree, sha, files, modified)
             if probs:
                 return results, "; ".join(probs), soft
@@ -11980,6 +12195,26 @@ def control_failure(result: dict | None, ids: list[str]) -> str | None:
     return None
 
 
+def mutant_outcome(result: dict | None, flips: list[str]) -> str:
+    """A mutant's row (GOO-863 (3)): `killed (...)` only when a flipped test
+    fails by assertion in a valid result; `survived` when every flipped
+    test passes; else `not killed (...)`: a timeout, a crash, a wrong-fail
+    or no result says nothing about the mutant."""
+    if result is None:
+        return "not killed (no result)"
+    if result.get("invalid"):
+        return f"not killed ({_cell(str(result['invalid']))})"
+    bad = control_failure(result, flips)
+    if bad is None:
+        return "survived"
+    rows = effective(result, list(flips))
+    hit = next((t for t in flips if (rows.get(t) or {}).get("status") == "assert-fail"), None)
+    if hit is not None:
+        detail = rows[hit].get("line") or rows[hit].get("why")
+        return f"killed (assert-fail: {hit.split('::')[-1]}" + (f" ({_cell(detail)})" if detail else "") + ")"
+    return f"not killed ({bad})"
+
+
 def fix_only_paths(base: str, head_sha: str) -> list[str]:
     """The test-side paths the change touches (VERIFY_TEST_INFRA), renames
     split into a deletion and an addition, so both ends are set back."""
@@ -12101,8 +12336,9 @@ def run_controls(job: str, key: str, rec: dict, runner: str, hwt: Path, store: P
         else:
             bad = control_failure(result, sorted(set((result or {}).get("tests") or {}) | set(flips)))
             ctl["fix_only"] = "passes" if bad is None else f"fails: {bad}"
-    # Mutants: one-line mutations of the fix; killed when a flipped test no
-    # longer passes. A report (VERIFY_MUTANT_GATE, decision D11).
+    # Mutants: one-line mutations of the fix; killed when a flipped test
+    # fails by assertion (GOO-863: a timeout or a crash is no kill). With
+    # VERIFY_MUTANT_GATE a PASS needs one (decision D11).
     rows: list[dict] = []
     if not flips:
         ctl["mutants"] = "not run: the reproduction does not flip"
@@ -12131,9 +12367,8 @@ def run_controls(job: str, key: str, rec: dict, runner: str, hwt: Path, store: P
             if tampered or rwhy:
                 ctl["mutant_rows"] = rows
                 return ctl, tampered or rwhy
-            bad = control_failure(result, flips)
-            row["result"] = f"killed ({bad})" if bad else "survived"
-        ran = [r for r in rows if r["result"].startswith(("killed", "survived"))]
+            row["result"] = mutant_outcome(result, flips)
+        ran = [r for r in rows if r["result"].startswith(("killed", "survived", "not killed"))]
         k = sum(1 for r in ran if r["result"].startswith("killed"))
         skipped = len(rows) - len(ran)
         if ran:
@@ -12545,10 +12780,18 @@ def verify_verdict(rec: dict) -> dict:
     if str(ctl.get("fix_only") or "").startswith("fails"):
         return {**out, "verdict": "INCONCLUSIVE", "why": "depends-on-test-files", "row": 7,
                 "detail": f"fix-only tree {ctl['fix_only']}"}
-    if VERIFY_MUTANT_GATE and int(ctl.get("mutant_candidates") or 0) > 0 \
-            and not int(ctl.get("mutants_killed") or 0):
-        # 8.4: with the switch on, a PASS needs one killed mutant whenever
-        # one exists. Ships False (D11); a report until then.
+    killed = int(ctl.get("mutants_killed") or 0)
+    if str(ctl.get("fix_only") or "").startswith("not run") or (not killed and (
+            ctl.get("mutants") == "not run: time"
+            or any(isinstance(r, dict) and r.get("result") == "not run: time"
+                   for r in ctl.get("mutant_rows") or []))):
+        # GOO-863 (3): a control dropped at the confirm wall (or that could
+        # not be set up) proves nothing.
+        return {**out, "verdict": "INCONCLUSIVE", "why": "controls-not-run", "row": 7,
+                "detail": f"fix-only tree: {ctl.get('fix_only') or '-'}; mutants: {ctl.get('mutants') or '-'}"}
+    if VERIFY_MUTANT_GATE and int(ctl.get("mutant_candidates") or 0) > 0 and not killed:
+        # 8.4: a PASS needs one killed mutant whenever one exists (D11; on
+        # since GOO-863).
         return {**out, "verdict": "INCONCLUSIVE", "why": "no-mutant-killed", "row": 7,
                 "detail": f"mutants: {ctl.get('mutants') or '-'}"}
     committed = (conf.get("committed") or {}).get("files") or []
@@ -13265,6 +13508,14 @@ def check_message(msg: str) -> list[str]:
     return bad + scan(msg, "message")
 
 
+def merges_the_base(wt: Path, merging: str, base: str) -> bool:
+    """MERGE_HEAD is the job's base merged in (conflict rework): a commit the
+    base ref holds (its tip, or an older one when the ref moved on since)
+    that HEAD does not hold yet. False also when git cannot tell."""
+    return (_git_run(["merge-base", "--is-ancestor", merging, base], wt).returncode == 0
+            and _git_run(["merge-base", "--is-ancestor", merging, "HEAD"], wt).returncode == 1)
+
+
 def check_commit_tests(job: str, wt: Path) -> str:
     """Run related tests with the worktree matching the index."""
     def snapshot() -> tuple[str, str, str]:
@@ -13359,6 +13610,12 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     # A merge of develop (conflict rework) stages all of develop's changes:
     # the gates look only at what the merge result adds over the merged commit.
     merging = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt, check=False)
+    if merging and not merges_the_base(wt, merging, d.get("base") or BASE):
+        # GOO-864: any MERGE_HEAD (a commit of the staged tree written there)
+        # emptied the diff those gates look at; factory-related-tests uses
+        # the same rule for its diff base.
+        refuse("COMMIT", [f"MERGE_HEAD {merging[:12]} is not a commit of {d.get('base') or BASE} "
+                          "that HEAD lacks: only a merge of the job's base is committed here"])
     entries, paths, gone, seen = out.split("\0"), [], [], []
     i = 0
     while i < len(entries):
@@ -13502,6 +13759,9 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
     if scope_problem:
         probs.append(scope_problem)
     probs += lens_problems(lenses, files, rnd, need_verify=verify_needed(d, files), need_xmodel=repair)
+    none_problem = verify_none_problem(d, files)
+    if none_problem:
+        probs.append(none_problem)
     for lens in lenses:
         v, h, b = review_header(folder / f"round-{rnd}" / f"review-{lens}.md")
         if repair and lens == "xmodel" and b != d["base_sha"]:
@@ -13806,10 +14066,10 @@ HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verd
                "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework")
 # Fields that decide who may move an escalated job, how many rounds it gets,
 # and what the merge gate counts. A session never sets them.
-# verify_reproducible=no is stored as no:<pin spec_sha>; verify_review is one
-# of VERIFY_REVIEWS.
+# verify_reproducible=no is stored as no:<pin spec_sha>, verify_none_ok=yes
+# as yes:<pin spec_sha> (GOO-863); verify_review is one of VERIFY_REVIEWS.
 OWNER_KEYS = ("kind", "escalated_stage", "escalated_at", "asked_at", "max_rounds", "pushed_head",
-              "reopens", "verify_reproducible", "verify_review",
+              "reopens", "verify_reproducible", "verify_review", "verify_none_ok",
               # Parallel jobs (spec 4.3): holder ids whose relation to this job
               # is soft from now on, stored as a list.
               "overlap_ok")
@@ -13899,6 +14159,18 @@ def cmd_set(job: str, pairs: list[str]) -> None:
                 updates[k] = f"no:{sha}"
             else:
                 die("verify_reproducible takes `no` or `null`")
+        elif k == "verify_none_ok":
+            # GOO-863 (4): the owner accepts Kind: none on a change to
+            # backend/ or frontend/ source, for the pinned plan only.
+            if v == "null":
+                updates[k] = None
+            elif v == "yes":
+                sha = (d.get("verify_pin") or {}).get("spec_sha")
+                if not sha:
+                    die("the job has no pinned verification plan (F decisions pins it)", 1)
+                updates[k] = f"yes:{sha}"
+            else:
+                die("verify_none_ok takes `yes` or `null`")
         elif k == "verify_review":
             if v not in (*VERIFY_REVIEWS, "null"):
                 die(f"verify_review takes one of {', '.join(VERIFY_REVIEWS)} or null")
@@ -14249,7 +14521,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if to != "approve":  # the code may change: reviews and screenshots of the old head lapse
             stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots")
         if to == "spec":  # a new spec: the next `F decisions` pins its plan again
-            stale += ("verify_pin", "verify_reproducible")
+            stale += ("verify_pin", "verify_reproducible", "verify_none_ok")
             if d.get("review_rework"):
                 d["review_rework"]["invalidated_at"] = stamp()
         for key in stale:
@@ -15340,9 +15612,8 @@ def verify_live_jobs() -> set[str]:
     finished job (build step 5)."""
     out: set[str] = set()
     for rf in sorted(VERIFY_PRIV.glob("*/*.json")) if VERIFY_PRIV.is_dir() else []:
-        try:
-            rec = json.loads(rf.read_text())
-        except (OSError, ValueError):
+        rec = rec_load(rf)
+        if rec is None:
             continue
         if not isinstance(rec, dict) or rec.get("state") in VERIFY_DEAD or not rec.get("job"):
             continue
@@ -15385,9 +15656,8 @@ def gc_verify(by_id: dict, apply: bool) -> list[str]:
     elif apply and orphans is not None:
         verify_reap_orphan_sandboxes()   # only drops the marks of dead helpers
     for rf in sorted(VERIFY_PRIV.glob("*/*.json")) if VERIFY_PRIV.is_dir() else []:
-        try:
-            rec = json.loads(rf.read_text())
-        except (OSError, ValueError):
+        rec = rec_load(rf)   # GOO-863 (6): gc acts on no path or group of a changed record
+        if rec is None:
             continue
         dead = rec.get("state") in VERIFY_DEAD
         if not dead and gc_stale_env(rec, by_id, apply, acts):
@@ -16553,6 +16823,10 @@ def cmd_evidence(pr: str) -> None:
     if verify_gated(job) and not job.get("verify_pin"):
         # A Mac left on off or shadow let it through (section 6.6).
         print("EVIDENCE: NONE no verification plan (job created after the gate date)")
+        sys.exit(1)
+    none_problem = verify_none_problem(job, files)
+    if none_problem:
+        print(f"EVIDENCE: NONE {none_problem}")
         sys.exit(1)
     repair = authorized_repair_round(job)
     probs = lens_problems(lenses, files, rnd, need_verify=verify_needed(job, files), need_xmodel=repair)
@@ -18329,8 +18603,11 @@ def verify_doctor() -> dict:
     Mac's mode and gate date, the tools the runs need, and what earlier
     runs left behind. Reads no job and changes nothing; `problems` names
     each missing tool. The exit code of doctor stays Linear's: a missing
-    tool stops only the runs that need it (D14, verify-prep)."""
-    mode, since = verify_mode()
+    tool stops only the runs that need it (D14, verify-prep). A verify.mode
+    that cannot be read is one of the problems (mode None), not a stop."""
+    (mode, since), mode_problem = verify_mode_read()
+    if mode_problem:
+        mode = None
     node = node_version()
     tools = {
         "uv": shutil.which("uv") is not None,
@@ -18342,7 +18619,7 @@ def verify_doctor() -> dict:
         "tiktoken_cache": (VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE).exists(),
         "sandbox_check": _sandbox_check() is not None,
     }
-    problems = []
+    problems = [mode_problem] if mode_problem else []
     for k, why in (("uv", "uv is not on PATH (venv builds)"),
                    ("corepack", "corepack is not on VERIFY_PATH (Node installs)"),
                    ("sandbox_exec", f"{VERIFY_SANDBOX} is missing: no test runs"),
@@ -18535,6 +18812,106 @@ def par_doctor(jobs: list[dict] | None) -> dict:
     return out
 
 
+# ------------------------------------------------------- plugin state --
+# The guards and gates run only from the swe-factory plugin's hooks. With the
+# plugin disabled, what it installed under ~/.claude (this helper, the
+# agents, the skills) stays runnable but unguarded: `doctor` reports it, and
+# an agent session's state-changing commands refuse (GOO-866). Only a
+# setting that positively says disabled refuses; a missing or unreadable one
+# never does (a hand install, a Codex-only Mac, a test home).
+PLUGIN_KEY = "swe-factory@"
+MANAGED_SETTINGS = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+
+
+def _claude_plugin_flag(path: Path) -> str:
+    """What one Claude Code settings file says of the plugin: enabled,
+    disabled, not listed or unreadable (enabledPlugins, key swe-factory@...)."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return "not listed"
+    except (OSError, ValueError):
+        return "unreadable"
+    plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+    vals = [v for k, v in plugins.items() if isinstance(k, str) and k.startswith(PLUGIN_KEY)] \
+        if isinstance(plugins, dict) else []
+    if any(v is True for v in vals):
+        return "enabled"
+    return "disabled" if vals and all(v is False for v in vals) else "not listed"
+
+
+def claude_plugin_state() -> str:
+    """The user settings decide; when they say disabled, the managed or the
+    current project's settings can still turn the plugin on."""
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    state = _claude_plugin_flag(cfg / "settings.json")
+    if state != "disabled":
+        return state
+    try:
+        cwd = Path.cwd()
+        more = [cwd / ".claude" / "settings.json", cwd / ".claude" / "settings.local.json"]
+    except OSError:
+        more = []
+    if any(_claude_plugin_flag(p) == "enabled" for p in [MANAGED_SETTINGS, *more]):
+        return "enabled"
+    return "disabled"
+
+
+def codex_plugin_state() -> str:
+    """What ~/.codex/config.toml says: [plugins."swe-factory@..."] enabled."""
+    cfg = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "config.toml"
+    try:
+        text = cfg.read_text()
+    except FileNotFoundError:
+        return "not listed"
+    except (OSError, ValueError):
+        return "unreadable"
+    vals, table, listed = [], None, False
+    for line in text.splitlines():
+        s = line.split("#", 1)[0].strip()
+        if s.startswith("["):
+            m = re.fullmatch(r'\[\s*plugins\s*\.\s*"([^"]+)"\s*\]', s)
+            table = m.group(1) if m else None
+            listed = listed or bool(table and table.startswith(PLUGIN_KEY))
+        elif table and table.startswith(PLUGIN_KEY):
+            m = re.fullmatch(r"enabled\s*=\s*(true|false)", s)
+            if m:
+                vals.append(m.group(1) == "true")
+    if any(vals):
+        return "enabled"
+    if vals:
+        return "disabled"
+    return "listed" if listed else "not listed"
+
+
+def plugin_disabled() -> str | None:
+    """The host whose settings positively disable the plugin for this
+    session (Codex when its session variables are set, else Claude Code), or
+    None. The owner at their own terminal is never refused: no hook guards
+    a terminal anyway."""
+    if any(k in os.environ for k in CODEX_ENV):
+        host_name, state = "Codex", codex_plugin_state()
+    else:
+        host_name, state = "Claude Code", claude_plugin_state()
+    if state != "disabled" or is_owner():
+        return None
+    return host_name
+
+
+def plugin_doctor() -> dict:
+    out = {"claude": claude_plugin_state(), "codex": codex_plugin_state()}
+    off = [name for name, k in (("Claude Code", "claude"), ("Codex", "codex")) if out[k] == "disabled"]
+    if off:
+        out["warning"] = (f"the swe-factory plugin is disabled in {' and '.join(off)}: its hooks (the "
+                          "PR and Linear write guards, the builder gates) do not run there, and the "
+                          "helper refuses state-changing commands from such a session")
+    elif "enabled" not in out.values() and "listed" not in out.values():
+        out["warning"] = ("the swe-factory plugin is not enabled in ~/.claude/settings.json "
+                          "(enabledPlugins) or ~/.codex/config.toml: unless the factory hooks are in "
+                          "settings.json by hand, nothing runs the guards and gates")
+    return out
+
+
 def cmd_doctor() -> None:
     out = {"host": host(), "key_file": KEY_FILE.name}
     if not KEY_FILE.exists():
@@ -18552,6 +18929,7 @@ def cmd_doctor() -> None:
     out["owner_chat"] = chat_shape_doctor()
     if out["owner_chat"].get("warning"):
         print(f"factory: warning: {out['owner_chat']['warning']}", file=sys.stderr)
+    out["plugin"] = plugin_doctor()
     out["parallel"] = par_doctor(jobs)
     print(json.dumps(out, indent=2))
     sys.exit(0 if out.get("linear") == "ok" else 1)
@@ -18609,6 +18987,15 @@ def main() -> None:
             else:
                 os.environ["GIT_OPTIONAL_LOCKS"] = locks
         return
+    c = a[0] if a else ""
+    if c and c not in RO_COMMANDS and c not in ("-h", "--help", "help") \
+            and a[1:2] not in (["-h"], ["--help"]):
+        off = plugin_disabled()
+        if off:
+            die(f"the swe-factory plugin is disabled in {off}, so its hooks (the PR and Linear "
+                f"write guards, the builder gates) are not running: `{c}` changes state and is "
+                "refused. Enable the plugin and start a new session; read-only commands "
+                "(list, show, stats, doctor, ...) still work.", 2)
     dispatch(a)
 
 

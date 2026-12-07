@@ -42,6 +42,19 @@ For each conflict, tell the user the path and the reason:
   the owner the path and the reason; the other files installed anyway.
 - **orphan**: a file the plugin no longer ships that was changed by hand.
   It is kept; the owner decides whether to delete it.
+- **already installed from a different payload.lock.json**: two copies of
+  the plugin share one version and disagree; nothing was replaced. The owner
+  runs `--reinstall` (in their own terminal) from the copy that should win.
+- **downgrade refused**: an older plugin than the installed one. To go back
+  on purpose, the owner runs `--reinstall` from the older copy.
+- **the upgrade waits**: a factory job is running on this Mac; the next
+  session start after it installs the new version.
+- **guard/gate file(s) not in place**: a guard or gate is missing or a link,
+  so factory hooks that need it refuse. A new session restores it; if the
+  message persists, give the owner the status output.
+
+`--reinstall` backs up and replaces every file the plugin ships; like
+`--force` it refuses without a terminal.
 
 ## 2. Things a plugin cannot set
 
