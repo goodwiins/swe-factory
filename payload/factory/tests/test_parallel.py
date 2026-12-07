@@ -739,6 +739,16 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
     push_call_delta = 0
     for a, b in zip(old, new):
+        if a["argv"].startswith("init ") and a["code"] == 0:
+            # Init now passes its recorded base SHA to worktree add. Compare
+            # every other argument and call against the original trace.
+            job = json.loads(a["out"])
+            for i, entry in enumerate(a["git"]):
+                trace = json.loads(entry)
+                if trace[1][:3] == ["git", "worktree", "add"]:
+                    assert trace[1][-1] == job["base"]
+                    trace[1][-1] = job["base_sha"]
+                    a["git"][i] = json.dumps(trace)
         if a["argv"].startswith("push "):
             # The publication guard deliberately changed the git calls. Keep
             # the parity check for the rest of the push's visible behavior.
