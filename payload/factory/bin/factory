@@ -15881,7 +15881,7 @@ def circleci_json(url: str, token: str, timeout: float) -> dict:
 
 
 CIRCLECI_JOB = "packaging-and-dashboard-python312"
-CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB}
+CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB, "factory-payload-linux"}
 WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(?:\?[^#]*)?")
 
 
@@ -15969,7 +15969,7 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         if (jobs.get("next_page_token") or len(matching) != len(CIRCLECI_JOBS)
                 or {row["name"] for row in matching} != CIRCLECI_JOBS
                 or any(row.get("status") != "success" for row in matching)):
-            raise ValueError("the workflow did not confirm both expected jobs")
+            raise ValueError("the workflow did not confirm success for every required Linux job")
         job = next(row for row in matching if row["name"] == CIRCLECI_JOB)
         slug, number = job["project_slug"], job["job_number"]
         if not (type(number) is int and number > 0 and (

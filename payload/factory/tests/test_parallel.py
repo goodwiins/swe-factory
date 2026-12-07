@@ -4791,6 +4791,8 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
     ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
     ("rerun queued during lookup", "pending"),
+    ("payload missing", "unknown"), ("payload skipped", "unknown"), ("payload failed", "unknown"),
+    ("payload duplicated", "unknown"),
 ])
 def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypatch, scenario, verdict):
     head, base, tree = "a" * 40, "b" * 40, "c" * 40
@@ -4842,10 +4844,16 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
     def circle(url, token, timeout):
         assert token == "fixture" and timeout > 0
         if url.endswith(f"/workflow/{workflow}/job"):
-            return {"items": [
+            items = [
                 {"name": "packaging-python39", "status": "success"},
                 {"name": F.CIRCLECI_JOB, "status": "success", "job_number": 12, "project_slug": f"gh/{F.GH_REPO}"},
-            ]}
+            ]
+            status = {"payload skipped": "not_run", "payload failed": "failed"}.get(scenario, "success")
+            if scenario != "payload missing":
+                items.append({"name": "factory-payload-linux", "status": status})
+            if scenario == "payload duplicated":
+                items.append({"name": "factory-payload-linux", "status": "success"})
+            return {"items": items}
         if url.endswith("/12/artifacts"):
             return {"items": [{"path": "checkout-evidence.json", "url": download}]}
         assert url == download

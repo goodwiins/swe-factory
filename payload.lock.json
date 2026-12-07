@@ -1,5 +1,5 @@
 {
-  "version": "0.2.29",
+  "version": "0.2.38",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "389df119f17355121cecfa1643863da72e8263fa5f0d99dd382cc14196cccc60",
+      "sha256": "71ab17129163663ec887e841c1797cc3e07e8bfdd216e3103e98cea36054c335",
       "mode": 493
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "c6c22ed83357b02b37bb15992623b23593029f810cb3293733d889877d54efe8",
+      "sha256": "074e67bd2fa01b32fad56aca289646a981ae8acee4a55988435e3ffa5d53df1f",
       "mode": 420
     },
     {
