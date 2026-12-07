@@ -34,7 +34,9 @@ Three entry points, one check:
                         (`<tool>==<v> unavailable`) and a BLOCKED build); 1
                         RED/FINDINGS, a test run that
                         timed out or did not start, a git failure (`git diff
-                        failed`, `git failed: <cmd>`, `no merge-base`), or a
+                        failed`, `git failed: <cmd>`, `no merge-base`), a
+                        lanes profile's change with no lane and no unit lane
+                        (`no unit lane: ...`), or a
                         lint tool that failed (any other LINT: SKIPPED note:
                         timed out, did not run, exited <n>, ...);
                         2 usage, a factory-edit-check too old for this script,
@@ -93,7 +95,11 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             (backend/tests) runs instead
   unit lane a change none of these map that is not docs (docs/**, *.md), a
             deleted test or a deleted frontend source: backend/tests, or the
-            whole vitest suite for a frontend/ path, instead of a pass
+            whole vitest suite for a frontend/ path, instead of a pass.
+            A lanes profile (see job_profile): a change no lane's paths take
+            that is not docs runs the lane named by related_tests.unit_lane;
+            with none named, line 1 is `RELATED: SKIPPED no unit lane: ...`
+            and every gate fails
   scripts   when scripts/ or tests/unit/scripts/*.py changed: the CI step
             python -m pytest tests/unit/scripts/ --confcutdir=tests/unit/scripts
   lint      the backstop for edits the PostToolUse hook never saw (a builder
@@ -378,8 +384,15 @@ NO_MERGE_BASE = f"no merge-base with {BASE_REF} and no base_sha in job.json"
 # profile with related_tests.mapping "lanes" runs its lanes instead: each
 # lane runs one fixed command in the worktree when a changed or deleted
 # path starts with one of its `paths`; no NOUS mapping and no NOUS lint.
+# A change no lane's paths take that is not docs (docs/**, *.md) runs the
+# lane named by related_tests.unit_lane, as the NOUS mapping runs its unit
+# lane; a profile with no unit_lane fails the gate there (NO_UNIT_LANE).
 PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 BASE_REF_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+# line 1 `RELATED: SKIPPED no unit lane: ...`: a lanes profile's change no
+# lane takes, not docs, and no unit lane to run instead. Nothing was tested,
+# so every gate fails (check_exit), never a pass.
+NO_UNIT_LANE = "no unit lane: "
 
 
 def job_profile(home: str, job: dict) -> tuple:
@@ -412,6 +425,9 @@ def job_profile(home: str, job: dict) -> tuple:
                 and "{pytest-python}" in l["argv"])) for l in lanes)
         if not ok:
             return None, f"repo profile {name} has malformed related_tests lanes"
+        unit = rt.get("unit_lane")
+        if unit is not None and not any(l["name"] == unit for l in lanes):
+            return None, f"repo profile {name} has a related_tests unit_lane that names none of its lanes"
     return prof, ""
 
 
@@ -425,6 +441,14 @@ def lanes_of(prof: dict | None) -> list | None:
     """The profile's lanes, or None for the NOUS mapping."""
     rt = (prof or {}).get("related_tests") or {}
     return rt.get("lanes") if rt.get("mapping") == "lanes" else None
+
+
+def unit_lane_of(prof: dict | None) -> dict | None:
+    """The lane named by the profile's related_tests.unit_lane (job_profile
+    checked that it names one), or None when it names none."""
+    rt = (prof or {}).get("related_tests") or {}
+    name = rt.get("unit_lane")
+    return next((l for l in lanes_of(prof) or [] if l["name"] == name), None) if name else None
 
 
 def base_commit(wt: str, job: dict) -> tuple:
@@ -950,9 +974,11 @@ exit 0  RELATED: GREEN or SKIPPED, and LINT: CLEAN, or LINT: SKIPPED only for
         offline (<tool>==<v> unavailable), or a STATUS: BLOCKED build.md
 exit 1  RELATED: RED or LINT: FINDINGS; a test run that timed out or did not
         start; a git failure (git diff failed, git failed: <cmd>, no
-        merge-base); a lint tool that failed (LINT: SKIPPED with any other
-        note: timed out, did not run, exited <n>, no JSON report, no time
-        left) (see <job folder>/related-tests.md); with --check-staged (the
+        merge-base); a change no lane of the repo profile covers, with no
+        unit lane to run instead (no unit lane: ...); a lint tool that
+        failed (LINT: SKIPPED with any other note: timed out, did not run,
+        exited <n>, no JSON report, no time left) (see <job
+        folder>/related-tests.md); with --check-staged (the
         commit gate) also RELATED: SKIPPED for anything but no changes, docs
         only or a deleted frontend source no test imports
 exit 2  usage error, the job / its worktree cannot be found, a
@@ -1366,7 +1392,8 @@ def check_exit(first: str, lint: str, staged: bool = False) -> int:
     unknown).
       1: RELATED: RED; LINT: FINDINGS; a SKIPPED test run that timed out or
          did not start (a test the change makes hang must not pass the commit
-         gate); a git failure (GIT_FAILED); a lint tool that failed
+         gate); a git failure (GIT_FAILED); a lanes profile's change with no
+         lane and no unit lane to run (NO_UNIT_LANE); a lint tool that failed
          (lint_tool_failed: LINT: SKIPPED with a note other than a missing
          uvx / node_modules, an unavailable pin or a BLOCKED build); with
          `staged` (--check-staged, the commit gate) any other SKIPPED reason
@@ -1377,7 +1404,8 @@ def check_exit(first: str, lint: str, staged: bool = False) -> int:
     if first == "RELATED: RED" or lint.startswith("LINT: FINDINGS"):
         return 1
     if first.startswith("RELATED: SKIPPED") and (
-            "timed out or did not start" in first or first.startswith(GIT_FAILED)):
+            "timed out or did not start" in first or first.startswith(GIT_FAILED)
+            or first.startswith("RELATED: SKIPPED " + NO_UNIT_LANE)):
         return 1
     if staged and first.startswith("RELATED: SKIPPED ") and not staged_skip_ok(first):
         return 1
@@ -1658,6 +1686,23 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             front_all = True
             notes.append(f"no test maps to {', '.join(f for f in loose if f.startswith('frontend/'))[:300]}: "
                          "ran the whole frontend suite")
+    # A lanes profile: the lanes whose paths a changed or deleted path starts
+    # with. A change none of them takes that is not docs (docs/**, *.md) runs
+    # the profile's unit lane (related_tests.unit_lane) instead, as above;
+    # with no unit lane line 1 says so (NO_UNIT_LANE) and every gate fails.
+    hit, no_unit = [], ""
+    if lanes is not None:
+        hit = [lane for lane in lanes if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
+        loose = [] if hit else [f for f in changed + deleted if not is_doc(f)]
+        unit = unit_lane_of(prof)
+        if loose and unit:
+            hit = [unit]
+            notes.append(f"no lane covers {', '.join(loose)[:300]}: ran the unit lane ({unit['name']})")
+        elif loose:
+            more = len(loose) - 10
+            no_unit = (f"{NO_UNIT_LANE}no lane of repo profile {prof['name']} covers the change and the profile "
+                       "names no related_tests.unit_lane to run instead: " + ", ".join(loose[:10])
+                       + (f" (+{more} more)" if more > 0 else ""))
     lint_py = [f for f in changed if f.endswith(".py")] if lanes is None else []
     lint_fe = [f for f in changed if lib.eslint_target(f)] if lanes is None else []
     added_py = [f for f in (added_files(wt, base) or []) if f.endswith(".py")] if lint_py else []
@@ -1813,9 +1858,10 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     from concurrent.futures import ThreadPoolExecutor
 
     def run_lanes():
-        """A profile's lanes whose paths a changed or deleted file starts
-        with, in parallel (one budget: their timeouts may add up to more
-        than it), each in the worktree root; results in the profile's order."""
+        """The lanes in `hit` (whose paths a changed or deleted file starts
+        with, else the unit lane), in parallel (one budget: their timeouts
+        may add up to more than it), each in the worktree root; results in
+        the profile's order."""
         def one(lane):
             left = min(float(lane.get("timeout", 600)), deadline - time.monotonic())
             cmd_show = f"(in <worktree>) {shown(lane['argv'])}"
@@ -1836,8 +1882,6 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             rc, o = run(argv, wt, wt, min(left, deadline - time.monotonic()), reads)
             return (lane["name"], cmd_show, rc, o)
 
-        hit = [lane for lane in lanes
-               if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
         if not hit:
             return []
         with ThreadPoolExecutor(max_workers=len(hit)) as ex:
@@ -1853,7 +1897,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
 
     red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
     if not results:
-        if not gone_unmapped:
+        if no_unit:
+            skipped.append(no_unit)
+        elif not gone_unmapped:
             skipped.append("no changed file maps to a test")
         body += ["Changed:"] + [f"- {c}" for c in changed[:60]] + \
             [f"- {c} (deleted)" for c in deleted[:max(0, 60 - len(changed))]] + [""]
