@@ -364,6 +364,10 @@ KINDS = ("POLICY", "DEFECT", "SENSITIVE")
 # A lease lapses after this long with no helper call and no file activity in
 # the job folder or the worktree. A builder editing files keeps it alive.
 LEASE_STALE = 2 * 3600
+# File activity counts for the lease only this long past the holder's last
+# beat (any process may touch the files): a lease ends at most this plus
+# LEASE_STALE after its holder's last helper call.
+LEASE_ACTIVITY_MAX = 4 * 3600
 # A lease handed to the job's own session (F handoff) waits this long for its
 # F claim; then it lapses like any stale lease and F active hands it out again.
 HANDOFF_TTL = 15 * 60
@@ -1095,6 +1099,12 @@ def par_lock() -> _FileLock:
 def git_lock() -> _FileLock:
     """`with git_lock():` around one git call that writes the shared .git."""
     return _GIT_LOCK
+
+
+def init_lock() -> _FileLock:
+    """`with init_lock():` around F init outside mode on, in every mode (mode
+    on holds parallel.lock instead): <factory>/init.lock."""
+    return _FileLock(FACTORY / "init.lock", always=True)
 
 
 def _git_writes(args) -> bool:
@@ -1985,17 +1995,18 @@ class LinearStore:
             return None
         return meta
 
-    def get(self, job: str) -> dict | None:
+    def get(self, job: str, linear: str | None = None) -> dict | None:
         """The job's document, looked up under the current repo's url first,
         then every other profile's (repo profiles, phase 2). A document must
         name the repo whose url it sits under (none: NOUS), else it is no
-        job of that repo."""
+        job of that repo. `linear`: only a document of that issue (two inits
+        on two Macs that picked one id each wrote one on their own issue)."""
         for name, url in job_urls():
             data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id metadata}}}",
                             {"u": url + job})
             for n in data["attachmentsForURL"]["nodes"]:
                 doc = self._doc(n)
-                if doc and job_repo(doc) == name:
+                if doc and job_repo(doc) == name and linear in (None, doc.get("linear")):
                     self._ids[job] = n["id"]
                     return doc
         return None
@@ -2434,6 +2445,15 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
             publish_pr_review(data, head, review)
         project_local(data)
         publish_docs(data)
+        # The publishes above can take several Linear calls, longer than
+        # SETTLE: read the document again, so the check and the write are one
+        # round trip apart and a writer that landed meanwhile is refused.
+        again = STORE.get(data["id"])
+        if ((again or {}).get("rev"), (again or {}).get("write_token")) != (
+                (cur or {}).get("rev"), (cur or {}).get("write_token")):
+            die(f"job {data['id']} changed in Linear since this command read it "
+                f"(rev {(again or {}).get('rev')} by {(again or {}).get('updated_by')}); "
+                "run the command again", 5)
         doc = {k: v for k, v in data.items() if k not in LOCAL_FIELDS}
         if fence:
             new_writer = not generation or writer_identity(cur or {}) != writer_identity(data)
@@ -2591,14 +2611,16 @@ def is_owner() -> bool:
 
 def last_activity(d: dict) -> float:
     """Newest sign of life on this Mac: the lease heartbeat, a file in the job
-    folder, or a changed file in the worktree."""
+    folder, or a changed file in the worktree. A file time in the future
+    counts as now."""
     t = float((d.get("lease") or {}).get("beat") or 0)
+    cap = time.time()
     folder = JOBS / d["id"]
     if folder.is_dir():
         for p in folder.rglob("*"):
             try:
                 if p.is_file() and p.name != "job.json":
-                    t = max(t, p.stat().st_mtime)
+                    t = max(t, min(p.stat().st_mtime, cap))
             except OSError:
                 pass
     wt = Path(d.get("worktree") or "/nonexistent")
@@ -2608,7 +2630,7 @@ def last_activity(d: dict) -> float:
         for e in res.stdout.split("\0"):
             if len(e) > 3:
                 try:
-                    t = max(t, (wt / e[3:]).stat().st_mtime)
+                    t = max(t, min((wt / e[3:]).stat().st_mtime, cap))
                 except OSError:
                     pass
     return t
@@ -2619,19 +2641,29 @@ def lease_expiry(d: dict) -> float:
     if lease.get("handoff"):
         # Nobody works under a handed-over lease: only its own clock counts.
         return float(lease.get("expires") or 0)
-    exp = float(lease.get("expires") or (float(lease.get("beat") or 0) + LEASE_STALE))
+    beat = float(lease.get("beat") or 0)
+    exp = float(lease.get("expires") or (beat + LEASE_STALE))
     if lease.get("host") in (None, host()):
-        exp = max(exp, last_activity(d) + LEASE_STALE)
+        # Any process's files count as activity, not only the holder's: they
+        # extend the lease up to LEASE_ACTIVITY_MAX past the holder's beat.
+        exp = max(exp, min(last_activity(d), beat + LEASE_ACTIVITY_MAX) + LEASE_STALE)
     return exp
 
 
 def lease_state(d: dict) -> str:
-    """free, mine, stale (lapsed, takeable here), remote (lapsed or free, but
-    the job lives on another Mac: `adopt` it) or other (held)."""
+    """free, mine, stale (lapsed, takeable here: this session's own lapsed
+    lease too), remote (lapsed or free, but the job lives on another Mac:
+    `adopt` it) or other (held)."""
     holder = (d.get("lease") or {}).get("session")
     away = d.get("phase") in ACTIVE and d.get("home") not in (None, host())
     if holder and holder == session_id() and not away:
-        return "mine"
+        # A lapsed lease is held by nobody: is_running counts it out and
+        # mode on may give its slot away, so it is taken again (claim and
+        # admit), never just refreshed. Before `expires` it is live, with no
+        # look at the files.
+        t = time.time()
+        live = t < float((d.get("lease") or {}).get("expires") or 0) or t < lease_expiry(d)
+        return "mine" if live else "stale"
     if holder and time.time() < lease_expiry(d):
         return "other"
     if away:
@@ -2789,8 +2821,14 @@ def cmd_handoff(job: str) -> None:
 
 def cmd_release(job: str) -> None:
     d = load(job)
-    if lease_state(d) == "other" and session_id():
+    st, holder = lease_state(d), (d.get("lease") or {}).get("session")
+    if st == "other" and session_id():
         die("the lease belongs to another live session", 3)
+    if st == "remote" and holder and holder != session_id() and session_id():
+        # This Mac sees only `expires`; on the job's home Mac its holder's
+        # file activity may still keep the lease live. The owner may clear it.
+        die(f"the lease belongs to a session on {d.get('home')}, where the job lives: "
+            "release it there", 3)
     d["lease"] = None
     save(d)
     print(json.dumps({"id": job, "lease": "free"}))
@@ -3033,7 +3071,10 @@ def cmd_init(argv: list[str]) -> None:
         die(f"linear id must look like {LINEAR_TEAM}-123, got {linear!r}")
     mode, slots, _ = par_mode()
     if mode != "on":
-        _init_job(request, slug, linear, parallel, None)
+        # parallel.lock is no lock in mode off: init.lock keeps two sessions
+        # on this Mac from both passing the one-job check before either saves.
+        with init_lock():
+            _init_job(request, slug, linear, parallel, None)
         return
     # Parallel mode on (build step 6): the fetch first, then parallel.lock
     # from the job list to init_rival, the rollbacks included; one admit
@@ -3075,13 +3116,6 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     while job in known or (JOBS / job).exists() or git("branch", "--list", f"factory/{job}"):
         job, n = f"{base_id}-{n}", n + 1
 
-    if not linear:
-        # Every job needs a Linear issue: it holds the job's state.
-        try:
-            linear = STORE.create_issue(request, f"{request}\n\nCreated by the factory for job {job}.")
-        except StoreError as e:
-            store_fail(e)
-        print(f"factory: created Linear issue {linear} for this job", file=sys.stderr)
     branch = f"factory/{job}"
     worktree = WORKTREES / f"factory-{job}"
     if on_slots is None:
@@ -3094,6 +3128,15 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     git("branch", "--unset-upstream", branch, check=False)
 
     try:
+        if not linear:
+            # Every job needs a Linear issue: it holds the job's state. Made
+            # after the fetch and the worktree add, which can fail, so a
+            # failed init that is run again leaves no issue behind.
+            try:
+                linear = STORE.create_issue(request, f"{request}\n\nCreated by the factory for job {job}.")
+            except StoreError as e:
+                store_fail(e)
+            print(f"factory: created Linear issue {linear} for this job", file=sys.stderr)
         (JOBS / job).mkdir(parents=True)
         data = {
             "id": job,
@@ -3166,10 +3209,15 @@ def abandon_init(data: dict, rival: str | None = None) -> bool:
     it was just saved abandoned over the document as read, with its real rev.
     False when Linear could not be read twice or the save failed: nothing is
     known, so nothing may be undone. Never acts on a guess."""
-    cur = None
+    cur, elsewhere = None, False
     for attempt in (1, 2):
         try:
             cur = STORE.get(data["id"])
+            if cur is not None and cur.get("linear") != data.get("linear"):
+                # Another Mac's init picked the same id the same day, for
+                # another issue, and its document is the one found by id.
+                # This init's own, if it landed, is on this init's issue.
+                cur, elsewhere = STORE.get(data["id"], linear=data.get("linear")), True
             break
         except StoreError as e:
             if attempt == 2:
@@ -3185,6 +3233,19 @@ def abandon_init(data: dict, rival: str | None = None) -> bool:
               rev=cur.get("rev", 0), abandoned_by="init")
     if rival:
         ab["abandoned_for"] = rival
+    if elsewhere:
+        # save() reads by id and would find the other issue's document:
+        # write over this init's own one, which get() above just found.
+        doc = {k: v for k, v in ab.items() if k not in LOCAL_FIELDS}
+        doc.update(lease=None, schema=SCHEMA, rev=ab["rev"] + 1, updated_by=host(),
+                   updated_at=now(), write_token=os.urandom(8).hex())
+        try:
+            STORE.write(doc)
+        except StoreError as e:
+            print(f"factory: cannot mark job {data['id']} on {data.get('linear')} abandoned ({e})",
+                  file=sys.stderr)
+            return False
+        return True
     try:
         save(ab)
     except SystemExit:
@@ -3892,6 +3953,9 @@ def cmd_parallel(argv: list[str]) -> None:
 # file system does not tell `A.py` from `a.py`.
 
 FILES_ENTRY = re.compile(r"(?m)^[-*][ \t]+`([^`\n]+)`(.*)$")
+# A list item at the line start (`-`, `*`, `+`, `1.`, `1)`): under `## Files`
+# each one must be a FILES_ENTRY, or a file meant for the claim is lost.
+FILES_ITEM = re.compile(r"(?m)^(?:[-*+]|\d+[.)])(?=[ \t`]|$).*$")
 FILES_WILD = re.compile(r"[*?\[]")
 FILES_MAX_LEN = 200
 # The generated API contract: either file brings the other (spec 3.2 step 5, P8).
@@ -4178,10 +4242,59 @@ def _par_probes(p: str) -> list[str]:
     return [low, low + "x"] if low.endswith("/") else [low]
 
 
+_CLASS_PREFIXES: dict[str, list[str]] = {}
+
+
+def _class_prefixes(pat: str) -> list[str]:
+    """The literal start, lower-cased, of each `^`-anchored alternative of a
+    class pattern: `^backend/src/core/config\\.py$` gives that file and
+    `^frontend/src/types/generated/` that folder. An alternative that starts
+    with no literal (`(^|/)package\\.json$`, `^(a|b)/x`) gives none."""
+    if pat in _CLASS_PREFIXES:
+        return _CLASS_PREFIXES[pat]
+    alts, depth, start, i = [], 0, 0, 0
+    while i < len(pat):
+        c = pat[i]
+        if c == "\\":
+            i += 1
+        elif c == "[":
+            i = pat.find("]", i + 2) if pat.find("]", i + 2) > 0 else len(pat)
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+        elif c == "|" and depth == 0:
+            alts.append(pat[start:i])
+            start = i + 1
+        i += 1
+    alts.append(pat[start:])
+    out = []
+    for a in alts:
+        lit, j = "", 1
+        while a.startswith("^") and j < len(a):
+            if a[j] == "\\" and a[j + 1:j + 2] in (".", "/", "-", "_"):
+                lit, j = lit + a[j + 1], j + 2
+            elif a[j].isalnum() or a[j] in "/-_":
+                lit, j = lit + a[j], j + 1
+            else:
+                break
+        if a[j:j + 1] in ("?", "*", "{"):
+            lit = lit[:-1]          # the last character is optional
+        if lit:
+            out.append(lit.lower())
+    _CLASS_PREFIXES[pat] = out
+    return out
+
+
 def _in_class(p: str, pat: str) -> bool:
     # Ignoring case: the path is lower-cased (spec 8.1), but three patterns
     # of the spec's tables name `Makefile`, `CODEOWNERS` and `Dockerfile`.
-    return any(re.search(pat, q, re.I) for q in _par_probes(p))
+    if any(re.search(pat, q, re.I) for q in _par_probes(p)):
+        return True
+    # A folder entry holds new files at any depth: it is in a class whose
+    # literal start lies under it (`frontend/src/types/` holds
+    # `frontend/src/types/generated/`), which `<entry>x` alone misses.
+    low = p.lower()
+    return (low.endswith("/") and low not in PAR_IGNORE
+            and any(pre.startswith(low) for pre in _class_prefixes(pat)))
 
 
 def _is_ui(p: str) -> bool:
@@ -4229,6 +4342,11 @@ def files_check(d: dict) -> dict:
                         "per line, as - `path`")
     elif text is not None and not entries:
         problems.append("## Files has no entry: list each file as - `path`")
+    # Named by number only, as entries are (the text may hold a home path).
+    items = [m.group(0) for m in FILES_ITEM.finditer(_files_body(text or "") or "")]
+    problems += [f"## Files list item {i} is not an entry: write each file as - `path`, and "
+                 "prose without a list marker" for i, line in enumerate(items, 1)
+                 if not FILES_ENTRY.match(line)]
     base = d.get("base_sha") or BASE
     memo: dict = {}
 
@@ -4331,7 +4449,17 @@ def claim_problem(d: dict, before, after) -> str | None:
         built = rnd.isascii() and rnd.isdigit() and int(rnd) >= 1
         if is_owner() or (built and valid_date(created) and created < str(since)):
             return None
-    return f"job {d['id']} has no current claim: run F files {d['id']}"
+    jid, ph = d["id"], d.get("phase")
+    why = f"job {jid} has no current claim: run F files {jid}"
+    # F files claims in the spec stage only: outside it, name the way back.
+    if ph in ACTIVE and ph != "spec":
+        return f"{why} in the spec stage (F set {jid} phase=spec first)"
+    if ph in PARKED and d.get("pr"):
+        return (f"{why} in the spec stage, which a job with a PR does not go back to: only the "
+                "owner reopens it, from their own terminal")
+    if ph in PARKED:
+        return f"{why} in the spec stage (F reopen {jid} --to spec first)"
+    return why
 
 
 def _wait_comment(d: dict, h: dict, r: dict) -> str:
@@ -4376,17 +4504,28 @@ def _files_on(d: dict) -> None:
         listed = _dedupe(res["predicted"] + res["implied"])
         mine = {**_claim(listed, "claim"), "exclusive": res["exclusive"] is True, "id": job,
                 "overlap_ok": d.get("overlap_ok")}
-        rels = relations(mine, jobs, "claim", cache)
-        hard = [r for r in rels if r["strength"] == "hard"]
         old = d.get("files") if isinstance(d.get("files"), dict) else {}
         f = {k: old[k] for k in ("actual", "actual_head", "drift", "actual_classes") if k in old}
         f.update(spec_sha=res["spec_sha"], predicted=res["predicted"], implied=res["implied"],
                  single=mine["single"], wide=mine["wide"], ui=mine["ui"], exclusive=mine["exclusive"])
-        if not hard:
-            f["claimed_at"] = now()
-            rows = d.get("overlaps") if isinstance(d.get("overlaps"), list) else []
+        rows = d.get("overlaps") if isinstance(d.get("overlaps"), list) else []
+        while True:
+            rels = relations(mine, jobs, "claim", cache)
+            hard = [r for r in rels if r["strength"] == "hard"]
             add = [{"job": r["job"], "kind": r["kind"], "paths": r["paths"][:5], "strength": r["strength"],
                     "at": now()} for r in rels if r["strength"] in ("soft", "unknown")]
+            # The 14 KB guard on the document as it would be saved, before
+            # the claim is decided: a claim it makes exclusive is related
+            # again as exclusive, never written after a check it would fail.
+            trial = dict(d, files=dict(f, claimed_at=now()))
+            if add:
+                trial["overlaps"] = (rows + add)[-PAR_OVERLAPS_MAX:]
+            if hard or mine["exclusive"] or not par_fit(trial):
+                break
+            mine["exclusive"] = True
+            f = {k: v for k, v in trial["files"].items() if k != "claimed_at"}
+        if not hard:
+            f["claimed_at"] = now()
             if add:
                 d["overlaps"] = (rows + add)[-PAR_OVERLAPS_MAX:]
             d["files"] = f
@@ -4514,8 +4653,9 @@ def cmd_wake(job: str) -> None:
     save: phase spec, round 0, waits_on, waiting_since, verify_pin and
     verify_reproducible removed, the lease, the port repair.
     Mode on, before admit: a holder that still relates hard to the job's
-    parked spec list (wake_blockers) refuses the wake, exit 4, nothing
-    changed. The answer has `respec`: false when spec.md's Files section
+    parked spec list (wake_blockers) refuses the wake, exit 7 (its own
+    code: exit 4 is Linear unreachable), nothing changed. The answer has
+    `respec`: false when spec.md's Files section
     is unchanged and the base move touched none of its paths (wake_respec),
     so the caller goes straight to F decisions and F files."""
     mode, slots, _ = par_mode()
@@ -4531,12 +4671,12 @@ def cmd_wake(job: str) -> None:
         if mode == "on":
             # Wait/wake polish: never wake into the same park. A holder that
             # still relates hard (escalated, active, an unmerged PR) keeps
-            # the job waiting: exit 4, nothing changed, and what frees it.
+            # the job waiting: exit 7, nothing changed, and what frees it.
             still = wake_blockers(d, jobs, {})
             if still:
                 par_log("wake-refused", job=job, on=still[0]["job"], why=still[0]["kind"])
                 print(json.dumps({"id": job, "woke": False, "blocked_by": still}))
-                die(f"job {job} still waits on {still[0]['job']} ({still[0]['kind']}): {still[0]['unblock']}", 4)
+                die(f"job {job} still waits on {still[0]['job']} ({still[0]['kind']}): {still[0]['unblock']}", 7)
             ok, why = admit(d, jobs, False, slots, session_id(), steps=2)
         else:
             busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job]
@@ -6588,9 +6728,15 @@ def render_xreview(data: dict, head_sha: str, base_sha: str, model: str,
     minor = [f for f in findings if f not in blocking and f not in followups]
     verdict = "CHANGES" if blocking else "PASS"
 
+    def one(v) -> str:
+        # One line per field: a newline in a model's text could start a
+        # `## Notes` header or a numbered finding of its own (count_findings).
+        return " ".join(str(v).split())
+
     def item(i: int, f: dict) -> str:
-        return (f"{i}. {f.get('file')}:{f.get('line')} [{f.get('severity')}] {f.get('problem')}"
-                f"\n   Failure: {f.get('failure_scenario')}\n   Fix: {f.get('fix')}")
+        return (f"{i}. {one(f.get('file'))}:{one(f.get('line'))} [{one(f.get('severity'))}] "
+                f"{one(f.get('problem'))}\n   Failure: {one(f.get('failure_scenario'))}"
+                f"\n   Fix: {one(f.get('fix'))}")
 
     method = (f"Claude CLI, model `{model}`, restricted file reads." if reviewer == "claude"
               else f"Codex CLI `exec`, model `{model}`, read-only sandbox.")
@@ -6683,6 +6829,11 @@ def cmd_xreview(job: str, rnd: str) -> None:
     def skip(why: str) -> None:
         if not canary:
             dd = load(job)
+            if review_header(out_dir / "review-xmodel.md")[1:] == (head_sha, dd.get("base_sha")):
+                # An earlier run reviewed this head and base (CHANGES maybe):
+                # it stands. Dropping the lens would hide it from `verdicts`.
+                print(f"XREVIEW: SKIPPED {why[:300]}; the review on file for this head stands")
+                sys.exit(0)
             lenses = dd.setdefault("lenses_round", {}).get(rnd)
             if lenses and "xmodel" in lenses:
                 lenses.remove("xmodel")

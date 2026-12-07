@@ -1280,7 +1280,7 @@ backticks. A folder (ending in `/`) only for new files.
 - `backend/tests/api/threads/` new test file
 * `backend/openapi.json` generated
   - `indented/not/an/entry.py` (prose: not at the line start)
-- not an entry
+Not an entry: prose.
 - `./frontend/src/components/chat/Composer.tsx`
 - `Backend/src/api/threads/threads.py` the same file in another case
 
@@ -1336,6 +1336,27 @@ def test_files_section_parses_entries_and_ignores_prose():
     assert paths == ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                      "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"]
     assert F.files_normalize(["frontend/next-env.d.ts", "a/b.py"]) == (["a/b.py"], [])   # PAR_IGNORE
+    assert F.files_parse(FILES_SPEC.replace("Not an entry: prose.", "- not an entry"))[0] == entries
+
+
+def test_files_list_items_that_are_not_entries_are_problems(jobs, monkeypatch, tmp_path):
+    """GOO-867 (4): a `## Files` list item not of the form - `path` was read
+    as prose, so a file written without backticks (or with `+` or `1.`) left
+    the claim silently; only a section with no entry at all was a problem.
+    Each such item is a problem now, named by its number. Prose lines and
+    indented lines stay prose."""
+    spec = ("# T\n\n## Files\nProse first, `in` backticks.\n- `backend/openapi.json` generated\n"
+            "- backend/src/api/threads/threads.py\n+ `Makefile`\n1. `frontend/package.json`\n"
+            "-`docs/engineering/runbook.md`\n  - `indented/prose.py`\n* `Makefile`\n\n## Verification\n- x\n")
+    files_job(jobs, monkeypatch, tmp_path, spec)
+    res = F.files_check(F.load("j"))
+    assert res["predicted"] == ["backend/openapi.json", "Makefile"]
+    assert [p for p in res["problems"] if "list item" in p] == [
+        f"## Files list item {i} is not an entry: write each file as - `path`, and prose without a "
+        "list marker" for i in (2, 3, 4, 5)]
+    assert len(res["problems"]) == 4
+    (jobs / "j" / "spec.md").write_text(FILES_SPEC)
+    assert F.files_check(F.load("j"))["problems"] == []
 
 
 BAD_ENTRIES = [
@@ -1434,8 +1455,9 @@ def test_files_folder_without_its_slash_is_read_as_a_folder(jobs, monkeypatch, t
     assert out["exclusive"] is True and out["single"][:1] == ["alembic"] and "api-contract" in out["single"]
     assert out["implied"] == ["frontend/src/types/generated/api.d.ts"]
     theirs = {"paths": ["backend/alembic/versions/b2.py"], **F.par_classes(["backend/alembic/versions/b2.py"])}
+    # GOO-867 (5): `backend/` holds backend/alembic/versions/, so it is in the class too.
     for raw, kinds in ((["backend/alembic/versions"], ["alembic", "file"]),
-                       (["infrastructure/helm"], ["exclusive"]), (["backend"], ["file", "exclusive"])):
+                       (["infrastructure/helm"], ["exclusive"]), (["backend"], ["alembic", "file", "exclusive"])):
         fixed, probs, err = F.files_exist(raw, sha)
         assert probs == [] and err is None and fixed == [raw[0] + "/"], raw
         mine = {"paths": fixed, **F.par_classes(fixed), "exclusive": F.files_exclusive(fixed)}
@@ -1570,10 +1592,12 @@ CLASS_CASES = [
     ("docker-compose.yml", "deploy"), ("config/docker-compose/docker-compose.dev.yaml", "deploy"),
     ("Backend/Alembic/Versions/A1.py", "alembic"),                     # case is ignored
     (".github/CODEOWNERS", "ci"), ("frontend/Dockerfile", "deploy"), ("backend/makefile", "entrypoints"),
+    # GOO-867 (5): a folder entry holds new files at any depth (backend/alembic/versions/).
+    ("backend/alembic/", "alembic"),
 ]
 NEAR_MISSES = ["evals/Dockerfile", "docs/ci.yml", ".github/ISSUE_TEMPLATE/bug_report.md",
                "backend/alembic/README", "frontend/src/types/other.ts", "backend/requirements/x.txt",
-               "frontend/next-env.d.ts", "backend/alembic/"]
+               "frontend/next-env.d.ts", "backend/alembic/foo/", "backend/req/"]
 
 
 @pytest.mark.parametrize("path,cls", CLASS_CASES, ids=[p for p, _ in CLASS_CASES])
@@ -1587,6 +1611,30 @@ def test_classes_match_the_tables(path, cls):
 def test_classes_near_misses(path):
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == []
+
+
+FOLDER_CLASSES = [
+    ("frontend/e2e/visual/", "visual-snapshots", "frontend/e2e/visual/__snapshots__/a.png"),
+    ("frontend/src/types/", "api-contract", "frontend/src/types/generated/api.d.ts"),
+    ("backend/src/core/", "entrypoints", "backend/src/core/config.py"),
+    ("frontend/src/test/", "test-infra", "frontend/src/test/setup.ts"),
+    ("supabase/", "supabase-migrations", "supabase/migrations/1_a.sql"),
+    ("backend/scripts/", "ratchets", "backend/scripts/check_coverage_ratchet.py"),
+]
+
+
+@pytest.mark.parametrize("path,cls,held", FOLDER_CLASSES, ids=[p for p, _, _ in FOLDER_CLASSES])
+def test_a_folder_entry_is_in_a_class_that_lies_under_it(path, cls, held):
+    """GOO-867 (5): a folder entry was classed by itself and `<entry>x` only,
+    so `frontend/e2e/visual/` (new files may land in __snapshots__/),
+    `frontend/src/types/` (generated/) and `backend/src/core/` (config.py)
+    had no class, and a job holding a file of that class did not relate to
+    it. A class whose literal start lies under the folder now applies."""
+    got = F.par_classes([path])
+    assert got["single"] + got["wide"] == [cls]
+    mine = {"paths": [path], **got, "exclusive": False}
+    theirs = {"paths": [held], **F.par_classes([held]), "exclusive": False}
+    assert (cls, [path]) in F.claim_overlaps(mine, {**theirs, "paths": ["other.py"]}, True)
 
 
 def test_ui_flag_follows_ui_path_also_for_folders():
@@ -5902,6 +5950,26 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
+    """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
+    F active refreshed it with no admission while is_running already counted
+    the job out, so a second job could take the only slot and mode on ran
+    two. The lapsed lease is `stale` now: claim and active admit it."""
+    on_env(monkeypatch, slots=1)
+    old = int(time.time()) - F.LEASE_STALE - 60
+    queued_job(jobs, "a", ["a.py"], lease={**live(SID), "beat": old, "since": old, "expires": old})
+    running_job(jobs, "b", ["b.py"], lease=live("s-b"))
+    assert F.lease_state(F.load("a")) == "stale" and [r["id"] for r in F.running_here(F.all_jobs())] == ["b"]
+    assert call(F.cmd_claim, "a") == 3
+    assert "no room to drive a now" in capsys.readouterr().err
+    assert call(F.cmd_active) == 3
+    assert json.loads(capsys.readouterr().out)["running"] == ["b"]
+    assert F.STORE.docs["a"]["lease"]["beat"] == old
+    F.STORE.docs["b"].update(phase="escalated", lease=None)       # b parks: room again
+    assert call(F.cmd_claim, "a") == 0
+    assert F.STORE.docs["a"]["lease"]["beat"] > old
+
+
 def test_a_handed_over_job_keeps_its_slot_and_is_claimed_without_admission(jobs, monkeypatch, capsys):
     """Mode on: between the loop's F handoff and the job session's F claim
     the job still runs (it holds a slot), so another session's F active
@@ -6114,6 +6182,30 @@ def files_on(jobs, monkeypatch, tmp_path, *paths, jid="w", lease=True):
     return claim_spec(jobs, jid, *paths)
 
 
+def test_files_relates_the_claim_the_size_guard_makes_exclusive(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-867 (11): F files checked the relations, then the 14 KB guard
+    (par_fit) made the claim exclusive in the same save: an exclusive claim
+    written beside a running job it relates to hard. The guard runs first
+    now: the claim is related as it is saved, and here it parks."""
+    paths = [f"backend/src/api/threads/mod_{i:02d}.py" for i in range(30)]
+    files_on(jobs, monkeypatch, tmp_path, *paths)
+    running_job(jobs, "h", ["docs/engineering/runbook.md"])
+    doc = {k: v for k, v in F.STORE.docs["w"].items() if k not in F.LOCAL_FIELDS}
+    monkeypatch.setattr(F, "PAR_DOC_MAX", len(json.dumps(doc).encode()) + 600)
+    assert call(F.cmd_files, "w") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["wait"] == {"on": ["h"], "why": ["exclusive"]}
+    f = F.STORE.docs["w"]["files"]
+    assert F.STORE.docs["w"]["phase"] == "blocked" and f["exclusive"] is True
+    assert "predicted" not in f and "claimed_at" not in f
+    # With no running job the same claim is written, exclusive.
+    F.STORE.docs["w"].update(phase="spec", lease=live(SID), waits_on=None, files=None)
+    F.STORE.docs["h"].update(phase="merged", lease=None)
+    assert call(F.cmd_files, "w") == 0
+    f = F.STORE.docs["w"]["files"]
+    assert f["exclusive"] is True and f["claimed_at"] and "predicted" not in f
+
+
 def test_files_with_a_hard_relation_parks_as_blocked_and_frees_the_lease(jobs, monkeypatch, tmp_path, capsys):
     """25 and spec 4.6: one save, phase blocked, lease null, waits_on and
     waiting_since, files without claimed_at, a `wait` row; the waiting job
@@ -6304,14 +6396,15 @@ def _escalated_alembic_holder(jobs, **kw):
 def test_wake_refuses_while_an_escalated_holder_keeps_the_migration(jobs, tmp_path, monkeypatch, capsys):
     """Wait/wake polish (GOO-747, 2026-12-01): the holder is escalated and
     still holds the alembic lock, so a wake would only park again after a
-    spec run. Exit 4, nothing changed, the unblock action named."""
+    spec run. Exit 7 (GOO-867 (12): it was 4, which is also Linear being
+    unreachable), nothing changed, the unblock action named."""
     wake_job(jobs, tmp_path, monkeypatch)
     on_env(monkeypatch)
     F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
     F.STORE.docs["j"]["waits_on"] = [{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}]
     _escalated_alembic_holder(jobs)
     rev = F.STORE.docs["j"]["rev"]
-    assert call(F.cmd_wake, "j") == 4
+    assert call(F.cmd_wake, "j") == 7
     cap = capsys.readouterr()
     out = json.loads(cap.out)
     assert out["woke"] is False and out["blocked_by"][0]["job"] == "h"
@@ -6916,6 +7009,33 @@ def test_m56_claim_gate_on_entry_to_build_review_and_approve_from_any_phase(jobs
     capsys.readouterr()
 
 
+def test_the_claim_refusal_past_the_spec_names_the_way_back(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-867 (10): past the spec, a move into build, review or approve with
+    no current claim said `run F files <id>`, and F files refuses outside the
+    spec stage: a loop. The refusal names the way back to the spec, and that
+    way works."""
+    files_on(jobs, monkeypatch, tmp_path, "backend/openapi.json")
+    assert call(F.cmd_files, "w") == 0
+    assert call(F.cmd_set, "w", ["phase=build", "round=1"]) == 0
+    claim_spec(jobs, "w", "backend/openapi.json", "Makefile")       # the spec changed
+    capsys.readouterr()
+    assert call(F.cmd_set, "w", ["phase=review"]) == 1
+    assert "run F files w in the spec stage (F set w phase=spec first)" in capsys.readouterr().err
+    assert call(F.cmd_files, "w") == 2                               # as the refusal says: not here
+    assert call(F.cmd_set, "w", ["phase=spec"]) == 0
+    assert call(F.cmd_files, "w") == 0
+    assert call(F.cmd_set, "w", ["phase=review"]) == 0
+    claim_spec(jobs, "w", "backend/openapi.json")                   # changed again, then parked
+    assert call(F.cmd_set, "w", ["phase=blocked"]) == 0
+    capsys.readouterr()
+    (tmp_path / "n.md").write_text("rework\n")
+    assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 1
+    assert "(F reopen w --to spec first)" in capsys.readouterr().err
+    F.STORE.docs["w"]["pr"] = 7
+    assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 1
+    assert "only the owner reopens it" in capsys.readouterr().err
+
+
 def test_m56_a_held_claim_moves_through_every_phase(jobs, monkeypatch, tmp_path, capsys):
     """The gate stops nothing that holds its claim: spec, build, review,
     build, review, approve, build again."""
@@ -7312,13 +7432,18 @@ def test_k29_wake_repairs_a_port_another_active_job_uses(jobs, tmp_path, monkeyp
 def test_k30_wake_refuses_a_hard_relation_to_its_parked_spec_list(jobs, tmp_path, monkeypatch, capsys):
     """Spec 4.6 step 4 as amended by the wait/wake polish (2026-12-01): a
     running job on the woken job's parked spec list refuses the wake (exit
-    4), as slot_answer already does before it lists a wake; a job with no
-    spec list is left to F files."""
+    7; GOO-867 (12): not 4, which Linear being down exits), as slot_answer
+    already does before it lists a wake; a job with no spec list is left to
+    F files."""
     wake_job(jobs, tmp_path, monkeypatch)
     on_env(monkeypatch)
     running_job(jobs, "r", ["a.py"], port=4999)
-    assert call(F.cmd_wake, "j") == 4
+    assert call(F.cmd_wake, "j") == 7
     assert json.loads(capsys.readouterr().out)["blocked_by"][0]["job"] == "r"
+    F.STORE.offline = True
+    assert call(F.cmd_wake, "j") == 4                               # Linear down: its own code
+    assert "Linear unreachable" in capsys.readouterr().err
+    F.STORE.offline = False
     F.STORE.docs["j"]["files"] = {k: v for k, v in CLAIMED.items() if k != "predicted"}
     assert call(F.cmd_wake, "j") == 0
     assert json.loads(capsys.readouterr().out)["phase"] == "spec"

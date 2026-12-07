@@ -111,7 +111,7 @@ A job is **waiting** exactly when `phase == "blocked"` and `waits_on` is a non-e
 
 ### 2.4 Resource classes
 
-`PAR_SINGLE_WRITER` and `PAR_WIDE` are copied verbatim from spec 8.1. `PAR_MIGRATIONS = ("alembic", "supabase-migrations")`. A folder entry is classified by matching the entry itself and the probe `<entry>x`; anything it misses is caught as drift at the commit.
+`PAR_SINGLE_WRITER` and `PAR_WIDE` are copied verbatim from spec 8.1. `PAR_MIGRATIONS = ("alembic", "supabase-migrations")`. A folder entry is classified by matching the entry itself and the probe `<entry>x`, and (GOO-867) by every class whose `^`-anchored pattern starts with a literal path under the entry (`frontend/src/types/` holds `frontend/src/types/generated/`); anything it misses is caught as drift at the commit.
 
 ### 2.5 Local files (per Mac, under `~/.claude/factory/`)
 
