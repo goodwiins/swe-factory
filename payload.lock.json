@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "189c29aa763072cb68431350b823822e09d6341c39803c86462a2c4ef30f9c54",
+      "sha256": "f75a1c8392da2e5fe15314bfe22e9adb56be8e130d9b38bd32e7fb954102d8a0",
       "mode": 420
     },
     {

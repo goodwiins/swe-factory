@@ -95,7 +95,7 @@ def test_skill_text_contract():
     assert "In parallel mode `on` only `F init`, `F active`, `F claim` and `F wake` take a lease" in rules
     step1 = part(sf, "### 1. Create the job", "### 2. Spec")
     assert "While parallel mode is `on`, `--parallel` has no effect" in step1 and "`INIT: REFUSED <reason>`" in step1
-    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
+    s2b = part(sf, "### 2b. Owner decisions before building", "### 3. Build")
     assert "| 0 | no decision needed | `F files <id>` (below), then step 3 |" in s2b
     assert "~/.claude/factory/bin/factory files <id>" in s2b
     for row in ("`F set <id> phase=build round=1`, step 3", "the helper parked the job as waiting",
@@ -150,7 +150,7 @@ def test_skill_text_contract():
             "(`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in `F show <job>`. Skip such "
             "entries: they are not a failed check, never stop the loop") in ml
     assert "When the same PR reads unknown on 3 ticks in a row, report it once" in ml
-    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
+    s2b = part(sf, "### 2b. Owner decisions before building", "### 3. Build")
     assert ("The exit code decides, never the printed JSON. In parallel mode `shadow` the JSON can list "
             "`problems`, hard `relations` or `\"lock_busy\": true` with exit 0") in s2b
     assert "With the mode `off` it prints `{\"mode\": \"off\"}` and exits 0, as before." in s2b
@@ -167,7 +167,7 @@ def test_step_6_text_contract():
     assert ("`F claim` exit 1, 2, 3 (another session took the job, or in mode `on` there is no room to "
             "drive it now), 4, 5 or 6: stop the pass") in auto
     assert "`F reopen` exit 1 (refused): re-add" in auto
-    s2b = part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.")
+    s2b = part(sf, "### 2b. Owner decisions before building", "### 3. Build")
     assert "`job <id> has no current claim: run F files <id>`" in s2b
     assert "(`comment` in the JSON, which ends with `To unblock: ...`)" in s2b
     assert "`OVERLAP:` line per job that also holds a file of this commit" in flat(sf)
@@ -254,16 +254,16 @@ def test_required_linear_writes_stop_the_pass():
             "stop the pass and give the stopped-pass report, which names draft PR #<n>, instead of step "
             "6's report.")
     assert done.index(stop) < done.index("6. Report: `Factory job <id>: draft PR #<n> <url>.")
-    spec_q = " ".join(part(sf, "### 2b. Owner decisions before building", "Without a Linear issue, ask the user directly.").split())
+    spec_q = " ".join(part(sf, "### 2b. Owner decisions before building", "### 3. Build").split())
     assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
             "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
-            "human` section. Once all three are confirmed, when the owner is in this chat, also ask them "
-            "here") in spec_q
+            "human` section. Once all three are confirmed, for POLICY in an attended session the owner "
+            "started directly, ask the owner here") in spec_q
     esc = part(sf, "### 7. Escalate", "#### Owner answers from chat")
     assert ("The comment, the label and the state are required Linear writes (Ground rules): if any is "
             "unconfirmed, stop the pass with the stopped-pass report, which also carries the `## For the "
-            "human` section. Once all three are confirmed, for POLICY and DEFECT, when the owner is in "
-            "this chat, also ask them here (below).") in esc
+            "human` section. Once all three are confirmed, for POLICY and DEFECT, when the owner started "
+            "this attended session directly, ask them here (below).") in esc
     sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
     assert ("The writes of this section run only on the Mac mini: when `cat ~/.config/nous-factory/host` "
             "does not print `mini`, skip them and go on to section 3. Each is a required Linear write "
