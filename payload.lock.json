@@ -1,5 +1,5 @@
 {
-  "version": "0.2.28",
+  "version": "0.2.29",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1018,7 +1018,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "622e38ffa7b335d22e858d00a6c033a52da52507834af9b17ceba8d3a475c258",
+      "sha256": "fb7e1f0452077e37a27e3b1e26030ef3350bce768c6f3bdbb9a1627508d95b06",
       "mode": 420
     },
     {
