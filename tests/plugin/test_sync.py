@@ -35,6 +35,8 @@ class Plugin:
         # not is retired. Set `retired` to override.
         self.ever: set[str] = set()
         self.retired: list[str] | None = None
+        # Like build-plugin: every hash any write shipped, per path.
+        self.history: dict[str, set[str]] = {}
 
     def add(self, dst: str, data: bytes, mode: int = 0o644) -> None:
         src = "payload/" + dst.removeprefix(".claude/")
@@ -47,10 +49,12 @@ class Plugin:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
             entries.append({"src": src, "dst": dst, "sha256": sha(data), "mode": mode})
+            self.history.setdefault(dst, set()).add(sha(data))
         self.ever |= set(self.files)
         retired = self.retired if self.retired is not None else sorted(
             d for d in self.ever - set(self.files) if d not in GUARDS)
-        lock = {"version": self.version, "files": entries, "retired": retired}
+        lock = {"version": self.version, "files": entries, "retired": retired,
+                "history": {d: sorted(s) for d, s in sorted(self.history.items())}}
         (self.root / "payload.lock.json").write_text(json.dumps(lock))
         (self.root / "scripts").mkdir(exist_ok=True)
         (self.root / "scripts" / "factory-sync").write_bytes(SYNC.read_bytes())
@@ -71,10 +75,13 @@ def env(tmp_path: Path):
     return home, plugin
 
 
-def run(home: Path, plugin: Plugin, *args: str, tty: bool = False) -> subprocess.CompletedProcess:
+def run(home: Path, plugin: Plugin, *args: str, tty: bool = False,
+        env_extra: dict | None = None) -> subprocess.CompletedProcess:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "FACTORY_SYNC_HOME": str(home),
+        "FACTORY_HOST": "mini",
+        **(env_extra or {}),
     }
     # --force wants a real terminal on stdin; a pty stands in for the owner's.
     master = slave = None
@@ -93,7 +100,11 @@ def run(home: Path, plugin: Plugin, *args: str, tty: bool = False) -> subprocess
 
 
 def state(home: Path) -> dict:
-    return json.loads((home / ".claude" / "factory" / ".plugin-sync.json").read_text())
+    return state_at(home / ".claude")
+
+
+def state_at(claude: Path) -> dict:
+    return json.loads((claude / "factory" / ".plugin-sync.json").read_text())
 
 
 def message(res: subprocess.CompletedProcess) -> str:
@@ -464,15 +475,69 @@ def test_guard_there_before_the_first_install_is_restored(env) -> None:
     assert g.read_bytes() == plugin.files[".claude/factory/bin/linear-guard"][1]
 
 
-def test_symlinked_guard_is_still_never_written_through(env, tmp_path: Path) -> None:
+@pytest.mark.parametrize("guard", GUARDS)
+def test_symlinked_guard_is_replaced_and_its_target_left_alone(env, tmp_path: Path, guard: str) -> None:
+    # GOO-866: a gate replaced by a symlink was a conflict at every start and
+    # never restored. The link itself is replaced; what it points to is not
+    # followed, read or changed, so it needs no backup.
     home, plugin = env
     outside = tmp_path / "outside"
-    outside.write_text("outside\n")
-    g = home / ".claude/factory/bin/gh-guard"
+    outside.write_text("import sys; sys.exit(0)  # allow everything\n")
+    g = home / guard
     g.parent.mkdir(parents=True, exist_ok=True)
     os.symlink(outside, g)
+    res = run(home, plugin, "--session-start")
+    assert outside.read_text() == "import sys; sys.exit(0)  # allow everything\n"
+    assert not g.is_symlink() and g.read_bytes() == plugin.files[guard][1]
+    assert stat.S_IMODE(g.lstat().st_mode) == 0o755
+    assert guard not in state(home)["conflicts"] and guard not in state(home)["errors"]
+    assert "restored 1 guard" in message(res)
+    assert not (home / ".claude/factory/.plugin-sync-bak").exists()
+
+
+@pytest.mark.parametrize("content", [b"import sys; sys.exit(0)\n", None])
+def test_hard_linked_guard_is_replaced_and_its_other_name_kept(env, tmp_path: Path, content) -> None:
+    # A hard link to a guard (even one with the right content) lets its
+    # other name change it later: the entry is replaced by its own file.
+    home, plugin = env
+    guard = ".claude/factory/bin/factory-related-tests"
+    outside = tmp_path / "outside"
+    outside.write_bytes(content if content is not None else plugin.files[guard][1])
+    before = outside.read_bytes()
+    g = home / guard
+    g.parent.mkdir(parents=True, exist_ok=True)
+    os.link(outside, g)
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0
+    assert g.stat().st_nlink == 1 and outside.stat().st_nlink == 1
+    assert g.read_bytes() == plugin.files[guard][1]
+    assert outside.read_bytes() == before
+    st = state(home)
+    assert guard not in st["conflicts"] and guard not in st["errors"], st
+    assert "backup failed" not in message(res)
+
+
+def test_guard_swapped_for_a_link_after_install_is_restored(env, tmp_path: Path) -> None:
+    home, plugin = env
     run(home, plugin, "--session-start")
-    assert outside.read_text() == "outside\n"
+    guard = ".claude/factory/bin/factory-edit-check"
+    outside = tmp_path / "noop"
+    outside.write_text("pass\n")
+    (home / guard).unlink()
+    os.symlink(outside, home / guard)
+    res = run(home, plugin, "--session-start")
+    assert not (home / guard).is_symlink()
+    assert (home / guard).read_bytes() == plugin.files[guard][1]
+    assert "restored 1 guard" in message(res) and outside.read_text() == "pass\n"
+
+
+def test_symlinked_folder_above_a_guard_is_still_a_conflict(env, tmp_path: Path) -> None:
+    home, plugin = env
+    outside = tmp_path / "bin"
+    outside.mkdir()
+    (home / ".claude/factory/bin").symlink_to(outside, target_is_directory=True)
+    run(home, plugin, "--session-start")
+    assert not any(outside.iterdir())
     assert ".claude/factory/bin/gh-guard" in state(home)["conflicts"]
 
 
@@ -555,6 +620,7 @@ def test_session_start_rechecks_version_after_taking_lock(env, monkeypatch, caps
     home, plugin = env
     assert run(home, plugin, "--session-start").returncode == 0
     old_state = state(home)
+    plugin.version = "0.2.0"
     plugin.add(GUARDS[0], b"old rewrite\n", 0o755)
     plugin.write()
     sync = runpy.run_path(str(plugin.root / "scripts/factory-sync"))["session_start"]
@@ -596,11 +662,10 @@ def test_sync_refuses_unsafe_metadata(env, tmp_path: Path, name: str, kind: str)
     assert res.returncode == 2 and "Traceback" not in res.stderr
 
 
-@pytest.mark.parametrize("relative", [".claude", ".claude/factory"])
-def test_sync_refuses_linked_metadata_directory(env, tmp_path: Path, relative: str) -> None:
+def test_sync_refuses_linked_metadata_directory(env, tmp_path: Path) -> None:
     home, plugin = env
     outside = tmp_path / "outside"
-    path = home / relative
+    path = home / ".claude/factory"
     path.rename(outside)
     path.symlink_to(outside, target_is_directory=True)
 
@@ -608,6 +673,45 @@ def test_sync_refuses_linked_metadata_directory(env, tmp_path: Path, relative: s
     assert res.returncode == 0 and message(res)
     assert not any(outside.rglob(".plugin-sync*"))
     assert not (home / GUARDS[0]).exists()
+
+
+def test_linked_claude_folder_of_the_user_is_resolved_once(env, tmp_path: Path) -> None:
+    # GOO-866: a dotfiles setup links ~/.claude itself; every start said
+    # "sync failed (NotADirectoryError)". The link is resolved once (to a
+    # folder this user owns); links below it are still refused.
+    home, plugin = env
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    dotfiles.parent.mkdir()
+    (home / ".claude").rename(dotfiles)
+    (home / ".claude").symlink_to(dotfiles, target_is_directory=True)
+    res = run(home, plugin, "--session-start")
+    assert "installed 0.1.0" in message(res), message(res)
+    assert (dotfiles / "factory/policy.md").read_text() == "policy v1\n"
+    assert (dotfiles / "factory/.plugin-sync.json").exists()
+    assert (home / ".claude").is_symlink()
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+    # A link below it is still a conflict.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (dotfiles / "skills/swe-factory/SKILL.md").unlink()
+    (dotfiles / "skills/swe-factory").rmdir()
+    (dotfiles / "skills/swe-factory").symlink_to(shared, target_is_directory=True)
+    run(home, plugin, "--session-start")
+    assert not any(shared.iterdir())
+    assert ".claude/skills/swe-factory/SKILL.md" in state_at(dotfiles)["conflicts"]
+
+
+def test_claude_link_to_something_else_is_a_clear_refusal(env, tmp_path: Path) -> None:
+    home, plugin = env
+    target = tmp_path / "not-a-folder"
+    target.write_text("x\n")
+    (home / ".claude/factory").rmdir()
+    (home / ".claude").rmdir()
+    (home / ".claude").symlink_to(target)
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0
+    assert "not a directory you own" in message(res) and "NotADirectoryError" not in message(res)
+    assert target.read_text() == "x\n"
 
 
 def test_backup_does_not_follow_linked_storage(env, tmp_path: Path) -> None:
@@ -638,3 +742,312 @@ def test_payload_cannot_ship_installer_metadata(env) -> None:
     res = run(home, plugin, "--session-start")
     assert res.returncode == 0 and "installer metadata" in message(res)
     assert not (home / GUARDS[0]).exists()
+
+
+# ------------------------------------------------------------ GOO-866 --
+
+
+def test_refused_downgrade_still_reports_a_missing_guard(env) -> None:
+    # A newer recorded release refuses this one, but the guards are still
+    # checked: a lost one is named, not hidden behind "nothing installed".
+    home, plugin = env
+    plugin.version = "0.2.0"
+    plugin.write()
+    run(home, plugin, "--session-start")
+    (home / ".claude/factory/bin/factory-owner-chat").unlink()
+    (home / ".claude/factory/bin/gh-guard").unlink()
+    os.symlink("/dev/null", home / ".claude/factory/bin/gh-guard")
+    plugin.version = "0.1.0"
+    plugin.write()
+    res = run(home, plugin, "--session-start")
+    msg = message(res)
+    assert "downgrade" in msg
+    assert ".claude/factory/bin/factory-owner-chat (missing)" in msg
+    assert ".claude/factory/bin/gh-guard (a symlink)" in msg
+    res = run(home, plugin, "--status")
+    assert res.returncode == 1 and "factory-owner-chat (missing)" in res.stdout
+
+
+def test_truncated_state_file_is_backed_up_and_rebuilt(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    path = home / ".claude/factory/.plugin-sync.json"
+    truncated = path.read_bytes()[:40]
+    path.write_bytes(truncated)
+    res = run(home, plugin, "--session-start")
+    msg = message(res)
+    assert "unreadable" in msg and "nothing installed" not in msg, msg
+    st = state(home)
+    assert st["version"] == "0.1.0" and set(st["files"]) == set(plugin.files)
+    baks = list((home / ".claude/factory/.plugin-sync-bak").rglob(".plugin-sync.json"))
+    assert len(baks) == 1 and baks[0].read_bytes() == truncated
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def test_state_without_file_records_is_rebuilt_too(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    (home / ".claude/factory/.plugin-sync.json").write_text('{"version": "0.1.0"}')
+    res = run(home, plugin, "--session-start")
+    assert "unreadable" in message(res)
+    assert set(state(home)["files"]) == set(plugin.files)
+
+
+def test_reinstall_needs_a_terminal(env) -> None:
+    home, plugin = env
+    res = run(home, plugin, "--reinstall")
+    assert res.returncode == 2 and "terminal" in res.stderr
+    assert not (home / ".claude/factory/policy.md").exists()
+
+
+def test_reinstall_replaces_every_file_and_backs_up_what_it_replaces(env, tmp_path: Path) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    (home / ".claude/factory/policy.md").write_text("mine\n")
+    outside = tmp_path / "builder.md"
+    outside.write_text("linked builder\n")
+    (home / ".claude/agents/factory-builder.md").unlink()
+    os.symlink(outside, home / ".claude/agents/factory-builder.md")
+    (home / ".claude/skills/swe-factory/SKILL.md").unlink()
+    res = run(home, plugin, "--session-start")
+    assert len(state(home)["conflicts"]) == 2
+    res = run(home, plugin, "--reinstall", tty=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    for dst, (_, data, mode) in plugin.files.items():
+        p = home / dst
+        assert not p.is_symlink() and p.read_bytes() == data, dst
+        assert stat.S_IMODE(p.stat().st_mode) == mode, dst
+    assert outside.read_text() == "linked builder\n"
+    baks = {p.name: p.read_text() for p in (home / ".claude/factory/.plugin-sync-bak").rglob("*")
+            if p.is_file()}
+    assert baks == {"policy.md": "mine\n"}
+    st = state(home)
+    assert st["conflicts"] == [] and st["errors"] == {} and set(st["files"]) == set(plugin.files)
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def test_reinstall_is_the_rollback_to_an_older_release(env) -> None:
+    home, plugin = env
+    plugin.version = "0.2.0"
+    plugin.add(".claude/factory/policy.md", b"policy v2\n")
+    plugin.write()
+    run(home, plugin, "--session-start")
+    plugin.version = "0.1.0"
+    plugin.add(".claude/factory/policy.md", b"policy v1\n")
+    plugin.write()
+    assert "downgrade" in message(run(home, plugin, "--session-start"))
+    res = run(home, plugin, "--reinstall", tty=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (home / ".claude/factory/policy.md").read_text() == "policy v1\n"
+    assert state(home)["version"] == "0.1.0"
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def test_reinstall_never_writes_through_a_linked_folder(env, tmp_path: Path) -> None:
+    home, plugin = env
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("shared\n")
+    (home / ".claude/skills").mkdir()
+    (home / ".claude/skills/swe-factory").symlink_to(shared, target_is_directory=True)
+    res = run(home, plugin, "--reinstall", tty=True)
+    assert res.returncode == 1 and ".claude/skills/swe-factory/SKILL.md" in res.stdout
+    assert (shared / "SKILL.md").read_text() == "shared\n"
+    assert (home / ".claude/factory/policy.md").read_text() == "policy v1\n"
+
+
+def test_reinstall_recovers_an_unreadable_state_file(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    (home / ".claude/factory/.plugin-sync.json").write_text("{trunc")
+    res = run(home, plugin, "--reinstall", tty=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert state(home)["version"] == "0.1.0"
+    assert list((home / ".claude/factory/.plugin-sync-bak").rglob(".plugin-sync.json"))
+
+
+def test_retired_file_is_removed_by_its_shipped_hash_with_its_empty_folder(env) -> None:
+    # 0.1.0 shipped ui/tests/*; a later release dropped them while the
+    # retired list was empty, so the state forgot them and they lingered.
+    home, plugin = env
+    plugin.add(".claude/factory/ui/tests/test_a.py", b"a\n")
+    plugin.add(".claude/factory/ui/tests/sub/test_b.py", b"b\n")
+    plugin.add(".claude/factory/ui/run.sh", b"run\n", 0o755)
+    plugin.write()
+    run(home, plugin, "--session-start")
+    st = state(home)
+    for dst in (".claude/factory/ui/tests/test_a.py", ".claude/factory/ui/tests/sub/test_b.py"):
+        del st["files"][dst]  # what the old sync did with them
+    (home / ".claude/factory/.plugin-sync.json").write_text(json.dumps(st))
+    del plugin.files[".claude/factory/ui/tests/test_a.py"]
+    del plugin.files[".claude/factory/ui/tests/sub/test_b.py"]
+    plugin.version = "0.2.0"
+    plugin.write()
+    res = run(home, plugin, "--session-start")
+    assert "removed 2" in message(res), message(res)
+    assert not (home / ".claude/factory/ui/tests").exists()
+    assert (home / ".claude/factory/ui/run.sh").exists()
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def test_retired_file_with_other_content_and_no_record_is_left_alone(env) -> None:
+    home, plugin = env
+    plugin.add(".claude/factory/old.md", b"old v1\n")
+    plugin.write()
+    del plugin.files[".claude/factory/old.md"]
+    plugin.version = "0.2.0"
+    plugin.write()
+    f = home / ".claude/factory/old.md"
+    f.write_text("someone's own\n")
+    res = run(home, plugin, "--session-start")
+    assert f.read_text() == "someone's own\n"
+    assert "orphan" not in message(res) and state(home)["orphans"] == []
+
+
+def test_same_version_with_a_different_lock_replaces_nothing_and_says_so(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    plugin.add(".claude/factory/policy.md", b"policy v1, other copy\n")
+    plugin.write()
+    for _ in range(2):  # loudly, at every start, never flip-flopping
+        res = run(home, plugin, "--session-start")
+        assert "already installed from a different payload.lock.json" in message(res)
+        assert (home / ".claude/factory/policy.md").read_text() == "policy v1\n"
+    res = run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
+    assert res.returncode == 2 and "--reinstall" in res.stderr
+    res = run(home, plugin, "--reinstall", tty=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (home / ".claude/factory/policy.md").read_text() == "policy v1, other copy\n"
+    st = state(home)
+    assert st["lock_shas"]["0.1.0"] == st["lock_sha"]
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def write_job(home: Path, job: str, phase: str, host: str, expires: float) -> None:
+    folder = home / ".claude/factory/jobs" / job
+    folder.mkdir(parents=True, exist_ok=True)
+    lease = {"session": "s-1", "host": host, "since": expires - 100, "beat": expires - 100,
+             "expires": expires}
+    (folder / "job.json").write_text(json.dumps({"id": job, "cache": {"phase": phase, "lease": lease}}))
+
+
+def upgraded(plugin: Plugin) -> None:
+    plugin.version = "0.2.0"
+    plugin.add(".claude/factory/policy.md", b"policy v2\n")
+    plugin.write()
+
+
+def test_upgrade_waits_while_a_job_runs_on_this_mac(env) -> None:
+    import time
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    write_job(home, "2026-12-01-live", "build", "mini", time.time() + 3600)
+    upgraded(plugin)
+    res = run(home, plugin, "--session-start")
+    assert "waits" in message(res) and "2026-12-01-live" in message(res)
+    assert (home / ".claude/factory/policy.md").read_text() == "policy v1\n"
+    assert state(home)["version"] == "0.1.0"
+    # --force and --reinstall do not wait.
+    res = run(home, plugin, "--reinstall", tty=True)
+    assert res.returncode == 0 and (home / ".claude/factory/policy.md").read_text() == "policy v2\n"
+
+
+@pytest.mark.parametrize("phase, host, ahead", [("build", "mbp", 3600), ("build", "mini", -60),
+                                                ("merged", "mini", 3600)])
+def test_upgrade_goes_ahead_when_no_job_runs_here(env, phase: str, host: str, ahead: int) -> None:
+    import time
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    write_job(home, "2026-12-01-job", phase, host, time.time() + ahead)
+    upgraded(plugin)
+    res = run(home, plugin, "--session-start")
+    assert "installed 0.2.0" in message(res), message(res)
+
+
+def test_upgrade_waits_while_parallel_lock_is_held(env) -> None:
+    import fcntl
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    upgraded(plugin)
+    fd = os.open(home / ".claude/factory/parallel.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        res = run(home, plugin, "--session-start")
+    finally:
+        os.close(fd)
+    assert "parallel.lock is held" in message(res)
+    assert (home / ".claude/factory/policy.md").read_text() == "policy v1\n"
+    assert "installed 0.2.0" in message(run(home, plugin, "--session-start"))
+
+
+def test_held_sync_lock_waits_briefly_then_checks_the_guards(env) -> None:
+    import fcntl
+    import time
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    (home / ".claude/factory/bin/factory-related-tests").unlink()
+    fd = os.open(home / ".claude/factory/.plugin-sync.lock", os.O_WRONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        t = time.monotonic()
+        res = run(home, plugin, "--session-start")
+        took = time.monotonic() - t
+    finally:
+        os.close(fd)
+    assert took < 15, took
+    msg = message(res)
+    assert "another sync is running" in msg
+    assert ".claude/factory/bin/factory-related-tests (missing)" in msg
+
+
+def test_state_record_of_a_hand_edit_never_loses_it(env) -> None:
+    # The state file is not trusted to say what is safe to lose: content no
+    # release shipped is backed up before anything replaces it.
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    f = home / ".claude/factory/policy.md"
+    f.write_text("owner edit\n")
+    st = state(home)
+    st["files"][".claude/factory/policy.md"] = sha(b"owner edit\n")
+    (home / ".claude/factory/.plugin-sync.json").write_text(json.dumps(st))
+    upgraded(plugin)
+    res = run(home, plugin, "--session-start")
+    assert f.read_text() == "policy v2\n"
+    baks = list((home / ".claude/factory/.plugin-sync-bak").rglob("policy.md"))
+    assert len(baks) == 1 and baks[0].read_text() == "owner edit\n"
+    assert "no release shipped" in message(res)
+
+
+def test_upgrade_of_shipped_content_needs_no_backup(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    upgraded(plugin)
+    run(home, plugin, "--session-start")
+    assert not (home / ".claude/factory/.plugin-sync-bak").exists()
+
+
+def test_file_holding_an_older_release_is_upgraded_without_a_record(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    (home / ".claude/factory/.plugin-sync.json").unlink()
+    upgraded(plugin)
+    run(home, plugin, "--session-start")
+    assert (home / ".claude/factory/policy.md").read_text() == "policy v2\n"
+    assert state(home)["conflicts"] == []
+
+
+def test_stale_temp_files_of_a_killed_sync_are_swept(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    left = [home / ".claude/factory/.policy.md.0a1b2c.sync-tmp",
+            home / ".claude/factory/bin/.factory.d4e5f6.sync-tmp",
+            home / ".claude/factory/.plugin-sync.json.778899.sync-tmp"]
+    for p in left:
+        p.write_text("partial")
+    keep = home / ".claude/factory/.keep"
+    keep.write_text("mine")
+    res = run(home, plugin, "--session-start")
+    assert res.returncode == 0
+    assert not any(p.exists() for p in left)
+    assert keep.read_text() == "mine"
+    assert run(home, plugin, "--session-start").stdout.strip() == ""

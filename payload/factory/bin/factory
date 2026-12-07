@@ -18661,6 +18661,106 @@ def par_doctor(jobs: list[dict] | None) -> dict:
     return out
 
 
+# ------------------------------------------------------- plugin state --
+# The guards and gates run only from the swe-factory plugin's hooks. With the
+# plugin disabled, what it installed under ~/.claude (this helper, the
+# agents, the skills) stays runnable but unguarded: `doctor` reports it, and
+# an agent session's state-changing commands refuse (GOO-866). Only a
+# setting that positively says disabled refuses; a missing or unreadable one
+# never does (a hand install, a Codex-only Mac, a test home).
+PLUGIN_KEY = "swe-factory@"
+MANAGED_SETTINGS = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+
+
+def _claude_plugin_flag(path: Path) -> str:
+    """What one Claude Code settings file says of the plugin: enabled,
+    disabled, not listed or unreadable (enabledPlugins, key swe-factory@...)."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return "not listed"
+    except (OSError, ValueError):
+        return "unreadable"
+    plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+    vals = [v for k, v in plugins.items() if isinstance(k, str) and k.startswith(PLUGIN_KEY)] \
+        if isinstance(plugins, dict) else []
+    if any(v is True for v in vals):
+        return "enabled"
+    return "disabled" if vals and all(v is False for v in vals) else "not listed"
+
+
+def claude_plugin_state() -> str:
+    """The user settings decide; when they say disabled, the managed or the
+    current project's settings can still turn the plugin on."""
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    state = _claude_plugin_flag(cfg / "settings.json")
+    if state != "disabled":
+        return state
+    try:
+        cwd = Path.cwd()
+        more = [cwd / ".claude" / "settings.json", cwd / ".claude" / "settings.local.json"]
+    except OSError:
+        more = []
+    if any(_claude_plugin_flag(p) == "enabled" for p in [MANAGED_SETTINGS, *more]):
+        return "enabled"
+    return "disabled"
+
+
+def codex_plugin_state() -> str:
+    """What ~/.codex/config.toml says: [plugins."swe-factory@..."] enabled."""
+    cfg = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "config.toml"
+    try:
+        text = cfg.read_text()
+    except FileNotFoundError:
+        return "not listed"
+    except (OSError, ValueError):
+        return "unreadable"
+    vals, table, listed = [], None, False
+    for line in text.splitlines():
+        s = line.split("#", 1)[0].strip()
+        if s.startswith("["):
+            m = re.fullmatch(r'\[\s*plugins\s*\.\s*"([^"]+)"\s*\]', s)
+            table = m.group(1) if m else None
+            listed = listed or bool(table and table.startswith(PLUGIN_KEY))
+        elif table and table.startswith(PLUGIN_KEY):
+            m = re.fullmatch(r"enabled\s*=\s*(true|false)", s)
+            if m:
+                vals.append(m.group(1) == "true")
+    if any(vals):
+        return "enabled"
+    if vals:
+        return "disabled"
+    return "listed" if listed else "not listed"
+
+
+def plugin_disabled() -> str | None:
+    """The host whose settings positively disable the plugin for this
+    session (Codex when its session variables are set, else Claude Code), or
+    None. The owner at their own terminal is never refused: no hook guards
+    a terminal anyway."""
+    if any(k in os.environ for k in CODEX_ENV):
+        host_name, state = "Codex", codex_plugin_state()
+    else:
+        host_name, state = "Claude Code", claude_plugin_state()
+    if state != "disabled" or is_owner():
+        return None
+    return host_name
+
+
+def plugin_doctor() -> dict:
+    out = {"claude": claude_plugin_state(), "codex": codex_plugin_state()}
+    off = [name for name, k in (("Claude Code", "claude"), ("Codex", "codex")) if out[k] == "disabled"]
+    if off:
+        out["warning"] = (f"the swe-factory plugin is disabled in {' and '.join(off)}: its hooks (the "
+                          "PR and Linear write guards, the builder gates) do not run there, and the "
+                          "helper refuses state-changing commands from such a session")
+    elif "enabled" not in out.values() and "listed" not in out.values():
+        out["warning"] = ("the swe-factory plugin is not enabled in ~/.claude/settings.json "
+                          "(enabledPlugins) or ~/.codex/config.toml: unless the factory hooks are in "
+                          "settings.json by hand, nothing runs the guards and gates")
+    return out
+
+
 def cmd_doctor() -> None:
     out = {"host": host(), "key_file": KEY_FILE.name}
     if not KEY_FILE.exists():
@@ -18678,6 +18778,7 @@ def cmd_doctor() -> None:
     out["owner_chat"] = chat_shape_doctor()
     if out["owner_chat"].get("warning"):
         print(f"factory: warning: {out['owner_chat']['warning']}", file=sys.stderr)
+    out["plugin"] = plugin_doctor()
     out["parallel"] = par_doctor(jobs)
     print(json.dumps(out, indent=2))
     sys.exit(0 if out.get("linear") == "ok" else 1)
@@ -18735,6 +18836,15 @@ def main() -> None:
             else:
                 os.environ["GIT_OPTIONAL_LOCKS"] = locks
         return
+    c = a[0] if a else ""
+    if c and c not in RO_COMMANDS and c not in ("-h", "--help", "help") \
+            and a[1:2] not in (["-h"], ["--help"]):
+        off = plugin_disabled()
+        if off:
+            die(f"the swe-factory plugin is disabled in {off}, so its hooks (the PR and Linear "
+                f"write guards, the builder gates) are not running: `{c}` changes state and is "
+                "refused. Enable the plugin and start a new session; read-only commands "
+                "(list, show, stats, doctor, ...) still work.", 2)
     dispatch(a)
 
 

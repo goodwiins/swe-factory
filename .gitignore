@@ -1,4 +1,4 @@
-# export.py moves files the manifest no longer lists here
+# left by the retired export.py (removed in 0.2.33)
 .export-trash/
 *.export-tmp
 
@@ -45,9 +45,9 @@ payload/factory/tests/fixtures/verify/draft-a6-goo715-r3.md
 *.bak
 *.pre-*
 # test references the parity tests diff against (MANIFEST copy rows)
-!payload/factory/bin/factory.pre-parallel
-!payload/factory/bin/factory.pre-ro
-!payload/factory/bin/factory-up.pre-parallel
+!payload/factory/tests/reference/factory.pre-parallel
+!payload/factory/tests/reference/factory.pre-ro
+!payload/factory/tests/reference/factory-up.pre-parallel
 
 # secrets never belong here
 *.key
