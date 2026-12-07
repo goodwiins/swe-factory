@@ -1,5 +1,5 @@
 {
-  "version": "0.2.28",
+  "version": "0.2.32",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory-bisect",
       "dst": ".claude/factory/bin/factory-bisect",
-      "sha256": "cdb62a0e4a8019d917a627dfcc94eba1a9e729f9f2d916d2143f11fdef5d047b",
+      "sha256": "5acec604ea63d7e98af79edbd6569607a9316b4e18ef44be558d49865593ee4e",
       "mode": 493
     },
     {
@@ -1000,7 +1000,7 @@
     {
       "src": "payload/factory/tests/test_bisect.py",
       "dst": ".claude/factory/tests/test_bisect.py",
-      "sha256": "3debf117678f8f128cefc035d800d956e30101661e43d3ee7541e87019a51a9b",
+      "sha256": "5f820b7211c10e216eb36fc7f99beb99fc9fd61dff8ba59099cd5e3864705588",
       "mode": 420
     },
     {
@@ -1324,7 +1324,7 @@
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "0ff9d550b7fafb78cbb1933f3ff28ff1375a90f475ef70e7bfed563d7e0e0f7e",
+      "sha256": "198367980e47c546b5a24b0c2bd1a079cab63cbf2b7c431f17b1946833f45657",
       "mode": 420
     }
   ],
