@@ -13357,6 +13357,14 @@ def check_message(msg: str) -> list[str]:
     return bad + scan(msg, "message")
 
 
+def merges_the_base(wt: Path, merging: str, base: str) -> bool:
+    """MERGE_HEAD is the job's base merged in (conflict rework): a commit the
+    base ref holds (its tip, or an older one when the ref moved on since)
+    that HEAD does not hold yet. False also when git cannot tell."""
+    return (_git_run(["merge-base", "--is-ancestor", merging, base], wt).returncode == 0
+            and _git_run(["merge-base", "--is-ancestor", merging, "HEAD"], wt).returncode == 1)
+
+
 def check_commit_tests(job: str, wt: Path) -> str:
     """Run related tests with the worktree matching the index."""
     def snapshot() -> tuple[str, str, str]:
@@ -13451,6 +13459,12 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     # A merge of develop (conflict rework) stages all of develop's changes:
     # the gates look only at what the merge result adds over the merged commit.
     merging = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt, check=False)
+    if merging and not merges_the_base(wt, merging, d.get("base") or BASE):
+        # GOO-864: any MERGE_HEAD (a commit of the staged tree written there)
+        # emptied the diff those gates look at; factory-related-tests uses
+        # the same rule for its diff base.
+        refuse("COMMIT", [f"MERGE_HEAD {merging[:12]} is not a commit of {d.get('base') or BASE} "
+                          "that HEAD lacks: only a merge of the job's base is committed here"])
     entries, paths, gone, seen = out.split("\0"), [], [], []
     i = 0
     while i < len(entries):
