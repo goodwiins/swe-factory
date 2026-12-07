@@ -61,8 +61,60 @@ jobs:
           path: evidence/checkout-evidence.json
           destination: checkout-evidence.json
 
+  factory-payload-linux:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: medium
+    environment:
+      UV_PYTHON: "3.12"
+    steps:
+      - checkout
+      - run:
+          name: Install gitleaks, Python and the test packages
+          command: |
+            # The commit tests run the real gitleaks, which fails closed when missing.
+            version=8.30.1
+            case "$(uname -m)" in
+              x86_64) arch=x64 sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+              aarch64) arch=arm64 sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+              *) echo "No pinned gitleaks for $(uname -m)." >&2; exit 1 ;;
+            esac
+            tarball="gitleaks_${version}_linux_${arch}.tar.gz"
+            curl -fsSLo "/tmp/$tarball" \
+              "https://github.com/gitleaks/gitleaks/releases/download/v${version}/$tarball"
+            echo "$sum  /tmp/$tarball" | sha256sum -c -
+            tar -xzf "/tmp/$tarball" -C "$HOME/.local/bin" gitleaks
+            gitleaks version
+            # Under the image's pyenv Python, a child `ps` cuts its lines at 80
+            # columns and the hook watchdog tests cannot find their processes;
+            # uv's own Python 3.12 runs the suite, as the old GitHub job did.
+            uv python install 3.12
+            # The tests run with UV_OFFLINE=1; `factory sheets` runs uv with pillow.
+            uv run --no-project --with pytest python -I -c 'import pytest'
+            uv run --no-project --with pillow python -I -c 'from PIL import Image'
+      - run:
+          name: Test the factory payload on Linux
+          command: |
+            # The verifier refuses to run a test without /usr/bin/sandbox-exec and
+            # reads macOS process facts (ps -E, sandbox_check), so these verifier
+            # files run on a Mac only: bash .circleci/run-macos-tests.sh.
+            # Tests that need codesign, libproc or the builder sandbox skip here.
+            # Test homes live outside /tmp and /home, as under macOS's TMPDIR:
+            # some guard tests run from /tmp, and the guard never looks up /home.
+            export TMPDIR=/var/tmp/factory-tests UV_OFFLINE=1 FACTORY_UVX="$(command -v uvx)"
+            mkdir -p "$TMPDIR" test-results
+            ./run-tests.sh \
+              --ignore=test_verify_min.py --ignore=test_verify_r31.py \
+              --ignore=test_verify_s2.py --ignore=test_verify_s3.py \
+              --ignore=test_verify_s4.py --ignore=test_verify_s5.py \
+              --ignore=test_verify_vfix.py \
+              -rs --durations=10 --junitxml="$PWD/test-results/factory-payload.xml"
+      - store_test_results:
+          path: test-results
+
 workflows:
   linux:
     jobs:
       - packaging-python39
       - packaging-and-dashboard-python312
+      - factory-payload-linux
