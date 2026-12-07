@@ -1,7 +1,11 @@
 # SWE Factory CI
 
 The CircleCI `linux` workflow checks packaging on Python 3.9 and 3.12,
-release versions, the eval grader, and the dashboard. Open its
+release versions, the eval grader, and the dashboard. Its
+`factory-payload-linux` job runs the factory payload suite with
+`./run-tests.sh`, except the verifier files that need `sandbox-exec`;
+tests that need codesign, libproc or the macOS builder sandbox skip there
+and run in the macOS verification below. Open the
 `packaging-and-dashboard-python312` job to download `checkout-evidence.json`.
 The artifact identifies the tested head and tree, the fetched base SHA,
 and whether changed paths require macOS tests. A candidate that falls
@@ -34,7 +38,7 @@ that the supplied base is current.
    needs owner review, since the PR supplies the config that emits evidence.
 
 Where GitHub rulesets support it, pin the required `linux` check to the
-CircleCI Checks App and require an up-to-date branch. Keep the two job-level
+CircleCI Checks App and require an up-to-date branch. Keep the job-level
 commit statuses for diagnostics.
 
 ## Factory CI report

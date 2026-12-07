@@ -23,9 +23,13 @@ It is also the factory's PR reviewer: Claude Code's built-in review replaced
 CodeRabbit on 2026-11-24, and `F evidence` lets no factory PR merge without a
 passing review on its current head. It never merges, never marks a PR ready,
 never pushes to a branch, and never edits code. Its only writes are Linear
-states, labels and comments, PR comments through `F pr-comment`, `F reopen`,
+states, labels and comments, the `[CI]` Linear issues it files and their
+relations (section 4), PR comments through `F pr-comment`, `F reopen`,
 `F escalate` and `F set` calls on parked factory jobs, the job-folder
-files named below, and `factory-bisect`'s throwaway worktree, venvs, logs and
+files named below, `~/.claude/factory/review-digest.md` (section 7),
+`git fetch` in a profile's primary checkout (section 3), a throwaway
+`git worktree add --detach` there for a review (section 5; removed after),
+and `factory-bisect`'s throwaway worktree, venvs, logs and
 result history `~/.claude/factory/bisect-history.jsonl` (section 4; it
 removes the worktree and venvs itself). Every Linear comment it writes starts
 with `Review loop:`.
@@ -131,9 +135,9 @@ Todo row also repairs jobs escalated before the review loop set Todo, and a
 pass that died between `F escalate` and the Linear update. This row is a
 Linear write only, so it does not wait for the job's home Mac.
 
-The writes of this section run only on the Mac mini: when `cat
-~/.config/nous-factory/host` does not print `mini`, skip them and go on to
-section 3. Each is a required Linear write (above): go on to the next issue,
+The writes of this section run only on the Mac mini: when
+`~/.claude/factory/bin/factory --read-only host` does not print `mini`, skip
+them and go on to section 3. Each is a required Linear write (above): go on to the next issue,
 and then to section 3, only once the state, the label and the comment ID are
 confirmed. If one is unconfirmed, stop the pass with the stopped-pass report
 before any PR maintenance or another issue.
@@ -255,15 +259,17 @@ Every `F reopen` exit 1 takes exactly one of these branches:
    <the decision you need: raise the round cap, take the fix by hand, or close the PR>
    ```
 
-2. `F escalate <id> DEFECT`.
-3. On the Linear issue: add the label `factory-escalated`, set the state to
-   **Todo** (section 2 keeps it there), and comment `Review loop: #<pr>
+2. `F escalate <id> DEFECT`. It adds the label `factory-escalated` and sets
+   the state to **Todo** (section 2 keeps it there) itself, before it parks
+   the job; never write them yourself. Exit 4: Linear did not confirm them
+   and the job is unchanged; stop the pass with the stopped-pass report.
+3. On the Linear issue, comment `Review loop: #<pr>
    escalated: <why>. Answer in a comment that starts with "Owner:" (or say
    nothing, for a plain retry), then remove the factory-escalated label. To
-   answer in chat, start Claude Code directly and run /swe-factory answers.` These are required Linear writes (above): if the label, the
-   state or the comment ID is unconfirmed, stop the pass with the
+   answer in chat, start Claude Code directly and run /swe-factory answers.` This is a required Linear write (above): if the
+   comment ID is unconfirmed, stop the pass with the
    stopped-pass report.
-4. Once all three are confirmed, report it under "Needs your decision".
+4. Once it is confirmed, report it under "Needs your decision".
 
 The factory loop finds the issue in Todo once the label is gone (`F
 claimable` → `resume`), collects the answer with `F answers` and reopens the
@@ -291,7 +297,9 @@ factory can:
      excerpts in a collapsible `Agent notes` section.
    - Relate it to the Linear issues of the PRs it hit (`relatedTo`).
 3. On each affected PR, comment once with `F --repo <profile> pr-comment <pr> <file>`
-   (`<profile>` is the repo of that PR: a bare PR number goes to NOUS):
+   (`<profile>` is the repo of that PR: a bare PR number goes to NOUS; only a
+   factory job's PR: `pr-comment` refuses any other number, so name the other
+   PRs in the report instead):
    `This failure comes from <base branch>, not this branch: GOO-<n>. Re-run the
    failed job; it should pass.`
 
@@ -324,13 +332,14 @@ Once per pass, check whether develop itself went red. `B` is
    Canceled and Done. If an open `[CI]` issue already covers this failure
    (with a culprit or "bisect inconclusive"), do not bisect again. If the bad
    SHA is new, add one comment (`Review loop: still red at <short bad>, run
-   <url>`). Then stop. Never run `B` twice for the same bad SHA and test
-   once it has a result: the tool remembers each result caused by the code
-   (a culprit, the test passing at bad, the test failing at good, or a test
-   new since good) in `~/.claude/factory/bisect-history.jsonl` and refuses a
-   rerun (step 5). It does not remember machine failures (a failed install,
-   a timeout, the time limit, a missing program, a crash), so those may run
-   again (step 5 says when).
+   <url>`). Then stop. Never run `B` twice for the same good SHA, bad SHA
+   and test once it has a result: the tool remembers each result caused by
+   the code (a culprit its reruns confirmed, the test passing at bad, the
+   test failing at good, or a test new since good) in
+   `~/.claude/factory/bisect-history.jsonl` and refuses a rerun (step 5). It
+   does not remember machine failures (a failed install, a timeout, the time
+   limit, a missing program, a crash) or a culprit its reruns did not
+   confirm, so those may run again (step 5 says when).
 3. **Failing test ids.** Run `gh run view <databaseId> --log-failed`. Bisect
    only test failures. A lint, type-check, build or migration-guard failure
    goes under "CI failing" with its log excerpt, without a bisect.
@@ -366,15 +375,16 @@ Once per pass, check whether develop itself went red. `B` is
    test output lines.
 5. **Read the exit code.**
    - 0: a culprit. Go to step 6.
-   - 1 with `reason` starting `already bisected`: this bad SHA and test were
-     bisected before. Do not run it again and never pass `--force`. Use
+   - 1 with `reason` starting `already bisected`: this good SHA, bad SHA and
+     test were bisected before. Do not run it again and never pass `--force`. Use
      `previous` (the stored result) for step 6 if no `[CI]` issue exists yet;
      otherwise do nothing.
    - 1 with `reason` starting `uv not found`: this Mac cannot build the
      backend venv. Report it under "Stale" and file nothing.
    - 1 with `remembered` false, `previous_attempts` 0, and a `reason` that
      ends in `dependency install failed` or `the test timed out`, or starts
-     with `time limit reached`: a machine or budget failure, not remembered.
+     with `time limit reached` or `culprit not confirmed`: a machine or budget
+     failure, or a flaky test, not remembered.
      Report it under "CI failing" as "bisect retries next pass: <reason>"
      and file nothing; the next pass runs the same `B` call again. When
      `previous_attempts` is 1 or more, an earlier run of the same command
@@ -389,7 +399,12 @@ Once per pass, check whether develop itself went red. `B` is
      - `new test since good`: the failing test did not exist at good, so
        bisect cannot apply. `added_in` (when present) names the commit that
        added it: name it as the likely source, not as a bisected culprit.
+     - `config error at good`: pytest could not run the test at good
+       although it exists there. Say so.
      - `no single culprit`: list the `candidates`.
+     - `culprit not confirmed`: reruns at the commit git bisect named and at
+       its parent gave no stable bad/good pair, so the test is flaky there.
+       Name `unconfirmed` as a suspect only, never as the culprit.
      - `requirements churn`, `max steps reached` or `time limit reached`:
        say so.
    - 2: your arguments are wrong (bad SHAs, a test program not found, or

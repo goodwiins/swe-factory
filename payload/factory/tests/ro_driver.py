@@ -6,7 +6,8 @@ optional forced write (`force`) and where to put the result: the exit code,
 every Linear write FakeLinear saw, and its state afterwards. HOME must
 already point at the fake home (the test sets it), so every path the helper
 computes at import lies under it; the driver refuses to run otherwise.
-FACTORY_BIN picks the helper copy (factory, or the untouched factory.pre-ro).
+FACTORY_BIN picks the helper copy, relative to bin/ (factory, or the untouched
+../tests/reference/factory.pre-ro).
 """
 import json
 import os

@@ -31,8 +31,11 @@ State the resolved set back in one line before starting:
 Used by the autonomous merge loop. The PR set is every open PR whose head
 branch starts with `factory/`, re-listed at every tick for each profile in
 `F profile --list` (`gh pr list --repo <gh_repo> --state open --json
-number,headRefName,title`). Skip any whose title starts with
-`[needs decision]`: those wait for the human, always.
+number,headRefName,title`). A PR whose job waits on the owner
+(`F evidence` prints `EVIDENCE: NONE decision is ESCALATE, needs the
+human`; the helper keeps its `[needs decision]` title prefix in step with
+that decision) is held, always: never mark it ready and never merge it. Key
+on `F evidence`, never on the title.
 
 **Job ownership.** Before acting on a factory PR at a tick, ask who drives
 its job: `~/.claude/factory/bin/factory --read-only who <job>` (the job id is
@@ -47,17 +50,20 @@ Review evidence for these PRs is the factory's own review, checked per PR at
 every tick, never remembered from an earlier tick:
 
 ```bash
-~/.claude/factory/bin/factory evidence <pr-number>
+~/.claude/factory/bin/factory --repo <profile> evidence <pr-number>
 ```
+
+`<profile>` is the PR's profile: the `F profile --list` entry whose
+`gh_repo` you listed it from (`nous` for goodwiins/NOUS-Research-Assistant).
 
 - `EVIDENCE: OK` (exit 0): the factory approver APPROVED, every review lens
   passed on the PR's current head, and Claude Code's review (run by the
   review loop, `/swe-review`) passed on that same head. This counts as the
   positive review evidence the review-gate rule requires. CodeRabbit is not
   part of the gate: the owner dropped it on 2026-11-24. Merge with
-  `gh pr merge N --repo goodwiins/NOUS-Research-Assistant --squash
-  --match-head-commit <that head sha>`, with the number and the full sha
-  written out literally (see Ground rules).
+  `gh pr merge N --repo <gh_repo> --squash
+  --match-head-commit <that head sha>`, with the number, the profile's
+  `gh_repo` and the full sha written out literally (see Ground rules).
 - `EVIDENCE: NONE <reason>` (exit 1): hold the PR. Don't merge it; report the
   reason once. Three reasons appear only when `F ci-stale` prints mode `on`
   (with mode `off` or `shadow`, F evidence never prints them):
@@ -159,7 +165,7 @@ Classify:
 |---|---|
 | `state == MERGED` | Mark done, next PR. |
 | Checks still running | Wait (step 4). E2E is the slow gate — often 15–25 min. |
-| `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo goodwiins/NOUS-Research-Assistant`, then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
+| `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo goodwiins/NOUS-Research-Assistant` (a factory PR: `--repo <gh_repo>` of its profile), then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
 | `isDraft == false` + all checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
 | `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
 | A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo goodwiins/NOUS-Research-Assistant`), do not merge anything further, do not auto-fix unless the user asks. |

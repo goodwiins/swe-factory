@@ -160,7 +160,9 @@ These replace the activity-based lease.
 - On the holder's own host, `active` and `claim` also renew it when the local
   activity signal shows activity. That signal is the current
   `last_activity()`: job folder mtimes and worktree changes. Long builder runs
-  therefore keep the lease alive on the host where they run.
+  therefore keep the lease alive on the host where they run. A file time in
+  the future counts as now, and activity counts only up to
+  `LEASE_ACTIVITY_MAX` (4 h) past the holder's last beat (GOO-867).
 - Another host sees only `expires`. It never sees the other host's files.
 
 ### Active phases are pinned to their host

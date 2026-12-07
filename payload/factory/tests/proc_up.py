@@ -2,9 +2,11 @@
 into the tests from par-s7/proc_up.py and par-final/upproc/proc_up.py, with
 the sandbox guard first).
 
-Real processes: `<bin>/factory-up` (new) and `<bin>/factory-up.pre-parallel`
-(old), each run with HOME in a sandbox under <out>/<case>/home, the real
-helper beside them (its `parallel` and `gc` read the sandbox), and the fake
+Real processes: `<bin>/factory-up` (new) and `reference/factory-up.pre-parallel`
+(old; GOO-866 moved it out of bin/, so it runs as a copy in <out>/<case>/bin
+next to a link to `<bin>/factory`), each run with HOME in a sandbox under
+<out>/<case>/home, the real helper beside them (its `parallel` and `gc` read
+the sandbox), and the fake
 bin of FACTORY_FAKE_BIN first on PATH (sandbox_guard.py make <folder>; its
 herdr answers from the case's world). Before anything else, even before
 <out> is made, herdr, claude, gh and launchctl must resolve inside that fake
@@ -37,6 +39,7 @@ import copy  # noqa: E402
 import datetime as dt  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
+import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
 
@@ -44,6 +47,7 @@ if len(sys.argv) < 3:
     print(__doc__.strip().split("\n\n")[-1], file=sys.stderr)
     sys.exit(2)
 BIN = Path(sys.argv[1]).resolve()
+OLD_UP = Path(__file__).resolve().parent / "reference" / "factory-up.pre-parallel"
 OUT = Path(sys.argv[2]).resolve()
 ONLY = sys.argv[3:]
 if OUT.exists() and any(OUT.iterdir()):
@@ -92,8 +96,15 @@ def run(script, case, world, st, mode_text, dry):
            "HERDR_WORLD": str(d / "world.json"), "HERDR_LOG": str(d / "herdr.log"),
            "PYTHONDONTWRITEBYTECODE": "1"}
     sandbox_guard.require(env, who="proc_up")
+    path = BIN / script
+    if script == OLD_UP.name:
+        # Its `gc` runs the `factory` in its own folder.
+        path = d / "bin" / script
+        path.parent.mkdir()
+        shutil.copyfile(OLD_UP, path)
+        (path.parent / "factory").symlink_to(BIN / "factory")
     before = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
-    r = subprocess.run([sys.executable, str(BIN / script)] + (["--dry-run"] if dry else []),
+    r = subprocess.run([sys.executable, str(path)] + (["--dry-run"] if dry else []),
                        env=env, capture_output=True, text=True, timeout=120)
     lines = [ln.split(" ", 1)[1] if re.match(r"^\d{4}-\d\d-\d\dT", ln) else ln for ln in r.stdout.splitlines()]
     sf = fac / "up-state.json"
