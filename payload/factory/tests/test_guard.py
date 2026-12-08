@@ -1614,6 +1614,77 @@ def test_push_of_factory_commit_by_other_name_denied(real_git):
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_ref_moves_then_push_without_factory_commits(real_git):
+    """PR #58 review, P1: a push after pull, rebase, merge, reset,
+    cherry-pick, checkout -b, tag, remote add or branch -u was denied in
+    every repository. With no unmerged factory commit there is nothing to
+    leak, unless the call takes a factory branch or fetches by commit id."""
+    repo, _ = real_git
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    cwd = str(repo.parent / "plain")
+    for cmd in ("git pull --rebase && git push",
+                "git fetch origin && git rebase origin/main && git push --force-with-lease",
+                "git checkout -b fix/new && git push -u origin fix/new",
+                "git tag v1.0.0 && git push origin v1.0.0",
+                "git remote add origin https://github.com/o/r.git && git push -u origin main",
+                "git remote add origin https://github.com/o/r.git && git push origin develop",
+                "git merge main && git push origin fix/a",
+                "git reset --hard HEAD~1 && git push --force-with-lease origin fix/a",
+                "git cherry-pick abc1234 && git push origin fix/a",
+                "git update-ref refs/heads/fix/b HEAD && git push origin fix/b"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    for cmd in ("git merge origin/factory/j && git push origin fix/a",
+                "git pull origin factory/j && git push origin fix/a",
+                "git fetch origin factory/j && git push origin fix/a",
+                "git fetch origin 'refs/heads/f*:refs/remotes/o/f*' && git push origin fix/a",
+                "git fetch origin && git reset --hard FETCH_HEAD && git push origin HEAD:fix/q",
+                "git fetch origin && git checkout -b fix/q 0123abcd && git push origin fix/q",
+                "git checkout -b fix/q $REF && git push origin fix/q",
+                "git branch -u origin/main && git push",
+                "git branch -u origin/factory/j && git push origin fix/a",
+                "git config branch.fix/a.merge refs/heads/main && git push origin fix/a",
+                "git remote rename origin old && git push origin fix/a",
+                "git remote add origin https://github.com/goodwiins/nous-research-assistant.git "
+                "&& git push origin develop",
+                "gh pr checkout 7 && git push origin fix/a"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_ref_moves_then_push_with_factory_commits(real_git):
+    """Where unmerged factory commits exist, the sources of merge, reset,
+    cherry-pick, rebase, pull and a new branch or tag are checked with
+    push_leak; other ref moves still deny the push."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    run("config", "branch.fix/z.remote", ".")
+    run("config", "branch.fix/z.merge", "refs/heads/main")
+    cwd = str(repo)
+    for cmd in ("git checkout -b fix/new && git push -u origin fix/new",
+                "git tag v9 && git push origin v9",
+                "git pull --rebase && git push origin fix/z",
+                "git merge main && git push origin fix/z",
+                "git rebase main && git push --force-with-lease origin fix/z",
+                "git branch fix/c main && git push origin fix/c",
+                "git reset --hard main && git push --force-with-lease origin fix/z"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    tip = run("rev-parse", "factory/j")
+    for cmd in ("git merge fix/y && git push origin fix/z",
+                "git reset --hard fix/y && git push origin HEAD:fix/q",
+                f"git cherry-pick {tip} && git push origin fix/z",
+                f"git cherry-pick main..{tip} && git push origin fix/z",
+                "git rebase fix/y && git push origin fix/z",
+                "git rebase --onto fix/y main && git push origin fix/z",
+                "git checkout -b fix/new fix/y && git push -u origin fix/new",
+                "git tag t9 fix/y && git push origin t9",
+                "git branch fix/c fix/y && git push origin fix/c",
+                "git update-ref refs/heads/fix/c main && git push origin fix/c",
+                "git branch -m fix/z fix/w && git push origin fix/w"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
 def test_push_of_earlier_factory_commit_denied(real_git):
     """PR #58 review, P1: a branch, commit id or tag at an earlier commit of
     a factory branch (an ancestor of its tip that is on no base branch) left

@@ -1197,6 +1197,7 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
                              bool(state.get("moved")))
             if sub == "checkout":  # GOO-872: it switches the branch for later segments
                 state["moved"] = state["refs"] = True
+                state.setdefault("takes", "gh pr checkout")
             return why
         return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
     if len(args) < 2:
@@ -1662,9 +1663,12 @@ def alias_hides(value: str) -> bool:
 
 
 def push_verdict(args: list[str], cur: str | None, branches,
-                 moved: bool = False) -> Reason | None:
+                 moved: bool = False, state: dict | None = None) -> Reason | None:
     """`moved`: an earlier segment of the command switched or renamed the
-    branch, so the branch read now is not the one the push will see."""
+    branch, so the branch read now is not the one the push will see.
+    state: what earlier segments did (ref_effects): a branch or tag they
+    make is read as its start, a remote they add as its URL."""
+    made, urls = (state or {}).get("made", {}), (state or {}).get("urls", {})
     pos, skip = [], False
     for a in args:
         if skip:
@@ -1684,7 +1688,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
 
     def slug_of(remote: str | None) -> str | None:  # the GitHub repo of a remote, once
         if remote not in slugs:
-            slugs[remote] = remote_slug(remote, cur)
+            slugs[remote] = remote_slug(urls.get(remote, remote), cur)
         return slugs[remote]
 
     def current() -> str:
@@ -1743,7 +1747,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
             remote = pos[0] if pos else (push_remote(cur) if cur else None)
             why, specs = push_config(cur, remote)
             if specs and not why:  # remote.<name>.push: what a bare push sends
-                why = push_verdict([remote, *specs], cur, branches, moved)
+                why = push_verdict([remote, *specs], cur, branches, moved, state)
             why = why or push_leak(cur, branches, "HEAD")
             if why:
                 return why
@@ -1772,7 +1776,9 @@ def push_verdict(args: list[str], cur: str | None, branches,
             if why:
                 return why
         if src:  # GOO-872 (finding 8): a factory branch's commits under another name
-            why = push_leak(cur, branches, "HEAD" if src == "@" else src)
+            src = "HEAD" if src == "@" else src
+            why = push_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),
+                                                    src))
             if why:
                 return why
         if dst in ("HEAD", "@", ""):
@@ -2045,7 +2051,10 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
         if sub == "symbolic-ref" and len(pos) < 2 and not ({"-d", "--delete"} & set(flags)):
             return set()  # a read
         return {"moved", "refs"}
-    if sub in ("rebase", "bisect", "filter-branch", "filter-repo"):
+    if sub == "rebase":  # PR #58 review: `git rebase UPSTREAM BRANCH` checks BRANCH out
+        rpos = git_split(rest, GIT_VALUE_FLAGS["rebase"])[1]
+        return {"moved", "refs"} if len(rpos) > 1 else {"refs"}
+    if sub in ("bisect", "filter-branch", "filter-repo"):
         return {"moved", "refs"}
     if sub in ("merge", "reset", "cherry-pick", "revert", "pull", "am", "replace", "clone"):
         return {"refs"}
@@ -2078,6 +2087,197 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
             return {"refs", "repo"}
         return set()
     return set()
+
+
+# PR #58 review: what a git command that moves refs means for a push later
+# in the same call. A source a factory branch names (or that the guard cannot
+# read), and pull or fetch of one, deny the push in any repository. In a
+# repository with unmerged factory commits (factory_leaks), the sources of
+# merge, reset, cherry-pick, revert, rebase, pull and of a new branch or tag
+# are checked with push_leak, and any other ref move denies the push.
+GIT_VALUE_FLAGS = {
+    "merge": {"-m", "--message", "-s", "--strategy", "-X", "--strategy-option", "-F", "--file",
+              "--into-name"},
+    "cherry-pick": {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-option"},
+    "revert": {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-option"},
+    "rebase": {"--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"},
+    "pull": {"-s", "--strategy", "-X", "--strategy-option", "--depth", "--deepen",
+             "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
+             "--negotiation-tip", "-o", "--server-option"},
+    "fetch": {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs",
+              "--upload-pack", "--negotiation-tip", "-o", "--server-option", "--refmap"},
+    "checkout": {"-b", "-B", "--orphan"},
+    "switch": {"-c", "-C", "--create", "--force-create", "--orphan"},
+    "branch": {"-u", "--set-upstream-to", "--format", "--sort", "--contains", "--no-contains",
+               "--merged", "--no-merged", "--points-at"},
+    "tag": {"-m", "--message", "-F", "--file", "-u", "--local-user"},
+    "remote": {"-t", "-m"},
+}
+SEQUENCER_OPS = {"--abort", "--quit", "--continue", "--skip", "--edit-todo",
+                 "--show-current-patch"}
+
+
+def git_split(rest: list[str], values: set[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """([(option, value or "")], positionals) of a git subcommand's words;
+    `--opt=v` and the value after an option of `values` included, and
+    every word after `--` dropped (paths)."""
+    flags, pos, j = [], [], 0
+    while j < len(rest):
+        a = rest[j]
+        if a == "--":
+            break
+        if a in values:
+            flags.append((a, rest[j + 1] if j + 1 < len(rest) else ""))
+            j += 2
+            continue
+        if a.startswith("-") and len(a) > 1:
+            flags.append(tuple(a.split("=", 1)) if "=" in a else (a, ""))
+        else:
+            pos.append(a)
+        j += 1
+    return flags, pos
+
+
+def factory_named(rev: str, branches) -> bool:
+    """Does a revision name a factory branch (factory/j, origin/factory/j~2,
+    refs/remotes/o/factory/j, a job's branch)?"""
+    name = re.split(r"[~^@:]", rev, 1)[0]
+    if re.search(r"(?:^|/)factory/", name):
+        return True
+    short = re.sub(r"^refs/(?:heads/|remotes/[^/]+/|tags/)", "", name)
+    return short in branches or short.split("/", 1)[-1] in branches
+
+
+def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dict) -> None:
+    """Record in state what `git <sub> <rest>` means for a later push:
+    "takes" (a factory or unreadable source), "sources" ((folder, rev)
+    pairs to check with push_leak), "made" (a new branch or tag: its start),
+    "urls" (remote add/set-url), "upstream" (a bare push goes elsewhere),
+    "fetched", "refs_hard" (a move the guard does not follow) and
+    "dest_hard" (a remote or push setting changed)."""
+    flags, pos = git_split(rest, GIT_VALUE_FLAGS.get(sub, set()))
+    names = {f for f, _ in flags}
+    sources: list[str] = []
+    made: dict = {}
+    upstream = None
+    if sub in ("merge", "cherry-pick", "revert"):
+        if not names & SEQUENCER_OPS:
+            sources = [p for x in pos for p in re.split(r"\.\.\.?", x) if p]
+            if sub == "merge" and not pos:
+                sources = ["@{upstream}"]
+    elif sub == "reset":
+        sources = pos[:1]
+    elif sub == "rebase":
+        if not names & SEQUENCER_OPS:
+            sources = pos + [v for f, v in flags if f == "--onto" and v]
+            if not pos and "--root" not in names:
+                sources.append("@{upstream}")
+    elif sub in ("pull", "fetch"):
+        state["fetched"] = True
+        for spec in pos[1:]:
+            if unreadable(spec) or "*" in spec or any(
+                    factory_named(side, branches) for side in spec.lstrip("+").split(":")):
+                state.setdefault("takes", f"git {sub} {pos[0]} {spec}")
+        if sub == "pull" and len(pos) < 2:
+            sources = ["@{upstream}"]  # pulled refspecs are named and checked above
+        elif sub == "fetch" and any(":" in x for x in pos[1:]):
+            state["refs_hard"] = True  # it writes local refs
+    elif sub in ("checkout", "switch"):
+        new = {"-b", "-B"} if sub == "checkout" else {"-c", "-C", "--create", "--force-create"}
+        name = next((v for f, v in flags if f in new and v), None)
+        if name and "--orphan" not in names:
+            made[name] = pos[0] if pos else "HEAD"
+            sources = [made[name]]
+            if names & {"-t", "--track"}:
+                upstream = made[name]
+        else:
+            state["refs_hard"] = True
+    elif sub == "branch":
+        up = next((v for f, v in flags if f in ("-u", "--set-upstream-to")), None)
+        if names & {"-m", "-M", "-c", "-C", "--move", "--copy"}:
+            state["refs_hard"] = True
+        elif up is not None or "--unset-upstream" in names:
+            upstream = up or ""
+        elif pos:
+            made[pos[0]] = pos[1] if len(pos) > 1 else "HEAD"
+            sources = [made[pos[0]]]
+            if names & {"-t", "--track"}:
+                upstream = made[pos[0]]
+    elif sub == "tag":
+        if pos:
+            made[pos[0]] = pos[1] if len(pos) > 1 else "HEAD"
+            sources = [made[pos[0]]]
+    elif sub == "remote":
+        verb = pos[0] if pos else ""
+        if verb in ("add", "set-url") and len(pos) >= 3 and not unreadable(pos[1]) and not (
+                unreadable(pos[2]) or names & {"--delete", "--push"}):
+            state.setdefault("urls", {})[pos[1]] = pos[2]
+            if verb == "add" and names & {"-f", "--fetch"}:
+                state["fetched"] = True
+        elif verb == "update":
+            state["fetched"] = True
+        elif verb not in REMOTE_READS | {"prune", "set-head", "set-branches"}:
+            state["dest_hard"] = True  # rename, remove: what a remote name means
+    elif sub == "config":
+        state["dest_hard"] = True
+    else:  # update-ref, symbolic-ref, bisect, filter-branch, am, stash branch, ...
+        state["refs_hard"] = True
+    for rev in sources + ([upstream] if upstream else []):
+        if (unreadable(rev) and rev != "@{upstream}") or factory_named(rev, branches):
+            state.setdefault("takes", rev)
+    state.setdefault("sources", []).extend((cur, rev) for rev in sources)
+    state.setdefault("made", {}).update(made)
+    if upstream is not None:
+        state["upstream"] = True
+
+
+FETCHED_REV = re.compile(r"(?i)^(?:FETCH_HEAD|[0-9a-f]{7,40})(?:[~^].*)?$")
+
+
+def refs_verdict(sub: str, pargs: list[str], cur: str | None, branches,
+                 state: dict) -> Reason | None:
+    """PR #58 review: a push after the same call moved refs (ref_effects)."""
+    takes = state.get("takes")
+    if takes:
+        return deny(f"git {sub} after the same call takes {takes}, which may hold a factory "
+                    "branch's commits (they leave only through F push); push in a separate "
+                    "call", PUSH_HINT)
+    if state.get("dest_hard"):
+        return deny(f"git {sub} after the same call changes a remote or push setting (git "
+                    "config, git remote rename): the guard reads them before the call runs; "
+                    "push in a separate call", PUSH_HINT)
+    words, skip = [], False
+    for a in pargs:
+        if skip:
+            skip = False
+        elif a in ("-o", "--push-option", "--receive-pack", "--exec"):
+            skip = True
+        elif not a.startswith("-"):
+            words.append(a)
+    if state.get("upstream") and len(words) < 2:
+        return deny(f"git {sub} with no refspec after the same call sets the branch's "
+                    "upstream: the guard reads where a bare push goes before the call runs; "
+                    "name the destination", PUSH_HINT)
+    if not (state.get("refs") or state.get("fetched")):
+        return None
+    leaks = factory_leaks(cur, branches) if cur else None
+    if leaks == {}:  # no factory commit to leak, unless the call fetches one
+        if state.get("fetched") and any(FETCHED_REV.match(rev)
+                                         for _, rev in state.get("sources", ())):
+            return deny(f"git {sub} after the same call fetches and points a branch at a "
+                        "commit id or FETCH_HEAD, which the guard cannot check before the "
+                        "call runs; push in a separate call", PUSH_HINT)
+        return None
+    if state.get("refs_hard"):
+        return deny(f"git {sub} after the same call changes a branch, tag, remote or "
+                    "push setting (git update-ref, rebase, branch -m, ...) in a repository "
+                    "with unmerged factory commits: the guard reads them before the call "
+                    "runs; push in a separate call", PUSH_HINT)
+    for where, rev in state.get("sources", ()):
+        why = push_leak(where, branches, rev)
+        if why:
+            return why
+    return None
 
 
 # GOO-872 (finding 8): config keys that decide what a bare `git push` sends
@@ -2162,8 +2362,11 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     if sub and sub not in GIT_BUILTINS and not unreadable(sub):
         return git_alias_verdict(args, i, cur0, cur, branches, state, piped, runs, envvars,
                                  depth)
-    for k in git_moves(sub, args[i + 1:]):  # GOO-872: what this changes for later segments
+    moves = git_moves(sub, args[i + 1:])
+    for k in moves:  # GOO-872: what this changes for later segments
         state[k] = True
+    if "refs" in moves or sub in ("fetch", "pull", "remote"):
+        ref_effects(sub, args[i + 1:], cur, branches, state)  # PR #58 review
     if sub in GIT_PUSHES:
         if piped:
             return deny(f"git {sub} under xargs: the refspec comes from stdin; name it "
@@ -2174,11 +2377,10 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
         if envvars:  # GOO-872 (finding 8)
             return deny(f"git {sub} with {envvars[0]} set: it changes which repository, "
                         "config or git program the push uses", PUSH_HINT)
-        if state.get("refs"):
-            return deny(f"git {sub} after the same call changes a branch, tag, remote or "
-                        "push setting (git merge, reset, config, ...): the guard reads them "
-                        "before the call runs; push in a separate call", PUSH_HINT)
-        return push_verdict(args[i + 1:], cur, branches, bool(state.get("moved")))
+        why = refs_verdict(sub, args[i + 1:], cur, branches, state)
+        if why:
+            return why
+        return push_verdict(args[i + 1:], cur, branches, bool(state.get("moved")), state)
     if sub == "remote":  # GOO-872 (finding 8): where a later push goes
         rest = args[i + 1:]
         p = [a for a in rest if not a.startswith("-")]
