@@ -66,3 +66,12 @@ def test_child_env_builder_never_passes_other_names(
         runner.child_env("budget", session_id="../x")
     with pytest.raises(ValueError):
         runner.child_env("doctor", session_id="abc")
+
+
+def test_gh_env_has_only_allowed_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    env = runner._gh_env()
+    allowed = set(runner.CHILD_ENV_NAMES) | set(runner.GH_ENV_NAMES) | set(runner.GH_ENV)
+    assert set(env) <= allowed
+    assert env["GH_TOKEN"] == "t" and env["GH_PROMPT_DISABLED"] == "1"

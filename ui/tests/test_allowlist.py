@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,24 @@ def test_routes_and_hostile_urls_spawn_only_the_four_argvs(running: Running) -> 
     argvs = {tuple(c["argv"]) for c in running.factory.calls()}
     fbin = str(running.factory.root / "bin" / "factory")
     assert argvs == {(fbin, *argv) for argv in ARGVS.values()}
+
+
+@pytest.mark.parametrize(("slug", "kind", "job"), [
+    ("o/r\nx", "job", "1"), ("o/r", "job", "1 2"), ("o/r", "jobs", "1"),
+    ("o/r", "annotations", "1;rm"), ("o/r", "job", "0x1"), ("o/r", "job", "\uff11"),
+])
+def test_gh_api_argv_refuses_anything_but_the_two_reads(slug: str, kind: str, job: str) -> None:
+    with pytest.raises(ValueError):
+        runner.gh_api_argv("gh", slug, kind, job)
+
+
+@pytest.mark.parametrize("kind", ["annotations", "job"])
+def test_gh_api_argv_returns_only_the_two_read_shapes(kind: str) -> None:
+    argv = runner.gh_api_argv("gh", "o/r", kind, "123")
+    assert len(argv) == 3
+    assert argv[1] == "api"
+    assert argv[2].startswith("repos/")
+    assert argv[2].endswith("/annotations") or re.search(r"/actions/jobs/[0-9]+$", argv[2])
 
 
 def _modules() -> list[Path]:
