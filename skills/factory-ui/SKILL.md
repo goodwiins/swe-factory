@@ -8,7 +8,7 @@ description: Start the SWE factory's local read-only web UI (Jobs live from Line
 The UI is installed by the swe-factory plugin at `~/.claude/factory/ui/`. It is a
 Python standard-library server that binds `127.0.0.1:9417`, reads
 `~/.claude/factory/` and never writes anything. It runs only the helper's
-read-only commands (`factory --read-only list|doctor|budget`).
+read-only commands (`factory --read-only list --json|doctor|budget|constants`).
 
 ## Start it
 
@@ -23,7 +23,9 @@ read-only commands (`factory --read-only list|doctor|budget`).
 
    `--port N` picks another port (it refuses the factory's job and service
    ports). `--no-sandbox` skips `sandbox-exec`; use it only if the user asks.
-3. Give the user `http://127.0.0.1:9417/`.
+3. Give the user `http://127.0.0.1:9417/`, to open from the address bar or
+   the terminal. The UI refuses any request that comes from another site,
+   so a link to it clicked on a web page (claude.ai included) gets 403.
 
 If `~/.claude/factory/ui/run.sh` is missing, the plugin's payload is not
 installed yet: start a new Claude Code session (the SessionStart hook installs

@@ -20,7 +20,7 @@ polling until done. This replaces the hand-written "Merge loop, final PR…" pro
 
 Resolve the PR set in this order:
 1. PR numbers given in the invocation (e.g. `/nous-merge-loop 1056 1058`).
-2. PRs opened in this session (check conversation context / `gh pr list --repo goodwiins/NOUS-Research-Assistant --author @me --state open` filtered to branches this session pushed).
+2. PRs opened in this session (check conversation context / `gh pr list --repo <gh_repo> --author @me --state open` filtered to branches this session pushed).
 3. If still ambiguous, ask ONCE: "Which PRs?" — then never re-ask.
 
 State the resolved set back in one line before starting:
@@ -28,11 +28,14 @@ State the resolved set back in one line before starting:
 
 ## Factory mode: `/nous-merge-loop factory`
 
-Used by the autonomous merge loop. The PR set is every open PR on
-`goodwiins/NOUS-Research-Assistant` whose head branch starts with `factory/`,
-re-listed at every tick (`gh pr list --repo goodwiins/NOUS-Research-Assistant
---state open --json number,headRefName,title`). Skip any whose title starts with
-`[needs decision]`: those wait for the human, always.
+Used by the autonomous merge loop. The PR set is every open PR whose head
+branch starts with `factory/`, re-listed at every tick for each profile in
+`F profile --list` (`gh pr list --repo <gh_repo> --state open --json
+number,headRefName,title`). A PR whose job waits on the owner
+(`F evidence` prints `EVIDENCE: NONE decision is ESCALATE, needs the
+human`; the helper keeps its `[needs decision]` title prefix in step with
+that decision) is held, always: never mark it ready and never merge it. Key
+on `F evidence`, never on the title.
 
 **Job ownership.** Before acting on a factory PR at a tick, ask who drives
 its job: `~/.claude/factory/bin/factory --read-only who <job>` (the job id is
@@ -47,17 +50,20 @@ Review evidence for these PRs is the factory's own review, checked per PR at
 every tick, never remembered from an earlier tick:
 
 ```bash
-~/.claude/factory/bin/factory evidence <pr-number>
+~/.claude/factory/bin/factory --repo <profile> evidence <pr-number>
 ```
+
+`<profile>` is the PR's profile: the `F profile --list` entry whose
+`gh_repo` you listed it from (`nous` for goodwiins/NOUS-Research-Assistant).
 
 - `EVIDENCE: OK` (exit 0): the factory approver APPROVED, every review lens
   passed on the PR's current head, and Claude Code's review (run by the
   review loop, `/swe-review`) passed on that same head. This counts as the
   positive review evidence the review-gate rule requires. CodeRabbit is not
   part of the gate: the owner dropped it on 2026-11-24. Merge with
-  `gh pr merge N --repo goodwiins/NOUS-Research-Assistant --squash
-  --match-head-commit <that head sha>`, with the number and the full sha
-  written out literally (see Ground rules).
+  `gh pr merge N --repo <gh_repo> --squash
+  --match-head-commit <that head sha>`, with the number, the profile's
+  `gh_repo` and the full sha written out literally (see Ground rules).
 - `EVIDENCE: NONE <reason>` (exit 1): hold the PR. Don't merge it; report the
   reason once. Three reasons appear only when `F ci-stale` prints mode `on`
   (with mode `off` or `shadow`, F evidence never prints them):
@@ -73,7 +79,8 @@ every tick, never remembered from an earlier tick:
     a moment ago): hold it and run `F evidence` again next tick, which
     calls `F ci-refresh` again when the CI is still stale. Exit 2: run it
     again now, once; a second exit 2 is reported (`F gc --apply` reopens a
-    PR that `F ci-refresh` closed). Exit 5: hold it and try next tick.
+    PR that `F ci-refresh` closed). Exit 4: hold it and try next tick. Exit 5:
+    hold it and try next tick. Exit 6: as for `F evidence` exit 6.
   - `EVIDENCE: NONE CI running: ...`: hold it; ask again next tick.
   - `EVIDENCE: NONE CI freshness unknown: ...`: hold it; ask again next tick.
     When the same PR reads unknown on 3 ticks in a row, report it once with
@@ -99,32 +106,41 @@ every tick, never remembered from an earlier tick:
 `update-branch` on a factory PR.** Only `~/.claude/factory/bin/factory push`
 publishes factory branches (privacy scan, gitleaks, approval gate); a hook
 blocks `git push` to them. A factory PR that is CONFLICTING or DIRTY: hold it
-and report once `#<n> conflicts with develop; the review loop sends it back`.
+and report once `#<n> conflicts with <base>; the review loop sends it back`.
 The review loop (`/swe-review` section 3) sends it back with `F reopen <id>
 --to build --note <file>` describing the conflict; the factory merges
-origin/develop into the job branch in that rework, re-reviews and re-approves
+`origin/<base>` into the job branch in that rework, re-reviews and re-approves
 it, and `F push` publishes it to the same PR. A BEHIND factory PR: merge it
-as usual when the checks are green and `F evidence` is OK (develop does not
-require up-to-date branches); if GitHub refuses the merge because the branch
+as usual when the checks are green and `F evidence` is OK (NOUS's develop does
+not require up-to-date branches); if GitHub refuses the merge because the branch
 is behind, hold it and report it once: updating it would void the evidence.
 
-A factory PR of another profile (`repo` in `F show`, `F profile <job>`) uses
-that profile's `gh_repo` and base (`origin/<base>`) in every command here, and
-`F --repo NAME evidence <pr-number>`; the rest of this skill is NOUS's.
+A factory PR's profile is its job's (`repo` in `F show`, `F profile <job>`):
+every command in this skill takes that profile's `<gh_repo>`, `<base>` and
+`<path>` (Ground rules), and `F evidence` runs as `F --repo <profile> evidence
+<pr-number>`.
 
 All other rules below still apply: green required checks, no admin merges,
 stop on a failed required check. In factory mode a failed check holds only
 that PR, not the whole loop. Never stop the loop because the set is empty:
 report `Merge loop idle: no factory PRs ready` and wake again in 30 minutes.
 
+**Pacing (factory mode).** Pass `/nous-merge-loop factory` back verbatim, never
+a carried-state prompt. Wake in 300 seconds while a factory PR waits on running
+checks, else 1800. Step 4 and Termination do not apply: factory mode never
+cancels its loop.
+
 ## Ground rules (non-negotiable)
 
-- Repo is `goodwiins/NOUS-Research-Assistant`, base is `develop`. Local `develop` is a diverged
-  secret-scrub fork (~2400 commits behind) — **never** rebase/merge against local
-  `develop`; always `git fetch origin` and use `origin/develop`.
+- `<gh_repo>`, `<base>` and `<path>` below are the profile's `gh_repo`, `base`
+  and `path`: `~/.claude/factory/bin/factory --read-only profile --repo <profile>`.
+  Outside factory mode the profile is `nous`, the helper's default
+  (`goodwiins/NOUS-Research-Assistant`, base `develop`, `~/development/RAG_system`);
+  in factory mode it is the PR's own. **Never** rebase or merge against a local
+  `<base>` (NOUS's local `develop` is a diverged secret-scrub fork, ~2400 commits
+  behind); always `git fetch origin` and use `origin/<base>`.
 - Safe-ops: no `git checkout`/`reset`/`pull` in the main working tree. All conflict
-  work happens in a throwaway worktree under
-  `~/development/RAG_system/.claude/worktrees/`.
+  work happens in a throwaway worktree under `<path>/.claude/worktrees/`.
 - **Squash-merge only** (`gh pr merge N --squash`). Never merge-commit or rebase-merge.
 - A FAILED required check is a stop, not a retry. No retry storms.
 - Gitops bot commits (`chore(gitops): update dev/staging images … [skip ci]`) land on
@@ -143,7 +159,7 @@ For each unmerged PR in the set, in order:
 ### 1. Read state — one call
 
 ```bash
-gh pr view N --repo goodwiins/NOUS-Research-Assistant \
+gh pr view N --repo <gh_repo> \
   --json state,isDraft,mergeable,mergeStateStatus,statusCheckRollup,headRefName,title
 ```
 
@@ -153,10 +169,11 @@ Classify:
 |---|---|
 | `state == MERGED` | Mark done, next PR. |
 | Checks still running | Wait (step 4). E2E is the slow gate — often 15–25 min. |
-| All checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
+| `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo <gh_repo>`, then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
+| `isDraft == false` + all checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
 | `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
-| A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo goodwiins/NOUS-Research-Assistant`), do not merge anything further, do not auto-fix unless the user asks. |
-| `mergeStateStatus == BEHIND` | `gh api repos/goodwiins/NOUS-Research-Assistant/pulls/N/update-branch -X PUT` (or merge origin/develop in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
+| A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo <gh_repo>`), do not merge anything further, do not auto-fix unless the user asks. |
+| `mergeStateStatus == BEHIND` | `gh api repos/<gh_repo>/pulls/N/update-branch -X PUT` (or merge `origin/<base>` in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
 
 **Check-run quirk:** in `statusCheckRollup`, judge run state by `.status`
 (`COMPLETED`/`IN_PROGRESS`/`QUEUED`), not `.conclusion` — conclusion is an **empty
@@ -168,8 +185,8 @@ NEUTRAL are fine.
 
 ```bash
 # if draft:
-gh pr ready N --repo goodwiins/NOUS-Research-Assistant
-gh pr merge N --repo goodwiins/NOUS-Research-Assistant --squash
+gh pr ready N --repo <gh_repo>
+gh pr merge N --repo <gh_repo> --squash
 ```
 
 After merging, re-check the remaining PRs immediately — a merge often flips
@@ -182,12 +199,12 @@ siblings to BEHIND or CONFLICTING (chat PRs frequently overlap on
 Never for a `factory/` branch (see Factory mode).
 
 ```bash
-cd ~/development/RAG_system
+cd <path>
 git fetch origin
 git worktree add .claude/worktrees/mergefix-N origin/<headRefName> -b tmp/mergefix-N
 cd .claude/worktrees/mergefix-N
-git merge origin/develop        # resolve, preferring to keep BOTH sides' tests
-# run the touched-area check before pushing:
+git merge origin/<base>        # resolve, preferring to keep BOTH sides' tests
+# run the touched-area check before pushing (NOUS's):
 #   frontend touched → cd frontend && npx vitest run <affected test files>
 #   backend touched  → cd backend && .venv/bin/pytest <affected tests> -q
 ```
@@ -198,20 +215,20 @@ call that creates the worktree, that folder does not exist yet, so the guard
 denies the push of `HEAD`. Write the branch name literally:
 
 ```bash
-cd ~/development/RAG_system/.claude/worktrees/mergefix-N && git push origin HEAD:<headRefName>
+cd <path>/.claude/worktrees/mergefix-N && git push origin HEAD:<headRefName>
 ```
 
 Then clean up, in another call:
 
 ```bash
-cd ~/development/RAG_system
+cd <path>
 git worktree remove --force .claude/worktrees/mergefix-N && git branch -D tmp/mergefix-N
 ```
 
 If the conflict resolution is not mechanical (semantic overlap, both sides changed
 the same logic), stop and report instead of guessing.
 
-### 4. Waiting between ticks
+### 4. Waiting between ticks (not factory mode)
 
 Do not busy-poll. Schedule the next tick with the `/loop` skill:
 interval `5m` while only fast checks remain, `10m` while E2E is pending.
@@ -228,13 +245,13 @@ Each scheduled prompt must carry full state so any session can pick it up, e.g.:
 Updating the carried state each tick (which PRs merged, which remain) is what
 prevents the stale-prompt drift seen in past loops.
 
-## Termination
+## Termination (not factory mode)
 
 - **Success:** every PR in the set is MERGED. Cancel any scheduled /loop tick.
   Report one line per PR: number, title, merge commit.
 - **Failure stop:** a required check failed or conflicts were non-mechanical.
   Cancel the /loop tick, report exactly what blocked and the one command to
-  inspect it (`gh pr checks N --repo goodwiins/NOUS-Research-Assistant`).
+  inspect it (`gh pr checks N --repo <gh_repo>`).
 - Never leave a /loop schedule running after termination.
 
 ## What this skill does NOT do
@@ -243,4 +260,4 @@ prevents the stale-prompt drift seen in past loops.
   (`/code-review`, `pr-review-toolkit`). If a PR in the set has no review yet and
   the user asked "review then merge", run the review first, once, then enter the loop.
 - It does not push new feature commits to a PR branch — only conflict-resolution
-  merges of origin/develop, and never to a `factory/` branch.
+  merges of `origin/<base>`, and never to a `factory/` branch.

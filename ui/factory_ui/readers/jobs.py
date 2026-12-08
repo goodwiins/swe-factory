@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, paths
-from . import as_dict, as_list, is_round, loads, natural, reviews, sessions
+from . import as_dict, as_list, is_round, loads, natural, profiles, reviews, sessions
 
 # Never shown: a credential-like token, the session that holds a lease (and
 # the full ids in `sessions`), and the Linear document links of the owner's
@@ -33,6 +33,7 @@ SHOWN_FIELDS = (
     "kind",
     "hold",
     "linear",
+    "repo",
 )
 _ROUND_DIR = re.compile(r"^round-([1-9][0-9]{0,2})$")
 
@@ -90,6 +91,7 @@ def _row(job: str, doc: dict[str, Any] | None, readable: bool, now: float) -> di
     finished = cache.get("phase") in FINISHED_PHASES and cache.get("finished")
     return {
         "id": job,
+        "repo": profiles.repo_of(cache.get("repo")),
         "phase": cache.get("phase"),
         "round": cache.get("round"),
         "max_rounds": cache.get("max_rounds"),
@@ -111,7 +113,19 @@ def _row(job: str, doc: dict[str, Any] | None, readable: bool, now: float) -> di
         "verify_runs": _verify_entries(cache.get("verify_runs")),
         "verify_shadow": _verify_entries(cache.get("verify_shadow")),
         "verify_pre_respec": _pre_respec(cache.get("pre_respec")),
+        "waits_on": _waits_on(cache.get("waits_on")),
     }
+
+
+def _waits_on(value: Any) -> list[dict[str, str]]:
+    """The jobs a parked job waits on (parallel mode on): job id and kind,
+    strings only; anything else is dropped."""
+    out = []
+    for w in value if isinstance(value, list) else []:
+        if isinstance(w, dict) and isinstance(w.get("job"), str):
+            kind = w.get("kind")
+            out.append({"job": w["job"], "kind": kind if isinstance(kind, str) else ""})
+    return out
 
 
 def _pre_respec(value: Any) -> dict[str, dict[str, Any]]:

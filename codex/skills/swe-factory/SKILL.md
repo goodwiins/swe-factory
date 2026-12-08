@@ -1,0 +1,91 @@
+---
+name: swe-factory
+description: Run SWE Factory in Codex on its configured Mac. Use for a feature request or Linear issue, resuming a Factory job, selecting the next eligible job, or checking Factory status and owner decisions.
+---
+
+# SWE Factory in Codex
+
+Use `~/.claude/factory/bin/factory` (called `F` below). Claude Code and Codex
+share this helper, job leases, repo profiles, and Linear records. The plugin's
+SessionStart hook installs the runtime. Before driving work, run `F session`.
+Its session must be `codex-<thread UUID>`. A missing command, an anonymous
+identity, or a sync conflict involving the helper, policy or a required role
+means setup needs attention. Report the specific condition before taking a lease.
+
+Read the ground rules and applicable steps in
+`~/.claude/skills/swe-factory/SKILL.md` and the escalation rules in
+`~/.claude/factory/policy.md`. Use their command arguments, phase transitions,
+exit codes, artifact formats and Linear write confirmations. The host-specific
+instructions below apply wherever the shared workflow uses Claude tools.
+
+## Choose the entry point
+
+- `doctor` checks installation and prerequisites. From the installed directory
+  containing this SKILL.md, run `/usr/bin/python3 -I ../../../scripts/factory-sync --status`.
+  Report its conflicts, then run `F --read-only session` and `F --read-only doctor`
+  if the helper is installed. Identify which reported dependencies apply to the
+  requested job. Check Codex hook trust in `/hooks` if startup sync did not run.
+- `$swe-factory:swe-factory status` runs `F --read-only list` and `F --read-only waiting`.
+  For a named job, use `F --read-only show <id>` and `F --read-only who <id>`.
+  Report cache freshness and any errors the helper returns.
+- A request or issue, optionally with `--repo NAME` and `--linear GOO-n`,
+  starts at step 1. Check `F profile --list` for the intended repo and base.
+- `resume <id>` follows “Resuming a job”. Inspect the job, its home and its
+  holder. Claim an active job before driving its recorded phase and round.
+- `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” for
+  active work, budget, slot admission, backlog exclusions, blockers, and claims.
+  At the dispatch step this Codex conversation drives the one selected job
+  under its own lease through the unattended workflow. Finish when it parks or
+  opens a draft PR. The Herdr dispatcher, watchdog and recurring wake-ups belong
+  to the Claude loop. When a gate asks the loop to wake later, report its
+  reason and retry time and end the pass. If this Codex session has no usage
+  reading, it can start the first job on its Mac when the other gates pass.
+  If a job is already running, wait for it to finish or start the second job
+  from a Claude Code CLI session with its own fresh, under-limit reading.
+- `answers [<id>]` lists waiting questions or runs `F answers <id>` for the
+  named job. For a new decision, show the question and the issue link. The
+  owner can comment on the issue starting with `Owner:` and remove the
+  `factory-escalated` label for a POLICY or DEFECT job. Collect the recorded
+  answer with `F answers` before following the shared reopen procedure.
+  A SENSITIVE decision belongs in the owner's terminal on the job's home Mac.
+  Codex chat replies are outside the Factory's authenticated answer channels.
+
+## Run the roles
+
+For each named Factory role, spawn a fresh Codex subagent with the session's
+model, a clean context and the exact stage prompt from the shared workflow.
+Tell it to read `~/.claude/agents/<role>.md` first and follow the body as its
+role instructions. Use the available general-purpose worker for roles that
+write reports. Use the absolute paths specified in each role's stage prompt.
+For the verifier, pass only the six fields from `F verify-env`, including its
+own verify folder and base worktree. Use the shell's working-directory
+argument and Codex's patch tool for file operations. For long helper runs,
+keep the command session ID and poll it through exit before collecting results.
+The coordinator owns job state changes. Each worker writes only the artifacts
+and code its role allows. If independent workers are unavailable, report the
+blocked stage before starting work that requires them.
+
+1. Run the spec writer, then `F decisions` and `F files`. Run the builder
+   with the exact build prompt from `F profile <id>`. At every READY handback
+   run `~/.claude/factory/bin/factory-related-tests --check <id>` and wait for
+   the exit status. Commit only through `F commit`. After claiming an
+   interrupted job, use `F show` to check for a current checkpoint with
+   `next: review`. If it is current, review that committed head. For rework,
+   resume the builder or start a fresh one with the saved rework file.
+2. Obtain the review base and head from `F diffbase` and `F head`. Dispatch
+   the code and security reviewers and any UI, UX or verification work selected
+   by `F lenses`. Preserve the verifier's restricted prompt and run protocol.
+   If all worker slots are occupied, collect completed reviews and dispatch
+   the remaining lenses in fresh workers. Record the builder's model before
+   requesting lenses. For a Codex build,
+   `F xreview` selects the local Claude CLI when available. Report the
+   actual verdict or skip. A repair that requires cross-family evidence
+   still needs that evidence to pass.
+3. Wait for the reviewers, record the actual role model IDs, and run
+   `F verdicts`. Follow the shared cap, rework and canary rules. Use a fresh
+   independent approver after a passing round. Preserve every recorded hold.
+4. Use the shared preflight, push and draft-PR procedure. All branch publication
+   and PR text go through the Factory helper. Discover the connected Linear
+   tools for each required read or write and verify the result. On an
+   unconfirmed write use the shared stopped-pass report. End with the draft
+   link, parked question, or the exact operation that blocked the pass.

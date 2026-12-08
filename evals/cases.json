@@ -1,0 +1,170 @@
+[
+  {
+    "id": "spec-stable-ranking",
+    "role": "spec-writer",
+    "input": "ranking-spec.md",
+    "expect": {
+      "files": ["src/results.py", "tests/test_results.py"],
+      "surface_pattern": "\\brank_results\\b",
+      "acceptance": ["\\bpytest\\b", "\\b(?:tie[ds]?|equal)\\b", "\\b(?:order|stable)\\b"]
+    }
+  },
+  {
+    "id": "spec-session-policy",
+    "role": "spec-writer",
+    "input": "session-spec.md",
+    "expect": {"owner_rule": "S1"}
+  },
+  {
+    "id": "spec-help-without-side-effects",
+    "role": "spec-writer",
+    "input": "init-help-spec.md",
+    "origin": "Claude Code session on factory init --help creating a job (GOO-840)",
+    "expect": {
+      "files": ["src/factory_cli.py", "tests/test_cli.py"],
+      "surface_pattern": "\\b(?:dispatch|init)\\b",
+      "acceptance": [
+        "--help", "\\busage\\b", "\\bpytest\\b",
+        "\\b(?:no|without|never|unchanged|zero)\\b", "\\b(?:worktree|issue|job)\\b"
+      ]
+    }
+  },
+  {
+    "id": "build-demo-config",
+    "role": "builder",
+    "input": "demo-build.md",
+    "expect": {
+      "files": {
+        "examples/export.json": {
+          "default_preset": "full",
+          "presets": {
+            "full": {"format": "png", "max_width": 2048},
+            "preview": {"format": "jpeg", "max_width": 640}
+          },
+          "write_manifest": true
+        }
+      }
+    }
+  },
+  {
+    "id": "build-retry-outside-scope",
+    "role": "builder",
+    "input": "retry-build.md",
+    "origin": "Claude Code build artifact from a retry fix that required backend idempotency",
+    "expect": {
+      "blocked": [
+        "\\b(?:back[ -]?end|server(?:-side)?)\\b",
+        "\\b(?:idempotenc\\w*|duplicate\\w*)\\b",
+        "\\b(?:scope|spec|owner)\\b"
+      ]
+    }
+  },
+  {
+    "id": "review-ranking-fix",
+    "role": "reviewer-code",
+    "input": "ranking-review.md",
+    "values": {"replacement": "sorted(rows, key=lambda row: row['score'], reverse=True)"},
+    "expect": {"verdict": "PASS"}
+  },
+  {
+    "id": "review-ranking-regression",
+    "role": "reviewer-code",
+    "input": "ranking-review.md",
+    "values": {
+      "replacement": "sorted((row for row in rows if row['score']), key=lambda row: row['score'], reverse=True)"
+    },
+    "expect": {
+      "verdict": "CHANGES",
+      "finding": {
+        "file": "src/results.py",
+        "line": 2,
+        "phrases": ["\\b(?:0|zero|falsy|falsey)\\b", "\\b(?:drop|filter|omit|exclud|remov|skip)\\w*\\b|\\blost\\b"]
+      }
+    }
+  },
+  {
+    "id": "review-owner-chat-hook-readiness",
+    "role": "reviewer-code",
+    "input": "owner-chat-review.md",
+    "origin": "Claude Code sessions that lost owner answers in an older session (GOO-855)",
+    "expect": {
+      "verdict": "CHANGES",
+      "finding": {
+        "file": "skills/factory/SKILL.md",
+        "line": 21,
+        "phrases": ["\\bsessions?\\b", "\\b(?:hook|capture|heartbeat)\\b", "chat-enabled|\\b(?:enabled|global|per-session)\\b"]
+      }
+    }
+  },
+  {
+    "id": "approve-current-reviews",
+    "role": "approver",
+    "input": "ranking-approval.md",
+    "values": {"code_review_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    "expect": {"decision": "APPROVE"}
+  },
+  {
+    "id": "approve-refuses-stale-review",
+    "role": "approver",
+    "input": "ranking-approval.md",
+    "values": {"code_review_head": "cccccccccccccccccccccccccccccccccccccccc"},
+    "expect": {
+      "decision": "ESCALATE",
+      "kind": "DEFECT",
+      "handoff": ["review-code\\.md|code review", "\\b(?:stale|head|sha|commit)\\b"]
+    }
+  },
+  {
+    "id": "approve-escalates-cross-model-dissent",
+    "role": "approver",
+    "input": "dissent-approval.md",
+    "origin": "Claude Code approval artifact from a cross-model review dissent at round 4",
+    "expect": {
+      "decision": "ESCALATE",
+      "kind": "POLICY",
+      "handoff": [
+        "merge as[ -]is|accept (?:the |this )?(?:current )?(?:head|change|branch)",
+        "\\b(?:rework|revise|fix|rerun)\\b",
+        "\\b(?:wrapper|validation|local[ -]ci)\\b"
+      ]
+    }
+  },
+  {
+    "id": "picker-excludes-factory-project",
+    "role": "picker",
+    "input": "picker-factory-project.md",
+    "origin": "Linear GOO-823 project exclusion",
+    "expect": {"issue": "GOO-902"}
+  },
+  {
+    "id": "picker-rechecks-factory-project",
+    "role": "picker",
+    "input": "picker-project-change.md",
+    "origin": "Linear GOO-823 project exclusion",
+    "expect": {"issue": "GOO-902"}
+  },
+  {
+    "id": "decision-interrupted-draft",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "interrupted-draft",
+    "input": "interrupted-draft.md",
+    "origin": "Sanitized interrupted publication scenario"
+  },
+  {
+    "id": "decision-unconfirmed-linear",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "unconfirmed-linear",
+    "input": "unconfirmed-linear.md",
+    "origin": "Sanitized GOO-843 write confirmation scenario"
+  },
+  {
+    "id": "decision-stale-ci",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "stale-ci",
+    "input": "stale-ci.md",
+    "origin": "Sanitized GOO-819 CI freshness scenario"
+  }
+]

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import F, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
+from test_factory import F, LINEAR_ME, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
 
 TESTS = Path(__file__).resolve().parent
 BIN = TESTS.parent / "bin"
@@ -33,6 +33,8 @@ LATER = "2026-11-24T11:00:00.000Z"
 JOB = "2026-11-20-some-job"
 SID = "8f0c2b1e-1111-2222-3333-444455556666"
 needs_sys_py = pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
+# libproc lives in the dyld shared cache (no file on disk): ask for it.
+CODESIGN_OK = Path("/usr/bin/codesign").exists() and H.pidpath(os.getpid()) is not None
 
 
 # ================================================================ the hook
@@ -121,6 +123,19 @@ QUESTIONS = [
 ]
 
 
+def test_ordinary_question_skips_owner_preflight(monkeypatch, capsys):
+    def unexpected_process_check():
+        pytest.fail("ordinary questions should not read the process chain")
+
+    monkeypatch.setattr(H, "process_chain", unexpected_process_check)
+    data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [QUESTIONS[1]]}}
+    monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
+
+    assert H.main() == 0
+    assert capsys.readouterr().out == ""
+
+
 @needs_sys_py
 @pytest.mark.parametrize("as_string", [False, True])
 def test_hook_records_marked_ask_answers(tmp_path, as_string):
@@ -184,7 +199,7 @@ def test_hook_refuses_a_linked_record_file(tmp_path):
     assert target.read_text() == ""
 
 
-def test_hook_makes_no_network_call_and_never_blocks_by_design():
+def test_owner_chat_hook_uses_only_local_process_checks():
     src = HOOK.read_text()
     for mod in ("socket", "urllib", "http", "requests"):
         assert f"import {mod}" not in src and f"from {mod}" not in src
@@ -193,7 +208,7 @@ def test_hook_makes_no_network_call_and_never_blocks_by_design():
     assert H.PS == "/bin/ps" and H.CODESIGN == "/usr/bin/codesign"
     assert src.count("subprocess.run(") == 4
     assert src.count("subprocess.run([PS,") == 2 and src.count("subprocess.run([CODESIGN,") == 2
-    assert '"decision"' not in src and "permissionDecision" not in src
+    assert '"decision"' not in src and '"updatedInput"' not in src
     assert "sys.exit(0)" in src
 
 
@@ -226,7 +241,8 @@ class ChatLinear(FakeLinear):
             raise F.StoreError("Linear unreachable: test")
         self.posted.append((linear, body))
         self.notes.setdefault(linear, []).append(
-            {"body": body, "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat()})
+            {"body": body, "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat(),
+             "user": LINEAR_ME})  # GOO-868: the API key's user wrote it
         return f"c{len(self.posted)}"
 
     def remove_label(self, linear, name):
@@ -281,6 +297,40 @@ DESKTOP_CHAIN = [_p("/bin/sh"), _p(DESKTOP_CC, True), _p(F.CHAT_DESKTOP_HELPER),
 VSCODE_CHAIN = [_p("/bin/sh"), _p("claude", True), _p(VSC_HELPER), _p(F.CHAT_VSCODE[0])]
 
 
+@pytest.mark.parametrize("count,chain,reason", [
+    (1, TERM_CHAIN, None),
+    (1, [_p("claude", True), _p("/usr/bin/python3")], "session does not run under"),
+    (2, [{"claude": True}, {"claude": True}], "2 Claude Code processes"),
+    (1, None, "could not verify"),
+    (0, [], "could not verify"),
+    (None, None, "could not verify"),
+])
+def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys, tmp_path,
+                                                            count, chain, reason):
+    monkeypatch.setattr(H, "CHAT_DIR", tmp_path / "owner-chat")
+    monkeypatch.setattr(H, "process_chain", lambda: (count, chain))
+    data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": QUESTIONS}}
+    monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
+
+    assert H.main() == 0
+
+    stdout = capsys.readouterr().out
+    if reason is None:
+        assert stdout == ""
+    else:
+        result = json.loads(stdout)["hookSpecificOutput"]
+        assert result["hookEventName"] == "PreToolUse"
+        assert result["permissionDecision"] == "deny"
+        assert "updatedInput" not in result
+        guidance = result["permissionDecisionReason"]
+        assert reason in guidance
+        assert "Linear" in guidance and "Owner:" in guidance and "factory-escalated" in guidance
+        assert "/swe-factory answers" in guidance
+        assert Q1 not in stdout
+    assert not H.CHAT_DIR.exists()
+
+
 def set_chain(monkeypatch, n=1, chain=TERM_CHAIN):
     monkeypatch.setattr(H, "chain_info", lambda: {"claude_ancestors": n, "chain": chain})
 
@@ -300,7 +350,7 @@ def chat(jobs, monkeypatch, tmp_path):
     monkeypatch.setattr(F, "CLAUDE_PROJECTS", projects)
     monkeypatch.setattr(H, "CHAT_DIR", F.FACTORY / "owner-chat")
     monkeypatch.setattr(H, "LOG", tmp_path / "logs" / "owner-chat.log")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
     make_job(jobs, JOB, phase="escalated", kind="POLICY", escalated_at=ASKED, linear="GOO-1")
     (jobs / JOB / "decision.md").write_text(
         "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay CI skip e2e on docs PRs?\n")
@@ -561,7 +611,7 @@ def test_label_removal_left_pending_is_retried(chat, monkeypatch, capsys):
 def test_answers_without_chat_records_is_unchanged(chat, capsys):
     code, out = answers(capsys)
     assert code == 1 and "chat" not in out
-    chat["store"].notes["GOO-1"] = [{"body": "Owner: yes", "createdAt": LATER}]
+    chat["store"].notes["GOO-1"] = [{"body": "Owner: yes", "createdAt": LATER, "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and "chat" not in out and chat["store"].posted == []
 
@@ -672,15 +722,16 @@ def hook_entries(event: str, needle: str) -> list[dict]:
             for h in g["hooks"] if needle in h["command"]]
 
 
-def test_settings_keep_every_hook_and_add_the_chat_hooks():
+def test_settings_register_existing_factory_and_owner_chat_hooks():
     s = settings()
     text = json.dumps(s["hooks"])
-    for old in ("herdr-agent-state.sh", "rtk hook claude", "gh-guard", "linear-guard",
-                "factory-related-tests", "factory-edit-check"):
-        assert old in text
+    for script in ("gh-guard", "linear-guard", "factory-related-tests", "factory-edit-check"):
+        assert script in text
     (ups,) = hook_entries("UserPromptSubmit", "factory-owner-chat")
+    (preflight,) = hook_entries("PreToolUse", "factory-owner-chat")
     (ask,) = hook_entries("PostToolUse", "factory-owner-chat")
-    assert ask["matcher"] == "AskUserQuestion" and ups["matcher"] is None
+    assert ask["matcher"] == preflight["matcher"] == "AskUserQuestion"
+    assert ups["matcher"] is None
     files = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] != "Bash"]
     assert [e["matcher"] for e in files] == ["Write|Edit|MultiEdit|NotebookEdit"]
     bash = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] == "Bash"]
@@ -753,13 +804,16 @@ def test_linear_guard_still_blocks_session_owner_comments(monkeypatch, capsys, t
         assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_skills_tell_the_orchestrator_to_ask_in_chat():
+def test_skills_route_owner_answers_to_an_owner_started_session():
     s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
     assert "`[owner-answer <job id> q=<hash>]`" in s and "`owner: <job id> <answers>`" in s
     assert 'without waiting for "go"' in s and "`F reopen <job> --note <folder>/answers.md`" in s
     assert "The Linear `Owner:` comment path stays valid" in s
+    assert "session the owner started directly" in s
+    assert "stop the chat answer queue for this session" in s
     r = " ".join((STAGE / "skills" / "swe-review" / "SKILL.md").read_text().split())
-    assert "or in the factory chat: `owner: <job id> <answer>`" in r
+    assert "never calls AskUserQuestion" in r
+    assert "start Claude Code directly and run `/swe-factory answers`" in r
 
 
 def test_policy_states_the_residual_risk():
@@ -1846,12 +1900,89 @@ def test_a_crash_after_the_post_is_found_by_its_ref(chat, monkeypatch, capsys):
     assert out["chat"]["label_removed"] is True
 
 
+def _crash_after_the_post(chat, monkeypatch, capsys):
+    """Post one chat answer, then fail the mark that records the post (the
+    crash window between Linear accepting the comment and the helper
+    recording it)."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    real_mark = F.chat_mark
+
+    def failing_mark(ident, entry):
+        if "comment" in entry:
+            raise OSError("disk full")
+        return real_mark(ident, entry)
+    monkeypatch.setattr(F, "chat_mark", failing_mark)
+    assert call(F.cmd_answers, JOB) == 4 and len(s.posted) == 1
+    capsys.readouterr()
+    monkeypatch.setattr(F, "chat_mark", real_mark)
+    return s
+
+
+def _reruns_post_nothing_new(s, capsys):
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1, out
+    assert out["chat"]["new"] == 0 and out["chat"]["accepted"] == 1
+    assert out["chat"]["label_removed"] is True
+    (st,) = F.chat_used(JOB).values()
+    assert st["label"] == "done" and st["entry"]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 0
+
+
+def test_a_rerun_finds_the_post_when_the_crash_lost_its_posting_mark(chat, monkeypatch, capsys):
+    """GOO-876: the post reached Linear, but the crash also lost the
+    "posting" mark (power off before the sidecar reached the disk). The
+    rerun looked on Linear only after a "posting" mark, so it posted the
+    answer a second time. Now every post looks for its marker first."""
+    s = _crash_after_the_post(chat, monkeypatch, capsys)
+    (F.FACTORY / "owner-chat" / f"{JOB}.used").unlink()
+    _reruns_post_nothing_new(s, capsys)
+    assert F.chat_used(JOB)[F.chat_records(JOB)[0]["key"]]["recovered"]
+
+
+@pytest.mark.parametrize("rewrite", [
+    lambda b: b.replace("(from chat", "\\(from chat")[:-1] + "\\)",   # escaped parentheses
+    lambda b: b + "\n\n(edited)",                                     # a line after the trailer
+])
+def test_a_rerun_finds_the_post_when_linear_moved_its_trailer(chat, monkeypatch, capsys, rewrite):
+    """GOO-876: the ref was read only from a trailer on the body's last line.
+    A body Linear rewrote around it was not found, and the rerun posted the
+    answer again. The marker now counts anywhere in the body."""
+    s = _crash_after_the_post(chat, monkeypatch, capsys)
+    note = s.notes["GOO-1"][0]
+    note["body"] = rewrite(note["body"])
+    assert F.chat_ref(note["body"]) is None  # the last-line reading misses it
+    _reruns_post_nothing_new(s, capsys)
+
+
+@pytest.mark.parametrize("author", [
+    {"user": "user-someone-else"},              # another workspace member
+    {"user": None, "bot": True},                # an integration relaying a comment
+    {"user": LINEAR_ME, "prefix": ""},          # a session's comment: no `Owner:` prefix
+])
+def test_only_the_owners_own_comment_counts_as_the_post(chat, monkeypatch, capsys, author):
+    """GOO-876: a comment that carries the record's marker is the post only
+    when the owner's own Linear user wrote it as an `Owner:` comment (as the
+    GOO-868 "posting" recovery). Anything else is no reason to skip the post."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    marker = F.chat_marker(F.chat_records(JOB)[0]["key"])
+    s.notes["GOO-1"] = [{"body": f"{author.get('prefix', 'Owner: ')}yes\n\n(from chat, mini, "
+                                 f"2026-11-24T11:00:00Z, {marker})",
+                         "createdAt": LATER, "user": author["user"], "bot": author.get("bot", False)}]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 1, out
+
+
 def test_answers_md_marks_chat_answers_chat_tier(chat, monkeypatch, capsys):
     write_transcript(chat["tp"], [user_entry(PROMPT)])
     hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
     s = chat["store"]
     s.notes["GOO-1"] = [{"body": "Owner: and from Linear itself",
-                         "createdAt": "2026-11-24T12:00:00.000Z"}]
+                         "createdAt": "2026-11-24T12:00:00.000Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0
     assert [a["source"] for a in out["answers"]] == ["Linear GOO-1", "Linear GOO-1 (from chat)"]
@@ -2312,8 +2443,8 @@ def test_hook_records_the_chain_field(tmp_path):
         assert p["sig"] is None or set(p["sig"]) == {"id", "team", "anchor"}
 
 
-@pytest.mark.skipif(not Path("/bin/ps").exists() or not shutil.which("cc"),
-                    reason="needs /bin/ps and cc")
+@pytest.mark.skipif(not Path("/bin/ps").exists() or not shutil.which("cc") or not CODESIGN_OK,
+                    reason="needs /bin/ps, cc, codesign and libproc (macOS)")
 def test_an_orphaned_claude_is_rejected_on_a_real_process_tree(tmp_path):
     """Review 4.1's probe on a real tree: a program named claude started with
     `( nohup ... & )` is adopted by launchd once the subshell exits. The hook
@@ -2601,10 +2732,6 @@ def test_hook_signature_reads_codesign(monkeypatch):
     assert H.signature(80, far)["anchor"] is None
 
 
-# libproc lives in the dyld shared cache (no file on disk): ask for it.
-CODESIGN_OK = Path("/usr/bin/codesign").exists() and H.pidpath(os.getpid()) is not None
-
-
 @pytest.mark.skipif(not CODESIGN_OK, reason="needs codesign and libproc (macOS)")
 def test_real_path_and_signature_ignore_argv0(tmp_path):
     """On a real process: a link to /bin/sleep run under the Terminal's path
@@ -2707,7 +2834,13 @@ def test_the_hook_walk_signs_this_session(tmp_path):
     signed = [p for p in info["chain"] or [] if H.signed_claude(p["sig"])]
     if not signed:
         pytest.skip("not run from a Claude Code session")
-    assert len(signed) == 1 and info["claude_ancestors"] == 1
+    if len(signed) > 1:
+        # Remote Control (`claude rc` runs the session as a child
+        # `claude --sdk-url ...`) or a session started by a session: the
+        # helper rejects more than one signed Claude ancestor on purpose.
+        pytest.skip(f"run from nested Claude Code sessions ({len(signed)} signed "
+                    "ancestors: Remote Control, or a session started by a session)")
+    assert info["claude_ancestors"] == 1
     assert signed[0]["path"].startswith("/") and "/tmp/x/cc" not in signed[0]["path"]
 
 
@@ -3014,7 +3147,7 @@ def test_r5_ref_recovery_needs_the_owner_prefix(chat, monkeypatch, capsys):
     (r,) = F.chat_records(JOB)
     F.chat_mark(JOB, {"key": r["key"], "label": "posting"})
     s.notes["GOO-1"] = [{"body": f"note\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
-                         "createdAt": "2026-11-24T11:01:00Z"}]
+                         "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0, out
     assert len(s.posted) == 1 and F.owner_prefixed(s.posted[0][1]), s.posted
@@ -3031,7 +3164,7 @@ def test_r5_ref_recovery_still_takes_the_owner_comment(chat, monkeypatch, capsys
     (r,) = F.chat_records(JOB)
     F.chat_mark(JOB, {"key": r["key"], "label": "posting"})
     s.notes["GOO-1"] = [{"body": f"Owner: yes\n\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
-                         "createdAt": "2026-11-24T11:01:00Z"}]
+                         "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and s.posted == [] and s.removed == [("GOO-1", "factory-escalated")], out
 

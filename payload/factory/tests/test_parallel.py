@@ -10,7 +10,7 @@ are the tests of spec section 11.1.
 
 Mode off, or no mode file, must stay today's behaviour byte for byte: the
 differential test runs the same scripted commands through
-`bin/factory.pre-parallel` and the new helper and compares what they print,
+`tests/reference/factory.pre-parallel` and the new helper and compares what they print,
 their exit codes, the stored documents and every git call they make.
 
 Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
@@ -33,7 +33,7 @@ import pytest
 
 import par_driver
 import sandbox_guard
-from test_factory import (BIN, F, FakeLinear, as_owner, call, git_repo, jobs, load_module,  # noqa: F401
+from test_factory import (BIN, F, FakeLinear, as_owner, call, doc_path, git_repo, jobs, load_module,  # noqa: F401
                           make_job, sh)
 
 if not hasattr(F, "PAR_VERSION"):
@@ -103,7 +103,7 @@ def _par_fake_bin(tmp_path_factory):
 
 def child_env(root: Path, **extra) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")}
+           if k not in F.CLAUDE_ENV + F.CODEX_ENV}
     env.update(PAR_ROOT=str(root), PYTHONDONTWRITEBYTECODE="1", FACTORY_HOST="mini", **extra)
     if not _FAKE_BIN:
         pytest.fail("child_env: no fake bin (it runs only inside a test of this module)", pytrace=False)
@@ -460,7 +460,7 @@ def test_verify_worktree_add_waits_for_git_lock_inside_its_budget(jobs, tmp_path
 
 
 def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypatch, capsys):
-    """cmd_push's direct `git push -u` goes through _git_run: git.lock and
+    """cmd_push's direct `git push` goes through _git_run: git.lock and
     the timeout in shadow, and the same `push failed: ...` on a failure."""
     set_par_mode("shadow")
     wt = git_repo(tmp_path)
@@ -470,7 +470,7 @@ def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypa
     monkeypatch.setattr(F, "REPO", wt)
     make_job(jobs, "j", phase="approve", worktree=str(wt), branch="factory/j")
     (jobs / "j" / "decision.md").write_text("APPROVE\n")
-    monkeypatch.setattr(F, "approval_problems", lambda d: [])
+    monkeypatch.setattr(F, "approval_problems", lambda d, *args: [])
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     taken = []
     real = F.git_lock
@@ -489,7 +489,7 @@ def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypa
 
 # ------------------------------------------------- 1: mode off is today --
 
-F0 = load_module("factory_pre_parallel", BIN / "factory.pre-parallel")
+F0 = load_module("factory_pre_parallel", BIN.parent / "tests" / "reference" / "factory.pre-parallel")
 # Fresh loads whose paths are still the import-time ones (the conftest guard
 # moves some of F's before a test runs): par_driver.point reads them.
 REF = {F.__name__: load_module("factory_ref", BIN / os.environ.get("FACTORY_BIN", "factory"))}
@@ -524,6 +524,16 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     end, the owner's `F set <job> overlap_ok=` with `123`, an empty value
     and `null` (the owner check is faked on M). Goal 3 row i lets them
     differ, and as the last steps they change no other row."""
+    # The commit gates have dedicated tests. Hold their outcomes constant
+    # here so the git trace measures coordination, not scanner preparation.
+    for key in F.CODEX_ENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(M, "staged_secrets", lambda wt, only, **kwargs: False)
+    if hasattr(M, "check_commit_tests"):
+        monkeypatch.setattr(M, "check_commit_tests", lambda job, wt: None)
+    # Session history is tested separately and did not exist in the reference helper.
+    if hasattr(M, "note_session"):
+        monkeypatch.setattr(M, "note_session", lambda job, sid: None)
     root.mkdir()
     origin, repo = root / "origin.git", root / "repo"
     sh("git", "init", "-q", "--bare", "-b", "develop", str(origin), cwd=root)
@@ -636,7 +646,7 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     assert step("stats") == 0
     doc(job).update(phase="approve", lenses_round={"1": ["code", "security"]})
     (M.JOBS / job / "decision.md").write_text("APPROVE\n")
-    monkeypatch.setattr(M, "approval_problems", lambda d: [])
+    monkeypatch.setattr(M, "approval_problems", lambda d, *args: [])
     monkeypatch.setattr(M, "cmd_preflight", lambda job, **k: None)
     assert step("push", job) == 0
     doc(job).update(phase="pr-open", pr=5)
@@ -660,10 +670,27 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     return rows
 
 
+GOO_868_NAMES = ["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d"]
+
+
+def pre_goo_868(calls: list) -> list:
+    """A commit's git trace as it was before GOO-868: no file-name scan,
+    and the staged diff read with textconv and external diff drivers."""
+    out = []
+    for c in map(json.loads, calls):
+        argv = c[1]
+        if any(argv[i:i + len(GOO_868_NAMES)] == GOO_868_NAMES for i in range(len(argv))):
+            continue
+        if "--cached" in argv and "--text" in argv:
+            c[1] = [x for x in argv if x not in ("--no-ext-diff", "--no-textconv")]
+        out.append(c)
+    return out
+
+
 @pytest.mark.parametrize("mode", [None, "off"])
 def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     """1 (first part): the same scripted pass through the old helper
-    (bin/factory.pre-parallel) and the new one, with time, randomness and
+    (tests/reference/factory.pre-parallel) and the new one, with time, randomness and
     the date frozen, gives the same stdout, stderr, exit codes, stored
     documents and git calls, with no mode file and with `off`. No git call
     gets a timeout and no lock or log file is made."""
@@ -710,6 +737,8 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
             "mode": "off", "slots": None, "since": None, "version": F.PAR_VERSION}
         assert isinstance(blk["free_gb"], float)
         assert (blk["waiting"], blk["migration_holders"], blk["warnings"]) == ([], [], [])
+        # GOO-866: and `plugin`, just before it.
+        assert list(out)[-1] == "plugin" and set(out.pop("plugin")) >= {"claude", "codex"}
         b["out"] = json.dumps(out, indent=2) + "\n"
     # Goal 3 row i (Step 3 fix round, item 8): the owner's overlap_ok. The
     # old helper stores any value as written (`123` as a number, an empty
@@ -727,12 +756,35 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert n2["docs"] == n1["docs"] and n2["out"] == ""
     assert "overlap_ok takes job ids" in n2["err"] and o2["err"] == ""
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
+    push_call_delta = goo_868_delta = 0
     for a, b in zip(old, new):
-        assert a == b, a["argv"]
+        if a["argv"].startswith("push "):
+            # The publication guard deliberately changed the git calls. Keep
+            # the parity check for the rest of the push's visible behavior.
+            job = b["argv"].split()[1]
+            branch = f"factory/{job}"
+            head = b["out"].strip().split()[-1]
+            dest = f"refs/heads/{branch}"
+            old_push, = [c[1] for c in map(json.loads, a["git"]) if c[0] == "run" and c[1][:2] == ["git", "push"]]
+            new_push, = [c[1] for c in map(json.loads, b["git"]) if c[0] == "run" and c[1][:2] == ["git", "push"]]
+            assert old_push == ["git", "push", "-u", "origin", f"{branch}:{branch}"]
+            assert new_push == ["git", "push", "--no-follow-tags", "--recurse-submodules=no",
+                                f"--force-with-lease={dest}:", "origin", f"{head}:{dest}"]
+            push_call_delta = len(b["git"]) - len(a["git"])
+            assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+        elif a["argv"].startswith("commit "):
+            # GOO-868: the commit's personal-data scan reads the staged diff
+            # without textconv or an external diff driver, and scans the
+            # staged file names too. Every other git call stays the same.
+            assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+            assert [json.loads(c) for c in a["git"]] == pre_goo_868(b["git"]), a["argv"]
+            goo_868_delta += len(b["git"]) - len(a["git"])
+        else:
+            assert a == b, a["argv"]
     # The port pick ran (two inits made a job, so each asked a port block).
     assert sum(1 for r in new if r["ports"]) >= 2, [r["argv"] for r in new if r["ports"]]
     assert not any("timeout" in c[3] for c in git_log), [c for c in git_log if "timeout" in c[3]]
-    assert n_old * 2 == len(git_log)
+    assert n_old * 2 + push_call_delta + goo_868_delta == len(git_log)
     fac = tmp_path / "new" / "factory"
     assert not (fac / "parallel.lock").exists() and not (fac / "git.lock").exists()
     assert not (fac / "parallel-log.jsonl").exists()
@@ -961,8 +1013,9 @@ def test_doctor_has_the_parallel_block_and_keeps_its_exit_code(jobs, monkeypatch
     F.STORE.offline = True
     code, out = run_doctor(capsys)
     assert code == 1 and out["linear"].startswith("Linear unreachable")
-    # Merge stage-final: stage-ro's owner_chat key sits between them.
-    assert list(out)[-3:] == ["verify", "owner_chat", "parallel"]
+    # Merge stage-final: stage-ro's owner_chat key sits between them, and
+    # (GOO-866) the plugin's state just before parallel.
+    assert list(out)[-4:] == ["verify", "owner_chat", "plugin", "parallel"]
     blk = out["parallel"]
     assert list(blk) == ["mode", "slots", "since", "version", "free_gb", "waiting",
                          "migration_holders", "warnings"]
@@ -1254,7 +1307,7 @@ backticks. A folder (ending in `/`) only for new files.
 - `backend/tests/api/threads/` new test file
 * `backend/openapi.json` generated
   - `indented/not/an/entry.py` (prose: not at the line start)
-- not an entry
+Not an entry: prose.
 - `./frontend/src/components/chat/Composer.tsx`
 - `Backend/src/api/threads/threads.py` the same file in another case
 
@@ -1310,6 +1363,27 @@ def test_files_section_parses_entries_and_ignores_prose():
     assert paths == ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                      "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"]
     assert F.files_normalize(["frontend/next-env.d.ts", "a/b.py"]) == (["a/b.py"], [])   # PAR_IGNORE
+    assert F.files_parse(FILES_SPEC.replace("Not an entry: prose.", "- not an entry"))[0] == entries
+
+
+def test_files_list_items_that_are_not_entries_are_problems(jobs, monkeypatch, tmp_path):
+    """GOO-867 (4): a `## Files` list item not of the form - `path` was read
+    as prose, so a file written without backticks (or with `+` or `1.`) left
+    the claim silently; only a section with no entry at all was a problem.
+    Each such item is a problem now, named by its number. Prose lines and
+    indented lines stay prose."""
+    spec = ("# T\n\n## Files\nProse first, `in` backticks.\n- `backend/openapi.json` generated\n"
+            "- backend/src/api/threads/threads.py\n+ `Makefile`\n1. `frontend/package.json`\n"
+            "-`docs/engineering/runbook.md`\n  - `indented/prose.py`\n* `Makefile`\n\n## Verification\n- x\n")
+    files_job(jobs, monkeypatch, tmp_path, spec)
+    res = F.files_check(F.load("j"))
+    assert res["predicted"] == ["backend/openapi.json", "Makefile"]
+    assert [p for p in res["problems"] if "list item" in p] == [
+        f"## Files list item {i} is not an entry: write each file as - `path`, and prose without a "
+        "list marker" for i in (2, 3, 4, 5)]
+    assert len(res["problems"]) == 4
+    (jobs / "j" / "spec.md").write_text(FILES_SPEC)
+    assert F.files_check(F.load("j"))["problems"] == []
 
 
 BAD_ENTRIES = [
@@ -1408,8 +1482,9 @@ def test_files_folder_without_its_slash_is_read_as_a_folder(jobs, monkeypatch, t
     assert out["exclusive"] is True and out["single"][:1] == ["alembic"] and "api-contract" in out["single"]
     assert out["implied"] == ["frontend/src/types/generated/api.d.ts"]
     theirs = {"paths": ["backend/alembic/versions/b2.py"], **F.par_classes(["backend/alembic/versions/b2.py"])}
+    # GOO-867 (5): `backend/` holds backend/alembic/versions/, so it is in the class too.
     for raw, kinds in ((["backend/alembic/versions"], ["alembic", "file"]),
-                       (["infrastructure/helm"], ["exclusive"]), (["backend"], ["file", "exclusive"])):
+                       (["infrastructure/helm"], ["exclusive"]), (["backend"], ["alembic", "file", "exclusive"])):
         fixed, probs, err = F.files_exist(raw, sha)
         assert probs == [] and err is None and fixed == [raw[0] + "/"], raw
         mine = {"paths": fixed, **F.par_classes(fixed), "exclusive": F.files_exclusive(fixed)}
@@ -1544,23 +1619,145 @@ CLASS_CASES = [
     ("docker-compose.yml", "deploy"), ("config/docker-compose/docker-compose.dev.yaml", "deploy"),
     ("Backend/Alembic/Versions/A1.py", "alembic"),                     # case is ignored
     (".github/CODEOWNERS", "ci"), ("frontend/Dockerfile", "deploy"), ("backend/makefile", "entrypoints"),
+    # GOO-867 (5): a folder entry holds new files at any depth (backend/alembic/versions/).
+    ("backend/alembic/", "alembic"),
 ]
 NEAR_MISSES = ["evals/Dockerfile", "docs/ci.yml", ".github/ISSUE_TEMPLATE/bug_report.md",
                "backend/alembic/README", "frontend/src/types/other.ts", "backend/requirements/x.txt",
-               "frontend/next-env.d.ts", "backend/alembic/"]
+               "frontend/next-env.d.ts", "backend/alembic/foo/", "backend/req/"]
+
+
+def on_disk(monkeypatch, root: Path, files=(), folders=()) -> Path:
+    """GOO-878: REPO at `root`, with these files (and empty folders) on disk;
+    the folder-content cache emptied."""
+    for p in files:
+        (root / p).parent.mkdir(parents=True, exist_ok=True)
+        (root / p).write_text("x\n")
+    for p in folders:
+        (root / p).mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(F, "REPO", root)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    return root
 
 
 @pytest.mark.parametrize("path,cls", CLASS_CASES, ids=[p for p, _ in CLASS_CASES])
-def test_classes_match_the_tables(path, cls):
-    """9: one path per class of spec 8.1 (and a folder entry)."""
+def test_classes_match_the_tables(path, cls, monkeypatch, tmp_path):
+    """9: one path per class of spec 8.1 (and a folder entry, on disk and
+    holding no file of a name-only class: GOO-878)."""
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path] if path.endswith("/") else [])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == [cls]
 
 
 @pytest.mark.parametrize("path", NEAR_MISSES)
-def test_classes_near_misses(path):
+def test_classes_near_misses(path, monkeypatch, tmp_path):
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path] if path.endswith("/") else [])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == []
+
+
+FOLDER_CLASSES = [
+    ("frontend/e2e/visual/", "visual-snapshots", "frontend/e2e/visual/__snapshots__/a.png"),
+    ("frontend/src/types/", "api-contract", "frontend/src/types/generated/api.d.ts"),
+    ("backend/src/core/", "entrypoints", "backend/src/core/config.py"),
+    ("frontend/src/test/", "test-infra", "frontend/src/test/setup.ts"),
+    ("supabase/", "supabase-migrations", "supabase/migrations/1_a.sql"),
+    ("backend/scripts/", "ratchets", "backend/scripts/check_coverage_ratchet.py"),
+]
+
+
+@pytest.mark.parametrize("path,cls,held", FOLDER_CLASSES, ids=[p for p, _, _ in FOLDER_CLASSES])
+def test_a_folder_entry_is_in_a_class_that_lies_under_it(path, cls, held, monkeypatch, tmp_path):
+    """GOO-867 (5): a folder entry was classed by itself and `<entry>x` only,
+    so `frontend/e2e/visual/` (new files may land in __snapshots__/),
+    `frontend/src/types/` (generated/) and `backend/src/core/` (config.py)
+    had no class, and a job holding a file of that class did not relate to
+    it. A class whose literal start lies under the folder now applies."""
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path])
+    got = F.par_classes([path])
+    assert got["single"] + got["wide"] == [cls]
+    mine = {"paths": [path], **got, "exclusive": False}
+    theirs = {"paths": [held], **F.par_classes([held]), "exclusive": False}
+    assert (cls, [path]) in F.claim_overlaps(mine, {**theirs, "paths": ["other.py"]}, True)
+
+
+# GOO-878: a folder entry is a writer of each name-only class (`package.json`,
+# `conftest.py`, `pytest.ini`, `tsconfig*.json`, `Makefile`) whose file is in
+# it on disk, in the job's worktree, else REPO; on neither, of each of them.
+NAME_ONLY_FILES = ["frontend/apps/web/package.json", "frontend/apps/web/tsconfig.json",
+                   "frontend/apps/web/src/a.ts", "frontend/packages/ui/package.json",
+                   "frontend/packages/ui/src/b.ts", "backend/tests/unit/conftest.py",
+                   "backend/tests/unit/test_a.py", "backend/tests/api/conftest.py"]
+
+
+def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_share(monkeypatch, tmp_path):
+    """Two jobs claim different folders, each holding a package.json, one
+    also a tsconfig.json: they share node-deps only. Before, a folder entry
+    took no name-only class, so the two jobs could both change package.json
+    files (and pnpm-lock.yaml) at once."""
+    on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
+    assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
+    assert (ui["single"], ui["wide"]) == (["node-deps"], [])
+    assert F.claim_overlaps(web, ui, True) == [("node-deps", ["frontend/apps/web/"])]
+    r = F.relation(web, holder("running"), ui, "claim", T)
+    assert (r["strength"], r["kind"]) == ("hard", "node-deps")
+    # what is under node_modules/ or .git/ is not the job's: never walked
+    on_disk(monkeypatch, tmp_path / "repo", ["frontend/apps/x/node_modules/a/package.json",
+                                             "frontend/apps/x/.git/Makefile", "frontend/apps/x/i.ts"])
+    got = F.par_classes(["frontend/apps/x/"])
+    assert got["single"] + got["wide"] == []
+
+
+def test_goo878_a_folder_claim_overlaps_a_conftest_claim_inside_it(monkeypatch, tmp_path):
+    """A folder claim holding a conftest.py is in test-infra, so it relates
+    to a sibling job's explicit conftest.py claim inside it as that class
+    (beside the same file), and to one in another folder by the class."""
+    on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    mine = claim(["backend/tests/unit/"], id="me")
+    assert (mine["single"], mine["wide"]) == ([], ["test-infra"])
+    got = F.claim_overlaps(mine, claim(["backend/tests/unit/conftest.py"]), True)
+    assert ("test-infra", ["backend/tests/unit/"]) in got and ("file", ["backend/tests/unit/"]) in got
+    other = claim(["backend/tests/api/conftest.py"])
+    assert F.claim_overlaps(mine, other, True) == [("test-infra", ["backend/tests/unit/"])]
+    r = F.relation(mine, holder("running"), other, "claim", T)
+    assert (r["strength"], r["kind"]) == ("hard", "test-infra")
+
+
+def test_goo878_the_job_worktree_first_and_a_folder_on_no_disk_may_hold_each(jobs, monkeypatch, tmp_path):
+    """The job's worktree is looked into first (a file the job added), then
+    REPO. A folder on neither (a new one), a symlink, one with a part that
+    cannot be read, or one over PAR_FOLDER_SCAN_MAX entries may hold each
+    name-only file."""
+    repo = on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    wt = tmp_path / "wt"
+    (wt / "frontend/packages/ui").mkdir(parents=True)
+    (wt / "frontend/packages/ui/Makefile").write_text("x\n")
+    assert F.par_classes(["frontend/packages/ui/"])["wide"] == []
+    got = F.par_classes(["frontend/packages/ui/"], wt)
+    assert (got["single"], got["wide"]) == ([], ["entrypoints"])      # the worktree's, not REPO's
+    assert F.par_classes(["frontend/apps/web/"], wt)["single"] == ["node-deps"]   # not in wt: REPO's
+    everything = {"single": ["node-deps"], "wide": ["test-infra", "entrypoints"], "ui": False}
+    assert F.par_classes(["backend/src/new_feature/"], wt) == everything
+    (repo / "backend/src").mkdir(parents=True)
+    (repo / "backend/src/linked").symlink_to(repo / "frontend/packages/ui")
+    assert F.par_classes(["backend/src/linked/"]) == everything
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 3)
+    assert F.par_classes(["frontend/apps/web/"]) == everything
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 5000)
+    locked = repo / "frontend/packages/ui/src"
+    locked.chmod(0)                                                      # a part it cannot read
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})                          # read once per command
+    try:
+        assert F.par_classes(["frontend/packages/ui/"]) == everything
+    finally:
+        locked.chmod(0o755)
+    # claim_of reads a held claim's folders in the job's own worktree
+    make_job(jobs, "h", phase="build", worktree=str(wt),
+             files={**CLAIMED, "predicted": ["frontend/packages/ui/"], "single": [], "wide": []})
+    c = F.claim_of(F.load("h"), {"local_only": True})
+    assert (c["source"], c["single"], c["wide"]) == ("claim", [], ["entrypoints"])
 
 
 def test_ui_flag_follows_ui_path_also_for_folders():
@@ -1609,8 +1806,10 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
             "implied": ["frontend/src/types/generated/api.d.ts"],
-            "single": ["api-contract"], "wide": [], "ui": True, "exclusive": False,
-            "problems": []}
+            # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
+            # it may hold a package.json, a conftest.py, a Makefile, ...
+            "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
+            "exclusive": False, "problems": []}
     set_par_mode(ON)
     assert call(F.cmd_files, "j") == 0
     out = json.loads(capsys.readouterr().out)
@@ -1850,7 +2049,10 @@ def test_relation_on_a_fixture_of_past_job_sets(jobs):
             if r:
                 soft.add(frozenset((a, b)))
                 assert r["strength"] == "soft"
+    # GOO-878: contract-api's new folder backend/tests/api/threads/ is on no
+    # disk here, so it may hold a Makefile or tsconfig: entrypoints, as main.py.
     assert hard == {frozenset(("contract-api", "contract-client")): "file",
+                    frozenset(("contract-api", "main-py")): "entrypoints",
                     frozenset(("contract-client", "ui-composer")): "ui",
                     frozenset(("contract-client", "ui-sidebar")): "ui",
                     frozenset(("ui-composer", "ui-sidebar")): "ui",
@@ -2727,17 +2929,18 @@ def test_pr_file_list_at_the_gh_cap_is_unknown(jobs, monkeypatch):
 
 
 def test_usage_text_keeps_every_old_entry(jobs):
-    """Step 4 minor (goal 3 row h): bare `F` and a usage error print the old
-    command list with only the new commands' entries added; no old line
-    changes."""
-    import difflib
-    diff = list(difflib.ndiff(F0.__doc__.splitlines(), F.__doc__.splitlines()))
-    assert [x for x in diff if x.startswith("- ")] == []
-    added = [x[2:] for x in diff if x.startswith("+ ")]
-    assert any(x.startswith("  files <job>") for x in added) and any(x.startswith("  parallel [") for x in added)
-    # Build step 5: the new entries, also only added lines.
-    for e in ("  active --slot K", "  slot [--slot K]", "  ci-stale [off | shadow | on]", "  ci-refresh <pr-number>"):
-        assert any(x.startswith(e) for x in added), e
+    """Preserve command signatures as help descriptions evolve."""
+    def signatures(doc):
+        return set(re.findall(r"^  (\S.*?)(?= {2,}|$)", doc.split("Commands:\n", 1)[1], re.M))
+
+    old = signatures(F0.__doc__)
+    current = signatures(F.__doc__)
+    assert old
+    assert old <= current
+    assert {
+        "files <job>", "parallel [off | shadow | on [--slots N]]", "active --slot K",
+        "slot [--slot K]", "ci-stale [off | shadow | on]", "ci-refresh <pr-number>",
+    } <= current - old
 
 
 def test_a_parked_cut_set_holds_only_its_real_classes(jobs, tmp_path, monkeypatch):
@@ -2749,6 +2952,7 @@ def test_a_parked_cut_set_holds_only_its_real_classes(jobs, tmp_path, monkeypatc
     keeps the union (the safe side)."""
     files = {**CLAIMED, "predicted": ["backend/alembic/versions/"], "single": ["alembic"]}
     wt = commit_job(jobs, tmp_path, monkeypatch, files)
+    (wt / "backend" / "alembic" / "versions").mkdir(parents=True)   # GOO-878: on disk, no name-only file
     set_par_mode("shadow")
     head_sha = sh("git", "rev-parse", "HEAD", cwd=wt)
     monkeypatch.setattr(F, "real_set", lambda w, d=None: ([f"a{i:02}.py" for i in range(45)], head_sha))
@@ -3942,37 +4146,37 @@ def test_ci_freshness_verdicts(jobs, monkeypatch):
     fresh, unknown. Every gh call has a timeout."""
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "fresh" and fr["run_id"] == 11
     commit(g, "c" * 40, T_RUN_EPOCH - F.CI_STALE_MARGIN - 60)        # before the anchor
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh"
     commit(g, "g" * 40, T_RUN_EPOCH + 30, *F.CI_STALE_EXEMPT)          # the gitops bump only
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "fresh" and fr["exempt"] == 1
     commit(g, "d" * 40, T_RUN_EPOCH - 60)                              # inside the margin: counted
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["n"] == 1 and fr["counted"] == ["d" * 9]
     assert fr["tip"] == "g" * 40
     g.runs = [FakeGH.run(status="in_progress", conclusion=None)]
-    assert F.ci_freshness(HEAD)["verdict"] == "stale"                  # running but develop moved
+    assert F.ci_freshness("7", HEAD)["verdict"] == "stale"                  # running but develop moved
     g.commits = []
-    assert F.ci_freshness(HEAD)["verdict"] == "running"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "running"
     # A cancelled newer run (a reopen cancels the old one) is skipped; a
     # dispatch run or another workflow is not this PR's test.
     g.runs = [FakeGH.run(), FakeGH.run(id=12, created_at="2026-11-26T11:00:00Z", conclusion="cancelled"),
               FakeGH.run(id=13, created_at="2026-11-26T12:00:00Z", event="workflow_dispatch"),
               FakeGH.run(id=14, created_at="2026-11-26T12:00:00Z", path=".github/workflows/x.yml")]
-    assert F.ci_freshness(HEAD)["run_id"] == 11
+    assert F.ci_freshness("7", HEAD)["run_id"] == 11
     g.runs = [FakeGH.run(event="workflow_dispatch")]
-    assert F.ci_freshness(HEAD)["verdict"] == "unknown"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
     g.runs = []
-    assert "no pull_request run" in F.ci_freshness(HEAD)["why"]
+    assert "no pull_request run" in F.ci_freshness("7", HEAD)["why"]
     g.runs = [FakeGH.run()]
     for what in ("api",):
         g.fail = {what}
-        assert F.ci_freshness(HEAD)["verdict"] == "unknown"
+        assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
     g.fail = set()
-    assert F.ci_freshness("HEAD")["verdict"] == "unknown"
+    assert F.ci_freshness("7", "HEAD")["verdict"] == "unknown"
     assert all(t == F.CI_GH_TIMEOUT for _, t in g.calls)
 
 
@@ -3983,7 +4187,7 @@ def test_ci_freshness_anchors_on_the_runs_created_at_not_release_gates_start(job
     monkeypatch.setattr(F, "gh", g)
     g.runs = [FakeGH.run(run_started_at="2026-11-26T10:30:00Z")]
     commit(g, "d" * 40, T_RUN_EPOCH + 600)                             # between create and start
-    assert F.ci_freshness(HEAD)["verdict"] == "stale"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "stale"
 
 
 def test_ci_freshness_caps_the_commits_it_reads(jobs, monkeypatch):
@@ -3991,7 +4195,7 @@ def test_ci_freshness_caps_the_commits_it_reads(jobs, monkeypatch):
     monkeypatch.setattr(F, "gh", g)
     for i in range(F.CI_STALE_MAX_COMMITS + 5):
         commit(g, f"{i:040x}", T_RUN_EPOCH + i, *F.CI_STALE_EXEMPT)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["capped"] is True and fr["n"] == 5     # never fresh past the cap
     assert sum(1 for a, _ in g.calls if a[0] == "api" and "/commits/" in a[1]) == F.CI_STALE_MAX_COMMITS
 
@@ -4012,7 +4216,9 @@ def test_evidence_in_ci_stale_off_is_todays(jobs, tmp_path, monkeypatch, capsys)
     """Goal 3: ci-stale mode absent or off: F evidence prints and exits as
     the old helper, with no other gh call and no log, even on stale CI."""
     par_driver.point(F0, tmp_path, setter=monkeypatch.setattr, ref=F0)
-    for name, val in (("STORE", F.STORE), ("SETTLE", 0)):
+    # GOO-876: the old helper names NOUS by the old spelling; GH_REPO is
+    # spelled as GitHub returns it now.
+    for name, val in (("STORE", F.STORE), ("SETTLE", 0), ("GH_REPO", F.GH_REPO)):
         monkeypatch.setattr(F0, name, val)
     evidence_job(jobs)
     g = FakeGH()
@@ -4082,6 +4288,52 @@ def test_ci_stale_mode_is_set_only_by_the_owner(jobs, monkeypatch, capsys):
         assert call(F.cmd_ci_stale, bad) == 2
     Path(F.CI_STALE_MODE_FILE).write_text("on please\n")
     assert F.ci_stale_mode() == "off"
+
+
+@pytest.mark.parametrize(("host_env", "session"), [
+    ("CLAUDE_CODE_SESSION_ID", "claude-ci"),
+    ("CODEX_THREAD_ID", "12345678-1234-1234-1234-123456789abc"),
+])
+def test_ci_evidence_and_refresh_use_only_the_requested_pr(jobs, monkeypatch, capsys, host_env, session):
+    monkeypatch.setenv(host_env, session)
+    evidence_job(jobs)
+    g = FakeGH()
+    monkeypatch.setattr(F, "gh", g)
+    set_ci_mode("on")
+    workflow = ".github/workflows/test-pipeline.yml"
+    ours = {"number": 7, "base": {"ref": "develop"}}
+    other = {"number": 8, "base": {"ref": "develop"}}
+    commit(g, "d" * 40, T_RUN_EPOCH + 600)
+    newer = FakeGH.run(id=12, created_at=iso(T_RUN_EPOCH + 3600), path=workflow, pull_requests=[other])
+    g.runs = [FakeGH.run(path=workflow, pull_requests=[ours]), newer]
+    assert call(F.cmd_evidence, "7") == 1
+    assert "stale CI" in capsys.readouterr().out
+    assert ci_rows()[-1]["run_id"] == 11
+
+    for metadata in (
+        {"path": workflow, "pull_requests": [other]},
+        {"path": workflow, "pull_requests": []},
+        {"path": workflow, "pull_requests": [ours, other]},
+        {"path": workflow, "pull_requests": [{"number": 7, "base": {"ref": "release"}}]},
+        {"path": workflow + "@refs/pull/8/merge", "pull_requests": [ours]},
+    ):
+        g.runs = [FakeGH.run(**metadata)]
+        assert call(F.cmd_evidence, "7") == 1
+        assert "CI freshness unknown" in capsys.readouterr().out
+        assert call(F.cmd_ci_refresh, "7") == 1
+        assert "CI is unknown" in capsys.readouterr().out
+    assert "ci_refresh" not in F.STORE.docs["j"]
+    assert not any(a[:2] in (("pr", "close"), ("pr", "reopen")) for a, _ in g.calls)
+
+    g.commits = []
+    for metadata in (
+        {"path": workflow, "pull_requests": [ours]},
+        {"path": workflow + "@refs/pull/7/merge", "pull_requests": []},
+        {"path": workflow + "@refs/pull/7/merge", "pull_requests": [ours, other]},
+    ):
+        g.runs = [FakeGH.run(**metadata)]
+        assert call(F.cmd_evidence, "7") == 0
+        assert capsys.readouterr().out.startswith("EVIDENCE: OK")
 
 
 def refresh_job(jobs: Path, **kw) -> None:
@@ -4269,7 +4521,7 @@ def test_ci_refresh_waits_until_the_newest_commit_is_past_the_margin(jobs, monke
     assert capsys.readouterr().out.startswith("CI-REFRESH: OK")
     assert call(F.cmd_evidence, "7") == 0
     assert capsys.readouterr().out.startswith("EVIDENCE: OK")
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "fresh" and fr["run_id"] == 12
 
 
@@ -4281,18 +4533,18 @@ def test_ci_freshness_counts_a_mixed_or_empty_commit_and_a_full_page(jobs, monke
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
     commit(g, "m" * 40, T_RUN_EPOCH + 30, F.CI_STALE_EXEMPT[0], "backend/x.py")
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["n"] == 1 and fr["exempt"] == 0
     assert fr["newest_at"] is None                              # the list has no dates
     g.dates = True
-    assert F.ci_freshness(HEAD)["newest_at"] == T_RUN_EPOCH + 30
+    assert F.ci_freshness("7", HEAD)["newest_at"] == T_RUN_EPOCH + 30
     g.commits = [{"sha": "0" * 40, "at": T_RUN_EPOCH + 30, "files": []}]
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["exempt"] == 0
     g.commits, g.calls = [], []
     for i in range(100):
         commit(g, f"{i:040x}", T_RUN_EPOCH + i, *F.CI_STALE_EXEMPT)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["capped"] is True and fr["n"] == 100 and fr["exempt"] == 0
     assert not [a for a, _ in g.calls if a[0] == "api" and "/commits/" in a[1]]
 
@@ -4313,12 +4565,12 @@ def test_ci_freshness_has_one_budget_for_the_whole_check(jobs, monkeypatch):
         return inner(*a, timeout=timeout, **kw)
     monkeypatch.setattr(F, "gh", slow)
     monkeypatch.setattr(F, "CI_CLOCK", lambda: clock[0])
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "unknown" and "budget" in fr["why"], fr
     assert seen == [F.CI_GH_TIMEOUT, F.CI_GH_TIMEOUT, 10]       # the last call gets what is left
     clock[0], seen[:] = 0.0, []
     monkeypatch.setattr(F, "gh", lambda *a, timeout=None, **kw: (seen.append(timeout), inner(*a, **kw))[1])
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh" and seen == [F.CI_GH_TIMEOUT] * 7
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh" and seen == [F.CI_GH_TIMEOUT] * 7
 
 
 def test_ci_refresh_more_refusals_and_what_they_do_not_refuse(jobs, monkeypatch, capsys):
@@ -4495,9 +4747,10 @@ def test_every_new_gh_call_of_evidence_ci_refresh_and_gc_has_a_timeout(jobs, mon
     capsys.readouterr()
     kinds = {a[:2] for a, _ in g.calls}
     assert {("pr", "close"), ("pr", "reopen"), ("pr", "view")} <= kinds and any(a[0] == "api" for a, _ in g.calls)
-    bad = [a for a, t in g.calls if t is None and tuple(a) not in OLD_GH]
+    bad = [a for a, t in g.calls if t is None]
     assert bad == [], bad
-    assert all(t is None or 0 < t <= F.CI_GH_TIMEOUT for _, t in g.calls)
+    # GOO-868: the older PR reads now carry the PR writes' timeout too.
+    assert all(0 < t <= (F.PR_GH_TIMEOUT if tuple(a) in OLD_GH else F.CI_GH_TIMEOUT) for a, t in g.calls)
 
 
 def test_shadow_slot_answers_from_the_caches_when_linear_fails(jobs, monkeypatch, capsys):
@@ -4705,9 +4958,222 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
     g.runs = [FakeGH.run(), FakeGH.run(id=30, head_sha="f" * 40, created_at="2026-11-26T12:00:00Z")]
-    assert F.ci_freshness(HEAD)["run_id"] == 11
+    assert F.ci_freshness("7", HEAD)["run_id"] == 11
     g.runs = [FakeGH.run(id=30, head_sha="f" * 40)]
-    assert F.ci_freshness(HEAD)["verdict"] == "unknown"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "unknown"
+
+
+@pytest.mark.parametrize(("scenario", "verdict"), [
+    ("current", "fresh"), ("base moved", "stale"), ("wrong branch", "unknown"),
+    ("mismatched issuer", "unknown"), ("newer queued", "pending"),
+    ("newer failed", "failed"), ("wrong workflow", "unknown"),
+    ("missing token", "unknown"), ("wrong base ref", "unknown"), ("moved during lookup", "stale"),
+    ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
+    ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
+    ("rerun queued during lookup", "pending"),
+])
+def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypatch, scenario, verdict):
+    head, base, tree = "a" * 40, "b" * 40, "c" * 40
+    workflow = "1b1de939-d219-41bc-b164-5e93750315d6"
+    url = f"https://app.circleci.com/workflow/{workflow}"
+    download = "https://dl.circleci.com/private/output/checkout-evidence.json"
+    app_id = 18001
+    run = {
+        "name": "linux", "id": 20, "head_sha": head, "status": "completed",
+        "conclusion": "success", "app": {"id": app_id}, "details_url": url,
+        "started_at": "2026-12-06T10:00:00Z",
+    }
+    if scenario == "mismatched issuer":
+        run["app"] = {"id": 99}
+    runs = [run]
+    if scenario == "newer queued":
+        runs.append({**run, "id": 21, "status": "queued", "conclusion": None, "started_at": None})
+    if scenario == "newer failed":
+        runs.append({**run, "id": 21, "conclusion": "failure"})
+    if scenario == "older late start":
+        runs.append({**run, "id": 19, "conclusion": "failure", "started_at": "2026-12-06T10:01:00Z"})
+    if scenario.startswith("approved"):
+        make_job(jobs, "linked", pr=(78 if "different PR" in scenario else 77), branch="topic",
+                 base_sha=("d" * 40 if "stale base" in scenario else base),
+                 decision={"verdict": "APPROVE", "head": head}, pr_review=head)
+
+    pr_reads = []
+    check_reads = []
+
+    def github(*args, **kwargs):
+        path = args[1].split(f"repos/{F.GH_REPO}/", 1)[1]
+        if path == "pulls/77":
+            pr_reads.append(path)
+            current_base = "d" * 40 if scenario == "moved during lookup" and len(pr_reads) > 1 else base
+            return {
+                "state": "open",
+                "head": {"repo": {"full_name": F.GH_REPO}, "sha": head, "ref": "topic"},
+                "base": {"repo": {"full_name": F.GH_REPO}, "sha": current_base, "ref": "main"},
+            }, None
+        if path.startswith(f"commits/{head}/check-runs?"):
+            check_reads.append(path)
+            returned_runs = runs
+            if scenario == "rerun queued during lookup" and len(check_reads) > 1:
+                returned_runs = [*runs, {**run, "id": 21, "status": "queued", "started_at": None}]
+            return {"check_runs": returned_runs, "total_count": len(returned_runs)}, None
+        assert path == f"git/commits/{head}"
+        return {"tree": {"sha": tree}}, None
+
+    def circle(url, token, timeout):
+        assert token == "fixture" and timeout > 0
+        if url.endswith(f"/workflow/{workflow}/job"):
+            return {"items": [
+                {"name": "packaging-python39", "status": "success"},
+                {"name": F.CIRCLECI_JOB, "status": "success", "job_number": 12, "project_slug": f"gh/{F.GH_REPO}"},
+            ]}
+        if url.endswith("/12/artifacts"):
+            return {"items": [{"path": "checkout-evidence.json", "url": download}]}
+        assert url == download
+        return {
+            "schema": 1, "repository": F.GH_REPO, "head_sha": head, "tree_sha": tree,
+            "base_sha": ("d" * 40 if scenario == "base moved" else base),
+            "base_ref": ("develop" if scenario == "wrong base ref" else "main"),
+            "workflow_id": ("wrong" if scenario == "wrong workflow" else workflow),
+            "branch": ("different-topic" if scenario == "wrong branch" else "topic"),
+            "job_number": "12", "macos_required": True,
+        }
+
+    monkeypatch.setattr(F, "BASE_BRANCH", "main")
+    monkeypatch.setattr(F, "_gh_json", github)
+    monkeypatch.setattr(F, "circleci_json", circle)
+    observed = []
+    monkeypatch.setattr(F, "timing_event", lambda *args, **kwargs: observed.append((args, kwargs)))
+    if scenario == "Linear unavailable":
+        def linear_unavailable():
+            raise F.StoreError("Linear failed")
+        monkeypatch.setattr(F.STORE, "list", linear_unavailable)
+    if scenario == "missing token":
+        monkeypatch.delenv("FACTORY_CIRCLECI_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("FACTORY_CIRCLECI_TOKEN", "fixture")
+    report = F.circleci_report("77", app_id, record_timing=scenario.startswith("approved"))
+    assert report["verdict"] == verdict, report
+    assert (report["repository"], report["pr"], report["head_sha"], report["base_sha"]) == (
+        F.GH_REPO, "77", head, base)
+    if verdict == "fresh":
+        assert report["tree_sha"] == tree and report["macos_required"]
+        expected = {"approved same revision": "matched", "approved stale base": "mismatched",
+                    "Linear unavailable": "unknown"}
+        assert report["review_revision"] == expected.get(scenario, "unrecorded")
+    if scenario in ("approved same revision", "approved stale base"):
+        assert [(args[0], kwargs["head_sha"]) for args, kwargs in observed] == [("ci-completed", head)]
+    else:
+        assert not observed
+
+
+def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, monkeypatch):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    log = key.with_name("attempt-metrics.jsonl")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    job = make_job(jobs, "private-job-value", request="Private Linear title", branch="private-branch",
+                   worktree="/Users/private/worktree", lease_generation=1)
+    first, second = "a" * 40, "b" * 40
+    F.timing_event("eligible", job, admitted_from=0, at=100)
+    F.timing_event("claimed", job, admitted_from=0, at=105)
+    F.timing_event("build-completed", job, head_sha=first, at=110)
+    F.timing_event("build-completed", job, head_sha=first, at=111)
+    F.timing_event("owner-escalated", job, at=112)
+    # The first build has no CI sample. A handover takes the next generation.
+    job["lease_generation"] = 3
+    F.timing_event("eligible", job, admitted_from=2, at=120)
+    F.timing_event("claimed", job, admitted_from=2, at=129)
+    F.timing_event("build-completed", job, head_sha=second, at=135)
+    job["lease_generation"] = 4  # parking the PR clears the lease
+    F.timing_event("ci-completed", job, head_sha=second, at=145)
+    F.timing_event("ci-completed", job, head_sha="c" * 40, at=149)
+    with log.open("a") as stream:
+        stream.write('{"kind":"eligible","at":17}\n')
+
+    report = F.timing_stats()
+    assert report["duplicates"] == 1 and report["bad"] == 1
+    group, = report["groups"]
+    assert (group["claimed_jobs"], group["attempts"], group["retries"], group["escalations"]) == (1, 2, 1, 1)
+    assert group["owner_intervention_rate"] == 1
+    assert group["eligible_to_claim"] == {
+        "complete": 2, "incomplete": 0, "p50_seconds": 5, "p90_seconds": 9}
+    assert group["claimed_to_build"] == {
+        "complete": 2, "incomplete": 0, "p50_seconds": 5, "p90_seconds": 6}
+    assert group["build_to_ci_observed"] == {
+        "complete": 1, "incomplete": 2, "p50_seconds": 10, "p90_seconds": 10}
+    assert group["ci_unattributed"] == 1
+    content = log.read_text()
+    assert not any(raw in content for raw in (job["id"], job["branch"], job["worktree"], job["request"], first, second))
+    assert log.stat().st_mode & 0o777 == 0o600
+
+    monkeypatch.setattr(F, "host", lambda: "different-private-clock")
+    F.timing_event("eligible", job, admitted_from=4, at=150)
+    groups = F.timing_stats()["groups"]
+    other, = [r for r in groups if r["clock"] != group["clock"]]
+    assert other["eligible_to_claim"] == {"complete": 0, "incomplete": 1}
+    assert "different-private-clock" not in log.read_text()
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    previous = log.read_bytes()
+    F.timing_event("claimed", job, admitted_from=4, at=151)
+    assert log.read_bytes() == previous
+    isolated = jobs.parent / "isolated-eval"
+    isolated.mkdir()
+    monkeypatch.setattr(F, "FACTORY", isolated)
+    monkeypatch.setattr(F, "READ_ONLY", False)
+    assert F.timing_key() is None
+    F.timing_event("owner-escalated", job, at=152)
+    assert log.read_bytes() == previous and not list(isolated.iterdir())
+
+
+@pytest.mark.parametrize("entry_point", ["claim", "active"])
+def test_attempt_metrics_claim_logs_confirmed_new_writer_once(jobs, monkeypatch, entry_point):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    set_par_mode(ON)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "writer-a")
+    make_job(jobs, "waiting", lease_generation=1)
+    monkeypatch.setattr(F, "admit", lambda *args, **kwargs: (True, ""))
+    for _ in range(2):
+        if entry_point == "claim":
+            F.cmd_claim("waiting")
+        else:
+            assert call(F.cmd_active, []) == 0
+    rows, bad = F.timing_rows()
+    assert bad == 0 and [row["kind"] for row in rows] == ["eligible", "claimed"]
+    assert rows[0]["admission"] == rows[1]["admission"]
+    assert F.STORE.docs["waiting"]["lease_generation"] == 2
+
+
+def test_attempt_metrics_slot_and_wake_share_an_admission_episode(jobs, tmp_path, monkeypatch):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    wake_job(jobs, tmp_path, monkeypatch)
+    F.STORE.docs["j"]["lease_generation"] = 2
+    on_env(monkeypatch)
+    assert call(F.cmd_slot, []) == 0
+    assert call(F.cmd_wake, "j") == 0
+    rows, bad = F.timing_rows()
+    assert not bad and [r["kind"] for r in rows] == ["eligible", "eligible", "claimed"]
+    assert len({r["admission"] for r in rows}) == 1
+    assert F.STORE.docs["j"]["lease_generation"] == 3
+
+
+def test_attempt_metrics_init_pairs_generation_zero_with_the_first_lease(jobs, tmp_path, monkeypatch, capsys):
+    key = F.PAR_LOG.with_name("attempt-metrics.key")
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    init_env(monkeypatch, tmp_path)
+    original_feature = F.feature
+    monkeypatch.setattr(F, "feature", lambda name: name == "draft_recovery" or original_feature(name))
+    on_env(monkeypatch)
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    rows, bad = F.timing_rows()
+    assert not bad and [r["kind"] for r in rows] == ["claimed", "eligible"]
+    assert len({r["admission"] for r in rows}) == 1
+    assert F.STORE.docs[data["id"]]["lease_generation"] == 1
 
 
 def test_ci_refresh_queue_and_busy_rules(jobs, monkeypatch, capsys):
@@ -5448,17 +5914,17 @@ def test_a_rename_into_the_exempt_gitops_file_counts(jobs, monkeypatch):
             res = subprocess.CompletedProcess(a, 0, json.dumps(body), "")
         return res
     monkeypatch.setattr(F, "gh", gh)
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "stale" and fr["exempt"] == 0, fr
     monkeypatch.setattr(F, "gh", g)
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh"
 
 
 def test_files_docstring_and_spec_name_the_shadow_exits():
     """Step 5 review 3, nit 2: the shadow exits are 0, 3 (another
     session's lease) and the store's 4 and 5; a busy lock exits 0."""
     assert "and the lock's 5" not in F.cmd_files.__doc__
-    spec = (Path(F.__file__).resolve().parent.parent / "PARALLEL-SPEC.md").read_text()
+    spec = doc_path("PARALLEL-SPEC.md").read_text()
     assert "the exit code is always 0" not in spec
 
 
@@ -5616,6 +6082,49 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
+    """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
+    F active refreshed it with no admission while is_running already counted
+    the job out, so a second job could take the only slot and mode on ran
+    two. The lapsed lease is `stale` now: claim and active admit it."""
+    on_env(monkeypatch, slots=1)
+    old = int(time.time()) - F.LEASE_STALE - 60
+    queued_job(jobs, "a", ["a.py"], lease={**live(SID), "beat": old, "since": old, "expires": old})
+    running_job(jobs, "b", ["b.py"], lease=live("s-b"))
+    assert F.lease_state(F.load("a")) == "stale" and [r["id"] for r in F.running_here(F.all_jobs())] == ["b"]
+    assert call(F.cmd_claim, "a") == 3
+    assert "no room to drive a now" in capsys.readouterr().err
+    assert call(F.cmd_active) == 3
+    assert json.loads(capsys.readouterr().out)["running"] == ["b"]
+    assert F.STORE.docs["a"]["lease"]["beat"] == old
+    F.STORE.docs["b"].update(phase="escalated", lease=None)       # b parks: room again
+    assert call(F.cmd_claim, "a") == 0
+    assert F.STORE.docs["a"]["lease"]["beat"] > old
+
+
+def test_a_handed_over_job_keeps_its_slot_and_is_claimed_without_admission(jobs, monkeypatch, capsys):
+    """Mode on: between the loop's F handoff and the job session's F claim
+    the job still runs (it holds a slot), so another session's F active
+    gets no room for a second job; the claim takes it with no admit, even
+    with the slots full."""
+    on_env(monkeypatch, slots=1)
+    queued_job(jobs, "a", ["x.py"])
+    queued_job(jobs, "b", ["y.py"])
+    assert call(F.cmd_active) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "a"
+    assert call(F.cmd_handoff, "a") == 0
+    capsys.readouterr()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
+    usage_file("s2")
+    assert call(F.cmd_active) == 3                                # the slot is a's
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["a"] and F.STORE.docs["b"]["lease"] is None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "job-a")
+    monkeypatch.setattr(F, "admit", lambda *a, **k: pytest.fail("a handed-over claim admits nothing"))
+    assert call(F.cmd_claim, "a") == 0
+    assert F.STORE.docs["a"]["lease"]["session"] == "job-a"
+
+
 def test_active_slot_2_hands_back_my_job_after_the_kill_switch(jobs, monkeypatch, capsys):
     """Appendix 2: a slot-2 session keeps its job after `off` and after
     --slots 1; with nothing of its own it is idle."""
@@ -5720,6 +6229,31 @@ def test_init_parallel_flag(jobs, monkeypatch, tmp_path, capsys):
     capsys.readouterr()
 
 
+@pytest.mark.parametrize(("host_var", "host_id"), [
+    ("CLAUDE_CODE_SESSION_ID", "desktop"),
+    ("CODEX_THREAD_ID", "12345678-1234-1234-1234-123456789abc"),
+])
+def test_init_with_no_host_usage_reading(jobs, monkeypatch, tmp_path, capsys, host_var, host_id):
+    init_env(monkeypatch, tmp_path)
+    on_env(monkeypatch)  # Another session has its own under-limit sample.
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    monkeypatch.setenv(host_var, host_id)
+    assert call(F.cmd_init, ["first"]) == 0
+    capsys.readouterr()
+    assert call(F.cmd_init, ["second"]) == 1
+    output = capsys.readouterr().out
+    assert "INIT: REFUSED usage: no usage reading from this session" in output
+    assert "wait for the running job" in output
+
+    monkeypatch.delenv(host_var)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    usage_file(seven=70)
+    assert call(F.cmd_init, ["second"]) == 1
+    assert "seven_day 70% >= 70%" in capsys.readouterr().out
+    usage_file(seven=69)
+    assert call(F.cmd_init, ["second"]) == 0
+
+
 def test_init_drives_a_queued_job_first(jobs, monkeypatch, tmp_path, capsys):
     """Q7: a new job is refused while a queued job homed here passes admission."""
     init_env(monkeypatch, tmp_path)
@@ -5780,6 +6314,30 @@ def files_on(jobs, monkeypatch, tmp_path, *paths, jid="w", lease=True):
     return claim_spec(jobs, jid, *paths)
 
 
+def test_files_relates_the_claim_the_size_guard_makes_exclusive(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-867 (11): F files checked the relations, then the 14 KB guard
+    (par_fit) made the claim exclusive in the same save: an exclusive claim
+    written beside a running job it relates to hard. The guard runs first
+    now: the claim is related as it is saved, and here it parks."""
+    paths = [f"backend/src/api/threads/mod_{i:02d}.py" for i in range(30)]
+    files_on(jobs, monkeypatch, tmp_path, *paths)
+    running_job(jobs, "h", ["docs/engineering/runbook.md"])
+    doc = {k: v for k, v in F.STORE.docs["w"].items() if k not in F.LOCAL_FIELDS}
+    monkeypatch.setattr(F, "PAR_DOC_MAX", len(json.dumps(doc).encode()) + 600)
+    assert call(F.cmd_files, "w") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["wait"] == {"on": ["h"], "why": ["exclusive"]}
+    f = F.STORE.docs["w"]["files"]
+    assert F.STORE.docs["w"]["phase"] == "blocked" and f["exclusive"] is True
+    assert "predicted" not in f and "claimed_at" not in f
+    # With no running job the same claim is written, exclusive.
+    F.STORE.docs["w"].update(phase="spec", lease=live(SID), waits_on=None, files=None)
+    F.STORE.docs["h"].update(phase="merged", lease=None)
+    assert call(F.cmd_files, "w") == 0
+    f = F.STORE.docs["w"]["files"]
+    assert f["exclusive"] is True and f["claimed_at"] and "predicted" not in f
+
+
 def test_files_with_a_hard_relation_parks_as_blocked_and_frees_the_lease(jobs, monkeypatch, tmp_path, capsys):
     """25 and spec 4.6: one save, phase blocked, lease null, waits_on and
     waiting_since, files without claimed_at, a `wait` row; the waiting job
@@ -5790,7 +6348,9 @@ def test_files_with_a_hard_relation_parks_as_blocked_and_frees_the_lease(jobs, m
     assert call(F.cmd_files, "w") == 1
     out = json.loads(capsys.readouterr().out)
     assert out["wait"] == {"on": ["h"], "why": ["file"]}
-    assert out["comment"] == ("Factory: job w waits for GOO-7 (build): both change backend/openapi.json.")
+    assert out["comment"] == ("Factory: job w waits for GOO-7 (build): both change backend/openapi.json. "
+                              "To unblock: let GOO-7 reach a PR and merge it; or the owner runs "
+                              "F set w overlap_ok=h.")
     d = F.STORE.docs["w"]
     assert d["rev"] == rev + 1 and d["phase"] == "blocked" and d["lease"] is None
     assert d["waits_on"] == [{"job": "h", "kind": "file", "paths": ["backend/openapi.json"]}]
@@ -5871,7 +6431,8 @@ def test_wake_fast_forwards_and_returns_to_spec(jobs, tmp_path, monkeypatch, cap
     assert call(F.cmd_wake, "j") == 0
     out = json.loads(capsys.readouterr().out)
     tip = sh("git", "rev-parse", "origin/develop", cwd=wt)
-    assert out == {"id": "j", "phase": "spec", "base_sha": tip, "ff": True, "lease": "mine"}
+    assert out == {"id": "j", "phase": "spec", "base_sha": tip, "ff": True, "lease": "mine",
+                   "respec": True, "respec_why": "no spec.md"}
     d = F.STORE.docs["j"]
     assert d["phase"] == "spec" and d["round"] == 0 and d["base_sha"] == tip
     assert d["lease"]["session"] == SID and "reopens" not in d
@@ -5954,6 +6515,130 @@ def test_wake_then_files_claims_when_the_holder_merged_on_github_but_linear_says
     d["files"].pop("claimed_at")
     assert call(F.cmd_files, "w") == 1                  # unmerged: hard, parks
     assert json.loads(capsys.readouterr().out)["wait"] == {"on": ["h"], "why": ["alembic"]}
+
+
+ALEMBIC = "backend/alembic/versions/a1.py"
+
+
+def _escalated_alembic_holder(jobs, **kw):
+    make_job(jobs, "h", phase="escalated", linear="GOO-439",
+             files={**CLAIMED, "predicted": [ALEMBIC], "single": ["alembic"], "actual": [ALEMBIC]}, **kw)
+
+
+def test_wake_refuses_while_an_escalated_holder_keeps_the_migration(jobs, tmp_path, monkeypatch, capsys):
+    """Wait/wake polish (GOO-747, 2026-12-01): the holder is escalated and
+    still holds the alembic lock, so a wake would only park again after a
+    spec run. Exit 7 (GOO-867 (12): it was 4, which is also Linear being
+    unreachable), nothing changed, the unblock action named."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
+    F.STORE.docs["j"]["waits_on"] = [{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}]
+    _escalated_alembic_holder(jobs)
+    rev = F.STORE.docs["j"]["rev"]
+    assert call(F.cmd_wake, "j") == 7
+    cap = capsys.readouterr()
+    out = json.loads(cap.out)
+    assert out["woke"] is False and out["blocked_by"][0]["job"] == "h"
+    assert out["blocked_by"][0]["kind"] == "alembic" and out["blocked_by"][0]["phase"] == "escalated"
+    assert "answer GOO-439's question (F waiting)" in cap.err and "overlap_ok=h" in cap.err
+    d = F.STORE.docs["j"]
+    assert d["rev"] == rev and d["phase"] == "blocked" and d.get("lease") is None
+    assert [r["kind"] for r in log_rows()] == ["wake-refused"]
+
+
+def test_wake_passes_once_the_holder_is_gone_or_released(jobs, tmp_path, monkeypatch, capsys):
+    """The same holder abandoned, or the owner's overlap_ok on the waiter:
+    the wake goes on."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
+    _escalated_alembic_holder(jobs)
+    F.STORE.docs["j"]["overlap_ok"] = ["h"]
+    assert call(F.cmd_wake, "j") == 0
+    capsys.readouterr()
+    F.STORE.docs["j"].update(phase="blocked", waits_on=[{"job": "h", "kind": "alembic"}], overlap_ok=None,
+                             lease=None)
+    F.STORE.docs["h"]["phase"] = "abandoned"
+    assert call(F.cmd_wake, "j") == 0
+
+
+def test_wake_says_no_respec_when_the_spec_still_holds(jobs, tmp_path, monkeypatch, capsys):
+    """After a wake the spec writer runs again only when spec.md's Files
+    section changed or the base move touched a listed path."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    sha = claim_spec(jobs, "j", "a.py")
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "spec_sha": sha, "predicted": ["a.py"]}
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ff"] is True and out["respec"] is False and "respec_why" not in out
+    assert log_rows()[-1]["respec"] is False
+
+
+def test_wake_says_respec_when_the_base_moved_under_the_spec(jobs, tmp_path, monkeypatch, capsys):
+    wake_job(jobs, tmp_path, monkeypatch)      # develop adds new.txt
+    on_env(monkeypatch)
+    sha = claim_spec(jobs, "j", "new.txt")
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "spec_sha": sha, "predicted": ["new.txt"]}
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
+
+
+def test_wake_says_respec_when_the_spec_files_changed(jobs, tmp_path, monkeypatch, capsys):
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    claim_spec(jobs, "j", "b.py")              # CLAIMED's spec_sha is "sss...": no match
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True and out["respec_why"] == "spec Files changed since the park"
+
+
+def test_wake_respec_reads_the_full_spec_list_not_the_cut_stored_one(jobs, tmp_path, monkeypatch, capsys):
+    """PR #10 review: files.predicted is cut at PAR_MAX_PATHS (or dropped),
+    so the base-move check reads the paths from spec.md itself."""
+    wake_job(jobs, tmp_path, monkeypatch)      # develop adds new.txt
+    on_env(monkeypatch)
+    sha = claim_spec(jobs, "j", "a.py", "new.txt")
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "spec_sha": sha, "predicted": ["a.py"]}
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
+
+
+def test_wake_judges_a_revised_spec_not_the_stale_stored_list(jobs, tmp_path, monkeypatch, capsys):
+    """PR #10 review: spec.md was edited to drop the held path, so the
+    escalated holder no longer blocks the wake."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    on_env(monkeypatch)
+    F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
+    F.STORE.docs["j"]["waits_on"] = [{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}]
+    _escalated_alembic_holder(jobs)
+    claim_spec(jobs, "j", "a.py")              # differs from CLAIMED's spec_sha
+    assert call(F.cmd_wake, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["respec"] is True
+
+
+def test_unblock_action_per_holder_phase(jobs):
+    a = F.unblock_action
+    assert a(None) == "the holder is gone: F wake will pass"
+    assert a({"id": "h", "phase": "pr-open", "pr": 9, "linear": "GOO-1"}, "w") == \
+        "merge or close GOO-1's PR #9; or the owner runs F set w overlap_ok=h"
+    assert a({"id": "h", "phase": "build"}, "w").startswith("let h reach a PR")
+    assert a({"id": "h", "phase": "blocked", "waits_on": [{"job": "x"}]}, "w").startswith("h waits too")
+    assert a({"id": "h", "phase": "merged"}, "w") == "h is merged: F wake will pass"
+
+
+def test_waiting_lists_jobs_that_wait_on_jobs(jobs, monkeypatch, capsys):
+    _escalated_alembic_holder(jobs)
+    make_job(jobs, "j", phase="blocked", linear="GOO-747", waits_on=[{"job": "h", "kind": "alembic"}],
+             waiting_since=int(time.time()))
+    assert call(F.cmd_waiting) == 0
+    out = capsys.readouterr().out
+    assert "WAITING ON JOB: 1" in out
+    assert "j GOO-747 waits on GOO-439 (escalated, alembic): answer GOO-439's question (F waiting)" in out
 
 
 def test_reopen_refuses_a_waiting_job_in_mode_on(jobs, monkeypatch, capsys):
@@ -6456,6 +7141,33 @@ def test_m56_claim_gate_on_entry_to_build_review_and_approve_from_any_phase(jobs
     capsys.readouterr()
 
 
+def test_the_claim_refusal_past_the_spec_names_the_way_back(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-867 (10): past the spec, a move into build, review or approve with
+    no current claim said `run F files <id>`, and F files refuses outside the
+    spec stage: a loop. The refusal names the way back to the spec, and that
+    way works."""
+    files_on(jobs, monkeypatch, tmp_path, "backend/openapi.json")
+    assert call(F.cmd_files, "w") == 0
+    assert call(F.cmd_set, "w", ["phase=build", "round=1"]) == 0
+    claim_spec(jobs, "w", "backend/openapi.json", "Makefile")       # the spec changed
+    capsys.readouterr()
+    assert call(F.cmd_set, "w", ["phase=review"]) == 1
+    assert "run F files w in the spec stage (F set w phase=spec first)" in capsys.readouterr().err
+    assert call(F.cmd_files, "w") == 2                               # as the refusal says: not here
+    assert call(F.cmd_set, "w", ["phase=spec"]) == 0
+    assert call(F.cmd_files, "w") == 0
+    assert call(F.cmd_set, "w", ["phase=review"]) == 0
+    claim_spec(jobs, "w", "backend/openapi.json")                   # changed again, then parked
+    assert call(F.cmd_set, "w", ["phase=blocked"]) == 0
+    capsys.readouterr()
+    (tmp_path / "n.md").write_text("rework\n")
+    assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 1
+    assert "(F reopen w --to spec first)" in capsys.readouterr().err
+    F.STORE.docs["w"]["pr"] = 7
+    assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 1
+    assert "only the owner reopens it" in capsys.readouterr().err
+
+
 def test_m56_a_held_claim_moves_through_every_phase(jobs, monkeypatch, tmp_path, capsys):
     """The gate stops nothing that holds its claim: spec, build, review,
     build, review, approve, build again."""
@@ -6849,13 +7561,22 @@ def test_k29_wake_repairs_a_port_another_active_job_uses(jobs, tmp_path, monkeyp
     assert F.load("j")["port"] != port
 
 
-def test_k30_wake_runs_admit_steps_1_and_2_only(jobs, tmp_path, monkeypatch, capsys):
-    """Spec 4.6 step 4 and "F wake makes no relation check of its own": a
-    running job on the woken job's files does not refuse the wake (F files
-    is the gate)."""
+def test_k30_wake_refuses_a_hard_relation_to_its_parked_spec_list(jobs, tmp_path, monkeypatch, capsys):
+    """Spec 4.6 step 4 as amended by the wait/wake polish (2026-12-01): a
+    running job on the woken job's parked spec list refuses the wake (exit
+    7; GOO-867 (12): not 4, which Linear being down exits), as slot_answer
+    already does before it lists a wake; a job with no spec list is left to
+    F files."""
     wake_job(jobs, tmp_path, monkeypatch)
     on_env(monkeypatch)
     running_job(jobs, "r", ["a.py"], port=4999)
+    assert call(F.cmd_wake, "j") == 7
+    assert json.loads(capsys.readouterr().out)["blocked_by"][0]["job"] == "r"
+    F.STORE.offline = True
+    assert call(F.cmd_wake, "j") == 4                               # Linear down: its own code
+    assert "Linear unreachable" in capsys.readouterr().err
+    F.STORE.offline = False
+    F.STORE.docs["j"]["files"] = {k: v for k, v in CLAIMED.items() if k != "predicted"}
     assert call(F.cmd_wake, "j") == 0
     assert json.loads(capsys.readouterr().out)["phase"] == "spec"
 
@@ -6916,10 +7637,10 @@ def test_k_d06_a_helper_bug_in_ci_freshness_reads_unknown(jobs, monkeypatch):
     exception inside the check is `unknown`, never `fresh`."""
     g = FakeGH()
     monkeypatch.setattr(F, "gh", g)
-    assert F.ci_freshness(HEAD)["verdict"] == "fresh"
+    assert F.ci_freshness("7", HEAD)["verdict"] == "fresh"
     commit(g, "g" * 40, T_RUN_EPOCH + 30, *F.CI_STALE_EXEMPT)
     monkeypatch.setattr(F, "CI_STALE_EXEMPT", None)       # `n in None` raises TypeError inside the try
-    fr = F.ci_freshness(HEAD)
+    fr = F.ci_freshness("7", HEAD)
     assert fr["verdict"] == "unknown" and "TypeError" in fr["why"]
 
 
@@ -7206,7 +7927,7 @@ def test_close_out_text_states_the_owner_rule():
     owner passes past the spec whatever the round, only the round-0 park
     needs a claim for a session, and a no-change round= passes."""
     flat = lambda t: " ".join(t.split())
-    spec = flat((Path(F.__file__).resolve().parent.parent / "PARALLEL-SPEC.md").read_text())
+    spec = flat(doc_path("PARALLEL-SPEC.md").read_text())
     s32 = spec.split("### 3.2", 1)[1].split("### 3.3", 1)[0]
     assert ("A move out of `spec` and the reopen of an escalation that stopped in `spec` pass only with "
             "a current claim, for every caller, the owner included.") in s32

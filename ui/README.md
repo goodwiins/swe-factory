@@ -4,7 +4,7 @@ A local, read-only web UI for the SWE factory on this Mac. The factory lives
 outside the repo, in `~/.claude/factory/`; this server reads it at runtime and
 shows:
 
-- **Jobs**: every job, live from Linear through `F --read-only list` (phase,
+- **Jobs**: every job, live from Linear through `F --read-only list --json` (phase,
   round, PR, home Mac, lease state) over this Mac's job.json cache (title,
   age, Linear id, cache age); jobs only Linear knows are listed too. When
   the live list fails, the cache alone, with the reason. Per job the spec, build.md, each round's reviews and
@@ -16,9 +16,15 @@ shows:
 - **Verifier**: `verify.mode`, the rows of `verify-backtest.jsonl`, the
   backtests block and the verify runs per round, including those a re-spec
   archived.
-- **Budget**: `F budget` for the newest usage reading, plus every reading of
-  the last 6 hours.
-- **Health**: `F doctor` problems, leftovers and residuals.
+- **Budget**: `F budget` for the newest usage reading, plus every reading
+  the helper still trusts (the last 6 hours). The newest reading can be any
+  Claude Code session on this Mac, not necessarily the factory loop's: the
+  page names the session the answer is for and marks its reading. The
+  windows, their default limits and the reading ages come from
+  `F --read-only constants` (see **Helper constants** below).
+- **Health**: `F doctor` problems, leftovers and residuals. A doctor run
+  that gave no answer (a timeout, an error, a helper bug) is the first
+  problem.
 - **Parallel**: a placeholder for parallel slots, claims and waiting jobs,
   from `parallel.mode` and `parallel-log.jsonl` once they exist.
 
@@ -50,20 +56,29 @@ denies every file write under `$HOME/.claude` and `$HOME/.config` (built from
 `--no-sandbox` skips it.
 
 The bind address is always `127.0.0.1`. The default port is 9417. `--port`
-refuses 3000-3010, 8000-8010, 4100-4899 (factory job and verify ports), the
-helper's protected service ports (5432, 5433, 6379, 6333, 6334, 7474, 7687,
-8080, 8888, 9000, 11434, 54321-54324), and anything below 1024 or above
-49151. A busy port (anything that answers on it, including a listener on
+refuses anything below 1024 or above 49151, and the ports the helper
+protects: its factory job and verify port ranges and its local service ports
+(`VERIFY_DENY_PORTS`: the app's dev servers 3000-3010 and 8000-8010,
+databases and the like). The server reads those from
+`F --read-only constants` at start; when the helper gives no usable answer
+(an older helper, a crash), it says so and only the default port 9417 may
+be used. A busy port (anything that answers on it, including a listener on
 `0.0.0.0`) ends the start with an error; the server never picks another
 port. It binds with `SO_REUSEADDR` after that check, so a restart is not
 held up by the old server's connections in TIME_WAIT. A request whose `Host` is not `127.0.0.1:<port>` or
-`localhost:<port>` gets 403.
+`localhost:<port>` gets 403. So does a request from another site: any page
+open in the owner's browser can send a GET here, and a GET can start the
+helper or gh, so a `Sec-Fetch-Site` other than `same-origin` or `none`, or an
+`Origin` other than `http://<Host>`, gets 403 before any route runs. Open the
+UI from the address bar, a bookmark or the terminal; a link to it on a web
+page is refused.
 
 ## Allowlist
 
-The server can run exactly three helper (`F`) commands, as fixed argv tuples
+The server can run exactly four helper (`F`) commands, as fixed argv tuples
 in `factory_ui/runner.py` (`ALLOWED`); the name comes from the server's route
-table, never from the request. Every argv is `F --read-only <command>`: the
+table (or the start-up port check), never from the request. Every argv is
+`F --read-only <command>`: the
 helper's `--read-only` flag (GOO-820) refuses any write at its write
 primitives and through a Python audit hook (open for writing, mkdir,
 rename, remove, a subprocess that is not a known read), so a command that
@@ -72,9 +87,26 @@ flag too, except for `list`:
 
 | Command | Route | Why it is read-only (helper code) |
 | --- | --- | --- |
-| `F --read-only list` | `/api/jobs` | `cmd_list` reads `STORE.list()` (Linear queries) and each job's `job.json`; its one write, `write_targets` (`factory-targets.json`), returns early under `READ_ONLY`. `lease_state` only reads. Offline it prints this Mac's cache and exits 4, which the UI treats as no answer. |
+| `F --read-only list --json` | `/api/jobs` | `cmd_list` reads `STORE.list()` (Linear queries) and each job's `job.json`; its one write, `write_targets` (`factory-targets.json`), returns early under `READ_ONLY`. `lease_state` only reads; `--json` changes only how the same rows print. Offline it prints this Mac's cache and exits 4, which the UI treats as no answer. |
 | `F --read-only doctor` | `/api/health` | `cmd_doctor` pings Linear and lists its issues (queries, no mutation) without `all_jobs()`, so `write_targets` is never reached; `verify_doctor` reads files and tool versions and changes nothing. It prints the key file's name and a mode check, never the key. |
 | `F --read-only budget` | `/api/budget` | `cmd_budget`, `budget_state`, `budget_limits` and `_budget_state` read the environment and one file, `usage/<session id>.json`. No write, no network. |
+| `F --read-only constants` | `/api/budget`, and the port check at start | `cmd_constants` prints module constants (`LIMITS`, `USAGE_MAX_AGE`, `USAGE_TRUST`, the job and verify port ranges, `VERIFY_DENY_PORTS`). No file, no job, no network. |
+
+### PR checks (gh)
+
+The server also runs one fixed GitHub read per repo, for the checks of the
+open PRs of active jobs (`runner.gh_argv`):
+
+    gh pr list --repo <owner/repo> --state open --limit 100 --json number,headRefOid,statusCheckRollup
+
+The repo comes from the job's profile (`repos/<name>.json` `gh_repo`) and
+must match `readers.profiles.SLUG`; nothing in the request reaches the
+argv. It runs at most once a minute per repo (`config.CHECKS`), with the
+environment below plus `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR` or
+`XDG_CONFIG_HOME` when set, and `GH_PROMPT_DISABLED`,
+`GH_NO_UPDATE_NOTIFIER`, `NO_COLOR`. `readers.checks` keeps check names,
+closed states and `https://github.com/` links only. Without gh on the
+`PATH` the checks are off; when gh fails, the page says so per repo.
 
 The child gets an environment built from scratch (`HOME`, `PATH`, `LANG`,
 `LC_ALL`, `TMPDIR`, `USER`, `LOGNAME`, `PYTHONDONTWRITEBYTECODE=1`; for
@@ -84,11 +116,44 @@ owner-only paths (`is_owner()`) never apply. For `doctor` and `budget`, exit
 0 and 1 are both answers; for `list`, only exit 0. Exit 6 shows as "helper
 bug", whatever the helper printed on stdout.
 
-`F list` prints text, one job per line (`<id> <phase> round=<r> pr=<n|->
-home=<h|-> lease=<l>`). `readers/live.py` parses it strictly: the id must
-match the job-name pattern, each value has a closed pattern, and the lease
-is one of the helper's `lease_state` values. A line of any other shape is
-skipped and counted, never guessed at.
+Every command prints one JSON object; the UI parses no text. `F list` keeps
+its text lines as the default for people and scripts; the UI asks for
+`--json` (GOO-886), whose shape the helper's usage text documents:
+
+    {"offline": null | "<reason>",
+     "jobs": [{"id": "...", "phase": "...", "round": 1, "pr": 42,
+               "home": "mini", "lease": "other"}]}
+
+`round` and `pr` are an integer or null, `home` a host name or null, and
+`lease` a `lease_state` value (free, mine, stale, remote, other) or null for
+a job that is not active. `readers/live.py` reads each job strictly: the id
+must match the job-name pattern and each value has a closed pattern (the
+lease is checked by shape, not against a copy of the helper's list). A job
+of any other shape is skipped and counted, never guessed at; a key a job
+lacks (a helper older than that field) reads as null. Output that is not a
+JSON object with a `jobs` array (a helper older than `--json` prints its
+text lines) is no answer: the Jobs view shows the cache and says why. An
+`offline` reason means the jobs are this Mac's cache, not the live list.
+
+### Helper constants
+
+The UI keeps no copy of the helper's constants. `F --read-only constants`
+prints them as one JSON object, and `readers/constants.py` checks each key
+on its own:
+
+| Key | Helper constant | Used for |
+| --- | --- | --- |
+| `budget_limits` | `LIMITS` | the Budget view's windows and default limits, and the windows of each reading |
+| `usage_trust_s`, `usage_max_age_s` | `USAGE_TRUST`, `USAGE_MAX_AGE` | which readings the Budget view lists, and which are stale |
+| `job_ports`, `verify_ports` | `PORT_LO`-`PORT_HI`, `VERIFY_PORT_LO`-`VERIFY_PORT_HI` | the `--port` check |
+| `verify_deny_ports` | `VERIFY_DENY_PORTS` | the `--port` check |
+
+A key the helper did not print (an older helper) or printed in another
+shape counts as missing. Without the budget keys the Budget view still
+shows the `F budget` answer, and says why the limits or readings are not
+shown; without the port keys only the default port may be used. The server
+runs `constants` once at start for the port check, and again at most every
+5 minutes for the Budget view, so a helper update shows without a restart.
 
 A new command needs a new proof from the helper code before it joins
 `ALLOWED`.
@@ -141,7 +206,8 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   `config.py`). The server builds each URL (`links.py`) only from a value
   that matches a closed pattern (a PR number of 1 to 9 digits, an id like
   `GOO-123`); the page links only `https://` URLs, in a new tab with
-  `rel="noopener noreferrer"`. Anything else shows as text.
+  `rel="noopener noreferrer"`. Anything else shows as text. Links inside
+  a file (spec, reviews, PR body) follow **Rendering** below.
 - **Session links.** Next to the cache age, the job page links each Claude
   Code session that drove the job (newest first, at most 3) to its Remote
   Control page, `https://claude.ai/code/<session_...>`, which needs the
@@ -170,8 +236,11 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   environment values; open the file on disk" in both the rendered and the
   raw view.
 - **Rendering.** `static/render.js` builds DOM nodes from markdown, so no
-  HTML in a file becomes an element; links keep only `http:`, `https:` and
-  `#` targets. The page sends GET requests only and has no form.
+  HTML in a file becomes an element. Agents write those files, so a link is
+  live only to `https://github.com/` or `https://linear.app/` (in a new tab,
+  `rel="noopener noreferrer"`) or to an in-page `#` target; any other link
+  shows as text with its full URL. The page sends GET requests only and has
+  no form.
 - **Cache and rate limit**, enforced by the runner whatever the number of
   tabs or refresh clicks, one run per command at a time:
 
@@ -180,7 +249,14 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   | `doctor` | 300 s (stale result served while one refresh runs) | 60 s | 120 s |
   | `budget` | 15 s | 10 s | 10 s |
   | `list` | 60 s (stale result served while one refresh runs) | 60 s | 30 s |
+  | `constants` | 300 s | 60 s | 10 s |
 
+  A run goes on a thread of its own. For `doctor`, `list` and the PR checks
+  a request waits for it at most 2 s (`Policy.wait`), then answers with the
+  last result, or "loading" when there is none yet, and the page asks again
+  every 2 s until the answer lands: a first read never holds a page for the
+  whole timeout. `budget` and `constants` wait for their run (at most
+  their 10 s timeout).
   A failure or timeout is cached like a result. On timeout the server sends
   SIGTERM to the process group it started (SIGKILL after 5 s if it is still
   there). Output is read with bounded buffers; stdout over 1 MB stops the
@@ -190,15 +266,15 @@ from it leaves `listing` out (or keeps reading the rows from the file).
 ## Live list and this Mac's cache
 
 The Jobs view's phase, round, PR, home and lease come from Linear through
-`F --read-only list`, at most a minute old; the page refetches every 15 s
+`F --read-only list --json`, at most a minute old; the page refetches every 15 s
 while the tab is visible, and Refresh asks for a new run (still at most one
 a minute). The other columns come from the `cache` object in each
 `job.json`, the shared state this Mac last read from Linear; the cache age
 column says how old it is. Neither the UI nor `F list` refreshes that
 cache: `F show <job>` and the other per-job commands do. When the live
 list fails (Linear down or a Linear error: exit 4, with the helper's reason;
-output of an unknown shape; a timeout; a helper bug), the view shows the
-cache alone and says why. A job Linear lists whose job.json is unreadable
+output that is not JSON or of an unknown shape; a timeout; a helper bug),
+the view shows the cache alone and says why. A job Linear lists whose job.json is unreadable
 shows its live values, marked as such. The backtests block is recomputed from
 this Mac's `verify-backtest.jsonl`.
 
@@ -215,6 +291,10 @@ python3 -m pytest ui/tests --confcutdir=ui/tests -q -p no:cacheprovider -p no:py
 nothing where it is not (`--no-cov` would fail there).
 
 The tests build an invented factory tree under a temporary folder with a fake
-helper that prints canned JSON; they never touch `~/.claude`. The view tests
+helper that prints canned JSON; they never touch `~/.claude`. The contract
+tests in `test_helper_constants.py` run this repository's real helper
+(`--read-only constants`, and `--read-only list --json` with no Linear key,
+so offline) with `HOME` set to a temporary folder, and are skipped where the
+helper's source is not beside `ui/`. The view tests
 render the frontend under `node` with a minimal DOM and are skipped without
 node. CI does not run them.

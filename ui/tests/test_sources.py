@@ -61,7 +61,10 @@ def test_routes_use_only_the_sources(
     monkeypatch.setattr(paths, "safe_read", spy)
     jobs = running.get("/api/jobs")
     assert jobs.status == 200
-    assert jobs.json()["rows"] == [{**CANNED_ROW, "pr_url": None, "linear_url": None}]
+    nous = "https://github.com/goodwiins/NOUS-Research-Assistant"
+    assert jobs.json()["rows"] == [
+        {**CANNED_ROW, "repo_url": nous, "pr_url": None, "linear_url": None}
+    ]
     ver = running.get("/api/verifier")
     assert ver.status == 200
     body = ver.json()
@@ -114,4 +117,4 @@ def test_runner_names_no_stats_or_show() -> None:
     helper's --read-only flag."""
     text = (PKG_ROOT / "factory_ui" / "runner.py").read_text()
     assert not re.search(r'"(stats|show)"', text)
-    assert runner.ALLOWED["list"] == ("--read-only", "list")
+    assert runner.ALLOWED["list"] == ("--read-only", "list", "--json")

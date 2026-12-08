@@ -55,8 +55,10 @@ def test_spec_xss_is_inert_rendered_and_raw(running: Running, tmp_path: Path) ->
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in out["html"]
         assert "onerror=alert(2)" in out["text"]
     md = render("markdown", {"text": text}, tmp_path)
-    assert md["hrefs"] == ["https://example.org/x"]
-    assert "javascript:alert(3)" in md["text"] or "bad link" in md["text"]
+    # Neither link is to GitHub or Linear: both show as text, URL and all.
+    assert md["hrefs"] == []
+    assert "javascript:alert(3)" in md["text"]
+    assert "https://example.org/x" in md["text"]
     for tag in ("h1", "table", "pre", "code"):
         assert tag in md["tags"]
 

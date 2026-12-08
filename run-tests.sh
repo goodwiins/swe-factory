@@ -15,9 +15,16 @@
 # FACTORY_LIVE=1, and then also set FACTORY_LIVE_TMP / FACTORY_LIVE_TMP_S5.
 set -euo pipefail
 
+pytest_python=""
+if [[ "${1:-}" == "--pytest-python" ]]; then
+    pytest_python="$2"
+    shift 2
+fi
+
 repo="$(cd "$(dirname "$0")" && pwd)"
 real_home="$HOME"
 run="$(mktemp -d "${TMPDIR:-/tmp}/swe-factory-tests.XXXXXX")"
+trap 'rm -rf -- "$run"' EXIT
 # The helper takes the owner account name from the home folder name; one
 # test skips (and the mode-parity test then miscounts) when it is short.
 home="$run/factorytester"
@@ -27,7 +34,7 @@ mkdir -p "$stage"
 cp -R "$repo/payload/factory" "$repo/payload/agents" "$repo/payload/skills" "$stage/"
 # Docs live under docs/ here but at their MANIFEST paths in ~/.claude (for
 # example factory/PARALLEL-SPEC.md); some tests read them there.
-/usr/bin/python3 -I - "$repo" "$stage" <<'PY'
+"${pytest_python:-/usr/bin/python3}" -I - "$repo" "$stage" <<'PY'
 import csv, shutil, sys
 from pathlib import Path
 repo, stage = Path(sys.argv[1]), Path(sys.argv[2])
@@ -41,6 +48,9 @@ with open(repo / "MANIFEST.tsv", newline="") as fh:
 PY
 # Tests read ~/.claude/settings.json for the hook entries.
 cp "$repo/payload/settings/factory-hooks.json" "$stage/settings.json"
+# The public setup guide defines the operator-managed permission rules.
+mkdir -p "$stage/skills/factory-setup"
+cp "$repo/skills/factory-setup/SKILL.md" "$stage/skills/factory-setup/SKILL.md"
 # The helper runs some git calls in ~/development/RAG_system (for example
 # `git config user.email`); an empty repo stands in for the real checkout.
 mkdir -p "$home/development/RAG_system"
@@ -56,10 +66,13 @@ export GIT_CONFIG_NOSYSTEM=1
 export PYTHONDONTWRITEBYTECODE=1
 export HOME="$home"
 
-uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
-cd "$stage/factory/tests"
-# --continue-on-collection-errors: test_verify_r31.py and test_verify_min.py
-# need a fixture that is not exported (see README); their collection errors
-# are still reported and still fail the run, but the other files run.
-exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
-  --continue-on-collection-errors "$@"
+(
+    cd "$stage/factory/tests"
+    if [[ -n "$pytest_python" ]]; then
+        exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
+    fi
+
+    uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
+    exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
+      --continue-on-collection-errors "$@"
+)

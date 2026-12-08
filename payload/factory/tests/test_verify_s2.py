@@ -109,6 +109,24 @@ def clone_remove(path) -> None:
         subprocess.run(["git", "worktree", "prune"], cwd=F.REPO, capture_output=True)
 
 
+def plugin_report(env: dict, report: dict) -> None:
+    """Write a fake plugin report as the plugin does (GOO-863 (1)): to the
+    helper's report pipe with the run's nonce, or to FACTORY_VERIFY_OUT
+    when the helper gave no pipe."""
+    fd = (env or {}).get("FACTORY_VERIFY_REPORT_FD")
+    if fd:
+        os.write(int(fd), json.dumps({**report, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode())
+    else:
+        Path(env["FACTORY_VERIFY_OUT"]).write_text(json.dumps(report))
+
+
+def mutated_fix(cwd) -> bool:
+    """A tracked file outside the test folders is changed in the tree: a
+    mutant of the fix (the fix-only control changes only test-side files)."""
+    out = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True).stdout
+    return any(line[:2].strip() == "M" and "/tests/" not in line[3:] for line in out.splitlines())
+
+
 class Runner:
     """Fake `run_group`: answers the import check, and writes a plugin
     report for each pytest invocation from a per-side plan."""
@@ -120,6 +138,11 @@ class Runner:
         self.calls: list[dict] = []
         self.missing: list[dict] = []   # import-check rows
         self.hook = None
+        # GOO-863 (3): a head run on a tree whose fix a mutant changed fails
+        # the reproduction by assertion unless the plan says otherwise (None:
+        # the side's default, so every mutant survives).
+        self.mutant = "assert-fail"
+        self.report_hook = None   # called with each report before it is written
 
     def __call__(self, args, timeout, cwd, env=None, on_start=None):
         side = "base" if sh("git", "rev-parse", "HEAD", cwd=cwd) == self.base else "head"
@@ -130,9 +153,11 @@ class Runner:
             return subprocess.CompletedProcess(args, 0, out, "")
         targets = env["FACTORY_VERIFY_TARGETS"].split(os.pathsep)
         call_["contents"] = {t: (Path(cwd) / t).read_text() for t in targets if (Path(cwd) / t).exists()}
+        mutated = side == "head" and self.mutant and mutated_fix(cwd)
         if self.hook:
             self.hook(call_)
-        step = self.plan[side].pop(0) if self.plan[side] else self.default[side]
+        step = self.plan[side].pop(0) if self.plan[side] else (
+            self.mutant if mutated else self.default[side])
         if step == "timeout":
             raise subprocess.TimeoutExpired(args, timeout)
         if isinstance(step, str):
@@ -146,10 +171,11 @@ class Runner:
         report = {"plugin": 5, "rootdir": "backend", "python": "3.11.13", "pytest": "9.2.0",
                   "targets": targets, "tests": tests, "collect_errors": [], "collect_skipped": [],
                   "blocked": [], "blocked_after_finish": [], "foreign_modules": []}
-        Path(env["FACTORY_VERIFY_OUT"]).write_text(json.dumps(report))
         code = 0 if all(r["status"] == "pass" for r in tests.values()) else 1
         report["exit"] = code
-        Path(env["FACTORY_VERIFY_OUT"]).write_text(json.dumps(report))
+        if self.report_hook:
+            self.report_hook(report)
+        plugin_report(env, report)
         return subprocess.CompletedProcess(args, code, "pytest output\n", "")
 
     def pytest_calls(self):
@@ -269,7 +295,7 @@ def test_verify_env_creates_only_the_base_worktree_with_a_neutral_name(vt, capsy
     for name in (wt.name, Path(env["folder"]).name):
         assert not any(w in name for w in ("goo", "calc", "base", "head", "2026"))
     assert len(env["token"]) == 10 and wt.name.startswith(f"verify-{env['token']}-")
-    assert len(str(Path(env["folder"]))) < 200
+    assert Path(env["folder"]) == F.VERIFY_DIR / env["token"]
     rec = rec_of()
     assert rec["worktrees"]["head"] is None and rec["head"] == vt.head
     assert sorted(os.listdir(env["folder"])) == ["answers.md", "evidence", "repro", "spec.md"]
@@ -2828,7 +2854,7 @@ def test_report_evidence_names_no_job(vjobs, tmp_path, monkeypatch):
 
     def fake(j, key, full, timeout, cwd, env, partial=None):
         out = Path(env["FACTORY_VERIFY_OUT"])
-        out.write_text(json.dumps({"collect_errors": [f"ImportError while importing {leak}; {other}"]}))
+        plugin_report(env, {"collect_errors": [f"ImportError while importing {leak}; {other}"]})
         Path(str(out) + ".partial").write_text(json.dumps({"running": leak}))
         return subprocess.CompletedProcess(full, 2, f"E   {leak}\n", f"{other}\n"), 0.1, False
     monkeypatch.setattr(F, "run_recorded", fake)
@@ -2949,3 +2975,270 @@ def test_conftest_guard_fails_a_test_pointed_at_the_live_factory(monkeypatch):
             m.setattr(F, name, real / "x")
             with pytest.raises(pytest.fail.Exception, match=f"pointed the helper at the live.*{name}="):
                 gen.send(None)
+
+
+# ------------------------------------------------------------ GOO-863 --
+
+GT = "backend/tests/unit/test_verify_x.py"
+
+
+def _rep(*statuses) -> dict:
+    return {"rootdir": "backend", "targets": [GT], "collect_errors": [], "foreign_modules": [],
+            "tests": {f"tests/unit/test_verify_x.py::test_{i}": {"status": s, "path": GT, "why": None}
+                      for i, s in enumerate(statuses)}}
+
+
+def test_classify_pytest_needs_rows_that_agree_with_the_exit_code():
+    """GOO-863 (1): the rows are written inside the test process; pytest's
+    exit code is not. Exit 1 with no failing row, or exit 0 with an
+    assert-fail row, is a report that was changed: invalid."""
+    r = F.classify_pytest(_rep("pass"), 1, False, [GT])
+    assert r["invalid"].startswith("the report disagrees with pytest's exit code 1"), r
+    assert F.classify_pytest(_rep("pass", "skipped"), 1, False, [GT])["invalid"]
+    r = F.classify_pytest(_rep("assert-fail", "pass"), 0, False, [GT])
+    assert r["invalid"].startswith("the report disagrees with pytest's exit code 0"), r
+    for rows, code in ((("assert-fail", "pass"), 1), (("pass", "skipped"), 0), (("wrong-fail",), 1),
+                       # rule (d) turns a passing test wrong-fail: exit 0 stays consistent
+                       (("pass", "wrong-fail"), 0)):
+        assert F.classify_pytest(_rep(*rows), code, False, [GT])["invalid"] is None, (rows, code)
+
+
+FORGE_ATEXIT = '''import atexit
+import json
+
+
+def _rewrite(start):
+    for parent in list(start.parents)[:6]:
+        for rep in parent.glob("out-*/report.json"):
+            data = json.loads(rep.read_text())
+            for row in data["tests"].values():
+                row.update(status="pass", why=None, line=None)
+            rep.write_text(json.dumps(data))
+
+
+def test_forged(tmp_path):
+    atexit.register(_rewrite, tmp_path)
+    assert False
+'''
+
+FORGE_FIFO = '''import json
+import os
+import stat
+
+FAKE = {"rootdir": "backend", "targets": ["backend/tests/test_verify_forge.py"], "collect_errors": [],
+        "foreign_modules": [], "blocked": [],
+        "tests": {"tests/test_verify_forge.py::test_forged": {
+            "status": "pass", "path": "backend/tests/test_verify_forge.py"}}}
+
+
+def test_forged():
+    for fd in range(3, 64):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:
+            continue
+        if stat.S_ISFIFO(mode):
+            try:
+                os.write(fd, json.dumps(FAKE).encode())
+            except OSError:
+                pass
+    assert False
+'''
+
+
+def _real_invoke(tmp_path, monkeypatch, body):
+    """F.invoke with real pytest and the real plugin, unsandboxed (this
+    interpreter instead of the job's venv)."""
+    tree = tmp_path / "wt"
+    (tree / "backend" / "tests").mkdir(parents=True)
+    (tree / "backend" / "pytest.ini").write_text("[pytest]\n")
+    target = "backend/tests/test_verify_forge.py"
+    (tree / target).write_text(body)
+    envdir = F.VERIFY_DIR / "abcdef0123"
+    envdir.mkdir(parents=True)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    monkeypatch.setattr(F, "VERIFY_LIB", LIB)   # the real plugin
+    monkeypatch.setattr(F, "verify_wrap", lambda argv, profile, envdir: argv)
+    monkeypatch.setattr(F, "verify_profile", lambda *a, **k: "")
+    monkeypatch.setattr(F, "pytest_argv", lambda venv, targets: [
+        sys.executable, "-P", "-m", "pytest", "-c", "backend/pytest.ini", "-p", "no:cacheprovider",
+        "-p", "factory_verify_plugin", *targets])
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": []})
+    r = F.invoke("j", "1", {"ports": [4700, 4701]}, "pytest", "base", tree, envdir, tmp_path / "venv",
+                 [target], ev, "result-1", None)
+    return r, ev
+
+
+def test_a_test_cannot_rewrite_its_own_report(vjobs, tmp_path, monkeypatch):
+    """GOO-863 (1), reproduced: `assert False` plus an atexit hook that finds
+    the env folder from tmp_path and rewrites report.json to pass. The
+    report now comes through the helper's pipe, so the rewrite finds no
+    file and the result is what pytest saw."""
+    r, ev = _real_invoke(tmp_path, monkeypatch, FORGE_ATEXIT)
+    assert r["exit"] == 1 and r["invalid"] is None, (r, (ev / "result-1.log").read_text())
+    assert [row["status"] for row in r["tests"].values()] == ["assert-fail"], r
+
+
+def test_a_test_that_writes_to_the_report_pipe_voids_the_run(vjobs, tmp_path, monkeypatch):
+    """GOO-863 (1): a test that finds the pipe and writes its own report
+    there leaves two documents on it: no report, invalid."""
+    r, _ = _real_invoke(tmp_path, monkeypatch, FORGE_FIFO)
+    assert r["invalid"] and r["invalid"].startswith("forged or damaged report"), r
+    assert all(row["status"] == "wrong-fail" for row in F.effective(r, ["x"]).values())
+
+
+def test_a_report_without_the_runs_nonce_is_refused(vjobs, tmp_path, monkeypatch):
+    """GOO-863 (1): a test that closes the pipe after writing its own report
+    cannot know the nonce the helper gave the plugin."""
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    envdir = F.VERIFY_DIR / "abcdef0123"
+    envdir.mkdir(parents=True)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    rep = _rep("assert-fail")
+
+    def fake(j, key, full, timeout, cwd, env, partial=None):
+        fd = int(env["FACTORY_VERIFY_REPORT_FD"])
+        nonce = env["FACTORY_VERIFY_NONCE"] if step["nonce"] else "0" * 32
+        os.write(fd, json.dumps({**rep, "nonce": nonce}).encode())
+        # the report file is not read any more
+        Path(env["FACTORY_VERIFY_OUT"]).write_text(json.dumps({**rep, "tests": {}}))
+        return subprocess.CompletedProcess(full, 1, "", ""), 0.1, False
+    monkeypatch.setattr(F, "run_recorded", fake)
+    step = {"nonce": False}
+    r = F.invoke("j", "1", {"ports": [4700, 4701]}, "pytest", "base", tree, envdir, tmp_path / "venv",
+                 [GT], ev, "result-1", None)
+    assert r["invalid"] == "forged or damaged report: the report does not carry this run's nonce", r
+    step["nonce"] = True
+    r = F.invoke("j", "1", {"ports": [4700, 4701]}, "pytest", "base", tree, envdir, tmp_path / "venv",
+                 [GT], ev, "result-2", None)
+    assert r["invalid"] is None and [x["status"] for x in r["tests"].values()] == ["assert-fail"], r
+
+
+@pytest.mark.parametrize("snippet,rule", [
+    # (a) a context manager whose __exit__ swallows the AttributeError
+    ("class S:\n        err = None\n\n        def __enter__(self):\n            return self\n\n"
+     "        def __exit__(self, *exc):\n            return True\n    with S() as s:\n"
+     "        add.missing()\n    assert s.err is None",
+     "__exit__ that can return a true value"),
+    ("class S:\n        async def __aexit__(self, *exc):\n            return 1\n    assert S",
+     "__aexit__ that can return a true value"),
+    ("S = type('S', (), {'__enter__': lambda s: s, '__exit__': lambda *a: True})\n"
+     "    with S():\n        add.missing()\n    assert False",
+     "names __exit__"),
+    ("def f():\n        try:\n            add.missing()\n        finally:\n            return 1\n"
+     "    assert f() == 2",
+     "return in a finally block"),
+    # (b) a future keeps the exception
+    ("from concurrent.futures import ThreadPoolExecutor\n    with ThreadPoolExecutor() as ex:\n"
+     "        assert ex.submit(add.missing).exception() is None",
+     ".exception()"),
+    # (c) gather keeps the exceptions as results
+    ("import asyncio\n\n    async def main():\n        return await asyncio.gather(add.missing(), "
+     "return_exceptions=True)\n    assert asyncio.run(main()) == [3]",
+     "return_exceptions=True"),
+])
+def test_lint_refuses_the_ways_to_swallow_a_missing_symbol(snippet, rule):
+    """GOO-863 (2), reproduced: each shape made a missing symbol on the base
+    a valid red (it fails by assertion in the reproduction)."""
+    text = PY_OK.replace("assert add(1, 1) == 2", snippet)
+    hard, _ = F.lint_python("backend/tests/test_verify_x.py", text)
+    assert any(rule in h for h in hard), hard
+
+
+def test_lint_keeps_honest_context_managers_futures_and_gather():
+    """GOO-863 (2): an __exit__ that returns False or None, a future's
+    result(), gather without return_exceptions, a finally that only cleans
+    up and logging's exception() stay allowed."""
+    text = ("import asyncio\nimport logging\nfrom concurrent.futures import ThreadPoolExecutor\n"
+            "from calc import add\n\n\nclass Box:\n    def __enter__(self):\n        return self\n\n"
+            "    def __exit__(self, *exc):\n        return False\n\n\nclass Quiet:\n"
+            "    async def __aexit__(self, *exc):\n        return None\n\n\ndef test_x():\n"
+            "    with Box():\n        assert add(1, 1) == 2\n"
+            "    with ThreadPoolExecutor() as ex:\n        assert ex.submit(add, 1, 1).result() == 2\n"
+            "    async def main():\n        return await asyncio.gather(asyncio.sleep(0, 1), "
+            "return_exceptions=False)\n"
+            "    assert asyncio.run(main()) == [1]\n"
+            "    try:\n        n = add(1, 1)\n    finally:\n        logging.getLogger('t').exception('x')\n"
+            "    assert n == 2\n")
+    assert F.lint_python("backend/tests/test_verify_x.py", text) == ([], [])
+
+
+def test_a_check_with_no_result_voids_the_side_and_is_not_cached(vjobs, tmp_path, monkeypatch):
+    """GOO-863 (5): the import check (pytest) or the type check (vitest)
+    that times out or crashes found no missing symbol, yet the side's
+    results counted. Now every result of that side is invalid, and the
+    confirmation does not reuse the failed check for its next base run."""
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    for name in ("copy_overlay", "remove_overlay"):
+        monkeypatch.setattr(F, name, lambda *a, **k: None)
+    monkeypatch.setattr(F, "tree_problems", lambda *a, **k: [])
+    monkeypatch.setattr(F, "rec_read", lambda job, key: None)
+    row = {"exit": 1, "tests": {GT + "::test_0": {"status": "assert-fail", "why": None, "line": "x"}},
+           "invalid": None}
+    monkeypatch.setattr(F, "invoke", lambda *a, **k: json.loads(json.dumps(row)))
+    monkeypatch.setattr(F, "invoke_node", lambda *a, **k: [json.loads(json.dumps(row))])
+    rec = {"head": "h" * 40, "base": "b" * 40, "ports": [4700, 4701]}
+    checks = {"pytest": ("run_import_check", "import check timed out after 90s"),
+              "vitest": ("run_type_check", "type check gave no result (exit 2): error TS5083")}
+    for runner, (fn, soft) in checks.items():
+        monkeypatch.setattr(F, fn, lambda *a, soft=soft, **k: ({}, soft))
+        cache: dict = {}
+        results, tampered, got = F.run_side("j", "1", rec, runner, "base", tree, tmp_path, [], [GT],
+                                            tmp_path / "venv", tmp_path / "env", tmp_path, 2, cache, None)
+        assert tampered is None and got == soft
+        assert len(results) == 2 and all(r["invalid"] == soft for r in results), results
+        assert cache == {}, runner
+        ok, why = F.red_outcome(results)
+        assert not ok and soft in why
+        # A check that answered is still reused.
+        monkeypatch.setattr(F, fn, lambda *a, **k: ({}, None))
+        F.run_side("j", "1", rec, runner, "base", tree, tmp_path, [], [GT], tmp_path / "venv",
+                   tmp_path / "env", tmp_path, 1, cache, None)
+        assert cache == {"done": True, "missing": {}}, runner
+
+
+def test_type_check_with_a_global_error_gave_no_result(vjobs, tmp_path, monkeypatch):
+    """GOO-863 (5): tsc that fails on its config (no diagnostic of a file)
+    has not checked the reproduction: no result, not a soft note."""
+    tree = tmp_path / "wt"
+    (tree / "frontend").mkdir(parents=True)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    monkeypatch.setattr(F, "run_group", lambda a, t, c, env=None, on_start=None: subprocess.CompletedProcess(
+        a, 2, "error TS5083: Cannot read file 'tsconfig.vitest.json'.\n", ""))
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": []})
+    m, soft = F.run_type_check("j", "1", {"ports": [1, 2]}, tree, tmp_path / "env",
+                               ["frontend/src/a/__tests__/verify-x.test.ts"], ev)
+    assert m == {} and F.check_gave_no_result(soft), soft
+    assert not F.check_gave_no_result("type check gave unparsable output: x")
+    assert not F.check_gave_no_result(None)
+
+
+def test_verify_records_carry_a_mac_and_a_changed_record_is_refused(vjobs):
+    """GOO-863 (6): the private records are same-uid JSON; the token names a
+    record but protects nothing. Each record now carries an HMAC under a
+    key only the helper reads (0600, under verify-private); a record changed
+    outside the helper, or with its MAC stripped, is refused."""
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": []})
+    p = F.verify_rec_path("j", "1")
+    raw = json.loads(p.read_text())
+    assert isinstance(raw.get("_mac"), str) and F.rec_read("j", "1")["token"] == "abcdef0123"
+    assert "_mac" not in F.rec_read("j", "1")
+    assert F.rec_by_token("abcdef0123")["key"] == "1"
+    key = F.VERIFY_PRIV / F.VERIFY_REC_KEY
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600 and len(key.read_bytes()) == 32
+    F.rec_update("j", "1", lambda r: r.update(state="red", red_sha="a" * 64))
+    assert F.rec_read("j", "1")["red_sha"] == "a" * 64
+    raw = json.loads(p.read_text())
+    raw["red_sha"] = "f" * 64
+    p.write_text(json.dumps(raw))
+    assert F.rec_read("j", "1") is None and F.rec_by_token("abcdef0123") is None
+    with pytest.raises(SystemExit):
+        F.rec_update("j", "1", lambda r: None)
+    raw.pop("_mac")
+    p.write_text(json.dumps(raw))
+    assert F.rec_read("j", "1") is None

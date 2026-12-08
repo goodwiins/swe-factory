@@ -72,6 +72,8 @@ Never call live services, databases, clusters or cloud accounts. Never `pkill
 
 ```markdown
 VERDICT: PASS | CHANGES
+HEAD: <head>
+BASE: <base sha>
 
 ## Findings
 1. <path:line> <the problem, its impact, and the fix you want>
@@ -81,9 +83,9 @@ Non-blocking observations. Optional.
 ```
 
 - The first line must be exactly `VERDICT: PASS` or `VERDICT: CHANGES`.
-- If your prompt gives `Head:` and `Base SHA:`, write `HEAD: <head>` and
-  `BASE: <base sha>` as lines 2 and 3, exactly as given. Never edit the file
-  after writing it.
+- Write `HEAD: <head>` and `BASE: <base sha>` as lines 2 and 3, exactly as
+  your prompt gives `Head:` and `Base SHA:`. Never edit the file after
+  writing it.
 - Use CHANGES only for real, blocking security problems in this branch's change.
   Don't block on pre-existing issues the change didn't make worse; mention
   them under Notes.

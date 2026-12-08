@@ -7,9 +7,13 @@
   "base": "main",
   "linear": {
     "team": "GOO",
-    "project": "SWE Factory"
+    "project": "SWE Factory",
+    "project_id": "dbb4d8da-28a9-4d01-9371-d1308ae15f44"
   },
+  "autonomous": false,
+  "sync_host": "mini",
   "ci_workflow": ".github/workflows/plugin.yml",
+  "circleci_checks_app_id": 18001,
   "ui_path": null,
   "features": {
     "verify": false,
@@ -23,6 +27,7 @@
   ],
   "related_tests": {
     "mapping": "lanes",
+    "unit_lane": "plugin",
     "lanes": [
       {
         "name": "plugin",
@@ -35,21 +40,32 @@
           "MANIFEST.tsv",
           "payload.lock.json"
         ],
+        "pytest_python": "3.9",
         "argv": [
-          "uv",
-          "run",
-          "--no-project",
-          "--python",
-          "3.9",
-          "--with",
-          "pytest",
-          "python",
+          "{pytest-python}",
           "-m",
           "pytest",
           "tests/plugin",
           "-q",
-          "-x"
+          "-x",
+          "--deselect=tests/plugin/test_sync.py::test_force_needs_a_terminal_and_then_replaces",
+          "--deselect=tests/plugin/test_sync.py::test_force_refuses_a_path_the_plugin_does_not_ship",
+          "--deselect=tests/plugin/test_sync.py::test_force_backs_up_the_file_it_replaces",
+          "--deselect=tests/plugin/test_sync.py::test_force_never_writes_through_a_symlink",
+          "--deselect=tests/plugin/test_sync.py::test_force_on_a_file_that_is_no_conflict_replaces_nothing",
+          "--deselect=tests/plugin/test_sync.py::test_older_client_leaves_newer_install_and_guards_intact",
+          "--deselect=tests/plugin/test_sync.py::test_sync_refuses_unsafe_metadata",
+          "--deselect=tests/plugin/test_sync.py::test_backup_does_not_follow_linked_storage"
         ],
+        "timeout": 300,
+        "note": "CI also runs the terminal and forced-install tests, which require a pseudo-terminal."
+      },
+      {
+        "name": "dashboard",
+        "paths": ["ui/"],
+        "pytest_python": "3.12",
+        "argv": ["{pytest-python}", "-m", "pytest", "ui/tests/test_static.py", "ui/tests/test_sessions.py", "-q"],
+        "note": "Builder checks run without sockets. Dashboard CI also runs the HTTP integration suite.",
         "timeout": 300
       },
       {
@@ -100,28 +116,18 @@
           "payload/docs/",
           "run-tests.sh"
         ],
+        "pytest_python": "3.11",
         "argv": [
           "./run-tests.sh",
-          "-q",
-          "--deselect",
-          "test_factory.py::test_claude_ancestor_finds_this_session",
-          "--deselect",
-          "test_hooks.py::test_settings_keep_existing_hooks_and_add_ours",
-          "--deselect",
-          "test_hooks.py::test_settings_handback_hook_and_allow_rule",
-          "--deselect",
-          "test_hooks.py::test_settings_allow_the_check_in_both_spellings_and_no_per_job_interpreter",
-          "--deselect",
-          "test_owner_chat.py::test_settings_keep_every_hook_and_add_the_chat_hooks",
-          "--deselect",
-          "test_verify_s3.py::test_existing_suite_is_unchanged_in_each_mode",
-          "--ignore",
-          "test_verify_min.py",
-          "--ignore",
-          "test_verify_r31.py"
+          "--pytest-python",
+          "{pytest-python}",
+          "test_budget_limits.py",
+          "test_parallel_text.py",
+          "test_verify_min.py::test_backtest_match_flagged_pass_rule",
+          "test_verify_min.py::test_diff_finding_under_another_heading_flags_and_is_copied"
         ],
-        "timeout": 780,
-        "note": "The deselected and ignored tests fail on every Mac for environment reasons (PR 4): the real settings.json, a Claude ancestor process, an unexported fixture."
+        "timeout": 900,
+        "note": "Builder checks run the socket-free contract tests. The macOS CI job also runs process and sandbox integration coverage."
       }
     ]
   },

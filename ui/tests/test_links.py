@@ -82,3 +82,98 @@ def test_page_links_only_https(running: Running, tmp_path: Path) -> None:
     assert "javascript:" not in html
     assert "http://example.org" not in html
     assert "GOO-1001" in html  # the id still shows, as text
+
+
+def test_file_text_links_only_to_github_and_linear(tmp_path: Path) -> None:
+    """Spec, review and PR-body text is written by agents: only a GitHub or a
+    Linear https link becomes a link, opened in a new tab. Any other URL shows
+    as text, in full, so the owner sees where it points."""
+    text = (
+        "[pr](https://github.com/o/r/pull/1) "
+        "[issue](https://linear.app/t/issue/GOO-1) "
+        "[other](https://example.org/x) "
+        "[plain](http://github.com/o/r) "
+        "[lookalike](https://github.com.evil.example/o) "
+        "[userinfo](https://github.com@evil.example/o) "
+        "[section](#notes)"
+    )
+    out = render("markdown", {"text": text}, tmp_path)
+    assert out["hrefs"] == [
+        "https://github.com/o/r/pull/1",
+        "https://linear.app/t/issue/GOO-1",
+        "#notes",
+    ]
+    html = out["html"]
+    new_tab = 'target="_blank" rel="noopener noreferrer"'
+    assert f'<a href="https://github.com/o/r/pull/1" {new_tab}>pr</a>' in html
+    assert f'<a href="https://linear.app/t/issue/GOO-1" {new_tab}>issue</a>' in html
+    # An in-page anchor stays on the page.
+    assert '<a href="#notes">section</a>' in html
+    for url in (
+        "https://example.org/x",
+        "http://github.com/o/r",
+        "https://github.com.evil.example/o",
+        "https://github.com@evil.example/o",
+    ):
+        assert url in out["text"]
+
+
+SWE = "https://github.com/goodwiins/swe-factory"
+OTHER = "2026-01-23-example-other-repo"
+
+
+def _profile(root: Path, name: str, slug: object) -> None:
+    folder = root / "repos"
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}.json").write_text(json.dumps({"name": name, "gh_repo": slug}))
+
+
+def _other_repo_job(factory: Factory, repo: object, pr: int = 7) -> None:
+    folder = factory.root / "jobs" / OTHER
+    folder.mkdir()
+    cache = {"id": OTHER, "phase": "pr-open", "pr": pr, "repo": repo, "linear": "GOO-7"}
+    (folder / "job.json").write_text(json.dumps({"id": OTHER, "cache": cache}))
+
+
+def test_a_job_links_its_pr_in_its_own_repo(factory: Factory, tmp_path: Path) -> None:
+    _profile(factory.root, "swe-factory", "goodwiins/swe-factory")
+    _other_repo_job(factory, "swe-factory")
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        assert rows[OTHER]["repo"] == "swe-factory"
+        assert rows[OTHER]["repo_url"] == SWE
+        assert rows[OTHER]["pr_url"] == SWE + "/pull/7"
+        # A job with no `repo` in its cache is NOUS, as in the helper.
+        assert rows[PR_OPEN]["repo"] == "nous"
+        assert rows[PR_OPEN]["pr_url"] == PR + "42"
+        detail = running.get(f"/api/jobs/{OTHER}").json()
+        assert detail["row"]["pr_url"] == SWE + "/pull/7"
+
+
+@pytest.mark.parametrize(
+    ("repo", "slug"),
+    [
+        ("swe-factory", None),  # no profile on this Mac
+        ("swe-factory", "https://evil.example/x"),  # a slug that is not owner/repo
+        ("../nous", "goodwiins/swe-factory"),  # a repo value that is not a name
+        (["swe-factory"], "goodwiins/swe-factory"),
+    ],
+)
+def test_an_unknown_repo_gets_no_pr_link(
+    factory: Factory, repo: object, slug: object
+) -> None:
+    if slug is not None:
+        _profile(factory.root, "swe-factory", slug)
+    _other_repo_job(factory, repo)
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        row = rows[OTHER]
+        # Never a link into another repo's PR with the same number.
+        assert row.get("pr_url") is None
+        assert row.get("linear_url") in (None, ISSUE + "GOO-7")
+
+
+def test_a_job_only_linear_knows_has_an_unknown_repo() -> None:
+    row = links.add({"id": ACTIVE, "repo": None, "pr": 5, "linear": "GOO-5"})
+    assert row["repo_url"] is None and row["pr_url"] is None
+    assert row["linear_url"] == ISSUE + "GOO-5"

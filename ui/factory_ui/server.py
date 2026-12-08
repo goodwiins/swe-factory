@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import time
@@ -17,8 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from . import config, links, paths, sources
-from .readers import budget, health, jobs, parallel, verifier
-from .runner import Runner
+from .readers import budget, constants, health, jobs, parallel, profiles, verifier
+from .runner import Checks, Runner
 
 PKG_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PKG_DIR.parent / "static"
@@ -68,12 +69,27 @@ def code_version(pkg: Path, static: Path) -> str:
     return h.hexdigest()[:12]
 
 
+def default_checks() -> Checks:
+    """The PR checks through this Mac's gh; off when gh is not installed."""
+    return Checks(shutil.which("gh"))
+
+
+# Phases whose PR is no longer open: their checks are not read.
+_DONE = ("merged", "closed", "abandoned")
+
+
+def _slug(row: dict[str, Any]) -> str | None:
+    url = row.get("repo_url")
+    return url[len("https://github.com/") :] if isinstance(url, str) and url.startswith("https://github.com/") else None
+
+
 class App:
     """Routes to views. Every view reads under `root` only."""
 
-    def __init__(self, root: Path, runner: Runner | None = None) -> None:
+    def __init__(self, root: Path, runner: Runner | None = None, checks: Checks | None = None) -> None:
         self.root = root
         self.runner = runner or Runner(root)
+        self.checks = checks or default_checks()
         self.static = _load_static()
         self.version = code_version(PKG_DIR, STATIC_DIR)
 
@@ -102,7 +118,8 @@ class App:
             if job is None:
                 return 404, {"error": "no such job"}
             detail = jobs.job_detail(self.root, job)
-            detail["row"] = links.add(detail["row"])
+            detail["row"] = links.add(detail["row"], profiles.read(self.root))
+            detail["checks_status"] = self.add_checks([detail["row"]], refresh)
             return 200, detail
         m = _ARTIFACT.match(path)
         if m:
@@ -120,15 +137,33 @@ class App:
         res = self.runner.get("list", refresh)
         data = res.get("data") if res.get("status") == "answer" else None
         live_rows = data.get("rows") if isinstance(data, dict) else None
+        repos = profiles.read(self.root)
+        rows = [links.add(r, repos) for r in sources.jobs_rows(self.root, live_rows=live_rows)]
+        checks_status = self.add_checks(rows, refresh)
         return {
-            "rows": [
-                links.add(r) for r in sources.jobs_rows(self.root, live_rows=live_rows)
-            ],
+            "rows": rows,
+            "checks_status": checks_status,
             "now": time.time(),
             "source": "cache" if live_rows is None else "live",
             "skipped": data.get("skipped", 0) if live_rows is not None else 0,
             "command": _command(res),
         }
+
+    def add_checks(self, rows: list[dict[str, Any]], refresh: bool) -> dict[str, Any]:
+        """Put each open job PR's checks on its row (`checks`), read from
+        GitHub once a minute per repo at most. Returns {slug: {status,
+        error, as_of}} for the page's note; {} when gh is off."""
+        want = [r for r in rows if r.get("pr") and r.get("phase") not in _DONE and _slug(r)]
+        slugs = sorted({_slug(r) for r in want if _slug(r)})
+        if not slugs:
+            return {}
+        got = self.checks.get(slugs, refresh)
+        for r in want:
+            res = got.get(_slug(r) or "")
+            data = res.get("data") if res and res.get("status") == "answer" else None
+            if isinstance(data, dict):
+                r["checks"] = data.get(str(r["pr"]), {"state": "unavailable"})
+        return {s: _command(res) for s, res in got.items()}
 
     def verifier(self) -> dict[str, Any]:
         mode, since = verifier.verify_mode(self.root)
@@ -153,28 +188,42 @@ class App:
         # The helper's diagnostics can name the usage file: scrub them like
         # the answer.
         command["stderr"] = budget.scrub(command["stderr"], res.get("session"))
+        # The windows, their default limits and the reading ages are the
+        # helper's (GOO-886); without them the page says why.
+        const_res = self.runner.get("constants")
+        rules = constants.from_result(const_res)
+        limits = rules["budget_limits"]
+        readings = budget.recent_readings(self.root, time.time(), rules)
         return {
             "command": command,
-            "answer": budget.answer(res.get("data"), res.get("session")),
+            "answer": budget.answer(res.get("data"), res.get("session"), limits),
             "session": budget.short(res["session"]) if res.get("session") else None,
-            "limits": dict(config.LIMITS),
-            "readings": budget.recent_readings(self.root, time.time()),
+            "limits": limits,
+            "usage_trust_s": rules["usage_trust_s"],
+            "readings": readings,
+            "constants_error": None if limits and readings is not None else _constants_note(const_res),
         }
 
     def health(self, refresh: bool) -> dict[str, Any]:
         res = self.runner.get("doctor", refresh)
         data = res.get("data")
+        command = _command(res)
         return {
-            "command": _command(res),
+            "command": command,
             "doctor": health.doctor(data),
-            "problems": health.problems(data),
+            "problems": health.problems(data, command),
         }
+
+
+def _constants_note(res: dict[str, Any]) -> str:
+    """Why the Budget view shows no limits or readings."""
+    return "F --read-only constants: " + constants.failure(res)
 
 
 def _command(res: dict[str, Any]) -> dict[str, Any]:
     return {
         k: res.get(k)
-        for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at")
+        for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at", "running")
     }
 
 
@@ -206,8 +255,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, body: bool) -> None:
         port = self.server.server_address[1]
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        host = self.headers.get("Host")
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             self._send(403, {"error": "forbidden host"}, body=body)
+            return
+        # Any page in the owner's browser can send a GET here (a link, an
+        # img, a fetch), and a GET can start the helper or gh. The browser
+        # names where a request comes from: refuse every other site.
+        site = self.headers.get("Sec-Fetch-Site")
+        origin = self.headers.get("Origin")
+        if (site is not None and site not in ("same-origin", "none")) or (
+            origin is not None and origin != f"http://{host}"
+        ):
+            self._send(403, {"error": "cross-site request refused: open the UI from the address bar"}, body=body)
             return
         path, _, query = self.path.partition("?")
         try:
@@ -293,6 +353,8 @@ class FactoryServer(ThreadingHTTPServer):
         super().__init__((config.HOST, port), Handler)
 
 
-def make_server(root: Path, port: int, runner: Runner | None = None) -> FactoryServer:
+def make_server(
+    root: Path, port: int, runner: Runner | None = None, checks: Checks | None = None
+) -> FactoryServer:
     """A server on 127.0.0.1:`port` over the factory dir `root`."""
-    return FactoryServer(port, App(root, runner))
+    return FactoryServer(port, App(root, runner, checks))

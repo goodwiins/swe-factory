@@ -86,8 +86,10 @@ a home directory. A reader on the other Mac sees
 
 ### Chosen option: one attachment per job
 
-- `url` is `https://github.com/goodwiins/NOUS-Research-Assistant/tree/factory/<job-id>`.
+- `url` is `https://github.com/Goodwiinz/NOUS-Research-Assistant/tree/factory/<job-id>`.
   It is unique per job, public and harmless, and it is useful to click.
+  `Goodwiinz` is the owner's old login, which GitHub redirects. It stays in
+  the url because the url is the key of every NOUS job (GOO-876).
 - `title` is `Factory job <id>`.
 - `subtitle` is a one-line human summary, rewritten on each write. Example:
   `pr-open · round 2 · PR #2359 · review ✔ 8478ffb4`.
@@ -160,7 +162,9 @@ These replace the activity-based lease.
 - On the holder's own host, `active` and `claim` also renew it when the local
   activity signal shows activity. That signal is the current
   `last_activity()`: job folder mtimes and worktree changes. Long builder runs
-  therefore keep the lease alive on the host where they run.
+  therefore keep the lease alive on the host where they run. A file time in
+  the future counts as now, and activity counts only up to
+  `LEASE_ACTIVITY_MAX` (4 h) past the holder's last beat (GOO-867).
 - Another host sees only `expires`. It never sees the other host's files.
 
 ### Active phases are pinned to their host

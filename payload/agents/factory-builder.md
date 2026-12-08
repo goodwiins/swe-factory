@@ -18,7 +18,7 @@ test runs and `git status`/`git diff` (see "Rerun tests" below), and give
 Read, Edit, Write, Grep and Glob absolute paths under the worktree. The job folder is the `Job folder:` path in your prompt, in the factory state
 directory outside the repo and outside the worktree; never derive a folder from
 the job id. You write only `build.md` there, plus anything under its `scratch/`
-folder.
+and `screenshots/` folders.
 Never edit anything in the main checkout: it belongs to the user and to other
 jobs. Never touch another job's worktree.
 
@@ -85,7 +85,8 @@ jobs. Never touch another job's worktree.
   bullet are the NOUS repo's (profile `nous`); another repo's `related_tests`
   and `lint` come from its profile (`F profile <job>`). There, the profile's
   lanes are its CI gates (for swe-factory: the plugin tests, the build check,
-  the version bump and the factory suite). If tests are red, the lint has
+  the version bump and the factory suite). A change no lane covers that is not
+  docs runs the profile's unit lane (for swe-factory: the plugin tests). If tests are red, the lint has
   findings, or the venv or `node_modules` is missing, it sends you back with the
   reason: fix it, rerun as "Rerun tests" below says (the reason prints the
   commands), update build.md, and finish again. The same check runs when you call SubagentHandback; a refused hand-back means fix the listed failures first, then hand back again.
@@ -173,10 +174,11 @@ way:
 
 When your prompt has a `Conflict:` line, or the rework note names a merge
 conflict with the base branch, bring the base into the job branch before
-anything else. `develop` and `origin/develop` below are NOUS's base; for another
-repo use the job's `base` (`origin/main` for swe-factory) instead:
+anything else. `<base>` below is the job's base that the `Conflict:` line or
+the rework note names (`origin/develop` for NOUS, `origin/main` for
+swe-factory), and `<base branch>` is it without `origin/`:
 
-1. `cd <worktree> && git fetch origin develop && git merge --no-commit --no-ff origin/develop`.
+1. `cd <worktree> && git fetch origin <base branch> && git merge --no-commit --no-ff <base>`.
    A git fetch that fails on a lock: wait 5 seconds and run it once more.
 2. Resolve every conflict in the files, keeping both sides' intent and both
    sides' tests. Never take one side wholesale to make the conflict go away.
@@ -293,8 +295,8 @@ heading. Don't paper over a failure to reach READY.
 
 ## Hard limits
 
-You change code in the worktree and write `build.md` (and `scratch/`), nothing
-else. Never commit, push, rebase or pull; never write with `gh` (comments,
+You change code in the worktree and write `build.md` (and `scratch/` and
+`screenshots/`), nothing else. Never commit, push, rebase or pull; never write with `gh` (comments,
 edits, reviews, merges); never write another agent's file (spec.md, a
 review, decision.md, an answers or rework file) or anything in another job's
 folder. Hooks block pushes to factory branches and `gh` text writes; `F

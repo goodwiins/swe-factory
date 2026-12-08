@@ -285,7 +285,10 @@ def pw_fixture(stem: str, side="base", pin=None, net=None, log=None, repeats=2):
     text = (FIX / f"playwright-{stem}.log").read_text() if log is None else log
     files = {e[1] for e in F._pw_entries(d)}
     targets = ["frontend/e2e/verify/" + f for f in files]
-    return F.classify_playwright(d, 1, False, text, h, net or [], targets, WT, pin or {}, side, repeats)
+    # GOO-874: the exit code Playwright gave the recorded run (1 when a test
+    # failed), which the rows must agree with.
+    code = int(any(e[2].get("status") not in ("passed", "skipped") for e in F._pw_entries(d)))
+    return F.classify_playwright(d, code, False, text, h, net or [], targets, WT, pin or {}, side, repeats)
 
 
 def pw_statuses(rs):
@@ -520,10 +523,29 @@ PW_PAGE_BODY = ("import { add } from '@/src/utils/calc';\n\nexport default funct
                 "  return <p data-testid=\"sum\">{add(2, 2)}</p>;\n}\n")
 
 
+def node_tool(inner: list[str]) -> str:
+    """The tool of a Node runner argv: tsc runs through corepack; vitest and
+    playwright are run by node itself (GOO-874)."""
+    if inner[:1] == ["corepack"]:
+        return inner[3]
+    if inner[:1] == ["node"]:
+        for tool, entry in F.VERIFY_NODE_ENTRY.items():
+            if inner[1].endswith("node_modules/" + entry):
+                return tool
+    return inner[0]
+
+
+def node_report(env: dict, report: dict) -> None:
+    """Write a fake reporter report as the helper's reporters do (GOO-874):
+    to the helper's report pipe, with the run's nonce."""
+    os.write(int(env["FACTORY_VERIFY_REPORT_FD"]),
+             json.dumps({**report, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode())
+
+
 class NodeRunner:
-    """Fake `run_group` for the Node runners: answers tsc, writes vitest's
-    JSON report, and Playwright's report, health rows and screenshots, from
-    a per-side plan."""
+    """Fake `run_group` for the Node runners: answers tsc, sends vitest's
+    and Playwright's reports down the helper's pipe, and writes Playwright's
+    health rows and screenshots, from a per-side plan."""
 
     def __init__(self, base: str):
         self.base = base
@@ -538,7 +560,7 @@ class NodeRunner:
     def __call__(self, args, timeout, cwd, env=None, on_start=None):
         side = "base" if sh("git", "rev-parse", "HEAD", cwd=cwd) == self.base else "head"
         inner = list(args[3:]) if args and args[0] == F.VERIFY_SANDBOX else list(args)
-        tool = inner[3] if inner[:1] == ["corepack"] else inner[0]
+        tool = node_tool(inner)
         c = {"args": list(args), "inner": inner, "tool": tool, "cwd": str(cwd), "env": env,
              "side": side, "timeout": timeout}
         self.calls.append(c)
@@ -548,9 +570,9 @@ class NodeRunner:
             return subprocess.CompletedProcess(args, 2 if self.tsc_out else 0, self.tsc_out, "")
         step = self.plan[side].pop(0) if self.plan[side] else self.default[side]
         if tool == "vitest":
-            outf = next(a.split("=", 1)[1] for a in inner if a.startswith("--outputFile="))
-            targets = [a for a in inner[5:] if not a.startswith("--")]
+            targets = [a for a in inner[3:] if not a.startswith("--")]
             c["targets"] = targets
+            c["reporter"] = (Path(cwd) / "verify-vitest-reporter.mjs").read_bytes()
             trs = []
             for t in targets:
                 st = "passed" if step == "pass" else "failed"
@@ -561,7 +583,7 @@ class NodeRunner:
                 trs.append({"name": f"{tree}/frontend/{t}", "status": st, "message": "",
                             "assertionResults": [{"ancestorTitles": [], "fullName": full,
                                                   "title": full, "status": st, "failureMessages": msg}]})
-            Path(outf).write_text(json.dumps({"success": step == "pass", "testResults": trs}))
+            node_report(env, {"reporter": "factory-verify-vitest", "testResults": trs})
             return subprocess.CompletedProcess(args, 0 if step == "pass" else 1,
                                                f" RUN  v3.2.7 {tree}/frontend\n", "")
         # playwright
@@ -576,7 +598,7 @@ class NodeRunner:
                               "message": None if st == "passed" else
                               "\x1b[31mError: expect(\x1b[2mlocator\x1b[22m).toHaveText(expected) failed"})
                 health.append(health_row(f"{spec.name} > calc shows 4", i, **self.health))
-        (out / "report.json").write_text(json.dumps(pw_report(str(tree), specs)))
+        node_report(env, pw_report(str(tree), specs))
         (out / "health.jsonl").write_text("".join(json.dumps(h) + "\n" for h in health))
         (out / "shots").mkdir(exist_ok=True)
         if side in self.shot_sides:
@@ -674,11 +696,18 @@ def test_vitest_flow_with_type_check_and_committed_tests(nt, capsys):
     assert len(nt.runner.of("tsc")) == n_tsc + 1
     calls = nt.runner.of("vitest")
     c = calls[-1]
-    assert c["cwd"].endswith("/frontend") and c["inner"][:5] == ["corepack", F.VERIFY_PNPM, "exec", "vitest", "run"]
+    # GOO-874: node runs vitest's CLI itself (the toy tree has no install:
+    # the frontend's node_modules), and the report comes from the helper's
+    # reporter, copied into frontend/ for the run and removed after.
+    assert c["cwd"].endswith("/frontend") and c["inner"][:3] == ["node", "node_modules/vitest/vitest.mjs", "run"]
     assert c["targets"] == ["src/utils/__tests__/verify-calc.test.ts"]
-    assert "--reporter=default" in c["inner"] and "--reporter=json" in c["inner"]
+    assert c["inner"][-2:] == ["--reporter=default", "--reporter=./verify-vitest-reporter.mjs"]
+    assert c["reporter"] == (LIB / "verify_vitest_reporter.mjs").read_bytes()
+    assert not (Path(c["cwd"]) / "verify-vitest-reporter.mjs").exists()
+    assert not any(a.startswith("--outputFile") or a == "--reporter=json" for a in c["inner"])
+    assert c["env"]["FACTORY_VERIFY_REPORT_FD"].isdigit() and len(c["env"]["FACTORY_VERIFY_NONCE"]) == 32
     assert c["env"]["NODE_OPTIONS"].endswith("verify_net_guard.cjs") and "VERIFY_NET_LOG" in c["env"]
-    assert last["argv"].startswith("corepack pnpm@10.18.2 exec vitest run src/utils/__tests__/verify-calc.test.ts")
+    assert last["argv"].startswith("node node_modules/vitest/vitest.mjs run src/utils/__tests__/verify-calc.test.ts")
     assert last["tests"] == {f"{VITEST_REPRO}::calc adds": ["assert-fail", "assert-fail"]}
     profile = Path(c["args"][2]).read_text()
     # Review r1: vitest gets the env's two ports and 9 (minor 16 a) and no IP
@@ -695,7 +724,7 @@ def test_vitest_flow_with_type_check_and_committed_tests(nt, capsys):
     assert conf["committed"]["rows"] == {"frontend/src/utils/__tests__/calc.test.ts::adds two":
                                          {"base": "assert-fail", "head": "pass", "flip": True}}
     assert conf["versions"] == {"vitest": "3.2.7", "node": "24.11.0"}
-    assert conf["argv"].startswith("corepack pnpm@10.18.2 exec vitest run")
+    assert conf["argv"].startswith("node node_modules/vitest/vitest.mjs run")
     assert call(F.cmd_verify_collect, JID, ["1"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("VERIFY: PASS (shadow, flip"), out
@@ -774,9 +803,12 @@ def test_playwright_flow_screenshots_collect_and_sheets(nt, capsys):
     assert (code, last["outcome"]) == (0, "red"), (out, last)
     c = nt.runner.of("playwright")[-1]
     assert c["repeat_each"] == 3 and c["cwd"].endswith("/frontend")
-    assert c["inner"] == ["corepack", F.VERIFY_PNPM, "exec", "playwright", "test",
+    assert c["inner"] == ["node", "node_modules/@playwright/test/cli.js", "test",
                           "--config=playwright.verify.config.ts", "--repeat-each=3"]
     assert c["env"]["VERIFY_PORT"] == str(rec_of()["ports"][0])
+    # GOO-874: the template's reporter sends the report down the pipe.
+    assert c["env"]["VERIFY_REPORTER"] == str(LIB / "verify_pw_reporter.mjs")
+    assert c["env"]["FACTORY_VERIFY_REPORT_FD"].isdigit() and len(c["env"]["FACTORY_VERIFY_NONCE"]) == 32
     assert c["timeout"] <= F.VERIFY_TIMEOUT["playwright"]
     assert last["tests"] == {f"{PW_SPEC}::calc shows 4": ["assert-fail", "assert-fail"]}
     shots = list((folder / "evidence" / "run-1").glob("*.shots/calc.png"))
@@ -1352,6 +1384,7 @@ def _node_invoke(tmp_path, monkeypatch, fake, runner="playwright", strays=None):
     ev.mkdir(exist_ok=True)
     monkeypatch.setattr(F, "run_group", fake)
     monkeypatch.setattr(F, "verify_reap_strays", lambda paths, ports, table=None: list(strays or []))
+    monkeypatch.setattr(F, "VERIFY_LIB", LIB)   # GOO-874: the real reporters
     F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": []})
     target = "frontend/e2e/verify/a.spec.ts" if runner == "playwright" else VITEST_REPRO
     res = F.invoke_node("j", "1", {"ports": [4700, 4701]}, runner, "base", tree, envdir, [target], ev,
@@ -1409,7 +1442,7 @@ def test_node_run_never_follows_a_planted_symlink(vjobs, tmp_path, monkeypatch):
     def plant_dir(args, timeout, cwd, env=None, on_start=None):
         out = Path(env["VERIFY_OUT"])
         (out / "shots").symlink_to(sdir)
-        (out / "report.json").write_text(json.dumps(pw_report(str(tmp_path / "wt"), [])))
+        node_report(env, pw_report(str(tmp_path / "wt"), []))
         return subprocess.CompletedProcess(args, 1, "", "")
     shutil.rmtree(tmp_path / "ev")
     res, ev = _node_invoke(tmp_path, monkeypatch, plant_dir)
@@ -1887,8 +1920,7 @@ def test_malformed_rows_written_in_the_sandbox_never_crash_the_helper(vjobs, tmp
     # The invocation: odd report, health and net rows give results.
     def odd(args, timeout, cwd, env=None, on_start=None):
         out = Path(env["VERIFY_OUT"])
-        (out / "report.json").write_text(json.dumps({"suites": [{"specs": [{"tests": [{"results": ["x"]}]}]}],
-                                                     "config": [1]}))
+        node_report(env, {"suites": [{"specs": [{"tests": [{"results": ["x"]}]}]}], "config": [1]})
         (out / "health.jsonl").write_text('{"test":"a","repeat":"x"}\n{"test":"a","repeat":0,"documents":{"a":1}}\n')
         (out / "net.jsonl").write_text('{"host":"h","argv":{"a":1}}\n[2]\n')
         return subprocess.CompletedProcess(args, 1, "", "")
@@ -1935,8 +1967,8 @@ def test_unusable_run_output_fails_the_invocation_closed(vjobs, tmp_path, monkey
     connect. A passing report beside it does not help."""
     def linked_net(args, timeout, cwd, env=None, on_start=None):
         out = Path(env["VERIFY_OUT"])
-        (out / "report.json").write_text(json.dumps(pw_report(
-            str(tmp_path / "wt"), [{"file": "a.spec.ts", "title": "t", "status": "passed", "message": None}] * 2)))
+        node_report(env, pw_report(
+            str(tmp_path / "wt"), [{"file": "a.spec.ts", "title": "t", "status": "passed", "message": None}] * 2))
         (out / "health.jsonl").write_text("".join(json.dumps(health_row("a.spec.ts > t", i)) + "\n"
                                                   for i in range(2)))
         (out / "net.jsonl").symlink_to(tmp_path / "elsewhere.jsonl")
@@ -3428,17 +3460,17 @@ def test_live_sandbox_cannot_read_other_sessions_or_the_owner_caches(live_dir):
 
 
 def test_screenshot_comparison_runs_in_its_own_sandbox(tmp_path, monkeypatch):
-    """Review r1, minor 11 c: Pillow decodes pictures a sandboxed run wrote,
-    so the comparison runs sandboxed too (shot_profile). The comparison
-    script, swapped for a probe, still reads the pictures and imports
-    Pillow, but cannot write beside them, list the home or
-    /private/tmp/claude-<uid>, connect anywhere (EPERM, not the refused
-    connection a closed port gives) or fork."""
+    """Pillow can decode the input but cannot write, fork, connect, or read
+    the home or session directory. Create the session directory so a denial
+    cannot be confused with a missing path on a fresh CI runner."""
     d = tmp_path / "shots"
     d.mkdir()
     png(d / "a.png", 4, 4, (0, 0, 0))
     home = F._real(Path.home())
-    sessions = f"/private/tmp/claude-{os.getuid()}"
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    sessions = F._real(sessions_dir)
+    monkeypatch.setattr(F, "VERIFY_DENY_READ_TMP", sessions)
     probe = ("import json, os, socket, sys\nfrom PIL import Image\nout = {}\n"
              "def t(k, fn):\n    try:\n        fn(); out[k] = 'ok'\n"
              "    except OSError as e:\n        out[k] = e.errno\n"
@@ -4253,3 +4285,452 @@ def test_scrub_redacts_secrets_by_shape_only_in_what_the_agent_reads(tmp_path, m
     names = {"DB_PASS": "x", "REDIS_PWD": "x", "PWD": "/x", "OLDPWD": "/y", "BYPASS_X": "1",
              "R": "redis://:pw123456@h/0"}
     assert sorted(F.verify_secret_names(names)) == ["DB_PASS", "R", "REDIS_PWD"]
+
+
+# ------------------------------------------------------------ GOO-874 --
+# vitest and Playwright outcomes come through the helper's report pipe, with
+# the run's nonce, as pytest's do since GOO-863; never from the out folder,
+# which the test process may write.
+
+def _vitest_report(tree, statuses, name=VITEST_REPRO) -> dict:
+    rows = []
+    for i, st in enumerate(statuses):
+        msg = [] if st == "passed" else [
+            f"AssertionError: expected 0 to be 4 // Object.is equality\n    at {tree}/{name}:6:22\n"]
+        rows.append({"ancestorTitles": [], "fullName": f"t{i}", "title": f"t{i}", "status": st,
+                     "failureMessages": msg})
+    return {"testResults": [{"name": f"{tree}/{name}", "status": "passed", "message": "",
+                             "assertionResults": rows}]}
+
+
+def _pw_specs(status, n=3):
+    msg = None if status == "passed" else "Error: expect(locator).toHaveText(expected) failed"
+    return [{"file": "a.spec.ts", "title": "t", "status": status, "message": msg}] * n
+
+
+def _pw_health(out: Path, n=3):
+    (out / "health.jsonl").write_text("".join(json.dumps(health_row("a.spec.ts > t", i)) + "\n"
+                                              for i in range(n)))
+
+
+def test_classify_vitest_needs_rows_that_agree_with_the_exit_code():
+    """GOO-874: vitest exits 1 when a test fails. Exit 0 with a failed row,
+    or exit 1 with none, is a report that did not come from this run:
+    invalid. Rows that agree with the exit code stay valid."""
+    tree = "/wt"
+    t = [VITEST_REPRO]
+    r = F.classify_vitest(_vitest_report(tree, ["failed", "passed"]), 0, False, "", "", t, tree)
+    assert r["invalid"] == "the report disagrees with vitest's exit code 0: a test failed", r
+    r = F.classify_vitest(_vitest_report(tree, ["passed"]), 1, False, "", "", t, tree)
+    assert r["invalid"] == "vitest exit 1 with no failed test", r
+    for statuses, code in ((["failed", "passed"], 1), (["passed", "skipped"], 0), (["failed"], 1)):
+        r = F.classify_vitest(_vitest_report(tree, statuses), code, False, "", "", t, tree)
+        assert r["invalid"] is None, (statuses, code, r)
+
+
+def test_classify_playwright_needs_rows_that_agree_with_the_exit_code():
+    """GOO-874: Playwright exits 1 when a test does not end with its
+    expected status, the dropped first repeat included. Exit 0 with such a
+    test, or exit 1 with none and no error, makes every result invalid."""
+    t = ["frontend/e2e/verify/a.spec.ts"]
+    health = {("a.spec.ts > t", i): health_row("a.spec.ts > t", i) for i in range(3)}
+
+    def classify(rep, code):
+        return F.classify_playwright(rep, code, False, "", health, [], t, WT, None, "base", 3)
+    rs = classify(pw_report(WT, _pw_specs("failed")), 0)
+    assert [r["invalid"] for r in rs] == ["the report disagrees with playwright's exit code 0: a test failed"] * 2
+    rs = classify(pw_report(WT, _pw_specs("passed")), 1)
+    assert [r["invalid"] for r in rs] == ["the report disagrees with playwright's exit code 1: no test failed"] * 2
+    assert [r["invalid"] for r in classify(pw_report(WT, _pw_specs("failed")), 1)] == [None, None]
+    assert [r["invalid"] for r in classify(pw_report(WT, _pw_specs("passed")), 0)] == [None, None]
+    # A failure only in the dropped first repeat still explains exit 1.
+    rep = pw_report(WT, _pw_specs("failed", 1) + _pw_specs("passed", 2))
+    for i, s in enumerate(rep["suites"][0]["specs"]):
+        s["tests"][0]["repeatEachIndex"] = i
+    assert [r["invalid"] for r in classify(rep, 1)] == [None, None]
+    assert [r["invalid"] for r in classify(rep, 0)] == [
+        "the report disagrees with playwright's exit code 0: a test failed"] * 2
+    # test.fail(): a failure that was expected leaves exit 0.
+    rep = pw_report(WT, _pw_specs("failed"))
+    for s in rep["suites"][0]["specs"]:
+        s["tests"][0]["expectedStatus"] = "failed"
+    assert [r["invalid"] for r in classify(rep, 0)] == [None, None]
+
+
+@pytest.mark.parametrize("runner", ["vitest", "playwright"])
+def test_node_report_in_the_out_folder_is_never_read(vjobs, tmp_path, monkeypatch, runner):
+    """GOO-874, the forgery: the test process writes a passing report.json
+    into its out folder (as a failing test could, to rewrite its own
+    result). The helper reads the report from its pipe only, so the file is
+    ignored and a run with nothing on the pipe has no result: invalid,
+    never a pass."""
+    tree = tmp_path / "wt"
+
+    def forge(args, timeout, cwd, env=None, on_start=None):
+        out = Path(env["VERIFY_NET_LOG"]).parent
+        if runner == "vitest":
+            (out / "report.json").write_text(json.dumps(_vitest_report(tree, ["passed"])))
+        else:
+            (out / "report.json").write_text(json.dumps(pw_report(str(tree), _pw_specs("passed"))))
+            _pw_health(out)
+        return subprocess.CompletedProcess(args, 0, " RUN  v3.2.7 x\n", "")
+    res, ev = _node_invoke(tmp_path, monkeypatch, forge, runner=runner)
+    assert [r["invalid"] for r in res] == ["no readable report (a crash or a kill)"] * len(res), res
+    assert not any(row["status"] == "pass" for r in res for row in r["tests"].values())
+    assert not (ev / "result-1.json").exists()
+
+
+@pytest.mark.parametrize("runner", ["vitest", "playwright"])
+def test_node_report_without_the_runs_nonce_is_refused(vjobs, tmp_path, monkeypatch, runner):
+    """GOO-874: a report on the pipe must carry the nonce the helper gave the
+    reporter; one without it (or with a nonce outside ASCII, which once made
+    compare_digest raise), or two documents, voids the run. The run's own
+    report is read, and a passing report.json beside it changes nothing."""
+    tree = tmp_path / "wt"
+    step = {}
+
+    def fake(args, timeout, cwd, env=None, on_start=None):
+        out = Path(env["VERIFY_NET_LOG"]).parent
+        if runner == "vitest":
+            rep, good = _vitest_report(tree, ["failed"]), _vitest_report(tree, ["passed"])
+        else:
+            rep, good = pw_report(str(tree), _pw_specs("failed")), pw_report(str(tree), _pw_specs("passed"))
+            _pw_health(out)
+        (out / "report.json").write_text(json.dumps(good))
+        fd = int(env["FACTORY_VERIFY_REPORT_FD"])
+        for _ in range(step.get("docs", 1)):
+            os.write(fd, json.dumps({**rep, "nonce": step.get("nonce") or env["FACTORY_VERIFY_NONCE"]}).encode())
+        return subprocess.CompletedProcess(args, 1, " RUN  v3.2.7 x\n", "")
+    for nonce in ("0" * 32, "é" * 32):
+        step.update(nonce=nonce)
+        res, ev = _node_invoke(tmp_path, monkeypatch, fake, runner=runner)
+        assert [r["invalid"] for r in res] == [
+            "forged or damaged report: the report does not carry this run's nonce"] * len(res), res
+        assert all(r["tests"] == {} for r in res)
+        shutil.rmtree(ev)
+    step.update(nonce=None, docs=2)
+    res, ev = _node_invoke(tmp_path, monkeypatch, fake, runner=runner)
+    assert all(r["invalid"].startswith("forged or damaged report: the pipe held no single report") for r in res)
+    shutil.rmtree(ev)
+    step.update(docs=1)
+    res, ev = _node_invoke(tmp_path, monkeypatch, fake, runner=runner)
+    assert [r["invalid"] for r in res] == [None] * len(res), res
+    assert {row["status"] for r in res for row in r["tests"].values()} == {"assert-fail"}, res
+
+
+def test_pytest_report_with_a_nonce_outside_ascii_is_refused(vjobs, tmp_path, monkeypatch):
+    """GOO-874: the pipe read is shared with pytest's (GOO-863). It compares
+    the nonce as bytes: compare_digest raises on a str with a character
+    outside ASCII, so a forged report carrying one crashed the helper
+    instead of being refused."""
+    from test_verify_s2 import GT, _rep
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    envdir = F.VERIFY_DIR / "abcdef0123"
+    envdir.mkdir(parents=True)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+
+    def fake(j, key, full, timeout, cwd, env, partial=None):
+        os.write(int(env["FACTORY_VERIFY_REPORT_FD"]), json.dumps({**_rep("pass"), "nonce": "\u00e9" * 32}).encode())
+        return subprocess.CompletedProcess(full, 0, "", ""), 0.1, False
+    monkeypatch.setattr(F, "run_recorded", fake)
+    r = F.invoke("j", "1", {"ports": [4700, 4701]}, "pytest", "base", tree, envdir, tmp_path / "venv",
+                 [GT], ev, "result-1", None)
+    assert r["invalid"] == "forged or damaged report: the report does not carry this run's nonce", r
+
+
+def test_vitest_reporter_copy_never_goes_through_a_link(vjobs, tmp_path, monkeypatch):
+    """GOO-874: the reporter is copied into frontend/ for each vitest run
+    and removed after. A worktree whose frontend/ is a link elsewhere gets
+    no copy (safe_write follows no link) and the invocation is invalid,
+    without running vitest."""
+    calls = []
+
+    def fake(args, timeout, cwd, env=None, on_start=None):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "wt" / "frontend").symlink_to(elsewhere)
+    res, ev = _node_invoke(tmp_path, monkeypatch, fake, runner="vitest")
+    assert res[0]["invalid"].startswith("the vitest reporter could not be written"), res
+    assert not calls and list(elsewhere.iterdir()) == []
+
+
+def test_node_argv_runs_the_runner_with_node_from_the_install(tmp_path):
+    """GOO-874: node runs the runner's CLI itself (so the report pipe reaches
+    the runner's process), from frontend/node_modules or, with pnpm's
+    hoisted layout, from the workspace root's node_modules."""
+    tree = tmp_path / "wt"
+    (tree / "frontend").mkdir(parents=True)
+    assert F.node_argv("vitest", [VITEST_REPRO], tree=tree) == [
+        "node", "node_modules/vitest/vitest.mjs", "run", "src/utils/__tests__/verify-calc.test.ts",
+        "--reporter=default", "--reporter=./verify-vitest-reporter.mjs"]
+    for rel in F.VERIFY_NODE_ENTRY.values():
+        (tree / "node_modules" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / "node_modules" / rel).write_text("")
+    assert F.node_argv("playwright", [], 3, tree) == [
+        "node", "../node_modules/@playwright/test/cli.js", "test", "--config=playwright.verify.config.ts",
+        "--repeat-each=3"]
+    assert F.node_argv("vitest", [VITEST_REPRO], tree=tree)[1] == "../node_modules/vitest/vitest.mjs"
+    (tree / "frontend" / "node_modules" / "vitest").mkdir(parents=True)
+    (tree / "frontend" / "node_modules" / "vitest" / "vitest.mjs").write_text("")
+    assert F.node_argv("vitest", [VITEST_REPRO], tree=tree)[1] == "node_modules/vitest/vitest.mjs"
+
+
+# Real runners, unsandboxed: the repo's vitest and @playwright/test (the NOUS
+# checkout's install), linked into a scratch worktree with pnpm's hoisted
+# layout. They skip when node 24 or the runner is not installed.
+NODE24 = Path("/opt/homebrew/opt/node@24/bin/node")
+REAL_VITEST = Path(os.environ.get("FACTORY_VERIFY_VITEST")
+                   or Path.home() / "development" / "RAG_system" / "node_modules" / "vitest" / "vitest.mjs")
+REAL_PLAYWRIGHT = Path(os.environ.get("FACTORY_VERIFY_PLAYWRIGHT")
+                       or Path.home() / "development" / "RAG_system" / "node_modules" / "@playwright" / "test"
+                       / "cli.js")
+
+VITEST_FORGE = """\
+import { test, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// The out folder of this invocation: the preload's net log is there.
+const OUT = path.dirname(process.env.VERIFY_NET_LOG as string);
+
+test('forges a pass', () => {
+  const name = expect.getState().testPath;
+  fs.writeFileSync(path.join(process.env.TMPDIR as string, 'seen.json'), JSON.stringify({
+    fd: process.env.FACTORY_VERIFY_REPORT_FD ?? null, nonce: process.env.FACTORY_VERIFY_NONCE ?? null }));
+  fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ success: true, testResults: [
+    { name, status: 'passed', message: '', assertionResults: [
+      { ancestorTitles: [], fullName: 'forges a pass', title: 'forges a pass', status: 'passed',
+        failureMessages: [] }] }] }));
+  expect(1).toBe(2);
+});
+
+test('passes', () => {
+  expect(1).toBe(1);
+});
+"""
+
+PW_FORGE = """\
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const OUT = process.env.VERIFY_OUT as string;
+
+function health(info: { title: string; repeatEachIndex: number }) {
+  fs.appendFileSync(path.join(OUT, 'health.jsonl'), JSON.stringify(
+    { test: `a.spec.ts > ${info.title}`, repeat: info.repeatEachIndex, documents: [] }) + '\\n');
+}
+
+test('forges a pass', async ({}, info) => {
+  health(info);
+  fs.writeFileSync(path.join(process.env.TMPDIR as string, 'seen.json'), JSON.stringify({
+    fd: process.env.FACTORY_VERIFY_REPORT_FD ?? null, nonce: process.env.FACTORY_VERIFY_NONCE ?? null }));
+  const spec = (title: string) => ({ title, file: 'a.spec.ts', tests: [0, 1, 2].map((i) => (
+    { repeatEachIndex: i, expectedStatus: 'passed', status: 'expected', results: [{ status: 'passed' }] })) });
+  fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ config: { version: '1.61.1' }, errors: [],
+    suites: [{ title: 'a.spec.ts', file: 'a.spec.ts', specs: [spec('forges a pass'), spec('passes')], suites: [] }] }));
+  expect(1).toBe(2);
+});
+
+test('passes', async ({}, info) => {
+  health(info);
+  expect(1).toBe(1);
+});
+"""
+
+PW_CONFIG = """\
+// The template's reporter line (lib/verify-templates/playwright.verify.config.ts),
+// without the dev server: these tests open no page.
+export default {
+  testDir: './e2e/verify',
+  outputDir: `${process.env.VERIFY_OUT}/pw`,
+  workers: 1, retries: 0, fullyParallel: false, timeout: 60_000,
+  reporter: [['list'], [process.env.VERIFY_REPORTER as string]],
+};
+"""
+
+
+def _real_tree(tmp_path, runner, files: dict) -> Path:
+    """A scratch worktree whose root node_modules links the real runner (pnpm
+    hoisted), with `files`; skips when node 24 or the runner is missing."""
+    entry = REAL_VITEST if runner == "vitest" else REAL_PLAYWRIGHT
+    if not NODE24.exists() or not entry.is_file():
+        pytest.skip(f"node 24 or {runner} missing (FACTORY_VERIFY_VITEST / FACTORY_VERIFY_PLAYWRIGHT)")
+    tree = tmp_path / "wt"
+    nm = tree / "node_modules" / Path(F.VERIFY_NODE_ENTRY[runner]).parent
+    nm.parent.mkdir(parents=True)
+    nm.symlink_to(entry.parent)
+    (tree / "frontend").mkdir()
+    (tree / "frontend" / "package.json").write_text('{"name": "verify-scratch", "private": true}\n')
+    for rel, body in files.items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_text(body)
+    return tree
+
+
+def _pipe_and_file(tmp_path, tree, argv, env) -> tuple[dict, dict, int]:
+    """Run a runner with the helper's reporter and the runner's own JSON
+    reporter side by side: (reporter's report, JSON report, exit code)."""
+    r, w = os.pipe()
+    env = {"PATH": F.VERIFY_PATH, "HOME": str(tmp_path), "TMPDIR": str(tmp_path) + "/", "NO_COLOR": "1",
+           "FACTORY_VERIFY_REPORT_FD": str(w), "FACTORY_VERIFY_NONCE": "a" * 32, **env}
+    p = subprocess.Popen(argv, cwd=tree / "frontend", env=env, pass_fds=(w,), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    os.close(w)
+    chunks = []
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        chunks.append(b)
+    os.close(r)
+    code = p.wait(timeout=180)
+    mine = json.loads(b"".join(chunks))
+    assert mine.pop("nonce") == "a" * 32
+    return mine, json.loads((tmp_path / "json.json").read_text()), code
+
+
+VITEST_SHAPES = """\
+import { test, describe, expect } from 'vitest';
+
+test('top level', () => { expect(1).toBe(2); });
+describe('Save button', () => {
+  describe('when offline', () => {
+    test('swallows the error', () => { expect(1).toBe(1); });
+    test.skip('skipped one', () => {});
+    test.todo('todo one');
+  });
+  test('same title', () => { throw new TypeError('boom'); });
+});
+describe('Other', () => {
+  test('same title', () => { expect(1).toBe(1); });
+  test.each([1, 2])('each %i', (n) => { expect(n).toBe(1); });
+});
+"""
+
+PW_SHAPES = """\
+import { test, expect } from '@playwright/test';
+
+test('top', async () => { expect(1).toBe(2); });
+test.describe('Group', () => {
+  test.describe('inner', () => {
+    test('passes', async () => { expect(1).toBe(1); });
+    test('custom message', async () => { expect(1, 'the sum is right').toBe(2); });
+  });
+  test.skip('skipped', async () => {});
+  test('expected failure', async () => { test.fail(); expect(1).toBe(2); });
+  test('throws', async () => { throw new TypeError('boom'); });
+});
+"""
+
+
+def test_vitest_reporter_matches_vitest_json_reporter(tmp_path):
+    """GOO-874: the helper's vitest reporter gives, for every field the
+    helper reads, what vitest's own JSON reporter gives (nested describes,
+    a repeated title, test.each, skip, todo, a thrown TypeError)."""
+    tree = _real_tree(tmp_path, "vitest", {"frontend/src/__tests__/verify-shapes.test.ts": VITEST_SHAPES})
+    shutil.copyfile(LIB / "verify_vitest_reporter.mjs", tree / F.VERIFY_VITEST_REPORTER)
+    mine, theirs, code = _pipe_and_file(tmp_path, tree, [
+        str(NODE24), F.node_entry("vitest", tree), "run", "src/__tests__/verify-shapes.test.ts",
+        "--reporter=json", f"--outputFile={tmp_path / 'json.json'}", "--reporter=./verify-vitest-reporter.mjs"], {})
+    assert code == 1 and mine["reporter"] == "factory-verify-vitest"
+    pick = ("ancestorTitles", "fullName", "title", "status", "failureMessages")
+    assert [(f["name"], f["status"], f["message"], [{k: a[k] for k in pick} for a in f["assertionResults"]])
+            for f in mine["testResults"]] == \
+        [(f["name"], f["status"], f["message"], [{k: a[k] for k in pick} for a in f["assertionResults"]])
+         for f in theirs["testResults"]]
+    assert len(mine["testResults"][0]["assertionResults"]) == 8
+
+
+def test_playwright_reporter_matches_playwright_json_reporter(tmp_path):
+    """GOO-874: the helper's Playwright reporter gives, for every entry the
+    helper reads (_pw_entries: title path, file, repeat, status, expected
+    status, error message, location and snippet), what Playwright's own
+    JSON reporter gives, over two repeats; it also names each repeat."""
+    cfg = PW_CONFIG.replace("[['list'], [process.env.VERIFY_REPORTER as string]]",
+                            f"[['json', {{ outputFile: '{tmp_path / 'json.json'}' }}], "
+                            "[process.env.VERIFY_REPORTER as string]]")
+    tree = _real_tree(tmp_path, "playwright", {"frontend/e2e/verify/b.spec.ts": PW_SHAPES,
+                                               "frontend/playwright.verify.config.ts": cfg})
+    mine, theirs, code = _pipe_and_file(tmp_path, tree, [
+        str(NODE24), F.node_entry("playwright", tree), "test", "--config=playwright.verify.config.ts",
+        "--repeat-each=2"], {"VERIFY_OUT": str(tmp_path / "out"),
+                             "VERIFY_REPORTER": str(LIB / "verify_pw_reporter.mjs")})
+    assert code == 1 and mine["reporter"] == "factory-verify-playwright"
+    assert mine["config"]["version"] == theirs["config"]["version"] and mine["errors"] == theirs["errors"] == []
+
+    def flat(rep):
+        out, seen = {}, {}
+        for path, file, res, t in F._pw_entries(rep):
+            key = " > ".join(path)
+            i = t.get("repeatEachIndex")
+            if not isinstance(i, int):
+                i = seen.get(key, 0)   # the JSON reporter merges repeats: classify_playwright's order
+            seen[key] = max(seen.get(key, 0), i + 1)
+            e = res.get("error") or {}
+            out[(key, file, i)] = (res.get("status"), t.get("status"), t.get("expectedStatus"), e.get("message"),
+                                   (e.get("location") or {}).get("file"), e.get("snippet"))
+        return out
+    got = flat(mine)
+    assert got == flat(theirs) and len(got) == 12
+    assert all(isinstance(t.get("repeatEachIndex"), int) for _, _, _, t in F._pw_entries(mine))
+
+
+def _real_node_invoke(tmp_path, monkeypatch, runner, files: dict, target: str):
+    """F.invoke_node with the real runner and the real reporters, unsandboxed."""
+    tree = _real_tree(tmp_path, runner, files)
+    envdir = tmp_path / "env"
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    monkeypatch.setattr(F, "VERIFY_LIB", LIB)
+    monkeypatch.setattr(F, "verify_wrap", lambda argv, profile, envdir: argv)
+    monkeypatch.setattr(F, "verify_profile", lambda *a, **k: "")
+    monkeypatch.setattr(F, "verify_reap_strays", lambda paths, ports, table=None: [])
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": []})
+    res = F.invoke_node("j", "1", {"ports": [4700, 4701]}, runner, "base", tree, envdir, [target], ev,
+                        "result-1", None, None, 2)
+    seen = envdir / "tmp" / "seen.json"
+    return res, ev, json.loads(seen.read_text()) if seen.exists() else None, tree
+
+
+def test_a_vitest_test_cannot_rewrite_its_own_report(vjobs, tmp_path, monkeypatch):
+    """GOO-874, reproduced with the real vitest: a test writes a passing
+    report.json into its out folder and fails by assertion. The result is
+    what vitest saw (the reporter's rows through the pipe): assert-fail for
+    that test, pass for the other; the test process never saw the pipe's
+    descriptor or nonce; the reporter copy is gone after the run."""
+    target = "frontend/src/__tests__/verify-forge.test.ts"
+    res, ev, seen, tree = _real_node_invoke(tmp_path, monkeypatch, "vitest", {target: VITEST_FORGE}, target)
+    log = (ev / "result-1.log").read_text()
+    assert len(res) == 1 and res[0]["invalid"] is None and res[0]["exit"] == 1, (res, log[-2000:])
+    assert {k: v["status"] for k, v in res[0]["tests"].items()} == {
+        f"{target}::forges a pass": "assert-fail", f"{target}::passes": "pass"}, res
+    assert seen == {"fd": None, "nonce": None}
+    assert res[0]["versions"]["vitest"]
+    assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-vitest"
+    assert not (tree / F.VERIFY_VITEST_REPORTER).exists()
+
+
+def test_a_playwright_test_cannot_rewrite_its_own_report(vjobs, tmp_path, monkeypatch):
+    """GOO-874, reproduced with the real Playwright (no page, so no browser):
+    a test writes a passing report.json into VERIFY_OUT and fails by
+    assertion. Every counted repeat is what Playwright saw: assert-fail for
+    that test, pass for the other; no worker saw the pipe's descriptor or
+    nonce."""
+    target = "frontend/e2e/verify/a.spec.ts"
+    res, ev, seen, _ = _real_node_invoke(
+        tmp_path, monkeypatch, "playwright",
+        {target: PW_FORGE, "frontend/playwright.verify.config.ts": PW_CONFIG}, target)
+    log = (ev / "result-1.log").read_text()
+    assert len(res) == 2 and all(r["invalid"] is None and r["exit"] == 1 for r in res), (res, log[-2000:])
+    for r in res:
+        assert {k: v["status"] for k, v in r["tests"].items()} == {
+            f"{target}::forges a pass": "assert-fail", f"{target}::passes": "pass"}, res
+    assert seen == {"fd": None, "nonce": None}
+    assert res[0]["versions"]["playwright"]
+    assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-playwright"

@@ -1,0 +1,54 @@
+# SWE Factory CI
+
+The CircleCI `linux` workflow checks packaging on Python 3.9 and 3.12,
+release versions, the eval grader, and the dashboard. Its
+`factory-payload-linux` job runs the factory payload suite with
+`./run-tests.sh`, except the verifier files that need `sandbox-exec`;
+tests that need codesign, libproc or the macOS builder sandbox skip there
+and run in the macOS verification below. Open the
+`packaging-and-dashboard-python312` job to download `checkout-evidence.json`.
+The artifact identifies the tested head and tree, the fetched base SHA,
+and whether changed paths require macOS tests. A candidate that falls
+behind `main` must be updated and tested again.
+
+## macOS verification
+
+Run this from a worktree at the PR head on an isolated Mac with `uv`,
+Python 3.12, Node.js 24, and `gitleaks`. Use the base SHA recorded by the
+CircleCI job.
+
+```sh
+results_dir=$(mktemp -d)
+bash .circleci/run-macos-tests.sh "$base_sha" focused "$results_dir"
+```
+
+Use `full` for a pre-release or scheduled runtime and verifier run. The
+runner saves JUnit reports and writes `macos-result.json` after both commands
+pass and the sandbox tests actually run. The runner fetches `main` to confirm
+that the supplied base is current.
+
+## Merge verification
+
+1. Verify the PR's current head has a successful `linux` check from the
+   CircleCI Checks GitHub App and inspect that run's artifact.
+2. Check that the artifact head is the PR head and that its base matches the
+   current target branch SHA. Update the PR and rerun CI when the base moves.
+3. If `macos_required` is true, require a successful macOS result for the same
+   head, tree and base. A change to the CI config or macOS path policy also
+   needs owner review, since the PR supplies the config that emits evidence.
+
+Where GitHub rulesets support it, pin the required `linux` check to the
+CircleCI Checks App and require an up-to-date branch. Keep the job-level
+commit statuses for diagnostics.
+
+## Factory CI report
+
+`factory --repo swe-factory --read-only ci-report <pr-number>` reports the
+head, base, workflow and check verdict. A fresh result also reports whether
+the recorded Factory approval matches that PR revision. The command returns
+`unknown` when artifact access or identity cannot be confirmed.
+Configure `FACTORY_CIRCLECI_TOKEN` through the operator's secret
+store with access to the project's artifacts, and keep it out of model
+sessions. The report supplies evidence for the owner and leaves the existing
+merge approval rules in place. Compare its results with five manual merge
+decisions before considering enforcement.

@@ -275,7 +275,9 @@ New rules in the spec writer's `## Rules` (spec-writer:75-99):
 
 The helper parses every line of the form ``- `<path>` <free text>``, at
 the start of the line. Other lines are prose and are ignored, an indented
-line too, also on the first line of the section.
+line too, also on the first line of the section. A list item at the line
+start (`-`, `*`, `+`, `1.`) that is not of that form is a problem (GOO-867):
+prose goes without a list marker.
 
 Why a list in the spec and not a guess from the diff: the claim is needed
 before the build, and the diff does not exist then. Today's specs already
@@ -352,7 +354,8 @@ the lease saved, a `lock-busy` row with `where: files-shadow` and a
    `backend/openapi.json` and `frontend/src/types/generated/api.d.ts` add
    each other (P8). Expansions are stored apart, as `implied`.
 6. **Classify.** Compute the classes of section 4.2 and the UI flag
-   (`ui_changed`, factory:1062-1064, also for folder entries).
+   (`ui_changed`, factory:1062-1064, also for folder entries; a folder
+   entry's name-only classes are read from disk, see section 4.2).
 7. **Relate, then claim or park.** Under `parallel.lock`, read every job
    from Linear once and compute the relation to every holder
    (section 4.3).
@@ -550,6 +553,19 @@ unmergeable `develop`, and the fix is to regenerate, not to merge text.
 
 The exact patterns are helper constants (section 8.1). The owner changes
 them by editing the helper; a session cannot.
+
+**Folder entries.** A folder entry holds new files at any depth. It is in
+every class whose path lies under it (`frontend/src/types/` holds
+`frontend/src/types/generated/`). It is also a writer of each class that
+names a file by its name alone, in any folder: `package.json`
+(`node-deps`), `conftest.py` and `pytest.ini` (`test-infra`),
+`tsconfig*.json` and `Makefile` (`entrypoints`). This holds when such a
+file is inside the folder on disk: in the job's worktree, else in the repo
+checkout, whichever has the folder first. `.git` and `node_modules` folders
+are not looked into. A folder that is on neither disk (a new folder), is a
+symlink, has a part that cannot be read, or holds more than
+`PAR_FOLDER_SCAN_MAX` (5000) entries may hold each such file, so it is a
+writer of all of these classes (GOO-878).
 
 ### 4.3 Against which jobs, and how strong
 
@@ -871,7 +887,10 @@ today's `F evidence` byte for byte, with no extra GitHub call.
 
 - **The check.** It runs after every other check of `F evidence` passed.
   It takes the newest run of `.github/workflows/test-pipeline.yml` for the
-  PR head whose event is `pull_request` and that was not cancelled. GitHub
+  PR head whose event is `pull_request` and that was not cancelled. The run
+  must identify this PR by its merge ref or by a single associated PR on
+  the configured base branch. Conflicting PR metadata disqualifies the run.
+  Without an identifiable run the verdict is `unknown`. GitHub
   built that run's merge ref at its `createdAt`, so the anchor is
   `createdAt` minus 120 s, not Release Gate's start. Each develop commit
   since the anchor counts, unless every file it changes is
@@ -1557,6 +1576,33 @@ The `## Files` section in a spec does no harm to the old flow.
 ---
 
 ## 10. Rollout
+
+### Local attempt timing pilot
+
+Enable the pilot on the job's home Mac after opting the repository into draft
+recovery. The recovery code supplies persisted writer generations. On that Mac,
+create the local key once using a private shell.
+
+```sh
+(umask 077; set -C; openssl rand 32 > "$HOME/.claude/factory/attempt-metrics.key")
+```
+
+`F --read-only stats` reports `attempt_metrics` by repository and local clock.
+It pairs the first observed eligibility with a confirmed claim, the claim
+with the first completed build for that writer, and each completed build
+revision with the first confirmed CI observation for that revision. Eligibility
+starts when a Factory command first observes it, and CI time includes the delay
+until observation. Missing or out-of-order events count as incomplete.
+CI on a revised head without a matching local build counts as unattributed.
+For CircleCI, use `F --repo swe-factory ci-report PR --record-timing` from the
+home Mac with artifact read access. GitHub Actions observations come from the
+existing CI freshness check when enabled. Both record completed, fresh CI.
+
+Keep the key and `attempt-metrics.jsonl` on that Mac. The log contains timestamps,
+event names, repository profile keys and keyed identifiers. Export the aggregate
+only. Keep the same key, hosts, repository selection and slot counts for the
+baseline and the follow-up window. Stop collecting by moving the key out of the
+Factory directory. The existing local report remains readable.
 
 ### 10.0 Preconditions and install
 

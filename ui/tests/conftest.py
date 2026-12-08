@@ -489,20 +489,45 @@ BUDGET_NO_DATA = {
     "reading": "no session id",
 }
 
-# `F --read-only list` prints text, one job per line (the helper's cmd_list:
-# id padded to 52, phase padded to 10, then round=, pr=, home=, lease=). It
-# mirrors the fixture caches, so a live run changes nothing by default.
-LIST_TEXT = (
-    f"{ACTIVE:52} {'review':10} round=1 pr=- home=mac-a lease=other\n"
-    f"{PR_OPEN:52} {'pr-open':10} round=2 pr=42 home=mac-b lease=-\n"
-    f"{ESCALATED:52} {'escalated':10} round=1 pr=- home=mac-a lease=-\n"
-    f"{MERGED:52} {'merged':10} round=1 pr=41 home=mac-b lease=-\n"
-)
+
+def list_job(
+    job: str, phase: str, rnd: int | None, pr: int | None, home: str | None, lease: str | None
+) -> dict[str, Any]:
+    """One job of `F list --json` (the helper's list_row)."""
+    return {"id": job, "phase": phase, "round": rnd, "pr": pr, "home": home, "lease": lease}
+
+
+def list_out(*jobs: dict[str, Any], offline: str | None = None) -> dict[str, Any]:
+    """`F --read-only list --json`'s object."""
+    return {"offline": offline, "jobs": list(jobs)}
+
+
+# `F --read-only list --json` mirrors the fixture caches, so a live run
+# changes nothing by default.
+LIST_JOBS = [
+    list_job(ACTIVE, "review", 1, None, "mac-a", "other"),
+    list_job(PR_OPEN, "pr-open", 2, 42, "mac-b", None),
+    list_job(ESCALATED, "escalated", 1, None, "mac-a", None),
+    list_job(MERGED, "merged", 1, 41, "mac-b", None),
+]
+LIST_JSON = list_out(*LIST_JOBS)
+
+# `F --read-only constants`: invented values in the helper's shape. The
+# tests read every rule from here, never from the UI (which has no copy).
+CONSTANTS = {
+    "budget_limits": {"five_hour": 75, "seven_day": 85},
+    "usage_max_age_s": 1800,
+    "usage_trust_s": 6 * 3600,
+    "job_ports": [4100, 4699],
+    "verify_ports": [4700, 4899],
+    "verify_deny_ports": [*range(3000, 3011), *range(8000, 8011), 5432, 6379, 9000, 11434, 54321],
+}
 
 DEFAULT_CONTROL = {
     "doctor": {"out": DOCTOR_OK, "exit": 0, "sleep": 0},
     "budget": {"out": BUDGET_GO, "exit": 0, "sleep": 0},
-    "list": {"raw": LIST_TEXT, "exit": 0, "sleep": 0},
+    "list": {"out": LIST_JSON, "exit": 0, "sleep": 0},
+    "constants": {"out": CONSTANTS, "exit": 0, "sleep": 0},
 }
 
 FAKE_F = """#!{python}
@@ -617,12 +642,15 @@ def raw_request(
     path: str | bytes,
     method: str = "GET",
     host: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Response:
     """Send one request byte for byte, so encoded and odd paths reach the
-    server unchanged."""
+    server unchanged. `headers` are sent after Host."""
     target = path if isinstance(path, bytes) else path.encode("latin-1")
     host_line = (host if host is not None else f"127.0.0.1:{port}").encode()
     req = method.encode() + b" " + target + b" HTTP/1.0\r\nHost: " + host_line
+    for k, v in (headers or {}).items():
+        req += f"\r\n{k}: {v}".encode("latin-1")
     req += b"\r\n\r\n"
     with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
         s.sendall(req)
@@ -640,8 +668,8 @@ def raw_request(
     for line in lines[1:]:
         k, _, v = line.partition(":")
         header_list.append((k.strip(), v.strip()))
-    headers = {k.lower(): v for k, v in header_list}
-    return Response(status, headers, header_list, body)
+    by_name = {k.lower(): v for k, v in header_list}
+    return Response(status, by_name, header_list, body)
 
 
 @dataclass
@@ -655,9 +683,11 @@ class Running:
 
 
 def start(
-    factory: Factory, runner: runner_mod.Runner | None = None
+    factory: Factory,
+    runner: runner_mod.Runner | None = None,
+    checks: runner_mod.Checks | None = None,
 ) -> Iterator[Running]:
-    srv = server_mod.make_server(factory.root, 0, runner=runner)
+    srv = server_mod.make_server(factory.root, 0, runner=runner, checks=checks)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
@@ -665,6 +695,13 @@ def start(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.fixture(autouse=True)
+def _no_gh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reads GitHub: the server's PR checks are off unless a test
+    passes its own Checks."""
+    monkeypatch.setattr(server_mod, "default_checks", lambda: runner_mod.Checks(None))
 
 
 @pytest.fixture

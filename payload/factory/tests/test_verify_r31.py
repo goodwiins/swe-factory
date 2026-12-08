@@ -14,8 +14,7 @@ the approver never saw it.
   `F verdicts`, a NONE in `F evidence` until the owner waives it, and the
   backtest match `flagged` where CHANGES was expected.
 
-The A6 fixture is the real draft of that backtest (goo-715 round 3 head
-0327a9bd4), which predates the DIFF-FINDING form.
+A synthetic draft exercises the older format without exporting real job output.
 
 Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_verify_r31.py
 """
@@ -34,7 +33,21 @@ from test_verify_s3 import (H, evidence, gated, job, pr_job, publish, review, ro
 from test_verify_s5 import BT, parked, v5  # noqa: F401
 
 FIX = Path(__file__).parent / "fixtures" / "verify"
-A6 = (FIX / "draft-a6-goo715-r3.md").read_text()
+# Synthetic input preserves the parser contracts without shipping a real job draft.
+A6 = """CLAIM: PASS
+OBSERVES: the queue stays bounded
+
+## Reproduction
+Exercise the bounded queue.
+
+## Findings
+None from the runs. One deviation seen only by reading `change.diff`.
+Requirement 1 says the set "never grows past the cap".
+
+## Notes
+- Run 1 was wrong-fail: a DNS lookup of `example.invalid` failed.
+Not reproduced: the drain function on shutdown.
+"""
 DIFF_LINE = ("DIFF-FINDING: Requirement 1 (\"`_BACKGROUND_TASKS` never grows past the cap\"): "
              "explicit \"remember that ...\" turns skip the cap (`if not explicit_memory_request "
              "and len(_BACKGROUND_TASKS) >= _MAX_IN_FLIGHT_PERSISTS`), so a burst of them grows "
@@ -101,7 +114,7 @@ def test_diff_finding_flag_in_shadow_mode_is_recorded_only(vt, capsys):
 
 
 def test_plain_notes_without_the_form_are_copied_and_not_flagged(vt, capsys):
-    """The real A6 draft: prose only, no DIFF-FINDING line."""
+    """The synthetic draft: prose only, no DIFF-FINDING line."""
     e, text, out = collect(vt, capsys, A6)
     assert e["flags"] == [] and "flag" not in out
     assert not any(l.startswith("FLAG:") for l in text.splitlines())

@@ -149,6 +149,34 @@ if (view === "stale-error") {
     });
   return;
 }
+if (view === "pending") {
+  // The server answers in turn from data.answers. A timer the page sets is
+  // run by hand, one at a time, until none is left (or 10 have run).
+  const ui = globalThis.FactoryUI;
+  const answers = data.answers.slice();
+  const asked = [];
+  const timers = [];
+  globalThis.fetch = (url) => {
+    asked.push(url);
+    const body = answers.length > 1 ? answers.shift() : answers[0];
+    return Promise.resolve({ ok: true, status: 200, headers: null, json: () => Promise.resolve(body) });
+  };
+  globalThis.setTimeout = (fn) => timers.push(fn);
+  ui._state.route = { view: data.view };
+  let runs = 0;
+  const next = () => {
+    if (!timers.length || runs >= 10) {
+      process.stdout.write(
+        JSON.stringify({ asked, timers_left: timers.length, text: mountPoints.app.textContent }),
+      );
+      return;
+    }
+    runs++;
+    Promise.resolve(timers.shift()()).then(next);
+  };
+  ui._load(false).then(next);
+  return;
+}
 let node;
 if (view === "markdown") node = globalThis.FactoryRender.markdown(data.text);
 else if (view === "raw") node = globalThis.FactoryRender.raw(data.text);

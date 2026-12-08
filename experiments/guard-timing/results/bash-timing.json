@@ -1,0 +1,37 @@
+{
+  "compound": {
+    "median_ms": 85.93,
+    "p95_ms": 100.34,
+    "samples": 60
+  },
+  "denied": {
+    "median_ms": 97.59,
+    "p95_ms": 119.88,
+    "samples": 60
+  },
+  "git": {
+    "median_ms": 85.81,
+    "p95_ms": 97.19,
+    "samples": 60
+  },
+  "other": {
+    "median_ms": 85.99,
+    "p95_ms": 94.52,
+    "samples": 60
+  },
+  "python": {
+    "median_ms": 30.66,
+    "p95_ms": 35.47,
+    "samples": 60
+  },
+  "read": {
+    "median_ms": 86.97,
+    "p95_ms": 97.62,
+    "samples": 60
+  },
+  "shell": {
+    "median_ms": 5.05,
+    "p95_ms": 5.69,
+    "samples": 60
+  }
+}

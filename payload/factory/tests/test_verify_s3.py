@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -514,7 +515,7 @@ def test_push_needs_verify_pass_on_the_head_when_gated(gated, monkeypatch, capsy
     prints `PUSH: REFUSED` and names the lens."""
     pushed = []
     monkeypatch.setattr(F, "remote_head", lambda d: None)
-    monkeypatch.setattr(F, "cmd_preflight", lambda job: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
     monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: pushed.append(a)
                         or subprocess.CompletedProcess(a, 0, "", ""))
     d = job(gated, phase="approve", lenses=("code", "security"))
@@ -577,7 +578,7 @@ def pr_job(jobs_dir, monkeypatch, jid="j", pr=7, lenses=("code", "security", "ve
             review(jobs_dir, jid, lens, h=pr_head)
     PRS[str(pr)] = {"headRefOid": pr_head, "headRefName": f"factory/{jid}",
                     "files": [{"path": "backend/src/a.py"}]}
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps(PRS[a[2]]), ""))
 
 
@@ -649,6 +650,14 @@ def test_evidence_needs_a_plan_for_jobs_created_after_the_gate_date(gated, monke
     pr_job(gated, monkeypatch, "n", pr=10, lenses=("code", "security"),
            pin={**PIN, "kind": "none", "reproducible": None, "proof": None})
     publish("n")
+    # GOO-863 (4): Kind none on a change to backend source needs the owner.
+    assert evidence("10", capsys=capsys) == (
+        1, "EVIDENCE: NONE Kind: none, but the change touches backend/src/a.py: the owner "
+           "accepts it (F set n verify_none_ok=yes) or reopens the spec")
+    pr_job(gated, monkeypatch, "n", pr=10, lenses=("code", "security"),
+           pin={**PIN, "kind": "none", "reproducible": None, "proof": None},
+           verify_none_ok="yes:" + "a" * 64)
+    publish("n")
     assert evidence("10", capsys=capsys)[0] == 0
     for mode in ("shadow", "off"):
         set_mode(mode)
@@ -708,9 +717,12 @@ def test_pr_body_needs_the_verification_line_when_gated(gated, monkeypatch, caps
     verify_result(gated, "j", "PASS")
     writes = []
 
-    def fake_gh(*a):
+    def fake_gh(*a, **k):
         if a[:2] == ("pr", "list"):
             return subprocess.CompletedProcess(a, 0, "[]", "")
+        if a[:2] == ("pr", "view"):  # GOO-868: pr-edit checks the PR's head first
+            return subprocess.CompletedProcess(a, 0, json.dumps({
+                "headRefName": "factory/j", "headRepository": {"nameWithOwner": F.GH_REPO}}), "")
         writes.append(a)
         return subprocess.CompletedProcess(a, 0, "https://github.com/x/y/pull/5\n", "")
 
@@ -932,8 +944,9 @@ def test_existing_suite_is_unchanged_in_each_mode(tmp_path):
     # mode, and none read the live verify.mode.
     for key, mode in (("off", "off"), ("shadow", "shadow"), ("gate-later", "gate")):
         seen = (tmp_path / f"mode-seen-{key}.txt").read_text().splitlines()
-        passed = int(res[key][1].strip().splitlines()[-1].split(" passed")[0].split()[-1])
-        assert len(seen) == passed, (key, len(seen), passed)
+        tail = res[key][1].strip().splitlines()[-1]
+        called = sum(int(n) for n in re.findall(r"(\d+) (?:passed|skipped)\b", tail))
+        assert len(seen) == called, (key, len(seen), called)
         for line in seen:
             got, path = line.split(" ", 1)
             assert got == mode and Path(path).is_relative_to(tmp_path / f"bt-{key}"), line

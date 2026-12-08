@@ -117,6 +117,8 @@ If the branch has no user-facing change, write PASS and say so.
 
 ```markdown
 VERDICT: PASS | CHANGES
+HEAD: <head>
+BASE: <base sha>
 
 ## Findings
 1. <path:line or page> <the problem, who it affects, and the fix you want>
@@ -126,9 +128,9 @@ Non-blocking observations. Optional.
 ```
 
 - The first line must be exactly `VERDICT: PASS` or `VERDICT: CHANGES`.
-- If your prompt gives `Head:` and `Base SHA:`, write `HEAD: <head>` and
-  `BASE: <base sha>` as lines 2 and 3, exactly as given. Never edit the file
-  after writing it.
+- Write `HEAD: <head>` and `BASE: <base sha>` as lines 2 and 3, exactly as
+  your prompt gives `Head:` and `Base SHA:`. Never edit the file after
+  writing it.
 - Use CHANGES only for problems a visitor would actually hit that are in scope
   for the spec, and for a visible change without screenshots (above). Put
   matters of taste under Notes.

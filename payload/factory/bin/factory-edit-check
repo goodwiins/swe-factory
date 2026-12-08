@@ -23,9 +23,8 @@ Findings: exit 2 with a short report on stderr. Per the hooks reference, exit 2
 on PostToolUse "Shows stderr to Claude; the tool already ran", so the builder
 sees it next to the tool result and fixes the file.
 A tool that cannot run (missing, not in the uv cache, timed out, crashed) never
-blocks: a note goes to stderr and the hook exits 0. The edit hook never
-downloads a tool: when the offline probe fails it skips that tool (the stop
-hook's lint backstop, factory-related-tests, may download it).
+blocks: a note goes to stderr and the hook exits 0. Both hooks use the offline
+uv cache and run worktree commands in the macOS process sandbox.
 
 Time: one overall deadline (FACTORY_EDIT_DEADLINE, default 120 s) under the
 150 s settings timeout; every probe and run gets what is left of it.
@@ -55,6 +54,7 @@ import json
 import os
 import re
 import sys
+from functools import lru_cache
 
 WORKTREE_RE = re.compile(r"^(.*/\.claude/worktrees/factory-(\d{4}-\d{2}-\d{2}-[a-z0-9-]+))/")
 PY_PINS = (("ruff", "0.15.15"), ("black", "26.5.1"), ("isort", "5.13.2"))
@@ -71,7 +71,6 @@ BANDIT_PIN = ("bandit", "1.9.4", ())
 BANDIT_BASELINE = "backend/.bandit-baseline.json"
 TYPE_TIMEOUT = 120
 PROBE_OFFLINE = 5
-PROBE_ONLINE = 30
 MAX_LINES = 40
 STALE_AGE = 3600  # no hook lives this long (stop hook timeout is 900 s)
 START_SLACK = 3  # seconds between a recorded spawn time and ps's lstart
@@ -234,6 +233,133 @@ def reap_stale(record_dir: str | None, dead_owner: int | None = None) -> list:
     return killed
 
 
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_UNAVAILABLE = "macOS builder command sandbox unavailable"
+SYSTEM_PATH = "/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+SYSTEM_READS = ("/System", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share",
+                "/bin", "/sbin", "/Library/Developer/CommandLineTools", "/opt/homebrew/Cellar",
+                "/opt/homebrew/opt", "/opt/homebrew/bin", "/opt/homebrew/lib",
+                "/opt/homebrew/share", "/opt/homebrew/etc/openssl@3",
+                "/opt/homebrew/etc/ca-certificates", "/usr/local/Cellar", "/usr/local/opt",
+                "/usr/local/bin", "/usr/local/lib", "/private/var/db/timezone", "/private/var/select")
+SYSTEM_FILES = ("/", "/etc", "/tmp", "/var", "/private/etc/localtime", "/private/etc/hosts",
+                "/private/etc/paths", "/private/etc/passwd", "/private/etc/group",
+                "/private/var/db/xcode_select_link", "/dev/null", "/dev/zero",
+                "/dev/random", "/dev/urandom")
+
+
+def sandbox_available() -> bool:
+    return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
+
+
+def within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + os.sep)
+
+
+def safe_root(path: str) -> str:
+    """Resolve system aliases in the parent without following a link in its final entry."""
+    path = os.path.abspath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+@lru_cache(maxsize=1)
+def developer_directory() -> str | None:
+    """Allow only the system-selected developer tools used by Apple's executable shims."""
+    import subprocess
+
+    try:
+        result = subprocess.run(["/usr/bin/xcode-select", "--print-path"],
+                                cwd="/", env={"PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    path = os.path.realpath(result.stdout.strip())
+    if path == "/Library/Developer/CommandLineTools" or re.fullmatch(
+            r"/Applications/Xcode[^/]*\.app/Contents/Developer", path):
+        return path
+    return None
+
+
+def developer_runtime(env: dict, cmd: list, developer: str | None) -> tuple[list, tuple]:
+    """Use installed tools directly. Xcode's /usr/bin shims can require host preferences."""
+    import shutil
+
+    roots = ()
+    if developer:
+        bundle = (os.path.dirname(os.path.dirname(developer))
+                  if developer.startswith("/Applications/") else developer)
+        roots = (bundle,)
+        bin_dir = os.path.join(developer, "usr", "bin")
+        env["PATH"] = env["PATH"].replace(":/usr/bin:", f":{bin_dir}:/usr/bin:", 1)
+        env["DEVELOPER_DIR"] = developer
+    if cmd[0] not in ("/usr/bin/git", "/usr/bin/python3"):
+        return cmd, roots
+    name = os.path.basename(cmd[0])
+    if developer:
+        direct = os.path.realpath(os.path.join(developer, "usr", "bin", name))
+        if within(direct, roots[0]) and os.access(direct, os.X_OK):
+            return [direct, *cmd[1:]], roots
+    # Homebrew remains usable when a system-selected Xcode lacks the tool.
+    installed = shutil.which(name, path=env["PATH"])
+    if installed:
+        direct = os.path.realpath(installed)
+        if any(within(direct, root) for root in ("/opt/homebrew/Cellar", "/usr/local/Cellar",
+                                                 "/Library/Developer/CommandLineTools")):
+            return [direct, *cmd[1:]], roots
+    return cmd, roots
+
+
+def sandbox_profile(tree: str, scratch: str, reads: tuple) -> str:
+    """Restrict the command and its descendants to the job and runtime files."""
+    import json
+
+    def filters(kind, paths):
+        return " ".join(f"({kind} {json.dumps(p, ensure_ascii=False)})" for p in sorted(set(paths)))
+
+    git_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(tree))), ".git")
+    git_entry = os.path.join(tree, ".git")
+    # Git worktrees refer to the enclosing checkout's .git/worktrees entry.
+    # Never turn a worktree-supplied gitdir or commondir into a sandbox grant.
+    admin = [git_dir] if os.path.isdir(git_dir) and os.path.realpath(git_dir) == git_dir else []
+    roots = (*SYSTEM_READS, tree, scratch, *admin, *reads)
+    ancestors = []
+    for path in (*roots, *SYSTEM_FILES):
+        parent = os.path.dirname(path)
+        while parent and parent != "/":
+            ancestors.append(parent)
+            parent = os.path.dirname(parent)
+    return "\n".join([
+        "(version 1)", "(allow default)", "(deny file-read*)",
+        f"(allow file-read* {filters('subpath', roots)} {filters('literal', SYSTEM_FILES)})",
+        '(deny file-read* (subpath "/System/Volumes/Data") (subpath "/Library/Keychains"))',
+        f"(allow file-read-metadata {filters('literal', ancestors)})",
+        "(deny file-write*)",
+        f"(allow file-write* {filters('subpath', (tree, scratch))} (literal \"/dev/null\"))",
+        f"(deny file-write* {filters('subpath', (git_entry, *admin))} "
+        f"{filters('literal', (tree, scratch))})",
+        "(deny network*)", "(deny system-socket)", "(deny mach-lookup)",
+        '(allow mach-lookup (global-name "com.apple.logd") '
+        '(global-name "com.apple.system.notification_center") (global-name "com.apple.FSEvents"))',
+        "(deny lsopen appleevent-send job-creation file-link)",
+        "(deny signal)", "(allow signal (target same-sandbox))",
+        "(deny process-info* (require-not (target same-sandbox)))",
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    ])
+
+
+def builder_env(scratch: str, *, git_only: bool = False) -> dict:
+    env = {"HOME": scratch, "TMPDIR": scratch, "XDG_CONFIG_HOME": scratch, "XDG_CACHE_HOME": scratch,
+           "PATH": SYSTEM_PATH, "LANG": "en_US.UTF-8", "CI": "1", "NO_COLOR": "1",
+           "ENVIRONMENT": "testing", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0",
+           "GIT_TERMINAL_PROMPT": "0"}
+    if git_only:
+        env["GIT_ATTR_NOSYSTEM"] = "1"
+    return env
+
+
 class Procs:
     """Runs commands each in its own process group, records the live groups in
     <record_dir>/<name>-<pid>.json, and kills them on a signal, on the parent's
@@ -354,6 +480,34 @@ class Procs:
                 pass
         os._exit(self.exit_code)
 
+    def run_worktree(self, cmd: list, root: str, cwd: str, timeout: float, *,
+                     reads: tuple = (), merge_stderr: bool = False, git_only: bool = False, node: bool = False):
+        import tempfile
+
+        if not sandbox_available():
+            return None, "", SANDBOX_UNAVAILABLE
+        tree = safe_root(root)
+        workdir = os.path.realpath(cwd)
+        if not WORKTREE_RE.match(tree + "/") or os.path.realpath(root) != tree or not within(workdir, tree):
+            return None, "", "invalid builder command worktree or working directory"
+        with tempfile.TemporaryDirectory(prefix="factory-builder-") as temp:
+            scratch = os.path.realpath(temp)
+            env = builder_env(scratch, git_only=git_only)
+            cmd, tool_roots = developer_runtime(env, cmd, developer_directory())
+            reads += tool_roots
+            node_bin = os.environ.get("FACTORY_NODE_BIN") if node else None
+            if node_bin:
+                exe = os.path.join(node_bin, "node")
+                if not os.path.isabs(node_bin) or os.pathsep in node_bin or not os.access(exe, os.X_OK):
+                    return None, "", "FACTORY_NODE_BIN must name a directory containing an executable node"
+                if within(os.path.realpath(exe), tree):
+                    return None, "", "FACTORY_NODE_BIN must name an operator-managed runtime"
+                reads += (os.path.realpath(exe),)
+                env["PATH"] = node_bin + os.pathsep + env["PATH"]
+            profile = sandbox_profile(tree, scratch, reads)
+            argv = [SANDBOX_EXEC, "-p", profile, *cmd]
+            return self.run(argv, workdir, timeout, env=env, merge_stderr=merge_stderr)
+
     # -- running
     def run(self, cmd: list, cwd: str, timeout: float, env: dict | None = None,
             merge_stderr: bool = False):
@@ -367,6 +521,8 @@ class Procs:
         if self.cancelled:
             self.cancel()
         is_main = threading.current_thread() is threading.main_thread()
+        executable = cmd[3] if cmd[0] == SANDBOX_EXEC else cmd[0]
+        name = os.path.basename(str(executable))
         with self.lock:
             if is_main:
                 self.main_spawning = True
@@ -377,18 +533,17 @@ class Procs:
                                      stdin=subprocess.DEVNULL, text=True, errors="replace",
                                      start_new_session=True)
             except OSError as e:
-                return None, "", f"cannot start {cmd[0]}: {e}"
+                return None, "", f"cannot start {executable}: {e}"
             finally:
                 if is_main:
                     self.main_spawning = False
-            self.live[p.pid] = {"pgid": p.pid, "t": time.time(), "cmd": os.path.basename(str(cmd[0]))}
+            self.live[p.pid] = {"pgid": p.pid, "t": time.time(), "cmd": name}
             self._save()
         if self.cancelled:
             self.cancel()
         end = time.monotonic() + max(0.5, timeout)
         out = err = None
         exited_at = None  # when the command itself exited while its pipes stayed open
-        name = os.path.basename(str(cmd[0]))
         try:
             while True:
                 left = end - time.monotonic()
@@ -557,34 +712,47 @@ def left(deadline: float) -> float:
 
 
 def pinned(procs: Procs, uvx: str, tool: str, version: str, root: str, deadline: float,
-           online: bool, extra: tuple = ()):
-    """(command prefix that runs tool==version, "") or (None, reason).
-    The probe separates "uv could not provide the tool" (uvx exits 1 then too)
-    from the tool's own exit 1 = findings. Offline first (cache, ~50 ms).
-    Without `online` (the edit hook) a failed offline probe skips the tool at
-    once; with it (the stop hook) one download is tried."""
-    import time
+           extra: tuple = (), python_version: str | None = None):
+    """Resolve the cached pin from a clean directory, then run its executable in the worktree sandbox."""
+    import tempfile
 
-    withs = [a for w in extra for a in ("--with", w)]
-    base = [uvx, "--offline", "--from", f"{tool}=={version}", *withs, tool]
-    probe = "--version-number" if tool == "isort" else "--version"
-    t = time.monotonic()
-    rc, _, err = procs.run(base + [probe], root, min(PROBE_OFFLINE, max(0.5, left(deadline))))
-    if rc == 0:
-        return base, ""
-    took = time.monotonic() - t
-    if not online:
-        why = "offline probe timed out" if rc is None else f"not in the uv cache (offline probe failed in {took:.1f}s)"
-        return None, (f"{tool}=={version} {why}; online download skipped in the edit hook, "
-                      "the stop hook's lint fetches it")
-    if left(deadline) < 2:
-        return None, f"{tool}=={version} not in the uv cache and no time left to download it"
-    rc, _, err2 = procs.run([uvx, "--from", f"{tool}=={version}", *withs, tool, probe], root,
-                            min(PROBE_ONLINE, left(deadline)))
-    if rc == 0:
-        return base, ""
-    why = (err2 or err).strip().splitlines()
-    return None, f"{tool}=={version} unavailable ({why[-1] if why else 'no output'})"
+    if not sandbox_available():
+        return None, SANDBOX_UNAVAILABLE
+    if not os.path.isabs(uvx) or within(os.path.realpath(uvx), os.path.realpath(root)):
+        return None, "invalid operator uvx path"
+    user_home = os.path.expanduser("~")
+    cache = os.path.realpath(os.environ.get("UV_CACHE_DIR") or os.path.join(user_home, ".cache", "uv"))
+    interpreters = python_runtimes()
+    spec = f"{tool}=={version}" if version else tool
+    python_args = ["--python", python_version] if python_version else []
+    executable = "python" if python_version else tool
+    with tempfile.TemporaryDirectory(prefix="factory-uv-") as scratch:
+        env = builder_env(scratch)
+        env.update(UV_CACHE_DIR=cache, UV_PYTHON_INSTALL_DIR=interpreters, UV_PYTHON_DOWNLOADS="never")
+        withs = [arg for dependency in extra for arg in ("--with", dependency)]
+        rc, out, err = procs.run([uvx, "--no-config", "--offline", *python_args, "--from", spec,
+                                  *withs, "python", "-I", "-c", "import sys; print(sys.prefix)"],
+                                 scratch, min(PROBE_OFFLINE, max(0.5, left(deadline))), env=env)
+    if rc is None:
+        return None, err.strip() or f"{spec} offline probe did not run"
+    if rc:
+        detail = err.strip().splitlines()
+        return None, f"{spec} unavailable ({detail[-1] if detail else 'offline cache miss'})"
+    prefix = os.path.realpath(out.strip())
+    command = os.path.join(prefix, "bin", executable)
+    if not within(prefix, cache) or not os.access(command, os.X_OK):
+        return None, f"{spec} resolved outside a usable cached environment"
+    return [command], ""
+
+
+def python_runtimes() -> str:
+    return os.path.realpath(os.environ.get("UV_PYTHON_INSTALL_DIR")
+                            or os.path.expanduser("~/.local/share/uv/python"))
+
+
+def run_python_lint(procs: Procs, cmd: list, root: str, timeout: float):
+    prefix = os.path.dirname(os.path.dirname(cmd[0]))
+    return procs.run_worktree(cmd, root, root, timeout, reads=(prefix, python_runtimes()))
 
 
 def clip(text: str, n: int) -> list:
@@ -594,8 +762,7 @@ def clip(text: str, n: int) -> list:
     return lines
 
 
-def check_python(procs: Procs, root: str, rels: list, deadline: float,
-                 online: bool = False) -> tuple[list, list]:
+def check_python(procs: Procs, root: str, rels: list, deadline: float) -> tuple[list, list]:
     """(finding lines, notes) for the given .py files, the CI changed-file
     gate's ruff/black/isort at the CI pins, from the worktree root."""
     from concurrent.futures import ThreadPoolExecutor
@@ -607,7 +774,7 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float,
 
     def one(tool_pin):
         tool, version = tool_pin
-        prefix, why = pinned(procs, uvx, tool, version, root, deadline, online)
+        prefix, why = pinned(procs, uvx, tool, version, root, deadline)
         if prefix is None:
             return tool, None, why
         if left(deadline) < 0.5:
@@ -618,7 +785,7 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float,
             cmd = prefix + ["--check", "--diff", "--quiet", *rels]
         else:
             cmd = prefix + ["--check-only", "--diff", *rels]
-        return tool, procs.run(cmd, root, min(TOOL_TIMEOUT, left(deadline))), ""
+        return tool, run_python_lint(procs, cmd, root, min(TOOL_TIMEOUT, left(deadline))), ""
 
     with ThreadPoolExecutor(max_workers=3) as ex:
         results = list(ex.map(one, PY_PINS))
@@ -661,8 +828,7 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float,
     return findings, notes
 
 
-def check_types(procs: Procs, root: str, added: list, deadline: float,
-                online: bool = True) -> tuple[list, list]:
+def check_types(procs: Procs, root: str, added: list, deadline: float) -> tuple[list, list]:
     """(finding lines, notes): CI's mypy gate over the ADDED .py files. One
     file per run, as CI does (two added files with one basename abort a
     batch), evals/ excluded (digest-pinned), no cache written to the
@@ -674,7 +840,7 @@ def check_types(procs: Procs, root: str, added: list, deadline: float,
     if not uvx:
         return [], ["uvx not found; python lint skipped"]
     tool, version, extra = MYPY_PIN
-    prefix, why = pinned(procs, uvx, tool, version, root, deadline, online, extra)
+    prefix, why = pinned(procs, uvx, tool, version, root, deadline, extra)
     if prefix is None:
         return [], [why]
     findings, notes = [], []
@@ -683,7 +849,7 @@ def check_types(procs: Procs, root: str, added: list, deadline: float,
             notes.append("mypy: no time left in the hook deadline")
             break
         cmd = prefix + ["--cache-dir=/dev/null", "--ignore-missing-imports", "--follow-imports=silent", rel]
-        rc, out, err = procs.run(cmd, root, min(TYPE_TIMEOUT, left(deadline)))
+        rc, out, err = run_python_lint(procs, cmd, root, min(TYPE_TIMEOUT, left(deadline)))
         if rc == 0:
             continue
         if rc == 1:
@@ -707,8 +873,7 @@ def bandit_key(r: dict) -> tuple:
             r.get("issue_severity"), r.get("issue_confidence"))
 
 
-def check_security(procs: Procs, root: str, rels: list, deadline: float,
-                   online: bool = True) -> tuple[list, list]:
+def check_security(procs: Procs, root: str, rels: list, deadline: float) -> tuple[list, list]:
     """(finding lines, notes): CI's bandit job (-ll -ii, tests excluded) over
     the changed backend/src .py files. An issue the repo's baseline already
     lists is old debt, not this change's; the compare is done here (bandit's
@@ -722,12 +887,12 @@ def check_security(procs: Procs, root: str, rels: list, deadline: float,
     if not uvx:
         return [], ["uvx not found; python lint skipped"]
     tool, version, extra = BANDIT_PIN
-    prefix, why = pinned(procs, uvx, tool, version, root, deadline, online, extra)
+    prefix, why = pinned(procs, uvx, tool, version, root, deadline, extra)
     if prefix is None:
         return [], [why]
     if left(deadline) < 0.5:
         return [], ["bandit: no time left in the hook deadline"]
-    rc, out, err = procs.run(prefix + ["-q", "-ll", "-ii", "-f", "json", *rels], root,
+    rc, out, err = run_python_lint(procs, prefix + ["-q", "-ll", "-ii", "-f", "json", *rels], root,
                              min(TOOL_TIMEOUT, left(deadline)))
     if rc not in (0, 1):
         return [], ["bandit did not run" if rc is None else f"bandit exited {rc}"]
@@ -786,13 +951,11 @@ def check_frontend(procs: Procs, root: str, rels: list, deadline: float) -> tupl
     if not eslint:
         return [], [f"{NO_NODE_MODULES}; eslint skipped"]
     frels = [r[len("frontend/"):] for r in rels]
-    env = dict(os.environ)
-    node_bin = os.environ.get("FACTORY_NODE_BIN", "/opt/homebrew/opt/node@24/bin")
-    env["PATH"] = node_bin + os.pathsep + env.get("PATH", "")
     if left(deadline) < 0.5:
         return [], ["eslint: no time left in the hook deadline"]
-    rc, out, err = procs.run([eslint, "--format", "json", "--no-warn-ignored", *frels], front,
-                             min(TOOL_TIMEOUT * max(1, min(len(frels), 4)), left(deadline)), env=env)
+    rc, out, err = procs.run_worktree([eslint, "--format", "json", "--no-warn-ignored", *frels],
+                                      root, front, min(TOOL_TIMEOUT * max(1, min(len(frels), 4)), left(deadline)),
+                                      node=True)
     if rc is None:
         return [], [err.strip().splitlines()[-1] if err.strip() else "eslint did not run"]
     if rc not in (0, 1):
@@ -882,7 +1045,7 @@ def main() -> int:
     reap_stale(rdir)
     try:
         if is_py:
-            findings, notes = check_python(procs, root, [rel], deadline, online=False)
+            findings, notes = check_python(procs, root, [rel], deadline)
         else:
             findings, notes = check_frontend(procs, root, [rel], deadline)
             notes = [n for n in notes if not n.startswith(NO_NODE_MODULES)]  # silent

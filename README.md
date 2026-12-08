@@ -1,31 +1,224 @@
-# SWE factory
+<p align="center">
+  <img src="docs/assets/hero.jpg" alt="" width="360">
+</p>
 
-The SWE factory runs one feature request through a fixed pipeline of Claude Code
-agents and ends at a **draft pull request against `develop`** on the NOUS
-RAG_system repo. It never merges. Merging is a separate, human-gated step (the
-merge loop, `skills/nous-merge-loop`).
+<h1 align="center">SWE factory</h1>
 
-The pipeline:
+<p align="center">
+  One request in, one reviewed draft pull request out.<br>
+  A plugin for Claude Code and Codex that runs a feature request through spec, build and
+  parallel review, then opens a draft PR or hands the job to a human.
+</p>
 
-1. **Spec.** `factory-spec-writer` turns the request into `spec.md`, with a
-   "Decisions needed" section for the owner.
+<p align="center">
+  <a href="https://github.com/goodwiins/swe-factory/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/goodwiins/swe-factory"></a>
+  <img alt="private" src="https://img.shields.io/badge/status-private-lightgrey">
+</p>
+
+---
+
+The factory never merges. It stops at a **draft pull request** against the
+repo's base branch, and merging stays a separate, human-gated step (the merge
+loop, `nous-merge-loop`).
+
+## How a job runs
+
+1. **Spec.** `factory-spec-writer` turns the request into `spec.md` with
+   testable acceptance criteria, the files it will touch, and a
+   "Decisions needed" section. Questions go to the owner *before* anything
+   is built.
 2. **Build.** `factory-builder` works in its own git worktree. Hooks lint each
    edit and run the related tests before the builder may hand back.
-3. **Review.** Parallel review rounds run (at most 3): code and security every
-   time, UI and UX when rendered frontend code changes, and `factory-verifier`
-   (a reproduction that is red on base and green on head) when the verify mode
-   is on.
-4. **Approve or escalate.** `factory-approver` approves or escalates. The
-   helper then commits, pushes the `factory/<job>` branch and opens the
-   draft PR.
+3. **Review.** Parallel review rounds: code and security every round, UI and
+   UX when rendered frontend code changes, a cross-model review (Codex or Claude), and
+   `factory-verifier` (a reproduction that is red on the base and green on
+   the head) where the repo enables it. Findings go back to the builder as
+   one deduplicated list.
+4. **Approve or escalate.** `factory-approver` approves, or escalates with
+   the exact decision the owner must make. On approval the helper commits,
+   pushes the `factory/<job>` branch and opens the draft PR.
 
-`factory/bin/factory`, the helper, does every step that must not depend on
-model judgment: job ids, worktrees, ports, leases, lens selection, verdict
-parsing, the commit and push gates, the privacy scan on every PR write, and
-cleanup. The skills (`skills/swe-factory`, `skills/swe-review`) own the flow and
-call the helper.
+`factory`, the helper, does every step that must not depend on model
+judgment: job ids, worktrees, ports, leases, lens selection, verdict parsing,
+the commit and push gates, the privacy scan on every PR write, and cleanup.
+The skills (`swe-factory`, `swe-review`) own the flow and call the helper.
 
-## Install (Claude Code plugin)
+## Features
+
+- **Linear is the job state.** Each job's phase, round, PR, verdicts and
+  lease live on its Linear issue, so two Macs see the same jobs.
+- **Several repos.** Each repo has a profile in `payload/factory/repos/`
+  (`nous`: NOUS `RAG_system`, base `develop`; `swe-factory`: this repo, base
+  `main`).
+- **Parallel jobs.** In parallel mode `on`, jobs whose spec file lists do not
+  overlap run at once; a job that needs another job's files waits and wakes
+  when they are free.
+- **One session per job.** The autonomous loop (`/swe-factory next`) finds and
+  prepares jobs, and each job runs in its own Claude Code session.
+- **Owner answers from chat or Linear.** An `Owner:` comment, or an answer in
+  an attended chat, resumes an escalated job.
+- **Read-only web UI.** `/swe-factory:factory-ui` shows jobs, verifier runs,
+  budget, health and PR checks.
+
+## Quick start
+
+```bash
+claude plugin marketplace add goodwiins/swe-factory
+claude plugin install swe-factory@swe-factory
+```
+
+Then finish the setup (next section), and in a Claude Code session:
+
+```text
+/swe-factory:factory-setup                      # check the install
+/swe-factory <one-line request> --repo swe-factory
+/swe-factory --linear GOO-123                   # a Linear issue as the request
+/swe-factory next                               # one autonomous pass
+/swe-factory answers                            # answer the jobs waiting on you
+```
+
+A Claude desktop or Codex session without a usage reading can start the first
+job on its Mac when the other admission checks pass. Run
+`~/.claude/factory/bin/factory --read-only budget` to see what that session
+can read. In parallel mode, if a job is already running on the Mac, wait for
+it to finish or start the second job from a Claude Code CLI session with its
+own status-line reading from the last 30 minutes. By default the five-hour
+window must be below 50% and the weekly window below 70% when reported.
+
+For a job with an agreed spec, grant up to four extra rounds for confirmed
+code or cross-model review defects from your own terminal on the job's home Mac.
+Use the Factory job ID shown by `factory list`.
+
+```bash
+~/.claude/factory/bin/factory authorize-rework <job-id> 4
+```
+
+Factory reviews each repaired head before publication. Owner decisions,
+out-of-scope work and repeated failures still escalate. If the job is
+already parked, grant the allowance and resume it through the usual owner
+retry once. A build or review interruption on the same spec keeps unused
+rounds. To renew an invalidated allowance on that spec, run the same
+command from the home terminal. The number includes rounds already spent.
+
+## Run a job in Codex
+
+From the target project on the Factory Mac, install the plugin using the path
+to your SWE Factory checkout.
+
+```bash
+codex plugin marketplace add /path/to/swe-factory
+codex plugin add swe-factory@swe-factory
+```
+
+Open Codex in the target repository, review the SWE Factory hooks in `/hooks`,
+then start a fresh session. The startup hook installs the shared helper, roles
+and policy under `~/.claude` using the existing checksum and conflict checks.
+Codex needs access to the job worktree and `~/.claude/factory`, the configured
+Factory Linear credentials and Linear tools, and the same GitHub access as the
+Claude workflow. For a workspace-write session, `codex --add-dir "$HOME/.claude/factory"`
+adds the shared job folder to the workspace.
+
+```text
+$swe-factory:swe-factory doctor
+$swe-factory:swe-factory status
+$swe-factory:swe-factory GOO-123 --repo nous
+$swe-factory:swe-factory resume <job-id>
+$swe-factory:swe-factory next
+```
+
+Codex runs the spec writer, builder, selected reviewers and approver as
+independent workers. Its thread holds the job lease. The optional cross-model
+review of a Codex build uses a local Claude CLI supporting `--restricted`.
+The `next` command drives one eligible job in the current conversation.
+The recurring Herdr service and post-PR Claude review still run in Claude Code.
+Codex reports missing quota samples through the existing admission rules.
+Owners record new decisions through the issue or the Factory terminal.
+
+Use `codex plugin remove swe-factory@swe-factory` to uninstall the Codex plugin.
+See the [plugin packaging guide](https://developers.openai.com/plugins/build/plugins)
+and [hook trust instructions](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
+
+## Setup
+
+The plugin installs the code. Check the remaining prerequisites with
+`/swe-factory:factory-setup` in Claude Code or `$swe-factory:swe-factory doctor`
+in Codex.
+
+### 1. Linear (required)
+
+Linear is not optional: it is both the factory's **job state** and its
+**knowledge base**.
+
+- **State.** Each job's phase, round, PR, heads, verdicts, decision, hold and
+  lease live in one attachment on the job's Linear issue. Gates fail closed
+  when Linear is unreachable; the factory never works from a stale copy.
+- **Knowledge.** For each job the helper mirrors Linear documents on the
+  issue (`Factory <id> · spec|build|reviews|decision|verify`, and `pr-review`
+  once the PR is reviewed), and the
+  skills post every escalation, owner question and answer as issue comments.
+  That is where you, and the other Mac, read why a job did what it did.
+
+You need:
+
+1. A Linear workspace with a **team** and a **project** for each repo the
+   factory serves (here: team `GOO`, projects `NOUS` and `SWE Factory`; set
+   them in `payload/factory/repos/<name>.json` under `linear`).
+2. The labels `factory-escalated` (a job waits for the owner) and
+   `factory-skip` (the autonomous loop leaves the issue alone).
+3. The **Linear MCP connector** enabled in the host running the job: the skills read
+   issues and post comments through it.
+4. A **Linear personal API key** for the helper, saved as a file under
+   `~/.config/nous-factory/` with mode `600`. `factory doctor` names the file
+   it expects (`key_file`) and checks its mode; it never prints the key. Only
+   the helper reads that file: a hook blocks any other command that names it.
+
+### 2. Tools on `PATH`
+
+| Tool | Used for |
+|---|---|
+| `gh`, logged in (`gh auth login`, then `gh auth setup-git` for this private repo) | branches, draft PRs, CI checks |
+| `uv` | tests, throwaway venvs, pinned lint tools |
+| `gitleaks` | the commit and push gates (the push refuses without it) |
+| `codex` CLI | the cross-model review lens (skipped, and the PR says so, without it) |
+| `herdr` | optional: one terminal session per job and the watchdog |
+
+### 3. `~/.claude/settings.json`
+
+A plugin cannot edit these; add them by hand:
+
+- **statusLine**, which feeds the usage gate:
+  `"statusLine": {"type": "command", "command": "\"bash\" \"$HOME/.claude/factory/bin/statusline-tap\""}`.
+  `statusline-tap` then hands its input to
+  `~/.claude/hooks/caveman-statusline.sh`; without that script the status line
+  is empty. The tap records usage before it calls the display script. Each
+  session's budget reads its own sample. See [Quick start](#quick-start) for
+  starting a job from a session without a reading.
+- **Allow rules** in `permissions.allow`:
+  `Bash(~/.claude/factory/bin/factory:*)`,
+  `Bash(~/.claude/factory/bin/factory-bisect:*)`,
+  `Bash(~/.claude/factory/bin/factory-related-tests:*)`.
+- **No duplicate hooks**: remove any factory hook entries from a hand
+  install; the plugin's `hooks/hooks.json` carries them now.
+
+### 4. Check it
+
+```bash
+~/.claude/factory/bin/factory doctor
+```
+
+It checks the host, the Linear key file and its mode, a Linear ping, the
+verifier's tools, owner answers from chat and the parallel mode. It does not
+check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
+`/swe-factory:factory-setup` covers those.
+
+### 5. Watchdog (optional)
+
+`factory-up`, run from launchd
+(`~/Library/LaunchAgents/local.swe-factory.up.plist`), keeps the autonomous
+loops alive in herdr and closes the sessions of finished jobs. Check it with
+`launchctl list | grep swe-factory`.
+
+## Install details
 
 This repo is a Claude Code plugin and its own marketplace (private: run
 `gh auth setup-git` first).
@@ -35,24 +228,42 @@ claude plugin marketplace add goodwiins/swe-factory
 claude plugin install swe-factory@swe-factory
 ```
 
-Or in one step: `/plugin install swe-factory --marketplace goodwiins/swe-factory`.
-
 The factory's guards, allow rules and docs name fixed paths under `~/.claude`,
 so the plugin does not run code from its versioned cache folder. Its
 SessionStart hook (`scripts/factory-sync`) installs `payload/` at the live
 paths, as `payload.lock.json` lists them, and never overwrites a file that
-differs from what it last installed (it reports a conflict instead). The
-plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
+differs from what it last installed or from what any release shipped (it
+reports a conflict instead). The guards and gates are the exception: one that
+differs or was swapped for a link is put back (old content backed up). In
+your own terminal, `factory-sync --reinstall` backs up and replaces every
+file the plugin ships; it is also the rollback (see [CUTOVER.md](CUTOVER.md)).
+The plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 `/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
 (check the install). A Mac that ran the hand install moves over with
 [CUTOVER.md](CUTOVER.md).
 
-Releasing: change files, bump `version` in `.claude-plugin/plugin.json`, run
-`python3 scripts/build-plugin` (regenerates `payload.lock.json` and
-`hooks/hooks.json`), merge, tag `v<version>`.
+Updating an installed copy:
 
-Until the cutover, the live copy under `~/.claude` is what runs and
-`export.py` copies it here; after it, this repo is the source of truth.
+```bash
+claude plugin marketplace update swe-factory
+claude plugin update swe-factory@swe-factory
+```
+
+The new payload is installed when the next session starts.
+
+## Releasing
+
+1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. CI
+   (`version-bump`) fails a PR that changes what the plugin ships without a
+   new version. Two open PRs cannot share one version: the one merged second
+   takes the next.
+2. Run `python3 scripts/build-plugin` (regenerates `payload.lock.json` and
+   `hooks/hooks.json`); `--check` must pass.
+3. Merge, then tag `v<version>` on `main` and create a GitHub release.
+
+This repo is the source of truth: a change reaches `~/.claude` only through a
+plugin release (the cutover retired `export.py`, which copied the live files
+here).
 
 ## Layout
 
@@ -64,7 +275,7 @@ Until the cutover, the live copy under `~/.claude` is what runs and
 | `skills/` | | the plugin's own skills: `factory-ui`, `factory-setup` |
 | `ui/` | `~/.claude/factory/ui/` | the local read-only web UI |
 | `tests/plugin/` | | tests for the sync and the build |
-| `payload/factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `statusline-tap`, `sheets.py` |
+| `payload/factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `factory-job-session` (one herdr session per job), `statusline-tap`, `sheets.py` |
 | `payload/factory/lib/` | `~/.claude/factory/lib/` | verifier support: pytest plugin, import check, Node network guard, Playwright templates |
 | `payload/factory/tests/` | `~/.claude/factory/tests/` | the test suite and its fixtures |
 | `payload/factory/policy.md`, `payload/factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |
@@ -72,9 +283,9 @@ Until the cutover, the live copy under `~/.claude` is what runs and
 | `payload/agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
 | `payload/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` | `swe-factory`, `swe-review`, `nous-merge-loop` |
 | `payload/settings/factory-hooks.json` | `~/.claude/settings.json` | only the factory hook entries and the `statusLine` |
-| `MANIFEST.tsv` | | every exported file and every excluded path, with the reason |
-| `export.py` | | the export and drift check |
+| `MANIFEST.tsv` | | every payload file and every excluded path, with the reason |
 | `run-tests.sh` | | runs the suite from this checkout |
+| `docs/assets/` | | README images |
 
 `payload/` mirrors `~/.claude`. The tests find `agents/`, `skills/` and
 `factory/lib` relative to `factory/bin`, so the layout inside `payload/` must
@@ -83,10 +294,10 @@ agents would load as `swe-factory:factory-*` twins of the installed ones.
 
 ### Skills also live in claude-shared
 
-Until the cutover, `swe-factory` and `swe-review` are canonical in the
-separate `claude-shared` repo (`~/.claude/skills/<name>` points there) and
-the copies here are snapshots taken by `export.py`. The cutover removes those
-links; from then on the copies in `payload/skills/` are canonical.
+Before the cutover, `swe-factory` and `swe-review` were canonical in the
+separate `claude-shared` repo (`~/.claude/skills/<name>` pointed there). The
+cutover removes those links; from then on the copies in `payload/skills/` are
+canonical.
 
 ### Runtime state is never committed
 
@@ -94,71 +305,73 @@ Job folders, verify records, usage files, venvs, caches, canaries, review
 digests, owner answers, backups and the mode files (`verify.mode`, ...) stay in
 `~/.claude/factory` only. `MANIFEST.tsv` lists them as `exclude` rows, and
 `.gitignore` ignores them in case one is copied here by hand. Secrets are never
-read: the Linear key under `~/.config/nous-factory/` is outside the export roots,
-and `export.py` refuses any source outside `~/.claude` and `~/claude-shared`
-(sources with `..` are refused, and symlinks are resolved before the check).
+shipped: the Linear key under `~/.config/nous-factory/` is outside the
+payload, and the sync refuses any destination outside `~/.claude/factory`,
+`~/.claude/agents` and `~/.claude/skills`.
 
-## Export
+## MANIFEST.tsv
 
-```bash
-/usr/bin/python3 export.py           # copy live files into the repo
-/usr/bin/python3 export.py --check   # change nothing; exit 1 on drift
-```
+Every file git tracks under `payload/factory/`, `payload/agents/`,
+`payload/skills/` and `payload/docs/` has one row: `scripts/build-plugin`
+(and its `--check`) fails on a file without one, since it would never be
+installed. Columns: `source` (the live path, starting with `~/`),
+`repo_path` (under `payload/`), `action`, `reason`. The actions:
 
-`export.py` reads `MANIFEST.tsv` and copies each listed file from the live
-install. Python 3.9 standard library only. It only reads the live folders.
-
-- `copy` rows are byte-for-byte copies: code, tests, fixtures, schemas.
-- `redact` rows are code files copied with the `REDACT` rules in `export.py`
-  applied. Four live test files hold personal data: a real session id used as
-  scan-test input, two scratch-folder defaults for the live tests, and a
-  hardcoded checkout path. Each rule rewrites one of these into a synthetic
-  value or an environment lookup. A rule that stops matching fails the export.
-  Once the live file is fixed, switch its row back to `copy`.
-- `scrub` rows (docs, agents, skills) are text copies. The home folder becomes
-  `~` and a session scratch folder becomes `<scratch>`.
-- The `hooks` row writes `settings/factory-hooks.json`. It keeps each hook group
-  whose command runs a file in `~/.claude/factory/bin/`, plus the `statusLine`.
-  The home folder becomes `$HOME`. No other key of `settings.json` is read
-  into it.
-- File modes follow the live file.
-- Before anything is written, every exported file is checked for the home
-  path, the account name, a session scratch path and real session ids. A hit
-  stops the export with exit 2. The message names the file and line, never
-  the value.
-- A file under `factory/`, `docs/`, `agents/`, `skills/` or `settings/` that the
-  manifest no longer lists is moved to `.export-trash/<timestamp>/`. That folder
-  is ignored by git. Nothing is deleted.
-
-`--check` reports four kinds of drift and exits 1 when any is found:
-
-- changed content or mode
-- repo files the manifest does not list
-- missing live sources
-- live factory files with no manifest row
-
-To fix the last one, add a `copy` or `exclude` row. The check scans
-`~/.claude/factory/{bin,lib,tests}`, the top level of `~/.claude/factory` and
-`~/.claude/agents/factory-*.md`.
-
-A typical update:
-
-```bash
-/usr/bin/python3 export.py --check || /usr/bin/python3 export.py
-git diff --stat && git add -A && git commit -m "Sync from live"
-```
+- `copy`, `redact`, `scrub`: installed at the live path. `redact` and `scrub`
+  rows were copied from the live install with personal data rewritten
+  (synthetic session ids, `~` for the home folder); the repo copy is now the
+  source.
+- `hooks`: `payload/settings/factory-hooks.json`, the factory hook entries
+  and the `statusLine` for a hand install. The plugin's `hooks/hooks.json` is
+  generated from it.
+- `exclude`: never shipped; the row records why (state, job data, backups).
 
 ## Install the hooks by hand (without the plugin)
 
 Prefer the plugin: its `hooks/hooks.json` is these entries. By hand, merge
 `payload/settings/factory-hooks.json` into `~/.claude/settings.json` after
 `payload/factory/` is at `~/.claude/factory/`: the linear-guard,
-related-tests and edit-check hooks exit 0 when their script is missing. The
+related-tests and edit-check hooks exit 0 when their script is missing (the
+plugin's generated hooks fail closed instead, where each applies). The
 live `settings.json` also has permission and auto-mode allow rules for the
 factory, such as `Bash(~/.claude/factory/bin/factory:*)`; they are not part
 of this extract (see `skills/factory-setup`).
 
+## Agent eval
+
+The eval runs the checked-in spec writer, builder, code reviewer, approver, and
+autonomous picker prompts on snapshots. Each case scores the output using
+deterministic checks. Four cases are adapted from Claude Code sessions and their
+job artifacts. They cover CLI help creating a job, lost chat answers, rework
+outside the spec's file scope, and cross-model review dissent at the round cap.
+
+Run it from the repo root with Python 3.11+ and a signed-in Claude Code CLI
+that supports `--safe-mode`. Each case starts a fresh session with tools
+disabled and a $0.25 API budget cap. The default model is Sonnet.
+
+```bash
+python3 evals/run.py
+python3 evals/run.py --case review-ranking-regression --model sonnet
+python3 evals/run.py --json > /tmp/factory-eval.json
+python3 evals/run.py --replay /tmp/factory-eval.json
+```
+
+The JSON report includes each case's origin, artifact, check results, and the
+model, cost and duration reported by Claude Code. Replay scores the saved
+artifacts locally with Python. The runner exits 0 when every case passes, 1 when
+a graded check fails, and 2 when a case could not be run or replayed.
+
+To add a session example, put a sanitized snapshot of the request, files, and
+observed checks in `evals/cases/`. Add its origin and expected outcome to
+`evals/cases.json`.
+
+Run `python3 -m unittest discover -s evals` to check the graders offline.
+
 ## Tests
+
+The development checkout disables SWE Factory in both Claude Code and Codex.
+Work directly in the repository and use Linear for codebase notes and reports.
+See [the development instructions](AGENTS.md).
 
 ```bash
 ./run-tests.sh                 # whole suite, about 10 minutes
@@ -177,7 +390,8 @@ points the helper at the real `~/.claude/factory`.
 
 1. Copies `payload/factory/`, `payload/agents/` and `payload/skills/` into a
    fresh temp folder laid out as `~/.claude`.
-2. Writes `payload/settings/factory-hooks.json` there as `settings.json`.
+2. Stages `payload/settings/factory-hooks.json` as `settings.json` and copies
+   the public factory setup guide for the permission-rule checks.
 3. Adds an empty git repo as `development/RAG_system`.
 4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
    in the copy.
@@ -192,18 +406,3 @@ Live tests (real sandbox, worktrees, processes) are skipped unless
 clone the frontend from `FACTORY_FRONTEND_SRC`, default
 `~/development/RAG_system`. `run-tests.sh` points `HOME` at a temp folder, so
 set `FACTORY_FRONTEND_SRC` to your real checkout for those tests.
-
-Known failures in a repo run:
-
-- `test_verify_r31.py` and `test_verify_min.py` fail to collect. They need
-  `tests/fixtures/verify/draft-a6-goo715-r3.md`, which is real job output and
-  is not exported (see `MANIFEST.tsv`).
-- Three `test_hooks.py::test_settings_*` tests read the full live
-  `settings.json` (other hooks, `permissions.allow`, `autoMode`). The extract
-  does not have those keys.
-- Two tests need a short `TMPDIR` outside the home folder:
-  `test_verify_lib.py::test_plugin_blocks_connect_..._unix_and_lookup`
-  (AF_UNIX path limit) and
-  `test_verify_s2.py::test_verify_env_creates_only_the_base_worktree_with_a_neutral_name`
-  (asserts the verify folder path is under 200 characters). The default macOS
-  `TMPDIR` works.

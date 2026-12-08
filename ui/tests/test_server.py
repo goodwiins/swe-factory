@@ -6,9 +6,10 @@ import socket
 import threading
 
 import pytest
-from conftest import ALL_ROUTES, Factory, Running, raw_request, start
+from conftest import ALL_ROUTES, CONSTANTS, Factory, Running, raw_request, start
 from factory_ui import __main__ as cli
 from factory_ui import config, server
+from factory_ui.readers import constants
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -57,6 +58,41 @@ def test_wrong_host_answers_403(running: Running) -> None:
     assert running.get("/", host=f"localhost:{running.port}").status == 200
 
 
+def test_cross_site_requests_answer_403(running: Running) -> None:
+    """Any page in the owner's browser can send a GET here (a link, an img, a
+    fetch): when the browser's Sec-Fetch-Site or Origin names another site,
+    the server refuses it before any route runs, so it starts no helper and
+    no gh."""
+    port = running.port
+    refused = [
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": f"http://127.0.0.1:{port + 1}"},
+        # The Host is 127.0.0.1: localhost is another origin.
+        {"Origin": f"http://localhost:{port}"},
+    ]
+    for headers in refused:
+        for path in ("/api/jobs?refresh=1", "/api/health?refresh=1", "/api/budget", "/"):
+            for method in ("GET", "HEAD"):
+                res = running.get(path, method=method, headers=headers)
+                assert res.status == 403, (headers, path, method)
+                _check_headers(res.header_list)
+    assert running.factory.calls() == []
+    allowed = [
+        {},
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Site": "none"},
+        {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"},
+    ]
+    for headers in allowed:
+        assert running.get("/api/parallel", headers=headers).status == 200, headers
+    own = {"Origin": f"http://localhost:{port}", "Sec-Fetch-Site": "same-origin"}
+    assert running.get("/", host=f"localhost:{port}", headers=own).status == 200
+
+
 def test_default_port_and_bind_address(factory: Factory) -> None:
     assert config.DEFAULT_PORT == 9417
     assert config.HOST == "127.0.0.1"
@@ -78,10 +114,45 @@ def test_refused_ports_exit_2(
 
 
 def test_port_rules() -> None:
+    rules = constants.read(CONSTANTS)
     for p in (3005, 8010, 4100, 4899, 6379, 54321, 1023, 49152, 9000, 11434):
-        assert config.port_refusal(p)
+        assert config.port_refusal(p, rules)
     for p in (9417, 4900, 1024, 49151, 5000):
-        assert config.port_refusal(p) is None
+        assert config.port_refusal(p, rules) is None
+
+
+def test_port_rules_are_the_helpers() -> None:
+    """GOO-886: the job, verify and service ports are what F --read-only
+    constants prints; the UI keeps no copy."""
+    rules = constants.read({**CONSTANTS, "job_ports": [5000, 5001], "verify_deny_ports": [9500]})
+    assert config.port_refusal(5001, rules) == "port 5000-5001 belongs to factory jobs"
+    assert config.port_refusal(4800, rules) == "port 4700-4899 belongs to verify runs"
+    assert "local service" in (config.port_refusal(9500, rules) or "")
+    assert config.port_refusal(5432, rules) is None
+    assert config.port_refusal(4100, rules) is None
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        # A helper older than `constants`: --read-only refuses the command.
+        {"out": {}, "stderr": "factory: read-only: constants changes state\n", "exit": 2},
+        {"raw": "not json", "exit": 0},
+        {"out": {**CONSTANTS, "verify_deny_ports": "5432"}, "exit": 0},
+    ],
+)
+def test_without_the_helpers_port_rules_only_the_default_port(
+    spec: dict, factory: Factory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert config.port_refusal(config.DEFAULT_PORT, None) is None
+    assert config.port_refusal(80, None) == "port must be between 1024 and 49151"
+    factory.set_control("constants", **spec)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--port", "9420"], root=factory.root)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "factory-ui: no port rules from F --read-only constants (" in err
+    assert "port 9420 refused: the helper's port rules could not be read: only the default port 9417" in err
 
 
 def test_busy_port_exits_nonzero_without_trying_another(
@@ -99,7 +170,7 @@ def test_busy_port_exits_nonzero_without_trying_another(
         return real(root, p, **kw)  # type: ignore[arg-type]
 
     monkeypatch.setattr(server, "make_server", spy)
-    monkeypatch.setattr(config, "port_refusal", lambda p: None)
+    monkeypatch.setattr(config, "port_refusal", lambda p, rules: None)
     try:
         with pytest.raises(SystemExit) as exc:
             cli.main(["--port", str(port)], root=factory.root)

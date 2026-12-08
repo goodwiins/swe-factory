@@ -4,6 +4,7 @@
   "use strict";
 
   const FILE_REFRESH_MS = 15000;
+  const PENDING_RETRY_MS = 2000;
   const FILE_VIEWS = ["jobs", "job", "verifier", "parallel"];
 
   // ------------------------------------------------------------ helpers --
@@ -79,7 +80,7 @@
     return h(
       "table",
       null,
-      h("thead", null, h("tr", null, headers.map((x) => h("th", null, x)))),
+      h("thead", null, h("tr", null, headers.map((x) => (x && x.tagName === "TH" ? x : h("th", null, x))))),
       h(
         "tbody",
         null,
@@ -111,12 +112,21 @@
         class: "asof",
         title: "read at " + fmtTime(cmd.as_of) + "; next refresh possible at " + fmtTime(cmd.next_refresh_at),
       },
-      "updated " + fmtAge(now - cmd.as_of) + " ago · refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now"),
+      "updated " + fmtAge(now - cmd.as_of) + " ago · " +
+        (cmd.running ? "refreshing now" : "refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now")),
     );
+  }
+
+  // The server's first run of a command is still going: no answer yet.
+  function isLoading(cmd) {
+    return Boolean(cmd) && cmd.status === "loading";
   }
 
   function commandStatus(cmd) {
     if (cmd.status === "answer") return null;
+    if (isLoading(cmd)) {
+      return h("p", { class: "note loading" }, "Reading… this page fills in when the answer arrives.");
+    }
     return h(
       "p",
       { class: "error" },
@@ -152,12 +162,67 @@
     return r.pr ? extLink(r.pr_url, "#" + r.pr) : "-";
   }
 
+  // A PR's GitHub checks in a few characters: the worst state first.
+  const CI_LOOK = {
+    fail: ["v-changes", "✗", "failing"],
+    pending: ["v-inconclusive", "●", "running"],
+    pass: ["v-pass", "✓", "passed"],
+    unavailable: ["v-muted", "?", "checks unavailable"],
+    none: ["v-muted", "–", "no checks"],
+  };
+
+  function ciCounts(c) {
+    const n = c.counts || {};
+    return ["fail", "pending", "pass", "skipped"]
+      .filter((k) => n[k])
+      .map((k) => n[k] + " " + (k === "fail" ? "failing" : k === "pending" ? "running" : k === "pass" ? "passed" : "skipped"))
+      .join(", ");
+  }
+
+  function ciBadge(r) {
+    const c = r.checks;
+    if (!c || !Object.hasOwn(CI_LOOK, c.state)) return null;
+    const [cls, mark, word] = CI_LOOK[c.state];
+    const n = (c.counts || {})[c.state];
+    const failing = (c.checks || []).filter((x) => x.state === "fail").map((x) => x.name);
+    const tip = "GitHub checks: " + (ciCounts(c) || word) + (failing.length ? "\nFailing: " + failing.join(", ") : "");
+    const label = mark + " " + (n == null || c.state === "pass" || c.state === "none" ? word : n + " " + word);
+    const url = typeof r.pr_url === "string" ? r.pr_url + "/checks" : null;
+    return h("span", { class: "ci " + cls, title: tip }, extLink(url, label));
+  }
+
+  function prCell(r) {
+    const b = r.pr ? ciBadge(r) : null;
+    return b ? h("div", null, prLink(r), h("div", null, b)) : prLink(r);
+  }
+
+  // The job page's list of checks, worst first, each linked to its run.
+  function checksBlock(r) {
+    const c = r.checks;
+    if (!c || !(c.checks || []).length) return null;
+    return h(
+      "details",
+      { class: "fold checks", open: c.state === "fail" },
+      h("summary", null, "GitHub checks: " + ciCounts(c) + (c.head ? " (head " + c.head + ")" : "")),
+      table(
+        ["State", "Workflow", "Check"],
+        c.checks.map((x) => [
+          h("span", { class: "badge " + CI_LOOK[x.state === "skipped" ? "none" : x.state][0] }, x.state),
+          dash(x.workflow),
+          extLink(x.url, x.name),
+        ]),
+      ),
+      c.more ? h("p", { class: "note" }, "+" + c.more + " more on GitHub") : null,
+    );
+  }
+
   function linearLink(r) {
     return r.linear ? extLink(r.linear_url, String(r.linear)) : "-";
   }
 
   // Why a session has no Remote Control link: [short reason, tooltip].
   const NO_LINK = {
+    codex: ["Codex thread", "This job ran in a Codex thread."],
     ended: [
       "no link: not running here",
       "This session is not running on this Mac and its transcript here names no Remote Control id. " +
@@ -208,7 +273,19 @@
     return r.lease_state + (cached ? " (cache: " + cached + ")" : "");
   }
 
-  function jobCell(r, isLive) {
+  // The repo a job builds in. F list prints no repo, so a job with no
+  // cache on this Mac has an unknown one.
+  const UNKNOWN_REPO = "unknown";
+  function repoKey(r) {
+    return r.repo || UNKNOWN_REPO;
+  }
+
+  function repoTag(r) {
+    if (r.repo) return h("span", { class: "repo", title: "Repo: " + r.repo }, r.repo);
+    return h("span", { class: "repo v-muted", title: "F list names no repo and this Mac has no cache of this job" }, "repo ?");
+  }
+
+  function jobCell(r, isLive, multiRepo) {
     const link = r.group === "live-only" && !r.on_disk ? r.id : h("a", { href: "#/jobs/" + r.id }, r.id);
     let note = r.title || "";
     if (r.group === "live-only") {
@@ -217,24 +294,44 @@
     return h(
       "div",
       null,
+      multiRepo ? [repoTag(r), " "] : null,
       link,
       h("div", { class: "title" }, note),
       isLive && r.live === false ? h("span", { class: "badge v-muted" }, "cache only") : null,
     );
   }
 
+  // Repos whose PR checks could not be read, in one line each.
+  function checksNote(status) {
+    const bad = Object.entries(status || {}).filter(([, c]) => c && c.status !== "answer");
+    if (!bad.length) return null;
+    return bad.map(([slug, c]) =>
+      isLoading(c)
+        ? h("p", { class: "note loading" }, "PR checks for " + slug + ": reading from GitHub…")
+        : h("p", { class: "note" }, "PR checks for " + slug + " not shown: " + (c.error || c.status || "no answer")),
+    );
+  }
+
   function jobsSource(data) {
     const cmd = data.command || {};
+    if (data.source !== "live" && isLoading(cmd)) {
+      return h(
+        "p",
+        { class: "banner" },
+        "This list is this Mac's cache (job.json) while the live list is read from Linear " +
+          "(F --read-only list --json); it fills in when the answer arrives.",
+      );
+    }
     if (data.source === "live") {
       return [
         h(
           "p",
           { class: "banner" },
-          "Live from Linear (F --read-only list), read at most once a minute. " +
+          "Live from Linear (F --read-only list --json), read at most once a minute. " +
             "Title, age, Linear id and cache age come from this Mac's cache (job.json).",
         ),
         data.skipped
-          ? h("p", { class: "note" }, data.skipped + " line(s) of F list not shown: an unexpected shape or a repeated job id")
+          ? h("p", { class: "note" }, data.skipped + " job(s) of F list not shown: an unexpected shape or a repeated job id")
           : null,
       ];
     }
@@ -249,7 +346,7 @@
       h(
         "p",
         { class: "error" },
-        "F --read-only list: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
+        "F --read-only list --json: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
         cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
       ),
     ];
@@ -281,27 +378,92 @@
 
   function matches(r, query) {
     if (!query) return true;
-    const hay = [r.id, r.title, r.linear, r.pr ? "#" + r.pr : "", r.phase, r.home, r.kind, r.hold]
+    const hay = [r.id, r.repo, r.title, r.linear, r.pr ? "#" + r.pr : "", r.phase, r.home, r.kind, r.hold]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
     return hay.includes(query.toLowerCase());
   }
 
-  function jobsTable(rows, isLive) {
+  // Sortable columns: [label, sort key]. Ages sort youngest first, the
+  // rest ascending; a click on the sorted column turns it round.
+  const JOB_COLUMNS = [
+    ["Job", "id"],
+    ["Phase", "phase"],
+    ["Round", "round"],
+    ["PR", "pr"],
+    ["Home", "home"],
+    ["Age", "age_s"],
+    ["Linear", "linear"],
+    ["Lease", "lease"],
+    ["Cache age", "cache_age_s"],
+  ];
+  const DEFAULT_SORT = { key: "id", dir: "desc" };
+
+  function sortValue(r, key) {
+    if (key === "linear") {
+      const m = /-([0-9]+)$/.exec(r.linear || "");
+      return m ? Number(m[1]) : null;
+    }
+    if (key === "phase") return r.phase ? r.phase + " " + (r.kind || "") : null;
+    if (key === "lease") return r.lease_state || (r.lease && r.lease.host) || null;
+    const v = r[key];
+    return v === undefined || v === "" ? null : v;
+  }
+
+  // Rows in the chosen order; empty values always last, ties by id,
+  // newest first.
+  function sortRows(rows, sort) {
+    const { key, dir } = sort;
+    const sign = dir === "desc" ? -1 : 1;
+    const byId = (a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+    return rows.slice().sort((a, b) => {
+      const x = sortValue(a, key);
+      const y = sortValue(b, key);
+      if (x === null || y === null) return x === y ? byId(a, b) : x === null ? 1 : -1;
+      const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      return c ? sign * c : byId(a, b);
+    });
+  }
+
+  function sortHeader(label, key, sort, actions) {
+    const on = sort.key === key;
+    const b = h(
+      "button",
+      { type: "button", class: "sort", title: "Sort by " + label.toLowerCase() },
+      label,
+      h("span", { class: "arrow", "aria-hidden": "true" }, on ? (sort.dir === "asc" ? " ▲" : " ▼") : ""),
+    );
+    if (actions && actions.sort) b.addEventListener("click", () => actions.sort(key));
+    const th = h("th", { "aria-sort": on ? (sort.dir === "asc" ? "ascending" : "descending") : null }, b);
+    return th;
+  }
+
+  function jobsTable(rows, isLive, multiRepo, sort, actions) {
+    sort = sort || DEFAULT_SORT;
+    const heads = JOB_COLUMNS.map(([label, key]) =>
+      sortHeader(key === "lease" && !isLive ? "Lease (from cache)" : label, key, sort, actions),
+    );
     return table(
-      ["Job", "Phase", "Round", "PR", "Home", "Age", "Linear", isLive ? "Lease" : "Lease (from cache)", "Cache age"],
+      heads,
       rows.map((r) => [
-        jobCell(r, isLive),
+        jobCell(r, isLive, multiRepo),
         h(
           "div",
           null,
           badge(r.phase),
           r.phase === "escalated" && r.kind ? " " + r.kind : null,
           r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+          (r.waits_on || []).length
+            ? h(
+                "div",
+                { class: "hold" },
+                "waits on " + r.waits_on.map((w) => w.job + (w.kind ? " (" + w.kind + ")" : "")).join(", "),
+              )
+            : null,
         ),
         dash(r.round) + "/" + dash(r.max_rounds),
-        prLink(r),
+        prCell(r),
         dash(r.home),
         fmtAge(r.age_s),
         linearLink(r),
@@ -332,10 +494,10 @@
     return c ? c[0] : "other";
   }
 
-  function jobCard(r, isLive) {
+  function jobCard(r, isLive, multiRepo) {
     const onDisk = !(r.group === "live-only" && !r.on_disk);
     const title = r.title || (r.group === "live-only" ? "not on this Mac" : r.id);
-    const meta = [r.linear ? String(r.linear) : null, r.home, r.age_s !== null && r.age_s !== undefined ? fmtAge(r.age_s) : null]
+    const meta = [multiRepo ? r.repo || "repo unknown" : null, r.linear ? String(r.linear) : null, r.home, r.age_s !== null && r.age_s !== undefined ? fmtAge(r.age_s) : null]
       .filter(Boolean)
       .join(" · ");
     const sessions = (r.sessions || []).filter((s) => typeof s.url === "string" && s.url.startsWith("https://"));
@@ -360,7 +522,7 @@
       h(
         "div",
         { class: "card-foot" },
-        r.pr ? extLink(r.pr_url, "PR #" + r.pr) : h("span", { class: "v-muted" }, "no PR"),
+        r.pr ? h("span", { class: "card-pr" }, extLink(r.pr_url, "PR #" + r.pr), ciBadge(r)) : h("span", { class: "v-muted" }, "no PR"),
         r.linear ? linearLink(r) : null,
       ),
     );
@@ -391,7 +553,7 @@
     );
   }
 
-  function jobsBoard(rows, isLive, ui, actions) {
+  function jobsBoard(rows, isLive, multiRepo, ui, actions) {
     const cols = {};
     for (const [k] of COLUMNS) cols[k] = [];
     cols.other = [];
@@ -422,7 +584,7 @@
           "section",
           { class: "col" + (folded ? " col-folded" : ""), "data-phase": k, role: "listitem", "aria-label": folded && !list.length ? label + ", empty" : label },
           head,
-          folded ? null : h("div", { class: "col-cards" }, list.map((r) => jobCard(r, isLive))),
+          folded ? null : h("div", { class: "col-cards" }, list.map((r) => jobCard(r, isLive, multiRepo))),
         );
       }),
     );
@@ -437,7 +599,39 @@
     return h("div", { class: "layout", role: "group", "aria-label": "Layout" }, btn("list", "List"), btn("board", "Board"));
   }
 
-  function jobsFilterBar(ui, counts, total, actions) {
+  // A repo picker, only when the jobs span more than one repo.
+  function repoPicker(ui, repoCounts, actions) {
+    const keys = Object.keys(repoCounts).sort((a, b) => (a === UNKNOWN_REPO) - (b === UNKNOWN_REPO) || a.localeCompare(b));
+    const total = keys.reduce((n, k) => n + repoCounts[k], 0);
+    const opt = (value, label, n) =>
+      h("option", { value: value, selected: ui.repo === value ? "selected" : null }, label + " (" + n + ")");
+    const select = h(
+      "select",
+      { id: "job-repo", "aria-label": "Repo", title: "Show the jobs of one repo" },
+      opt("all", "All repos", total),
+      keys.map((k) => opt(k, k === UNKNOWN_REPO ? "repo unknown" : k, repoCounts[k])),
+    );
+    if (actions.repo) select.addEventListener("change", () => actions.repo(select.value));
+    return select;
+  }
+
+  // A phase picker: the phases the listed jobs are in, with counts.
+  function phasePicker(ui, phaseCounts, actions) {
+    const keys = Object.keys(phaseCounts).sort();
+    const total = keys.reduce((n, k) => n + phaseCounts[k], 0);
+    const opt = (value, label, n) =>
+      h("option", { value: value, selected: ui.phase === value ? "selected" : null }, label + " (" + n + ")");
+    const select = h(
+      "select",
+      { id: "job-phase", "aria-label": "Phase", title: "Show the jobs in one phase" },
+      opt("all", "All phases", total),
+      keys.map((k) => opt(k, k, phaseCounts[k])),
+    );
+    if (actions.phase) select.addEventListener("change", () => actions.phase(select.value));
+    return select;
+  }
+
+  function jobsFilterBar(ui, counts, total, actions, repoCounts, phaseCounts) {
     const chip = (key, label, n) => {
       const b = h(
         "button",
@@ -454,7 +648,7 @@
       id: "job-search",
       value: ui.query,
       placeholder: "Search jobs (press /)",
-      title: "Matches id, title, Linear id, #PR, phase, home and hold",
+      title: "Matches id, repo, title, Linear id, #PR, phase, home and hold",
       "aria-label": "Search jobs",
       autocomplete: "off",
       spellcheck: "false",
@@ -472,6 +666,8 @@
       "div",
       { class: "filters", role: "group", "aria-label": "Filter jobs" },
       layoutToggle(ui, actions),
+      repoCounts ? repoPicker(ui, repoCounts, actions) : null,
+      phaseCounts ? phasePicker(ui, phaseCounts, actions) : null,
       chip("all", "All", total),
       BUCKETS.map(([k, label]) => chip(k, label, counts[k])),
       search,
@@ -482,14 +678,33 @@
     const rows = data.rows || [];
     const isLive = data.source === "live";
     const actions = data.actions || {};
-    const ui = { filter: "all", query: "", doneOpen: false, layout: "list", unfolded: [], ...(data.ui || {}) };
+    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", unfolded: [], ...(data.ui || {}) };
     const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
     const cmd = data.command || {};
 
-    // Newest first: a job id starts with its date.
-    const found = all.filter((r) => matches(r, ui.query)).sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    // Jobs per repo, before search, so the picker's counts stay put while
+    // the user types. One known repo: no picker and no repo tags (jobs
+    // with an unknown repo alone do not make a second one).
+    const repoCounts = {};
+    for (const r of all) repoCounts[repoKey(r)] = (repoCounts[repoKey(r)] || 0) + 1;
+    const multiRepo = Object.keys(repoCounts).filter((k) => k !== UNKNOWN_REPO).length > 1;
+    // A repo picked earlier that has no jobs now shows all.
+    const repo = multiRepo && Object.hasOwn(repoCounts, ui.repo) ? ui.repo : "all";
+    const inRepo = (r) => repo === "all" || repoKey(r) === repo;
+
+    // Phases of the jobs in the picked repo, before search.
+    const phaseCounts = {};
+    for (const r of all) if (inRepo(r) && r.phase) phaseCounts[r.phase] = (phaseCounts[r.phase] || 0) + 1;
+    const phase = Object.hasOwn(phaseCounts, ui.phase) ? ui.phase : "all";
+    const sort = JOB_COLUMNS.some(([, k]) => k === (ui.sort || {}).key) ? ui.sort : DEFAULT_SORT;
+
+    // Newest first by default: a job id starts with its date.
+    const found = sortRows(
+      all.filter((r) => inRepo(r) && (phase === "all" || r.phase === phase) && matches(r, ui.query)),
+      sort,
+    );
     const groups = {};
     for (const [k] of BUCKETS) groups[k] = [];
     for (const r of found) groups[bucketOf(r)].push(r);
@@ -502,28 +717,33 @@
       body = h("p", { class: "empty" }, "No jobs yet.");
     } else if (!visible.length) {
       const label = (BUCKETS.find(([k]) => k === ui.filter) || [])[1];
-      const clear = h("button", { type: "button" }, "Clear filter");
+      const clear = h("button", { type: "button" }, "Clear filters");
       if (actions.clear) clear.addEventListener("click", actions.clear);
+      const where = [
+        label,
+        repo !== "all" ? (repo === UNKNOWN_REPO ? "repo unknown" : repo) : null,
+        phase !== "all" ? "phase " + phase : null,
+      ].filter(Boolean);
       body = h(
         "p",
         { class: "empty" },
-        "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (label ? " in " + label : "") + ". ",
+        "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (where.length ? " in " + where.join(", ") : "") + ". ",
         clear,
       );
     } else if (ui.layout === "board") {
-      body = jobsBoard(visible, isLive, ui, actions);
+      body = jobsBoard(visible, isLive, multiRepo, ui, actions);
     } else if (ui.filter !== "all") {
-      body = jobsTable(visible, isLive);
+      body = jobsTable(visible, isLive, multiRepo, sort, actions);
     } else {
       body = BUCKETS.filter(([k]) => groups[k].length).map(([k, label]) => {
         const heading = h("h2", null, label + " (" + groups[k].length + ")");
-        if (k !== "done") return h("div", { class: "group" }, heading, jobsTable(groups[k], isLive));
+        if (k !== "done") return h("div", { class: "group" }, heading, jobsTable(groups[k], isLive, multiRepo, sort, actions));
         // Finished jobs stay folded unless asked for or searched.
         const d = h(
           "details",
           { class: "done", open: ui.doneOpen || Boolean(ui.query) },
           h("summary", null, heading),
-          jobsTable(groups[k], isLive),
+          jobsTable(groups[k], isLive, multiRepo, sort, actions),
         );
         if (actions.doneOpen) d.addEventListener("toggle", () => actions.doneOpen(d.open));
         return d;
@@ -536,7 +756,8 @@
       h("h1", null, "Jobs"),
       jobsSource(data),
       h("div", { class: "toolbar" }, cmd.as_of ? asOf(cmd) : null, refreshButton(data.actions)),
-      all.length ? jobsFilterBar(ui, counts, found.length, actions) : null,
+      checksNote(data.checks_status),
+      all.length ? jobsFilterBar({ ...ui, repo, phase }, counts, found.length, actions, multiRepo ? repoCounts : null, phaseCounts) : null,
       body,
       noCache.length
         ? [
@@ -593,12 +814,13 @@
     return details;
   }
 
-  // The job's facts in one line: phase, round, PR, Linear, home, ages.
+  // The job's facts in one line: phase, repo, round, PR, Linear, home, ages.
   function jobFacts(r) {
     const items = [
       [badge(r.phase), r.phase === "escalated" && r.kind ? " " + r.kind : null],
+      r.repo ? ["repo ", extLink(r.repo_url, r.repo)] : null,
       "round " + dash(r.round) + " of " + dash(r.max_rounds),
-      r.pr ? ["PR ", prLink(r)] : "no PR",
+      r.pr ? ["PR ", prLink(r), r.checks ? [" ", ciBadge(r)] : null] : "no PR",
       r.linear ? linearLink(r) : null,
       r.home ? "home " + r.home : null,
       r.age_s !== null && r.age_s !== undefined ? "started " + fmtAge(r.age_s) + " ago" : null,
@@ -667,6 +889,7 @@
     const q = (v) => JSON.stringify(String(v));
     const lines = ["Factory job " + d.id];
     if (r.title) lines.push("Title (from Linear): " + q(r.title));
+    if (r.repo) lines.push("Repo profile: " + r.repo + (r.repo_url ? " " + r.repo_url : ""));
     if (r.group === "cached") {
       lines.push(
         "Phase: " + dash(r.phase) + (r.kind ? " (" + r.kind + ")" : "") +
@@ -675,6 +898,11 @@
       );
       if (r.hold) lines.push("Hold (from Linear): " + q(r.hold));
       lines.push("PR: " + (r.pr ? "#" + r.pr + (r.pr_url ? " " + r.pr_url : "") : "none"));
+      if (r.checks) {
+        const failing = (r.checks.checks || []).filter((x) => x.state === "fail");
+        lines.push("GitHub checks: " + (ciCounts(r.checks) || (r.checks.state === "unavailable" ? "unavailable" : "none")));
+        for (const x of failing) lines.push("  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name + (x.url ? " " + x.url : ""));
+      }
       if (r.linear) lines.push("Linear: " + r.linear + (r.linear_url ? " " + r.linear_url : ""));
     } else if (r.group === "unreadable") {
       lines.push("job.json is unreadable on this Mac.");
@@ -761,6 +989,8 @@
       r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
       r.group === "no-cache" ? h("p", { class: "note" }, "not in cache") : null,
       r.group === "cached" ? jobFacts(r) : null,
+      checksNote(d.checks_status),
+      checksBlock(r),
       copyForAgent(d),
       h("h2", null, "Rounds"),
       d.rounds.length ? roundsMatrix(d.rounds) : h("p", { class: "note" }, "no rounds yet"),
@@ -874,24 +1104,45 @@
       h(
         "p",
         { class: "note" },
-        "session " + dash(data.session) + " (newest usage reading when the answer was made)",
+        data.session
+          ? "Answer for session " + data.session + ": the session with the newest usage reading on this Mac " +
+              "when the answer was made. That can be any Claude Code session here, not necessarily the factory loop's."
+          : "No usage reading on this Mac: F budget ran with no session id.",
       ),
-      table(
-        ["Window", "Used", "Resets", "Default limit"],
-        Object.keys(data.limits || {}).map((w) => [w, ...windowCells(windows[w]), data.limits[w] + "%"]),
-      ),
-      h("h2", null, "Readings of the last 6 hours"),
-      (data.readings || []).length
+      data.limits
         ? table(
-            ["Session", "Seen", "five_hour", "five_hour resets", "seven_day", "seven_day resets"],
-            data.readings.map((r) => [
-              r.session,
-              fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
-              ...windowCells(r.windows.five_hour),
-              ...windowCells(r.windows.seven_day),
-            ]),
+            ["Window", "Used", "Resets", "Default limit"],
+            Object.keys(data.limits).map((w) => [w, ...windowCells(windows[w]), data.limits[w] + "%"]),
           )
-        : h("p", { class: "note" }, "no readings"),
+        : null,
+      data.constants_error
+        ? h("p", { class: "error" }, "Default limits or readings not shown: " + data.constants_error)
+        : null,
+      h("h2", null, readingsTitle(data.usage_trust_s)),
+      readingsTable(data),
+    );
+  }
+
+  // The windows, limits and reading ages are the helper's (F --read-only
+  // constants); the server sends them with the answer.
+  function readingsTitle(trust) {
+    if (!trust) return "Readings";
+    const n = trust % 3600 === 0 ? trust / 3600 : Math.round(trust / 60);
+    const unit = trust % 3600 === 0 ? "hour" : "minute";
+    return "Readings of the last " + n + " " + unit + (n === 1 ? "" : "s");
+  }
+
+  function readingsTable(data) {
+    if (!Array.isArray(data.readings)) return null;
+    if (!data.readings.length) return h("p", { class: "note" }, "no readings");
+    const wins = Object.keys(data.limits || {});
+    return table(
+      ["Session", "Seen", ...wins.flatMap((w) => [w, w + " resets"])],
+      data.readings.map((r) => [
+        r.session === data.session ? r.session + " (used for the answer)" : r.session,
+        fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
+        ...wins.flatMap((w) => windowCells((r.windows || {})[w])),
+      ]),
     );
   }
 
@@ -913,7 +1164,9 @@
       refreshButton(data.actions),
       commandStatus(cmd),
       h("h2", null, "Problems"),
-      listOrNone(data.problems),
+      isLoading(cmd)
+        ? h("p", { class: "note" }, "not known yet: F doctor has not answered")
+        : listOrNone(data.problems),
       data.doctor
         ? [
             h("h2", null, "Doctor"),
@@ -1008,7 +1261,7 @@
     job: null,
     seq: 0,
     jobs: null, // the last /api/jobs answer, redrawn on filter and search
-    jobsUi: { filter: "all", query: "", doneOpen: false, layout: "list", unfolded: [] },
+    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", unfolded: [] },
     fieldsOpen: false,
   };
 
@@ -1099,9 +1352,26 @@
         ui.query = q;
         drawJobs();
       },
+      repo(key) {
+        ui.repo = key;
+        drawJobs();
+      },
+      phase(key) {
+        ui.phase = key;
+        drawJobs();
+      },
+      sort(key) {
+        const s = ui.sort || {};
+        // Ids and ages read newest first on the first click.
+        const first = key === "id" ? "desc" : "asc";
+        ui.sort = { key, dir: s.key === key ? (s.dir === "asc" ? "desc" : "asc") : first };
+        drawJobs();
+      },
       clear() {
         ui.filter = "all";
         ui.query = "";
+        ui.repo = "all";
+        ui.phase = "all";
         drawJobs();
       },
       doneOpen(open) {
@@ -1182,6 +1452,19 @@
       });
   }
 
+  // A command the server is still running (a first read, or a refresh
+  // longer than the request's wait): ask again soon for its answer. The
+  // retry is dropped once any other load has started.
+  function pending(data) {
+    const cmds = [data && data.command, ...Object.values((data && data.checks_status) || {})];
+    return cmds.some((c) => c && (isLoading(c) || c.running));
+  }
+
+  function retryIfPending(data, seq) {
+    if (!pending(data)) return;
+    root.setTimeout(() => (seq === state.seq ? load(false) : null), PENDING_RETRY_MS);
+  }
+
   function load(refresh) {
     const route = state.route;
     const seq = ++state.seq;
@@ -1197,6 +1480,7 @@
           if (!res.ok) return showError("no such job: " + route.id);
           ui.detail = res.body;
           drawJob();
+          retryIfPending(res.body, seq);
           return Promise.all([...ui.open].map(loadArtifact));
         })
         .catch(() => {
@@ -1212,6 +1496,7 @@
         const data = res.body;
         const view = Object.hasOwn(views, route.view) ? views[route.view] : null;
         if (typeof view !== "function") return showError("not found");
+        retryIfPending(data, seq);
         if (route.view === "jobs") {
           state.jobs = data;
           return drawJobs();

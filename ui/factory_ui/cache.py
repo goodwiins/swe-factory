@@ -6,10 +6,17 @@ runs of one command at a time. A failure is cached like a result.
 The interval counts from the helper's launch: `produce` calls the
 `launch` callback it is given just before it starts the helper, so slow
 work before the launch (the Budget view's usage scan) cannot use it up.
+
+A run goes on a thread of its own. With the policy's serve_stale a request
+waits for it at most `wait` seconds, then answers with the old result, or
+with status "loading" when there is none yet: a first read never holds a
+request for the command's whole timeout. Every answer says whether a run
+is going (`running`), so the page knows to ask again.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -51,17 +58,27 @@ class CommandCache:
             if self._running:
                 if self._result is not None and self._policy.serve_stale:
                     return self._stamped()
-                while self._running:
-                    self._cond.wait()
+            elif self._result is not None and ((fresh and not refresh) or not may_run):
                 return self._stamped()
-            if self._result is not None and ((fresh and not refresh) or not may_run):
-                return self._stamped()
-            self._running = True
-            self._last_start = now
-            self._next_wall = self._wall() + self._policy.min_interval
-        result: dict[str, Any] = {}
+            else:
+                self._running = True
+                self._last_start = now
+                self._next_wall = self._wall() + self._policy.min_interval
+                threading.Thread(target=self._run, args=(produce,), daemon=True).start()
+            self._cond.wait_for(
+                lambda: not self._running,
+                self._policy.wait if self._policy.serve_stale else None,
+            )
+            if self._result is None:
+                return {"status": "loading", "as_of": None, "next_refresh_at": self._next_wall, "running": True}
+            return self._stamped()
+
+    def _run(self, produce: Callable[[Callable[[], None]], dict[str, Any]]) -> None:
+        result: dict[str, Any] = {"status": "error", "error": "internal error"}
         try:
             result = produce(self._launch)
+        except Exception as e:  # noqa: BLE001 - cached as a failure, like any other
+            sys.stderr.write(f"factory-ui: run: {type(e).__name__}\n")
         finally:
             with self._cond:
                 result["as_of"] = self._wall()
@@ -69,8 +86,6 @@ class CommandCache:
                 self._result_at = self._clock()
                 self._running = False
                 self._cond.notify_all()
-        with self._cond:
-            return self._stamped()
 
     def _launch(self) -> None:
         with self._cond:
@@ -79,4 +94,4 @@ class CommandCache:
 
     def _stamped(self) -> dict[str, Any]:
         assert self._result is not None
-        return {**self._result, "next_refresh_at": self._next_wall}
+        return {**self._result, "next_refresh_at": self._next_wall, "running": self._running}

@@ -34,13 +34,21 @@ Three entry points, one check:
                         (`<tool>==<v> unavailable`) and a BLOCKED build); 1
                         RED/FINDINGS, a test run that
                         timed out or did not start, a git failure (`git diff
-                        failed`, `git failed: <cmd>`, `no merge-base`), or a
+                        failed`, `git failed: <cmd>`, `no merge-base`), a
+                        lanes profile's change with no lane and no unit lane
+                        (`no unit lane: ...`), or a
                         lint tool that failed (any other LINT: SKIPPED note:
                         timed out, did not run, exited <n>, ...);
                         2 usage, a factory-edit-check too old for this script,
                         or any other line 1/2; 3 another run still in
                         progress; 4 cancelled by a signal. `--help` prints the
                         usage.
+  --check-staged <job-id>  the commit gate (`F commit`, from the job's
+                        worktree): --check, always run fresh, and stricter on
+                        line 1: SKIPPED passes only for no changes, docs only
+                        or a deleted frontend source no test imports; any
+                        other (a missing venv / node_modules for mapped
+                        tests) exits 1.
 Every run writes <job folder>/related-tests.running ({"pid", "start",
 "mode"}) at start and removes it (only while it is its own) at the end, on
 every signal path, and through the watchdog after a SIGKILL. Every report
@@ -59,25 +67,39 @@ first user message must be a builder prompt (lines `Job folder:`,
 come from that prompt.
 
 Changed files = base .. working tree (committed + uncommitted + untracked),
-base = MERGE_HEAD during an uncommitted merge (conflict rework), else
-merge-base(origin/develop, HEAD), else job.json base_sha. A git call that
+base = MERGE_HEAD during an uncommitted merge (conflict rework) when the
+job's base ref holds it and HEAD does not, else merge-base(origin/develop,
+HEAD), else job.json base_sha. A git call that
 fails (exit other than 0 or 1, or git did not start) is not an empty answer:
 with no base left it writes `RELATED: SKIPPED git failed: <cmd> (...)`.
 What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
 870 s):
   frontend  <bin>/vitest related <files> --run --passWithNoTests from frontend/
-            (Node 24 first on PATH); <bin> = frontend/node_modules/.bin, else
-            <worktree>/node_modules/.bin (the repo's .npmrc sets pnpm
-            node-linker=hoisted)
+            (Node 24 first on PATH; no --passWithNoTests when a changed file
+            is a test under frontend/src or frontend/app); <bin> =
+            frontend/node_modules/.bin, else <worktree>/node_modules/.bin (the
+            repo's .npmrc sets pnpm node-linker=hoisted)
   frontend-deleted  for a deleted frontend/src or frontend/app source: the
             test files (*.test.*, *.spec.* under those two) with an import
             specifier that ends in its stem (with or without an extension;
             an index file's stem is its folder), <bin>/vitest run <tests>
-            --passWithNoTests; when no test imports it, line 1 says
-            `deleted frontend source(s) not mapped: <paths>`
-  backend   tests mapped from the changed files (see map_backend), run with
+            (the whole suite past MAX_TESTS); when no test imports it, line 1
+            says `deleted frontend source(s) not mapped: <paths>`
+  backend   tests mapped from the changed files (see map_backend: test helper
+            folders, name matches, importers through the backend/src import
+            graph; their common folder past MAX_TESTS), run with
             the job venv: python -P -m pytest -c backend/pytest.ini
-            -m "<CI unit selection>" -q -x from the worktree root
+            -m "<CI unit selection>" -q -x from the worktree root. GREEN needs
+            pytest's own summary line to show a passed test; when the mapped
+            tests pass none (all deselected or skipped) the unit lane
+            (backend/tests) runs instead
+  unit lane a change none of these map that is not docs (docs/**, *.md), a
+            deleted test or a deleted frontend source: backend/tests, or the
+            whole vitest suite for a frontend/ path, instead of a pass.
+            A lanes profile (see job_profile): a change no lane's paths take
+            that is not docs runs the lane named by related_tests.unit_lane;
+            with none named, line 1 is `RELATED: SKIPPED no unit lane: ...`
+            and every gate fails
   scripts   when scripts/ or tests/unit/scripts/*.py changed: the CI step
             python -m pytest tests/unit/scripts/ --confcutdir=tests/unit/scripts
   lint      the backstop for edits the PostToolUse hook never saw (a builder
@@ -142,7 +164,8 @@ GENERATED_PREFIXES = ("frontend/src/types/generated/",)
 # backend/pytest.ini norecursedirs: explicit paths would bypass them.
 SKIP_TEST_DIRS = {"templates", "standalone", "performance", "scaffolding", "__pycache__"}
 PYTEST_MARK = "unit or not (integration or e2e or slow)"  # CI unit lane
-MAX_TESTS = 40
+MAX_TESTS = 40  # test files passed one by one; past it their common folder runs
+TESTS_DIR = "backend/tests"  # the unit lane: every test pytest collects there with PYTEST_MARK
 MAX_BLOCKS = 3  # per builder agent id and job round
 MAX_ROUND_BLOCKS = 6  # per job round, whatever the agent id
 TAIL = 40
@@ -276,9 +299,9 @@ PROCS = None  # factory-edit-check's Procs for this job, set in main()
 # Procs.exit_code came in fix round 4 (without them a cancel leaves the
 # running marker behind, and a cancelled --check exits 0, which reads as GREEN)
 LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_security", "check_frontend",
-             "node_tool", "eslint_target",
+             "node_tool", "eslint_target", "pinned", "uvx_path", "python_runtimes", "sandbox_available", "SANDBOX_UNAVAILABLE",
              "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES")
-LIB_PROCS_ATTRS = ("on_cancel", "exit_code")
+LIB_PROCS_ATTRS = ("on_cancel", "exit_code", "run_worktree")
 
 
 def load_lib() -> tuple:
@@ -315,10 +338,10 @@ def load_lib() -> tuple:
     return None, "factory-edit-check (the shared library) is missing next to this script"
 
 
-def run(cmd: list, cwd: str, timeout: float, env: dict | None = None):
+def run(cmd: list, root: str, cwd: str, timeout: float, reads: tuple = (), node: bool = False):
     """(returncode or None on timeout/start failure, combined output). The
     command runs in its own recorded process group (see Procs)."""
-    rc, out, err = PROCS.run(cmd, cwd, timeout, env=env, merge_stderr=True)
+    rc, out, err = PROCS.run_worktree(cmd, root, cwd, timeout, reads=reads, merge_stderr=True, node=node)
     if rc is None:
         return None, (out or "") + f"\n[{err.strip() or 'did not run'}]"
     return rc, out
@@ -328,7 +351,10 @@ def git_call(wt: str, *args: str) -> tuple:
     """(git's exit code, None when git did not start or timed out; its stdout
     only: a warning on stderr (e.g. core.autocrlf's "CRLF will be replaced by
     LF") must never be parsed as a path or a sha)."""
-    rc, out, _err = PROCS.run(["git", "-c", "core.quotepath=off", *args], wt, 30)
+    opts = ["--no-ext-diff", "--no-textconv"] if args[0] == "diff" else []
+    rc, out, _err = PROCS.run_worktree(
+        ["/usr/bin/git", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", args[0], *opts, *args[1:]],
+        wt, wt, 30, git_only=True)
     return rc, out or ""
 
 
@@ -358,8 +384,15 @@ NO_MERGE_BASE = f"no merge-base with {BASE_REF} and no base_sha in job.json"
 # profile with related_tests.mapping "lanes" runs its lanes instead: each
 # lane runs one fixed command in the worktree when a changed or deleted
 # path starts with one of its `paths`; no NOUS mapping and no NOUS lint.
+# A change no lane's paths take that is not docs (docs/**, *.md) runs the
+# lane named by related_tests.unit_lane, as the NOUS mapping runs its unit
+# lane; a profile with no unit_lane fails the gate there (NO_UNIT_LANE).
 PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 BASE_REF_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+# line 1 `RELATED: SKIPPED no unit lane: ...`: a lanes profile's change no
+# lane takes, not docs, and no unit lane to run instead. Nothing was tested,
+# so every gate fails (check_exit), never a pass.
+NO_UNIT_LANE = "no unit lane: "
 
 
 def job_profile(home: str, job: dict) -> tuple:
@@ -385,9 +418,16 @@ def job_profile(home: str, job: dict) -> tuple:
             and isinstance(l.get("paths"), list) and all(isinstance(x, str) and x for x in l["paths"])
             and isinstance(l.get("argv"), list) and l["argv"]
             and all(isinstance(x, str) for x in l["argv"])
-            and isinstance(l.get("timeout", 600), (int, float)) for l in lanes)
+            and isinstance(l.get("timeout", 600), (int, float))
+            and (l.get("pytest_python") is None or (
+                isinstance(l["pytest_python"], str)
+                and re.fullmatch(r"3\.[0-9]{1,2}", l["pytest_python"])
+                and "{pytest-python}" in l["argv"])) for l in lanes)
         if not ok:
             return None, f"repo profile {name} has malformed related_tests lanes"
+        unit = rt.get("unit_lane")
+        if unit is not None and not any(l["name"] == unit for l in lanes):
+            return None, f"repo profile {name} has a related_tests unit_lane that names none of its lanes"
     return prof, ""
 
 
@@ -403,6 +443,14 @@ def lanes_of(prof: dict | None) -> list | None:
     return rt.get("lanes") if rt.get("mapping") == "lanes" else None
 
 
+def unit_lane_of(prof: dict | None) -> dict | None:
+    """The lane named by the profile's related_tests.unit_lane (job_profile
+    checked that it names one), or None when it names none."""
+    rt = (prof or {}).get("related_tests") or {}
+    name = rt.get("unit_lane")
+    return next((l for l in lanes_of(prof) or [] if l["name"] == name), None) if name else None
+
+
 def base_commit(wt: str, job: dict) -> tuple:
     """(base commit, how it was found), or (None, why not). During an
     uncommitted merge (the builder's conflict rework: `git merge --no-commit
@@ -410,6 +458,11 @@ def base_commit(wt: str, job: dict) -> tuple:
     is the old fork point and the diff would hold all of develop's delta.
     MERGE_HEAD (the new develop tip) is then the base: working tree vs
     MERGE_HEAD is exactly the job's change plus its conflict resolutions.
+    MERGE_HEAD is trusted only as that merge: a commit the job's base ref
+    holds (its tip, or an older one when the ref moved on since) that HEAD
+    does not hold yet. Anything else (a commit of the current tree written
+    into MERGE_HEAD, which would leave nothing to test) is ignored, and so
+    is a MERGE_HEAD git cannot place; the merge-base below decides then.
 
     Both git calls answer "none" with exit 1 (`rev-parse -q --verify`: no
     MERGE_HEAD; `merge-base`: no common ancestor). Any other exit, or git not
@@ -425,17 +478,22 @@ def base_commit(wt: str, job: dict) -> tuple:
     rc, mh = git_call(wt, *args)
     if rc not in (0, 1):
         return failed(args, rc)
-    if rc == 0 and re.fullmatch(r"[0-9a-f]{40,64}", mh.strip()):
-        return mh.strip(), "MERGE_HEAD (uncommitted merge)"
     ref = job_base_ref(job)
+    ignored = ""
+    if rc == 0 and re.fullmatch(r"[0-9a-f]{40,64}", mh.strip()):
+        mh = mh.strip()
+        if (git_call(wt, "merge-base", "--is-ancestor", mh, ref)[0] == 0
+                and git_call(wt, "merge-base", "--is-ancestor", mh, "HEAD")[0] == 1):
+            return mh, "MERGE_HEAD (uncommitted merge)"
+        ignored = f"; MERGE_HEAD {mh[:12]} ignored: not a commit of {ref} that HEAD lacks"
     args = ("merge-base", ref, "HEAD")
     rc, mb = git_call(wt, *args)
     if rc == 0 and mb.strip():
-        return mb.strip(), f"merge-base({ref}, HEAD)"
+        return mb.strip(), f"merge-base({ref}, HEAD){ignored}"
     b = job_value(job, "base_sha")
     if isinstance(b, str) and re.fullmatch(r"[0-9a-f]{7,64}", b):
         why = "" if rc in (0, 1) else f"; {failed(args, rc)[1]}"
-        return b, f"job.json base_sha{why}"
+        return b, f"job.json base_sha{why}{ignored}"
     if rc not in (0, 1):
         return failed(args, rc)
     return None, NO_MERGE_BASE if ref == BASE_REF else NO_MERGE_BASE.replace(BASE_REF, ref)
@@ -603,6 +661,86 @@ def module_of(path: str) -> tuple[str, bool] | None:
     return ".".join(parts), False
 
 
+def is_doc(path: str) -> bool:
+    """docs/** and *.md: no test reads them, so a docs-only change maps to
+    nothing and passes."""
+    return path.startswith("docs/") or path.lower().endswith(".md")
+
+
+def is_test_file(path: str) -> bool:
+    """A backend test (test_*.py) or a frontend *.test.* / *.spec.* file."""
+    name = os.path.basename(path)
+    return (name.startswith("test_") and name.endswith(".py")) or bool(FRONTEND_TEST_RE.search(name))
+
+
+IMPORT_STMT_RE = re.compile(r"^[ \t]*(from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]*)|import[ \t]+[^\n]*)", re.M)
+
+
+def py_imports(body: str, module: str | None = None, package: bool = False) -> set:
+    """The dotted names a Python file imports, each with its parent packages
+    (importing a.b.c runs a and a.b too): `import a.b`; `from a import b`
+    gives a and a.b (b may be a module); a relative import is resolved
+    against `module` (a package's own name when `package`). A file this
+    python (3.9) cannot parse (newer syntax) gives its import statements."""
+    import ast
+
+    try:
+        tree = ast.parse(body)
+    except (SyntaxError, ValueError):
+        tree = ast.Module(body=[], type_ignores=[])
+        for stmt in IMPORT_STMT_RE.findall(body):
+            try:
+                tree.body += ast.parse(stmt.strip()).body
+            except (SyntaxError, ValueError):
+                continue
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                pkg = (module or "").split(".") if package else (module or "").split(".")[:-1]
+                if not module or node.level - 1 >= len(pkg):
+                    continue
+                base = ".".join(pkg[:len(pkg) - node.level + 1] + ([base] if base else []))
+            if base:
+                names.add(base)
+                names.update(f"{base}.{a.name}" for a in node.names if a.name != "*")
+    return {".".join(n.split(".")[:i]) for n in names for i in range(1, n.count(".") + 2)}
+
+
+def import_closure(wt: str, modules: list) -> set:
+    """`modules` and every backend/src module that imports one of them, at
+    any depth: a static AST scan of backend/src/**/*.py (py_imports). `src`
+    itself is left out, as in map_backend (every module imports under it)."""
+    rev: dict = {}
+    for dirpath, dirnames, filenames in os.walk(os.path.join(wt, "backend", "src")):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__" and not d.startswith("."))
+        for fn in sorted(filenames):
+            rel = os.path.relpath(os.path.join(dirpath, fn), wt)
+            mod = module_of(rel)
+            body = read_regular(os.path.join(wt, rel)) if mod and mod[0] != "src" else None
+            if body is None:
+                continue
+            for name in py_imports(body, *mod):
+                if name.startswith("src."):
+                    rev.setdefault(name, set()).add(mod[0])
+    seen, todo = set(modules), list(modules)
+    while todo:
+        for importer in rev.get(todo.pop(), ()):
+            if importer not in seen:
+                seen.add(importer)
+                todo.append(importer)
+    return seen
+
+
+def covered(path: str, folder: str) -> bool:
+    """pytest given `folder` collects `path` too: it is under it, and no
+    folder in between is one of pytest.ini's norecursedirs."""
+    return path.startswith(folder + "/") and not set(path[len(folder) + 1:].split("/")) & SKIP_TEST_DIRS
+
+
 def importer_regexes(module: str, package: bool) -> list:
     esc = re.escape(module)
     # a module also matches attribute paths like "src.a.b.func" in patch();
@@ -638,12 +776,15 @@ def load_impact_map(home: str) -> list:
     return out
 
 
-def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple[list, list, list]:
-    """(tests to run, dropped tests, notes). Order of priority: changed test
-    files, test_<stem>.py name matches, impact-map entries, then test files
-    that import a changed module (its dotted path). A deleted backend/src
-    module maps the same way (module_of and importer_regexes need only the
-    path), so the tests still importing it run and fail."""
+def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple[list, list]:
+    """(pytest targets, notes). Order of priority: the folders of changed
+    test helpers and conftest.py files, changed test files, test_<stem>.py
+    name matches, impact-map entries, then test files that import a changed
+    module (its dotted path) or a backend/src module importing it at any
+    depth (import_closure). A deleted backend/src module maps the same way
+    (module_of and importer_regexes need only the path), so the tests still
+    importing it run and fail. Past MAX_TESTS test files the folder holding
+    them all runs instead; a test inside a target folder is not repeated."""
     import fnmatch
 
     tests = all_backend_tests(wt)
@@ -675,6 +816,9 @@ def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple
     importers = []
     if srcs:
         compiled = [(importer_regexes(m, p), p) for _, (m, p) in srcs]
+        # and the tests that import a module importing a changed one, at any
+        # depth (b imports a, test_b imports b: a change to a runs test_b)
+        closure = import_closure(wt, [m for _, (m, _p) in srcs])
         for t in tests:
             body = read_regular(os.path.join(wt, t))  # never a FIFO or device named test_*.py
             if body is None or "src" not in body:
@@ -686,13 +830,32 @@ def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple
                 if len(pats) == 3 and any(pats[2].search(g.group(1)) for g in pats[1].finditer(body)):
                     importers.append(t)
                     break
-    if any(f.startswith("backend/tests/") and f.endswith("conftest.py") for f in changed):
-        notes.append("a conftest.py changed: only the mapped test files run, not every test under it")
+            else:
+                if py_imports(body) & closure:
+                    importers.append(t)
+    # a conftest.py or test helper (a backend/tests file that is not a test)
+    # runs every test under its folder
+    folders = []
+    for f in changed:
+        d = os.path.dirname(f)
+        if f.startswith(TESTS_DIR + "/") and not is_test_file(f) and not is_doc(f) and d not in folders \
+                and not set(d.split("/")[2:]) & SKIP_TEST_DIRS and any(covered(t, d) for t in tests):
+            folders.append(d)
+    if folders:
+        notes.append(f"a test helper or conftest.py changed: ran every test under {', '.join(folders)}")
     ordered = []
     for t in changed_tests + name_hits + impact + importers:
         if t not in ordered:
             ordered.append(t)
-    return ordered[:MAX_TESTS], ordered[MAX_TESTS:], notes
+    inside = [t for t in ordered if t.startswith(TESTS_DIR + "/")]
+    if len(ordered) > MAX_TESTS and inside:
+        # never drop a mapped test: the folder holding them all runs instead
+        top = os.path.commonpath([os.path.dirname(t) for t in inside])
+        notes.append(f"{len(ordered)} test files mapped, over the cap of {MAX_TESTS}: ran {top} instead")
+        ordered = [top] + [t for t in ordered if not covered(t, top)]
+    run_these = folders + [t for t in ordered if t not in folders]
+    dirs = [d for d in run_these if os.path.isdir(os.path.join(wt, d))]
+    return [t for t in run_these if not any(covered(t, d) for d in dirs)], notes
 
 
 # ------------------------------------------------------------ state + report
@@ -757,6 +920,22 @@ def failing_names(out: str) -> list:
     return seen[:15]
 
 
+# pytest's last line: `3 passed, 1 deselected in 0.21s`, `no tests ran in
+# 0.01s`, `==== 1 failed, 2 passed in 61.0s (0:01:01) ====`
+PYTEST_SUMMARY_RE = re.compile(r"^=*\s*(no tests ran|\d+ [a-z]+(?:, \d+ [a-z]+)*) in [\d.]+ ?s(?:econds)?\b.*$")
+
+
+def pytest_passed(out: str) -> tuple:
+    """(tests passed, summary line) from pytest's own final summary line, the
+    last line of the output that is one; (None, "") when there is none."""
+    for ln in reversed(out.splitlines()):
+        m = PYTEST_SUMMARY_RE.match(ln.strip())
+        if m:
+            p = re.search(r"\b(\d+) passed\b", m.group(1))
+            return (int(p.group(1)) if p else 0), ln.strip()
+    return None, ""
+
+
 # ------------------------------------------------------------ running marker + freshness
 
 RUNNING = "related-tests.running"
@@ -795,9 +974,13 @@ exit 0  RELATED: GREEN or SKIPPED, and LINT: CLEAN, or LINT: SKIPPED only for
         offline (<tool>==<v> unavailable), or a STATUS: BLOCKED build.md
 exit 1  RELATED: RED or LINT: FINDINGS; a test run that timed out or did not
         start; a git failure (git diff failed, git failed: <cmd>, no
-        merge-base); a lint tool that failed (LINT: SKIPPED with any other
-        note: timed out, did not run, exited <n>, no JSON report, no time
-        left) (see <job folder>/related-tests.md)
+        merge-base); a change no lane of the repo profile covers, with no
+        unit lane to run instead (no unit lane: ...); a lint tool that
+        failed (LINT: SKIPPED with any other note: timed out, did not run,
+        exited <n>, no JSON report, no time left) (see <job
+        folder>/related-tests.md); with --check-staged (the
+        commit gate) also RELATED: SKIPPED for anything but no changes, docs
+        only or a deleted frontend source no test imports
 exit 2  usage error, the job / its worktree cannot be found, a
         factory-edit-check older than this script, or a report whose line
         1 or 2 is none of the results above (fails closed)
@@ -886,7 +1069,7 @@ def tree_fingerprint(wt: str) -> str | None:
     if head is None or diff is None or untracked is None:
         return None
     mh = git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}") or ""
-    d = hashlib.sha256("\0".join((head.strip(), mh.strip(), diff)).encode("utf-8", "replace"))
+    d = hashlib.sha256("\0".join(("sandbox-v1", head.strip(), mh.strip(), diff)).encode("utf-8", "replace"))
     u = hashlib.sha256()
     for name in sorted(n for n in untracked.split("\0") if n):
         u.update(name.encode("utf-8", "replace") + b"\0")
@@ -1186,21 +1369,45 @@ def lint_tool_failed(lint: str) -> bool:
     return bool(rest.replace(";", "").strip())
 
 
-def check_exit(first: str, lint: str) -> int:
+# The line 1 SKIPPED reasons the commit gate (--check-staged) passes, where
+# nothing of the change is left to test: no changes, docs only (nothing
+# maps: any other unmapped change runs the unit lane), a deleted frontend
+# source no test imports.
+STAGED_SKIP_OK = ("no changes", "no changed file maps to a test")
+UNMAPPED_DELETED = "deleted frontend source(s) not mapped: "
+
+
+def staged_skip_ok(first: str) -> bool:
+    """Line 1 `RELATED: SKIPPED <why>[; <why>...]` where every reason is one
+    the commit gate passes. A side whose runner is missing (`backend: no job
+    venv`, `frontend: node_modules not found ...`) had tests mapped."""
+    whys = first[len("RELATED: SKIPPED "):].split("; ")
+    return all(w in STAGED_SKIP_OK or (w.startswith(UNMAPPED_DELETED) and w != UNMAPPED_DELETED)
+               for w in whys)
+
+
+def check_exit(first: str, lint: str, staged: bool = False) -> int:
     """--check's exit code from report lines 1-2. Fails closed: 0 only for a
     known pass, 1 for a known failure, 2 for anything else (empty, garbled,
     unknown).
       1: RELATED: RED; LINT: FINDINGS; a SKIPPED test run that timed out or
          did not start (a test the change makes hang must not pass the commit
-         gate); a git failure (GIT_FAILED); a lint tool that failed
+         gate); a git failure (GIT_FAILED); a lanes profile's change with no
+         lane and no unit lane to run (NO_UNIT_LANE); a lint tool that failed
          (lint_tool_failed: LINT: SKIPPED with a note other than a missing
-         uvx / node_modules, an unavailable pin or a BLOCKED build).
+         uvx / node_modules, an unavailable pin or a BLOCKED build); with
+         `staged` (--check-staged, the commit gate) any other SKIPPED reason
+         than STAGED_SKIP_OK (a missing venv or node_modules for mapped
+         tests).
       0: RELATED: GREEN or RELATED: SKIPPED <why>, with LINT: CLEAN ... or
          LINT: SKIPPED <a LINT_ENV_NOTES note or an UNAVAILABLE_PIN note>."""
     if first == "RELATED: RED" or lint.startswith("LINT: FINDINGS"):
         return 1
     if first.startswith("RELATED: SKIPPED") and (
-            "timed out or did not start" in first or first.startswith(GIT_FAILED)):
+            "timed out or did not start" in first or first.startswith(GIT_FAILED)
+            or first.startswith("RELATED: SKIPPED " + NO_UNIT_LANE)):
+        return 1
+    if staged and first.startswith("RELATED: SKIPPED ") and not staged_skip_ok(first):
         return 1
     if lint_tool_failed(lint):
         return 1
@@ -1210,12 +1417,13 @@ def check_exit(first: str, lint: str) -> int:
     return 2
 
 
-def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str) -> int:
+def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str,
+            staged: bool = False) -> int:
     """Print the result for the orchestrator; the exit code from lines 1-2.
     The lines and text are the ones already checked (fresh_report()) or the
     run's own report, never a second read of the file."""
     path = os.path.join(folder, REPORT)
-    code = check_exit(first, lint)
+    code = check_exit(first, lint, staged)
     out = [first, lint, f"Report: {path}", f"How: {how}"]
     if code == 2:
         out.append("Unknown result in lines 1-2 of the report: treated as a failure (exit 2).")
@@ -1227,7 +1435,7 @@ def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str
     return code
 
 
-def check_main(job_id: str) -> int:
+def check_main(job_id: str, *, staged: bool = False) -> int:
     import time
 
     home = factory_home()
@@ -1236,6 +1444,9 @@ def check_main(job_id: str) -> int:
         print(f"factory-related-tests --check: {got}\n\n{USAGE}", file=sys.stderr, end="")
         return 2
     wt, folder, job = got
+    if staged and os.path.realpath(wt) != os.path.realpath(os.getcwd()):
+        print("factory-related-tests: commit worktree differs from job.json", file=sys.stderr)
+        return 2
     lib, why = load_lib()
     if lib is None:
         print(f"factory-related-tests --check: {why}; nothing checked (exit 2)", file=sys.stderr)
@@ -1263,13 +1474,13 @@ def check_main(job_id: str) -> int:
     write_marker(folder, "check")
     try:
         fp = tree_fingerprint(wt)
-        fresh = fresh_report(folder, fp, REUSABLE)
+        fresh = None if staged else fresh_report(folder, fp, REUSABLE)
         if fresh:
             how = f"reused the {fresh[2] or 'earlier'} run's report (same tree, newer than build.md)"
             text = fresh[3]
         else:
             sink: list = []
-            checked(lib, {}, "", wt, job_id, folder, job, home, "check", fp=fp, sink=sink)
+            checked(lib, {}, "", wt, job_id, folder, job, home, "check", fp=fp, sink=sink, staged=staged)
             how = "ran the checks"
             if not sink:
                 print(f"factory-related-tests --check {job_id}: no report written ({how})", file=sys.stderr)
@@ -1278,14 +1489,15 @@ def check_main(job_id: str) -> int:
         if waited >= CHECK_POLL:
             how += f"; waited {waited:.0f}s for a running hook"
         lines = text.splitlines() + ["", ""]
-        return summary(folder, job_id, how, lines[0], lines[1], text)
+        return summary(folder, job_id, how, lines[0], lines[1], text, staged)
     finally:
         PROCS.close()
         clear_marker(folder)
 
 
 def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, job: dict,
-            home: str, mode: str = "stop", fp: str | None = None, sink: list | None = None) -> int:
+            home: str, mode: str = "stop", fp: str | None = None, sink: list | None = None,
+            *, staged: bool = False) -> int:
     """One run. mode: "stop" (SubagentStop: block JSON), "handback"
     (PreToolUse on SubagentHandback: deny JSON) or "check" (the CLI: no
     decision, no block state; the report text written is appended to `sink`
@@ -1312,8 +1524,12 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             line1 = f.readline().strip()
     except OSError:
         line1 = ""
-    if line1 == "STATUS: BLOCKED":
+    if line1 == "STATUS: BLOCKED" and not staged:
         report("RELATED: SKIPPED build.md is STATUS: BLOCKED", "LINT: SKIPPED build.md is STATUS: BLOCKED", [])
+        return 0
+    if not lib.sandbox_available():
+        report(f"RELATED: SKIPPED git failed: {lib.SANDBOX_UNAVAILABLE}",
+               f"LINT: SKIPPED {lib.SANDBOX_UNAVAILABLE}", [])
         return 0
     if mode == "stop" and fresh_report(folder, fp, REUSABLE_OK, lint_ok_only=True, modes=("handback",)):
         # the hand-back hook just checked this exact tree and let it through:
@@ -1431,7 +1647,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     # a deleted frontend source: the test files that still import it
     front_gone = deleted_frontend_sources(deleted) if lanes is None else []
     gone_tests, gone_unmapped = map_deleted_frontend(wt, front_gone)
-    gone_dropped, gone_tests = gone_tests[MAX_TESTS:], gone_tests[:MAX_TESTS]
+    gone_all = len(gone_tests) > MAX_TESTS  # never drop one: the whole suite runs instead
     header = [f"Job: {job_id}", f"Round: {rnd}", f"HEAD: {head or '?'}", f"Base: {base} ({base_how})",
               f"Changed files: {len(changed) + len(deleted)} (frontend sources {len(front)}; "
               f"deleted {len(deleted)})",
@@ -1446,15 +1662,47 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     # deleted paths: nothing to lint or run, but a deleted backend module
     # still maps to the tests that import it (and a deleted scripts/ file to
     # the scripts tests)
-    tests, dropped, notes = (map_backend(wt, changed, home, deleted=tuple(deleted))
-                             if lanes is None else ([], [], [f"repo profile {prof['name']}: its lanes"]))
+    tests, notes = (map_backend(wt, changed, home, deleted=tuple(deleted))
+                    if lanes is None else ([], [f"repo profile {prof['name']}: its lanes"]))
     if gone_tests:
         notes.append(f"deleted frontend source(s) {', '.join(f for f in front_gone if f not in gone_unmapped)}: "
-                     f"{len(gone_tests) + len(gone_dropped)} test file(s) import them")
-    if gone_dropped:
-        notes.append(f"frontend-deleted: capped at {MAX_TESTS} test files; dropped {len(gone_dropped)}: "
-                     + ", ".join(gone_dropped))
+                     f"{len(gone_tests)} test file(s) import them"
+                     + (f", over the cap of {MAX_TESTS}: ran the whole suite" if gone_all else ""))
     scripts = scripts_changed(changed + deleted) if lanes is None else False
+    # A change none of the above maps (a CI or requirements file, a
+    # stylesheet, a backend/src data file, ...) is not passed untested: it
+    # runs the unit lane, backend/tests for a path outside frontend/ and the
+    # whole vitest suite for one in it. Only docs (docs/**, *.md), deleted
+    # test files and deleted frontend sources (mapped above) never need it.
+    front_all = False
+    if lanes is None and not (front or gone_tests or tests or scripts):
+        loose = [f for f in changed + deleted if not is_doc(f)
+                 and not (f in deleted and (is_test_file(f) or f in front_gone))]
+        if any(not f.startswith("frontend/") for f in loose):
+            tests = [TESTS_DIR]
+            notes.append(f"no test maps to {', '.join(f for f in loose if not f.startswith('frontend/'))[:300]}: "
+                         f"ran the unit lane ({TESTS_DIR})")
+        if any(f.startswith("frontend/") for f in loose):
+            front_all = True
+            notes.append(f"no test maps to {', '.join(f for f in loose if f.startswith('frontend/'))[:300]}: "
+                         "ran the whole frontend suite")
+    # A lanes profile: the lanes whose paths a changed or deleted path starts
+    # with. A change none of them takes that is not docs (docs/**, *.md) runs
+    # the profile's unit lane (related_tests.unit_lane) instead, as above;
+    # with no unit lane line 1 says so (NO_UNIT_LANE) and every gate fails.
+    hit, no_unit = [], ""
+    if lanes is not None:
+        hit = [lane for lane in lanes if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
+        loose = [] if hit else [f for f in changed + deleted if not is_doc(f)]
+        unit = unit_lane_of(prof)
+        if loose and unit:
+            hit = [unit]
+            notes.append(f"no lane covers {', '.join(loose)[:300]}: ran the unit lane ({unit['name']})")
+        elif loose:
+            more = len(loose) - 10
+            no_unit = (f"{NO_UNIT_LANE}no lane of repo profile {prof['name']} covers the change and the profile "
+                       "names no related_tests.unit_lane to run instead: " + ", ".join(loose[:10])
+                       + (f" (+{more} more)" if more > 0 else ""))
     lint_py = [f for f in changed if f.endswith(".py")] if lanes is None else []
     lint_fe = [f for f in changed if lib.eslint_target(f)] if lanes is None else []
     added_py = [f for f in (added_files(wt, base) or []) if f.endswith(".py")] if lint_py else []
@@ -1462,12 +1710,12 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     def run_lint():
         findings, lnotes = [], []
         if lint_py:
-            f, n = lib.check_python(PROCS, wt, lint_py, deadline, online=True)
+            f, n = lib.check_python(PROCS, wt, lint_py, deadline)
             findings += f
             lnotes += n
             # the rest of CI's gauntlet: mypy (added files), bandit (backend/src)
             for check, files in ((lib.check_types, added_py), (lib.check_security, lint_py)):
-                f, n = check(PROCS, wt, files, deadline, online=True)
+                f, n = check(PROCS, wt, files, deadline)
                 findings += f
                 lnotes += n
         if lint_fe:
@@ -1497,7 +1745,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     vitest = lib.node_tool(wt, "vitest")  # frontend/, else the hoisted root node_modules
     py = os.path.join(venv, "bin", "python")
     missing = []
-    if (front or gone_tests) and not vitest:
+    if (front or gone_tests or front_all) and not vitest:
         missing.append("node_modules")
     if (tests or scripts) and not os.path.exists(py):
         missing.append("venv")
@@ -1522,7 +1770,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                lint_line(findings, lnotes, len(lint_py), len(lint_fe)), header + lint_body(findings, lnotes))
         return block("\n".join(lines))
 
-    node_bin = os.environ.get("FACTORY_NODE_BIN", "/opt/homebrew/opt/node@24/bin")
+    venv_path = os.path.realpath(venv)
+    expected_venv = os.path.join(os.path.realpath(home), "venvs", job_id)
+    venv_reads = (venv_path, lib.python_runtimes()) if venv_path == expected_venv else ()
     front_dir = os.path.join(wt, "frontend")
 
     def shown(argv: list) -> str:
@@ -1540,37 +1790,51 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         cmd_show = shown([exe, sub, *[os.path.join(front_dir, r) for r in rels], *flags, "--root", front_dir])
         if not vitest:
             return (side, cmd_show, "skipped", lib.NO_NODE_MODULES)
-        env = dict(os.environ, CI="1", FORCE_COLOR="0", NO_COLOR="1")
-        env["PATH"] = node_bin + os.pathsep + env.get("PATH", "")
-        rc, out = run([vitest, sub, *rels, *flags], front_dir, deadline - time.monotonic(), env)
+        rc, out = run([vitest, sub, *rels, *flags], wt, front_dir, deadline - time.monotonic(), node=True)
         return (side, cmd_show, rc, out)
 
     def run_front():
         """vitest related for changed frontend files, then vitest run for the
         tests that import a deleted frontend source (one after the other: two
-        vitest processes in one frontend/ at once would share its cache)."""
+        vitest processes in one frontend/ at once would share its cache), or
+        the whole suite (front_all; gone_all). --passWithNoTests only for
+        `related` over source files: a mapped test file that vitest does not
+        run is a failure, not a pass."""
         out = []
         if front:
-            out.append(run_vitest("frontend", "related", front, ["--run", "--passWithNoTests"]))
+            mapped = any(f.startswith(tuple(d + "/" for d in FRONTEND_TEST_DIRS)) and is_test_file(f) for f in front)
+            out.append(run_vitest("frontend", "related", front, ["--run"] + ([] if mapped else ["--passWithNoTests"])))
         if gone_tests:
-            out.append(run_vitest("frontend-deleted", "run", gone_tests, ["--passWithNoTests"]))
+            out.append(run_vitest("frontend-deleted", "run", [] if gone_all else gone_tests, []))
+        if front_all:
+            out.append(run_vitest("frontend", "run", [], []))
         return out
 
     def run_back():
         if not tests:
             return None
         opts = ["-m", PYTEST_MARK, "-q", "-x", "-p", "no:cacheprovider", "--color=no"]
-        cmd = ["-P", "-m", "pytest", "-c", "backend/pytest.ini", *opts, *tests]
-        # standalone: the same run from any directory (-P keeps the current
-        # directory off sys.path; the config, rootdir and tests are absolute)
-        back = os.path.join(wt, "backend")
-        cmd_show = shown([py, "-P", "-m", "pytest", "-c", os.path.join(back, "pytest.ini"), f"--rootdir={back}",
-                          *opts, *[os.path.join(wt, t) for t in tests]])
-        if not os.path.exists(py):
-            return ("backend", cmd_show, "skipped", "no job venv")
-        env = dict(os.environ, ENVIRONMENT="testing", PYTHONDONTWRITEBYTECODE="1")
-        rc, out = run([py, *cmd], wt, deadline - time.monotonic(), env)
-        return ("backend", cmd_show, rc, out)
+
+        def go(targets: list):
+            cmd = ["-P", "-m", "pytest", "-c", "backend/pytest.ini", *opts, *targets]
+            # standalone: the same run from any directory (-P keeps the current
+            # directory off sys.path; the config, rootdir and tests are absolute)
+            back = os.path.join(wt, "backend")
+            cmd_show = shown([py, "-P", "-m", "pytest", "-c", os.path.join(back, "pytest.ini"), f"--rootdir={back}",
+                              *opts, *[os.path.join(wt, t) for t in targets]])
+            if not os.path.exists(py):
+                return ("backend", cmd_show, "skipped", "no job venv")
+            rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads)
+            return ("backend", cmd_show, rc, out)
+
+        got = go(tests)
+        passed, line = pytest_passed(got[3]) if got[2] in (0, 5) else (None, "")
+        if passed == 0 and tests != [TESTS_DIR]:
+            # the mapped tests ran none in the unit lane (all deselected or
+            # skipped): the unit lane decides, as when nothing maps
+            notes.append(f"the mapped tests passed none ({line}): ran the unit lane ({TESTS_DIR})")
+            got = go([TESTS_DIR])
+        return got
 
     def run_scripts():
         if not scripts:
@@ -1588,27 +1852,36 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         cmd_show = f"(in <worktree>) {shown([py, *cmd])}"
         if not os.path.exists(py):
             return ("scripts", cmd_show, "skipped", "no job venv")
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        rc, out = run([py, *cmd], wt, deadline - time.monotonic(), env)
+        rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads)
         return ("scripts", cmd_show, rc, out)
 
     from concurrent.futures import ThreadPoolExecutor
 
     def run_lanes():
-        """A profile's lanes whose paths a changed or deleted file starts
-        with, in parallel (one budget: their timeouts may add up to more
-        than it), each in the worktree root; results in the profile's order."""
+        """The lanes in `hit` (whose paths a changed or deleted file starts
+        with, else the unit lane), in parallel (one budget: their timeouts
+        may add up to more than it), each in the worktree root; results in
+        the profile's order."""
         def one(lane):
             left = min(float(lane.get("timeout", 600)), deadline - time.monotonic())
             cmd_show = f"(in <worktree>) {shown(lane['argv'])}"
             if left <= 0:
                 return (lane["name"], cmd_show, None, "no time left")
-            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-            rc, o = run(list(lane["argv"]), wt, left, env)
+            argv = list(lane["argv"])
+            reads = venv_reads
+            if lane.get("pytest_python"):
+                uvx = lib.uvx_path()
+                if not uvx:
+                    return (lane["name"], cmd_show, None, "uvx required for the offline pytest environment")
+                prefix, why = lib.pinned(PROCS, uvx, "pytest", "", wt, time.monotonic() + left,
+                                         python_version=lane["pytest_python"])
+                if not prefix:
+                    return (lane["name"], cmd_show, None, why)
+                argv = [prefix[0] if arg == "{pytest-python}" else arg for arg in argv]
+                reads += (os.path.dirname(os.path.dirname(prefix[0])), lib.python_runtimes())
+            rc, o = run(argv, wt, wt, min(left, deadline - time.monotonic()), reads)
             return (lane["name"], cmd_show, rc, o)
 
-        hit = [lane for lane in lanes
-               if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
         if not hit:
             return []
         with ThreadPoolExecutor(max_workers=len(hit)) as ex:
@@ -1623,10 +1896,10 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             findings, lnotes = f_lint.result()
 
     red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
-    if dropped:
-        notes.append(f"capped at {MAX_TESTS} test files; dropped {len(dropped)}: " + ", ".join(dropped))
     if not results:
-        if not gone_unmapped:
+        if no_unit:
+            skipped.append(no_unit)
+        elif not gone_unmapped:
             skipped.append("no changed file maps to a test")
         body += ["Changed:"] + [f"- {c}" for c in changed[:60]] + \
             [f"- {c} (deleted)" for c in deleted[:max(0, 60 - len(changed))]] + [""]
@@ -1640,8 +1913,16 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             skipped.append(f"{side}: timed out or did not start")
             body += ["Exit: none (timed out or did not start)", "", "```", tail(out), "```", ""]
             continue
-        green = rc == 0 or (side in ("backend", "scripts") and rc == 5)  # 5 = nothing selected
-        body.append(f"Exit: {rc}" + (" (no tests selected)" if rc == 5 and side != "frontend" else ""))
+        green, why = rc == 0, ""
+        if lanes is None and side in ("backend", "scripts"):
+            # the venv's exit code alone is not believed: pytest's own summary
+            # must show a passed test (exit 5, nothing collected or selected,
+            # and an exit 0 with every test skipped are not GREEN)
+            passed, line = pytest_passed(out)
+            if rc in (0, 5) and not passed:
+                green, why = False, f"no test passed: {line or 'no pytest summary in the output'}"
+                failing.append(f"{side}: {why}")
+        body.append(f"Exit: {rc}" + (f" ({why})" if why else ""))
         body.append("")
         if not green:
             red.append(side)
@@ -1692,8 +1973,8 @@ def cli(argv: list) -> int:
     if argv in (["--help"], ["-h"]):
         print(USAGE, end="")
         return 0
-    if len(argv) == 2 and argv[0] == "--check":
-        return check_main(argv[1])
+    if len(argv) == 2 and argv[0] in ("--check", "--check-staged"):
+        return check_main(argv[1], staged=argv[0] == "--check-staged")
     print(f"factory-related-tests: bad arguments {argv!r}\n\n{USAGE}", file=sys.stderr, end="")
     return 2
 

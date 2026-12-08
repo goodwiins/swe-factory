@@ -348,7 +348,7 @@ def test_lenses_lists_verify_only_when_needed(vjobs, monkeypatch, capsys):
     """9.1 test 9: gate mode and a job created on or after the gate date;
     not in shadow; never for Kind: none."""
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/src/api/x.py"])
-    monkeypatch.setattr(F, "xmodel_available", lambda: None)
+    monkeypatch.setattr(F, "xmodel_available", lambda job: None)
     make_job(vjobs, "new", phase="review", created="2026-11-25T08:00:00", verify_pin=PIN)
     make_job(vjobs, "old", phase="review", created="2026-11-24T23:59:00", verify_pin=PIN)
     make_job(vjobs, "none", phase="review", created="2026-11-26T08:00:00",
@@ -440,10 +440,68 @@ def test_verify_mode_only_the_owner_sets_it(vjobs, monkeypatch, capsys):
 
 @pytest.mark.parametrize("text", ["", "gate", "gate 2026-02-30", "GATE 2026-11-25", "shadow now",
                                   "on"])
-def test_unknown_verify_mode_text_is_off(vjobs, text):
-    """Section 6.4: absent or unknown text is off."""
-    set_mode(text)
+def test_malformed_verify_mode_text_is_an_error(vjobs, text, capsys):
+    """Section 6.4, GOO-863 (4): an absent file is off; unknown text is an
+    error, not a silent off (a typo used to switch the gate off)."""
     assert F.verify_mode() == ("off", None)
+    set_mode(text)
+    with pytest.raises(SystemExit) as e:
+        F.verify_mode()
+    assert e.value.code == 2 and "verify.mode" in capsys.readouterr().err
+    # The owner can still set a mode over it.
+    F.VERIFY_MODE_FILE.unlink()
+    assert F.verify_mode() == ("off", None)
+
+
+def test_unreadable_verify_mode_is_an_error_and_doctor_names_it(vjobs, capsys):
+    """GOO-863 (4): a mode file that cannot be read is an error too; doctor
+    reports it as a problem instead of stopping."""
+    F.VERIFY_MODE_FILE.mkdir(parents=True)
+    with pytest.raises(SystemExit):
+        F.verify_mode()
+    doc = F.verify_doctor()
+    assert doc["mode"] is None and any("verify.mode" in x for x in doc["problems"]), doc
+    F.VERIFY_MODE_FILE.rmdir()
+    set_mode("gate yesterday")
+    doc = F.verify_doctor()
+    assert any("verify.mode" in x for x in doc["problems"]), doc
+
+
+def test_kind_none_on_a_source_change_needs_the_owner(vjobs, monkeypatch, capsys):
+    """GOO-863 (4): `Kind: none` skipped the verify lens whatever the change
+    touched. In gate mode, a job pinned Kind: none whose change touches
+    backend/ or frontend/ source is refused until the owner accepts it for
+    that spec (F set <job> verify_none_ok=yes)."""
+    set_mode("gate 2026-11-25")
+    make_job(vjobs, "none", phase="review", round=1, created="2026-11-26T08:00:00",
+             verify_pin=dict(PIN, kind="none"), lenses_round={"1": ["code", "security"]})
+    d = F.load("none")
+    src = ["backend/src/api/x.py", "docs/x.md"]
+    assert F.verify_none_problem(d, src).startswith(
+        "Kind: none, but the change touches backend/src/api/x.py"), F.verify_none_problem(d, src)
+    for quiet in (["backend/tests/unit/test_x.py", "docs/x.md", "frontend/AGENTS.md", "backend/README.md"], []):
+        assert F.verify_none_problem(d, quiet) is None, quiet
+    assert F.verify_none_problem(dict(d, verify_pin=PIN), src) is None   # Kind bug: the lens runs
+    assert F.verify_none_problem(dict(d, created="2026-11-24T08:00:00"), src) is None   # before the gate
+    # The approval gate names it.
+    monkeypatch.setattr(F, "changed_files", lambda d, include_rename_sources=False: src)
+    monkeypatch.setattr(F, "repair_head_problem", lambda d, h: None)
+    assert any(x.startswith("Kind: none, but") for x in F.approval_problems(d, "c" * 40, "APPROVE\n"))
+    # Only the owner accepts it, for the pinned spec.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    assert call(F.cmd_set, "none", ["verify_none_ok=yes"]) == 1
+    as_owner(monkeypatch)
+    assert call(F.cmd_set, "none", ["verify_none_ok=maybe"]) == 2
+    assert call(F.cmd_set, "none", ["verify_none_ok=yes"]) == 0
+    d = F.load("none")
+    assert d["verify_none_ok"] == "yes:" + "5" * 64 and F.verify_none_problem(d, src) is None
+    assert not any(x.startswith("Kind: none, but") for x in F.approval_problems(d, "c" * 40, "APPROVE\n"))
+    # A re-pinned spec needs a new answer.
+    d["verify_pin"] = dict(PIN, kind="none", spec_sha="6" * 64)
+    assert F.verify_none_problem(d, src)
+    # Shadow and off never refuse.
+    set_mode("shadow")
+    assert F.verify_none_problem(F.load("none") | {"verify_none_ok": None}, src) is None
 
 
 # ------------------------------------------------------- owner fields --
@@ -451,7 +509,7 @@ def test_unknown_verify_mode_text_is_off(vjobs, text):
 def test_only_the_owner_sets_verify_ok_reproducible_and_review(vjobs, monkeypatch):
     """9.1 test 59."""
     h = "a" * 40
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": h}), ""))
     make_job(vjobs, "j", phase="pr-open", pr=5, verify_pin=PIN)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
@@ -493,7 +551,7 @@ def test_verify_constants():
     assert F.VERIFY_PORT_LO > F.PORT_HI and F.VERIFY_PORT_HI - F.VERIFY_PORT_LO + 1 == 200
     assert 9 not in F.VERIFY_DENY_PORTS and {3000, 5432, 54324, 8010} <= set(F.VERIFY_DENY_PORTS)
     assert not any(F.VERIFY_PORT_LO <= p <= F.VERIFY_PORT_HI for p in F.VERIFY_DENY_PORTS)
-    assert F.VERIFY_COMMITTED_FLIP is False and F.VERIFY_MUTANT_GATE is False
+    assert F.VERIFY_COMMITTED_FLIP is False and F.VERIFY_MUTANT_GATE is True   # GOO-863 (3)
     assert F.VERIFY_BYDESIGN_ATTEMPT is True
     assert (F.VERIFY_CALL_MAX, F.VERIFY_ATTEMPTS, F.VERIFY_CALLS_MAX, F.VERIFY_RUNS_MAX) == (
         540, 2, 12, 8)

@@ -42,6 +42,19 @@ For each conflict, tell the user the path and the reason:
   the owner the path and the reason; the other files installed anyway.
 - **orphan**: a file the plugin no longer ships that was changed by hand.
   It is kept; the owner decides whether to delete it.
+- **already installed from a different payload.lock.json**: two copies of
+  the plugin share one version and disagree; nothing was replaced. The owner
+  runs `--reinstall` (in their own terminal) from the copy that should win.
+- **downgrade refused**: an older plugin than the installed one. To go back
+  on purpose, the owner runs `--reinstall` from the older copy.
+- **the upgrade waits**: a factory job is running on this Mac; the next
+  session start after it installs the new version.
+- **guard/gate file(s) not in place**: a guard or gate is missing or a link,
+  so factory hooks that need it refuse. A new session restores it; if the
+  message persists, give the owner the status output.
+
+`--reinstall` backs up and replaces every file the plugin ships; like
+`--force` it refuses without a terminal.
 
 ## 2. Things a plugin cannot set
 
@@ -54,17 +67,26 @@ yourself: give the owner the exact lines.
   a hard-coded path: a Mac without that script shows an empty status line.)
 - **Allow rules** in `permissions.allow`: `Bash(~/.claude/factory/bin/factory:*)`,
   `Bash(~/.claude/factory/bin/factory-bisect:*)`,
-  `Bash(~/.claude/factory/bin/factory-related-tests:*)`.
+  `Bash(~/.claude/factory/bin/factory-related-tests:*)`,
+  `Bash(~/.claude/factory/bin/factory-job-session:*)` (the loop opens each
+  job's session with it).
 - **No duplicate hooks**: `~/.claude/settings.json` must no longer hold the
   factory's own hook entries (gh-guard, linear-guard, factory-edit-check,
   factory-related-tests, factory-owner-chat). The plugin's `hooks/hooks.json`
   now carries them; both together run every check twice and the builder's
   test gate twice.
+- **Host name**: `~/.claude/factory/bin/factory --read-only host` prints
+  the name the helper and the loops use for this Mac. On the Mac mini it
+  must print `mini`, the profiles' `sync_host` (the review loop's Linear sync
+  runs only there; `F --read-only profile --list`): if it does not, the owner
+  writes `mini` into `~/.config/nous-factory/host`.
 - **Linear key**: the helper reads its Linear API key from the file it
   names (`F doctor` reports `key_file` and a mode check, never the key).
   Never open or print that file.
 - **Watchdog** (optional): `factory-up` runs from launchd
   (`~/Library/LaunchAgents/local.swe-factory.up.plist`) and keeps the loops
-  alive in herdr. Check with `launchctl list | grep swe-factory`.
+  alive in herdr. Check with `launchctl list | grep swe-factory`. The loop
+  runs each job in its own herdr session (`factory-job-session status` lists
+  them); the watchdog closes those of merged, closed and abandoned jobs.
 
 Then run `~/.claude/factory/bin/factory doctor` and report its problems.
