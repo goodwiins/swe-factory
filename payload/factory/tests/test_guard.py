@@ -1623,6 +1623,9 @@ def test_shell_reading_stdin_denied(g, cmd):
     "python3 tool.py < input.txt",
     "bash < setup.sh",
     "git push origin fix/x && bash < setup.sh",
+    "source \"$VENV/bin/activate\" && git push origin fix/x",
+    "bash \"$S\" && git push origin fix/x",
+    "python3 \"$TOOL\" < \"$IN\" && git push origin fix/x",
 ])
 def test_shell_reading_harmless_stdin_allowed(g, cmd):
     assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))

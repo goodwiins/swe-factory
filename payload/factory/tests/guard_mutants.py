@@ -306,7 +306,7 @@ def mutants() -> list[dict]:
          "        elif (any(n in SHELLS for n in names[:2]) or word in SHELLS",
          "        elif (any(n in SHELLS for n in names[:2])"),
         ("shell-operand-unreadable-is-file", "runner",
-         '    return "unreadable" if unreadable(argv[j]) else "file"\n\n\ndef code_letters',
+         '    return "unreadable" if OPAQUE in argv[j] else "file"\n\n\ndef code_letters',
          '    return "file"\n\n\ndef code_letters'),
         ("shells-extended-off", "runner",
          '"ash", "csh", "tcsh", "mksh", "oksh", "pdksh", "yash", "posh", "rbash"}', '"ash"}'),

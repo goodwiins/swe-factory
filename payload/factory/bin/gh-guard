@@ -106,7 +106,7 @@ word with a blank after tmux, screen, zellij, watch or parallel, a
 here-string a shell or interpreter reads, and every option of an
 interpreter (`python3 -B -E -s -c`, `perl -lne`, `python3 -cCODE`). A
 shell, `source`, an interpreter or `at` that reads its program from a pipe
-or from a word the guard cannot read (`bash <(...)`, `bash "$S"`), and awk
+or from a substitution (`bash <(...)`, `bash < <(...)`), and awk
 code that runs a command, are denied in a call with a gh write, git push or
 API shape.
 On an internal error it denies when the command has a gh text-write shape, a
@@ -1274,8 +1274,8 @@ def shell_c_body(argv: list[str], k: int) -> tuple[int | None, bool]:
 
 def shell_program(argv: list[str], k: int) -> str:
     """GOO-872 (finding 6): where the shell argv[k] reads its program: "c"
-    (-c), "stdin" (no operand, -s, -, /dev/stdin), "unreadable" (a variable
-    or a process substitution) or "file"."""
+    (-c), "stdin" (no operand, -s, -, /dev/stdin), "unreadable" (a
+    substitution: `<(...)`) or "file" (also `"$S"`: a variable names a file)."""
     j, has_c, has_s = k + 1, False, False
     while j < len(argv):  # the options, as shell_c_body reads them
         a = argv[j]
@@ -1296,7 +1296,8 @@ def shell_program(argv: list[str], k: int) -> str:
         return "c"
     if has_s or j >= len(argv) or argv[j] in STDIN_PATHS:
         return "stdin"
-    return "unreadable" if unreadable(argv[j]) else "file"
+    # a variable or glob names a file; a substitution (`<(...)`) may be text
+    return "unreadable" if OPAQUE in argv[j] else "file"
 
 
 def code_letters(interp: str) -> str:
@@ -1343,7 +1344,7 @@ def interp_program(argv: list[str], k: int) -> str:
         j += 2 if a in INTERP_VALUE_FLAGS else 1
     if j >= len(argv) or argv[j] in STDIN_PATHS:
         return "stdin"
-    return "unreadable" if unreadable(argv[j]) else "file"
+    return "unreadable" if OPAQUE in argv[j] else "file"
 
 
 def flag_strings(argv: list[str], k: int, flags: set[str]) -> list[tuple[str, int]]:
@@ -3437,7 +3438,7 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
                   dotglob: bool) -> Reason | None:
     """GOO-872 (finding 6): a shell, `source`, an interpreter or `at` that
     reads its program from stdin (a pipe, a here-string, `-`, /dev/stdin)
-    or from a word the guard cannot read (a variable, `<(...)`). Its own
+    or from a substitution (`<(...)`, `< <(...)`). Its own
     heredoc was read (heredocs()); a here-string is read here; a file is
     out of reach (the stated limit). Anything else is denied when the call
     has a gh write, git push or API shape."""
@@ -3445,7 +3446,7 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
         src = shell_program(argv, c)
     elif c < len(argv) and argv[c] in SOURCERS:  # Path(".").name is ""
         op = argv[c + 1] if c + 1 < len(argv) else "-"
-        src = "stdin" if op in STDIN_PATHS else "unreadable" if unreadable(op) else "file"
+        src = "stdin" if op in STDIN_PATHS else "unreadable" if OPAQUE in op else "file"
     elif INTERPRETERS.match(word):
         src = interp_program(argv, c)
     elif word in STDIN_RUNNERS:
@@ -3456,10 +3457,10 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
         return None
     if src == "stdin" and stdin == "<<":
         return None
-    if src == "stdin" and stdin in ("<<<", "<") and stdin_word is not None \
+    if src == "stdin" and stdin == "<" and stdin_word is not None and OPAQUE not in stdin_word:
+        return None  # a file (also `"$F"`): out of reach, like `bash x.sh`
+    if src == "stdin" and stdin == "<<<" and stdin_word is not None \
             and not unreadable(stdin_word):
-        if stdin == "<":
-            return None  # a file: out of reach, like `bash x.sh`
         if INTERPRETERS.match(word):
             return code_verdict(stdin_word, word, cur)
         return reread(stdin_word, cur, depth, dotglob)
