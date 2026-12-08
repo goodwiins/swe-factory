@@ -37,6 +37,8 @@ class Plugin:
         self.retired: list[str] | None = None
         # Like build-plugin: every hash any write shipped, per path.
         self.history: dict[str, set[str]] = {}
+        # Hand-made backups in ~/.claude/factory/bin/ the sync moves away.
+        self.set_aside: list[str] = []
 
     def add(self, dst: str, data: bytes, mode: int = 0o644) -> None:
         src = "payload/" + dst.removeprefix(".claude/")
@@ -54,7 +56,8 @@ class Plugin:
         retired = self.retired if self.retired is not None else sorted(
             d for d in self.ever - set(self.files) if d not in GUARDS)
         lock = {"version": self.version, "files": entries, "retired": retired,
-                "history": {d: sorted(s) for d, s in sorted(self.history.items())}}
+                "history": {d: sorted(s) for d, s in sorted(self.history.items())},
+                "set_aside": list(self.set_aside)}
         (self.root / "payload.lock.json").write_text(json.dumps(lock))
         (self.root / "scripts").mkdir(exist_ok=True)
         (self.root / "scripts" / "factory-sync").write_bytes(SYNC.read_bytes())
@@ -902,6 +905,91 @@ def test_retired_file_with_other_content_and_no_record_is_left_alone(env) -> Non
     res = run(home, plugin, "--session-start")
     assert f.read_text() == "someone's own\n"
     assert "orphan" not in message(res) and state(home)["orphans"] == []
+
+
+# ------------------------------------------ old helper backups (GOO-872) --
+
+
+OLD_BACKUPS = [".claude/factory/bin/factory.pre-docs", ".claude/factory/bin/gh-guard.pre-review",
+               ".claude/factory/bin/factory.pre-tests"]
+
+
+def test_old_helper_backups_move_out_of_bin_with_a_copy_kept(env) -> None:
+    # GOO-872: hand-made backups of the helper and gh-guard sat 0755 in
+    # ~/.claude/factory/bin/. No release shipped them, so the sync keeps a
+    # copy under .plugin-sync-bak/ before it takes them out of bin/.
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    bin_ = home / ".claude/factory/bin"
+    for name, body in (("factory.pre-docs", b"old helper\n"), ("gh-guard.pre-review", b"old guard\n")):
+        (bin_ / name).write_bytes(body)
+        (bin_ / name).chmod(0o755)
+    (bin_ / "factory.pre-mine").write_bytes(b"not listed\n")
+    plugin.set_aside = OLD_BACKUPS  # factory.pre-tests is not on this Mac
+    plugin.version = "0.2.0"
+    plugin.write()
+    msg = message(run(home, plugin, "--session-start"))
+    assert "moved 2 old helper backup(s)" in msg, msg
+    assert not (bin_ / "factory.pre-docs").exists() and not (bin_ / "gh-guard.pre-review").exists()
+    assert (bin_ / "factory.pre-mine").read_bytes() == b"not listed\n"
+    assert (bin_ / "factory").exists() and (bin_ / "gh-guard").exists()
+    baks = home / ".claude/factory/.plugin-sync-bak"
+    (kept,) = baks.rglob("factory.pre-docs")
+    assert kept.read_bytes() == b"old helper\n"
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert kept.relative_to(baks).parts[1:] == (".claude", "factory", "bin", "factory.pre-docs")
+    (guard,) = baks.rglob("gh-guard.pre-review")
+    assert guard.read_bytes() == b"old guard\n"
+    assert state(home)["errors"] == {}
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def test_old_helper_backup_stays_when_no_copy_can_be_kept(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    old = home / ".claude/factory/bin/factory.pre-docs"
+    old.write_bytes(b"old helper\n")
+    (home / ".claude/factory/.plugin-sync-bak").write_text("not a folder\n")
+    plugin.set_aside = OLD_BACKUPS
+    plugin.version = "0.2.0"
+    plugin.write()
+    msg = message(run(home, plugin, "--session-start"))
+    assert old.read_bytes() == b"old helper\n"
+    assert "could not move 1 old helper backup(s)" in msg and "factory.pre-docs" in msg, msg
+
+
+def test_set_aside_never_follows_a_link(env, tmp_path: Path) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    target = tmp_path / "mine"
+    target.write_bytes(b"mine\n")
+    link = home / ".claude/factory/bin/factory.pre-docs"
+    link.symlink_to(target)
+    plugin.set_aside = OLD_BACKUPS
+    plugin.version = "0.2.0"
+    plugin.write()
+    run(home, plugin, "--session-start")
+    assert link.is_symlink() and target.read_bytes() == b"mine\n"
+    assert not (home / ".claude/factory/.plugin-sync-bak").exists()
+
+
+@pytest.mark.parametrize("dst", [".claude/factory/bin/factory", ".claude/factory/bin/gh-guard",
+                                 ".claude/factory/policy.md", ".claude/factory/jobs/j1/x.pre-a",
+                                 ".claude/factory/bin//factory.pre-a", ".claude/agents/factory.pre-a",
+                                 ".claude/factory/bin/sub/factory.pre-a", ".claude/factory/x.pre-a"])
+def test_lock_setting_aside_anything_but_an_unshipped_bin_backup_is_refused(env, dst: str) -> None:
+    home, plugin = env
+    plugin.set_aside = [dst]
+    plugin.write()
+    assert "refused" in message(run(home, plugin, "--session-start"))
+    assert not (home / ".claude/factory/policy.md").exists()
+
+
+def test_lock_setting_aside_a_retired_path_is_refused(env) -> None:
+    home, plugin = env
+    plugin.retired = plugin.set_aside = [".claude/factory/bin/factory.pre-ro"]
+    plugin.write()
+    assert "refused" in message(run(home, plugin, "--session-start"))
 
 
 def test_same_version_with_a_different_lock_replaces_nothing_and_says_so(env) -> None:

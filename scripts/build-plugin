@@ -17,7 +17,8 @@ seeded once from the git history of payload.lock.json. factory-sync treats
 those hashes as the plugin's own content: replaced without a backup,
 removed once retired. "retired" is every path in the history (or an earlier
 retired list) that this lock does not ship: the only paths factory-sync may
-delete. Both are carried from the current payload.lock.json, so never
+delete, besides "set_aside": the bin/*.pre-* backups MANIFEST.tsv excludes,
+which it moves to its backup folder. Both are carried from the current payload.lock.json, so never
 hand-edit or delete that file. The new lock is checked with factory-sync's
 own rules before it is written.
 
@@ -128,6 +129,7 @@ def build_lock() -> dict:
     old = current_lock()
     lock["history"] = history(lock, old)
     lock["retired"] = retired(lock, old)
+    lock["set_aside"] = set_aside(rows, lock)
     validate(lock)
     return lock
 
@@ -198,6 +200,19 @@ def retired(lock: dict, old: dict) -> list:
     was = set(old.get("retired", [])) | set(lock["history"]) | {e["dst"] for e in old.get("files", [])}
     sync = sync_module()
     return sorted(d for d in was - shipped if sync.removable(d))
+
+
+def set_aside(rows: list, lock: dict) -> list:
+    """The hand-made helper and guard backups (bin/*.pre-*) MANIFEST.tsv
+    excludes: runnable old code factory-sync moves out of bin/ (GOO-872)."""
+    skip = set(lock["retired"]) | {e["dst"] for e in lock["files"]}
+    out = set()
+    for row in rows:
+        src = row["source"]
+        if row["action"] == "exclude" and src.startswith("~/.claude/factory/bin/") \
+                and "/" not in src[len("~/.claude/factory/bin/"):] and ".pre-" in src:
+            out.add(live_dst(src))
+    return sorted(out - skip)
 
 
 def validate(lock: dict) -> None:
