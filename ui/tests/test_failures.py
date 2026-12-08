@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from factory_ui import runner
+from factory_ui import config, runner
 from factory_ui.readers import failures
 
 NOUS = "goodwiins/NOUS-Research-Assistant"
@@ -186,3 +186,91 @@ def test_run_failure_reports_an_oversize_answer(tmp_path: Path) -> None:
 def test_run_failure_keeps_the_annotations_when_the_job_read_is_not_json(tmp_path: Path) -> None:
     gh = _fake_api(tmp_path, json.dumps(ANNOTATIONS), "not json")
     assert runner.run_failure(gh, NOUS, "1", 10) == {"step": None, "messages": [BILLING], "not_started": False}
+
+
+class Sync:
+    """Runs a Failures fetch on the caller's thread; records the job ids."""
+
+    def __init__(self, answers: dict[str, dict]) -> None:
+        self.answers = answers
+        self.ran: list[str] = []
+        self.held: list = []
+
+    def fetch(self, gh: str, slug: str, job: str, timeout: float) -> dict:
+        self.ran.append(job)
+        return self.answers.get(job, {"error": "no answer"})
+
+
+def _failures(sync: Sync, now: list[float], hold: bool = False) -> runner.Failures:
+    def start(fn) -> None:
+        (sync.held.append if hold else lambda f: f())(fn)
+
+    return runner.Failures("gh", clock=lambda: now[0], fetch=sync.fetch, start=start)
+
+
+def test_a_job_is_read_once_then_kept() -> None:
+    sync, now = Sync({"1": {"step": "Run tests", "messages": [], "not_started": False}}), [0.0]
+    f = _failures(sync, now)
+    assert f.get(NOUS, ["1"]) == {"1": {"pending": True}}
+    for _ in range(3):
+        now[0] += 3600
+        assert f.get(NOUS, ["1"])["1"]["step"] == "Run tests"
+    assert sync.ran == ["1"]
+
+
+def test_an_error_is_read_again_after_the_retry_interval() -> None:
+    sync, now = Sync({}), [0.0]
+    f = _failures(sync, now)
+    f.get(NOUS, ["1"])
+    assert f.get(NOUS, ["1"]) == {"1": {"error": "no answer"}}
+    now[0] += config.FAILURES_RETRY - 1
+    f.get(NOUS, ["1"])
+    assert sync.ran == ["1"]
+    now[0] += 2
+    f.get(NOUS, ["1"])
+    assert sync.ran == ["1", "1"]
+
+
+def test_at_most_ten_new_jobs_per_repo_at_a_time() -> None:
+    sync, now = Sync({}), [0.0]
+    f = _failures(sync, now, hold=True)
+    jobs = [str(i) for i in range(1, 25)]
+    got = f.get(NOUS, jobs)
+    assert all(v == {"pending": True} for v in got.values())
+    assert len(sync.held) == config.FAILURES_PER_REFRESH
+    f.get(NOUS, jobs)  # the first ten are still running: none started
+    assert len(sync.held) == config.FAILURES_PER_REFRESH
+    f.get("o/r", ["1"])  # another repo has its own ten
+    assert len(sync.held) == config.FAILURES_PER_REFRESH + 1
+
+
+def test_the_cache_drops_its_oldest_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "FAILURES_CAP", 3)
+    sync, now = Sync({}), [0.0]
+    f = _failures(sync, now)
+    for j in ["1", "2", "3", "4"]:
+        f.get(NOUS, [j])
+    sync.ran.clear()
+    f.get(NOUS, ["1", "4"])
+    assert sync.ran == ["1"]
+
+
+def test_no_gh_reads_nothing() -> None:
+    sync = Sync({})
+    f = runner.Failures(None, fetch=sync.fetch, start=lambda fn: fn())
+    assert f.get(NOUS, ["1"]) == {}
+    assert sync.ran == []
+
+
+def test_a_fetch_that_raises_is_an_error() -> None:
+    def boom(*_: object) -> dict:
+        raise OSError("x")
+
+    f = runner.Failures("gh", clock=lambda: 0.0, fetch=boom, start=lambda fn: fn())
+    f.get(NOUS, ["1"])
+    assert f.get(NOUS, ["1"]) == {"1": {"error": "OSError"}}
+
+
+def test_checks_owns_a_failures_on_its_gh() -> None:
+    assert runner.Checks(None).failures.gh is None
+    assert runner.Checks("/bin/gh").failures.gh == "/bin/gh"

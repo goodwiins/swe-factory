@@ -18,6 +18,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, Any
@@ -422,9 +423,69 @@ class Runner:
         return self._caches[name].get(produce, refresh)
 
 
+class Failures:
+    """Why each failing Actions job failed, read once per job in the
+    background (run_failure) and kept. get() never waits for a read: a job
+    being read is {"pending": True} until a later call. `gh` None turns it
+    off. `fetch` and `start` are for tests."""
+
+    def __init__(
+        self,
+        gh: str | None,
+        clock: Callable[[], float] = time.monotonic,
+        fetch: Callable[[str, str, str, float], dict[str, Any]] = run_failure,
+        start: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        self.gh = gh
+        self._clock = clock
+        self._fetch = fetch
+        self._start = start or (lambda fn: threading.Thread(target=fn, daemon=True).start())
+        self._done: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._busy: set[tuple[str, str]] = set()
+        self._lock = threading.Lock()
+
+    def get(self, slug: str, jobs: list[str]) -> dict[str, dict[str, Any]]:
+        """{job id: summary, {"error"} or {"pending": True}}."""
+        if self.gh is None:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        new: list[str] = []
+        with self._lock:
+            busy = sum(1 for s, _ in self._busy if s == slug)
+            for job in dict.fromkeys(jobs):
+                key = (slug, job)
+                hit = self._done.get(key)
+                if hit and ("error" not in hit[1] or self._clock() - hit[0] < config.FAILURES_RETRY):
+                    out[job] = hit[1]
+                    continue
+                if key not in self._busy and busy < config.FAILURES_PER_REFRESH:
+                    self._busy.add(key)
+                    busy += 1
+                    new.append(job)
+                out[job] = {"pending": True}
+        for job in new:
+            self._start(lambda job=job: self._read(slug, job))
+        return out
+
+    def _read(self, slug: str, job: str) -> None:
+        assert self.gh is not None
+        try:
+            res = self._fetch(self.gh, slug, job, config.CHECKS.timeout)
+        except Exception as e:  # a bug in a read must not kill the thread silently
+            res = {"error": type(e).__name__}
+        with self._lock:
+            self._busy.discard((slug, job))
+            self._done[(slug, job)] = (self._clock(), res)
+            self._done.move_to_end((slug, job))
+            while len(self._done) > config.FAILURES_CAP:
+                self._done.popitem(last=False)
+
+
 class Checks:
     """Cached, rate-limited PR checks, one cache per repo slug. `gh` is
-    the gh binary; None turns the checks off (no gh on this Mac, tests)."""
+    the gh binary; None turns the checks off (no gh on this Mac, tests).
+    `failures` (a Failures on the same gh) says why a failing Actions job
+    failed."""
 
     def __init__(
         self,
@@ -432,6 +493,7 @@ class Checks:
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         policy: config.Policy | None = None,
+        failures: Failures | None = None,
     ) -> None:
         self.gh = gh
         self._clock = clock
@@ -439,6 +501,7 @@ class Checks:
         self._policy = policy or config.CHECKS
         self._caches: dict[str, CommandCache] = {}
         self._lock = threading.Lock()
+        self.failures = failures or Failures(gh, clock)
 
     def get(self, slugs: list[str], refresh: bool = False) -> dict[str, dict[str, Any]]:
         """{slug: result} for each slug, the repos read in parallel."""
