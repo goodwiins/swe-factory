@@ -1856,7 +1856,7 @@ def test_pr_review_publication_checks_revision_and_rejects_link(jobs, tmp_path, 
     outside.write_text(f"VERDICT: PASS\nHEAD: {head}\n")
     review.symlink_to(outside)
 
-    def advance_revision(*args):
+    def advance_revision(*args, **kw):  # GOO-876: pr-review passes gh_pr's timeout
         F.STORE.docs["j"]["rev"] += 1
         return subprocess.CompletedProcess(args, 0, json.dumps({"headRefOid": head}), "")
 
@@ -3032,6 +3032,35 @@ def test_draft_intent_parks_before_retry_after_uncertain_create(jobs, monkeypatc
     assert len(creates) == 1
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_a_draft_intent_with_the_old_repo_spelling_still_resolves(jobs, monkeypatch, found):
+    """GOO-876: GH_REPO is now spelled as GitHub returns it. A helper before
+    that recorded the old spelling (Goodwiinz/...) in draft_intent; the rerun
+    exited 5 ("target changed") and the owner could not clear it either."""
+    marker = "<!-- swe-factory-draft:" + "0" * 32 + " -->"
+    make_job(jobs, "j", phase="pushed", pushed_head="a" * 40, draft_intent={
+        "repository": "Goodwiinz/NOUS-Research-Assistant", "head_branch": "factory/j",
+        "head_sha": "a" * 40, "base": "develop", "marker": marker})
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    drafts = [{"number": 77, "url": "u", "title": "fix: x", "state": "OPEN", "isDraft": True,
+               "headRepository": {"nameWithOwner": "goodwiins/NOUS-Research-Assistant"},
+               "headRefName": "factory/j", "headRefOid": "a" * 40, "baseRefName": "develop",
+               "body": f"x\n\n{marker}\n"}] if found else []
+
+    def gh(*args, **kwargs):
+        assert args[:2] == ("pr", "list"), args  # never a second create
+        return subprocess.CompletedProcess(args, 0, json.dumps(drafts), "")
+    monkeypatch.setattr(F, "gh", gh)
+    if found:
+        assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0
+        assert F.load("j")["pr"] == 77 and "draft_intent" not in F.load("j")
+        return
+    monkeypatch.setattr(F, "is_owner", lambda: True)
+    monkeypatch.setattr(F, "session_id", lambda: None)
+    assert call(F.cmd_pr_create, "j", ["--confirm-absent"]) == 0
+    assert "draft_intent" not in F.load("j")
+
+
 def test_recovery_checkpoint_rejects_new_spec_dirty_tree_and_new_commit(jobs, monkeypatch, tmp_path):
     wt = git_repo(tmp_path)
     make_job(jobs, "j", worktree=str(wt))
@@ -3823,10 +3852,11 @@ def test_pr_create_adopts_only_its_own_pr_into_develop(jobs, monkeypatch):
 
 
 def test_repo_identity_follows_the_owner_rename_and_ignores_case(jobs, monkeypatch):
-    """GOO-868 (9): GH_REPO names the old owner (Goodwiinz), GitHub answers
+    """GOO-868 (9): GH_REPO named the old owner (Goodwiinz), GitHub answers
     with today's login (goodwiins/NOUS-Research-Assistant), and the
     comparisons were plain string compares: the draft lookup found
-    nothing."""
+    nothing. GOO-876: GH_REPO is spelled as GitHub returns it; the old
+    spelling still names NOUS."""
     assert F.same_gh_repo("goodwiins/NOUS-Research-Assistant")
     assert F.same_gh_repo("GOODWIINZ/nous-research-assistant")
     for other in ("mallory/NOUS-Research-Assistant", "goodwiins/other", "", None, "goodwiins"):
@@ -4867,12 +4897,13 @@ def test_pr_comment_rerun_posts_nothing_twice(jobs, monkeypatch, tmp_path, capsy
 
 
 @pytest.mark.parametrize("action,code", [("create", 5), ("edit", 5), ("comment", 5), ("waive", 2),
-                                         ("evidence", 2), ("gc", 0), ("answers", 4)])
+                                         ("evidence", 2), ("gc", 0), ("answers", 4), ("review", 5)])
 def test_pr_commands_put_a_timeout_on_every_github_call(jobs, monkeypatch, tmp_path, action, code):
     """GOO-868 (14): the gh calls of pr-create, pr-edit, pr-comment, the
     owner's waiver (pr_head), evidence, gc and answers had no timeout, so a
     stalled GitHub hung the loop. A timeout is a failed call (exit 5 for a
-    write: run it again), never a hang or a helper crash (exit 6)."""
+    write: run it again), never a hang or a helper crash (exit 6). GOO-876:
+    pr-review's read of the PR head too (a hang held the lease)."""
     kws = []
 
     def gh(*a, **k):
@@ -4883,6 +4914,7 @@ def test_pr_commands_put_a_timeout_on_every_github_call(jobs, monkeypatch, tmp_p
              pr=None if action == "create" else 5, decision={"verdict": "APPROVE"},
              escalated_at="2026-11-24T10:00:00+00:00")
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    (jobs / "j" / "pr-review.md").write_text(f"VERDICT: PASS\nHEAD: {'a' * 40}\n")
     note = tmp_path / "c.md"
     note.write_text("CI failed.")
     if action == "waive":
@@ -4893,9 +4925,11 @@ def test_pr_commands_put_a_timeout_on_every_github_call(jobs, monkeypatch, tmp_p
            "waive": lambda: F.cmd_set("j", ["screenshots=waived"]),
            "evidence": lambda: F.cmd_evidence("5"),
            "gc": lambda: F.cmd_gc(False),
-           "answers": lambda: F.cmd_answers("j")}[action]
+           "answers": lambda: F.cmd_answers("j"),
+           "review": lambda: F.cmd_pr_review("j")}[action]
     assert call(run) == code
     assert kws and all(t and 0 < t <= 120 for t in kws), kws
+    assert not F.load("j").get("pr_review")  # a timed-out review records nothing
 
 
 def test_needs_decision_prefix_follows_the_decision(jobs, monkeypatch):

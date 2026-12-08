@@ -355,8 +355,13 @@ from pathlib import Path
 
 HOME = Path.home()
 REPO = HOME / "development" / "RAG_system"
-GH_REPO = "Goodwiinz/NOUS-Research-Assistant"
+GH_REPO = "goodwiins/NOUS-Research-Assistant"  # GOO-876: as GitHub returns it
 GH_OWNER = "goodwiins"  # the repository owner's login today (Goodwiinz redirects to it)
+# GOO-876: NOUS under the owner's old login. It stays the key of NOUS's jobs in
+# Linear (JOB_URL): every NOUS job's attachment url starts with it, and helpers
+# on other Macs look jobs up by it. Helpers before GOO-876 also recorded it in
+# a job's draft_intent; same_gh_repo accepts it for NOUS.
+GH_REPO_OLD = "Goodwiinz/NOUS-Research-Assistant"
 FACTORY = HOME / ".claude" / "factory"
 WORKTREES = REPO / ".claude" / "worktrees"
 JOBS = FACTORY / "jobs"
@@ -1721,7 +1726,7 @@ def ro_disable(store) -> None:
 # belong to this Mac (worktree, port) plus a cache of the last shared read.
 
 LOCAL_FIELDS = ("worktree", "folder", "port")
-JOB_URL = f"https://github.com/{GH_REPO}/tree/factory/"
+JOB_URL = f"https://github.com/{GH_REPO_OLD}/tree/factory/"  # NOUS: the old spelling (GOO-876)
 KEY_FILE = Path(os.environ.get("FACTORY_LINEAR_KEY_FILE")
                 or HOME / ".config" / "nous-factory" / "linear.key")
 LINEAR_API = "https://api.linear.app/graphql"
@@ -14125,12 +14130,15 @@ def gh_pr(*args: str, input: str | None = None,
 def same_gh_repo(name_with_owner) -> bool:
     """GOO-868: is `owner/name`, as GitHub returns it, this repository
     (GH_REPO)? In any case, and under the owner's login today (GH_OWNER):
-    GH_REPO may name an old login that redirects (NOUS's Goodwiinz, which
-    GitHub answers as goodwiins)."""
+    GH_REPO may name an old login that redirects. GOO-876: NOUS's GH_REPO is
+    spelled as GitHub returns it; its old spelling (GH_REPO_OLD, the login
+    Goodwiinz) is still NOUS, as an older helper's draft_intent names it."""
     if not isinstance(name_with_owner, str):
         return False
     owner, _, name = name_with_owner.casefold().partition("/")
     want_owner, _, want_name = GH_REPO.casefold().partition("/")
+    if REPO_NAME == DEFAULT_REPO and f"{owner}/{name}" == GH_REPO_OLD.casefold():
+        return True
     return bool(name) and name == want_name and owner in (want_owner, GH_OWNER.casefold())
 
 
@@ -14267,7 +14275,7 @@ def confirm_draft_absent(d: dict) -> None:
     intent = d.get("draft_intent")
     if not intent or d.get("home") != host() or d.get("pr") or d.get("phase") != "pushed":
         die("clearing a draft attempt requires an unresolved pushed job on its home Mac", 1)
-    if str(intent["repository"]).casefold() != GH_REPO.casefold() or intent["head_branch"] != d["branch"]:
+    if not same_gh_repo(intent["repository"]) or intent["head_branch"] != d["branch"]:
         die("draft target changed; reconcile on the original repository and branch", 5)
     if any(p.get("state") == "OPEN" or intent["marker"] in (p.get("body") or "").splitlines()
            for p in draft_candidates(d)):
@@ -14304,7 +14312,10 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     if not target["head_sha"]:
         die("draft creation needs a recorded pushed head", 1)
     intent = d.get("draft_intent")
-    if intent and any(intent.get(k) != v for k, v in target.items()):
+    # GOO-876: the repository as an older helper spelled it (GH_REPO_OLD) is
+    # the same target.
+    if intent and (not same_gh_repo(intent.get("repository"))
+                   or any(intent.get(k) != v for k, v in target.items() if k != "repository")):
         die("the draft target changed while publication was unresolved", 5)
     candidates = draft_candidates(d)
     if not intent:
@@ -17421,7 +17432,7 @@ def cmd_pr_review(job: str) -> None:
     writes to <job folder>/pr-review.md: `VERDICT: PASS|CHANGES`, `HEAD: <sha>`,
     then the findings. A PASS on the PR's current head sets pr_review, which
     `evidence` requires. Exit 0: PASS recorded. 1: CHANGES. 2: malformed, or
-    not the PR's current head."""
+    not the PR's current head. 5: GitHub did not answer in time (GOO-876)."""
     d = load(job)
     if d.get("phase") != "pr-open" or not d.get("pr"):
         die(f"job is {d.get('phase')}; only a pr-open job with a PR gets a PR review", 2)
@@ -17438,7 +17449,10 @@ def cmd_pr_review(job: str) -> None:
     verdict, h, _ = _review_header_lines((review or "").splitlines())
     if review is None or verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
         die("pr-review.md must start with `VERDICT: PASS|CHANGES` then `HEAD: <sha>`", 2)
-    res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    # GOO-876: with a timeout (gh_pr), so a stalled GitHub never holds the lease.
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    if res.returncode == GH_TIMED_OUT:
+        die("gh pr view did not answer in time; nothing was recorded: run it again later", 5)
     if res.returncode != 0:
         die("gh pr view failed", 2)
     pr_head = json.loads(res.stdout)["headRefOid"]
@@ -18654,12 +18668,32 @@ def owner_linear(c: dict, me: str) -> bool:
     return bool(me) and c.get("user") == me and not c.get("bot")
 
 
+def chat_marker(key: str) -> str:
+    """GOO-876: the marker of the comment that posts the record with this key
+    (sha256 of its line): `ref <its first 12 hex>`, as the trailer has carried
+    it since fix round 4. The trailer's format stays, so older helpers still
+    read it (chat_tier, chat_ref)."""
+    return f"ref {key[:12]}"
+
+
+def chat_marked(body: str, marker: str) -> bool:
+    """GOO-876: the body carries the marker anywhere, not only in a trailer
+    read off its last line (Linear may rewrite a body on save)."""
+    word, _, ref = marker.partition(" ")
+    return re.search(rf"(?<![0-9A-Za-z]){re.escape(word)}\s+{re.escape(ref)}(?![0-9A-Za-z])",
+                     body) is not None
+
+
 def chat_post(d: dict, chat: dict) -> dict:
     """Post each accepted, unused record once as a Linear `Owner:` comment,
     mark it used, and remove factory-escalated when the job waits on the
     owner (waits_on_owner). Exit 4 when Linear fails; a
-    rerun posts nothing twice and retries a label removal left pending."""
+    rerun posts nothing twice and retries a label removal left pending.
+    GOO-876: idempotent as pr-comment is: before each post, the owner's own
+    `Owner:` comments on the issue are searched for the record's marker; one
+    found is recorded and nothing is posted."""
     posted, pending = [], []
+    owned: list | None = None  # the owner's own `Owner:` comment bodies, read once
     for a in chat["accepted"]:
         state = a["used"] or {}
         if state and state.get("label") != "posting":
@@ -18673,27 +18707,27 @@ def chat_post(d: dict, chat: dict) -> dict:
         at = dt.datetime.fromtimestamp(a["t"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         question = chat_question(d)
         qh = chat_qhash(question)
-        ref = a["key"][:12]
+        marker = chat_marker(a["key"])
         body = (f"Owner: {chat_text(a['rec'], question)}\n\n(from chat, {host()}, {at}"
-                + (f", q={qh}" if qh else "") + f", ref {ref})")
-        if state.get("label") == "posting":
-            # Fix round 3: a run died between the post and its mark. Fix round
-            # 4: Linear tells whether that post landed by the comment's last
-            # line (`ref` names this record), even if Linear rewrote the body.
-            # Fix round 5 (review 4.3, minor): only an `Owner:` comment counts;
-            # a session's own comment with the ref (linear-guard allows one
-            # without the prefix) is not the post.
+                + (f", q={qh}" if qh else "") + f", {marker})")
+        # The post may be on Linear already (fix round 3: a run died between
+        # the post and its mark). GOO-876: looked up before every post, not
+        # only after a "posting" mark (a crash can lose that mark with the post
+        # already on Linear), with the marker anywhere in the body. Only an
+        # `Owner:` comment by the owner's own Linear user counts (fix round 5,
+        # GOO-868): a session's comment with the marker is not the post.
+        if owned is None:
             try:
                 me = STORE.viewer_id()
-                there = any(chat_ref(c.get("body") or "") == ref
-                            and owner_prefixed(c.get("body") or "") and owner_linear(c, me)
-                            for c in STORE.comments(d["linear"]))
+                owned = [c.get("body") or "" for c in STORE.comments(d["linear"])
+                         if owner_linear(c, me) and owner_prefixed(c.get("body") or "")]
             except StoreError as e:
                 store_fail(e)
-            if there:
-                chat_mark(a["ident"], {"key": a["key"], "label": "pending", "recovered": stamp()})
-                pending.append(a)
-                continue
+        if any(chat_marked(b, marker) for b in owned):
+            chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
+                                   "label": "pending", "recovered": stamp()})
+            pending.append(a)
+            continue
         # Marked before the post: a failure after it never posts twice.
         chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
                                "label": "posting", "posting_at": stamp()})

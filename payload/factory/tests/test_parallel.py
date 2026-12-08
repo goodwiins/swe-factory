@@ -4216,7 +4216,9 @@ def test_evidence_in_ci_stale_off_is_todays(jobs, tmp_path, monkeypatch, capsys)
     """Goal 3: ci-stale mode absent or off: F evidence prints and exits as
     the old helper, with no other gh call and no log, even on stale CI."""
     par_driver.point(F0, tmp_path, setter=monkeypatch.setattr, ref=F0)
-    for name, val in (("STORE", F.STORE), ("SETTLE", 0)):
+    # GOO-876: the old helper names NOUS by the old spelling; GH_REPO is
+    # spelled as GitHub returns it now.
+    for name, val in (("STORE", F.STORE), ("SETTLE", 0), ("GH_REPO", F.GH_REPO)):
         monkeypatch.setattr(F0, name, val)
     evidence_job(jobs)
     g = FakeGH()
