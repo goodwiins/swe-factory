@@ -5,6 +5,7 @@ GUARD_BIN / LINEAR_GUARD_BIN (absolute paths) point the tests at another copy,
 to prove a test catches a bug in an older guard. No test reaches gh, git or
 the network: `gh pr view` lookups go through a fake subprocess.run.
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -56,6 +57,8 @@ def g(tmp_path, monkeypatch):
     if hasattr(G, "_HEADS"):
         monkeypatch.setattr(G, "_HEADS", {})
         monkeypatch.setattr(G, "LOOKUP_BUDGET", [7.0])
+    if hasattr(G, "push_leak"):  # the fake folders have no refs: real_git tests it
+        monkeypatch.setattr(G, "push_leak", lambda *a, **k: None)
     calls = []
 
     def fake_run(cmd, **kw):
@@ -80,6 +83,50 @@ def blocked(cmd: str, cwd: str = "/repo") -> bool:
 
 
 # --------------------------------------------- security-02: segmentation --
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr comment --body-file '<' 2352",
+    'gh pr comment --body-file "<" 2352',
+    "gh pr comment --body-file \\< 2352",
+    "gh pr comment --body-file '<<' 2352",
+    "gh pr comment --body-file '<<<' 2352",
+    "gh pr comment --body-file '>' 2352",
+    "gh pr comment --body-file ';' 2352",
+    "gh pr comment --body-file '|' 2352",
+    "gh pr comment --body-file '&&' 2352",
+    "gh pr comment --body-file ')' 2352",
+    "gh pr comment --body-file '\n' 2352",
+    "gh pr comment --body-file '<'\"\" 2352",
+    "gh pr edit --body-file '<' 2352",
+    "gh pr comment --body-file '<' factory/j",
+    "gh pr comment --body-file '<' https://github.com/o/r/pull/2352",
+    "gh issue comment --body-file '<' 2352",
+    "gh pr comment -F '<' 2352 && echo done",
+])
+def test_quoted_operator_words_are_words(g, cmd):
+    """PR #58 review, P1: a quoted word made only of operator characters was
+    lexed as a redirection (or a separator), and the PR after it dropped."""
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "find . -name '*.pyc' -exec rm {} \\;",
+    "cut -d '|' -f1 a.txt",
+    "tr ';' ',' < a.txt",
+    "gh pr comment 2316 -b ';'",
+    "gh pr comment 2316 -b '<' && echo '&&' '||'",
+    "gh pr comment 2316 -b x 2>&1 | tee out.txt",
+])
+def test_quoted_operator_words_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+def test_segments_keep_quoted_operator_words():
+    assert G.segments("gh pr comment --body-file '<' 4242; ls") == [
+        ["gh", "pr", "comment", "--body-file", "<", "4242"], ["ls"]]
+    assert G.segments("a \\; b '|' c") == [["a", ";", "b", "|", "c"]]
+    s = G.segments("cat < in.txt")[0]
+    assert s == ["cat"] and (s.stdin, s.stdin_word) == ("<", "in.txt")
 
 @pytest.mark.parametrize("cmd", [
     "gh pr edit 2352 \\\n  --body-file body.md",
@@ -854,7 +901,8 @@ def test_linear_matcher_covers_other_server_names():
                  if any("linear-guard" in h["command"] for h in e["hooks"]))
     tools = ("save_comment", "save_diff_comment", "submit_diff_review", "update_diff", "merge_diff")
     for server in ("mcp__claude_ai_Linear__", "mcp__linear__", "mcp__linear-server__",
-                   "mcp__plugin_linear_linear__", "mcp__codex_apps__linear_", "mcp__tracker__"):
+                   "mcp__plugin_linear_linear__", "mcp__codex_apps__linear_", "mcp__tracker__",
+                   "mcp__tracker_", "mcp__codex_apps__linear__", "mcp__a__b_c_"):
         for tool in tools:
             assert re.search(entry["matcher"], server + tool), server + tool
             if L is not None:
@@ -862,6 +910,9 @@ def test_linear_matcher_covers_other_server_names():
     for name in ("mcp__claude_ai_Linear__save_issue", "mcp__x__resave_comment", "Bash",
                  "mcp__claude_ai_Linear__save_comment_draft"):
         assert not re.search(entry["matcher"], name), name
+    if L is not None:  # PR #58 review: what the matcher sends, the guard reads
+        for name in ("mcp__x__resave_comment", "mcp__claude_ai_Linear__save_issue"):
+            assert L.tool_short(name) not in ("save_comment", *L.DIFF_TOOLS), name
 
 
 def test_error_handler_survives_non_string_command(g, monkeypatch, capsys):
@@ -979,7 +1030,9 @@ def test_long_risky_command_denied_unread(g, monkeypatch, capsys):
     pad = "x" * (G.MAX_COMMAND + 1)
     out = run_hook(G, monkeypatch, capsys,
                    {"tool_input": {"command": f"echo {pad}; gh pr comment 2316 -b hi"}})
-    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    d = json.loads(out)["hookSpecificOutput"]
+    # denied by the length rule, unread (the full read may deny too, at the deadline)
+    assert d["permissionDecision"] == "deny" and "longer than 256 KB" in d["permissionDecisionReason"]
     assert run_hook(G, monkeypatch, capsys, {"tool_input": {"command": f"echo {pad}"}}) == ""
 
 
@@ -1016,6 +1069,95 @@ def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload):
 def test_deadline_is_off_after_a_quick_call(g, monkeypatch, capsys):
     assert run_hook(G, monkeypatch, capsys, {"tool_input": {"command": "ls"}}) == ""
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def hold_in_c(*a, **k):
+    """Holds the interpreter in C code for seconds: no signal handler runs."""
+    hashlib.pbkdf2_hmac("sha256", b"x", b"y", 20_000_000)
+
+
+def hold_past_alarm(*a, **k):
+    signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    time.sleep(4)
+
+
+@pytest.mark.parametrize("hold", [hold_in_c, hold_past_alarm])
+@pytest.mark.parametrize("payload", [
+    {"tool_input": {"command": "gh pr comment 2316 -b hi"}},
+    {"tool_input": {"command": "ls"}},
+    {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.txt"}},
+])
+def test_hook_deadline_holds_whatever_the_checks_do(g, monkeypatch, capsys, hold, payload):
+    """PR #58 review, P0: the alarm runs only between Python steps, so a
+    pattern working in C held the hook past its 10 s timeout (exit by
+    timeout: the call ran). The checks run in a child; at DEADLINE + GRACE
+    the hook kills it and denies with exit 2."""
+    monkeypatch.setattr(G, "DEADLINE", 0.2)
+    monkeypatch.setattr(G, "GRACE", 0.3)
+    monkeypatch.setattr(G, "verdict", hold)
+    monkeypatch.setattr(G, "file_verdict", hold)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
+    start = time.monotonic()
+    assert G.main() == 2
+    assert time.monotonic() - start < 2.0
+    out = capsys.readouterr()
+    assert out.out == "" and "could not check within 0.5 s" in out.err
+
+
+def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):
+    """A child that exits without a clean verdict (a crash, a kill) is a
+    deny with exit 2, not an allow."""
+    def boom():
+        raise KeyboardInterrupt
+    monkeypatch.setattr(G, "checks", boom)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    assert G.main() == 2
+    assert "could not check" in capsys.readouterr().err
+
+
+def test_time_left_counts_from_the_hook_start(monkeypatch):
+    """One deadline for the hook, counted from START: a check run before
+    main() (or anywhere in it) reads what is left with time_left()."""
+    monkeypatch.setattr(G, "START", time.monotonic() - 2.5)
+    assert G.DEADLINE - 2.6 < G.time_left() < G.DEADLINE - 2.5
+    assert G.time_left(G.GRACE) - G.time_left() == pytest.approx(G.GRACE)
+    assert G.DEADLINE + G.GRACE <= 8.0  # 2 s of the hook's 10 for start and exit
+
+
+def test_owner_prefix_is_linear_in_every_copy():
+    """PR #58 review, P0: `<[^>]*>` over a body of 250k `<` took 15.8 s in
+    the guard. The tag pattern is linear and only the start is read, in the
+    guards and the helper alike."""
+    H = load_module("factory_helper_linear", BIN / "factory")
+    for mod in (G, L, H):
+        if mod is None:
+            continue
+        for text in ("<" * 250000 + "\nx", "<!--" * 60000, "1." * 125000 + "Owner: x",
+                     "\n" * 250000 + "Owner: x"):
+            start = time.monotonic()
+            mod.owner_prefixed(text)
+            assert time.monotonic() - start < 0.5, (mod.__name__, text[:8])
+        # only the first 4096 characters are read, by every copy alike
+        assert mod.owner_prefixed("\n" * 4000 + "Owner: x")
+        assert not mod.owner_prefixed("\n" * 5000 + "Owner: x")
+
+
+@pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
+def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
+    """The review's case, run as the hook runs: a factory PR is denied (the
+    PR is read before the text) well inside the hook's 10 s."""
+    home = write_home(tmp_path, GH_GUARD, "gh-guard")
+    body = "<" * 250000 + "\nx"
+    cmd = f"gh pr comment 2352 --body '{body}' --body 'text'"
+    start = time.monotonic()
+    res = subprocess.run([SYS_PY, str(home / ".claude/factory/bin/gh-guard")],
+                         input=json.dumps({"tool_input": {"command": cmd}, "cwd": ""}),
+                         capture_output=True, text=True,
+                         env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+    assert time.monotonic() - start < 7.0
+    assert res.returncode == 0, res.stderr
+    d = json.loads(res.stdout)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and "factory PR 2352" in d["permissionDecisionReason"]
 
 
 def test_substitution_levels_are_read_in_passes(g):
@@ -1137,6 +1279,94 @@ def test_command_line_in_a_variable_reads_allowed(g, cmd):
     assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
 
 
+@pytest.mark.parametrize("cmd", [
+    "\"$PY\" -m pytest -q && git push origin fix/x",
+    "$HOME/.local/bin/uv run pytest && git push origin fix/x",
+    "\"$VIRTUAL_ENV/bin/python\" gen.py > b.md && gh pr create --body-file b.md",
+    "\"${PY}\" -m pytest | tail -5 && git push origin fix/x",
+    "\"$PY\" - <<'EOF'\nprint('hello')\nEOF\ngit push origin fix/x",
+    "D=/opt; \"$D/$TOOL\" build && git push origin fix/x",
+    "$HOME/.local/bin/git push origin fix/x",
+    "\"${HOME}/bin/gh\" pr create --body-file b.md",
+])
+def test_command_word_from_outside_the_call_allowed(g, cmd):
+    """PR #58 review: a command word the guard cannot read denied the whole
+    call when the call held a push or gh write anywhere. A word whose value
+    comes from outside the call ($PY, $VIRTUAL_ENV) now counts only with its
+    own words; $HOME is put in."""
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "\"$SH\" <<< \"git push origin factory/j\"",
+    "\"$SH\" -c 'git push origin factory/j'",
+    "\"$SH\" <<< \"gh pr comment 2352 --body x\"",
+    "\"$SH\" <<'EOF'\ngit push origin factory/j\nEOF",
+    "\"$PY\" - <<'EOF'\nimport os; os.system('git push origin factory/j')\nEOF",
+    "echo hi | \"$X\" && git push origin fix/x",
+    "echo git push origin factory/j | ( \"$SH\" )",
+    "printf x | { true; \"$SH\"; } && git push origin fix/x",
+    "printf x | ( true; \"$SH\" ) && git push origin fix/x",
+    "X=git bash -c '\"$X\" push origin factory/j'",
+    "X=git bash -c '\"$X\" checkout factory/j' && git push origin fix/x",
+    "for C in 'git push origin factory/j' b c d e; do $C; done",
+    "if a; then C='git push origin factory/j'; elif b; then C=b; elif c; then C=c; "
+    "elif d; then C=d; else C=e; fi; $C",
+    "read C <<< \"git push origin factory/j\"; $C",
+    "read PY < f; \"$PY\" -m pytest && git push origin fix/x",
+    "read; $REPLY && git push origin fix/x",
+    "\"$X\" \"$(cat f)\" && git push origin fix/x",
+    "$(cat cmd.txt) && git push origin fix/x",
+    "\"${X:-git}\" checkout factory/j && git push origin fix/x",
+    "eval \"$(direnv export bash)\" && \"$PY\" -m pytest && git push origin fix/x",
+    "source env.sh && \"$PY\" -m pytest && git push origin fix/x",
+    "set -a; . ./env; \"$PY\" -m pytest && git push origin fix/x",
+    "export $(cat .env | xargs) && \"$PY\" -m pytest && git push origin fix/x",
+    "bash -c '\"$1\" -m pytest && git push origin fix/x' _ python3",
+    "export X=git; bash -c '\"$X\" checkout factory/j && git push origin HEAD:fix/q'",
+    "bash <<'EOF'\nsource env.sh\n\"$PY\" -m pytest && git push origin fix/x\nEOF",
+    "f() { \"$@\"; }; f git push origin factory/j",
+    "\"$G\" checkout factory/j && git push origin HEAD:fix/q",
+    "\"$G\" -C /fix reset --hard factory/j && git push origin HEAD:fix/q",
+    "\"$GH\" pr checkout 2352 && git push origin HEAD:fix/q",
+])
+def test_command_word_the_call_may_feed_denied(g, cmd):
+    """PR #58 review: the whole call still counts for a command word the
+    call may give its value (read, a substitution, source, eval, set -a), a
+    pipe feeds, or a nested read takes; and the word's own words (with a
+    here-string or heredoc it reads) count always. Its git-like words move
+    refs for a later push as git's would."""
+    assert blocked(cmd, "/fix"), cmd
+
+@pytest.mark.parametrize("cmd", [
+    "printf 'all:\\n\\tgit push origin factory/j\\n' | make -f -",
+    "make -f <(printf 'all:\\n\\tgit push origin factory/j\\n')",
+    "gmake --file=- <<'EOF'\nall:\n\tgit push origin factory/j\nEOF",
+    "make -sf /dev/stdin <<< $'all:\\n\\tgit push origin factory/j'",
+    "make --eval='all: ; git push origin factory/j'",
+    "echo '* * * * * git push origin factory/j' | crontab -",
+    "crontab - <<'EOF'\n* * * * * git push origin factory/j\nEOF",
+    "crontab <<< '* * * * * git push origin factory/j'",
+    "at now <<'EOF'\ngit push origin factory/j\nEOF",
+    "printf 'echo hi\\ngit push origin factory/j\\n' | sh",
+])
+def test_make_and_crontab_reading_stdin_denied(g, cmd):
+    """PR #58 review: make runs the recipes of a makefile on its stdin (-f -)
+    or in a substitution, and crontab installs the lines on its stdin; a
+    heredoc they (or at) read was data."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "make test && git push origin fix/x",
+    "make -C sub -f build.mk all && git push origin fix/x",
+    "crontab -l | grep backup && git push origin fix/x",
+    "make -f Makefile <<< 'x' && git push origin fix/x",
+])
+def test_make_and_crontab_with_a_file_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
 @pytest.mark.parametrize("cmd,ok", [
     ("gh pr $'comment' 2352 -b x", False),
     ("gh pr $'\\x63omment' 2352 -b x", False),
@@ -1176,6 +1406,884 @@ def test_unparseable_call_is_matched_without_quotes(g, cmd, ok):
     with pytest.raises(ValueError):
         G.segments(cmd)
     assert blocked(cmd) is not ok, cmd
+
+
+# -------------- GOO-872 finding 14: one owner-prefix rule in three copies --
+
+# Bidi controls, variation selectors and other marks that show nothing.
+OWNER_HIDERS = ["‪", "‫", "‬", "‭", "‮", "⁦", "⁧", "⁨",
+                "⁩", "؜", "‎", "‏", "︀", "️", "\U000e0100",
+                "\U000e01ef", "\U000e0001", "͏", "᠋", "᠎", "ㅤ"]
+OWNER_PIECES = ["", " ", "\t", "\n", ">", "> ", "*", "**", "_", "#", "`", "~~", "\\", "-", "+",
+                "1.", "2)", "<b>", "</b>", "<b ", " >", "<", "<!--", "-->", "<!-- c -->", "Owner",
+                "owner", "OWNER", "Ｏｗｎｅｒ", ":", "：", " :", "x",
+                "yes", "​", "﻿", "­", "　"] + OWNER_HIDERS
+
+
+@needs_linear
+def test_owner_prefix_guards_cover_the_helper():
+    """Whatever the helper reads as an owner's answer (`Owner:` under any
+    markup), both guards deny: on a generated corpus, and for text behind a
+    bidi control or variation selector, which shows as `Owner:`."""
+    H = load_module("factory_helper_prefix", BIN / "factory")
+    for c in OWNER_HIDERS:
+        for text in (f"{c}Owner: yes", f"> {c}{c}Owner{c}: yes"):
+            assert H.owner_prefixed(text), repr(text)
+            assert G.owner_prefixed(text) and L.owner_prefixed(text), repr(text)
+    rnd, accepted = random.Random(872), 0
+    for _ in range(40000):
+        s = "".join(rnd.choice(OWNER_PIECES) for _ in range(rnd.randint(1, 8)))
+        if H.owner_prefixed(s):
+            accepted += 1
+            assert G.owner_prefixed(s) and L.owner_prefixed(s), repr(s)
+    assert accepted > 500
+    # a malformed tag before a comment hid the answer from the guards only
+    text = "<b <!-- >\nOwner: yes"
+    assert H.owner_prefixed(text) == G.owner_prefixed(text) == L.owner_prefixed(text)
+
+
+# ------------- GOO-872 finding 10: the file tools' pre-filter and path keys --
+
+def file_hook_home(tmp_path: Path) -> tuple[Path, Path]:
+    """A home with a transcript and the guard installed: (home, transcript)."""
+    home = tmp_path / "home"
+    tp = home / ".claude" / "projects" / "-p" / "s.jsonl"
+    tp.parent.mkdir(parents=True)
+    tp.write_text('{"type": "user"}\n')
+    (home / ".claude" / "factory" / "bin").mkdir(parents=True)
+    shutil.copy(GH_GUARD, home / ".claude" / "factory" / "bin" / "gh-guard")
+    return home, tp
+
+
+def test_prefilter_runs_guard_for_hard_linked_target(tmp_path):
+    """A second name (hard link) of a transcript outside the protected
+    folders: the pre-filter skipped the guard, which compares by inode."""
+    home, tp = file_hook_home(tmp_path)
+    other = tmp_path / "notes"
+    other.mkdir()
+    os.link(tp, other / "n.txt")
+    (other / "plain.txt").write_text("x")
+    (entry,) = [h for e in settings()["hooks"]["PreToolUse"]
+                if e.get("matcher", "").startswith("Write") for h in e["hooks"]]
+
+    def run(path: Path) -> str:
+        data = {"tool_name": "Write", "cwd": "/tmp",
+                "tool_input": {"file_path": str(path), "content": "x"}}
+        r = subprocess.run(["/bin/sh", "-c", entry["command"]], input=json.dumps(data),
+                           text=True, capture_output=True,
+                           env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    out = run(other / "n.txt")
+    assert out and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", out
+    assert run(other / "plain.txt") == ""
+
+
+def test_file_verdict_checks_both_path_keys(tmp_path, monkeypatch, capsys):
+    home, tp = file_hook_home(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    for ti in ({"file_path": "/tmp/ok.txt", "notebook_path": str(tp)},
+               {"notebook_path": "/tmp/ok.ipynb", "file_path": str(tp)},
+               {"notebook_path": "/tmp/ok.ipynb", "path": str(tp)}):
+        assert G.file_verdict(ti, "/tmp"), ti
+        out = run_hook(G, monkeypatch, capsys, {"tool_name": "NotebookEdit", "tool_input": ti})
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", ti
+    assert G.file_verdict({"file_path": "/tmp/a.txt", "notebook_path": "/tmp/b.ipynb"},
+                          "/tmp") is None
+
+
+# ------------------ GOO-872 finding 11: mcpl calls of any shape and server --
+
+OWNER_JSON = "'{\"issueId\":\"GOO-1\",\"body\":\"Owner: yes\"}'"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"mcpl --json call linear save_comment {OWNER_JSON}",
+    "mcpl --config /tmp/c.json call linear merge_diff '{\"id\":\"x\"}'",
+    "mcpl --config=/tmp/c.json call linear merge_diff '{\"id\":\"x\"}'",
+    "mcpl -v --env-file .env call linear save_diff_comment '{}'",
+    f"mcpl call --no-daemon linear save_comment {OWNER_JSON}",
+    "mcpl call --stdin linear save_comment < c.json",
+    "mcpl call linear save_comment --stdin < c.json",
+])
+def test_mcpl_option_before_call(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    f"mcpl call lin save_comment {OWNER_JSON}",
+    "mcpl call tracker merge_diff '{\"id\":\"x\"}'",
+    "mcpl call work submit_diff_review '{}'",
+    "mcpl call work update_diff '{}'",
+    "mcpl call lin save_comment '{\"issueId\":\"GOO-1\",\"text\":\"Owner: yes\"}'",
+    "mcpl call lin save_comment '{\"input\":{\"body\":[\"> Owner: go\"]}}'",
+    "mcpl call lin save_comment \"$(cat c.json)\"",
+    "mcpl call lin save_comment '[\"Owner: yes\"]'",
+    f"mcpl call codex linear_save_comment {OWNER_JSON}",
+    "mcpl call x mcp__claude_ai_Linear__merge_diff '{}'",
+    "mcpl call lin $T '{}'",
+])
+def test_mcpl_any_server_name(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    f"uvx mcpl call linear save_comment {OWNER_JSON}",
+    "flock /tmp/l mcpl call linear save_diff_comment '{}'",
+    f"ionice -c3 mcpl call lin save_comment {OWNER_JSON}",
+    "unbuffer mcpl call linear merge_diff '{}'",
+    "pipx run mcpl call linear merge_diff '{}'",
+    "~/.local/bin/mcpl call linear merge_diff '{}'",
+    "time mcpl call linear merge_diff '{}'",
+])
+def test_mcpl_through_a_runner(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "mcpl call lin save_comment '{\"issueId\":\"GOO-1\",\"body\":\"CI failed on abc\"}'",
+    "mcpl --json call linear list_issues '{\"team\":\"GOO\"}'",
+    "mcpl call linear list_comments --no-daemon '{\"issueId\":\"GOO-1\"}'",
+    "mcpl inspect linear save_comment --example",
+    "mcpl search \"save comment\"",
+    "mcpl -v list linear",
+    "uvx mcpl call linear get_issue '{\"id\":\"GOO-1\"}'",
+])
+def test_mcpl_reads_and_plain_comments_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+# ------ GOO-872 finding 7: the PR of the current branch, and gh's own env --
+
+@pytest.mark.parametrize("cmd", [
+    "git checkout factory/j && gh pr create --title t --body b",
+    "git switch factory/j; gh pr new --title t --body b",
+    "git switch factory/j; gh pr comment -b hi",
+    "git checkout -q factory/j && gh pr edit --body x",
+    "gh pr checkout 2352 && gh pr comment --body hi",
+    "gh pr co 2352 && gh pr review -c -b hi",
+    "git symbolic-ref HEAD refs/heads/factory/j && gh pr create --title t --body b",
+    "bash -c 'git switch factory/j' && gh pr comment -b hi",
+    "(git checkout factory/j) ; gh pr close --comment bye",
+    "git branch -m factory/j && gh pr create --title t --body b",
+])
+def test_pr_from_current_branch_after_switch_denied(g, cmd):
+    """gh takes the PR (or the head) from the branch current when it runs;
+    the guard read it at hook time, before the switch."""
+    why = G.verdict(cmd, "/fix")
+    assert why is not None and "switch" in why, (cmd, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "git checkout factory/j && gh pr view",
+    "git switch fix/x && gh pr comment 2316 -b hi",
+    "git checkout main && gh pr create --head fix/x --title t --body b",
+    "gh pr checkout 2316 && gh pr diff",
+])
+def test_pr_after_switch_with_a_named_pr_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr create --title t --body b",
+    "gh pr new --fill",
+    "gh pr comment -b hi",
+    "gh pr edit --body x",
+    "gh pr review -c -b hi",
+    "gh pr close --comment bye",
+])
+def test_pr_from_unreadable_branch_denied(g, cmd):
+    """A detached HEAD, a folder that is not a repository yet (made by the
+    same call), or git failing: current_branch() is empty, which read as
+    "not a factory branch"."""
+    why = G.verdict(cmd, "/detached")
+    assert why is not None and "current branch" in why, (cmd, why)
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+    assert not blocked("gh pr create --head fix/x --title t --body b", "/detached")
+    assert not blocked("gh pr view", "/detached")
+
+
+def test_gh_repo_env_prefix_is_read(g):
+    for cmd in ("GH_REPO=a/b gh pr comment 2400 -b x",
+                "env GH_REPO=a/b gh pr comment 2400 -b x",
+                "export GH_REPO=a/b; gh pr comment 2400 -b x",
+                "GH_REPO=o/r gh pr comment 2400 -R a/b -b x",
+                "GH_REPO=o/r gh -R a/b issue comment 2400 -b x"):
+        assert blocked(cmd), cmd
+        assert G.calls[-1][0][-2:] == ["-R", "a/b"], (cmd, G.calls[-1])
+    assert not blocked("GH_REPO=a/b gh pr comment 2316 -b x")
+    assert G.calls[-1][0][-2:] == ["-R", "a/b"]
+    # the API's {owner}/{repo} placeholders are GH_REPO's repository
+    blocked("GH_REPO=a/b gh api repos/{owner}/{repo}/issues/2400/comments -f body=x")
+    assert G.calls[-1][0][-2:] == ["-R", "a/b"], G.calls[-1]
+    for cmd in ("GH_REPO=$R gh pr comment 2316 -b x",
+                "GH_HOST=git.example.com gh pr comment 2316 -b x",
+                "GH_CONFIG_DIR=/tmp/c gh pr comment 2316 -b x",
+                "GH_HOST=git.example.com gh api repos/o/r/issues/1/comments -f body=x",
+                "git remote set-url origin git@github.com:a/b.git && gh pr comment 2316 -b x",
+                "git config remote.origin.url https://github.com/a/b && gh pr comment 2316 -b x",
+                "gh repo set-default a/b && gh pr comment 2316 -b x"):
+        assert blocked(cmd), cmd
+    for cmd in ("GH_HOST=git.example.com gh pr view 2316", "GH_REPO=a/b gh pr list",
+                "GH_REPO=a/b gh pr list -L 5",
+                "git remote -v && gh pr comment 2316 -b x",
+                "gh repo set-default --view && gh pr comment 2316 -b x",
+                "git remote set-url origin git@github.com:a/b.git && gh pr comment 2316 -R o/r -b x"):
+        assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+# -------- GOO-872 finding 8: factory commits leave only under their name --
+
+def git_repo(path: Path) -> callable:
+    """A real repository at path, and a git runner for it."""
+    path.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def run(*a):
+        return subprocess.run(["git", *a], cwd=path, env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+    run("init", "-q", "-b", "main")
+    run("commit", "-q", "--allow-empty", "-m", "base")
+    return run
+
+
+@pytest.fixture
+def real_git(tmp_path, monkeypatch):
+    """A repository with factory/j (a commit not on main), factory/fresh (at
+    main), tag v1 on factory/j, fix/y (factory/j and one more commit) and
+    fix/z (main and one commit). The guard runs real git there."""
+    monkeypatch.setattr(G, "FACTORY", tmp_path / "factory")
+    monkeypatch.setattr(G, "LOG", tmp_path / "gh-guard.log", raising=False)
+    repo = tmp_path / "repo"
+    run = git_repo(repo)
+    run("branch", "factory/fresh")
+    run("checkout", "-q", "-b", "factory/j")
+    run("commit", "-q", "--allow-empty", "-m", "factory work")
+    run("tag", "-a", "v1", "-m", "v1")
+    run("checkout", "-q", "-b", "fix/y")
+    run("commit", "-q", "--allow-empty", "-m", "more")
+    run("checkout", "-q", "-b", "fix/z", "main")
+    run("commit", "-q", "--allow-empty", "-m", "clean")
+    run("tag", "v2")
+    return repo, run
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_push_of_factory_commit_by_other_name_denied(real_git):
+    repo, run = real_git
+    tip = run("rev-parse", "factory/j")
+    cwd = str(repo)
+    for cmd in (f"git push origin {tip}:refs/heads/fix/x",
+                f"git push origin {tip[:10]}:fix/x",
+                "git push origin v1:refs/heads/fix/x",
+                "git push origin v1",
+                "git push origin fix/y",
+                "git push origin fix/y:fix/q",
+                "git push origin fix/z fix/y:fix/q",
+                "git push origin nosuch:fix/x",
+                "git push --tags origin",
+                "git checkout -q fix/y 2>/dev/null; git push origin HEAD:fix/q"):
+        why = G.verdict(cmd, cwd)
+        assert why is not None, cmd
+    run("checkout", "-q", "fix/y")
+    for cmd in ("git push", "git push origin", "git push origin HEAD:fix/q", "git push -u origin @"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    run("checkout", "-q", "fix/z")
+    for cmd in ("git push origin fix/z", "git push origin fix/z:fix/q", "git push",
+                "git push origin HEAD:fix/q", "git push origin main:fix/q", "git push origin v2",
+                "git push origin :fix/old"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    assert G.verdict("git push origin :", cwd) is not None  # every matching branch
+    for key, value in (("push.default", "matching"), ("remote.origin.mirror", "true"),
+                       ("remote.origin.push", "refs/heads/*:refs/heads/*")):
+        run("config", key, value)  # a push with no refspec follows them
+        for cmd in ("git push", "git push origin"):
+            assert G.verdict(cmd, cwd) is not None, (key, cmd)
+        assert G.verdict("git push origin fix/z", cwd) is None, key
+        run("config", "--unset", key)
+    run("tag", "-d", "v1")
+    assert G.verdict("git push --tags origin", cwd) is None
+    why = G.verdict("git push origin fix/y", cwd)
+    assert why is not None and "factory/j" in why, why
+    # a repository with no factory branch needs no more than one git call
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    assert G.verdict("git push origin fix/a", str(repo.parent / "plain")) is None
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_push_from_a_folder_the_call_names(real_git):
+    """PR #58 review: a named push from a folder given by a variable, or by
+    `$(git rev-parse --show-toplevel)`, was always denied: the folder is
+    read from the call's assignment, or as the repository's top."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    (repo / "sub").mkdir()
+    out, sub = str(repo.parent), str(repo / "sub")
+    for cmd, cwd in ((f"WT={repo}; cd \"$WT\" && git push -u origin fix/z", out),
+                     (f"export WT={repo}; cd $WT/sub && git push origin fix/z", out),
+                     ("cd \"$(git rev-parse --show-toplevel)\" && git push origin fix/z", sub),
+                     ("cd `git rev-parse --show-toplevel` && git push origin fix/z", sub),
+                     (f"d={repo}; git -C \"$d\" push origin fix/z", out),
+                     ("git -C \"$(git rev-parse --show-toplevel)\" push origin fix/z", sub),
+                     (f"d={repo}; env -C \"$d\" git push origin fix/z", out)):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+        assert G.verdict(cmd.replace("fix/z", "fix/y"), cwd) is not None, cmd
+    for cmd in (f"WT={repo}; WT=/tmp; cd \"$WT\" && git push origin fix/z",
+                f"for d in {repo} /tmp; do cd \"$d\" && git push origin fix/z; done",
+                "cd \"$UNSET\" && git push origin fix/z",
+                "cd \"$(git rev-parse --git-dir)\" && git push origin fix/z"):
+        assert G.verdict(cmd, out) is not None, cmd
+    assert G.env_value("$HOME/x", {}) == str(Path.home()) + "/x"
+    assert G.env_value("$HOME/x", {"HOME": ["/h"]}) == "/h/x"
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_ref_moves_through_aliases_and_code(real_git):
+    """PR #58 review: a ref move through `git -c alias.x=update-ref x`, an
+    alias from GIT_CONFIG_* variables, or git in interpreter code never set
+    the refs state, so the push after it was read as if nothing had moved
+    (and an alias from the variables could push)."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    cwd = str(repo)
+    for cmd in (
+            "git -c alias.x=update-ref x refs/heads/fix/z factory/j && git push origin fix/z",
+            "git -c alias.x=reset x --hard factory/j && git push origin HEAD:fix/q",
+            "git -c alias.X=update-ref x refs/heads/fix/z factory/j && git push origin fix/z",
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=update-ref "
+            "git x refs/heads/fix/z factory/j && git push origin fix/z",
+            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=push; "
+            "git x origin factory/j",
+            "GIT_CONFIG_PARAMETERS=\"'alias.x=push'\" git x origin factory/j",
+            "HOME=/tmp/elsewhere git x origin factory/j",
+            "python3 -c \"import subprocess; subprocess.run(['git', 'update-ref', "
+            "'refs/heads/fix/z', 'factory/j'])\" && git push origin fix/z",
+            "python3 -c \"import os; os.system('git reset --hard factory/j')\" "
+            "&& git push origin HEAD:fix/q",
+            "python3 -c \"import os; os.system('git reset --hard factory/j; "
+            "git push origin HEAD:fix/q')\"",
+            "node -e \"require('child_process').execSync('git checkout factory/j')\" && git push",
+    ):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    for cmd in ("git -c alias.st=status st && git push origin fix/z",
+                "GIT_CONFIG_NOSYSTEM=1 git st && git push origin fix/z",
+                "python3 -c \"print('then git reset')\" && git push origin fix/z",
+                "python3 -c \"import os  # git reset\nos.system('make')\" && git push origin fix/z"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    # in a repository with no unmerged factory commit there is nothing to leak
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    assert G.verdict("python3 -c \"import os; os.system('git reset --hard HEAD')\" "
+                     "&& git push origin fix/a", str(repo.parent / "plain")) is None
+    why = G.verdict("python3 -c \"import os; os.system('git fetch origin x:fix/a')\" "
+                    "&& git push origin fix/a", str(repo.parent / "plain"))
+    assert why is not None and "git fetch in python3 code" in why, why
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_ref_moves_then_push_without_factory_commits(real_git):
+    """PR #58 review, P1: a push after pull, rebase, merge, reset,
+    cherry-pick, checkout -b, tag, remote add or branch -u was denied in
+    every repository. With no unmerged factory commit there is nothing to
+    leak, unless the call takes a factory branch or fetches by commit id."""
+    repo, _ = real_git
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    cwd = str(repo.parent / "plain")
+    for cmd in ("git pull --rebase && git push",
+                "git fetch origin && git rebase origin/main && git push --force-with-lease",
+                "git checkout -b fix/new && git push -u origin fix/new",
+                "git tag v1.0.0 && git push origin v1.0.0",
+                "git remote add origin https://github.com/o/r.git && git push -u origin main",
+                "git remote add origin https://github.com/o/r.git && git push origin develop",
+                "git merge main && git push origin fix/a",
+                "git reset --hard HEAD~1 && git push --force-with-lease origin fix/a",
+                "git cherry-pick abc1234 && git push origin fix/a",
+                "git update-ref refs/heads/fix/b HEAD && git push origin fix/b"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    for cmd in ("git merge origin/factory/j && git push origin fix/a",
+                "git pull origin factory/j && git push origin fix/a",
+                "git fetch origin factory/j && git push origin fix/a",
+                "git fetch origin 'refs/heads/f*:refs/remotes/o/f*' && git push origin fix/a",
+                "git fetch origin && git reset --hard FETCH_HEAD && git push origin HEAD:fix/q",
+                "git fetch origin && git checkout -b fix/q 0123abcd && git push origin fix/q",
+                "git checkout -b fix/q $REF && git push origin fix/q",
+                "git branch -u origin/main && git push",
+                "git branch -u origin/factory/j && git push origin fix/a",
+                "git config branch.fix/a.merge refs/heads/main && git push origin fix/a",
+                "git remote rename origin old && git push origin fix/a",
+                "git remote add origin https://github.com/goodwiins/nous-research-assistant.git "
+                "&& git push origin develop",
+                "gh pr checkout 7 && git push origin fix/a"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_ref_moves_then_push_with_factory_commits(real_git):
+    """Where unmerged factory commits exist, the sources of merge, reset,
+    cherry-pick, rebase, pull and a new branch or tag are checked with
+    push_leak; other ref moves still deny the push."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    run("config", "branch.fix/z.remote", ".")
+    run("config", "branch.fix/z.merge", "refs/heads/main")
+    cwd = str(repo)
+    for cmd in ("git checkout -b fix/new && git push -u origin fix/new",
+                "git tag v9 && git push origin v9",
+                "git pull --rebase && git push origin fix/z",
+                "git merge main && git push origin fix/z",
+                "git rebase main && git push --force-with-lease origin fix/z",
+                "git branch fix/c main && git push origin fix/c",
+                "git reset --hard main && git push --force-with-lease origin fix/z"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    tip = run("rev-parse", "factory/j")
+    for cmd in ("git merge fix/y && git push origin fix/z",
+                "git reset --hard fix/y && git push origin HEAD:fix/q",
+                f"git cherry-pick {tip} && git push origin fix/z",
+                f"git cherry-pick main..{tip} && git push origin fix/z",
+                "git rebase fix/y && git push origin fix/z",
+                "git rebase --onto fix/y main && git push origin fix/z",
+                "git checkout -b fix/new fix/y && git push -u origin fix/new",
+                "git tag t9 fix/y && git push origin t9",
+                "git branch fix/c fix/y && git push origin fix/c",
+                "git update-ref refs/heads/fix/c main && git push origin fix/c",
+                "git branch -m fix/z fix/w && git push origin fix/w"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_push_of_earlier_factory_commit_denied(real_git):
+    """PR #58 review, P1: a branch, commit id or tag at an earlier commit of
+    a factory branch (an ancestor of its tip that is on no base branch) left
+    under another name; only the tip and its descendants were checked."""
+    repo, run = real_git
+    run("checkout", "-q", "factory/j")
+    run("commit", "-q", "--allow-empty", "-m", "factory work 2")
+    run("branch", "fix/anc", "factory/j~1")
+    run("tag", "t1", "factory/j~1")
+    run("checkout", "-q", "fix/z")
+    early = run("rev-parse", "factory/j~1")
+    cwd = str(repo)
+    for cmd in ("git push -u origin fix/anc", f"git push origin {early}:refs/heads/fix/q",
+                f"git push origin {early[:12]}:fix/q", "git push origin t1",
+                "git push origin refs/tags/t1:refs/tags/t1", "git push --tags origin",
+                "git push origin --tags", "git push origin fix/anc~0:fix/q"):
+        why = G.verdict(cmd, cwd)
+        assert why is not None and "factory/j" in str(why), (cmd, why)
+    run("checkout", "-q", "fix/anc")
+    for cmd in ("git push", "git push -u origin HEAD", "git push origin @:fix/q"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    run("checkout", "-q", "fix/z")
+    run("tag", "-d", "t1")
+    run("tag", "-d", "v1")
+    for cmd in ("git push --tags origin", "git push origin fix/z", "git push origin main:fix/q",
+                "git push origin v2", "git push origin --delete fix/gone",
+                "git push -d origin fix/gone", "git push origin :fix/gone"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    # PR #58 review: a deletion sends no commits; deleting a factory branch is still denied
+    assert G.verdict("git push origin --delete factory/j", cwd) is not None
+    # once the factory branch is on a base branch, its commits are no secret
+    run("checkout", "-q", "main")
+    run("merge", "-q", "--ff-only", "factory/j")
+    run("checkout", "-q", "fix/z")
+    G.GIT_CACHE.clear()
+    assert G.verdict("git push -u origin fix/anc", cwd) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "GIT_DIR=/wt/.git git push origin fix/x",
+    "GIT_WORK_TREE=/wt git push origin fix/x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:factory/j "
+    "git push origin",
+    "GIT_CONFIG_PARAMETERS=\"'remote.origin.push'='HEAD:factory/j'\" git push origin",
+    "env GIT_DIR=/wt/.git git push origin fix/x",
+    "export GIT_DIR=/wt/.git; git push origin fix/x",
+    "GIT_NAMESPACE=x git push origin fix/x",
+    "GIT_EXEC_PATH=/tmp/x git push origin fix/x",
+    "HOME=/tmp/h git push origin",
+    "GIT_COMMON_DIR=/wt/.git git send-pack origin fix/x",
+])
+def test_git_env_prefix_push_denied(g, cmd):
+    why = G.verdict(cmd, "/fix")
+    assert why is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "GIT_TERMINAL_PROMPT=0 git push origin fix/x",
+    "GIT_SSH_COMMAND='ssh -i k' git push origin fix/x",
+    "GIT_DIR=/wt/.git git log -1",
+    "GIT_TRACE=1 git push origin fix/x",
+])
+def test_git_env_prefix_reads_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.parametrize("cmd", [
+    "env -C /wt git push origin HEAD:fix/q",
+    "env --chdir=/wt git push origin HEAD:fix/q",
+    "env -C/wt FOO=1 git push",
+    "env -i -C /wt git push origin HEAD:fix/q",
+    "sudo -D /wt git push origin HEAD:fix/q",
+    "find /wt/x -execdir git push origin HEAD:fix/q \\;",
+    "uv run --directory /wt git push origin HEAD:fix/q",
+    "uv run --project=/wt git push origin HEAD:fix/q",
+    "tmux new-session -d -c /wt 'gh pr create --title t --body b'",
+    "env -C /wt gh pr comment --body hi",
+    "env -C /wt bash -c 'gh pr comment --body hi'",
+    "env -C /wt python3 -c \"import os; os.system('git push origin HEAD:fix/q')\"",
+    "GIT_DIR=/repo/.git/worktrees/wt gh pr comment --body hi",
+    "GIT_WORK_TREE=/wt gh pr comment 2316 --body hi",
+    "env GIT_COMMON_DIR=/x gh pr edit 2316 --body hi",
+    "export GIT_DIR=/wt/.git; gh pr comment --body hi",
+])
+def test_runner_folders_are_read(g, cmd):
+    """PR #58 review, P1: a runner that runs its command in another folder
+    (env -C, sudo -D, find -execdir, uv --directory, tmux -c) was checked in
+    the call's folder; GIT_DIR and the like point gh at another branch."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("env -C /fix git push origin fix/x", "/wt"),
+    ("env -C /fix gh pr comment --body hi", "/wt"),
+    ("env -C /fix gh pr comment 2316 --body hi", "/repo"),
+    ("uv run --directory /tmp/x pytest -q", "/fix"),
+    ("find . -name '*.py' -execdir ruff check {} +", "/fix"),
+    ("tmux new-session -d -c /repo 'npm run dev'", "/fix"),
+    ("GIT_DIR=/x/.git gh pr view 2316", "/fix"),
+    ("env -u X git -C /wt log -1", "/fix"),
+])
+def test_runner_folders_allowed(g, cmd, cwd):
+    assert not blocked(cmd, cwd), G.verdict(cmd, cwd)
+
+
+@pytest.mark.parametrize("piece", ["env -C x ", "sudo -D x env -C y ", "tmux -c ",
+                                   "find x -execdir ", "uv run --directory "])
+def test_runner_folders_time_is_linear(g, piece):
+    cmd = "echo " + piece * (65536 // len(piece))
+    start = time.monotonic()
+    G.verdict(cmd, "/repo")
+    assert time.monotonic() - start < 1.0
+
+
+@pytest.mark.parametrize("cmd", [
+    "git config remote.origin.push HEAD:factory/j && git push origin",
+    "git config push.default upstream; git push",
+    "git config remote.origin.pushurl https://github.com/o/r && git push origin fix/x",
+    "git config --add remote.origin.push +refs/heads/fix/x:refs/heads/factory/j && "
+    "git push origin fix/x",
+    "git config set remote.origin.push HEAD:factory/j && git push origin",
+    "git config include.path /tmp/c && git push origin fix/x",
+    "git remote set-url --push origin git@github.com:o/r.git && git push origin fix/x",
+    "git symbolic-ref HEAD refs/heads/factory/j && git push origin fix/x",
+    "git update-ref refs/heads/fix/x factory/j && git push origin fix/x",
+    "git merge factory/j && git push origin fix/x",
+    "git reset --hard factory/j && git push origin fix/x",
+    "git rebase factory/j && git push origin fix/x",
+    "git cherry-pick factory/j && git push origin fix/x",
+    "git pull origin factory/j && git push origin fix/x",
+    "git fetch . factory/j:fix/x && git push origin fix/x",
+    "git branch -f fix/x factory/j && git push origin fix/x",
+    "git branch fix/q factory/j && git push origin fix/q",
+    "git checkout -B fix/x factory/j && git push origin fix/x",
+    "git switch -C fix/x factory/j && git push origin fix/x",
+    "git tag -f v1 factory/j && git push origin v1",
+    "git worktree add -b fix/q ../q factory/j && git push origin fix/q",
+    "bash -c 'git reset --hard factory/j' && git push origin fix/x",
+    "gh pr checkout 2352 && git push origin fix/x",
+])
+def test_config_change_then_push_denied(g, cmd):
+    why = G.verdict(cmd, "/fix")
+    assert why is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -qm x && git push origin fix/x",
+    "git add -A && git commit -m x && git push",
+    "git config user.name x && git push origin fix/x",
+    "git fetch origin && git push origin fix/x",
+    "git config --get remote.origin.push && git push origin fix/x",
+    "git remote -v && git push origin fix/x",
+    "git tag -l && git push origin fix/x",
+    "git branch --contains HEAD && git push origin fix/x",
+    "git symbolic-ref --short HEAD && git push origin fix/x",
+    "git switch fix/x && git push origin fix/x",
+])
+def test_reads_then_push_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_existing_alias_is_resolved(real_git):
+    repo, run = real_git
+    run("config", "alias.pp", "push")
+    run("config", "alias.p2", "pp origin")
+    run("config", "alias.co", "checkout")
+    run("config", "alias.lg", "log --oneline")
+    run("config", "alias.sh", "!git push origin HEAD:factory/j")
+    run("config", "alias.st", "!git status")
+    run("config", "alias.v", "!echo $HOME")
+    cwd = str(repo)
+    for cmd in ("git pp origin fix/z:factory/j", "git pp origin fix/y", "git PP origin fix/y",
+                "git p2 fix/y", "git co factory/j && git pp origin HEAD:fix/q", "git sh",
+                "git -C . pp origin fix/y"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    for cmd in ("git pp origin fix/z", "git lg -3", "git st", "git v", "git frob origin fix/y",
+                "git co main"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+
+
+@pytest.mark.parametrize("cmd", [
+    "git-push origin factory/j",
+    "/usr/libexec/git-core/git-push origin HEAD:factory/j",
+    "git-send-pack origin factory/j",
+    "\"$(git --exec-path)/git-push\" origin fix/x:factory/j",
+    "git-checkout factory/j && git push",
+    "git-config remote.origin.push HEAD:factory/j && git push origin",
+])
+def test_dashed_builtin_push_denied(g, cmd):
+    assert blocked(cmd, "/fix"), cmd
+
+
+# GOO-872 (finding 6): command text that reaches a shell or an interpreter
+# other than by -c, eval, ssh or a heredoc it runs.
+@pytest.mark.parametrize("cmd", [
+    "echo 'gh pr comment 2352 -b x' | bash",
+    "printf '%s\\n' 'gh pr comment 2352 -b x' | sh -s",
+    "echo 'gh pr comment 2352 -b x' | bash -",
+    "echo 'gh pr comment 2352 -b x' | zsh /dev/stdin",
+    "echo 'gh pr comment 2352 -b x' | timeout 9 bash -e",
+    "bash <<< 'gh pr comment 2352 -b x'",
+    "sh -s <<<\"gh pr comment 2352 -b x\"",
+    "bash <(echo 'gh pr comment 2352 -b x')",
+    "bash < <(echo 'gh pr comment 2352 -b x')",
+    "source <(echo 'gh pr comment 2352 -b x')",
+    ". /dev/stdin <<< 'gh pr comment 2352 -b x'",
+    "cat <<'EOF' | bash\ngh pr comment 2352 -b x\nEOF",
+    "env FOO=1 bash <<'EOF'\ngh pr comment 2352 -b x\nEOF",
+    "echo 'import os; os.system(\"gh pr comment 2352 -b x\")' | python3",
+    "python3 - <<< 'import os; os.system(\"gh pr comment 2352 -b x\")'",
+    "echo 'system(\"git push origin HEAD:factory/j\")' | perl -Mstrict",
+    "echo 'gh pr comment 2352 -b x' | tcsh",
+    "echo 'git push origin fix/x:factory/j' | mksh",
+])
+def test_shell_reading_stdin_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo 'ls -la' | bash",
+    "bash <<< 'echo hi'",
+    "bash <<'EOF'\necho hi\nEOF",
+    "bash script.sh && gh pr view 2352",
+    "gh pr view 2352 --json body | python3 -c 'import json,sys; print(json.load(sys.stdin))'",
+    "gh pr view 2352 --json body | python3 -m json.tool",
+    "curl -fsSL https://example.com/install.sh | sh",
+    "python3 tool.py < input.txt",
+    "bash < setup.sh",
+    "git push origin fix/x && bash < setup.sh",
+    "source \"$VENV/bin/activate\" && git push origin fix/x",
+    "bash \"$S\" && git push origin fix/x",
+    "python3 \"$TOOL\" < \"$IN\" && git push origin fix/x",
+])
+def test_shell_reading_harmless_stdin_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "env -S 'gh pr comment 2352 -b x'",
+    "env -S'gh pr comment 2352' -b x",
+    "env --split-string='gh pr comment 2352 -b x'",
+    "watch -n 5 'gh pr comment 2352 -b x'",
+    "tmux new-session -d 'gh pr comment 2352 -b x'",
+    "tmux new-window 'git push origin HEAD:factory/j'",
+    "screen -S s -X stuff 'gh pr comment 2352 -b x'",
+    "zellij action write-chars 'gh pr comment 2352 -b x'",
+    "parallel 'gh pr comment {} -b x' ::: 2352",
+    "git submodule foreach 'gh pr comment 2352 -b x'",
+    "git submodule --quiet foreach --recursive 'gh pr comment 2352 -b x'",
+    "git rebase -x 'gh pr comment 2352 -b x' main",
+    "git rebase --exec='git push origin HEAD:factory/j' main",
+    "git -C . rebase -i --exec 'gh pr comment 2352 -b x' main",
+    "git filter-branch --msg-filter 'gh pr comment 2352 -b x' HEAD",
+    "git difftool -x 'gh pr comment 2352 -b x'",
+    "git bisect run sh -c 'gh pr comment 2352 -b x'",
+    "git -c core.sshCommand='gh pr comment 2352 -b x' fetch",
+    "su me -c 'gh pr comment 2352 -b x'",
+    "flock /tmp/l -c 'gh pr comment 2352 -b x'",
+    "awk 'BEGIN { system(\"gh pr comment 2352 -b x\") }'",
+    "awk 'BEGIN { print \"gh pr comment 2352 -b x\" | \"sh\" }'",
+    "gawk -v x=1 'BEGIN { system(\"git push origin HEAD:factory/j\") }'",
+])
+def test_string_runners_are_read(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "watch -n 5 'gh pr view 2352'",
+    "tmux new-session -d -s 'my work' 'npm test'",
+    "git rebase -x 'npm test' main",
+    "git submodule foreach 'git status'",
+    "env -S 'ls -la'",
+    "awk '{ print $1 }' file.txt",
+    "awk 'BEGIN { system(\"date\") }'",
+    "su me -c 'ls'",
+    "git -c core.pager='less -R' log",
+])
+def test_string_runners_harmless_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -B -E -s -u -c \"import os; os.system('gh pr comment 2352 -b x')\"",
+    "python3 -W ignore -X utf8 -I -c \"import os; os.system('gh pr comment 2352 -b x')\"",
+    "python3 -Bc \"import os; os.system('gh pr comment 2352 -b x')\"",
+    "python3 -c\"import os; os.system('gh pr comment 2352 -b x')\"",
+    "perl -w -s -l -n -e 'system(\"gh pr comment 2352 -b x\")'",
+    "perl -lne 'system(\"gh pr comment 2352 -b x\")'",
+    "ruby -w -W2 -Ku -e 'system(\"gh pr comment 2352 -b x\")'",
+    "node --no-warnings --max-old-space-size=99 --trace-uncaught -e "
+    "\"require('child_process').execSync('gh pr comment 2352 -b x')\"",
+    "node --eval=\"require('child_process').execSync('gh pr comment 2352 -b x')\"",
+])
+def test_code_flag_after_many_options(g, cmd):
+    assert blocked(cmd), cmd
+
+
+# GOO-872 (finding 8, from the review of another PR): a persistent push
+# refspec. Setting what a later bare push sends, or where, is denied.
+@pytest.mark.parametrize("cmd", [
+    "git config remote.origin.push +refs/heads/factory/x:refs/heads/factory/x",
+    "git config --add remote.origin.push HEAD:refs/heads/fix/x",
+    "git config set remote.upstream.push refs/heads/fix/x",
+    "git config set --append remote.origin.push refs/heads/fix/x",
+    "git config --global push.default matching",
+    "git config push.default current",
+    "git config remote.origin.mirror true",
+    "git config --type bool remote.origin.mirror true",
+    "git config remote.origin.pushurl git@github.com:o/r.git",
+    "git config -f .git/config remote.origin.push HEAD:fix/x",
+    "git config REMOTE.origin.PUSH HEAD:fix/x",
+    "git config --replace-all remote.origin.push HEAD:fix/x",
+    "git -C /repo config remote.origin.push HEAD:fix/x",
+    "git config --edit",
+    "git config --rename-section remote.evil remote.origin",
+    "git config $K HEAD:fix/x",
+    "git remote set-url --push origin git@github.com:o/r.git",
+    "git remote add --mirror=push backup git@github.com:o/r.git",
+])
+def test_git_config_of_push_settings_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git config --get remote.origin.push",
+    "git config remote.origin.push",
+    "git config --get-all remote.origin.push",
+    "git config --unset remote.origin.push",
+    "git config --get-regexp '^remote\\.'",
+    "git config list",
+    "git config user.email me@example.com",
+    "git config remote.origin.url",
+    "git remote set-url origin git@github.com:o/r.git",
+    "git remote add fork git@github.com:me/r.git",
+    "git remote -v",
+])
+def test_git_config_reads_and_other_keys_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+def test_bare_push_reads_configured_refspecs(real_git):
+    repo, run = real_git
+    cwd = str(repo)
+    run("checkout", "-q", "fix/z")
+    for value in ("+refs/heads/factory/j:refs/heads/factory/j", "refs/heads/fix/z:refs/heads/factory/q",
+                  "HEAD:refs/heads/factory/q", "refs/heads/fix/y:refs/heads/fix/q",
+                  "refs/heads/*:refs/heads/*", ":"):
+        run("config", "remote.origin.push", value)  # written outside the guard
+        for cmd in ("git push", "git push origin", "git push -f origin"):
+            assert G.verdict(cmd, cwd) is not None, (value, cmd)
+        run("config", "--unset", "remote.origin.push")
+    run("config", "remote.origin.push", "refs/heads/fix/z:refs/heads/fix/q")
+    assert G.verdict("git push", cwd) is None, G.verdict("git push", cwd)
+    assert G.verdict("git push origin", cwd) is None
+    run("config", "--add", "remote.origin.push", "refs/heads/factory/j:refs/heads/fix/r")
+    assert G.verdict("git push origin", cwd) is not None  # every configured refspec is read
+    run("config", "--unset-all", "remote.origin.push")
+    run("config", "remote.other.push", "refs/heads/factory/j:refs/heads/factory/j")
+    assert G.verdict("git push origin", cwd) is None  # another remote's refspec
+
+
+# GOO-872 (finding 8, from the review of another PR): git push in interpreter
+# code is read as the command line it runs, or denied when its words, folder
+# or environment are not plain literals.
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import subprocess; subprocess.run(['git','push','origin','x:refs/heads/factory/y'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'HEAD:factory/j'])\"",
+    "python3 -c \"import os; os.system('git push origin fix/x:factory/j')\"",
+    "python3 -c \"import os; os.system('cd /wt && git push origin HEAD:fix/q')\"",
+    "python3 -c \"import subprocess as s; s.run(['git-push', 'origin', 'x:factory/y'])\"",
+    "python3 -c \"import subprocess as s; s.run(['git', 'send-pack', 'origin', 'x:factory/y'])\"",
+    "python3 -c \"import subprocess as s, sys; s.run(['git', 'push', 'origin', sys.argv[1]])\" x",
+    "python3 -c \"import subprocess as s; b='factory/y'; s.run(['git', 'push', 'origin', 'x:' + b])\"",
+    "python3 -c \"import os; b='factory/y'; os.system(f'git push origin x:{b}')\"",
+    "python3 -c \"import os; os.system('git push origin x:%s' % 'factory/y')\"",
+    "python3 -c \"import subprocess as s; s.run(['git', '-C', '/wt', 'push', 'origin', 'HEAD:fix/q'])\"",
+    "python3 -c \"import subprocess as s; s.run(['git', 'push', 'origin', 'HEAD:fix/q'], cwd='/wt')\"",
+    "python3 -c \"import subprocess as s; s.run('git push ' 'origin x:factory/y', shell=True)\"",
+    "python3 -c \"import subprocess as s; s.run(['git', 'push'] + ['origin', 'x:factory/y'])\"",
+    "node -e \"require('child_process').spawnSync('git', ['push', 'origin', 'x:refs/heads/factory/y'])\"",
+    "node -e \"require('child_process').execSync(`git push origin x:${b}`)\"",
+    "perl -e 'system(\"git\", \"push\", \"origin\", \"x:factory/y\")'",
+    "ruby -e 'system(\"git push origin x:factory/y\")'",
+    "python3 <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'push', 'origin', 'x:factory/y'])\nEOF",
+])
+def test_git_push_in_interpreter_code_denied(g, cmd):
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'fix/x'])\"",
+    "python3 -c \"import os; os.system('git push origin fix/x:fix/x')\"",
+    "python3 -c \"import subprocess; subprocess.run(['git', 'status'])\"",
+    "python3 -c \"print('git log --oneline')\"",
+])
+def test_git_push_in_interpreter_code_with_literal_words_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"print('next: git push')\"",
+    "node -e \"console.log('remember to git push')\"",
+    "python3 -c \"# git push later\nprint(1)\"",
+    "python3 - <<'EOF'\n\"\"\"Helper. Run git push after this.\"\"\"\nprint('done')\nEOF",
+    "python3 -c \"import subprocess  # then git push\nsubprocess.run(['pytest'])\"",
+    "node -e \"// git push after\nrequire('child_process').execSync('npm test')\"",
+    "node -e \"/* git push */ require('child_process').execSync('npm test')\"",
+])
+def test_git_push_only_mentioned_in_code_allowed(g, cmd):
+    """PR #58 review: code that only mentions git push (a print, a log line,
+    a comment, a docstring) was denied. Python and JavaScript code that names
+    no command runner runs nothing, and a comment there is skipped."""
+    assert not blocked(cmd, "/wt"), (cmd, G.verdict(cmd, "/wt"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import os; os.system('git push origin factory/j')\"",
+    "python3 -c \"x = 'git push origin HEAD:factory/j'; import os; os.system(x)\"",
+    "python3 -c \"print('git push origin factory/j'); import subprocess\"",
+    "python3 -c \"f = getattr(__import__('o' + 's'), 'system'); f('git push origin factory/j')\"",
+    "python3 -c \"import subprocess  # x\nsubprocess.run(['git', 'push', 'origin', 'factory/j'])\"",
+    "python3 -c \"s = '#'; import os; os.system('git push origin factory/j')\"",
+    "node -e \"require('child_process').execSync('git push origin factory/j')\"",
+    "node -e \"const s = '//'; require('child_process').execSync('git push origin factory/j')\"",
+    "node -e \"$`git push origin factory/j`\"",
+    "perl -e \"print 'git push origin factory/j'\"",
+])
+def test_git_push_in_code_that_runs_commands_denied(g, cmd):
+    assert blocked(cmd, "/fix"), cmd
 
 
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")

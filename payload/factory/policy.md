@@ -227,6 +227,13 @@ What `F answers` does not reject:
   starts a real desktop session).
 - Keystrokes the guards do not see: computer use typing into the owner's
   terminal or app, or an osascript script file run later.
+- Mail and browsers (GOO-872, guard review finding 15): a reply by mail to a
+  GitHub or Linear notification posts a comment as the owner's account, and
+  so does a session that drives a browser signed in as the owner (Claude in
+  Chrome, the built-in browser, computer use). No hook matches the mail or
+  browser tools, so an `Owner:` comment, a PR comment, a review or a merge
+  sent that way is checked by no guard, for every rule here, not only owner
+  answers. The `factory-owner-chat` hook itself was not part of that review.
 - A deliberate transcript append: a session that writes a record and a
   matching transcript entry by a path the Bash guard cannot see. Since fix
   round 6 the guard lists no writer forms. It denies any Bash call that names

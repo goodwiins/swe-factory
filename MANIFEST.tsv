@@ -26,6 +26,7 @@ source	repo_path	action	reason
 ~/.claude/factory/bin/sheets.py	factory/bin/sheets.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/statusline-tap	factory/bin/statusline-tap	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/factory_verify_plugin.py	factory/lib/factory_verify_plugin.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/gate_integrity.py	factory/lib/gate_integrity.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/_verify.ts	factory/lib/verify-templates/_verify.ts	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/playwright.verify.config.ts	factory/lib/verify-templates/playwright.verify.config.ts	copy	code; clean (no home paths, emails, secrets)
@@ -171,6 +172,9 @@ source	repo_path	action	reason
 ~/.claude/settings.json	settings/factory-hooks.json	hooks	factory hook entries and statusLine only; home path written as $HOME
 ~/.claude/skills/nous-merge-loop/SKILL.md	skills/nous-merge-loop/SKILL.md	scrub	doc; 4x /Users/<name> -> ~ (lines 85,143,159,165)
 ~/claude-shared/skills/swe-factory/SKILL.md	skills/swe-factory/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
+~/claude-shared/skills/swe-factory/job.md	skills/swe-factory/job.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
+~/claude-shared/skills/swe-factory/loop.md	skills/swe-factory/loop.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
+~/claude-shared/skills/swe-factory/reference.md	skills/swe-factory/reference.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
 ~/claude-shared/skills/swe-review/SKILL.md	skills/swe-review/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
 ~/.claude/factory/**/__pycache__/	-	exclude	bytecode caches
 ~/.claude/factory/agents-backup-2026-11-23/	-	exclude	backup
@@ -221,6 +225,8 @@ source	repo_path	action	reason
 ~/.claude/settings.json	-	exclude	everything except the factory hook entries and statusLine (other hooks, env, permissions, plugins, user settings)
 ~/.claude/factory/parallel-stage0/	-	exclude	spike scripts and raw output (state)
 ~/.claude/factory/parallel.mode	-	exclude	state file
+~/.claude/factory/lease-store	-	exclude	state file (GOO-883: lease store on or off)
+~/.claude/factory/lease-store.key	-	exclude	secret state file (GOO-883: this Mac's key for the lease store's hashes; never copied)
 ~/.claude/factory/xmodel.off	-	exclude	state file
 ~/.claude/factory/factory-targets.json.tmp	-	exclude	state file
 ~/.claude/factory/bin/factory-owner-chat	factory/bin/factory-owner-chat	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
@@ -231,6 +237,7 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/sandbox_guard.py	factory/tests/sandbox_guard.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_abandon_remote.py	factory/tests/test_abandon_remote.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_delegated.py	factory/tests/test_delegated.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_gate_writers.py	factory/tests/test_gate_writers.py	copy	code; added 2026-12-07 (GOO-880; synthetic test values only)
 ~/.claude/factory/tests/test_owner_chat.py	factory/tests/test_owner_chat.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_parallel.py	factory/tests/test_parallel.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_parallel_text.py	factory/tests/test_parallel_text.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
@@ -249,8 +256,10 @@ source	repo_path	action	reason
 ~/.claude/factory/repos/nous.json	factory/repos/nous.json	copy	code; repo profile, added 2026-11-30 (phase 2; no secrets)
 ~/.claude/factory/repos/swe-factory.json	factory/repos/swe-factory.json	copy	code; repo profile, added 2026-11-30 (phase 2; no secrets)
 ~/.claude/factory/tests/test_repos.py	factory/tests/test_repos.py	copy	code; added 2026-11-30 (phase 2; synthetic test values only)
+~/.claude/factory/tests/test_lease_store.py	factory/tests/test_lease_store.py	copy	code; added 2026-12-07 (GOO-883; local bare repos, synthetic test values only)
 ~/.claude/factory/tests/test_review_text.py	factory/tests/test_review_text.py	copy	code; synthetic test values only (row added 2026-12-07: it had none, so it was never installed)
 ~/.claude/factory/bin/factory-job-session	factory/bin/factory-job-session	copy	code; added 2026-12-01 (one session per job; no home paths, emails, secrets)
 ~/.claude/factory/tests/test_job_session.py	factory/tests/test_job_session.py	copy	code; added 2026-12-01 (synthetic test values only)
 ~/.claude/factory/job-sessions.json	-	exclude	factory-job-session runtime state
 ~/.claude/factory/.job-sessions.lock	-	exclude	state file
+~/.claude/factory/tests/test_next.py	factory/tests/test_next.py	copy	code; added 2026-12-08 (GOO-884: the next field and F checks; synthetic test values only)

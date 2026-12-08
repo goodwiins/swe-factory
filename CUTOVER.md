@@ -68,7 +68,7 @@ without a write. Expected conflicts on a Mac that ran the hand install:
 | --- | --- | --- |
 | `factory/tests/test_factory.py`, `factory/tests/test_verify_s4.py` | the repo copies are redacted (synthetic session id, env-based path) | `--force` both |
 | `skills/nous-merge-loop/SKILL.md` | the repo copy writes `~` for the home folder | `--force` |
-| `skills/swe-factory/SKILL.md`, `skills/swe-review/SKILL.md` | the folders are symlinks into `~/claude-shared` | step 4 |
+| `skills/swe-factory/SKILL.md` (and `job.md`, `loop.md`, `reference.md` beside it), `skills/swe-review/SKILL.md` | the folders are symlinks into `~/claude-shared` | step 4 |
 
 In your own terminal (`--force` backs up each file it replaces under
 `~/.claude/factory/.plugin-sync-bak/<time>/`):

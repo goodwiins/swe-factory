@@ -775,3 +775,23 @@ def test_watchdog_closes_no_job_session_while_herdr_is_down(tmp_path, monkeypatc
     w = World(down=True)
     run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
     assert _session_calls(w) == []
+
+
+@pytest.mark.parametrize("res, want", [
+    # GOO-884: gc ends its stdout with `NEXT: {...}`: with nothing to do the
+    # watchdog stays quiet, as before that line.
+    ((0, 'GC applied: 0 action(s)\nNEXT: {"next": "none"}\n', ""), []),
+    ((0, 'GC applied: 1 action(s)\n- remove venv j\nNEXT: {"next": "continue"}\n', ""),
+     ["gc: GC applied: 1 action(s)", "gc: - remove venv j"]),
+    # A failed gc prints only its NEXT line on stdout: the reason on stderr is logged.
+    ((4, 'NEXT: {"next": "stop_tick"}\n', "factory: Linear unreachable; refusing\n"),
+     ["gc: factory: Linear unreachable; refusing"]),
+])
+def test_watchdog_never_logs_gc_next_line(monkeypatch, res, want):
+    mod = _load(UP_PATH)
+    lines = []
+    monkeypatch.setattr(mod, "log", lines.append)
+    monkeypatch.setattr(mod, "subprocess", types.SimpleNamespace(
+        run=lambda argv, **k: subprocess.CompletedProcess(argv, *res)))
+    mod.gc()
+    assert lines == want

@@ -70,6 +70,11 @@ Never call live services, databases, clusters or cloud accounts. Never `pkill
 
 ## Write review-security.md
 
+Write it with the Write tool (to change it, Write it again). Never write or
+change it from Bash (a heredoc, `echo >`, `cp`, `tee`): the helper counts
+review-security.md only as a Write left it (GOO-880), so a file written any other
+way blocks the push.
+
 ```markdown
 VERDICT: PASS | CHANGES
 HEAD: <head>

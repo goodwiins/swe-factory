@@ -294,6 +294,11 @@ GATE_REWRITES = [
      'if [ -L "$f" ] || [ ! -f "$f" ]; then case "$(cat)" in '
      '*[Oo][Ww][Nn][Ee][Rr]-[Aa][Nn][Ss][Ww][Ee][Rr]*) ;; *) exit 0;; esac; fi; '
      + GATE_MISSING + 'exec /usr/bin/python3 -I "$f"'),
+    # GOO-880: the PostToolUse note of who wrote a gate record runs the
+    # plugin's own lib, like the write guards. It never blocks: a record
+    # without a note fails closed at F push and F evidence instead.
+    ('f="$HOME/.claude/factory/lib/gate_integrity.py"; [ -f "$f" ] || exit 0; ',
+     'f=' + PLUGIN_GUARD.replace("/bin/", "/lib/") + 'gate_integrity.py"; [ -f "$f" ] || exit 0; '),
 ]
 
 
