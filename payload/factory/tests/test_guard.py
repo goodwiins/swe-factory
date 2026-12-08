@@ -970,13 +970,22 @@ OLD_CHAT_INJECT = re.compile(
                                   "{n}; "])
 @pytest.mark.parametrize("name", CHAT_TOOLS)
 def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
-    """A 64 KB harmless call built from each tool name of the chat-inject
-    rule returns in under 1 s (a hook past its timeout lets the call run)."""
+    """A harmless call built from each tool name of the chat-inject rule
+    takes time linear in its length: 4x the text costs well under the 16x a
+    quadratic scan would, and 64 KB stays far inside the hook's deadline.
+    (A fixed 1 s bound failed on CircleCI's slower Linux box at 1.015 s for
+    a call this Mac answers in 0.3 s.)"""
     piece = unit.format(n=name)
-    cmd = "echo " + piece * (65536 // len(piece))
-    start = time.monotonic()
-    assert G.verdict(cmd, "/repo") is None
-    assert time.monotonic() - start < 1.0
+
+    def cost(size: int) -> float:
+        cmd = "echo " + piece * (size // len(piece))
+        start = time.monotonic()
+        assert G.verdict(cmd, "/repo") is None
+        return time.monotonic() - start
+
+    small, large = cost(16384), cost(65536)
+    assert large < 2.0, large
+    assert large < 8 * max(small, 0.02), (small, large)
 
 
 @pytest.mark.parametrize("name,inject", [
