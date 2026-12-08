@@ -5128,12 +5128,15 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     other, = [r for r in groups if r["clock"] != group["clock"]]
     assert other["eligible_to_claim"] == {"complete": 0, "incomplete": 1}
     assert "different-private-clock" not in log.read_text()
+    # GOO-887: make the folder before READ_ONLY is set. An in-process
+    # `--read-only` test earlier in the run (test_next.py) leaves the helper's
+    # audit hook installed, and with READ_ONLY set it refuses the mkdir.
+    isolated = jobs.parent / "isolated-eval"
+    isolated.mkdir()
     monkeypatch.setattr(F, "READ_ONLY", True)
     previous = log.read_bytes()
     F.timing_event("claimed", job, admitted_from=4, at=151)
     assert log.read_bytes() == previous
-    isolated = jobs.parent / "isolated-eval"
-    isolated.mkdir()
     monkeypatch.setattr(F, "FACTORY", isolated)
     monkeypatch.setattr(F, "READ_ONLY", False)
     assert F.timing_key() is None
