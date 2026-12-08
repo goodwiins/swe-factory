@@ -6,7 +6,7 @@
   },
   "playwright.verify.config.ts": {
    "dest": "frontend/playwright.verify.config.ts",
-   "sha256": "39929a37d606554f9c022a8f4c47fe9dec0a864bc5b34b0be78696d7f4346a95"
+   "sha256": "05f09fa3325806569cb075346f2be8beb715ed2f971b9a5419352c1a1e1a03a8"
   },
   "verify-ready.txt": {
    "dest": "frontend/public/verify-ready.txt",

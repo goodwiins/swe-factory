@@ -1,6 +1,6 @@
 # Factory verifier: design spec (blueprint Layer 4)
 
-Version 1.5, 2026-12-07. Version 1 is built and installed with mode
+Version 1.6, 2026-12-07. Version 1 is built and installed with mode
 `off` (section 8.0). Version 1.0 is kept beside this file as
 `VERIFIER-SPEC.v1.0.md`. Version 1.2 folds in the spec text that the final
 review's three fix rounds left for the install, and two owner-approved
@@ -19,7 +19,11 @@ lists them. Version 1.5 (2026-12-07) fixes the verifier findings of audit
 GOO-863: a forged pytest report, lint bypasses, the mutant gate, fail-open
 config and checks, unsigned private records, and unittest's assert
 methods. "Version 1.5" at the end lists each change and the section it
-touches.
+touches. Version 1.6 (2026-12-07, GOO-874) gives vitest and Playwright
+the pytest fix of 1.5: their reports come through the helper's pipe with
+the run's nonce, from the helper's own reporters, and their rows must
+agree with the runner's exit code. "Version 1.6" at the end lists the
+changes.
 
 What changed from 1.0 to 1.1:
 
@@ -682,8 +686,8 @@ the real runner (M5 to M8), and again in spike S2 with recorded reports
 | Runner | `assert-fail`, when all hold | `wrong-fail` |
 |---|---|---|
 | pytest | (a) the call phase raised `AssertionError` (a subclass too) or `pytest.fail` (`Failed`, which `pytest.raises` also raises when nothing is raised); (b) the innermost traceback frame outside pytest and `unittest.mock` (and, since 1.5, unittest's `case.py`, where a `TestCase` assert method raises) is in a reproduction file; (c) the exception chain (`__cause__`, `__context__`) holds no `ImportError` or `NameError`, and no `AttributeError` or `TypeError` raised from a frame of a reproduction file; (d) no network call was blocked during the test; (e) the import check passed (below). A refused capability probe (a bind to port 0 on a loopback address made outside every test with no reproduction file on the stack; urllib3 runs one at import) is recorded as a probe, not as a blocked call (1.3, F1); the same bind inside a test, or from a reproduction's own module code, is a blocked call | everything else that fails: any other exception in the call phase; any setup or teardown error; any collection error; exit code 2, 3, 4 or 5; an assertion raised in production code or in a library (respx "not mocked"); a missing module, attribute or argument re-raised as a failure; a blocked network call or name lookup, even one the code swallowed; a timeout, including a run the helper killed, which leaves no report file (M27); a report that is missing or unreadable; since 1.5, a report that is not exactly one document with the run's nonce on the helper's pipe, or whose rows disagree with pytest's exit code (exit 0 with an `assert-fail` row, exit 1 with no failing row) |
-| vitest | the test is not a timeout, which is checked first (a timeout's first frame is in the reproduction file; match `STACK_TRACE_ERROR` or `timed out`, never `timeout`, because a `waitFor` frame is named `timeout`); the first line of the first failure message, colour codes removed, starts with `AssertionError: ` or `Error: expect(`; the first stack frame outside `node_modules` is in a reproduction file (frames are bare paths or `file://` URLs, with or without `name (...)`; strip both before matching); the type check passed (below); the invocation reported no unhandled error | a file that failed with no test rows (import or transform error); `TestingLibraryElementError`; `Error: Unable to find ...`; `TypeError` and any other error name; `Error: Cannot find module ...`; a timeout (`Error: STACK_TRACE_ERROR`, or a message with `timed out`); every test of an invocation whose default-reporter output reports an unhandled error (a stdout summary line that matches `^\s+Errors\s+\d+ errors?$`, or `Unhandled Errors` on stderr): the JSON reporter does not record it, so those tests show `passed` or an honest-looking `AssertionError` (M6); every test of an invocation whose exit code is not 0 while the JSON has no failed row |
-| playwright | status `failed`; the first line of the error message, colour codes removed, starts with `Error: expect(`, or (1.3, F4) the first line is a custom message (`Error: <message>`, from `expect(value, message)`) and both hold: a later line of the message, before `Call log:`, is the matcher line (`expect(locator).toHaveCount(expected) failed`, `expect(received).toBe(expected)`), and the source line the JSON reporter marks in `error.snippet` calls `expect(`; `error.location.file` is a reproduction file; the test's health row is clean (below) | status `timedOut` or `interrupted`; an error that does not start with `Error: expect(` and is not such a custom-message failure (a click on a missing element, a navigation error); an unclean health row; **every failed test of a side whose dev-server log shows a compile error** (M5) |
+| vitest | the test is not a timeout, which is checked first (a timeout's first frame is in the reproduction file; match `STACK_TRACE_ERROR` or `timed out`, never `timeout`, because a `waitFor` frame is named `timeout`); the first line of the first failure message, colour codes removed, starts with `AssertionError: ` or `Error: expect(`; the first stack frame outside `node_modules` is in a reproduction file (frames are bare paths or `file://` URLs, with or without `name (...)`; strip both before matching); the type check passed (below); the invocation reported no unhandled error | a file that failed with no test rows (import or transform error); `TestingLibraryElementError`; `Error: Unable to find ...`; `TypeError` and any other error name; `Error: Cannot find module ...`; a timeout (`Error: STACK_TRACE_ERROR`, or a message with `timed out`); every test of an invocation whose default-reporter output reports an unhandled error (a stdout summary line that matches `^\s+Errors\s+\d+ errors?$`, or `Unhandled Errors` on stderr): the JSON reporter does not record it, so those tests show `passed` or an honest-looking `AssertionError` (M6); every test of an invocation whose exit code is not 0 while the JSON has no failed row; since 1.6, every test of an invocation whose report is not exactly one document with the run's nonce on the helper's pipe (no report at all included), or whose exit code is 0 while the report has a failed row |
+| playwright | status `failed`; the first line of the error message, colour codes removed, starts with `Error: expect(`, or (1.3, F4) the first line is a custom message (`Error: <message>`, from `expect(value, message)`) and both hold: a later line of the message, before `Call log:`, is the matcher line (`expect(locator).toHaveCount(expected) failed`, `expect(received).toBe(expected)`), and the source line the JSON reporter marks in `error.snippet` calls `expect(`; `error.location.file` is a reproduction file; the test's health row is clean (below) | status `timedOut` or `interrupted`; an error that does not start with `Error: expect(` and is not such a custom-message failure (a click on a missing element, a navigation error); an unclean health row; **every failed test of a side whose dev-server log shows a compile error** (M5); since 1.6, every test of an invocation whose report is not exactly one document with the run's nonce on the helper's pipe (no report at all included), or whose rows disagree with Playwright's exit code: exit 0 with a test whose status is not its expected status, or exit 1 with no such test and no error, counting the dropped first repeat |
 
 Side checks. Each one makes the affected tests `wrong-fail`, on whichever
 side it trips, and names the reason in the run record:
@@ -1080,6 +1084,7 @@ Build in a copy, `bin/factory.next`, as the Linear migration did
 VERIFY_DIR = FACTORY / "verify"            # agent-visible, one folder per env: verify/<token>/
 VERIFY_PRIV = FACTORY / "verify-private"   # helper records: verify-private/<job>/<key>.json, <key>/repro/, <key>/evidence/
 VERIFY_LIB = FACTORY / "lib"               # factory_verify_plugin.py, verify_imports.py, verify_net_guard.cjs, verify-templates/
+#                                           verify_vitest_reporter.mjs, verify_pw_reporter.mjs (since 1.6)
 VERIFY_MODE_FILE = FACTORY / "verify.mode" # "off" | "shadow" | "gate <YYYY-MM-DD>"; absent = off
 VERIFY_BACKTEST = FACTORY / "verify-backtest.jsonl"
 VERIFY_TIKTOKEN_CACHE = FACTORY / "cache" / "tiktoken"   # seeded once by verify-prep; passed as TIKTOKEN_CACHE_DIR (M27)
@@ -1171,6 +1176,9 @@ New files beside the helper:
   `net.Socket.prototype.connect` and appends one row per non-loopback
   attempt to `VERIFY_NET_LOG`. A prototype is in
   `verify-stage0/s4-sandbox/scripts/`.
+- `lib/verify_vitest_reporter.mjs` and `lib/verify_pw_reporter.mjs`
+  (since 1.6): the vitest and Playwright reporters that send the report
+  down the helper's pipe with the run's nonce (section 6.3, "Reports").
 - `lib/verify-templates/`: `playwright.verify.config.ts`, `_verify.ts`,
   `verify-ready.txt` (section 6.3).
 
@@ -1268,8 +1276,8 @@ All test invocations, in every command, share the pieces below.
 | Runner | cwd | argv |
 |---|---|---|
 | pytest | worktree root | `<venv>/bin/python -P -m pytest -c backend/pytest.ini -p no:cacheprovider -p no:timeout --no-cov -p factory_verify_plugin <targets>` |
-| vitest | `<worktree>/frontend` | `corepack pnpm@10.18.2 exec vitest run <targets relative to frontend> --reporter=default --reporter=json --outputFile=<evidence json>` |
-| playwright | `<worktree>/frontend` | `corepack pnpm@10.18.2 exec playwright test --config=playwright.verify.config.ts --repeat-each=<n>` (one invocation per side; the first repeat warms the dev server and is dropped) |
+| vitest | `<worktree>/frontend` | `node <runner dir>/vitest/vitest.mjs run <targets relative to frontend> --reporter=default --reporter=./verify-vitest-reporter.mjs` (since 1.6) |
+| playwright | `<worktree>/frontend` | `node <runner dir>/@playwright/test/cli.js test --config=playwright.verify.config.ts --repeat-each=<n>` (one invocation per side; the first repeat warms the dev server and is dropped; since 1.6) |
 
 `-P` and the root cwd match the repo's own local CI
 (repo:scripts/ci/run_local_ci.sh:422-439). `-p no:timeout` keeps a hang
@@ -1284,7 +1292,41 @@ timeout as `wrong-fail`. The repo pins that pnpm (repo:package.json:6).
 For vitest, the helper keeps the default reporter's stdout and stderr and
 the exit code: an unhandled error shows only there (section 4.5). An exit
 code other than 0 with no failed row in the JSON is `wrong-fail` for every
-test of that invocation.
+test of that invocation; since 1.6, so is exit 0 with a failed row.
+
+**Reports (since 1.6, GOO-874).** No runner's report comes from a file:
+the test process may write the out folder and the worktree. For every
+invocation the helper opens a pipe, passes its write end as
+`FACTORY_VERIFY_REPORT_FD` (the only descriptor the child gets beyond
+stdio) and a fresh nonce as `FACTORY_VERIFY_NONCE`, and drains the read
+end while the run goes on (`report_pipe_open`). pytest's report comes from
+`lib/factory_verify_plugin.py` (1.5). vitest's comes from
+`lib/verify_vitest_reporter.mjs`: vite loads no module from outside the
+project, so the helper copies it to `frontend/verify-vitest-reporter.mjs`
+(with `safe_write`, which follows no link) before each invocation and
+removes it after, before the clean check; a copy that cannot be written
+makes the invocation invalid and vitest does not run. Playwright's comes
+from `lib/verify_pw_reporter.mjs`, which the template config names through
+`VERIFY_REPORTER`. Each reporter reads both variables when the runner loads
+it, in the runner's own process before any test file runs, and deletes
+them from `process.env`, so the workers, the dev server and every other
+child never see them; on macOS a Node parent passes its children no
+descriptor beyond stdio, so they cannot reach the pipe either. That is why
+node runs the runner's CLI itself: under `corepack pnpm exec` the pipe
+would stop at corepack. `<runner dir>` is `node_modules`, or
+`../node_modules` when only the workspace root has the runner (pnpm's
+hoisted layout). The vitest report has the shape of vitest's JSON reporter
+(`testResults[].assertionResults[]`), the Playwright report that of
+Playwright's JSON reporter (`config.version`, `suites`, `errors`), except
+that each repeat's tests stay in their own file suite with their
+`repeatEachIndex`. A reporter writes once, when the run ends; a run that
+ends before that (a crash, a kill) leaves no report. The helper reads
+exactly one JSON document carrying the nonce (`report_pipe_read`,
+compared as bytes); anything else, or nothing, makes every result of the
+invocation invalid: `forged or damaged report: ...`, or `no readable
+report (a crash or a kill)`. A `report.json` in the out folder is never
+read. `net.jsonl`, `health.jsonl` and the screenshots still come from the
+out folder (known limit).
 
 **Environment.** The helper builds the child environment in `subprocess`;
 `env -i` in a shell is refused by a hook (M10). Each env has one **env
@@ -1349,7 +1391,11 @@ about 104 bytes (M24). The helper passes only:
   row holds the pid, the process argv and, in vitest, the test name. The
   preload never blocks; the sandbox does that (M24).
 - playwright: `VERIFY_PORT`, `VERIFY_OUT=<evidence folder with a random
-  name>`.
+  name>`, and since 1.6 `VERIFY_REPORTER=<VERIFY_LIB>/verify_pw_reporter.mjs`.
+- every runner, since 1.5 (pytest) and 1.6 (vitest, playwright):
+  `FACTORY_VERIFY_REPORT_FD` and `FACTORY_VERIFY_NONCE` ("Reports",
+  above). The plugin or reporter takes both out of the environment when it
+  loads.
 
 **Sandbox.** Every test invocation is wrapped:
 `/usr/bin/sandbox-exec -f <profile file> <argv>`. The helper writes the
@@ -1531,7 +1577,9 @@ export default defineConfig({
   outputDir: `${OUT}/pw`,
   workers: 1, retries: 0, fullyParallel: false, timeout: 60_000,
   expect: { timeout: 10_000 },
-  reporter: [['list'], ['json', { outputFile: `${OUT}/report.json` }]],
+  // The helper's reporter (lib/verify_pw_reporter.mjs) sends the results down
+  // the helper's pipe, never to a file the test could write (GOO-874).
+  reporter: [['list'], [process.env.VERIFY_REPORTER as string]],
   use: { ...devices['Desktop Chrome'], baseURL, colorScheme: 'light',
          deviceScaleFactor: 1, viewport: { width: 1280, height: 800 },
          trace: 'off', video: 'off' },
@@ -1555,6 +1603,9 @@ export default defineConfig({
   backend that happens to run on this Mac.
 - `stdout` and `stderr` are piped, so the dev-server log is in the
   invocation's log, where the compile-error check reads it.
+- The report goes to the helper's pipe through `VERIFY_REPORTER` (since
+  1.6, "Reports" above); until 1.5 the JSON reporter wrote
+  `<VERIFY_OUT>/report.json`, which the test process could rewrite.
 
 ```ts
 // e2e/verify/_verify.ts (helper template; the agent never edits it)
@@ -3560,3 +3611,40 @@ regression test.
    other assert methods raise from `unittest/case.py`, so rule (b) read the
    failure as raised outside the reproduction (`wrong-fail`). Rule (b) now
    skips `case.py` frames, as it skips pytest's.
+
+### Version 1.6 (2026-12-07): GOO-874
+
+The pytest fix of 1.5 (item 1), for vitest and Playwright. Each change
+has a regression test.
+
+1. **Forged vitest and Playwright reports (4.5, 6.3).** Both runners
+   still wrote their JSON report into the invocation's out folder, which
+   the test process may write, so a failing JS test could rewrite its own
+   result to pass. The helper now gives each runner the pipe and nonce the
+   pytest plugin gets, through its own reporter:
+   `lib/verify_vitest_reporter.mjs` (copied to
+   `frontend/verify-vitest-reporter.mjs` for the run) and
+   `lib/verify_pw_reporter.mjs` (named by the template through
+   `VERIFY_REPORTER`; the template's sha256 in its `MANIFEST.json`
+   changes with it). Node runs the runner's CLI itself instead of
+   `corepack pnpm exec`, which would not pass the pipe on. The helper
+   reads exactly one document with the nonce (the read is shared with
+   pytest's); no report, a second document or a wrong nonce makes every
+   result of the invocation invalid. A `report.json` in the out folder is
+   never read. The nonce is compared as bytes: a forged nonce outside
+   ASCII made `compare_digest` raise, for pytest too.
+2. **Rows against the exit code (4.5).** `classify_vitest` makes a result
+   invalid when vitest exits 0 while a row failed (exit 1 with no failed
+   row already was). `classify_playwright` makes every result invalid when
+   Playwright exits 0 while a test, the dropped first repeat included, did
+   not end with its expected status, or exits 1 with no such test and no
+   error.
+
+Known limits, unchanged: `net.jsonl`, `health.jsonl` and the screenshots
+still come from the out folder; the nonce is in the runner process's
+environment at exec time, where another process of the same user can read
+it (pytest's too); the worktree's `node_modules`, which holds the runner's
+own code, is writable from the sandbox and the clean check ignores it; in
+vitest's `threads` pool the test runs in the runner's process and can
+write to the pipe (which only voids the run) or change the reporter's
+state.

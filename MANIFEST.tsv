@@ -32,6 +32,8 @@ source	repo_path	action	reason
 ~/.claude/factory/lib/verify-templates/verify-ready.txt	factory/lib/verify-templates/verify-ready.txt	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify_imports.py	factory/lib/verify_imports.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify_net_guard.cjs	factory/lib/verify_net_guard.cjs	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify_pw_reporter.mjs	factory/lib/verify_pw_reporter.mjs	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/verify_vitest_reporter.mjs	factory/lib/verify_vitest_reporter.mjs	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/policy.md	factory/policy.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/factory/tests/conftest.py	factory/tests/conftest.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/fixtures/verify/index-pytest.json	factory/tests/fixtures/verify/index-pytest.json	copy	test fixture; synthetic toy-repo tool output; clean
