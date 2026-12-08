@@ -357,8 +357,8 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         src, target = pull["head"], pull["base"]
         head_sha, base_sha = src["sha"], target["sha"]
         if (pull.get("state") != "open" or target["ref"] != CTX.BASE_BRANCH
-                or src["repo"]["full_name"].lower() != CTX.GH_REPO.lower()
-                or target["repo"]["full_name"].lower() != CTX.GH_REPO.lower()
+                or not same_gh_repo(src["repo"]["full_name"])   # GOO-889: an old login too
+                or not same_gh_repo(target["repo"]["full_name"])
                 or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head_sha, base_sha))):
             raise ValueError("PR must be open from this repository into its configured base")
         out.update(head_sha=head_sha, base_sha=base_sha)

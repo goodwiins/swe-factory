@@ -154,13 +154,13 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "141b824b07be8140a0fc366f37dfcc8452155054328fd27d1594a8ca45db8c47",
+      "sha256": "3924a5a6d335698aaf5ecedfd2e8fbb58ef92990b7140f10930f6e7c30f0d434",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "00c74238ad20a60ddb7d004bcdd41b0c45625b2e5af8a2455a3c2979924538b3",
+      "sha256": "aaba306709a828ea8f23cdbf1f126043aee3e287685b9643be90a52686b64281",
       "mode": 420
     },
     {
@@ -214,7 +214,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "09b081c0e6fc6e4353d1644a296a922db4e85fbd23d166f5437d5ea7f5c794c4",
+      "sha256": "278613ed1dfc0b2ee656f6aaf039336276948eca4dbdd317cf36676868f82b8e",
       "mode": 420
     },
     {
@@ -1072,7 +1072,7 @@
     {
       "src": "payload/factory/tests/ro_driver.py",
       "dst": ".claude/factory/tests/ro_driver.py",
-      "sha256": "a07c43c88050f2b7387aa9b69ed4e821a5255f464b23665901b3f681bad7233e",
+      "sha256": "26e24889db274658997b2f821e338453794f9c82005a77eeec3ebd52b34acb65",
       "mode": 420
     },
     {
@@ -1156,13 +1156,13 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "1b82be228e9911fed0e7d306902cbbd452e106a11fbf589161abe8979c54cc60",
+      "sha256": "b3f332e4e47a126c31e4c1dbd5c3b1d12a4159a13af448e340aff8c5d9018e91",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "5ecb78719d9371573a7f15d886376f763b89488ade0d77691a8852f864020d32",
+      "sha256": "cbb0562cdb47352a184879d7578e58b99fceba2f6caf4604068c280915b7aa6a",
       "mode": 420
     },
     {
