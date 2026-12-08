@@ -2417,6 +2417,47 @@ def test_raw_merge_of_the_current_branch(g, cmd, cwd):
 
 
 @pytest.mark.parametrize("cmd", [
+    "git checkout factory/j && gh pr merge --squash",
+    "git switch factory/j; gh pr merge --auto --squash",
+    "git checkout -q factory/j && gh pr merge --admin --squash",
+    "gh pr checkout 2352 && gh pr merge --squash",
+    "gh pr co 2352 && gh pr ready",
+    "git switch factory/j && gh pr ready",
+    "git symbolic-ref HEAD refs/heads/factory/j && gh pr merge --squash",
+    "bash -c 'git switch factory/j' && gh pr merge --squash",
+    "(git checkout factory/j) ; gh pr ready",
+    "git branch -m factory/j && gh pr merge -m",
+    "git checkout factory/j && gh pr merge --squash --delete-branch",
+    "git switch factory/j && gh pr close --delete-branch",
+    "gh pr checkout 2352 && gh pr close -d",
+])
+def test_merge_and_ready_of_the_current_branch_after_switch_denied(g, cmd):
+    """GOO-872 (finding 7 with finding 1): gh merges, readies or closes the
+    PR of the branch current when it runs; the guard read the branch at hook
+    time, before the switch, and found fix/x, not a factory branch."""
+    why = G.verdict(cmd, "/fix")
+    assert why is not None and "switch" in why, (cmd, why)
+    assert not blocked(cmd.split("&&")[-1].split(";")[-1].strip(), "/fix"), cmd
+
+
+def test_merge_after_switch_names_the_helper(g):
+    why = G.verdict("git checkout factory/j && gh pr merge --squash", "/fix")
+    assert why is not None and "name the PR" in why and "factory merge" in why.hint
+    why = G.verdict("git checkout factory/j && gh pr close --delete-branch", "/fix")
+    assert why is not None and "name the PR" in why and "factory merge" not in why.hint
+
+
+@pytest.mark.parametrize("cmd", [
+    "git switch fix/x && gh pr merge 2316 --squash",
+    "gh pr checkout 2316 && gh pr ready 2316",
+    "git checkout main && gh pr merge fix/x --squash",
+    "git checkout factory/j && gh pr view --json isDraft",
+])
+def test_merge_and_ready_after_switch_with_a_named_pr_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.parametrize("cmd", [
     "gh pr ready 2352",
     "gh pr ready 2352 --repo goodwiins/swe-factory",
     "gh pr --repo goodwiins/swe-factory ready 2352",
@@ -2768,9 +2809,10 @@ def test_a_job_whose_profile_cannot_be_read_counts_everywhere(two_repos, tmp_pat
     assert blocked("gh pr merge 61 -R goodwiins/NOUS-Research-Assistant", "/fix")
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "GOO-872 finding 7 (fix/goo-872-guards) makes gh_verdict read a GH_REPO= prefix as "
-    "the repository; passes once that branch and this one are both merged"))
 def test_gh_repo_prefix_names_the_repository(two_repos):
+    """A GH_REPO= prefix (finding 7) names the PR's repository for the merge
+    gate too: 2352 is NOUS's factory PR, not swe-factory's."""
     cmd = "GH_REPO=goodwiinz/nous-research-assistant gh pr merge 2352 --squash"
     assert blocked(cmd, "/swe"), cmd
+    assert not blocked("GH_REPO=goodwiins/swe-factory gh pr merge 2352 --squash", "/nous")
+    assert blocked("GH_REPO=goodwiins/swe-factory gh pr ready 61", "/nous")
