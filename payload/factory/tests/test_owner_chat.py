@@ -1900,6 +1900,83 @@ def test_a_crash_after_the_post_is_found_by_its_ref(chat, monkeypatch, capsys):
     assert out["chat"]["label_removed"] is True
 
 
+def _crash_after_the_post(chat, monkeypatch, capsys):
+    """Post one chat answer, then fail the mark that records the post (the
+    crash window between Linear accepting the comment and the helper
+    recording it)."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    real_mark = F.chat_mark
+
+    def failing_mark(ident, entry):
+        if "comment" in entry:
+            raise OSError("disk full")
+        return real_mark(ident, entry)
+    monkeypatch.setattr(F, "chat_mark", failing_mark)
+    assert call(F.cmd_answers, JOB) == 4 and len(s.posted) == 1
+    capsys.readouterr()
+    monkeypatch.setattr(F, "chat_mark", real_mark)
+    return s
+
+
+def _reruns_post_nothing_new(s, capsys):
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1, out
+    assert out["chat"]["new"] == 0 and out["chat"]["accepted"] == 1
+    assert out["chat"]["label_removed"] is True
+    (st,) = F.chat_used(JOB).values()
+    assert st["label"] == "done" and st["entry"]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 0
+
+
+def test_a_rerun_finds_the_post_when_the_crash_lost_its_posting_mark(chat, monkeypatch, capsys):
+    """GOO-876: the post reached Linear, but the crash also lost the
+    "posting" mark (power off before the sidecar reached the disk). The
+    rerun looked on Linear only after a "posting" mark, so it posted the
+    answer a second time. Now every post looks for its marker first."""
+    s = _crash_after_the_post(chat, monkeypatch, capsys)
+    (F.FACTORY / "owner-chat" / f"{JOB}.used").unlink()
+    _reruns_post_nothing_new(s, capsys)
+    assert F.chat_used(JOB)[F.chat_records(JOB)[0]["key"]]["recovered"]
+
+
+@pytest.mark.parametrize("rewrite", [
+    lambda b: b.replace("(from chat", "\\(from chat")[:-1] + "\\)",   # escaped parentheses
+    lambda b: b + "\n\n(edited)",                                     # a line after the trailer
+])
+def test_a_rerun_finds_the_post_when_linear_moved_its_trailer(chat, monkeypatch, capsys, rewrite):
+    """GOO-876: the ref was read only from a trailer on the body's last line.
+    A body Linear rewrote around it was not found, and the rerun posted the
+    answer again. The marker now counts anywhere in the body."""
+    s = _crash_after_the_post(chat, monkeypatch, capsys)
+    note = s.notes["GOO-1"][0]
+    note["body"] = rewrite(note["body"])
+    assert F.chat_ref(note["body"]) is None  # the last-line reading misses it
+    _reruns_post_nothing_new(s, capsys)
+
+
+@pytest.mark.parametrize("author", [
+    {"user": "user-someone-else"},              # another workspace member
+    {"user": None, "bot": True},                # an integration relaying a comment
+    {"user": LINEAR_ME, "prefix": ""},          # a session's comment: no `Owner:` prefix
+])
+def test_only_the_owners_own_comment_counts_as_the_post(chat, monkeypatch, capsys, author):
+    """GOO-876: a comment that carries the record's marker is the post only
+    when the owner's own Linear user wrote it as an `Owner:` comment (as the
+    GOO-868 "posting" recovery). Anything else is no reason to skip the post."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    marker = F.chat_marker(F.chat_records(JOB)[0]["key"])
+    s.notes["GOO-1"] = [{"body": f"{author.get('prefix', 'Owner: ')}yes\n\n(from chat, mini, "
+                                 f"2026-11-24T11:00:00Z, {marker})",
+                         "createdAt": LATER, "user": author["user"], "bot": author.get("bot", False)}]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 1, out
+
+
 def test_answers_md_marks_chat_answers_chat_tier(chat, monkeypatch, capsys):
     write_transcript(chat["tp"], [user_entry(PROMPT)])
     hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
