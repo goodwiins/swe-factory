@@ -48,9 +48,14 @@ It also denies, for any PR:
   GOO-872 (finding 8): a push of anything that holds the commits of a
   factory branch not yet on a base branch (another branch name, a tag, a
   commit id, `--tags`), a push with no refspec under push.default=matching
-  or remote.<name>.push|mirror, a push under GIT_DIR, GIT_CONFIG_*, HOME and
-  the like, a push after the same call changed a branch, tag, remote or push
-  setting, `git-push`, and `git <alias>` read as what the alias expands to;
+  or remote.<name>.mirror (its remote.<name>.push refspecs are read as if
+  named), a `git config` that sets remote.*.push|mirror|pushurl or
+  push.default, `git remote set-url --push`, a push under GIT_DIR,
+  GIT_CONFIG_*, HOME and the like, a push after the same call changed a
+  branch, tag, remote or push setting, `git-push`, `git <alias>` read as
+  what the alias expands to, and git push in interpreter code, read as the
+  command line it runs (denied when its words, folder or environment are
+  not plain literals);
 - inline comment bodies that start like an owner answer (`Owner:`);
 - unsetting or overriding the session identity variables (`exec -c`/`-a` only
   as the command word), running the helper under a pseudo-terminal wrapper
@@ -302,6 +307,14 @@ CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bj
                         r"\bbody\s*[=:]|--data|--field|--raw-field|--input|\s-[fFdX]\b|"
                         r"mutation|graphql", re.I)
 GH_TOKEN = re.compile(r"\bgh\s+auth\s+token\b|\bGH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_ENTERPRISE_TOKEN\b")
+# GOO-872: git push in interpreter code. The words between `git` and the push
+# word may be quotes, commas, blanks and brackets only (a list element per
+# word); a git option there (-C, --git-dir) is a place the guard cannot read.
+CODE_GIT_PUSH = re.compile(r"\bgit\b([^\n]{0,80}?)\b(push|send-pack)\b")
+CODE_GIT_PLACE = re.compile(r"\bcwd\b|chdir|\bGIT_|\benv\s*[=:]|--git-dir|--work-tree|\bDir\b")
+CODE_INTERP = re.compile(r"[$`\\]|\{|%[sdr(]|#\{")  # interpolation, escapes, formats
+CODE_JOIN = re.compile(r"\s*(?:[+*%<'\"]|\.(?!\d)|\[)")  # a literal joined to what follows
+CODE_ITEM = re.compile(r"\s*,\s*(['\"])([^'\"\n]*)\1")
 
 # GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
 # and the other marks that show nothing; the same set in gh-guard,
@@ -1468,7 +1481,54 @@ def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | Non
         return deny(f"{interp} code that writes to api.github.com", GENERIC_HINT)
     if "api.linear.app" in code:  # every Linear GraphQL call is a POST
         return deny(f"{interp} code that calls the Linear API (api.linear.app)", LINEAR_HINT)
+    for m in CODE_GIT_PUSH.finditer(code):  # GOO-872: git push, git send-pack, git-push
+        text = code_push_text(code, m)
+        if text is None or CODE_GIT_PLACE.search(code):
+            return deny(f"{interp} code that runs git {m.group(2)} with words, a folder or an "
+                        "environment the guard cannot read; push from the shell with literal "
+                        "words", PUSH_HINT)
+        why = verdict(text, cwd or "", 4)  # one nesting level left
+        if why:
+            return why
     return None
+
+
+def code_push_text(code: str, m) -> str | None:
+    """The command line of the git push CODE_GIT_PUSH found in interpreter
+    code: the whole string literal it sits in (os.system("cd x && git push
+    ...")), or `git push` and the literal list items after it (["git",
+    "push", "origin", "x"]); None when a word is not a plain literal (a
+    variable, a format, an interpolation, a join)."""
+    between, sub = m.group(1), m.group(2)
+    if re.sub(r"[\s'\",\[\](]", "", between) not in ("", "-"):
+        return None  # git -C dir push, git --git-dir=x push
+    lit, end = f"git {sub}", m.end()
+    if not re.search(r"['\"]", between):  # one literal: `git push ...`, `git-push ...`
+        line0 = code.rfind("\n", 0, m.start()) + 1
+        q, c = max((code.rfind(c, line0, m.start()), c) for c in "'\"`")
+        end = code.find(c, m.end()) if q >= 0 else -1
+        lit = code[q + 1:end] if end >= 0 else ""
+        if end < 0 or "\n" in lit or CODE_INTERP.search(lit) or (
+                q and code[q - 1] in "fFrRbB$"):
+            return None
+        lit = lit.replace("git-" + sub, "git " + sub) if between == "-" else lit
+        if end != m.end():  # the literal goes on after the push word: it is the command
+            return None if CODE_JOIN.match(code, end + 1) else lit
+    if code[end:end + 1] not in ("'", '"'):  # 'git', 'push', then ", 'word'" each
+        return None
+    words, j = [], end + 1
+    while True:
+        it = CODE_ITEM.match(code, j)
+        if it is None:
+            break
+        if CODE_INTERP.search(it.group(2)) or code[it.start(1) - 1] in "fFrRbB":
+            return None
+        words.append(it.group(2))
+        j = it.end()
+    close = re.compile(r"\s*[\])]").match(code, j)
+    if close is None or CODE_JOIN.match(code, close.end()):
+        return None
+    return " ".join([lit, *(shlex.quote(w) for w in words)])
 
 
 def http_verdict(argv: list[str], k: int, whole: str) -> Reason | None:
@@ -1584,7 +1644,11 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 why = base_reason("git push", lambda r=remote: slug_of(r), br)
                 if why:
                     return why
-            why = push_config_reason(cur) or push_leak(cur, branches, "HEAD")
+            remote = pos[0] if pos else (push_remote(cur) if cur else None)
+            why, specs = push_config(cur, remote)
+            if specs and not why:  # remote.<name>.push: what a bare push sends
+                why = push_verdict([remote, *specs], cur, branches, moved)
+            why = why or push_leak(cur, branches, "HEAD")
             if why:
                 return why
             continue
@@ -1736,20 +1800,38 @@ def push_leak(cur: str | None, branches, src: str | None = None,
     return None
 
 
-def push_config_reason(cur: str | None) -> Reason | None:
+def push_remote(cur: str) -> str:
+    """The remote a `git push` with no remote named goes to."""
+    br = current_branch(cur)
+    return ((br and (_git_out(cur, "config", "--get", f"branch.{br}.pushRemote")
+                     or _git_out(cur, "config", "--get", "remote.pushDefault")
+                     or _git_out(cur, "config", "--get", f"branch.{br}.remote")))
+            or "origin")
+
+
+def push_config(cur: str | None, remote: str | None) -> tuple[Reason | None, list[str]]:
     """A push with no refspec follows push.default and remote.<name>.push
-    or .mirror: `matching`, a configured refspec or a mirror push what the
-    guard did not read (GOO-872, finding 8)."""
+    or .mirror (GOO-872, finding 8): `matching` and a mirror push branches
+    the guard does not read (a reason to deny); the refspecs configured for
+    `remote` are what it pushes (read as if named)."""
     if not cur:
-        return None
+        return None, []
     out = _git_out(cur, "config", "--get-regexp", r"^push\.default$|^remote\..*\.(push|mirror)$")
+    specs = []
     for line in (out or "").splitlines():
         k, _, v = line.partition(" ")
-        if (k == "push.default" and v.strip() == "matching") or k.endswith(".push") or (
-                k.endswith(".mirror") and v.strip().lower() in ("true", "yes", "on", "1")):
-            return deny(f"git push with no refspec while {k} is {v.strip()!r}: it pushes "
-                        "branches the guard does not read; name the refspec", PUSH_HINT)
-    return None
+        v = v.strip()
+        if k == "push.default" and v == "matching":
+            return deny("git push with no refspec while push.default is 'matching': it pushes "
+                        "every branch of the same name, factory ones too; name the refspec",
+                        PUSH_HINT), []
+        if k.endswith(".mirror") and v.lower() in ("true", "yes", "on", "1") and (
+                remote is None or k == f"remote.{remote}.mirror"):
+            return deny(f"git push with no refspec while {k} is true: it pushes every ref",
+                        PUSH_HINT), []
+        if k.endswith(".push") and (remote is None or k == f"remote.{remote}.push"):
+            specs.append(v)
+    return None, specs
 
 
 def git_alias(cur: str | None, sub: str) -> str | None:
@@ -1882,6 +1964,45 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
     return set()
 
 
+# GOO-872 (finding 8): config keys that decide what a bare `git push` sends
+# and where; a `git config` that sets one is denied.
+PUSH_CONFIG_KEY = re.compile(r"(?i)^(?:remote\..+\.(?:push|mirror|pushurl)|push\.default)$")
+CONFIG_VALUE_FLAGS = {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value",
+                      "--url"}
+
+
+def config_push_key(rest: list[str]) -> str | None:
+    """The key a `git config <rest>` sets when it is a PUSH_CONFIG_KEY (or
+    the guard cannot read it); None for reads, unsets and other keys."""
+    pos, flags, j = [], [], 0
+    while j < len(rest):
+        a = rest[j]
+        if a in CONFIG_VALUE_FLAGS:
+            j += 2
+            continue
+        (flags if a.startswith("-") else pos).append(a)
+        j += 1
+    names = {f.split("=")[0] for f in flags}
+    if names & CONFIG_READS or pos[:1] in (["get"], ["list"]):
+        return None
+    if names & {"--unset", "--unset-all", "--remove-section"} or pos[:1] in (
+            ["unset"], ["remove-section"]):
+        return None
+    if names & {"-e", "--edit"} or pos[:1] == ["edit"]:
+        return "--edit"
+    if names & {"--rename-section", "--copy-section"} or pos[:1] in (
+            ["rename-section"], ["copy-section"]):
+        secs = pos[1:] if pos[:1] in (["rename-section"], ["copy-section"]) else pos
+        return next((s for s in secs if unreadable(s) or re.match(r"(?i)(?:remote|push)\b", s)),
+                    None)
+    if pos[:1] == ["set"]:
+        pos = pos[1:]
+    elif len(pos) < 2 and not names & {"--add", "--replace-all"}:
+        return None  # `git config key`: a read
+    key = pos[0] if pos else ""
+    return key if key and (unreadable(key) or PUSH_CONFIG_KEY.match(key)) else None
+
+
 def git_verdict(args: list[str], cur: str | None, branches, state: dict | None = None,
                 piped: bool = False, runs: bool = False, envvars=(),
                 depth: int = 0) -> Reason | None:
@@ -1942,8 +2063,20 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
                         "push setting (git merge, reset, config, ...): the guard reads them "
                         "before the call runs; push in a separate call", PUSH_HINT)
         return push_verdict(args[i + 1:], cur, branches, bool(state.get("moved")))
+    if sub == "remote":  # GOO-872 (finding 8): where a later push goes
+        rest = args[i + 1:]
+        p = [a for a in rest if not a.startswith("-")]
+        if (p[:1] == ["set-url"] and "--push" in rest) or (
+                p[:1] == ["add"] and any(a.startswith("--mirror") for a in rest)):
+            return deny(f"git remote {p[0]} {'--push' if p[0] == 'set-url' else '--mirror'}: "
+                        "it changes what a later git push sends or where; the factory pushes "
+                        "through F push", PUSH_HINT)
     if sub == "config":  # git config alias.pp push, then `git pp origin factory/j`
         rest = args[i + 1:]
+        key = config_push_key(rest)
+        if key:
+            return deny(f"git config that sets {key}: it changes what a later git push sends "
+                        "or where; the factory pushes through F push", PUSH_HINT)
         k = next((j for j, a in enumerate(rest) if a.lower().startswith("alias.")), None)
         if k is not None and any(alias_hides(a) for a in rest[k + 1:]
                                  if not a.startswith("-")):
@@ -3435,7 +3568,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     for kind, runner, body in bodies:
         if kind == "ssh" and runs_helper(body):
             return deny("ssh that runs the factory helper", OWNER_HINT)
-        why = (code_verdict(body, runner) if kind == "code"
+        why = (code_verdict(body, runner, cwd) if kind == "code"
                else verdict(body, "" if kind == "ssh" else cwd, depth + 1, dotglob))
         if why:
             return why

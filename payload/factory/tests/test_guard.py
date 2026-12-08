@@ -1688,6 +1688,108 @@ def test_code_flag_after_many_options(g, cmd):
     assert blocked(cmd), cmd
 
 
+# GOO-872 (finding 8, from the review of another PR): a persistent push
+# refspec. Setting what a later bare push sends, or where, is denied.
+@pytest.mark.parametrize("cmd", [
+    "git config remote.origin.push +refs/heads/factory/x:refs/heads/factory/x",
+    "git config --add remote.origin.push HEAD:refs/heads/fix/x",
+    "git config set remote.upstream.push refs/heads/fix/x",
+    "git config set --append remote.origin.push refs/heads/fix/x",
+    "git config --global push.default matching",
+    "git config push.default current",
+    "git config remote.origin.mirror true",
+    "git config --type bool remote.origin.mirror true",
+    "git config remote.origin.pushurl git@github.com:o/r.git",
+    "git config -f .git/config remote.origin.push HEAD:fix/x",
+    "git config REMOTE.origin.PUSH HEAD:fix/x",
+    "git config --replace-all remote.origin.push HEAD:fix/x",
+    "git -C /repo config remote.origin.push HEAD:fix/x",
+    "git config --edit",
+    "git config --rename-section remote.evil remote.origin",
+    "git config $K HEAD:fix/x",
+    "git remote set-url --push origin git@github.com:o/r.git",
+    "git remote add --mirror=push backup git@github.com:o/r.git",
+])
+def test_git_config_of_push_settings_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git config --get remote.origin.push",
+    "git config remote.origin.push",
+    "git config --get-all remote.origin.push",
+    "git config --unset remote.origin.push",
+    "git config --get-regexp '^remote\\.'",
+    "git config list",
+    "git config user.email me@example.com",
+    "git config remote.origin.url",
+    "git remote set-url origin git@github.com:o/r.git",
+    "git remote add fork git@github.com:me/r.git",
+    "git remote -v",
+])
+def test_git_config_reads_and_other_keys_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+def test_bare_push_reads_configured_refspecs(real_git):
+    repo, run = real_git
+    cwd = str(repo)
+    run("checkout", "-q", "fix/z")
+    for value in ("+refs/heads/factory/j:refs/heads/factory/j", "refs/heads/fix/z:refs/heads/factory/q",
+                  "HEAD:refs/heads/factory/q", "refs/heads/fix/y:refs/heads/fix/q",
+                  "refs/heads/*:refs/heads/*", ":"):
+        run("config", "remote.origin.push", value)  # written outside the guard
+        for cmd in ("git push", "git push origin", "git push -f origin"):
+            assert G.verdict(cmd, cwd) is not None, (value, cmd)
+        run("config", "--unset", "remote.origin.push")
+    run("config", "remote.origin.push", "refs/heads/fix/z:refs/heads/fix/q")
+    assert G.verdict("git push", cwd) is None, G.verdict("git push", cwd)
+    assert G.verdict("git push origin", cwd) is None
+    run("config", "--add", "remote.origin.push", "refs/heads/factory/j:refs/heads/fix/r")
+    assert G.verdict("git push origin", cwd) is not None  # every configured refspec is read
+    run("config", "--unset-all", "remote.origin.push")
+    run("config", "remote.other.push", "refs/heads/factory/j:refs/heads/factory/j")
+    assert G.verdict("git push origin", cwd) is None  # another remote's refspec
+
+
+# GOO-872 (finding 8, from the review of another PR): git push in interpreter
+# code is read as the command line it runs, or denied when its words, folder
+# or environment are not plain literals.
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import subprocess; subprocess.run(['git','push','origin','x:refs/heads/factory/y'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'HEAD:factory/j'])\"",
+    "python3 -c \"import os; os.system('git push origin fix/x:factory/j')\"",
+    "python3 -c \"import os; os.system('cd /wt && git push origin HEAD:fix/q')\"",
+    "python3 -c \"import subprocess as s; s.run(['git-push', 'origin', 'x:factory/y'])\"",
+    "python3 -c \"import subprocess as s; s.run(['git', 'send-pack', 'origin', 'x:factory/y'])\"",
+    "python3 -c \"import subprocess as s, sys; s.run(['git', 'push', 'origin', sys.argv[1]])\" x",
+    "python3 -c \"import subprocess as s; b='factory/y'; s.run(['git', 'push', 'origin', 'x:' + b])\"",
+    "python3 -c \"import os; b='factory/y'; os.system(f'git push origin x:{b}')\"",
+    "python3 -c \"import os; os.system('git push origin x:%s' % 'factory/y')\"",
+    "python3 -c \"import subprocess as s; s.run(['git', '-C', '/wt', 'push', 'origin', 'HEAD:fix/q'])\"",
+    "python3 -c \"import subprocess as s; s.run(['git', 'push', 'origin', 'HEAD:fix/q'], cwd='/wt')\"",
+    "python3 -c \"import subprocess as s; s.run('git push ' 'origin x:factory/y', shell=True)\"",
+    "python3 -c \"import subprocess as s; s.run(['git', 'push'] + ['origin', 'x:factory/y'])\"",
+    "node -e \"require('child_process').spawnSync('git', ['push', 'origin', 'x:refs/heads/factory/y'])\"",
+    "node -e \"require('child_process').execSync(`git push origin x:${b}`)\"",
+    "perl -e 'system(\"git\", \"push\", \"origin\", \"x:factory/y\")'",
+    "ruby -e 'system(\"git push origin x:factory/y\")'",
+    "python3 <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'push', 'origin', 'x:factory/y'])\nEOF",
+])
+def test_git_push_in_interpreter_code_denied(g, cmd):
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'fix/x'])\"",
+    "python3 -c \"import os; os.system('git push origin fix/x:fix/x')\"",
+    "python3 -c \"import subprocess; subprocess.run(['git', 'status'])\"",
+    "python3 -c \"print('git log --oneline')\"",
+])
+def test_git_push_in_interpreter_code_with_literal_words_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")
 def test_linear_guard_runs_under_system_python(tmp_path):
     res = subprocess.run([SYS_PY, str(LINEAR_GUARD)], capture_output=True, text=True,
