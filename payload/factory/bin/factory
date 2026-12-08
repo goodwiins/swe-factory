@@ -270,6 +270,15 @@ Commands:
                                   PR so its CI tests today's develop (once per
                                   develop tip, one PR at a time, 3 per head);
                                   exit 2: run it again now
+  checks <pr-number> [--repo NAME] [--json]
+                                  the PR's checks: CHECKS: GREEN, PENDING,
+                                  FAILED or NONE (none reported yet), the
+                                  counts and the failing and pending names. A
+                                  run is judged by .status (a cancelled or
+                                  stale one reads pending), a status context
+                                  by .state; a factory PR skips the checks of
+                                  the run F ci-refresh cancelled. Exit 0
+                                  green, 1 otherwise; `next` says what to do
   pr-review <job>                 record the review loop's Claude Code review of
                                   the job's PR (gate for evidence; exit 1 on a
                                   head the owner waived)
@@ -315,7 +324,7 @@ Commands:
                                   ci-report, gc without --apply, claimable (git
                                   ls-remote in place of a fetch), chat-pending,
                                   ask-marker, profile, findings, growth, who,
-                                  waiting, session, host, constants. Any other
+                                  waiting, session, host, constants, checks. Any other
                                   command exits 2 `read-only: <cmd> changes
                                   state`; a write attempt is an internal
                                   error, exit 2
@@ -823,6 +832,111 @@ def die(msg: str, code: int = 2) -> None:
     sys.exit(code)
 
 
+# GOO-884: one machine-readable `next` per command. Seven exit codes carry
+# about 40 outcomes, and the skills mapped each to an action by hand; they
+# read `next` instead. A command in NEXT_PLAN ends its stdout with one JSON
+# object that holds the key `next`: its own JSON answer when it prints one
+# (with_next), else a last line `NEXT: {"next": "<action>"}` (dispatch_next).
+# Nothing printed before changes, and the exit codes stay. Exit 6 (a crash)
+# prints no `next`. The actions, each named here only (`F --help` lists them):
+NEXT_ACTIONS = {
+    "continue": "done, or nothing here stops you: go on with the next step of your flow",
+    "none": "nothing to do: go on as your flow does when nothing waits",
+    "merge": "merge the PR at the head the output names, once the loop's own gates (green "
+             "checks, ready, mergeStateStatus CLEAN) pass",
+    "hold": "leave this PR or job as it is and look again next tick; report a new reason once",
+    "refresh_ci": "run F ci-refresh <pr> for this PR, once",
+    "rework": "the factory PR needs a fix from the factory: the review loop sends it back "
+              "(F reopen <job> --to build); every other loop holds it",
+    "escalate": "escalate the job DEFECT with the message (swe-factory step 7)",
+    "fix_input": "the command line, or a file it reads (pr-body.md, decision.md, a note), is "
+                 "wrong: fix it as the message says, then run the command again, once",
+    "retry_now": "run the same command again now, once; a second retry_now in a row is "
+                 "reported, and the item waits for the next tick",
+    "retry_next_tick": "GitHub, Linear, git or a lock did not answer and nothing changed: hold "
+                       "this item and run the same command again next tick",
+    "stop_tick": "stop this pass now (the factory loop lost Linear, or no job may start now): "
+                 "nothing more on any item; the next pass starts over",
+    "report": "stop acting on this item and report the message to the human: it does not "
+              "clear by itself",
+}
+# Each covered command's action per exit code. A site whose outcome differs
+# from its exit code's names its own: next_is() before a text answer or an
+# exit, with_next() in a JSON answer.
+NEXT_PLAN = {
+    # The PR loops' commands: a Linear outage holds the PR (4), as a merge
+    # loop's named set may hold PRs that need no Linear at all.
+    "evidence": {0: "merge", 1: "hold", 4: "retry_next_tick"},
+    "ci-refresh": {0: "hold", 1: "hold", 4: "retry_next_tick"},
+    "checks": {0: "continue", 1: "hold", 4: "retry_next_tick"},
+    "who": {0: "continue", 4: "retry_next_tick"},
+    # The factory loop's: a Linear outage stops the pass (4, NEXT_BY_EXIT).
+    "claimable": {0: "continue"},
+    "init": {0: "continue", 1: "stop_tick", 5: "stop_tick"},
+    "active": {0: "continue", 1: "none", 3: "hold"},
+    "push": {0: "continue", 1: "escalate", 2: "report", 4: "retry_now", 5: "retry_now"},
+    "reopen": {0: "continue", 1: "report"},
+    "gc": {0: "continue"},
+}
+# Any covered command: 2 a usage error or malformed input, 3 another session
+# holds the job, 4 Linear unreachable (the factory loop stops its pass), 5
+# GitHub, git or a lock did not answer. Any other unplanned exit is reported.
+NEXT_BY_EXIT = {2: "fix_input", 3: "hold", 4: "stop_tick", 5: "retry_next_tick"}
+_NEXT: dict = {"action": None, "sent": False}
+# `python -OO` strips docstrings: __doc__ is None then.
+__doc__ = (__doc__ or "") + (
+    f"\n`next`: {', '.join(NEXT_PLAN)} end their stdout with one JSON\n"
+    "object holding the key `next`: their own JSON answer, else a last line\n"
+    "`NEXT: {\"next\": \"<action>\"}`. Read the action there, not from the exit code.\n"
+    "Exit 6 prints none. The actions:\n"
+    + "".join(f"    {k:<16} {v}\n" for k, v in NEXT_ACTIONS.items()))
+
+
+def next_name(action: str) -> str:
+    if action not in NEXT_ACTIONS:
+        raise ValueError(f"unknown next action {action!r}")   # a helper bug: exit 6
+    return action
+
+
+def next_is(action: str) -> None:
+    """The action of the outcome this site ends with, over its exit code's
+    (NEXT_PLAN). Call it right before that outcome's print or exit."""
+    _NEXT["action"] = next_name(action)
+
+
+def with_next(obj: dict, action: str) -> dict:
+    """A JSON answer with its `next` key, last."""
+    _NEXT["sent"] = True
+    return {**obj, "next": next_name(action)}
+
+
+def next_line(cmd: str, code) -> None:
+    """The `NEXT:` line of a covered command that printed no JSON answer
+    with `next`. A SystemExit code that is not an int is Python's exit 1."""
+    if _NEXT["sent"]:
+        return
+    code = 0 if code is None else code if isinstance(code, int) else 1
+    action = _NEXT["action"] or NEXT_PLAN[cmd].get(code) or NEXT_BY_EXIT.get(code, "report")
+    print("NEXT: " + json.dumps({"next": action}), flush=True)
+
+
+def dispatch_next(a: list) -> None:
+    """dispatch(a); a command in NEXT_PLAN then gets its `next` line, unless
+    its JSON answer carried `next`. Help prints none, and an uncaught
+    exception (exit 6, a helper bug) none."""
+    words = a[1:a.index("--")] if "--" in a else a[1:]
+    if not a or a[0] not in NEXT_PLAN or {"-h", "--help"} & set(words):
+        dispatch(a)
+        return
+    _NEXT.update(action=None, sent=False)
+    try:
+        dispatch(a)
+    except SystemExit as e:
+        next_line(a[0], e.code)
+        raise
+    next_line(a[0], 0)
+
+
 def par_mode() -> tuple[str, int, str | None]:
     """This Mac's parallel mode (PARALLEL-SPEC.md 8.1): ("off", 1, None),
     ("shadow", 1, None) or ("on", slots, "YYYY-MM-DD") with slots 0 to
@@ -1325,7 +1439,7 @@ READ_ONLY = False
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
                "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
-               "host", "constants")
+               "host", "constants", "checks")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -3074,8 +3188,9 @@ def cmd_who(job: str) -> None:
                   "since": lease.get("since"),
                   "beat_age_s": int(t - float(lease.get("beat") or 0)) if lease.get("beat") else None,
                   "lapses_in_s": max(0, int(lease_expiry(d) - t))}
-    print(json.dumps({"id": job, "phase": d.get("phase"), "state": st, "holder": holder,
-                      "home": d.get("home"), "drivable": st in ("free", "mine", "stale")}))
+    print(json.dumps(with_next({"id": job, "phase": d.get("phase"), "state": st, "holder": holder,
+                                "home": d.get("home"), "drivable": st in ("free", "mine", "stale")},
+                               "continue" if st in ("free", "mine", "stale") else "hold")))
 
 
 ACTIVE_USAGE = "usage: active [--slot K]"
@@ -3122,8 +3237,8 @@ def cmd_active(argv: list[str] | None = None) -> None:
                      "lease": lease_state(d),
                      "idle_s": int(time.time() - last_activity(d))})
     if not rows:
-        print(json.dumps({**({"elsewhere": elsewhere} if elsewhere else {}),
-                          **({"manual": manual} if manual else {})}))
+        print(json.dumps(with_next({**({"elsewhere": elsewhere} if elsewhere else {}),
+                                    **({"manual": manual} if manual else {})}, "none")))
         sys.exit(1)
     rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
     rows.sort(key=lambda r: (rank[r["lease"]], r["id"]))
@@ -3140,8 +3255,9 @@ def cmd_active(argv: list[str] | None = None) -> None:
         take_lease(d)  # exits 3 if another session took it meanwhile
         save(d)
         top["lease"] = "mine"
-    print(json.dumps({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere,
-                      **({"manual": manual} if manual else {})}))
+    print(json.dumps(with_next({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere,
+                                **({"manual": manual} if manual else {})},
+                               "hold" if top["lease"] == "other" else "continue")))
     sys.exit(3 if top["lease"] == "other" else 0)
 
 
@@ -3179,12 +3295,12 @@ def _active_on(k: int) -> None:
             d = load(mine[0]["id"])
             take_lease(d)  # exits 3 if another session took it meanwhile
             save(d)
-            print(json.dumps({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
-                              "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
-                              "deferred": []}))
+            print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
+                                        "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
+                                        "deferred": []}, "continue")))
             return
         if k > max(slots, 1):
-            print(json.dumps({"idle": "no such slot"}))
+            print(json.dumps(with_next({"idle": "no such slot"}, "none")))
             sys.exit(1)
         cache: dict = {}
         deferred = []
@@ -3199,15 +3315,15 @@ def _active_on(k: int) -> None:
             timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
             take_lease(d, acquire=True)
             save(d)
-            print(json.dumps({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
-                              "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
-                              "deferred": deferred}))
+            print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
+                                        "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
+                                        "deferred": deferred}, "continue")))
             return
         run = running_here(jobs)
         out = {"running": [r["id"] for r in run], "deferred": deferred, "elsewhere": elsewhere}
         if run:
             out = {**_active_row(run[0]), **out}
-        print(json.dumps(out))
+        print(json.dumps(with_next(out, "hold" if len(run) >= max(slots, 1) else "none")))
         sys.exit(3 if len(run) >= max(slots, 1) else 1)
 
 
@@ -3222,14 +3338,15 @@ def _active_extra(k: int) -> None:
         d = load(mine[0]["id"])
         take_lease(d)  # exits 3 if another session took it meanwhile
         save(d)
-        print(json.dumps({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
-                          "linear": d.get("linear"), "pr": d.get("pr"), "lease": "mine",
-                          "idle_s": int(time.time() - last_activity(d)), "others": [], "elsewhere": []}))
+        print(json.dumps(with_next({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
+                                    "linear": d.get("linear"), "pr": d.get("pr"), "lease": "mine",
+                                    "idle_s": int(time.time() - last_activity(d)), "others": [],
+                                    "elsewhere": []}, "continue")))
         return
     # Modes off and shadow only: mode on with a session is _active_on, and
     # the owner (no session) holds no job of their own.
     why = "parallel off" if mode != "on" else ("no such slot" if k > max(slots, 1) else "the owner holds no job")
-    print(json.dumps({"idle": why}))
+    print(json.dumps(with_next({"idle": why}, "none")))
     sys.exit(1)
 
 
@@ -3428,7 +3545,7 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         rollback_init(job, branch, worktree)
         die(f"issue {linear} already has factory job {rival['id']} (home "
             f"{rival.get('home') or '?'}), registered first; this init was rolled back", 3)
-    print(json.dumps(data, indent=2))
+    print(json.dumps(with_next(data, "continue"), indent=2))
 
 
 def init_rival(data: dict) -> dict | None:
@@ -13885,9 +14002,11 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
         if gl.returncode != 0:
             detail = ((gl.stdout + gl.stderr).strip().splitlines() or ["no output"])[-1][:200]
             fails.append(f"gitleaks (exit {gl.returncode}): {detail}")
-    fails += scan_pr_body(job, d)
+    body = scan_pr_body(job, d)
+    fails += body
 
     if fails:
+        next_is("fix_input" if set(fails) <= set(body) else "escalate")
         print("PREFLIGHT: FAIL")
         for f in dict.fromkeys(fails):
             print(f"- {f}")
@@ -14232,6 +14351,9 @@ def cmd_push(job: str) -> None:
     if d.get("phase") not in ("approve", "pushed"):
         die(f"job is {d.get('phase')}; only an approved job is pushed", 1)
     if d.get("hold"):
+        # GOO-884: escalate, as the skill said: an approved job's hold shows
+        # in no `F waiting` line, and an escalation puts it before the owner.
+        next_is("escalate")
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
     take_lease(d)
     branch = d["branch"]
@@ -14244,6 +14366,9 @@ def cmd_push(job: str) -> None:
         verdict = ""
     probs = approval_problems(d, current, verdict)
     if probs:
+        # Only an approver decision made on an older head: run the approver
+        # on this head, then push again. Anything else escalates.
+        next_is("fix_input" if all(p.startswith("decision.md covers head") for p in probs) else "escalate")
         refuse("PUSH", probs)
     remote = remote_head(d)
     if d.get("pushed_head") and not remote:
@@ -14268,6 +14393,7 @@ def cmd_push(job: str) -> None:
         die("job changed during preflight; run the command again", 5)
     if remote == current:
         if remote_head(d) != current:
+            next_is("escalate")   # someone else moved the PR branch (GOO-884)
             die("the remote branch changed during preflight")
         # An earlier run pushed this approved head and then failed to record
         # it (Linear, a concurrent write, a cut call): record it now.
@@ -14281,6 +14407,12 @@ def cmd_push(job: str) -> None:
                         f"--force-with-lease={destination}:{remote or ''}",
                         "origin", f"{current}:{destination}"], REPO)
         if res.returncode != 0:
+            # GOO-884: GitHub refused the ref (the lease: someone moved the
+            # branch; or a rule or hook): escalate, as for a moved branch
+            # above. Anything else did not get through (the network, a
+            # timeout, git.lock), and nothing changed: run it again next tick.
+            refused = re.search(r"\[(?:remote )?rejected\]|stale info", res.stderr or "")
+            next_is("escalate" if refused else "retry_next_tick")
             die("push failed: " + res.stderr.strip())
     d["pushed_head"] = current
     d["phase"] = "pushed"
@@ -15049,6 +15181,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     if to == "review" and (ph != "pr-open" or not d.get("pr")):
         die("--to review re-reviews new commits on an open PR; this job has none", 1)
     if to in ("build", "review") and not note:
+        next_is("fix_input")
         die(f"reopen --to {to} needs --note with the reason", 1)
     if note and not Path(note).exists():
         die(f"note file {note} not found")
@@ -15083,6 +15216,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                         or (dis.get("head") == d.get("pushed_head")
                             and owner_answered_after(d, dis))))
     if to in ("build", "review") and rnd >= cap and ph != "escalated" and not owner_round:
+        next_is("escalate")
         die(f"round cap {cap} reached; escalate instead of reworking", 1)
     if owner_round:
         d["answer_round"] = rnd
@@ -15099,6 +15233,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if ph == "pr-open" and to == "build":
             h = d.get("pushed_head")
             if h and h in (d.get("reworked_heads") or []):
+                next_is("escalate")
                 die(f"head {h[:9]} went back for rework once already and came back unchanged; "
                     "escalate it instead of reworking it again", 1)
             if h:
@@ -15178,10 +15313,10 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                     + f". Fix the cause and run the reopen again, or move each round folder to "
                     f"round-<N>.pre-respec-{k}/ by hand first.", 1)
         save(d)
-    print(json.dumps({"id": job, "phase": to, "round": d.get("round"),
-                      "note": reopens[-1]["note"], **({"synced": synced} if synced else {}),
-                      **({"set_aside": moved} if moved else {}),
-                      **({"verify_set_aside": retired} if retired else {})}))
+    print(json.dumps(with_next({"id": job, "phase": to, "round": d.get("round"),
+                                "note": reopens[-1]["note"], **({"synced": synced} if synced else {}),
+                                **({"set_aside": moved} if moved else {}),
+                                **({"verify_set_aside": retired} if retired else {})}, "continue")))
 
 
 # Gap N1, review minors: the per-round fields of job state. A re-spec starts
@@ -16544,6 +16679,7 @@ def cmd_gc(apply: bool) -> None:
                     shutil.rmtree(v, ignore_errors=True)
     with gc_git_soft():
         gc_worktrees(jobs, by_id, apply, acts)
+    next_is("continue" if acts else "none")
     print(("GC applied" if apply else "GC dry run (pass --apply)") + f": {len(acts)} action(s)")
     for a in acts:
         print(f"- {a}")
@@ -16576,7 +16712,7 @@ def cmd_claimable(issues: list[str]) -> None:
                  "taken": {}}
     if not autonomous_ok(REPO_NAME):
         res["taken"] = {iss: manual_only(REPO_NAME) for iss in issues}
-        print(json.dumps(res))
+        print(json.dumps(with_next(res, "none")))
         return
     jobs = all_jobs()
     auto: dict[str, bool] = {}
@@ -16680,7 +16816,7 @@ def cmd_claimable(issues: list[str]) -> None:
     for iss, name in manual_project_issues(res["free"]).items():
         res["free"].remove(iss)
         res["taken"][iss] = f"{iss} is in the Linear project of {manual_only(name)}"
-    print(json.dumps(res))
+    print(json.dumps(with_next(res, "continue" if res["free"] or res["resume"] else "none")))
 
 
 def prs_naming(iss: str) -> list[int] | None:
@@ -17230,6 +17366,7 @@ def ci_check(job: dict, pr: str, head: str) -> None:
     held = fr["verdict"] != "fresh"
     ci_log("hold" if held else "pass", job=job.get("id"), reason="stale-ci", pr=pr, head=head[:9], **row)
     if held:
+        next_is("refresh_ci" if fr["verdict"] == "stale" else "hold")
         print(ci_evidence_line(pr, fr))
         sys.exit(1)
 
@@ -17302,6 +17439,7 @@ def _ci_reopen(d: dict, pr: str, closed: bool = False) -> None:
     else 2 (nothing is cleared)."""
     ok, why = _ci_try_reopen(d, pr, closed)
     if not ok:
+        next_is("retry_now")
         print(f"CI-REFRESH: FAILED PR #{pr} is closed and the reopen failed ({why}); "
               f"run F ci-refresh {pr} again now")
         sys.exit(2)
@@ -17465,6 +17603,7 @@ def cmd_ci_refresh(pr: str) -> None:
         # Closed or not, nobody knows: keep the state (gc's closedAt test and
         # the next call sort it out) and never reopen a PR that may be open.
         ci_log("refresh", job=d["id"], pr=pr, result="close-unknown", why=(err or "")[:200])
+        next_is("retry_now")
         print(f"CI-REFRESH: FAILED PR #{pr}: the close was sent and its result could not be read ({err}); "
               f"run F ci-refresh {pr} again now")
         sys.exit(2)
@@ -17476,6 +17615,7 @@ def cmd_ci_refresh(pr: str) -> None:
             d.pop("ci_refresh", None)
         save(d)
         ci_log("refresh", job=d["id"], pr=pr, result="close-failed", why=(err or info.get("state") or "")[:200])
+        next_is("retry_now")
         print(f"CI-REFRESH: FAILED the close of PR #{pr} did not take; nothing changed")
         sys.exit(2)
     # Step 5 review 3, minor 1: no save between the close and the reopen
@@ -17547,6 +17687,7 @@ def cmd_evidence(pr: str) -> None:
         print(f"EVIDENCE: NONE {why}"); sys.exit(1)
     res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json", "headRefOid,headRefName,files")
     if res.returncode != 0:
+        next_is("retry_next_tick")
         die("gh pr view failed")
     info = json.loads(res.stdout)
     if info["headRefName"] != job["branch"]:
@@ -17612,6 +17753,119 @@ def cmd_evidence(pr: str) -> None:
     ci_check(job, pr, head_sha)   # ci-stale mode off: returns at once, no call
     print(f"EVIDENCE: OK job={job['id']} round={rnd} lenses={','.join(lenses)} head={head_sha}"
           f" pr_review={job['pr_review'][:16]}")
+
+
+# GOO-884: F checks reads a PR's statusCheckRollup, so the loops stop
+# parsing `gh pr checks`. A check run is judged by `.status`: one that is
+# not COMPLETED is pending (its conclusion is empty while it runs). A
+# COMPLETED run is green with one of CHECKS_GREEN and failed with one of
+# CHECKS_FAILED. Any other conclusion (CANCELLED, STALE: nothing for the
+# branch to fix) reads pending, its name marked with it, so a loop holds the
+# PR and never sends it back for it. A status context is judged by `.state`.
+CHECKS_USAGE = "usage: checks <pr-number> [--repo NAME] [--json]"
+CHECKS_GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
+CHECKS_FAILED = ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")
+CHECKS_CONTEXT_FAILED = ("FAILURE", "ERROR")
+# The name statusCheckRollup gives NOUS's CI_WORKFLOW (`workflowName`). F
+# ci-refresh cancels its run in progress; that run's checks (its Release Gate
+# reads FAILURE) are skipped: a run id in `detailsUrl` at or below the job's
+# ci_refresh.run (run ids only grow).
+CI_REFRESH_WORKFLOW_NAME = "Test Pipeline"
+CHECKS_RUN_ID = re.compile(r"/actions/runs/([0-9]+)(?:/|$)")
+
+
+def check_state(c: dict) -> str:
+    """green, pending or failed: one statusCheckRollup entry."""
+    if c.get("__typename") == "StatusContext" or ("state" in c and "status" not in c):
+        st = str(c.get("state") or "").upper()
+        return "green" if st == "SUCCESS" else "failed" if st in CHECKS_CONTEXT_FAILED else "pending"
+    if str(c.get("status") or "").upper() != "COMPLETED":
+        return "pending"
+    concl = str(c.get("conclusion") or "").upper()
+    return "green" if concl in CHECKS_GREEN else "failed" if concl in CHECKS_FAILED else "pending"
+
+
+def checks_summary(rollup, refresh_run: int | None) -> dict:
+    """The rollup's check names by state ({green, pending, failed,
+    skipped}) and its `state`: FAILED, PENDING, GREEN or NONE (no check
+    reported yet). `refresh_run`: the job's ci_refresh.run; every check of
+    CI_REFRESH_WORKFLOW_NAME from that run or an older one is skipped, and
+    until a newer run of it shows up the checks are pending."""
+    out: dict = {"green": [], "pending": [], "failed": [], "skipped": []}
+    newer = False
+    for c in rollup if isinstance(rollup, list) else []:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or c.get("context") or "?")
+        m = CHECKS_RUN_ID.search(str(c.get("detailsUrl") or ""))
+        if refresh_run is not None and c.get("workflowName") == CI_REFRESH_WORKFLOW_NAME:
+            if m and int(m.group(1)) <= refresh_run:
+                out["skipped"].append(name)
+                continue
+            newer = True
+        st = check_state(c)
+        concl = str(c.get("conclusion") or "").lower()
+        if st == "pending" and concl and "state" not in c:
+            name = f"{name} ({concl})"   # a completed run that did not finish its job
+        out[st].append(name)
+    if out["skipped"] and not newer:
+        out["pending"].append(f"{CI_REFRESH_WORKFLOW_NAME} (the run after F ci-refresh has not started)")
+    out["state"] = ("FAILED" if out["failed"] else "PENDING" if out["pending"]
+                    else "GREEN" if out["green"] else "NONE")
+    return out
+
+
+def cmd_checks(pr: str, argv: list[str]) -> None:
+    """`F checks <pr> [--repo NAME] [--json]`: the PR's checks as pending,
+    green and failed, with the failing names, and `next`: continue (green),
+    hold (pending, or none reported yet), rework (failed, on the PR of a
+    pr-open factory job) or report (failed, any other PR). Exit 0 green, 1
+    otherwise, 2 usage, 4 Linear (a factory PR's job), 5 GitHub unreachable.
+    A factory PR (head `factory/...`) is matched to its job, which names the
+    run F ci-refresh cancelled; no other PR reads Linear."""
+    as_json = "--json" in argv
+    rest = [a for a in argv if a != "--json"]
+    if rest[:1] == ["--repo"] and len(rest) == 2:
+        use_repo(rest[1])
+    elif rest:
+        die(CHECKS_USAGE)
+    if not re.fullmatch(r"[1-9][0-9]*", pr):
+        die(CHECKS_USAGE)
+    res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json",
+                "state,headRefName,headRefOid,headRepository,statusCheckRollup")
+    try:
+        info = json.loads(res.stdout) if res.returncode == 0 else None
+    except ValueError:
+        info = None
+    if not isinstance(info, dict):
+        die(f"could not read PR #{pr} on GitHub ({' '.join((res.stderr or '').split())[-200:]}); "
+            "run it again later", 5)
+    job = None
+    head_ref = str(info.get("headRefName") or "")
+    if head_ref.startswith("factory/"):
+        hr = info.get("headRepository")
+        same = same_gh_repo(hr.get("nameWithOwner") if isinstance(hr, dict) else None)
+        job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == REPO_NAME
+                    and d.get("branch") == head_ref and same), None)
+    run = ((job or {}).get("ci_refresh") or {}).get("run")
+    run = int(run) if isinstance(run, int) or (isinstance(run, str) and run.isdigit()) else None
+    s = checks_summary(info.get("statusCheckRollup"), run)
+    action = {"GREEN": "continue", "PENDING": "hold", "NONE": "hold"}.get(s["state"]) or (
+        "rework" if job and job.get("phase") == "pr-open" else "report")
+    if as_json:
+        print(json.dumps(with_next({"pr": int(pr), "head": info.get("headRefOid"), "pr_state": info.get("state"),
+                                    "job": job["id"] if job else None, **s}, action)))
+    else:
+        next_is(action)
+        print(f"CHECKS: {s['state']} green={len(s['green'])} pending={len(s['pending'])} "
+              f"failed={len(s['failed'])}" + (f" skipped={len(s['skipped'])}" if s["skipped"] else "")
+              + f" head={str(info.get('headRefOid') or '?')[:9]}" + (f" job={job['id']}" if job else ""))
+        for k in ("failed", "pending"):
+            for name in s[k]:
+                print(f"- {k}: {name}")
+        for name in s["skipped"]:
+            print(f"- skipped: {name} (a run F ci-refresh replaced)")
+    sys.exit(0 if s["state"] == "GREEN" else 1)
 
 
 EXTERNAL_MAX = 2_000_000
@@ -19790,7 +20044,7 @@ def main() -> None:
         store, locks = STORE, os.environ.get("GIT_OPTIONAL_LOCKS")
         try:
             ro_enable()  # fix round 5: inside the try, so a refusal in it exits 2
-            dispatch(a)
+            dispatch_next(a)
         except ReadOnlyViolation as e:
             die(f"read-only: internal error: a write was attempted under --read-only: {e}", 2)
         finally:
@@ -19809,7 +20063,7 @@ def main() -> None:
                 f"write guards, the builder gates) are not running: `{c}` changes state and is "
                 "refused. Enable the plugin and start a new session; read-only commands "
                 "(list, show, stats, doctor, ...) still work.", 2)
-    dispatch(a)
+    dispatch_next(a)
 
 
 def dispatch(a: list) -> None:
@@ -19872,6 +20126,7 @@ def dispatch(a: list) -> None:
     elif c == "ci-report" and rest: cmd_ci_report(rest[0], rest[1:])
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
+    elif c == "checks" and rest: cmd_checks(rest[0], rest[1:])
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
     elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])

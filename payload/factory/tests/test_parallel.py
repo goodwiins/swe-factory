@@ -687,6 +687,21 @@ def pre_goo_868(calls: list) -> list:
     return out
 
 
+def without_next(row: dict) -> dict:
+    """GOO-884: a command F.NEXT_PLAN covers ends its stdout with the
+    `next` field (the last key of its JSON answer, or a last line
+    `NEXT: {...}`) that the reference helper never printed. The row with
+    it taken out, so the rest still compares byte for byte."""
+    cmd = row["argv"].split()[0]
+    if cmd not in F.NEXT_PLAN:
+        return row
+    out = re.sub(r'NEXT: \{"next": "[a-z_]+"\}\n\Z', "", row["out"])
+    if out == row["out"]:
+        out = re.sub(r',?\n?\s*"next": "[a-z_]+"(\n?)\}(\n?)\Z', r"\1}\2", out)
+    assert out != row["out"], row
+    return {**row, "out": out}
+
+
 @pytest.mark.parametrize("mode", [None, "off"])
 def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     """1 (first part): the same scripted pass through the old helper
@@ -757,6 +772,7 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert "overlap_ok takes job ids" in n2["err"] and o2["err"] == ""
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
     push_call_delta = goo_868_delta = 0
+    new = [without_next(b) for b in new]
     for a, b in zip(old, new):
         if a["argv"].startswith("push "):
             # The publication guard deliberately changed the git calls. Keep
@@ -4017,7 +4033,7 @@ def test_active_slot_2_hands_back_this_sessions_job(jobs, monkeypatch, capsys):
     for mode in (None, "shadow"):
         set_par_mode(mode)
         assert call(F.cmd_active, ["--slot", "2"]) == 1
-        assert json.loads(capsys.readouterr().out) == {"idle": "parallel off"}
+        assert json.loads(capsys.readouterr().out) == {"idle": "parallel off", "next": "none"}
     # Build step 6: mode on drives slot 2; with only another session's job
     # here and one slot free, nothing passes: exit 1, `running` names it.
     set_par_mode(ON)
@@ -4025,7 +4041,7 @@ def test_active_slot_2_hands_back_this_sessions_job(jobs, monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["running"] == ["a"] and out["deferred"] == [] and out["id"] == "a"
     assert call(F.cmd_active, ["--slot", "3"]) == 1
-    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot"}
+    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot", "next": "none"}
     make_job(jobs, "b", phase="build", lease={**live(SID), "beat": 1})
     set_par_mode(None)
     assert call(F.cmd_active, ["--slot", "2"]) == 0
@@ -4884,7 +4900,7 @@ def test_active_slot_2_never_hands_out_a_free_job(jobs, monkeypatch, capsys):
     s5_env(monkeypatch)
     make_job(jobs, "a", phase="build", lease=None)
     assert call(F.cmd_active, ["--slot", "2"]) == 1
-    assert json.loads(capsys.readouterr().out) == {"idle": "parallel off"}
+    assert json.loads(capsys.readouterr().out) == {"idle": "parallel off", "next": "none"}
     assert F.STORE.docs["a"]["lease"] is None
 
 
@@ -5112,12 +5128,15 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     other, = [r for r in groups if r["clock"] != group["clock"]]
     assert other["eligible_to_claim"] == {"complete": 0, "incomplete": 1}
     assert "different-private-clock" not in log.read_text()
+    # GOO-887: make the folder before READ_ONLY is set. An in-process
+    # `--read-only` test earlier in the run (test_next.py) leaves the helper's
+    # audit hook installed, and with READ_ONLY set it refuses the mkdir.
+    isolated = jobs.parent / "isolated-eval"
+    isolated.mkdir()
     monkeypatch.setattr(F, "READ_ONLY", True)
     previous = log.read_bytes()
     F.timing_event("claimed", job, admitted_from=4, at=151)
     assert log.read_bytes() == previous
-    isolated = jobs.parent / "isolated-eval"
-    isolated.mkdir()
     monkeypatch.setattr(F, "FACTORY", isolated)
     monkeypatch.setattr(F, "READ_ONLY", False)
     assert F.timing_key() is None
@@ -6141,7 +6160,7 @@ def test_active_slot_2_hands_back_my_job_after_the_kill_switch(jobs, monkeypatch
     F.STORE.docs["b"].update(phase="escalated", lease=None)
     queued_job(jobs, "c", ["c.py"])
     assert call(F.cmd_active, ["--slot", "2"]) == 1
-    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot"}
+    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot", "next": "none"}
 
 
 def test_reopened_job_that_overlaps_a_running_job_stays_queued(jobs, monkeypatch, capsys, tmp_path):

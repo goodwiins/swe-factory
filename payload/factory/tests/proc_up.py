@@ -98,11 +98,13 @@ def run(script, case, world, st, mode_text, dry):
     sandbox_guard.require(env, who="proc_up")
     path = BIN / script
     if script == OLD_UP.name:
-        # Its `gc` runs the `factory` in its own folder.
+        # Its `gc` runs the `factory` in its own folder: the real helper,
+        # through a shim that drops the `NEXT: {...}` line GOO-884 added to
+        # gc's stdout, as the helper of its time printed none.
         path = d / "bin" / script
         path.parent.mkdir()
         shutil.copyfile(OLD_UP, path)
-        (path.parent / "factory").symlink_to(BIN / "factory")
+        (path.parent / "factory").write_text(OLD_HELPER_SHIM.format(helper=str(BIN / "factory")))
     before = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
     r = subprocess.run([sys.executable, str(path)] + (["--dry-run"] if dry else []),
                        env=env, capture_output=True, text=True, timeout=120)
@@ -117,6 +119,14 @@ def run(script, case, world, st, mode_text, dry):
              for ln in (d / "herdr.log").read_text().splitlines()]
     return {"rc": r.returncode, "lines": lines, "stderr": r.stderr, "state": state, "calls": calls,
             "files_added": sorted(set(after) - set(before)), "lock_left": (fac / ".up.lock").exists()}
+
+
+OLD_HELPER_SHIM = """import re, subprocess, sys
+r = subprocess.run([sys.executable, {helper!r}, *sys.argv[1:]], capture_output=True, text=True)
+sys.stdout.write(re.sub(r'NEXT: \\{{"next": "[a-z_]+"\\}}\\n\\Z', "", r.stdout))
+sys.stderr.write(r.stderr)
+sys.exit(r.returncode)
+"""
 
 
 def acts(calls):

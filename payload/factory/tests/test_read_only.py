@@ -418,6 +418,13 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
     # A printed job (times already replaced by N, so not JSON) loses the
     # same block.
     new["stdout"] = re.sub(r'\n  "sessions": \[\n.*?\n  \],', "", new["stdout"], flags=re.S)
+    # GOO-884: a command in NEXT_PLAN ends with its `next` (a last `NEXT:`
+    # line, or the last key of its JSON answer); all before it is unchanged.
+    if argv[0] in F.NEXT_PLAN:
+        before = new["stdout"]
+        new["stdout"] = re.sub(r'NEXT: \{"next": "[a-z_]+"\}\n\Z', "", new["stdout"])
+        new["stdout"] = re.sub(r'(?:, )?"next": "[a-z_]+"\}(\n?)\Z', r"}\1", new["stdout"])
+        assert new["stdout"] != before, before
     for doc in [*new["docs"].values(), *local]:
         if isinstance(doc, dict) and "sessions" in doc:
             rows = doc.pop("sessions")

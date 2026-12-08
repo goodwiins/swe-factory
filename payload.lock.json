@@ -1,5 +1,5 @@
 {
-  "version": "0.2.44",
+  "version": "0.2.45",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "143b94047d4cb6246e4abfa1719ce70857e638b236bd07e81f6ce4017ddfd51a",
+      "sha256": "710db49d292f0f16a2e4388acf3ef605b85c1017184695c9e63675bf469eda6e",
       "mode": 493
     },
     {
@@ -142,7 +142,7 @@
     {
       "src": "payload/factory/bin/factory-up",
       "dst": ".claude/factory/bin/factory-up",
-      "sha256": "2889825184eb44973038958428141c2045e535c9edbdd222243a1b4dcb038f78",
+      "sha256": "fd902b5b083b54dc85f0ff70f1da57f2449587e89662f6832f519c72279a8889",
       "mode": 493
     },
     {
@@ -970,7 +970,7 @@
     {
       "src": "payload/factory/tests/proc_up.py",
       "dst": ".claude/factory/tests/proc_up.py",
-      "sha256": "85c8649083ad204e84f50f57ec88c3ea58fd28d7e93ff1a424acab6adbec3b1e",
+      "sha256": "1b2c64c7d730cd42873072ed0124a8cc6efa793c3007606f28648fef546b6756",
       "mode": 420
     },
     {
@@ -1006,7 +1006,7 @@
     {
       "src": "payload/factory/tests/test_abandon_remote.py",
       "dst": ".claude/factory/tests/test_abandon_remote.py",
-      "sha256": "0f09829f907091c2eb5e402c0cdf6149316004cc4121bac807d34c1cd15e3400",
+      "sha256": "89d654900e9f38d3941a7102bec9fcffbcc291886e4b117a032e5ff947cdc5dc",
       "mode": 420
     },
     {
@@ -1052,6 +1052,12 @@
       "mode": 420
     },
     {
+      "src": "payload/factory/tests/test_next.py",
+      "dst": ".claude/factory/tests/test_next.py",
+      "sha256": "e02a5574ba46ecf545fd5257829a7b0361e306be06d138def862d96e3fcbc100",
+      "mode": 420
+    },
+    {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
       "sha256": "104ec37778166ee81673e2392c63baa9bdbfdbff20e1b35fda8cf89ca3bda671",
@@ -1060,7 +1066,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "578d863091bc0027eb5b2e9f93b5fab3407e626cbe688e70e629fe8111ff9ee8",
+      "sha256": "83906de4f047db01331aa9a15cf099e66c40bc3e215348319e499c8d99feb3ef",
       "mode": 420
     },
     {
@@ -1072,7 +1078,7 @@
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "6ebce8db8f33386130296018192071ef133bf298d8644ca7634e5eeee5b8d9f8",
+      "sha256": "8ec13f5645d12e0c1d6fe84438086d68b4108126668fdffda7d7b2c1a02a5606",
       "mode": 420
     },
     {
@@ -1084,7 +1090,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "336483d624938d744bdfceda6ded227aa8fbd6265bad36b0d38d410bbef224ae",
+      "sha256": "c3fd319715ce34cb2c3070fad17f7f641ccdb66f4e132be62b609f6766d8ce58",
       "mode": 420
     },
     {
@@ -1102,7 +1108,7 @@
     {
       "src": "payload/factory/tests/test_up.py",
       "dst": ".claude/factory/tests/test_up.py",
-      "sha256": "8ed2d33efb5314b13e0fe9a6432e8108ed073d6e650bc59451b5e7c95d822694",
+      "sha256": "8fc931a47b3441869ed8066ef97bfb855c779a482fc5331882d0bec9599286c4",
       "mode": 420
     },
     {
@@ -1336,19 +1342,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "11cb93511bbeb4a120be2f020e699014692f4b1ee3e5be84385d5fb55fd2218b",
+      "sha256": "0da1c77c2a7db3a803f2bd22ef3de1676294e22b4bff4a3cab2fe039ebf28926",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "624a1b39f0c2aa90e14c5ffb154bd045cfd7202be5bbccadda45babe48171640",
+      "sha256": "9a513d835fa216b5e7e604f7c4b2b70ae860db710d33504f3b372ef5bc10c49c",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "9e095af332ccf3fda855d94be0f1ff52c610031d0feba6c418aa5fee6c6899b2",
+      "sha256": "7674632294939463dae5fbfea8d903fb7f662e9f86c156e3589564f9a35edfd6",
       "mode": 420
     }
   ],
@@ -1368,6 +1374,7 @@
       "4f5fc8590befcda70b26c9540eb4fb11481b5ff56f8a91c31fb8e0b9bcba80ff",
       "814da18faaafefa77fc1bc9fc1f5588dec6505786b8e49890511e0834a83186c",
       "932d7757523d08bdd85e249d6ff5bc8e1f482c11056dfa183aefeb54a09832b6",
+      "9371a56ecb4562dde5d7ed7c4151de4711650ccd78b500ed5c5ecc051a2af008",
       "f5c133f2c04a0a8028a572178186e9c37f6f43ef29a69b16cac41cb5c2b33669"
     ],
     ".claude/agents/factory-reviewer-code.md": [
@@ -1440,6 +1447,7 @@
       "cb1c16d1d3e76c20aacda74acfef70e07137e566127552cec1fe6548cc5da813"
     ],
     ".claude/factory/bin/factory": [
+      "143b94047d4cb6246e4abfa1719ce70857e638b236bd07e81f6ce4017ddfd51a",
       "15618354094e6fcb30b148cf21a7123629c71034817ed918987b55fae647cee3",
       "1a1928b960d5f411e0965aae0a782893d78e2c30526eaf7a5a6a10c881418ee7",
       "2f46bb1d90de3c0efe764a5643b9a9efefd1bf0217d9ccfd2602a84c915561e3",
@@ -1596,6 +1604,7 @@
     ".claude/factory/repos/nous.json": [
       "28c5d46d07417b3a2ec025d970842643d8a5203839d544a47e4e50d99336e54d",
       "b6da713db0bfe228a273b231e2f008239234f3320bc91c7315fc90ff215dadbe",
+      "d1082376857d625aaf974a01b78278a84293db446761a282c8ca10c0517c5b3b",
       "d2e3fddafce3c7c0989e1640e667b4b1fa44f28dbab1b45895986a05002ec7ca"
     ],
     ".claude/factory/repos/swe-factory.json": [
@@ -1605,7 +1614,8 @@
       "5951676f33be4a4bf8d5a7d0b5fd0f0eb9b394819161d642aa05008e0437db9e",
       "5f4e7d5523706cede2183d687fb615e500ada94e4e43952de4661e490ea1aa1a",
       "69112d74cad19bd3da35adb5e191433fdb079544c21f65a626062d94328dabc9",
-      "be4f0af96b40381c29a2ff318a4fc060f0c0f8b1e4d7f29e8707b7bdd72183c5"
+      "be4f0af96b40381c29a2ff318a4fc060f0c0f8b1e4d7f29e8707b7bdd72183c5",
+      "eef229f61a66a1adbfe79d6d33c075a58a5eb90d83da44d385e335c5cd14d491"
     ],
     ".claude/factory/tests/conftest.py": [
       "9219d9cbe90988df53a6d839e675ceb1a99705a2eba8c3da57929eeecde90596"
@@ -2020,6 +2030,7 @@
       "21662b32171e4f8c47bc13550e966fb0f5480a574a97e8267fff237bf552b37b",
       "32925dacceafa9479805fbbbc6bf2b60425bf0e3a0f936537d856e3661ef61fd",
       "370c618dab4c6df064f3ed9297f5ede8af6cfa8cf2fd7bb6bf76f0ccf4862f16",
+      "4236892f0531cebc9c7279d5ef1b3ef6eb04daba67cd3e0796434dba9c0757cf",
       "439c628c3cd3609a36037babd065d41d28c7ddbdc85fcacba7d19fbac4a12d37",
       "55bc00479d0fff7f403f88d3132818404fecb87080672357dd1824406ab97e0e",
       "60c766df5ac703d2e0f5c8a66d6e8473e4089af56417bdaf424ccb2e166f862f",
@@ -2117,6 +2128,7 @@
     ".claude/factory/tests/test_repos.py": [
       "075dd7035f054ea309a06d70e52d8f04df87d01c8625d7dfada59c4412facc4e",
       "1fc4c6397e35765513cd343db9aaa34b674b6fda08ff4d9c625febd3b3a182b9",
+      "336483d624938d744bdfceda6ded227aa8fbd6265bad36b0d38d410bbef224ae",
       "4202d63e90daf34a6215ff9631bb752db3de104f2fd90a1ec5edf35708bd0121",
       "4741dc3f4a7e6ebd577e99040a5c5756ebb4fb1ed96fd2ce6a443001e4bd39ad",
       "4c394c7448760e2f9c1a3d4be766acfa6985b500527ca00e9f54d55b9c44cdb2",
@@ -2442,6 +2454,7 @@
       "64c14f2219d6366af1ead8c2af295ff39abd7c5819161f66441fc7b21d4f8283",
       "75cb7ba58e0477c1e275c7a17c774b4c156efb9b78ed89e7bdf7cc9cc1fcb9aa",
       "8188762a0ebfe22e3bc5a217ba8a1c01fa72b123307b4536500636e587ea8c8f",
+      "9e095af332ccf3fda855d94be0f1ff52c610031d0feba6c418aa5fee6c6899b2",
       "be799587236db362c6a5946f62f7f34f7e66302cf08edc8d0fc36f47865b769f",
       "c44a6f093a5bfc5f616c73f893ad469448d2a6a37e0368c498b6b0a69f8319d2",
       "cef268b94986a5036c99085729e44cebb436da8a8cbbe0e84cecca73bd5955a3",

@@ -248,7 +248,9 @@ def gc() -> None:
     """Sync finished PRs and free the disk they held (venvs, worktrees)."""
     args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "gc"]
     res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
-    lines = (res.stdout or res.stderr).strip().splitlines()
+    # GOO-884: gc's last line `NEXT: {...}` is for the skills, never logged.
+    out = "\n".join(ln for ln in (res.stdout or "").splitlines() if not ln.startswith("NEXT: "))
+    lines = (out or res.stderr or "").strip().splitlines()
     if res.returncode != 0 or len(lines) > 1:  # stay quiet when there is nothing to do
         for line in lines:
             log(f"gc: {line}")
