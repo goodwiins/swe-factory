@@ -27,6 +27,7 @@ source	repo_path	action	reason
 ~/.claude/factory/bin/statusline-tap	factory/bin/statusline-tap	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/factory_verify_plugin.py	factory/lib/factory_verify_plugin.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/gate_integrity.py	factory/lib/gate_integrity.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/helper/chat.py	factory/lib/helper/chat.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/ci.py	factory/lib/helper/ci.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/jobs.py	factory/lib/helper/jobs.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/lease.py	factory/lib/helper/lease.py	copy	code; clean (no home paths, emails, secrets)
