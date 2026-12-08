@@ -159,7 +159,7 @@ def test_the_home_mac_comes_back_and_cleans_its_own_files(jobs, tmp_path, monkey
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "S-mbp")
     assert not F.is_owner()
     capsys.readouterr()
-    assert call(F.cmd_active) == 1 and json.loads(capsys.readouterr().out) == {}
+    assert call(F.cmd_active) == 1 and json.loads(capsys.readouterr().out) == {"next": "none"}
     assert call(F.cmd_claim, J) == 1
     assert call(F.cmd_set, J, ["phase=approve"]) == 1
     assert call(F.cmd_set, J, ["phase=pushed"]) == 1

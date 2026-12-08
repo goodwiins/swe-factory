@@ -115,6 +115,11 @@ If the branch has no user-facing change, write PASS and say so.
 
 ## Write review-ux.md
 
+Write it with the Write tool (to change it, Write it again). Never write or
+change it from Bash (a heredoc, `echo >`, `cp`, `tee`): the helper counts
+review-ux.md only as a Write left it (GOO-880), so a file written any other
+way blocks the push.
+
 ```markdown
 VERDICT: PASS | CHANGES
 HEAD: <head>

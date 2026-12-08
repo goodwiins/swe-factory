@@ -418,10 +418,37 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
     # A printed job (times already replaced by N, so not JSON) loses the
     # same block.
     new["stdout"] = re.sub(r'\n  "sessions": \[\n.*?\n  \],', "", new["stdout"], flags=re.S)
+    # GOO-884: a command in NEXT_PLAN ends with its `next` (a last `NEXT:`
+    # line, or the last key of its JSON answer); all before it is unchanged.
+    if argv[0] in F.NEXT_PLAN:
+        before = new["stdout"]
+        new["stdout"] = re.sub(r'NEXT: \{"next": "[a-z_]+"\}\n\Z', "", new["stdout"])
+        new["stdout"] = re.sub(r'(?:, )?"next": "[a-z_]+"\}(\n?)\Z', r"}\1", new["stdout"])
+        assert new["stdout"] != before, before
     for doc in [*new["docs"].values(), *local]:
         if isinstance(doc, dict) and "sessions" in doc:
             rows = doc.pop("sessions")
             assert rows and all(isinstance(r.get("session"), str) and r.get("host") for r in rows), rows
+    # GOO-872 (review of #57): the targets file also names each PR's
+    # profiles, so the guard counts a PR number only in its repository.
+    targets = new["tree"].get(".claude/factory/factory-targets.json")
+    if isinstance(targets, dict) and "pr_repos" in targets:
+        repos = targets.pop("pr_repos")
+        assert sorted(repos) == sorted(targets["prs"]) and all(repos.values()), repos
+    # GOO-880: the home Mac's projection also notes each record's writer
+    # (none in this fake home), and the gates report, in shadow, a record
+    # without its writer on stderr; everything else is unchanged.
+    for doc in [*new["docs"].values(), *local]:
+        if not isinstance(doc, dict):
+            continue
+        rows = [doc.get("decision"), *((doc.get("verdicts") or {}).values())]
+        for row in [r for r in rows if isinstance(r, dict)]:
+            for lens in [row, *(v for v in row.values() if isinstance(v, dict))]:
+                if "writer" in lens:
+                    assert lens.pop("writer") is None, lens
+    new["stdout"] = re.sub(r',\n *"writer": null', "", new["stdout"])
+    new["stderr"] = re.sub(r"(?m)^factory: GOO-880 shadow, not enforced: .*\n", "", new["stderr"])
+    new["tree"].pop(".claude/factory/logs/gate-writers.log", None)
     for k in old:
         assert old[k] == new[k], (k, old[k], new[k])
 
