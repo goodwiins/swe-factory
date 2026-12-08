@@ -6,8 +6,8 @@ Run: cd ~/.claude/factory/tests &&
 Every test builds a throwaway git repository with a linear history whose
 commit k breaks a tiny test (a Python script, or a Node script on the
 frontend side). `uv` and `corepack` are fakes on PATH that record their calls,
-so nothing is downloaded. The repository's own .claude/worktrees receives the
-bisect worktree, exactly as the real repository would.
+so nothing is downloaded. The bisect worktree goes to <factory>/bisect/worktrees,
+outside the repository, exactly as on a real Mac (GOO-875).
 """
 from __future__ import annotations
 
@@ -95,6 +95,8 @@ class Repo:
         self.fac = root / "factory"
         self.fake = root / "fakebin"
         self.fake_log = root / "fake.log"
+        self.wts = self.fac / "bisect" / "worktrees"  # where bisect worktrees go
+        self.in_repo = self.path / ".claude" / "worktrees"  # where earlier versions put them
         self.shas: list[str] = []
         self.path.mkdir(parents=True)
         self.fake.mkdir()
@@ -151,7 +153,8 @@ class Repo:
         """No worktree, bisect state, venv or run folder survives a run."""
         wts = self.git("worktree", "list", "--porcelain")
         assert wts.count("worktree ") == 1, wts
-        assert not list((self.path / ".claude" / "worktrees").glob("bisect-*"))
+        assert not list(self.wts.glob("bisect-*"))
+        assert not list(self.in_repo.glob("bisect-*"))
         assert self.git("for-each-ref", "refs/bisect") == ""
         assert not (self.path / ".git" / "BISECT_LOG").exists()
         assert not list((self.fac / "venvs").glob("bisect-*")) if (self.fac / "venvs").is_dir() \
@@ -515,7 +518,7 @@ def test_sigterm_stops_the_test_and_cleans_up(repo):
         assert mark.exists(), "the hanging step never started"
         time.sleep(0.3)
         hang_pid = int(mark.read_text().split()[0])
-        wts = list((repo.path / ".claude" / "worktrees").glob("bisect-*"))
+        wts = list(repo.wts.glob("bisect-*"))
         assert len(wts) == 1
         p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=60)
@@ -561,22 +564,26 @@ def test_another_bisect_running_exits_3(repo):
     assert rc == 3 and "another factory-bisect" in err
 
 
-def test_sweeps_only_its_own_leftovers(repo):
+@pytest.mark.parametrize("where", ["outside", "in-repo"])
+def test_sweeps_only_its_own_leftovers(repo, where):
     """Fix round, major: the sweep removes exactly the worktree and venvs of
-    a run-<8 hex> record; any other bisect-* folder survives untouched."""
+    a run-<8 hex> record; any other bisect-* folder survives untouched.
+    GOO-875: "in-repo" is a run of an earlier version, whose worktree is in
+    <repo>/.claude/worktrees: it is still swept."""
     shas = history(repo, broken_from(2, 4))
-    wts = repo.path / ".claude" / "worktrees"
-    wts.mkdir(parents=True)
+    wts = repo.wts if where == "outside" else repo.in_repo
+    for d in (repo.wts, repo.in_repo):
+        d.mkdir(parents=True, exist_ok=True)
     stale = wts / "bisect-dead0001"
     repo.git("worktree", "add", "-q", "--detach", str(stale), shas[1])
     (repo.fac / "venvs" / "bisect-dead0001-1").mkdir(parents=True)
     run_dir = repo.fac / "bisect" / "run-dead0001"
     run_dir.mkdir(parents=True)
     (run_dir / "state.json").write_text(json.dumps(
-        {"created": [str(repo.fac / "venvs" / "bisect-dead0001-1")]}))
+        {"worktree": str(stale), "created": [str(repo.fac / "venvs" / "bisect-dead0001-1")]}))
     # someone else's work: a named worktree with uncommitted changes, an
     # 8-hex one with no run record, and venvs the tool did not record
-    mine = wts / "bisect-kg-fanout-investigation"
+    mine = repo.in_repo / "bisect-kg-fanout-investigation"
     repo.git("worktree", "add", "-q", "-b", "wip/bisect-notes", str(mine), shas[1])
     (mine / "notes.md").write_text("uncommitted\n")
     (mine / "state.txt").write_text("edited\n")
@@ -1412,3 +1419,91 @@ def test_caller_python_and_pytest_env_never_reach_the_test(repo):
     assert out["culprit"] == shas[3]
     assert "leaked" not in Path(out["log"]).read_text()
     repo.assert_clean()
+
+
+# ========================================================== GOO-875 ====
+# Bisect worktrees live outside every checkout: Node and Vite look for
+# packages in every folder above a file, so a worktree inside the repo could
+# load the main checkout's node_modules instead of the commit's own.
+
+T_CWD = """import os, sys
+open(os.environ["BISECT_MARK"], "a").write(os.getcwd() + "\\n")
+sys.exit(1 if open("state.txt").read().strip() == "broken" else 0)
+"""
+
+
+def test_worktrees_live_outside_the_repo(repo):
+    shas = history(repo, broken_from(4, 9), body=T_CWD)
+    mark = repo.root / "cwd.txt"
+    rc, out, err = repo.run(shas[0], shas[8], "python t.py", BISECT_MARK=mark)
+    assert rc == 0, err
+    assert out["culprit"] == shas[4]
+    cwds = {Path(x).resolve() for x in mark.read_text().split()}
+    assert len(cwds) == 1  # one worktree for the whole run
+    wt = cwds.pop()
+    assert wt.parent == repo.wts.resolve() and re.fullmatch(r"bisect-[0-9a-f]{8}", wt.name)
+    assert repo.path.resolve() not in wt.parents
+    assert not repo.in_repo.exists()  # nothing made in the repo's .claude/worktrees
+    repo.assert_clean()
+
+
+T_LEAK = """const fs = require("fs");
+try {
+  require.resolve("bisect-leak-probe");
+  console.log("LEAKED: a node_modules above the worktree");
+  process.exit(9);
+} catch (e) {}
+const state = fs.readFileSync("state.txt", "utf8").trim();
+process.exit(state === "broken" ? 1 : 0);
+"""
+
+
+def test_frontend_never_loads_the_main_checkouts_node_modules(repo):
+    """The issue itself: a package in the main checkout's node_modules (and
+    in none of the commits) must not be found by the test."""
+    if not shutil.which("node", path=repo.env()["PATH"]):
+        pytest.skip("node not installed")
+    shas = history(repo, broken_from(3, 7), "t.js", T_LEAK,
+                   extra=lambda i: {"pnpm-lock.yaml": "lockfileVersion: '9.0'\n"} if i == 0 else {})
+    probe = repo.path / "node_modules" / "bisect-leak-probe"
+    probe.mkdir(parents=True)
+    (probe / "index.js").write_text("module.exports = 1;\n")
+    rc, out, err = repo.run(shas[0], shas[6], "node t.js", "frontend")
+    assert rc == 0, (err, out and out.get("reason"))
+    assert out["culprit"] == shas[3]
+    assert "LEAKED" not in Path(out["log"]).read_text()
+    repo.assert_clean()
+
+
+@pytest.mark.parametrize("where", ["worktrees", "factory", "above"])
+def test_refuses_when_node_modules_is_above_the_worktrees(repo, where):
+    """The guarantee is checked, not assumed: a node_modules in the worktrees
+    folder or any folder above it stops the run before anything is built."""
+    shas = history(repo, broken_from(2, 4))
+    base = {"worktrees": repo.wts, "factory": repo.fac, "above": repo.root}[where]
+    (base / "node_modules").mkdir(parents=True)
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py")
+    assert rc == 1, err
+    assert out["culprit"] is None and out["remembered"] is False
+    assert out["reason"].startswith("node_modules above the bisect worktrees: ")
+    assert str(base / "node_modules") in out["reason"]
+    assert not (repo.fac / "bisect-history.jsonl").exists()  # a machine outcome: not stored
+    assert repo.fake_calls("uv") == []  # nothing built
+    assert not list(repo.wts.glob("bisect-*"))
+    repo.assert_clean()
+
+
+def test_node_modules_above_follows_the_real_path(tmp_path):
+    """Node resolves a file's real path before it looks upward."""
+    real = tmp_path / "real"
+    (real / "node_modules").mkdir(parents=True)
+    (real / "deep").mkdir()
+    (tmp_path / "home").mkdir()
+    link = tmp_path / "home" / "factory"
+    link.symlink_to(real / "deep")
+    found = B.node_modules_above(link / "bisect" / "worktrees")
+    assert [p.resolve() for p in found] == [(real / "node_modules").resolve()]
+    assert B.node_modules_above(tmp_path / "home" / "bisect" / "worktrees") == []
+    (tmp_path / "home" / "node_modules").mkdir()
+    assert B.node_modules_above(tmp_path / "home" / "bisect" / "worktrees") \
+        == [tmp_path / "home" / "node_modules"]

@@ -29,8 +29,9 @@ relations (section 4), PR comments through `F pr-comment`, `F reopen`,
 files named below, `~/.claude/factory/review-digest.md` (section 7),
 `git fetch` in a profile's primary checkout (section 3), a throwaway
 `git worktree add --detach` there for a review (section 5; removed after),
-and `factory-bisect`'s throwaway worktree, venvs, logs and
-result history `~/.claude/factory/bisect-history.jsonl` (section 4; it
+and `factory-bisect`'s throwaway worktree (in
+`~/.claude/factory/bisect/worktrees`, outside every checkout), venvs, logs
+and result history `~/.claude/factory/bisect-history.jsonl` (section 4; it
 removes the worktree and venvs itself). Every Linear comment it writes starts
 with `Review loop:`.
 
@@ -381,6 +382,11 @@ Once per pass, check whether develop itself went red. `B` is
      otherwise do nothing.
    - 1 with `reason` starting `uv not found`: this Mac cannot build the
      backend venv. Report it under "Stale" and file nothing.
+   - 1 with `reason` starting `node_modules above the bisect worktrees`: a
+     `node_modules` folder sits in `~/.claude/factory/bisect/worktrees` or a
+     folder above it (for example `~/node_modules`), and Node would load its
+     packages instead of the commit's own. Report it under "Stale" with the
+     paths, for the owner to move, and file nothing. Never delete it.
    - 1 with `remembered` false, `previous_attempts` 0, and a `reason` that
      ends in `dependency install failed` or `the test timed out`, or starts
      with `time limit reached` or `culprit not confirmed`: a machine or budget
