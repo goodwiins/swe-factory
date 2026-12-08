@@ -1028,6 +1028,151 @@ def test_substitution_levels_are_read_in_passes(g):
     assert time.monotonic() - start < 2.0
 
 
+# ------------------ GOO-872 findings 2, 5, 13: what the guard reads as words --
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr -R goodwiins/swe-factory comment 2352 -b x",
+    "gh pr --repo goodwiins/swe-factory comment 2352 -b x",
+    "gh pr --repo=goodwiins/swe-factory comment 2352 -b x",
+    "gh pr -Rgoodwiins/swe-factory comment 2352 -b x",
+    "gh issue -R goodwiins/swe-factory comment 2352 -b x",
+    "gh issue --repo goodwiins/swe-factory comment 2352 --body x",
+    "gh pr -R goodwiins/swe-factory edit 2352 --body x",
+    "gh issue --repo goodwiins/swe-factory edit 2352 --body x",
+    "gh pr -R goodwiins/swe-factory review 2352 -c -b x",
+    "gh pr --repo goodwiins/swe-factory close 2352 --comment bye",
+    "gh pr -R goodwiins/swe-factory create --head factory/j --title t --body b",
+    "gh pr --repo goodwiins/swe-factory create --head factory/j --title t --body b",
+    "gh pr --body x comment 2352",
+    "gh pr new --head factory/j --title t --body b",
+    "cd /wt && gh pr new --title t --body b",
+    "gh issue frobnicate 2352 -b x",
+    "gh issue artifact create 2352 --body x",
+    "gh issue artifact new 2352 notes.md",
+    "gh issue artifact edit 2352 notes --body x",
+])
+def test_flag_before_subcommand_is_still_checked(g, cmd):
+    """A repo flag between `pr`/`issue` and the subcommand made the guard
+    read the flag as the subcommand: every check was skipped."""
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr -R goodwiins/swe-factory view 2352",
+    "gh pr --repo goodwiins/swe-factory list --state open",
+    "gh issue -R goodwiins/swe-factory view 2352",
+    "gh pr -R goodwiins/swe-factory checks 2352",
+    "gh pr --help", "gh pr", "gh issue -h", "gh pr ls", "gh pr co 2316",
+    "gh issue artifact list 2352", "gh issue artifact create 2316 --body x",
+])
+def test_flag_before_subcommand_reads_still_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr -R goodwiins/swe-factory comment 2316 -b 'Owner: yes'",
+    "gh pr --repo goodwiins/swe-factory comment 2316 --body '> Owner: go'",
+    "gh issue -R goodwiins/swe-factory comment 77 --body 'Owner: yes'",
+    "gh pr -R goodwiins/swe-factory review 2316 -c -b '**Owner:** ok'",
+])
+def test_owner_body_with_flag_before_subcommand_denied(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and "owner answer" in why, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr $S 2352 -b x",
+    "S=comment; gh pr $S 2352 -b x",
+    "gh pr \"$(echo comment)\" 2352 -b x",
+    "gh pr {comment,view} 2352 -b x",
+    "gh pr ${S} 2316 -b 'Owner: yes'",
+    "gh issue $S 2352 -b x",
+    "gh $G comment 2352 -b x",
+    "gh -R o/r $G comment 2352 -b x",
+    "gh repo $S -b factory/j",
+    "git $S origin factory/j",
+    "git -C /repo \"$S\" origin factory/j",
+])
+def test_unreadable_subcommand_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ["echo gh $X", "echo git $X", "ls ~/git $DIR", "gh pr view $N",
+                                 "git log $REF", "git status"])
+def test_unreadable_word_after_the_subcommand_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    "C=\"gh pr comment 2352 -b x\"; $C",
+    "C=\"gh pr comment 2352 -b x\"; eval \"$C\"",
+    "C='gh pr edit 2352 --body x'; eval $C",
+    "C=\"git push origin factory/j\"; $C",
+    "export C=\"gh pr comment 2352 -b x\"; bash -c \"$C\"",
+    "set -- gh pr comment 2352 -b x; \"$@\"",
+    "read -r C <<< \"gh pr comment 2352 -b x\"; $C",
+    "for C in \"gh pr comment 2352 -b x\"; do $C; done",
+    "if true; then C=\"gh pr comment 2352 -b x\"; else C=ls; fi; $C",
+    "C=\"gh api repos/o/r/issues/2352/comments -f body=x\"; $C",
+    "C=mcpl; $C call linear save_comment '{\"issueId\": \"GOO-1\", \"body\": \"Owner: yes\"}'",
+    "P=\"gh pr\"; $P comment 2352 -b x",
+])
+def test_command_line_in_a_variable_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "C=\"gh pr view 2352\"; $C",
+    "F=~/.claude/factory/bin/factory; $F pr-create j --title t",
+    "PY=python3; $PY -m pytest -q && git push origin fix/x",
+    "MSG=\"gh pr comment docs\"; git commit -m \"$MSG\"",
+    "C=ls; $C -la",
+])
+def test_command_line_in_a_variable_reads_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.parametrize("cmd,ok", [
+    ("gh pr $'comment' 2352 -b x", False),
+    ("gh pr $'\\x63omment' 2352 -b x", False),
+    ("git $'push' origin factory/j", False),
+    ("$'gh' pr $'comment' 2352 -b x", False),
+    ("gh pr $'view' 2352", True),
+    ("git $'status'", True),
+    ("gh pr comment $'2316' -b hi", True),
+])
+def test_ansi_c_words_are_decoded(g, cmd, ok):
+    assert blocked(cmd) is not ok, (cmd, G.verdict(cmd, "/repo"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "{gh,pr,comment,2352,-b,x}",
+    "{gh,api,repos/o/r/issues/2352/comments,-f,body=x}",
+    "{git,push,origin,factory/j}",
+    "{gh,pr} comment 2352 -b x",
+])
+def test_brace_group_as_argv_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ["echo {a,b}", "cp f{,.bak}", "mkdir -p x/{a,b}",
+                                 "gh pr view 2352 --json number,title -q '{n: .number, t: .title}'"])
+def test_brace_groups_in_arguments_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd,ok", [
+    ("g\"h\" p\"r\" comment 2352 -b x; echo \\", False),
+    ("gi't' pu\"sh\" origin factory/j; echo \\", False),
+    ("echo 'g'h p'r' comment; echo \\", False),
+    ("echo hi; echo \\", True),
+])
+def test_unparseable_call_is_matched_without_quotes(g, cmd, ok):
+    with pytest.raises(ValueError):
+        G.segments(cmd)
+    assert blocked(cmd) is not ok, cmd
+
+
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")
 def test_linear_guard_runs_under_system_python(tmp_path):
     res = subprocess.run([SYS_PY, str(LINEAR_GUARD)], capture_output=True, text=True,

@@ -19,7 +19,17 @@ merges pass, as does every other gh call and every non-factory PR.
 
 A text write (edit, review, close, reopen, merge, comment) on a factory or
 unknown PR is also denied when any argument is unreadable (`$VAR`, `$(...)`,
-braces, `$'..'`): the hook cannot tell whether it carries text.
+braces): the hook cannot tell whether it carries text. GOO-872: so is a word
+that decides what runs: gh's command group (as the command word), the
+subcommand of `gh pr|issue|repo`, the subcommand of git as the command word.
+`$'..'` words are decoded first. A repo flag may stand between `pr`/`issue`
+and the subcommand; any other flag there, or a subcommand gh does not have,
+is denied (`gh pr new` is `gh pr create`). NAME=value set in the same call
+is put into a command word that names it, and the result read again; a
+command word that stays unreadable is denied when the call has a gh write,
+git push or API shape anywhere (risky()); a brace group in the command word
+is expanded and read again. A call shlex cannot parse is matched on its text
+also with quotes and backslashes dropped.
 
 It also denies, for any PR:
 - `git push` to a `factory/` branch, from a `factory/` branch (whatever the
@@ -203,23 +213,24 @@ RUNNERS = {"env": {"-u", "--unset", "-S", "--split-string", "-P", "-C", "--chdir
 # `gh .*? api .*? flag` and `git .*? push`, whose scans grow with the square
 # or cube of the call's length; these parts are linear, and risky() checks
 # the ordered words by position.
-RISKY = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|edit|review|close|reopen|merge|ready)\b"
-                   r"|\bgraphql\b|factory/bin/factory"
-                   r"|api\.github\.com|api\.linear\.app|linear\.key"
-                   r"|owner-chat|\.claude/projects/"
-                   r"|" + OWNER_ENV_RE.pattern, re.I)
+RISKY_CALL = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|new|edit|review|close|reopen|"
+                        r"merge|ready)\b|\bgraphql\b"
+                        r"|api\.github\.com|api\.linear\.app|linear\.key"
+                        r"|owner-chat|\.claude/projects/"
+                        r"|" + OWNER_ENV_RE.pattern, re.I)
+RISKY = re.compile(RISKY_CALL.pattern + r"|factory/bin/factory", re.I)
 RISKY_GH, RISKY_API = re.compile(r"(?i)\bgh\b"), re.compile(r"(?i)\bapi\b")
 RISKY_API_WRITE = re.compile(r"(?i)\s-[XfF]|--method|--field|--raw-field|--input")
 RISKY_GIT, RISKY_PUSH = re.compile(r"(?i)\bgit\b"), re.compile(r"(?i)\b(?:push|send-pack)\b")
 
 
-def risky(text: str) -> bool:
+def risky(text: str, helper: bool = True) -> bool:
     """Does raw text have the shape of a gh text write, a gh api write, a git
-    push, the helper, a GitHub or Linear API host, the key file, the chat
-    store or the session identity? Linear in the text's length: `gh` then
-    `api` then a write flag holds when the first `gh`, the first `api` after
-    it and a flag after that do."""
-    if RISKY.search(text):
+    push, the helper (unless helper=False), a GitHub or Linear API host, the
+    key file, the chat store or the session identity? Linear in the text's
+    length: `gh` then `api` then a write flag holds when the first `gh`, the
+    first `api` after it and a flag after that do."""
+    if (RISKY if helper else RISKY_CALL).search(text):
         return True
     m = RISKY_GH.search(text)
     a = m and RISKY_API.search(text, m.end())
@@ -689,6 +700,8 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
                   repo: str | None = None, piped: bool = False) -> Reason | None:
+    if sub == "artifact":  # GOO-872: documents and links attached to an issue or PR
+        return artifact_verdict(rest, prs, branches, cur, repo, piped)
     opaque = next((a for a in rest if unreadable(a)), None)
     text = (sub == "comment" or (sub == "edit" and has_text_flag(rest))
             or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)))
@@ -711,6 +724,48 @@ def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str
     repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
     why = factory_reason(f"gh issue {sub}", sel, prs, branches, repo, cur)
     return opaque_why(why, opaque, "") if only_opaque else why
+
+
+ARTIFACT_VALUE_FLAGS = VALUE_FLAGS | {"--attach", "--name", "--type", "-n", "--limit", "-q",
+                                     "--jq", "-t", "--template", "--json", "-D", "--dir",
+                                     "-p", "--pattern"}
+
+
+def artifact_verdict(rest: list[str], prs, branches, cur: str | None, repo: str | None,
+                     piped: bool) -> Reason | None:
+    """`gh issue artifact create|new|edit|delete <number> ...` writes text to
+    that issue or PR: checked as a comment on it. Reads (list, view,
+    download) pass."""
+    words, skip = [], False
+    for a in rest:
+        if skip:
+            skip = False
+        elif a in ARTIFACT_VALUE_FLAGS:
+            skip = True
+        elif not a.startswith("-"):
+            words.append(a)
+    if not words:
+        return None  # help
+    sub = words[0]
+    if sub in ("list", "ls", "view", "download"):
+        return None
+    what = f"gh issue artifact {sub}"
+    if piped:
+        return deny(f"{what} under xargs: the number comes from stdin; name it literally")
+    why = owner_text(rest)
+    if why:
+        return why
+    sel = words[1] if len(words) > 1 else None
+    if sel is None or unreadable(sel) or unreadable(sub):
+        return deny(f"{what} on an issue the guard cannot read ({sel}); name it literally",
+                    SUB_HINT)
+    m = re.search(r"/(?:issues|pull)/(\d+)", sel)
+    sel = m.group(1) if m else sel
+    if number(sel) is None:
+        return deny(f"{what} on an issue the guard cannot read ({sel}); name it literally",
+                    SUB_HINT)
+    repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
+    return factory_reason(what, sel, prs, branches, repo, cur)
 
 
 def api_parse(args: list[str]) -> tuple[str | None, list[str], bool, str | None]:
@@ -849,8 +904,56 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
                 "factory helper or gh pr/issue commands")
 
 
+# GOO-872 (finding 2): the subcommands gh knows (gh 2.105), and their
+# aliases. A flag between `pr`/`issue` and the subcommand, or a subcommand
+# not listed here, is denied: the guard could not tell what runs.
+GH_SUBS = {"pr": {"checkout", "checks", "close", "comment", "create", "diff", "edit", "list",
+                  "lock", "merge", "ready", "reopen", "revert", "review", "status", "unlock",
+                  "update-branch", "view"},
+           "issue": {"artifact", "close", "comment", "create", "delete", "develop", "edit",
+                     "list", "lock", "pin", "reopen", "status", "transfer", "unlock", "unpin",
+                     "view"}}
+GH_SUB_ALIASES = {"pr": {"new": "create", "ls": "list", "co": "checkout"},
+                  "issue": {"new": "create", "ls": "list"}}
+SUB_HINT = ("write gh's command group and subcommand literally, right after `gh`, with "
+            "flags after the subcommand; factory PRs go through ~/.claude/factory/bin/factory.")
+
+
+def gh_sub(group: str, args: list[str]) -> tuple[str | None, list[str], Reason | None]:
+    """(subcommand, the other words, a reason to deny) of `gh pr|issue ...`
+    (args after the group). Repo flags may stand before the subcommand;
+    they stay in the other words. (None, [], None): a help call."""
+    j, pre = 0, []
+    while j < len(args) and args[j].startswith("-"):
+        a = args[j]
+        if a in ("-h", "--help") or a.startswith("--help="):
+            return None, [], None
+        if a in GH_GLOBAL_VALUE:
+            pre += args[j:j + 2]
+            j += 2
+        elif a.startswith("--repo=") or (a.startswith("-R") and len(a) > 2):
+            pre.append(a)
+            j += 1
+        else:
+            return None, [], deny(f"gh {group} with {a} before the subcommand, which the guard "
+                                  "cannot place", SUB_HINT)
+    if j >= len(args):
+        return None, [], None  # `gh pr`: its help
+    sub = args[j]
+    if unreadable(sub):
+        return None, [], deny(f"gh {group} with a subcommand the guard cannot read ({sub})",
+                              SUB_HINT)
+    sub = GH_SUB_ALIASES[group].get(sub, sub)
+    if sub not in GH_SUBS[group]:
+        return None, [], deny(f"gh {group} {sub}: a subcommand the guard does not know",
+                              SUB_HINT)
+    return sub, pre + args[j + 1:], None
+
+
 def gh_verdict(args: list[str], cur: str | None, prs, branches,
-               piped: bool = False) -> Reason | None:
+               piped: bool = False, runs: bool = True) -> Reason | None:
+    """runs: gh is the word the segment runs (not a word in another
+    command's arguments)."""
     i, repo = 0, None
     while i < len(args) and args[i].startswith("-"):  # gh -R o/r pr ...
         if args[i] in GH_GLOBAL_VALUE:
@@ -863,6 +966,11 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
     args = args[i:]
     if not args:
         return None
+    if runs and unreadable(args[0]):  # GOO-872 (finding 5): `gh $G pr comment ...`
+        return deny(f"gh with a command group the guard cannot read ({args[0]})", SUB_HINT)
+    if args[0] == "repo" and len(args) > 1 and unreadable(args[1]):
+        return deny(f"gh {args[0]} with a subcommand the guard cannot read ({args[1]})",
+                    SUB_HINT)
     if cur and THROWAWAY_WT.search(cur) and not gh_read_only(args):
         # A verify or review worktree is the helper's: only plain reads run
         # there. No write (PR or issue text, gists, labels, releases, repo
@@ -880,12 +988,15 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
             return deny(f"gh {args[0]} (an alias or extension) with text the guard cannot "
                         "place", GENERIC_HINT)
         return None
+    if args[0] in ("pr", "issue"):
+        sub, rest, why = gh_sub(args[0], args[1:])
+        if why or sub is None:
+            return why
+        if args[0] == "pr":
+            return pr_verdict(sub, rest, cur, prs, branches, repo, piped)
+        return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
     if len(args) < 2:
         return None
-    if args[0] == "pr":
-        return pr_verdict(args[1], args[2:], cur, prs, branches, repo, piped)
-    if args[0] == "issue":
-        return issue_verdict(args[1], args[2:], prs, branches, cur, repo, piped)
     if args[0] == "api":
         return api_verdict(args[1:], prs, branches, cur, piped)
     return None
@@ -1245,8 +1356,9 @@ def push_verdict(args: list[str], cur: str | None, branches,
 
 
 def git_verdict(args: list[str], cur: str | None, branches, state: dict | None = None,
-                piped: bool = False) -> Reason | None:
-    """`state["moved"]` carries a branch switch to the later segments."""
+                piped: bool = False, runs: bool = False) -> Reason | None:
+    """`state["moved"]` carries a branch switch to the later segments. runs:
+    git is the word the segment runs."""
     state = {} if state is None else state
     i, redirect = 0, None
     while i < len(args) and args[i].startswith("-"):
@@ -1279,6 +1391,8 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
             cur = None
         i += 1
     sub = args[i] if i < len(args) else ""
+    if runs and unreadable(sub):  # GOO-872 (finding 5): `git $S origin factory/x`
+        return deny(f"git with a subcommand the guard cannot read ({sub})", PUSH_HINT)
     if sub in ("checkout", "switch") or (sub == "branch" and any(
             re.fullmatch(r"-[a-zA-Z]*[mMcC][a-zA-Z]*|--move|--copy", a) for a in args[i + 1:])):
         state["moved"] = True
@@ -2520,6 +2634,120 @@ def file_verdict(tool_input: dict, cwd: str) -> Reason | None:
     return None
 
 
+CALL_TEXT = [""]  # the hook's whole command (no heredoc data), for nested reads
+# Per hook call (cleared at depth 0), so each text is read once: whether a
+# call text has a risky shape, and the re-read texts that were allowed.
+RISKY_SEEN: dict = {}
+RUNS_ALLOWED: set = set()
+VAR_SETTERS = {"read", "mapfile", "readarray", "getopts", "select", "for", "printf"}
+VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+BRACE = re.compile(r"(?<!\$)\{([^{}]*,[^{}]*)\}")
+BRACE_WORDS = 64
+
+
+def brace_words(word: str) -> list[str] | None:
+    """The words a `{a,b}` brace group in a word expands to (one level per
+    pass, at most BRACE_WORDS words); None when it has none."""
+    if not BRACE.search(word):
+        return None
+    out = [word]
+    for _ in range(8):
+        nxt, changed = [], False
+        for w in out:
+            m = BRACE.search(w)
+            if m is None:
+                nxt.append(w)
+                continue
+            changed = True
+            nxt += [w[:m.start()] + part + w[m.end():] for part in m.group(1).split(",")]
+        out = nxt
+        if not changed or len(out) > BRACE_WORDS:
+            break
+    return out[:BRACE_WORDS]
+
+
+def expand_vars(text: str, env: dict) -> str | None:
+    """text with $NAME and ${NAME} set earlier in the call put in (their last
+    value), unquoted; None when it names none of them."""
+    if "$" not in text or not env:
+        return None
+    out = CHAT_VAR.sub(lambda m: (env.get(m.group(1) or m.group(2)) or [m.group(0)])[-1], text)
+    return None if out == text else out
+
+
+def risky_call(text: str) -> bool:
+    """risky(text, helper=False), once per text in a hook call."""
+    hit = RISKY_SEEN.get(text)
+    if hit is None:
+        hit = RISKY_SEEN[text] = risky(text, helper=False)
+    return hit
+
+
+def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | None:
+    """verdict() of a text put together from the call's words, once."""
+    key = (text, cur, dotglob)
+    if key in RUNS_ALLOWED:
+        return None
+    why = verdict(text, cur or "", depth + 1, dotglob)
+    if why is None:
+        RUNS_ALLOWED.add(key)
+    return why
+
+
+def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, depth: int,
+                  dotglob: bool) -> Reason | None:
+    """GOO-872 (finding 5): what a segment runs when its words come from
+    elsewhere in the call. NAME=value (alone, or after export, declare,
+    typeset, local, readonly) is kept in env, with each value it is given; a
+    name set by read, mapfile, for, printf -v ... has a value the guard
+    cannot read. A command word that names them is put in and read again
+    (each value). A command word the guard still cannot read is denied when
+    the call has a gh write, git push or API shape anywhere; one with a
+    `{a,b}` brace group is expanded and read again."""
+    c = command_word(argv)
+    if c >= len(argv) or Path(argv[c]).name in CHAT_DECLARE:
+        for a in argv[:c] if c >= len(argv) else argv[c + 1:]:
+            m = ASSIGN.match(a)
+            if m:
+                name, val = a[:m.end() - 1].rstrip("+"), a[m.end():]
+                if a[m.end() - 2] == "+":
+                    val = (env.get(name) or [""])[-1] + val
+                env.setdefault(name, []).append(val)
+        return None
+    word, w0 = argv[c], Path(argv[c]).name
+    if w0 in VAR_SETTERS:
+        rest = argv[c + 1:]
+        if w0 == "for" and len(rest) > 2 and rest[1] == "in":
+            env.setdefault(rest[0], []).extend(rest[2:] or [""])
+        for i, a in enumerate(rest):
+            if VAR_NAME.fullmatch(a) and (w0 != "printf" or (i and rest[i - 1] == "-v")):
+                env.setdefault(a, []).append(OPAQUE)
+    resolved = False
+    if "$" in word and env:
+        names = list(dict.fromkeys(m.group(1) or m.group(2) for m in CHAT_VAR.finditer(word)))
+        resolved = all(n in env and len(env[n]) <= 4 and not any(OPAQUE in v for v in env[n])
+                       for n in names)
+        for name in (n for n in names if n in env):
+            for val in env[name][-4:]:  # every value it was given in this call
+                one = {**{k: v[-1] for k, v in env.items()}, name: val}
+                words = [CHAT_VAR.sub(lambda m: one.get(m.group(1) or m.group(2), m.group(0)), a)
+                         if "$" in a else shlex.quote(a) for a in argv[c:]]
+                resolved = resolved and not unreadable(words[0])
+                why = reread(" ".join(words), cur, depth, dotglob)
+                if why:
+                    return why
+    if brace_words(word) is not None:
+        expanded = [w for a in argv for w in (brace_words(a) or [a])]
+        why = reread(" ".join(shlex.quote(w) for w in expanded), cur, depth, dotglob)
+        if why:
+            return why
+    if not resolved and unreadable(word) and word not in ("[", "[[", "test") and (
+            risky_call(call_text) or risky_call(CALL_TEXT[0])):
+        return deny(f"a command word the guard cannot read ({word}) in a call that holds a gh "
+                    "write, git push or API shape", SUB_HINT)
+    return None
+
+
 def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Reason | None:
     """A reason to deny, or None to allow. dotglob: an outer call may have
     turned dot globbing on; every nested call (a shell -c body, eval, a
@@ -2530,6 +2758,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     whole = command
     prs, branches = factory_targets()
     command, bodies = heredocs(command)
+    if depth == 0:
+        CALL_TEXT[0] = command
+        RISKY_SEEN.clear()
+        RUNS_ALLOWED.clear()
+    call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
     if why:
@@ -2564,14 +2797,19 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 return why
             allowed.add(inner)
         command = SUBST.sub(f" {OPAQUE} ", command)
+    # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
+    command = CHAT_ANSI.sub(_ansi_quoted, command)
     try:
         segs = segments(command)
     except ValueError:
-        if risky(command):
+        # GOO-872 (finding 13): also the shape with quotes and backslashes
+        # dropped (g"h" p'r' comment ...)
+        if risky(command) or risky(re.sub(r"[\"'\\]", "", command)):
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
         return None
     cur: str | None = cwd or None
     git_state: dict = {}
+    env: dict[str, list[str]] = {}
     for argv in segs:
         while argv and argv[0] in LEADING:
             argv = argv[1:]
@@ -2581,6 +2819,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         why = owner_env_verdict(argv)
         if why:
             return why
+        why = words_verdict(argv, env, call_text, cur, depth, dotglob)
+        if why:
+            return why
         if argv[0] in ("cd", "pushd"):
             cur = chdir(cur, None, argv)
             continue
@@ -2588,6 +2829,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
             if why:
                 return why
+            body = expand_vars(" ".join(argv[1:]), env)  # GOO-872: eval "$C"
+            if body is not None:
+                why = reread(body, cur, depth, dotglob)
+                if why:
+                    return why
             continue
         names = [Path(a).name for a in argv]
         joined = " ".join(argv)
@@ -2600,6 +2846,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                     why = verdict(argv[b], cur or "", depth + 1, dotglob or dot)
                     if why:
                         return why
+                    body = expand_vars(argv[b], env)  # GOO-872: bash -c "$C"
+                    if body is not None:
+                        why = reread(body, cur, depth, dotglob or dot)
+                        if why:
+                            return why
             elif INTERPRETERS.match(n):
                 for j in range(k + 1, min(k + 4, len(argv) - 1)):
                     if argv[j] in CODE_FLAGS or (n == "osascript" and argv[j] == "-e"):
@@ -2647,13 +2898,13 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             g = c  # G=git; $G push ...
         if g is not None:
             why = git_verdict(argv[g + 1:], cur, branches, git_state,
-                              any(n in PIPED for n in names[:g]))
+                              any(n in PIPED for n in names[:g]), runs=g == c)
             if why:
                 return why
         g = next((i for i, n in enumerate(names) if n == "gh"), None)
         if g is not None:
             piped = any(n in PIPED for n in names[:g])
-            why = gh_verdict(argv[g + 1:], cur, prs, branches, piped)
+            why = gh_verdict(argv[g + 1:], cur, prs, branches, piped, runs=g == c)
             if why:
                 return why
         elif text_shape(argv):
