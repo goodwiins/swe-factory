@@ -170,7 +170,7 @@ def render_prompt(case):
             "adopt_pr or rerun_ci. Return JSON only. Do not use tools or invent state.", context,
         )
     if role == "picker":
-        skill_file = PAYLOAD / "skills/swe-factory/SKILL.md"
+        skill_file = PAYLOAD / "skills/swe-factory/loop.md"
         rules = FACTORY.section(skill_file.read_text(encoding="utf-8"), "Autonomous mode: `/swe-factory next`")
         if not rules:
             raise RuntimeError("missing autonomous picker instructions")

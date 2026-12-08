@@ -26,6 +26,7 @@ source	repo_path	action	reason
 ~/.claude/factory/bin/sheets.py	factory/bin/sheets.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/statusline-tap	factory/bin/statusline-tap	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/factory_verify_plugin.py	factory/lib/factory_verify_plugin.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/gate_integrity.py	factory/lib/gate_integrity.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/_verify.ts	factory/lib/verify-templates/_verify.ts	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/playwright.verify.config.ts	factory/lib/verify-templates/playwright.verify.config.ts	copy	code; clean (no home paths, emails, secrets)
@@ -171,6 +172,9 @@ source	repo_path	action	reason
 ~/.claude/settings.json	settings/factory-hooks.json	hooks	factory hook entries and statusLine only; home path written as $HOME
 ~/.claude/skills/nous-merge-loop/SKILL.md	skills/nous-merge-loop/SKILL.md	scrub	doc; 4x /Users/<name> -> ~ (lines 85,143,159,165)
 ~/claude-shared/skills/swe-factory/SKILL.md	skills/swe-factory/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
+~/claude-shared/skills/swe-factory/job.md	skills/swe-factory/job.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
+~/claude-shared/skills/swe-factory/loop.md	skills/swe-factory/loop.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
+~/claude-shared/skills/swe-factory/reference.md	skills/swe-factory/reference.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
 ~/claude-shared/skills/swe-review/SKILL.md	skills/swe-review/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
 ~/.claude/factory/**/__pycache__/	-	exclude	bytecode caches
 ~/.claude/factory/agents-backup-2026-11-23/	-	exclude	backup
@@ -233,6 +237,7 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/sandbox_guard.py	factory/tests/sandbox_guard.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_abandon_remote.py	factory/tests/test_abandon_remote.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_delegated.py	factory/tests/test_delegated.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_gate_writers.py	factory/tests/test_gate_writers.py	copy	code; added 2026-12-07 (GOO-880; synthetic test values only)
 ~/.claude/factory/tests/test_owner_chat.py	factory/tests/test_owner_chat.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_parallel.py	factory/tests/test_parallel.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_parallel_text.py	factory/tests/test_parallel_text.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)

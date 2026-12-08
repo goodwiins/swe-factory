@@ -773,6 +773,9 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
     push_call_delta = goo_868_delta = 0
     new = [without_next(b) for b in new]
+    # GOO-880: the projected decision also notes its writer (none here).
+    for b in new:
+        b["docs"] = b["docs"].replace(', "writer": null', "")
     for a, b in zip(old, new):
         if a["argv"].startswith("push "):
             # The publication guard deliberately changed the git calls. Keep
