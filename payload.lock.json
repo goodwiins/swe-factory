@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "143b94047d4cb6246e4abfa1719ce70857e638b236bd07e81f6ce4017ddfd51a",
+      "sha256": "8cefa551d48d1bc2ee226184f5a553a0645b3a160d98a0c1188e77d8fdd3d353",
       "mode": 493
     },
     {
@@ -142,7 +142,7 @@
     {
       "src": "payload/factory/bin/factory-up",
       "dst": ".claude/factory/bin/factory-up",
-      "sha256": "2889825184eb44973038958428141c2045e535c9edbdd222243a1b4dcb038f78",
+      "sha256": "fd902b5b083b54dc85f0ff70f1da57f2449587e89662f6832f519c72279a8889",
       "mode": 493
     },
     {
@@ -970,7 +970,7 @@
     {
       "src": "payload/factory/tests/proc_up.py",
       "dst": ".claude/factory/tests/proc_up.py",
-      "sha256": "85c8649083ad204e84f50f57ec88c3ea58fd28d7e93ff1a424acab6adbec3b1e",
+      "sha256": "1b2c64c7d730cd42873072ed0124a8cc6efa793c3007606f28648fef546b6756",
       "mode": 420
     },
     {
@@ -1006,7 +1006,7 @@
     {
       "src": "payload/factory/tests/test_abandon_remote.py",
       "dst": ".claude/factory/tests/test_abandon_remote.py",
-      "sha256": "0f09829f907091c2eb5e402c0cdf6149316004cc4121bac807d34c1cd15e3400",
+      "sha256": "89d654900e9f38d3941a7102bec9fcffbcc291886e4b117a032e5ff947cdc5dc",
       "mode": 420
     },
     {
@@ -1052,6 +1052,12 @@
       "mode": 420
     },
     {
+      "src": "payload/factory/tests/test_next.py",
+      "dst": ".claude/factory/tests/test_next.py",
+      "sha256": "d02db7c7cdf4ff7d8041f81926afb447f54c4e3ca5ea17302fe1912ebbcf80ca",
+      "mode": 420
+    },
+    {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
       "sha256": "104ec37778166ee81673e2392c63baa9bdbfdbff20e1b35fda8cf89ca3bda671",
@@ -1060,7 +1066,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "578d863091bc0027eb5b2e9f93b5fab3407e626cbe688e70e629fe8111ff9ee8",
+      "sha256": "754ac9b531e1842b7e39f0d575e3b499be377b46106f5fee10d3664bf9fb2b52",
       "mode": 420
     },
     {
@@ -1072,7 +1078,7 @@
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "6ebce8db8f33386130296018192071ef133bf298d8644ca7634e5eeee5b8d9f8",
+      "sha256": "8ec13f5645d12e0c1d6fe84438086d68b4108126668fdffda7d7b2c1a02a5606",
       "mode": 420
     },
     {
@@ -1084,7 +1090,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "336483d624938d744bdfceda6ded227aa8fbd6265bad36b0d38d410bbef224ae",
+      "sha256": "c3fd319715ce34cb2c3070fad17f7f641ccdb66f4e132be62b609f6766d8ce58",
       "mode": 420
     },
     {
@@ -1102,7 +1108,7 @@
     {
       "src": "payload/factory/tests/test_up.py",
       "dst": ".claude/factory/tests/test_up.py",
-      "sha256": "8ed2d33efb5314b13e0fe9a6432e8108ed073d6e650bc59451b5e7c95d822694",
+      "sha256": "8fc931a47b3441869ed8066ef97bfb855c779a482fc5331882d0bec9599286c4",
       "mode": 420
     },
     {
@@ -1336,19 +1342,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "11cb93511bbeb4a120be2f020e699014692f4b1ee3e5be84385d5fb55fd2218b",
+      "sha256": "ce215abb33a1572ad6cb7dee790c152e79d82c6e0bf63ec9b0edf9ac468b6215",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "624a1b39f0c2aa90e14c5ffb154bd045cfd7202be5bbccadda45babe48171640",
+      "sha256": "069a5916a5fffda7c4a677da5adb8bdf3adb85ae70ad253f309c32f319420ff3",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "9e095af332ccf3fda855d94be0f1ff52c610031d0feba6c418aa5fee6c6899b2",
+      "sha256": "5067649d2fc322581d3c9a2f39a583581f616163ce84c5a543fba2f201286394",
       "mode": 420
     }
   ],
