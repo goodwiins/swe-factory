@@ -273,7 +273,7 @@ def test_reopen_names_escalate_fix_input_and_report(jobs, monkeypatch, capsys, t
 def push_job(jobs, monkeypatch, probs):
     make_job(jobs, "j", phase="approve", round=1)
     monkeypatch.setattr(F, "head", lambda d: H)
-    monkeypatch.setattr(F, "approval_problems", lambda d, current=None, verdict=None: list(probs))
+    monkeypatch.setattr(F, "approval_problems", lambda d, *args: list(probs))
 
 
 @pytest.mark.parametrize("probs, want", [
@@ -342,7 +342,7 @@ def test_push_preflight_names_fix_input_only_for_pr_body(jobs, tmp_path, monkeyp
     base = F.git("rev-parse", "origin/develop", cwd=wt)
     h = commit_file(wt, "a.py", "x = 1\n", "feat: a")
     make_job(jobs, "j", phase="approve", round=1, worktree=str(wt), base_sha=base)
-    monkeypatch.setattr(F, "approval_problems", lambda d, current=None, verdict=None: [])
+    monkeypatch.setattr(F, "approval_problems", lambda d, *args: [])
     code, out, _ = run(monkeypatch, capsys, "push", "j")
     assert code == 1 and "pr-body.md missing" in out and next_of(out) == "fix_input"
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")

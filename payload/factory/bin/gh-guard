@@ -2623,4 +2623,29 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # GOO-880: lib/gate_integrity.py reads the call first (the gate files
+    # against the plugin's lock, the one-call rules, the key reads), then
+    # runs main() on the same input. Without the lib nothing can be checked,
+    # so a call that runs or names a gate is refused.
+    _gate = None
+    try:
+        import importlib.util as _iu
+        _spec = _iu.spec_from_file_location(
+            "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
+        _gate = _iu.module_from_spec(_spec)
+        _spec.loader.exec_module(_gate)
+    except Exception as _e:
+        _gate = None
+        log(f"gate_integrity: {_e!r}")
+    if _gate is not None:
+        sys.exit(_gate.guard(main, "gh-guard"))
+    _raw = sys.stdin.read()
+    if HELPER.search(_raw) or re.search(r"gate.private|record.key|\.claude/factory/(?:bin|lib)", _raw):
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py cannot be "
+            "loaded, so the gate files cannot be checked (GOO-880). Start a new session to restore it."}}))
+        sys.exit(0)
+    import io
+    sys.stdin = io.StringIO(_raw)
     sys.exit(main())

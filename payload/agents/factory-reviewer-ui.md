@@ -109,6 +109,11 @@ If the branch has no visual change, write PASS and say so.
 
 ## Write review-ui.md
 
+Write it with the Write tool (to change it, Write it again). Never write or
+change it from Bash (a heredoc, `echo >`, `cp`, `tee`): the helper counts
+review-ui.md only as a Write left it (GOO-880), so a file written any other
+way blocks the push.
+
 ```markdown
 VERDICT: PASS | CHANGES
 HEAD: <head>
