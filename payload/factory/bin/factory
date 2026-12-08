@@ -878,11 +878,13 @@ NEXT_PLAN = {
 # answer. Any other unplanned exit is reported.
 NEXT_BY_EXIT = {2: "fix_input", 3: "hold", 4: "stop_tick", 5: "retry_next_tick"}
 _NEXT: dict = {"action": None, "sent": False}
-__doc__ += (f"\n`next`: {', '.join(NEXT_PLAN)} end their stdout with one JSON\n"
-            "object holding the key `next`: their own JSON answer, else a last line\n"
-            "`NEXT: {\"next\": \"<action>\"}`. Read the action there, not from the exit code.\n"
-            "Exit 6 prints none. The actions:\n"
-            + "".join(f"    {k:<16} {v}\n" for k, v in NEXT_ACTIONS.items()))
+# `python -OO` strips docstrings: __doc__ is None then.
+__doc__ = (__doc__ or "") + (
+    f"\n`next`: {', '.join(NEXT_PLAN)} end their stdout with one JSON\n"
+    "object holding the key `next`: their own JSON answer, else a last line\n"
+    "`NEXT: {\"next\": \"<action>\"}`. Read the action there, not from the exit code.\n"
+    "Exit 6 prints none. The actions:\n"
+    + "".join(f"    {k:<16} {v}\n" for k, v in NEXT_ACTIONS.items()))
 
 
 def next_name(action: str) -> str:
