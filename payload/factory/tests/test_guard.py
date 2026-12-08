@@ -1207,6 +1207,56 @@ def test_owner_prefix_guards_cover_the_helper():
     assert H.owner_prefixed(text) == G.owner_prefixed(text) == L.owner_prefixed(text)
 
 
+# ------------- GOO-872 finding 10: the file tools' pre-filter and path keys --
+
+def file_hook_home(tmp_path: Path) -> tuple[Path, Path]:
+    """A home with a transcript and the guard installed: (home, transcript)."""
+    home = tmp_path / "home"
+    tp = home / ".claude" / "projects" / "-p" / "s.jsonl"
+    tp.parent.mkdir(parents=True)
+    tp.write_text('{"type": "user"}\n')
+    (home / ".claude" / "factory" / "bin").mkdir(parents=True)
+    shutil.copy(GH_GUARD, home / ".claude" / "factory" / "bin" / "gh-guard")
+    return home, tp
+
+
+def test_prefilter_runs_guard_for_hard_linked_target(tmp_path):
+    """A second name (hard link) of a transcript outside the protected
+    folders: the pre-filter skipped the guard, which compares by inode."""
+    home, tp = file_hook_home(tmp_path)
+    other = tmp_path / "notes"
+    other.mkdir()
+    os.link(tp, other / "n.txt")
+    (other / "plain.txt").write_text("x")
+    (entry,) = [h for e in settings()["hooks"]["PreToolUse"]
+                if e.get("matcher", "").startswith("Write") for h in e["hooks"]]
+
+    def run(path: Path) -> str:
+        data = {"tool_name": "Write", "cwd": "/tmp",
+                "tool_input": {"file_path": str(path), "content": "x"}}
+        r = subprocess.run(["/bin/sh", "-c", entry["command"]], input=json.dumps(data),
+                           text=True, capture_output=True,
+                           env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    out = run(other / "n.txt")
+    assert out and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", out
+    assert run(other / "plain.txt") == ""
+
+
+def test_file_verdict_checks_both_path_keys(tmp_path, monkeypatch, capsys):
+    home, tp = file_hook_home(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    for ti in ({"file_path": "/tmp/ok.txt", "notebook_path": str(tp)},
+               {"notebook_path": "/tmp/ok.ipynb", "file_path": str(tp)},
+               {"notebook_path": "/tmp/ok.ipynb", "path": str(tp)}):
+        assert G.file_verdict(ti, "/tmp"), ti
+        out = run_hook(G, monkeypatch, capsys, {"tool_name": "NotebookEdit", "tool_input": ti})
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", ti
+    assert G.file_verdict({"file_path": "/tmp/a.txt", "notebook_path": "/tmp/b.ipynb"},
+                          "/tmp") is None
+
+
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")
 def test_linear_guard_runs_under_system_python(tmp_path):
     res = subprocess.run([SYS_PY, str(LINEAR_GUARD)], capture_output=True, text=True,

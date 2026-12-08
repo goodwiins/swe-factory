@@ -246,6 +246,8 @@ def mutants() -> list[dict]:
         ("invisible-no-bidi", "owner-text",
          '"\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164"',
          '"\\u200b-\\u200f\\u2060-\\u2064\\u3164"'),
+        ("file-first-path-only", "file-tool", "    for p in file_paths(tool_input):",
+         "    for p in file_paths(tool_input)[:1]:"),
     ]:
         add(mid, group, [(old, new)], tests=("test_guard.py",))
     return ms

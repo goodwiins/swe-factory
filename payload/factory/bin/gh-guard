@@ -2612,16 +2612,30 @@ def _file_rule(prot: Protected, rel: list[str] | None) -> str | None:
     return None
 
 
+def file_paths(tool_input: dict) -> list[str]:
+    """Every path a file tool's input names: file_path, notebook_path and
+    any other key that ends in `path` (GOO-872, finding 10: with two keys
+    only the first was checked)."""
+    return [v for k, v in tool_input.items()
+            if isinstance(k, str) and k.endswith("path") and isinstance(v, str) and v]
+
+
 def file_verdict(tool_input: dict, cwd: str) -> Reason | None:
     """Write, Edit, MultiEdit and NotebookEdit under owner-chat/ or on a
     session transcript, compared by identity (fix round 6): the path, the
     path with links resolved and through the nearest existing folder's
     (st_dev, st_ino), the firmlink off and case folded, and a second name
-    (hard link) of a transcript or record."""
-    p = tool_input.get("file_path") or tool_input.get("notebook_path")
-    if not isinstance(p, str) or not p:
-        return None
-    prot = Protected()
+    (hard link) of a transcript or record. Every path key is checked."""
+    prot = None
+    for p in file_paths(tool_input):
+        prot = prot or Protected()
+        why = file_path_verdict(p, cwd, prot)
+        if why:
+            return why
+    return None
+
+
+def file_path_verdict(p: str, cwd: str, prot: Protected) -> Reason | None:
     t = _norm_paths(p)
     if not t.startswith("/"):
         if not cwd:
@@ -2996,8 +3010,8 @@ def check_input(seen: dict) -> Reason | None:
             # when its own path names owner-chat or projects (every input's
             # transcript_path names ~/.claude/projects/), else allowed.
             ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-            p = ti.get("file_path") or ti.get("notebook_path")
-            raw, file_tool = (p if isinstance(p, str) else json.dumps(ti)), True
+            paths = file_paths(ti)
+            raw, file_tool = (" ".join(paths) if paths else json.dumps(ti)), True
             seen.update(raw=raw, file_tool=True)
             why = file_verdict(data.get("tool_input") or {}, data.get("cwd") or "")
         else:
