@@ -76,3 +76,9 @@ COMMANDS = {
 # The PR checks (gh pr list, one per repo): GitHub's API, at most once a
 # minute per repo.
 CHECKS = Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True, wait=2)
+# Why a failing Actions job failed (two gh api reads per job): an answer is
+# kept for good (a finished job does not change), an error for 5 minutes;
+# at most 10 jobs per repo read at a time, 500 answers kept.
+FAILURES_RETRY = 300
+FAILURES_PER_REFRESH = 10
+FAILURES_CAP = 500

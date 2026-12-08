@@ -264,6 +264,13 @@ th button.sort .arrow {
   color: inherit;
 }
 
+.why-msg {
+  color: var(--muted);
+  font-size: 0.85em;
+  max-width: 48ch;
+  overflow-wrap: anywhere;
+}
+
 .repo {
   display: inline-block;
   font-size: 0.85em;
