@@ -196,6 +196,9 @@ STRING_FLAGS = {"env": {"-S", "--split-string"}, "su": {"-c", "--command", "--se
 BLANK_RUNNERS = {"tmux", "screen", "zellij", "byobu", "parallel", "watch", "dtach", "abduco",
                  "entr"}
 STDIN_RUNNERS = {"at", "batch"}  # they run the command lines on their stdin (no -f FILE)
+# PR #58 review: make runs the recipes of a makefile it may read from stdin
+# (-f -) or a substitution; crontab installs the lines on its stdin as jobs.
+MAKES = {"make", "gmake"}
 AWKS = {"awk", "gawk", "mawk", "nawk", "busybox-awk"}
 AWK_RUNS = re.compile(r"\bsystem\s*\(|\|")  # system("cmd"), print ... | "cmd", "cmd" | getline
 # git options whose value git runs through the shell, and -c keys that hold a
@@ -323,6 +326,11 @@ GH_TOKEN = re.compile(r"\bgh\s+auth\s+token\b|\bGH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH
 # word may be quotes, commas, blanks and brackets only (a list element per
 # word); a git option there (-C, --git-dir) is a place the guard cannot read.
 CODE_GIT_PUSH = re.compile(r"\bgit\b([^\n]{0,80}?)\b(push|send-pack)\b")
+# PR #58 review: git in interpreter code that moves a branch, tag or remote
+# for a later push in the same call (git_moves reads them in a segment).
+CODE_GIT_MOVE = re.compile(r"\bgit\b[^\n]{0,80}?\b(update-ref|symbolic-ref|reset|checkout|switch|"
+                           r"branch|merge|rebase|cherry-pick|revert|pull|fetch|tag|remote|config|"
+                           r"worktree|am|replace|stash|bisect|filter-branch|filter-repo|clone)\b")
 CODE_GIT_PLACE = re.compile(r"\bcwd\b|chdir|\bGIT_|\benv\s*[=:]|--git-dir|--work-tree|\bDir\b")
 CODE_INTERP = re.compile(r"[$`\\]|\{|%[sdr(]|#\{")  # interpolation, escapes, formats
 CODE_JOIN = re.compile(r"\s*(?:[+*%<'\"]|\.(?!\d)|\[)")  # a literal joined to what follows
@@ -1640,6 +1648,13 @@ def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | Non
             else "py" if interp.startswith(("python", "pypy")) else None)
     if lang and not CODE_RUNS[lang].search(code):
         return None  # PR #58 review: nothing here runs a command
+    for m in CODE_GIT_MOVE.finditer(code):  # PR #58 review: python3 -c "...git reset..."
+        if in_comment(code, m.start(), interp):
+            continue
+        CALL_STATE.update(moved=True, refs=True, refs_hard=True)
+        if m.group(1) in ("fetch", "pull", "clone"):
+            CALL_STATE.setdefault("takes", f"a git {m.group(1)} in {interp} code")
+        break
     for m in CODE_GIT_PUSH.finditer(code):  # GOO-872: git push, git send-pack, git-push
         if in_comment(code, m.start(), interp):
             continue  # PR #58 review: `# then git push`
@@ -2073,7 +2088,9 @@ def git_alias_verdict(args: list[str], i: int, cur0: str | None, cur: str | None
     """GOO-872 (finding 8): `git <word>` where <word> is not git's own runs
     alias.<word> if the repository's (or the user's) config has one: read
     what it expands to, as git does. A shell alias (`!...`) is read as a
-    command, with the call's words after it."""
+    command, with the call's words after it. PR #58 review: the call's own
+    `-c alias.<word>=...` comes first; with GIT_CONFIG_* (or HOME) set for
+    git, an alias from config is one the guard cannot look up."""
     sub = args[i]
     GIT_CACHE["lookups"] = GIT_CACHE.get("lookups", 0) + 1
     if depth >= 4 or GIT_CACHE["lookups"] > ALIAS_LOOKUPS:
@@ -2083,7 +2100,16 @@ def git_alias_verdict(args: list[str], i: int, cur0: str | None, cur: str | None
             return deny(f"git {sub} in a folder the guard cannot read: it may be an alias "
                         f"(alias.{sub}) the guard cannot look up", PUSH_HINT)
         return None
-    value = git_alias(cur, sub)
+    value = next((a.split("=", 1)[1] for k, a in reversed(list(enumerate(args[:i])))
+                  if k and args[k - 1] == "-c" and "=" in a
+                  and a.split("=", 1)[0].lower() == f"alias.{sub.lower()}"), None)
+    config = next((n for n in envvars if n in ("HOME", "XDG_CONFIG_HOME") or (
+        n.startswith("GIT_CONFIG") and n != "GIT_CONFIG_NOSYSTEM")), None)
+    if value is None and config and (runs or piped):  # PR #58 review: GIT_CONFIG_KEY_0=...
+        return deny(f"git {sub} with {config} set: alias.{sub} may come from a config the "
+                    "guard cannot read", PUSH_HINT)
+    if value is None:
+        value = git_alias(cur, sub)
     if value is None:
         return None  # an external git-<word> program, or nothing
     rest = args[i + 1:]
@@ -2605,7 +2631,8 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
         if "ssh" in names:
             run.append(("ssh", "ssh", text))
         elif (any(n in SHELLS for n in names[:2]) or word in SHELLS
-              or (c < len(words) and words[c] in SOURCERS)):
+              or (c < len(words) and words[c] in SOURCERS)
+              or word in STDIN_RUNNERS | MAKES | {"crontab"}):  # PR #58 review: and at
             run.append(("sh", "sh", text))
         elif first and INTERPRETERS.match(first[0]):
             run.append(("code", first[0], text))
@@ -3798,11 +3825,19 @@ def expand_vars(text: str, env: dict) -> str | None:
     return None if out == text else out
 
 
+# PR #58 review: printf 'all:\n\tgit push ...' | make -f -: an escape glued
+# to a word (\tgit) hid it from risky(); each is decoded as printf would.
+ESCAPE = re.compile(r"\\(?:x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|u[0-9A-Fa-f]{4}|[abefnrtv])")
+
+
 def risky_call(text: str) -> bool:
-    """risky(text, helper=False), once per text in a hook call."""
+    """risky(text, helper=False), also with its escapes decoded, once per
+    text in a hook call."""
     hit = RISKY_SEEN.get(text)
     if hit is None:
-        hit = RISKY_SEEN[text] = risky(text, helper=False)
+        hit = RISKY_SEEN[text] = risky(text, helper=False) or (
+            "\\" in text and risky(ESCAPE.sub(lambda m: _ansi_c(m.group(0)), text),
+                                    helper=False))
     return hit
 
 
@@ -3823,6 +3858,37 @@ def awk_program(argv: list[str], k: int) -> str | None:
     return argv[j] if j < len(argv) else None
 
 
+def make_program(argv: list[str], c: int) -> tuple[str, list[str]]:
+    """Where the make (or crontab) at argv[c] reads its program, as
+    shell_program ("stdin", "unreadable", "file" or "c": none), and make's
+    --eval texts."""
+    rest = argv[c + 1:]
+    if Path(argv[c]).name == "crontab":
+        if any(a in ("-l", "-e", "-r", "-i") for a in rest):
+            return "c", []
+        pos = [a for k, a in enumerate(rest) if not a.startswith("-") or a == "-"
+               if not (k and rest[k - 1] == "-u")]
+        src = pos[0] if pos else "-"
+        return ("stdin" if src in STDIN_PATHS else "unreadable" if OPAQUE in src
+                else "file"), []
+    files, evals = [], []
+    for k, a in enumerate(rest):
+        nxt = rest[k + 1] if k + 1 < len(rest) else ""
+        if a in ("-f", "--file", "--makefile"):
+            files.append(nxt)
+        elif a.startswith(("--file=", "--makefile=")):
+            files.append(a.split("=", 1)[1])
+        elif re.fullmatch(r"-[a-eg-zA-Z]*f.*", a) and not a.startswith("--"):
+            files.append(a.split("f", 1)[1] or nxt)
+        elif a in ("-E", "--eval"):
+            evals.append(nxt)
+        elif a.startswith("--eval="):
+            evals.append(a.split("=", 1)[1])
+    src = ("stdin" if any(f in STDIN_PATHS for f in files) else
+           "unreadable" if any(OPAQUE in f for f in files) else "file")
+    return src, evals
+
+
 def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
                   stdin_word: str | None, whole: str, cur: str | None, depth: int,
                   dotglob: bool) -> Reason | None:
@@ -3841,6 +3907,12 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
         src = interp_program(argv, c)
     elif word in STDIN_RUNNERS:
         src = "file" if any(a.startswith("-f") for a in argv[c + 1:]) else "stdin"
+    elif word in MAKES or word == "crontab":  # PR #58 review
+        src, evals = make_program(argv, c)
+        for text in evals:  # make --eval='all: ; CMD'
+            why = reread(text, cur, depth, dotglob)
+            if why:
+                return why
     else:
         return None
     if src in ("c", "file"):

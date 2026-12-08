@@ -33,7 +33,6 @@ from pathlib import Path
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "linear-guard.log"  # tests patch this
-PREFIX = "mcp__claude_ai_Linear__"
 DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
 # GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
 # and the other marks that show nothing; the same set in gh-guard,
@@ -62,9 +61,13 @@ def owner_prefixed(text: str) -> bool:
 
 
 def tool_short(name: str) -> str:
-    if name.startswith("mcp__codex_apps__linear_"):
-        return name[len("mcp__codex_apps__linear_"):].lstrip("_")
-    return name[len(PREFIX):] if name.startswith(PREFIX) else name.rsplit("__", 1)[-1]
+    """The tool a server's tool name is (save_comment, merge_diff, ...).
+    PR #58 review: the hook's matcher takes any `_` before the tool
+    (mcp__tracker_save_comment), so the name's end is matched the same way,
+    as gh-guard reads an mcpl call."""
+    tail = name.rsplit("__", 1)[-1]
+    return next((t for t in sorted(DIFF_TOOLS) + ["save_comment"]
+                 if tail == t or tail.endswith("_" + t)), tail)
 
 
 def verdict(tool: str, args: dict) -> str | None:

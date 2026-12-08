@@ -896,7 +896,8 @@ def test_linear_matcher_covers_other_server_names():
                  if any("linear-guard" in h["command"] for h in e["hooks"]))
     tools = ("save_comment", "save_diff_comment", "submit_diff_review", "update_diff", "merge_diff")
     for server in ("mcp__claude_ai_Linear__", "mcp__linear__", "mcp__linear-server__",
-                   "mcp__plugin_linear_linear__", "mcp__codex_apps__linear_", "mcp__tracker__"):
+                   "mcp__plugin_linear_linear__", "mcp__codex_apps__linear_", "mcp__tracker__",
+                   "mcp__tracker_", "mcp__codex_apps__linear__", "mcp__a__b_c_"):
         for tool in tools:
             assert re.search(entry["matcher"], server + tool), server + tool
             if L is not None:
@@ -904,6 +905,9 @@ def test_linear_matcher_covers_other_server_names():
     for name in ("mcp__claude_ai_Linear__save_issue", "mcp__x__resave_comment", "Bash",
                  "mcp__claude_ai_Linear__save_comment_draft"):
         assert not re.search(entry["matcher"], name), name
+    if L is not None:  # PR #58 review: what the matcher sends, the guard reads
+        for name in ("mcp__x__resave_comment", "mcp__claude_ai_Linear__save_issue"):
+            assert L.tool_short(name) not in ("save_comment", *L.DIFF_TOOLS), name
 
 
 def test_error_handler_survives_non_string_command(g, monkeypatch, capsys):
@@ -1327,6 +1331,34 @@ def test_command_word_the_call_may_feed_denied(g, cmd):
     refs for a later push as git's would."""
     assert blocked(cmd, "/fix"), cmd
 
+@pytest.mark.parametrize("cmd", [
+    "printf 'all:\\n\\tgit push origin factory/j\\n' | make -f -",
+    "make -f <(printf 'all:\\n\\tgit push origin factory/j\\n')",
+    "gmake --file=- <<'EOF'\nall:\n\tgit push origin factory/j\nEOF",
+    "make -sf /dev/stdin <<< $'all:\\n\\tgit push origin factory/j'",
+    "make --eval='all: ; git push origin factory/j'",
+    "echo '* * * * * git push origin factory/j' | crontab -",
+    "crontab - <<'EOF'\n* * * * * git push origin factory/j\nEOF",
+    "crontab <<< '* * * * * git push origin factory/j'",
+    "at now <<'EOF'\ngit push origin factory/j\nEOF",
+    "printf 'echo hi\\ngit push origin factory/j\\n' | sh",
+])
+def test_make_and_crontab_reading_stdin_denied(g, cmd):
+    """PR #58 review: make runs the recipes of a makefile on its stdin (-f -)
+    or in a substitution, and crontab installs the lines on its stdin; a
+    heredoc they (or at) read was data."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "make test && git push origin fix/x",
+    "make -C sub -f build.mk all && git push origin fix/x",
+    "crontab -l | grep backup && git push origin fix/x",
+    "make -f Makefile <<< 'x' && git push origin fix/x",
+])
+def test_make_and_crontab_with_a_file_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
 
 @pytest.mark.parametrize("cmd,ok", [
     ("gh pr $'comment' 2352 -b x", False),
@@ -1698,6 +1730,49 @@ def test_push_from_a_folder_the_call_names(real_git):
         assert G.verdict(cmd, out) is not None, cmd
     assert G.env_value("$HOME/x", {}) == str(Path.home()) + "/x"
     assert G.env_value("$HOME/x", {"HOME": ["/h"]}) == "/h/x"
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_ref_moves_through_aliases_and_code(real_git):
+    """PR #58 review: a ref move through `git -c alias.x=update-ref x`, an
+    alias from GIT_CONFIG_* variables, or git in interpreter code never set
+    the refs state, so the push after it was read as if nothing had moved
+    (and an alias from the variables could push)."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    cwd = str(repo)
+    for cmd in (
+            "git -c alias.x=update-ref x refs/heads/fix/z factory/j && git push origin fix/z",
+            "git -c alias.x=reset x --hard factory/j && git push origin HEAD:fix/q",
+            "git -c alias.X=update-ref x refs/heads/fix/z factory/j && git push origin fix/z",
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=update-ref "
+            "git x refs/heads/fix/z factory/j && git push origin fix/z",
+            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=push; "
+            "git x origin factory/j",
+            "GIT_CONFIG_PARAMETERS=\"'alias.x=push'\" git x origin factory/j",
+            "HOME=/tmp/elsewhere git x origin factory/j",
+            "python3 -c \"import subprocess; subprocess.run(['git', 'update-ref', "
+            "'refs/heads/fix/z', 'factory/j'])\" && git push origin fix/z",
+            "python3 -c \"import os; os.system('git reset --hard factory/j')\" "
+            "&& git push origin HEAD:fix/q",
+            "python3 -c \"import os; os.system('git reset --hard factory/j; "
+            "git push origin HEAD:fix/q')\"",
+            "node -e \"require('child_process').execSync('git checkout factory/j')\" && git push",
+    ):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    for cmd in ("git -c alias.st=status st && git push origin fix/z",
+                "GIT_CONFIG_NOSYSTEM=1 git st && git push origin fix/z",
+                "python3 -c \"print('then git reset')\" && git push origin fix/z",
+                "python3 -c \"import os  # git reset\nos.system('make')\" && git push origin fix/z"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    # in a repository with no unmerged factory commit there is nothing to leak
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    assert G.verdict("python3 -c \"import os; os.system('git reset --hard HEAD')\" "
+                     "&& git push origin fix/a", str(repo.parent / "plain")) is None
+    why = G.verdict("python3 -c \"import os; os.system('git fetch origin x:fix/a')\" "
+                    "&& git push origin fix/a", str(repo.parent / "plain"))
+    assert why is not None and "git fetch in python3 code" in why, why
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
