@@ -78,7 +78,8 @@ closed or merged PRs.
 
 - No gh: Checks is off, so Failures is off too.
 - If one read fails and the other succeeds, show what the successful read
-  returned.
+  returned. The summary has `"partial": true` and is read again after
+  5 minutes, like an error; the page keeps showing it meanwhile.
 - If both reads fail, the summary is `{"error"}`, kept for 5 minutes, and the
   page shows `details unavailable`.
 - The timeout is `config.CHECKS.timeout` (30 s).

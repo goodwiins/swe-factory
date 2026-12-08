@@ -289,8 +289,10 @@ def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None, bo
 
 def run_failure(gh: str, slug: str, job: str, timeout: float) -> dict[str, Any]:
     """Why job `job` of `slug` failed (readers.failures.summary), or
-    {"error"} when neither read gave an answer. A timeout on the first read
-    skips the second, so a job costs at most one timeout."""
+    {"error"} when neither read gave an answer. When only one read gave an
+    answer the summary has "partial": True, so Failures reads it again. A
+    timeout on the first read skips the second, so a job costs at most one
+    timeout."""
     ann, ann_err, timed_out = _gh_json(gh_api_argv(gh, slug, "annotations", job), timeout)
     if timed_out:
         return {"error": ann_err}
@@ -309,7 +311,10 @@ def run_failure(gh: str, slug: str, job: str, timeout: float) -> dict[str, Any]:
             job_err = str(e)
     if messages is None and steps is None:
         return {"error": ann_err or job_err or "no answer"}
-    return failures.summary(messages or [], steps)
+    res = failures.summary(messages or [], steps)
+    if messages is None or steps is None:
+        res["partial"] = True
+    return res
 
 
 class _Drain(threading.Thread):
@@ -446,7 +451,9 @@ class Failures:
         self._lock = threading.Lock()
 
     def get(self, slug: str, jobs: list[str]) -> dict[str, dict[str, Any]]:
-        """{job id: summary, {"error"} or {"pending": True}}."""
+        """{job id: summary, {"error"} or {"pending": True}}. An error or
+        a partial summary is read again after FAILURES_RETRY; a partial one
+        is still shown while that read runs."""
         if self.gh is None:
             return {}
         out: dict[str, dict[str, Any]] = {}
@@ -456,7 +463,8 @@ class Failures:
             for job in dict.fromkeys(jobs):
                 key = (slug, job)
                 hit = self._done.get(key)
-                if hit and ("error" not in hit[1] or self._clock() - hit[0] < config.FAILURES_RETRY):
+                retry = hit is not None and ("error" in hit[1] or hit[1].get("partial"))
+                if hit and (not retry or self._clock() - hit[0] < config.FAILURES_RETRY):
                     self._done.move_to_end(key)  # least recently used is dropped first
                     out[job] = hit[1]
                     continue
@@ -464,7 +472,7 @@ class Failures:
                     self._busy.add(key)
                     busy += 1
                     new.append(job)
-                out[job] = {"pending": True}
+                out[job] = hit[1] if hit and "error" not in hit[1] else {"pending": True}
         for job in new:
             try:
                 self._start(lambda job=job: self._read(slug, job))

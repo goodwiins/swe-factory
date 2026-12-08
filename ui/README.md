@@ -123,7 +123,8 @@ The repo is the same checked slug; the job id comes from the check's
 `https://github.com/` link and must be digits only. They run in the
 background with the same environment, sandbox and 1 MB output limit as
 `gh pr list`. A finished job does not change, so each answer is read once
-and kept. An error is kept for 5 minutes, then read again. At most 10 jobs
+and kept. An error is kept for 5 minutes, then read again. So is an answer
+where one of the two reads failed; it is shown meanwhile. At most 10 jobs
 per repo are read at a time, and at most 500 answers are kept
 (`config.FAILURES_*`). Only the failed step's name, up to 3 failure
 annotations and a short error when a read fails, cut and stripped of

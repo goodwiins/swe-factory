@@ -159,7 +159,9 @@ def test_run_failure_reads_both_and_summarizes(tmp_path: Path, monkeypatch: pyte
 
 def test_run_failure_keeps_what_one_read_gave(tmp_path: Path) -> None:
     gh = _fake_api(tmp_path, "not json", json.dumps({"steps": [{"name": "Run tests", "conclusion": "failure"}]}))
-    assert runner.run_failure(gh, NOUS, "1", 10) == {"step": "Run tests", "messages": [], "not_started": False}
+    assert runner.run_failure(gh, NOUS, "1", 10) == {
+        "step": "Run tests", "messages": [], "not_started": False, "partial": True,
+    }
 
 
 def test_run_failure_with_both_reads_failing_is_an_error(tmp_path: Path) -> None:
@@ -200,7 +202,9 @@ def test_run_failure_reports_an_oversize_answer(tmp_path: Path) -> None:
 
 def test_run_failure_keeps_the_annotations_when_the_job_read_is_not_json(tmp_path: Path) -> None:
     gh = _fake_api(tmp_path, json.dumps(ANNOTATIONS), "not json")
-    assert runner.run_failure(gh, NOUS, "1", 10) == {"step": None, "messages": [BILLING], "not_started": False}
+    assert runner.run_failure(gh, NOUS, "1", 10) == {
+        "step": None, "messages": [BILLING], "not_started": False, "partial": True,
+    }
 
 
 class Sync:
@@ -243,6 +247,26 @@ def test_an_error_is_read_again_after_the_retry_interval() -> None:
     assert sync.ran == ["1"]
     now[0] += 2
     f.get(NOUS, ["1"])
+    assert sync.ran == ["1", "1"]
+
+
+def test_a_partial_summary_is_shown_and_read_again_after_the_retry_interval() -> None:
+    # One read failed (say the job read timed out): keep what the other gave,
+    # show it, and read both again later instead of keeping it for good.
+    part = {"step": None, "messages": [BILLING], "not_started": False, "partial": True}
+    full = {"step": "Run tests", "messages": [BILLING], "not_started": False}
+    sync, now = Sync({"1": part}), [0.0]
+    f = _failures(sync, now)
+    f.get(NOUS, ["1"])
+    now[0] += config.FAILURES_RETRY - 1
+    assert f.get(NOUS, ["1"]) == {"1": part}
+    assert sync.ran == ["1"]
+    sync.answers["1"] = full
+    now[0] += 2
+    assert f.get(NOUS, ["1"]) == {"1": part}  # shown while the new read runs
+    assert sync.ran == ["1", "1"]
+    now[0] += 3600
+    assert f.get(NOUS, ["1"]) == {"1": full}
     assert sync.ran == ["1", "1"]
 
 
