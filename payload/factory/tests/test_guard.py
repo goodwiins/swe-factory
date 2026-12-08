@@ -85,6 +85,50 @@ def blocked(cmd: str, cwd: str = "/repo") -> bool:
 # --------------------------------------------- security-02: segmentation --
 
 @pytest.mark.parametrize("cmd", [
+    "gh pr comment --body-file '<' 2352",
+    'gh pr comment --body-file "<" 2352',
+    "gh pr comment --body-file \\< 2352",
+    "gh pr comment --body-file '<<' 2352",
+    "gh pr comment --body-file '<<<' 2352",
+    "gh pr comment --body-file '>' 2352",
+    "gh pr comment --body-file ';' 2352",
+    "gh pr comment --body-file '|' 2352",
+    "gh pr comment --body-file '&&' 2352",
+    "gh pr comment --body-file ')' 2352",
+    "gh pr comment --body-file '\n' 2352",
+    "gh pr comment --body-file '<'\"\" 2352",
+    "gh pr edit --body-file '<' 2352",
+    "gh pr comment --body-file '<' factory/j",
+    "gh pr comment --body-file '<' https://github.com/o/r/pull/2352",
+    "gh issue comment --body-file '<' 2352",
+    "gh pr comment -F '<' 2352 && echo done",
+])
+def test_quoted_operator_words_are_words(g, cmd):
+    """PR #58 review, P1: a quoted word made only of operator characters was
+    lexed as a redirection (or a separator), and the PR after it dropped."""
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "find . -name '*.pyc' -exec rm {} \\;",
+    "cut -d '|' -f1 a.txt",
+    "tr ';' ',' < a.txt",
+    "gh pr comment 2316 -b ';'",
+    "gh pr comment 2316 -b '<' && echo '&&' '||'",
+    "gh pr comment 2316 -b x 2>&1 | tee out.txt",
+])
+def test_quoted_operator_words_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+def test_segments_keep_quoted_operator_words():
+    assert G.segments("gh pr comment --body-file '<' 4242; ls") == [
+        ["gh", "pr", "comment", "--body-file", "<", "4242"], ["ls"]]
+    assert G.segments("a \\; b '|' c") == [["a", ";", "b", "|", "c"]]
+    s = G.segments("cat < in.txt")[0]
+    assert s == ["cat"] and (s.stdin, s.stdin_word) == ("<", "in.txt")
+
+@pytest.mark.parametrize("cmd", [
     "gh pr edit 2352 \\\n  --body-file body.md",
     "gh pr review 2352 \\\n  -r -b 'fix it'",
     "gh pr close 2352 \\\n  --comment bye",

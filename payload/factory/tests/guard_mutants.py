@@ -349,6 +349,13 @@ def mutants() -> list[dict]:
          "    if False:"),
     ]:
         add(mid, group, [(old, new)], tests=("test_guard.py",))
+    # PR #58 review: the gaps the review of the guard fixes found
+    for mid, group, old, new in [
+        ("segments-quoted-ops-off", "lex", "    command = mark_quoted(command, QUOTED_OP)\n", ""),
+        ("chat-quoted-ops-off", "lex", "CHAT_MARKS = {**QUOTED_OP, **QUOTED_GLOB}",
+         "CHAT_MARKS = dict(QUOTED_GLOB)"),
+    ]:
+        add(mid, group, [(old, new)], tests=("test_guard.py", "test_owner_chat.py"))
     return ms
 
 

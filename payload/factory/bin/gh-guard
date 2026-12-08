@@ -610,6 +610,48 @@ def strip_comments(s: str) -> str:
     return "".join(out)
 
 
+# PR #58 review: an operator character inside quotes or after a backslash is
+# text, so `--body-file '<' 4242` has no redirection and `-b ';' 2352` no
+# second command. The lexers read the command with these marks in place of
+# such characters and put the characters back in each word.
+QUOTED_OP = {c: chr(0xE010 + i) for i, c in enumerate(OPERATOR_CHARS)}
+UNQUOTED_OP = {ord(v): k for k, v in QUOTED_OP.items()}
+
+
+def mark_quoted(command: str, marks: dict) -> str:
+    """Each character of marks inside quotes or after a backslash replaced by
+    its mark, with the quoting rules shlex follows (posix)."""
+    out, i, n, q = [], 0, len(command), None
+    while i < n:
+        ch = command[i]
+        if q is None:
+            if ch == "\\" and i + 1 < n:
+                out += [ch, marks.get(command[i + 1], command[i + 1])]
+                i += 2
+                continue
+            if ch in "'\"":
+                q = ch
+            out.append(ch)
+        elif q == "'":
+            if ch == "'":
+                q = None
+                out.append(ch)
+            else:
+                out.append(marks.get(ch, ch))
+        else:
+            if ch == "\\" and i + 1 < n:
+                out += [ch, marks.get(command[i + 1], command[i + 1])]
+                i += 2
+                continue
+            if ch == '"':
+                q = None
+                out.append(ch)
+            else:
+                out.append(marks.get(ch, ch))
+        i += 1
+    return "".join(out)
+
+
 class Seg(list):
     """A simple command's words. GOO-872 (finding 6): stdin is its input
     redirection ("<" a file, "<<" a heredoc, "<<<" a here-string; None for
@@ -623,6 +665,7 @@ def segments(command: str) -> list[list[str]]:
     one shlex lex, so quoted text is never a separator. Redirections and their
     targets are dropped (an input one is kept on the Seg). Raises ValueError
     on unbalanced quotes."""
+    command = mark_quoted(command, QUOTED_OP)
     # A file-descriptor number glued to a redirection (2>&1) is not an argument.
     command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
@@ -631,18 +674,19 @@ def segments(command: str) -> list[list[str]]:
     lex.commenters = ""
     segs, cur, redir = [], Seg(), None
     for t in lex:
-        if redir is not None:  # the redirection's target
-            if redir in ("<", "<<", "<<<"):
-                cur.stdin, cur.stdin_word = redir, t
-            redir = None
-            continue
-        if t and all(c in OPERATOR_CHARS for c in t):
+        if redir is None and t and all(c in OPERATOR_CHARS for c in t):
             if "<" in t or ">" in t:
                 redir = t
                 continue
             if cur:
                 segs.append(cur)
             cur = Seg()
+            continue
+        t = t.translate(UNQUOTED_OP)
+        if redir is not None:  # the redirection's target
+            if redir in ("<", "<<", "<<<"):
+                cur.stdin, cur.stdin_word = redir, t
+            redir = None
             continue
         cur.append(t)
     if cur:
@@ -3022,43 +3066,20 @@ UNQUOTED_GLOB = {ord(v): k for k, v in QUOTED_GLOB.items()}
 SHELL_GLOB = re.compile(r"[*?\[{(]")
 
 
+CHAT_MARKS = {**QUOTED_OP, **QUOTED_GLOB}
+CHAT_UNMARK = {**UNQUOTED_OP, **UNQUOTED_GLOB}
+
+
 def _mark_quoted_globs(command: str) -> str:
-    """Each glob, brace and paren character inside quotes or after a
-    backslash replaced by a private-use mark, so the words lexed from it tell
-    which ones the shell expands (chat_segments puts them back)."""
-    out, i, n, q = [], 0, len(command), None
-    while i < n:
-        ch = command[i]
-        if q is None:
-            if ch == "\\" and i + 1 < n:
-                out += [ch, QUOTED_GLOB.get(command[i + 1], command[i + 1])]
-                i += 2
-                continue
-            if ch in "'\"":
-                q = ch
-            out.append(ch)
-        elif q == "'":
-            if ch == "'":
-                q = None
-                out.append(ch)
-            else:
-                out.append(QUOTED_GLOB.get(ch, ch))
-        else:
-            if ch == "\\" and i + 1 < n:
-                out += [ch, QUOTED_GLOB.get(command[i + 1], command[i + 1])]
-                i += 2
-                continue
-            if ch == '"':
-                q = None
-                out.append(ch)
-            else:
-                out.append(QUOTED_GLOB.get(ch, ch))
-        i += 1
-    return "".join(out)
+    """Each glob, brace, paren and operator character inside quotes or after
+    a backslash replaced by a private-use mark, so the words lexed from it
+    tell which ones the shell expands, and a quoted `<` or `;` is a word
+    (chat_segments puts them back)."""
+    return mark_quoted(command, CHAT_MARKS)
 
 
 def _shell_word(t: str) -> ShellWord:
-    w = ShellWord(t.translate(UNQUOTED_GLOB))
+    w = ShellWord(t.translate(CHAT_UNMARK))
     w.shell_glob = bool(SHELL_GLOB.search(t))
     return w
 
@@ -3066,8 +3087,8 @@ def _shell_word(t: str) -> ShellWord:
 def chat_segments(command: str) -> list[tuple[list[str], list[tuple[str, str]], str]]:
     """(argv, [(redirection, target)], operator before it) per simple command.
     Each word is a ShellWord: it records whether the shell expands a glob in it."""
-    command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     command = _mark_quoted_globs(command)
+    command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True

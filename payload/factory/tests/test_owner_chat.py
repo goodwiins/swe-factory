@@ -667,6 +667,31 @@ def test_guard_denies_owner_chat_and_transcript_writes(ghome, cmd):
     assert why and "factory-owner-chat hook" in why.hint, (cmd, why)
 
 
+@pytest.mark.parametrize("cmd", [
+    "rm '<' ~/.claude/factory/owner-chat/GOO-1.jsonl",
+    "rm \\< ~/.claude/factory/owner-chat/GOO-1.jsonl",
+    "rm \"<<\" ~/.claude/projects/-p/abc.jsonl",
+    "mv '<' ~/.claude/projects/-p/abc.jsonl",
+])
+def test_guard_reads_quoted_operator_words_as_words(ghome, cmd):
+    """PR #58 review: a quoted `<` was lexed as a redirection, and the path
+    after it read as its target, not as the argument rm and mv get."""
+    why = G.verdict(cmd, "/repo")
+    assert why and "factory-owner-chat hook" in why.hint, (cmd, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep ';' ~/.claude/projects/-p/abc.jsonl",
+    "grep -c '|' ~/.claude/factory/owner-chat/GOO-1.jsonl",
+    "grep -n '>' ~/.claude/projects/-p/abc.jsonl",
+    "rg '<' ~/.claude/projects/-p/abc.jsonl",
+])
+def test_guard_reads_quoted_operator_words_in_plain_reads(ghome, cmd):
+    """The same lex: a quoted `;` or `>` in a plain read is a pattern, not a
+    second command or a write to the transcript."""
+    assert G.verdict(cmd, "/repo") is None, cmd
+
+
 def test_guard_follows_links_to_transcripts(ghome, tmp_path):
     link = tmp_path / "innocent.txt"
     os.symlink(ghome / ".claude" / "projects" / "-p" / "abc.jsonl", link)
