@@ -117,6 +117,13 @@ Commands:
                                   prints the `parallel` key (mode,
                                   PAR_VERSION, free disk, waiting jobs,
                                   unmerged migration holders) in every mode
+  lease-store [off | on | reset]  print whether this Mac keeps leases and claims
+                                  in the lease store (a git ref on each repo's
+                                  origin, compare-and-swap writes; GOO-883); with
+                                  an argument the owner turns it on (after one
+                                  probe write per repo; exit 5 when it fails)
+                                  or off, or resets a malformed store to an
+                                  empty one. Off by default
   verify-env <job> <round> [--remove]
                                   decide and make the verify env of a round
                                   (JSON: run agent|confirm|collect|none|skip;
@@ -225,7 +232,8 @@ Commands:
                                   and the verifier's counts (gate, shadow,
                                   backtests)
   gc [--apply]                    sync PR states; remove venvs and worktrees of
-                                  finished jobs, and the verifier's leftovers
+                                  finished jobs, and the verifier's leftovers,
+                                  and lease store entries no job needs
                                   (dry run without --apply)
   claimable GOO-n [GOO-m ...]     which issues are free to start or to resume
                                   (escalated jobs homed on the other Mac or on
@@ -2770,6 +2778,9 @@ def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
             save_shared(data, pr_review, fence=True)
     else:
         save_shared(data, pr_review, fence=False)
+    _STORE_PENDING.pop(data["id"], None)   # GOO-883: the take reached Linear
+    if data["id"] in _STORE_HELD and not data.get("lease") and lease_store_on():
+        store_release(data)   # GOO-883: a park ends this session's store lease too
 
 
 def writer_identity(d: dict) -> tuple:
@@ -2831,13 +2842,22 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
         timing_event("claimed", data, admitted_from=generation)
 
 
-def all_jobs() -> list[dict]:
+def all_jobs(store: bool = False) -> list[dict]:
+    """Every job of every repo profile. `store` (a decision: admission, F
+    files): with the lease store on, its leases and claims laid over the
+    Linear copy (store_overlay); an unreachable store exits 5."""
     try:
         shared = STORE.list()
     except StoreError as e:
         store_fail(e)
     write_targets(shared)
-    return sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
+    jobs = sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
+    if store and lease_store_on():
+        try:
+            store_overlay(jobs)
+        except LeaseStoreError as e:
+            die(f"lease store unreachable ({e}); run again later", 5)
+    return jobs
 
 
 def write_targets(shared: list[dict]) -> None:
@@ -3033,6 +3053,599 @@ def is_handoff(d: dict) -> bool:
             and time.time() < lease_expiry(d))
 
 
+# ---------------------------------------------------------- lease store --
+# GOO-883: Linear has no conditional write, so two writers could both take
+# one lease or claim. With the lease store on (`F lease-store on`, per Mac)
+# leases and parallel claims also live in one git ref per repo profile, on
+# the repo's origin, and every change to them is a compare-and-swap: `git
+# push --force-with-lease=<ref>:<id read>`, which the server checks under
+# the ref lock. Linear keeps its copy, so a helper without the store (an
+# older version, or the store off) still sees every lease and claim.
+# LINEAR-STATE-DESIGN.md, section 3a.
+
+STORE_REF = "refs/factory-state/store"
+STORE_FILE = "store.json"
+STORE_TRIES = 3          # lost races of one change before exit 5
+STORE_RENEW_S = 15 * 60  # a held lease is written to the store again after this long
+STORE_CLAIM_KEYS = ("spec_sha", "predicted", "implied", "single", "wide", "ui", "exclusive",
+                    "claimed_at")
+# Each repo profile's store as the last decision of this process read it
+# (all_jobs(store=True)): the expected value of that decision's write.
+_STORE_SNAP: dict[str, tuple] = {}
+# The jobs whose store lease this process took or renewed: a save that
+# leaves such a job without a lease (a park) drops it from the store.
+_STORE_HELD: set[str] = set()
+# The jobs whose store lease this process took (not a renewal) and whose
+# Linear save has not landed yet: run() drops them from the store when the
+# process ends first (a take whose Linear write failed holds nothing).
+_STORE_PENDING: dict[str, str] = {}
+# Variables that would point git at another repository or ref namespace.
+_STORE_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_COMMON_DIR")
+
+
+class LeaseStoreError(Exception):
+    """The store could not be read or written: GitHub unreachable or slow, a
+    push refused for another reason than a lost race, a malformed store."""
+
+
+class _StoreMalformed(LeaseStoreError):
+    """The store holds a document this helper does not read (hand-edited, or
+    written by a newer format): exit 5 until the owner runs `F lease-store
+    reset`. `oid`: the malformed commit, the reset's expected value."""
+
+    def __init__(self, msg: str, oid: str):
+        super().__init__(msg)
+        self.oid = oid
+
+
+class _StoreRefused(Exception):
+    """The store's current state forbids the change (another session's live
+    lease): exit 3."""
+
+
+class _StoreMoved(Exception):
+    """Another write changed what a decision read: exit 5, run again."""
+
+
+def lease_store_on() -> bool:
+    """This Mac uses the lease store: FACTORY/lease-store reads `on`. Never
+    under --read-only (a read command writes no lease)."""
+    if READ_ONLY:
+        return False
+    try:
+        return (FACTORY / "lease-store").read_text().split() == ["on"]
+    except (OSError, ValueError):
+        return False
+
+
+_STORE_KEYS: dict[str, bytes] = {}
+
+
+def _store_key() -> bytes:
+    """This Mac's secret for the store's hashes, FACTORY/lease-store.key
+    (made on first use, mode 600). A public repo's refs are public, and a
+    plain hash of a host name or a session id is reversed by guessing.
+    Only this Mac computes its own hashes; other Macs only compare them."""
+    path = FACTORY / "lease-store.key"
+    if str(path) in _STORE_KEYS:
+        return _STORE_KEYS[str(path)]
+    try:
+        if not path.exists():
+            # Made at most once: a tmp file of this caller's own (process,
+            # thread, random), complete on disk, then linked to the key's
+            # name, which fails when another caller's key is there already.
+            # Every caller then uses the key read back from disk, never the
+            # bytes it made: a second key would turn a session's own store
+            # lease into another session's.
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}."
+                                 f"{os.urandom(4).hex()}.tmp")
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(os.urandom(32).hex() + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                try:
+                    os.link(tmp, path)
+                except FileExistsError:
+                    pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        key = path.read_text().strip()
+    except OSError as e:
+        raise LeaseStoreError(f"{path} could not be read or made: {e}") from None
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise LeaseStoreError(f"{path} holds no key; the owner deletes it (a new one is made)")
+    _STORE_KEYS[str(path)] = key.encode()
+    return _STORE_KEYS[str(path)]
+
+
+def _store_hash(x: str) -> str:
+    return hmac.new(_store_key(), x.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def _store_who(sid: str, at: str | None = None) -> str:
+    """Session `sid` on this Mac (or Mac `at`), as the store names a lease's holder."""
+    return _store_hash(f"session\0{at or host()}\0{sid}")
+
+
+def _store_token(job: str) -> str:
+    """The hand-off of `job` from this Mac: any session here (the one that
+    handed it over, or the job's own session) knows it, no other Mac does."""
+    return _store_hash(f"handoff\0{host()}\0{job}")
+
+
+def _store_mine(lease) -> bool:
+    sid = session_id()
+    return isinstance(lease, dict) and bool(sid) and lease.get("session") == _store_who(sid)
+
+
+def _store_handed_here(lease, job: str) -> bool:
+    return isinstance(lease, dict) and isinstance(lease.get("handoff"), str) and \
+        hmac.compare_digest(lease["handoff"], _store_token(job))
+
+
+def _store_live(lease, t: float) -> bool:
+    return isinstance(lease, dict) and t < _num(lease.get("expires"))
+
+
+def _store_num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _store_wellformed(doc) -> bool:
+    """The store document this helper writes: every lease a dict with
+    numeric since, beat and expires, a string (or null) session and a
+    string hand-off token or none; every claim a dict with a numeric
+    claimed_at. Anything else is
+    read as malformed (exit 5), never used: a hand-edited entry must not
+    crash a decision (exit 6) or count as a lease."""
+    if not (isinstance(doc, dict) and doc.get("v") == 1 and isinstance(doc.get("leases"), dict)
+            and isinstance(doc.get("claims"), dict)):
+        return False
+    for x in doc["leases"].values():
+        if not (isinstance(x, dict) and all(_store_num(x.get(k)) for k in ("since", "beat", "expires"))
+                and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("session", "handoff"))):
+            return False
+    return all(isinstance(c, dict) and _store_num(c.get("claimed_at")) for c in doc["claims"].values())
+
+
+def _store_run(args: list[str], net: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
+    """git in the current repo profile's checkout, never prompting. A call
+    that talks to GitHub runs in its own process group, killed after
+    PAR_GIT_TIMEOUT. Any failure to run is LeaseStoreError."""
+    env = {k: v for k, v in os.environ.items() if k not in _STORE_GIT_ENV_DROP}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_NAME="factory", GIT_AUTHOR_EMAIL="factory@localhost",
+               GIT_COMMITTER_NAME="factory", GIT_COMMITTER_EMAIL="factory@localhost")
+    try:
+        p = subprocess.Popen(["git", *args], cwd=str(REPO), env=env, text=True, errors="replace",
+                             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=net)
+    except OSError as e:
+        raise LeaseStoreError(f"git {args[0]} could not run in {REPO_NAME}'s checkout: {e}") from None
+    try:
+        out, err = p.communicate(input=input, timeout=PAR_GIT_TIMEOUT)
+    except BaseException as e:
+        try:
+            os.killpg(p.pid, signal.SIGKILL) if net else p.kill()
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except BaseException:
+            pass
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise LeaseStoreError(f"git {args[0]}: no answer in {PAR_GIT_TIMEOUT}s") from None
+        raise
+    return subprocess.CompletedProcess(["git", *args], p.returncode, out, err)
+
+
+def _store_ref() -> str | None:
+    """The store ref's commit id on origin now (None: no ref). One ls-remote."""
+    r = _store_run(["ls-remote", "origin", STORE_REF], net=True)
+    if r.returncode != 0:
+        raise LeaseStoreError(f"git ls-remote: {r.stderr.strip()[-200:] or 'failed'}")
+    oid = next((ln.split("\t")[0] for ln in r.stdout.splitlines() if ln.endswith("\t" + STORE_REF)), None)
+    if oid is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
+        raise LeaseStoreError(f"git ls-remote named no commit for {STORE_REF}")
+    return oid
+
+
+def store_read() -> tuple[str | None, dict]:
+    """The current repo profile's store: (commit id, document), or (None,
+    an empty document) when the ref does not exist yet. One ls-remote, and
+    a fetch (objects only, no ref, no FETCH_HEAD) when this checkout lacks
+    the commit."""
+    for _ in range(STORE_TRIES):
+        oid = _store_ref()
+        if oid is None:
+            return None, {"v": 1, "leases": {}, "claims": {}}
+        have = _store_run(["cat-file", "-e", f"{oid}^{{commit}}"]).returncode == 0
+        if not have:
+            f = _store_run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                            "origin", STORE_REF], net=True)
+            if f.returncode != 0:
+                raise LeaseStoreError(f"git fetch: {f.stderr.strip()[-200:] or 'failed'}")
+            have = _store_run(["cat-file", "-e", f"{oid}^{{commit}}"]).returncode == 0
+        if have:
+            break
+    else:
+        raise LeaseStoreError(f"{STORE_REF} kept moving while it was read")
+    blob = _store_run(["cat-file", "blob", f"{oid}:{STORE_FILE}"])
+    try:
+        doc = json.loads(blob.stdout) if blob.returncode == 0 else None
+    except ValueError:
+        doc = None
+    if not _store_wellformed(doc):
+        raise _StoreMalformed(f"{STORE_REF} at {oid[:12]} is malformed; the owner runs "
+                              "`F lease-store reset`", oid)
+    return oid, doc
+
+
+def _store_push(expect: str | None, doc: dict) -> str | None:
+    """Make `doc` the store if the ref still is `expect` (None: it must not
+    exist). The new commit id, or None when another write landed first. The
+    nonce makes every commit new: git answers `up to date`, exit 0, for a
+    push of the ref's own value whatever the expected value. A push that
+    does not report success is decided by the ref itself, read again, not
+    by the wording of git's or the server's refusal: moved, another write
+    landed first (a lost race); our commit, the push landed; unchanged, it
+    failed (exit 5)."""
+    body = json.dumps({**doc, "v": 1, "at": now(), "nonce": os.urandom(8).hex()},
+                      sort_keys=True, separators=(",", ":"))
+    blob = _store_run(["hash-object", "-w", "--stdin"], input=body)
+    tree = (_store_run(["mktree"], input=f"100644 blob {blob.stdout.strip()}\t{STORE_FILE}\n")
+            if blob.returncode == 0 else blob)
+    commit = (_store_run(["commit-tree", "--no-gpg-sign", tree.stdout.strip(), "-m", "factory lease store"])
+              if tree.returncode == 0 else tree)
+    new = commit.stdout.strip()
+    if commit.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", new):
+        raise LeaseStoreError(f"git could not make the store commit: {commit.stderr.strip()[-200:]}")
+    r = _store_run(["push", "--porcelain", "--no-verify", "--recurse-submodules=no", "origin",
+                    f"--force-with-lease={STORE_REF}:{expect or ''}", f"{new}:{STORE_REF}"], net=True)
+    line = next((ln for ln in r.stdout.splitlines() if ln.split("\t")[1:2] == [f"{new}:{STORE_REF}"]), "")
+    if r.returncode == 0 and line[:1] in ("*", "+", " "):
+        return new
+    there = _store_ref()
+    if there == new:
+        return new
+    if there != (expect or None):
+        return None
+    raise LeaseStoreError(f"git push: {(line or r.stderr).strip()[-200:] or 'failed'}")
+
+
+def _store_facts(doc: dict, mine: str | None, t: float) -> str:
+    """What a decision reads in the store, leaving out the job it decides
+    on: each other job's holder, hand-off flag and liveness, and its claim.
+    A renewal changes none of it."""
+    leases = {j: [x.get("session"), x.get("handoff"), _store_live(x, t)]
+              for j, x in doc["leases"].items() if j != mine and isinstance(x, dict)}
+    claims = {j: c for j, c in doc["claims"].items() if j != mine}
+    return json.dumps([leases, claims], sort_keys=True)
+
+
+def store_update(change, *, based_on: tuple | None = None, mine: str | None = None) -> str | None:
+    """Read, change, push: one compare-and-swap on the current repo
+    profile's store. `change(doc)` returns the new document, None when there
+    is nothing to write, or raises _StoreRefused. A lost race reads again
+    and calls `change` again, up to STORE_TRIES times. `based_on`: the (id,
+    document) a decision read; a write that landed after it is accepted
+    only when it changed nothing that decision read about jobs other than
+    `mine` (_StoreMoved otherwise). Returns the store's id afterwards."""
+    t = time.time()
+    cur = based_on if based_on is not None else store_read()
+    for _ in range(STORE_TRIES):
+        oid, doc = cur
+        new = change(json.loads(json.dumps(doc)))
+        if new is None:
+            return oid
+        got = _store_push(oid, new)
+        if got is not None:
+            return got
+        cur = store_read()
+        if based_on is not None and _store_facts(cur[1], mine, t) != _store_facts(based_on[1], mine, t):
+            raise _StoreMoved(f"another write changed {STORE_REF} while this command decided")
+    raise LeaseStoreError(f"{STORE_TRIES} writes to {STORE_REF} lost to other writers")
+
+
+def store_change(change, *, repo: str, based_on: tuple | None = None, mine: str | None = None,
+                 best_effort: bool = False, what: str = "the change") -> bool:
+    """store_update on repo profile `repo`, with the exits the skills know:
+    3 for a refusal, 5 for an unreachable or moved store (run again). A
+    best-effort change (a release) warns instead and returns False: holding
+    longer is the safe side."""
+    try:
+        with repo_ctx(repo):
+            store_update(change, based_on=based_on, mine=mine)
+        return True
+    except (_StoreRefused, _StoreMoved, LeaseStoreError) as e:
+        if best_effort:
+            print(f"factory: lease store: {e}; {what} is left as it is", file=sys.stderr)
+            return False
+        if isinstance(e, _StoreRefused):
+            die(str(e), 3)
+        if isinstance(e, _StoreMoved):
+            die(f"{e}; run the command again", 5)
+        die(f"lease store unreachable ({e}); run again later", 5)
+    return False
+
+
+def _store_take(d: dict, st: str, lease: dict, acquire: bool) -> None:
+    """take_lease with the store on: write this session's lease to the store
+    (compare-and-swap), or exit 3 when the store holds another session's
+    live lease that is not a hand-off this call may take. A lease this
+    session wrote to the store under STORE_RENEW_S ago is renewed in Linear
+    only: nobody may take a store lease that far from its expiry."""
+    t = now()
+    mark = (d.get("lease") or {}).get("store") if st == "mine" else None
+    if isinstance(mark, dict) and 0 <= t - _num(mark.get("at")) < STORE_RENEW_S and _num(mark.get("expires")) > t:
+        lease["store"] = mark
+        _STORE_HELD.add(d["id"])
+        return
+    expires = t + LEASE_STALE
+
+    def change(doc: dict) -> dict:
+        cur = doc["leases"].get(d["id"])
+        # A hand-off from this Mac is taken by the job's own session
+        # (handed), or by the session that handed it over when that hand-off
+        # never reached Linear (mine).
+        if _store_live(cur, t) and not _store_mine(cur) and not (
+                st in ("handed", "mine") and _store_handed_here(cur, d["id"])):
+            raise _StoreRefused(
+                f"job {d['id']} is leased by another session in the lease store (it lapses in "
+                f"{int(_num(cur.get('expires')) - t)}s). Do not drive it.")
+        doc["leases"][d["id"]] = {"session": _store_who(lease["session"]),
+                                  "since": _num(lease["since"]) or t, "beat": t, "expires": expires}
+        return doc
+
+    repo = job_repo(d)
+    based = _STORE_SNAP.get(repo) if acquire and par_mode()[0] == "on" else None
+    store_change(change, repo=repo, based_on=based, mine=d["id"], what="the lease")
+    lease["store"] = {"at": t, "expires": expires}
+    _STORE_HELD.add(d["id"])
+    if st != "mine":
+        _STORE_PENDING[d["id"]] = repo   # until its Linear save lands
+
+
+def store_release(d: dict, *, force: bool = False, best_effort: bool = True) -> None:
+    """Drop the job's store lease when it is this session's, a hand-off from
+    this Mac, or lapsed (any lease when `force`: the owner's F release).
+    Another session's live lease is kept: best effort, nothing to do; else
+    exit 3."""
+    job, t = d["id"], now()
+
+    def change(doc: dict) -> dict | None:
+        cur = doc["leases"].get(job)
+        if cur is None:
+            return None
+        if not (force or _store_mine(cur) or _store_handed_here(cur, job) or not _store_live(cur, t)):
+            if best_effort:
+                return None
+            raise _StoreRefused(f"the lease of {job} belongs to another live session (lease store)")
+        del doc["leases"][job]
+        return doc
+
+    store_change(change, repo=job_repo(d), best_effort=best_effort, what=f"the lease of {job}")
+    _STORE_HELD.discard(job)
+    _STORE_PENDING.pop(job, None)
+
+
+def store_release_pending() -> None:
+    """run(), as the process ends: drop from the store each lease this
+    process took whose Linear save never landed (exit 3, 4 or 5 after the
+    take, or a crash), best effort. Left there, it would hold the job until
+    it lapses, with Linear showing no lease."""
+    for job, repo in sorted(_STORE_PENDING.items()):
+        if lease_store_on():
+            print(f"factory: lease store: the lease of {job} never reached Linear; dropping it",
+                  file=sys.stderr)
+            try:
+                store_release({"id": job, "repo": repo})
+            except Exception as e:   # the exit code already given stays
+                print(f"factory: lease store: {job} kept ({type(e).__name__}: {e})", file=sys.stderr)
+    _STORE_PENDING.clear()
+
+
+def store_claim(d: dict, *, shadow: bool = False) -> None:
+    """F files: write the job's claim (its files' claim keys) to the store
+    before Linear, as a compare-and-swap on the store the claim decision
+    read (all_jobs(store=True)). No-op with the store off. `shadow` (mode
+    shadow, which decides nothing and never exits in F files): any store,
+    best effort."""
+    if not lease_store_on():
+        return
+    f = d.get("files") if isinstance(d.get("files"), dict) else {}
+    entry = {**{k: f[k] for k in STORE_CLAIM_KEYS if k in f}, "claimed_at": _num(f.get("claimed_at")) or now()}
+
+    def change(doc: dict) -> dict:
+        doc["claims"][d["id"]] = entry
+        return doc
+
+    repo = job_repo(d)
+    store_change(change, repo=repo, based_on=None if shadow else _STORE_SNAP.get(repo), mine=d["id"],
+                 best_effort=shadow, what="the claim")
+
+
+def store_unclaim(d: dict) -> None:
+    """Drop the job's claim from the store (a park at F files), best effort:
+    a claim kept longer only holds more."""
+    if not lease_store_on():
+        return
+
+    def change(doc: dict) -> dict | None:
+        if d["id"] not in doc["claims"]:
+            return None
+        del doc["claims"][d["id"]]
+        return doc
+
+    store_change(change, repo=job_repo(d), best_effort=True, what=f"the claim of {d['id']}")
+
+
+def store_overlay(jobs: list[dict]) -> list[dict]:
+    """all_jobs(store=True), for a decision (admission, F files): read the
+    store of each repo profile with an active job, or the current one, and
+    lay it over the Linear copy. An active job with no live lease in
+    Linear takes the store's live lease (a take whose Linear write has not
+    landed); a newer store claim replaces the Linear one. Another session's
+    live store lease on a job Linear shows not active (F wake before its
+    save) counts as running (`store_running`), and one on a job Linear does
+    not know yet (F init before its save) adds a stand-in job, in no phase,
+    homed on no Mac, that only counts as running. The id read is kept in
+    _STORE_SNAP: the decision's write expects it. Never saved."""
+    names = {job_repo(j) for j in jobs if j.get("phase") in ACTIVE} | {REPO_NAME}
+    t = time.time()
+    for name in sorted(names):
+        with repo_ctx(name):
+            if not REPO.is_dir():
+                continue
+            snap = store_read()
+        _STORE_SNAP[name] = snap
+        mine = {d["id"]: d for d in jobs if job_repo(d) == name}
+        for d in mine.values():
+            if d.get("phase") in ACTIVE:
+                _store_overlay_one(d, snap[1], t)
+        for job, sl in sorted(snap[1]["leases"].items()):
+            if not _store_live(sl, t) or _store_mine(sl):
+                continue
+            d = mine.get(job)
+            if d is None:
+                jobs.append({"id": job, "repo": name, "phase": None, "home": "", "store_running": True})
+            elif d.get("phase") not in ACTIVE:
+                d["store_running"] = True
+    return jobs
+
+
+def _store_overlay_one(d: dict, doc: dict, t: float) -> None:
+    # The caller's own store lease is left out: its take goes through
+    # take_lease, which finds it in the store (a Linear write that failed
+    # after the store write must not turn the job into one it cannot take).
+    sl = doc["leases"].get(d.get("id"))
+    lin = d.get("lease") if isinstance(d.get("lease"), dict) else {}
+    if (_store_live(sl, t) and not _store_mine(sl)
+            and (not lin.get("session") or t >= lease_expiry(d))):
+        here = _store_handed_here(sl, d["id"])
+        holder = "handoff" if here else f"store:{sl.get('session') or 'handoff'}"
+        d["lease"] = {"session": holder, "host": host() if here else "another session (lease store)",
+                      "since": _num(sl.get("since")), "beat": _num(sl.get("beat")),
+                      "expires": _num(sl.get("expires")),
+                      **({"handoff": True} if here else {})}
+    sc = doc["claims"].get(d.get("id"))
+    f = d.get("files") if isinstance(d.get("files"), dict) else {}
+    if isinstance(sc, dict) and _num(sc.get("claimed_at")) > _num(f.get("claimed_at")):
+        d["files"] = {**f, **{k: sc[k] for k in STORE_CLAIM_KEYS if k in sc}}
+
+
+def gc_store(jobs: list[dict], since: float, apply: bool, acts: list[str]) -> None:
+    """F gc: drop the store entries no job needs, one write per repo: a
+    lapsed lease; the lease of a job that Linear shows not active or does
+    not know, written over 10 minutes before this gc read Linear (`since`:
+    F wake and F init write the store before Linear); a claim of a finished
+    job; and a claim of a job Linear does not know, written over 10 minutes
+    before."""
+    if not lease_store_on():
+        return
+    for name in profile_names():
+        by = {d["id"]: d for d in jobs if job_repo(d) == name}
+
+        def stale(doc: dict, t: float) -> tuple[list, list]:
+            leases = [j for j, x in doc["leases"].items()
+                      if not _store_live(x, t) or ((j not in by or by[j].get("phase") not in ACTIVE)
+                                                   and _num(x.get("beat")) < since - 600)]
+            claims = [j for j, c in doc["claims"].items()
+                      if (j in by and by[j].get("phase") in DONE)
+                      or (j not in by and isinstance(c, dict) and _num(c.get("claimed_at")) < since - 600)]
+            return leases, claims
+
+        try:
+            with repo_ctx(name):
+                if not REPO.is_dir():
+                    continue
+                _, doc = store_read()
+        except LeaseStoreError as e:
+            acts.append(f"keep the lease store of {name}: {e}")
+            continue
+        leases, claims = stale(doc, time.time())
+        if not leases and not claims:
+            continue
+        acts.append(f"prune the lease store of {name}: leases {', '.join(leases) or '-'}; "
+                    f"claims {', '.join(claims) or '-'}")
+        if apply:
+            def change(doc: dict) -> dict | None:
+                ls, cs = stale(doc, time.time())
+                if not ls and not cs:
+                    return None
+                for j in ls:
+                    del doc["leases"][j]
+                for j in cs:
+                    del doc["claims"][j]
+                return doc
+            store_change(change, repo=name, best_effort=True, what="the prune")
+
+
+LEASE_STORE_USAGE = "usage: lease-store [off | on | reset]"
+
+
+def cmd_lease_store(argv: list[str]) -> None:
+    """Print whether this Mac uses the lease store, or (the owner, at their
+    own terminal) turn it on or off. `on` first writes the store of every
+    repo profile checked out on this Mac once (creating it), so a Mac that
+    cannot read it or push to it is refused (exit 5) before it depends on
+    it. The setting is per Mac; off, the helper behaves as before GOO-883.
+    `reset` (the owner) replaces a malformed store with an empty one, a
+    compare-and-swap on the malformed commit; a well-formed store is kept.
+    Linear still holds every lease and claim, so nothing is freed by it."""
+    if argv and argv not in (["on"], ["off"], ["reset"]):
+        die(LEASE_STORE_USAGE)
+    path = FACTORY / "lease-store"
+    if argv == ["reset"]:
+        if not is_owner():
+            die("only the owner resets the lease store, from their own terminal", 1)
+        done = {"reset": [], "kept": []}
+        for name in profile_names():
+            with repo_ctx(name):
+                if not REPO.is_dir():
+                    continue
+                try:
+                    store_read()
+                    done["kept"].append(name)
+                    continue
+                except _StoreMalformed as e:
+                    bad = e.oid
+                except LeaseStoreError as e:
+                    die(f"lease store of {name} unreachable ({e}); run again later", 5)
+                try:
+                    got = _store_push(bad, {"v": 1, "leases": {}, "claims": {}})
+                except LeaseStoreError as e:
+                    die(f"lease store of {name} unreachable ({e}); run again later", 5)
+            if got is None:
+                die(f"the lease store of {name} changed while it was reset; run the command again", 5)
+            done["reset"].append(name)
+        print(json.dumps({"lease_store_reset": done["reset"], "kept": done["kept"], "ref": STORE_REF}))
+        return
+    if argv:
+        if not is_owner():
+            die("only the owner turns the lease store on or off, from their own terminal", 1)
+        probed = []
+        if argv == ["on"]:
+            for name in profile_names():
+                with repo_ctx(name):
+                    if not REPO.is_dir():
+                        continue
+                store_change(lambda doc: doc, repo=name, what="the probe")
+                probed.append(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(argv[0] + "\n")
+        tmp.replace(path)
+        print(json.dumps({"lease_store": argv[0], "ref": STORE_REF,
+                          **({"probed": probed} if argv == ["on"] else {})}))
+        return
+    print(json.dumps({"lease_store": "on" if lease_store_on() else "off", "ref": STORE_REF,
+                      "host": host()}))
+
+
 def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
     """Claim or refresh this session's lease. Exit 3 when another live session
     holds it, or when the job lives on another Mac: one job, one driver.
@@ -3063,8 +3676,11 @@ def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
     if st == "stale":
         print(f"factory: taking over the stale lease on {d['id']}", file=sys.stderr)
     since = (d.get("lease") or {}).get("since") if st == "mine" else None
-    d["lease"] = {"session": sid, "host": host(), "since": since or now(), "beat": now(),
-                  "expires": now() + LEASE_STALE}
+    lease = {"session": sid, "host": host(), "since": since or now(), "beat": now(),
+             "expires": now() + LEASE_STALE}
+    if lease_store_on():
+        _store_take(d, st, lease, acquire)   # GOO-883: exit 3 or 5 before anything changes
+    d["lease"] = lease
     d.setdefault("home", host())
     note_session(d, sid)
 
@@ -3137,7 +3753,7 @@ def cmd_claim(job: str) -> None:
             if d.get("phase") not in ACTIVE:
                 die(f"job is {d.get('phase')}; only active jobs take a lease", 1)
             if lease_state(d) in ("free", "stale"):
-                ok, why = admit(d, all_jobs(), False, slots, session_id())
+                ok, why = admit(d, all_jobs(store=True), False, slots, session_id())
                 if not ok:
                     die(f"no room to drive {job} now: {why}", 3)
                 timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
@@ -3169,6 +3785,22 @@ def cmd_handoff(job: str) -> None:
     t = now()
     d["lease"] = {"session": "handoff", "host": host(), "since": t, "beat": t,
                   "expires": t + HANDOFF_TTL, "handoff": True}
+    if lease_store_on():
+        # GOO-883: the store's lease becomes the hand-off too, over this
+        # session's own, or over this Mac's hand-off of the job when an
+        # earlier F handoff wrote the store and not Linear (exit 3 when the
+        # store holds another live one).
+        def change(doc: dict) -> dict:
+            cur = doc["leases"].get(job)
+            if _store_live(cur, t) and not _store_mine(cur) and not _store_handed_here(cur, job):
+                raise _StoreRefused(f"job {job}: the lease store holds another session's lease; "
+                                    "nothing handed over")
+            doc["leases"][job] = {"session": None, "since": t, "beat": t,
+                                  "expires": t + HANDOFF_TTL, "handoff": _store_token(job)}
+            return doc
+        store_change(change, repo=job_repo(d), mine=job, what="the hand-off")
+        d["lease"]["store"] = {"at": t, "expires": t + HANDOFF_TTL}
+        _STORE_HELD.discard(job)
     save(d)
     print(json.dumps({"id": job, "lease": "handoff", "expires_in_s": HANDOFF_TTL}))
 
@@ -3183,6 +3815,8 @@ def cmd_release(job: str) -> None:
         # file activity may still keep the lease live. The owner may clear it.
         die(f"the lease belongs to a session on {d.get('home')}, where the job lives: "
             "release it there", 3)
+    if lease_store_on():
+        store_release(d, force=not session_id(), best_effort=False)   # GOO-883
     d["lease"] = None
     save(d)
     print(json.dumps({"id": job, "lease": "free"}))
@@ -3295,7 +3929,7 @@ def _active_on(k: int) -> None:
     _, slots, _ = par_mode()
     sid = session_id()
     with par_lock():
-        jobs = all_jobs()
+        jobs = all_jobs(store=True)
         rows, elsewhere = [], []
         for d in jobs:
             if d.get("phase") not in ACTIVE:
@@ -3469,7 +4103,7 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     """The body of F init after its arguments. `on_slots` is None outside
     mode on (today's order and refusal); in mode on it is the slots, the
     caller holds parallel.lock and has fetched."""
-    jobs = all_jobs()
+    jobs = all_jobs(store=on_slots is not None)
     busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()]
     if on_slots is not None:
         ok, why = admit(None, jobs, True, on_slots, session_id())
@@ -4979,7 +5613,7 @@ def _files_on(d: dict) -> None:
         take_lease(d)
         if d.get("phase") != "spec":
             die(f"job is {d.get('phase')}: F files runs in the spec stage", 2)
-        jobs = all_jobs()
+        jobs = all_jobs(store=True)
         cache: dict = {}
         listed = _dedupe(res["predicted"] + res["implied"])
         mine = {**_claim(listed, "claim", wt=d.get("worktree")), "exclusive": res["exclusive"] is True, "id": job,
@@ -5010,6 +5644,7 @@ def _files_on(d: dict) -> None:
                 d["overlaps"] = (rows + add)[-PAR_OVERLAPS_MAX:]
             d["files"] = f
             par_fit(d)
+            store_claim(d)     # GOO-883: the compare-and-swap, before Linear
             save(d)
             par_log("claim", job=job, problems=0, n=len(res["predicted"]), written=True)
             print(json.dumps({"mode": "on", **res, "claimed_at": f["claimed_at"], "relations": rels}))
@@ -5021,6 +5656,7 @@ def _files_on(d: dict) -> None:
         d["waiting_since"] = now()
         par_fit(d)
         save(d)
+        store_unclaim(d)       # GOO-883: a parked job holds no spec claim
     r = hard[0]
     par_log("wait", job=job, on=r["job"], why=r["kind"], paths=r["paths"][:5])
     print(json.dumps({"mode": "on", **res, "relations": rels,
@@ -5147,7 +5783,7 @@ def cmd_wake(job: str) -> None:
         if mode != "off":
             d = load(job)
             _wake_check(d)
-        jobs = all_jobs()
+        jobs = all_jobs(store=mode == "on")
         if mode == "on":
             # Wait/wake polish: never wake into the same park. A holder that
             # still relates hard (escalated, active, an unmerged PR) keeps
@@ -5163,6 +5799,9 @@ def cmd_wake(job: str) -> None:
             ok, why = not busy, (f"{busy[0]['id']} is active on this Mac" if busy else "")
         if not ok:
             die(f"no room to drive {job} now: {why}", 3)
+        # The lease before the worktree is touched: with the lease store on,
+        # a refused take (exit 3 or 5) changes nothing here either.
+        take_lease(d, acquire=True)
         timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
         ensure_worktree(d)
         wt = job_worktree(d)
@@ -5183,7 +5822,6 @@ def cmd_wake(job: str) -> None:
         d["phase"], d["round"] = "spec", 0
         for k in ("waits_on", "waiting_since", "verify_pin", "verify_reproducible"):
             d.pop(k, None)
-        take_lease(d, acquire=True)
         if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job for o in jobs):
             d["port"] = allocate_port(job)
         save(d)
@@ -5208,7 +5846,10 @@ def is_running(d: dict, t: float | None = None) -> bool:
     """An active job that a session drives (plan step 5). Homed here: its
     lease has a holder and has not lapsed (lease_expiry). Homed on another
     Mac: its lease is live or lapsed for under PAR_STALE_HOLDER_H, or the
-    job was written (updated_at) within that time."""
+    job was written (updated_at) within that time. A job the lease store
+    shows held by another session (store_overlay) runs, whatever its phase."""
+    if d.get("store_running"):
+        return True
     if d.get("phase") not in ACTIVE:
         return False
     t = time.time() if t is None else t
@@ -6295,7 +6936,7 @@ def _files_claim_locked(job: str, res: dict, claim: bool) -> tuple:
     claim when `claim`. (jobs, relations, prev, as-if, claimed_at)."""
     d = load(job)
     take_lease(d)
-    jobs = all_jobs()
+    jobs = all_jobs(store=True)
     cache: dict = {}
     listed = _dedupe(res["predicted"] + res["implied"])
     mine = {**_claim(listed, "claim", wt=d.get("worktree")), "exclusive": res["exclusive"] is True, "id": job,
@@ -6321,6 +6962,7 @@ def _files_claim_locked(job: str, res: dict, claim: bool) -> tuple:
                  claimed_at=claimed_at)
         d["files"] = f
         par_fit(d)
+        store_claim(d, shadow=True)   # GOO-883: before Linear, best effort
     save(d)                # the lease, taken as by any helper call
     return jobs, rels, prev, asif, claimed_at
 
@@ -16840,6 +17482,7 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
 
 
 def cmd_gc(apply: bool) -> None:
+    since = time.time()
     jobs = all_jobs()
     ids = [d["id"] for d in jobs]
     acts: list[str] = []
@@ -16864,6 +17507,7 @@ def cmd_gc(apply: bool) -> None:
                     shutil.rmtree(v, ignore_errors=True)
     with gc_git_soft():
         gc_worktrees(jobs, by_id, apply, acts)
+    gc_store(jobs, since, apply, acts)   # GOO-883
     next_is("continue" if acts else "none")
     print(("GC applied" if apply else "GC dry run (pass --apply)") + f": {len(acts)} action(s)")
     for a in acts:
@@ -20268,6 +20912,7 @@ def dispatch(a: list) -> None:
     elif c == "session" and not rest: print(json.dumps({"session": session_id()}))
     elif c == "host" and not rest: print(host())
     elif c == "profile": cmd_profile(rest)
+    elif c == "lease-store": cmd_lease_store(rest)
     elif c == "show" and rest: cmd_show(rest[0])
     elif c == "adopt" and rest: cmd_adopt(rest[0])
     elif c == "migrate": cmd_migrate(rest)
@@ -20361,6 +21006,8 @@ def run() -> None:
               "read it as a refusal)", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         sys.exit(6)
+    finally:
+        store_release_pending()   # GOO-883: a take whose Linear save never landed
 
 
 if __name__ == "__main__":
