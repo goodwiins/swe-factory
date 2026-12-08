@@ -163,7 +163,8 @@ class App:
             data = res.get("data") if res and res.get("status") == "answer" else None
             if isinstance(data, dict):
                 c = data.get(str(r["pr"]), {"state": "unavailable"})
-                # A copy: the cached answer stays as GitHub gave it.
+                # A copy of the summary and of each check: add_failures writes
+                # `failure` on the checks, and the cached answer stays as GitHub gave it.
                 r["checks"] = {**c, "checks": [dict(x) for x in c.get("checks", [])]} if "checks" in c else c
         self.add_failures(want)
         return {s: _command(res) for s, res in got.items()}

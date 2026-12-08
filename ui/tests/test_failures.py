@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from conftest import PR_OPEN, Factory, start
-from factory_ui import config, runner
+from factory_ui import config, runner, server
 from factory_ui.readers import checks as checks_reader
 from factory_ui.readers import failures
 
@@ -387,3 +387,21 @@ def test_only_failing_actions_checks_get_a_failure(factory: Factory) -> None:
         assert [(s, sorted(j)) for s, j in ff.asked] == [(NOUS, ["11", "12"])]
         # The cached rollup is not changed: a second read starts clean.
         assert [x for x in answer["data"]["42"]["checks"] if "failure" in x] == []
+
+        detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+        by_name = {x["name"]: x for x in detail["row"]["checks"]["checks"]}
+        assert by_name["plugin (3.12)"]["failure"] == {"step": None, "messages": [BILLING], "not_started": True}
+
+
+def test_rows_sharing_a_job_both_get_its_failure_from_one_read(factory: Factory) -> None:
+    ff = FakeFailures({"11": {"step": "Build", "messages": [], "not_started": False}})
+    app = server.App(factory.root, checks=FakeChecks({}, ff))
+
+    def row() -> dict:
+        check = {"name": "plugin", "workflow": "plugin", "state": "fail", "url": JOB_URL.format(11)}
+        return {"pr": 42, "repo_url": f"https://github.com/{NOUS}", "checks": {"state": "fail", "checks": [check]}}
+
+    rows = [row(), row()]
+    app.add_failures(rows)
+    assert [r["checks"]["checks"][0]["failure"] for r in rows] == [ff.answers["11"]] * 2
+    assert len(ff.asked) == 1
