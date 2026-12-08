@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -94,10 +95,12 @@ def test_summary_marks_a_job_that_never_started() -> None:
     assert failures.summary(["boom"], None) == {"step": None, "messages": ["boom"], "not_started": False}
 
 
-@pytest.mark.parametrize("slug", ["o", "o/r/x", "../r", "o/r;ls", "-o/r"])
+@pytest.mark.parametrize("slug", ["o", "o/r/x", "../r", "o/r;ls", "-o/r", None])
 def test_api_argv_refuses_odd_slugs(slug: str) -> None:
     with pytest.raises(ValueError):
         runner.gh_api_argv("gh", slug, "job", "1")
+    with pytest.raises(ValueError):
+        runner.gh_argv("gh", slug)
 
 
 @pytest.mark.parametrize("job", ["", "1a", "-1", "1/2", "9" * 21])
@@ -156,3 +159,30 @@ def test_run_failure_with_both_reads_failing_is_an_error(tmp_path: Path) -> None
     assert s == {"error": "HTTP 403: Forbidden"}
     s = runner.run_failure(str(tmp_path / "missing-gh"), NOUS, "1", 10)
     assert s["error"].startswith("could not start gh")
+
+
+def _fake_script(tmp_path: Path, body: str) -> str:
+    """A gh that records its argv, then runs `body`."""
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/sh\n" f'printf "%s\\n" "$*" >> "{tmp_path}/argv"\n' + body + "\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    return str(gh)
+
+
+def test_run_failure_stops_after_the_first_timeout(tmp_path: Path) -> None:
+    gh = _fake_script(tmp_path, "sleep 5")
+    start = time.monotonic()
+    s = runner.run_failure(gh, NOUS, "1", 0.5)
+    assert time.monotonic() - start < 3
+    assert s == {"error": "no answer within 0.5 s"}
+    assert len((tmp_path / "argv").read_text().splitlines()) == 1
+
+
+def test_run_failure_reports_an_oversize_answer(tmp_path: Path) -> None:
+    gh = _fake_script(tmp_path, "head -c 1100000 /dev/zero | tr '\\0' 'a'")
+    assert runner.run_failure(gh, NOUS, "1", 10) == {"error": "output larger than 1 MB"}
+
+
+def test_run_failure_keeps_the_annotations_when_the_job_read_is_not_json(tmp_path: Path) -> None:
+    gh = _fake_api(tmp_path, json.dumps(ANNOTATIONS), "not json")
+    assert runner.run_failure(gh, NOUS, "1", 10) == {"step": None, "messages": [BILLING], "not_started": False}

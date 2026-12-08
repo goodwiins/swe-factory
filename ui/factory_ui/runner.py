@@ -218,7 +218,7 @@ def _gh_env() -> dict[str, str]:
 
 def gh_argv(gh: str, slug: str) -> tuple[str, ...]:
     """The fixed read of one repo's open PRs and their checks."""
-    if not profiles.SLUG.fullmatch(slug):
+    if not isinstance(slug, str) or not profiles.SLUG.fullmatch(slug):
         raise ValueError(f"repo refused: {slug!r}")
     return (
         gh, "pr", "list", "--repo", slug, "--state", "open", "--limit", str(checks.PR_LIMIT),
@@ -234,12 +234,13 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
     out, text = _spawn(argv, env, timeout, "gh")
     if out["status"] == "timeout" or out["exit"] is None or out["error"]:
         return out
+    if text is None:
+        # Checked before the exit: the drain stops an oversize child.
+        out["error"] = "output larger than 1 MB"
+        return out
     if out["exit"] != 0:
         first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
         out["error"] = first[:200]
-        return out
-    if text is None:
-        out["error"] = "output larger than 1 MB"
         return out
     try:
         out["data"] = checks.summarize(loads(text))
@@ -259,7 +260,7 @@ _API_PATHS = {
 
 def gh_api_argv(gh: str, slug: str, kind: str, job: str) -> tuple[str, ...]:
     """One of the two fixed reads of a failed Actions job."""
-    if not profiles.SLUG.fullmatch(slug):
+    if not isinstance(slug, str) or not profiles.SLUG.fullmatch(slug):
         raise ValueError(f"repo refused: {slug!r}")
     if not isinstance(job, str) or not _JOB_ID.fullmatch(job):
         raise ValueError(f"job id refused: {job!r}")
@@ -268,26 +269,30 @@ def gh_api_argv(gh: str, slug: str, kind: str, job: str) -> tuple[str, ...]:
     return (gh, "api", _API_PATHS[kind].format(slug=slug, job=job))
 
 
-def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None]:
-    """(parsed answer, None) or (None, error)."""
+def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None, bool]:
+    """(parsed answer, None, False) or (None, error, whether it timed out)."""
     out, text = _spawn(argv, _gh_env(), timeout, "gh")
     if out["error"]:
-        return None, out["error"]
-    if out["exit"] != 0:
-        return None, (out["stderr"].strip().splitlines() or ["gh failed"])[0][:200]
+        return None, out["error"], out["status"] == "timeout"
     if text is None:
-        return None, "output larger than 1 MB"
+        # Checked before the exit: the drain stops an oversize child.
+        return None, "output larger than 1 MB", False
+    if out["exit"] != 0:
+        return None, (out["stderr"].strip().splitlines() or ["gh failed"])[0][:200], False
     try:
-        return loads(text), None
+        return loads(text), None, False
     except ValueError as e:
-        return None, str(e)[:200]
+        return None, str(e)[:200], False
 
 
 def run_failure(gh: str, slug: str, job: str, timeout: float) -> dict[str, Any]:
     """Why job `job` of `slug` failed (readers.failures.summary), or
-    {"error"} when neither read gave an answer."""
-    ann, ann_err = _gh_json(gh_api_argv(gh, slug, "annotations", job), timeout)
-    data, job_err = _gh_json(gh_api_argv(gh, slug, "job", job), timeout)
+    {"error"} when neither read gave an answer. A timeout on the first read
+    skips the second, so a job costs at most one timeout."""
+    ann, ann_err, timed_out = _gh_json(gh_api_argv(gh, slug, "annotations", job), timeout)
+    if timed_out:
+        return {"error": ann_err}
+    data, job_err, _ = _gh_json(gh_api_argv(gh, slug, "job", job), timeout)
     messages: list[str] | None = None
     if ann_err is None:
         try:
