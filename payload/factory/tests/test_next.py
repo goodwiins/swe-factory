@@ -151,9 +151,11 @@ def test_evidence_names_merge_hold_refresh_ci_and_the_retries(jobs, monkeypatch,
     monkeypatch.setattr(F, "gh", gh_answer(None, code=1))
     code, out, err = run(monkeypatch, capsys, "evidence", "7")
     assert code == 2 and "gh pr view failed" in err and out == 'NEXT: {"next": "retry_next_tick"}\n'
+    # Linear down: the merge loop holds this PR (a named set may hold PRs
+    # that need no Linear), never stops its tick.
     F.STORE.offline = True
     code, out, _ = run(monkeypatch, capsys, "--read-only", "evidence", "7")
-    assert code == 4 and out == 'NEXT: {"next": "stop_tick"}\n'
+    assert code == 4 and out == 'NEXT: {"next": "retry_next_tick"}\n'
 
 
 # ----------------------------------------------------------- ci-refresh --
@@ -180,6 +182,10 @@ def refresh_job(jobs, monkeypatch, newest_at):
 def test_ci_refresh_names_hold_and_retry_now(jobs, monkeypatch, capsys):
     code, out, _ = run(monkeypatch, capsys, "ci-refresh", "99")
     assert code == 1 and out.startswith("CI-REFRESH: REFUSED no factory job") and next_of(out) == "hold"
+    # A usage error is the caller's to fix, never a retry.
+    for argv in (["ci-refresh", "x7"], ["ci-refresh"], ["ci-refresh", "7", "8"]):
+        code, out, err = run(monkeypatch, capsys, *argv)
+        assert code == 2 and "usage" in err and out == 'NEXT: {"next": "fix_input"}\n', argv
     refresh_job(jobs, monkeypatch, newest_at=time.time())
     code, out, _ = run(monkeypatch, capsys, "ci-refresh", "7")
     assert code == 1 and out.startswith("CI-REFRESH: WAIT") and next_of(out) == "hold"
@@ -189,6 +195,9 @@ def test_ci_refresh_close_unread_is_retry_now(jobs, monkeypatch, capsys):
     refresh_job(jobs, monkeypatch, newest_at=None)
     code, out, _ = run(monkeypatch, capsys, "ci-refresh", "7")
     assert code == 2 and out.startswith("CI-REFRESH: FAILED") and next_of(out) == "retry_now"
+    F.STORE.offline = True
+    code, out, _ = run(monkeypatch, capsys, "ci-refresh", "7")
+    assert code == 4 and out == 'NEXT: {"next": "retry_next_tick"}\n'
 
 
 # ---------------------------------------- JSON answers: active, who, ... --
@@ -209,6 +218,9 @@ def test_active_who_carry_next_in_their_json(jobs, monkeypatch, capsys):
     assert code == 0 and json.loads(out)["state"] == "other" and next_of(out) == "hold"
     code, out, _ = run(monkeypatch, capsys, "--read-only", "who", "nope")
     assert code == 2 and next_of(out) == "fix_input"
+    F.STORE.offline = True
+    code, out, _ = run(monkeypatch, capsys, "--read-only", "who", "a")
+    assert code == 4 and out == 'NEXT: {"next": "retry_next_tick"}\n'
 
 
 def test_claimable_and_init_carry_next(jobs, monkeypatch, capsys):
@@ -275,14 +287,48 @@ def test_push_refusals_name_fix_input_or_escalate(jobs, monkeypatch, capsys, pro
     assert code == 1 and out.startswith("PUSH: REFUSED\n") and next_of(out) == want
 
 
-def test_push_hold_is_report_and_linear_down_is_retry_now(jobs, monkeypatch, capsys):
+def test_push_hold_escalates_and_linear_down_is_retry_now(jobs, monkeypatch, capsys):
+    """A job on hold escalates DEFECT, as the skill said before GOO-884: an
+    approved job's hold shows in no `F waiting` line, and an escalation
+    puts it in front of the owner."""
     push_job(jobs, monkeypatch, [])
     F.STORE.docs["j"]["hold"] = "owner: wait"
     code, out, _ = run(monkeypatch, capsys, "push", "j")
-    assert code == 1 and next_of(out) == "report"
+    assert code == 1 and next_of(out) == "escalate"
     F.STORE.offline = True
     code, out, _ = run(monkeypatch, capsys, "push", "j")
     assert code == 4 and next_of(out) == "retry_now"
+
+
+@pytest.mark.parametrize("stderr, want", [
+    # The lease: someone moved the branch since the factory read it.
+    (" ! [rejected]        eeeeeee -> factory/j (stale info)\nerror: failed to push some refs to 'origin'",
+     "escalate"),
+    # A rule or hook on GitHub: running it again changes nothing.
+    (" ! [remote rejected] eeeeeee -> factory/j (protected branch hook declined)\nerror: failed to push",
+     "escalate"),
+    # Nothing got through: run it again next tick.
+    ("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com",
+     "retry_next_tick"),
+    ("git push timed out after 120s", "retry_next_tick"),
+])
+def test_push_failure_names_escalate_or_retry_next_tick(jobs, monkeypatch, capsys, stderr, want):
+    push_job(jobs, monkeypatch, [])
+    monkeypatch.setattr(F, "remote_head", lambda d: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
+    monkeypatch.setattr(F, "_git_run", lambda args, cwd, **k: subprocess.CompletedProcess(args, 1, "", stderr))
+    code, out, err = run(monkeypatch, capsys, "push", "j")
+    assert code == 2 and "push failed" in err and out == f'NEXT: {{"next": "{want}"}}\n'
+    assert F.STORE.docs["j"]["phase"] == "approve" and not F.STORE.docs["j"].get("pushed_head")
+
+
+def test_push_branch_moved_during_preflight_escalates(jobs, monkeypatch, capsys):
+    push_job(jobs, monkeypatch, [])
+    heads = iter([H, "f" * 40])
+    monkeypatch.setattr(F, "remote_head", lambda d: next(heads))
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
+    code, out, err = run(monkeypatch, capsys, "push", "j")
+    assert code == 2 and "changed during preflight" in err and out == 'NEXT: {"next": "escalate"}\n'
 
 
 def test_push_preflight_names_fix_input_only_for_pr_body(jobs, tmp_path, monkeypatch, capsys):
@@ -347,6 +393,10 @@ ROLLUPS = {
     "context-pending": [context("ci/circleci: factory-payload-linux", "PENDING"), check_run("linux", workflow="")],
     "context-failed": [context("ci/circleci: factory-payload-linux", "ERROR"), check_run("linux", workflow="")],
     "context-green": [context("ci/circleci: factory-payload-linux", "SUCCESS"), check_run("linux", workflow="")],
+    "cancelled-stale": [check_run("Lint Backend"), check_run("Unit Tests", conclusion="CANCELLED"),
+                        check_run("E2E", conclusion="STALE")],
+    "startup-action": [check_run("Lint Backend"), check_run("Unit Tests", conclusion="STARTUP_FAILURE"),
+                       check_run("Deploy", conclusion="ACTION_REQUIRED", workflow="Deploy")],
     "none": [],
 }
 
@@ -370,12 +420,15 @@ def checks_pr(monkeypatch, rollup, head="fix/x", repo="goodwiins/NOUS-Research-A
     ("context-pending", 1, "PENDING", "hold", [], ["ci/circleci: factory-payload-linux"]),
     ("context-failed", 1, "FAILED", "report", ["ci/circleci: factory-payload-linux"], []),
     ("context-green", 0, "GREEN", "continue", [], []),
+    ("cancelled-stale", 1, "PENDING", "hold", [], ["Unit Tests (cancelled)", "E2E (stale)"]),
+    ("startup-action", 1, "FAILED", "report", ["Unit Tests", "Deploy"], []),
     ("none", 1, "NONE", "hold", [], []),
 ])
 def test_checks_judges_status_not_conclusion(jobs, monkeypatch, capsys, case, code, state, want, failed,
                                              pending):
     """A run is judged by .status, a status context by .state; SKIPPED and
-    NEUTRAL are green. No factory job here: Linear is never read."""
+    NEUTRAL are green; CANCELLED and STALE read pending (nothing for the
+    branch to fix). No factory job here: Linear is never read."""
     checks_pr(monkeypatch, ROLLUPS[case])
     F.STORE.offline = True
     got, out, _ = run(monkeypatch, capsys, "checks", "7")
@@ -436,6 +489,13 @@ def test_checks_without_a_refresh_counts_the_old_release_gate(jobs, monkeypatch,
     checks_pr(monkeypatch, [check_run("Release Gate", conclusion="FAILURE", run=RUN_OLD)], head="factory/j")
     code, out, _ = run(monkeypatch, capsys, "checks", "7")
     assert code == 1 and "- failed: Release Gate" in out and next_of(out) == "rework"
+    # A cancelled or stale run never sends the job back: it holds.
+    checks_pr(monkeypatch, [check_run("Unit Tests", conclusion="CANCELLED", run=RUN_OLD),
+                            check_run("E2E", conclusion="STALE", run=RUN_OLD)], head="factory/j")
+    code, out, _ = run(monkeypatch, capsys, "checks", "7")
+    assert code == 1 and out.startswith("CHECKS: PENDING ") and next_of(out) == "hold"
+    assert "- pending: Unit Tests (cancelled)" in out and "- failed:" not in out
+    checks_pr(monkeypatch, [check_run("Release Gate", conclusion="FAILURE", run=RUN_OLD)], head="factory/j")
     F.STORE.docs["j"]["phase"] = "escalated"     # not pr-open: the loops report it
     code, out, _ = run(monkeypatch, capsys, "checks", "7")
     assert code == 1 and next_of(out) == "report"
@@ -463,8 +523,8 @@ def test_checks_errors_and_repo(jobs, monkeypatch, capsys):
     monkeypatch.setattr(F, "gh", gh_answer(None, code=1))
     code, out, err = run(monkeypatch, capsys, "checks", "7")
     assert code == 5 and "could not read PR #7" in err and next_of(out) == "retry_next_tick"
-    # A factory PR with Linear down: its job cannot be read.
+    # A factory PR with Linear down: its job cannot be read; hold this PR.
     checks_pr(monkeypatch, ROLLUPS["green"], head="factory/j")
     F.STORE.offline = True
     code, out, _ = run(monkeypatch, capsys, "checks", "7")
-    assert code == 4 and next_of(out) == "stop_tick"
+    assert code == 4 and next_of(out) == "retry_next_tick"

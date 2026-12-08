@@ -274,7 +274,8 @@ Commands:
                                   the PR's checks: CHECKS: GREEN, PENDING,
                                   FAILED or NONE (none reported yet), the
                                   counts and the failing and pending names. A
-                                  run is judged by .status, a status context
+                                  run is judged by .status (a cancelled or
+                                  stale one reads pending), a status context
                                   by .state; a factory PR skips the checks of
                                   the run F ci-refresh cancelled. Exit 0
                                   green, 1 otherwise; `next` says what to do
@@ -841,7 +842,8 @@ def die(msg: str, code: int = 2) -> None:
 NEXT_ACTIONS = {
     "continue": "done, or nothing here stops you: go on with the next step of your flow",
     "none": "nothing to do: go on as your flow does when nothing waits",
-    "merge": "merge the PR now, at the head the output names",
+    "merge": "merge the PR at the head the output names, once the loop's own gates (green "
+             "checks, ready, mergeStateStatus CLEAN) pass",
     "hold": "leave this PR or job as it is and look again next tick; report a new reason once",
     "refresh_ci": "run F ci-refresh <pr> for this PR, once",
     "rework": "the factory PR needs a fix from the factory: the review loop sends it back "
@@ -851,10 +853,10 @@ NEXT_ACTIONS = {
                  "wrong: fix it as the message says, then run the command again, once",
     "retry_now": "run the same command again now, once; a second retry_now in a row is "
                  "reported, and the item waits for the next tick",
-    "retry_next_tick": "GitHub, git or a lock did not answer and nothing changed: run the same "
-                       "command again next tick",
-    "stop_tick": "stop this tick or pass now (Linear is unreachable, or no job may start now): "
-                 "nothing more on any item; the next tick starts over",
+    "retry_next_tick": "GitHub, Linear, git or a lock did not answer and nothing changed: hold "
+                       "this item and run the same command again next tick",
+    "stop_tick": "stop this pass now (the factory loop lost Linear, or no job may start now): "
+                 "nothing more on any item; the next pass starts over",
     "report": "stop acting on this item and report the message to the human: it does not "
               "clear by itself",
 }
@@ -862,20 +864,23 @@ NEXT_ACTIONS = {
 # from its exit code's names its own: next_is() before a text answer or an
 # exit, with_next() in a JSON answer.
 NEXT_PLAN = {
-    "evidence": {0: "merge", 1: "hold"},
-    "ci-refresh": {0: "hold", 1: "hold", 2: "retry_now"},
-    "checks": {0: "continue", 1: "hold"},
+    # The PR loops' commands: a Linear outage holds the PR (4), as a merge
+    # loop's named set may hold PRs that need no Linear at all.
+    "evidence": {0: "merge", 1: "hold", 4: "retry_next_tick"},
+    "ci-refresh": {0: "hold", 1: "hold", 4: "retry_next_tick"},
+    "checks": {0: "continue", 1: "hold", 4: "retry_next_tick"},
+    "who": {0: "continue", 4: "retry_next_tick"},
+    # The factory loop's: a Linear outage stops the pass (4, NEXT_BY_EXIT).
     "claimable": {0: "continue"},
     "init": {0: "continue", 1: "stop_tick", 5: "stop_tick"},
     "active": {0: "continue", 1: "none", 3: "hold"},
-    "who": {0: "continue"},
     "push": {0: "continue", 1: "escalate", 2: "report", 4: "retry_now", 5: "retry_now"},
     "reopen": {0: "continue", 1: "report"},
     "gc": {0: "continue"},
 }
 # Any covered command: 2 a usage error or malformed input, 3 another session
-# holds the job, 4 Linear unreachable, 5 GitHub, git or a lock did not
-# answer. Any other unplanned exit is reported.
+# holds the job, 4 Linear unreachable (the factory loop stops its pass), 5
+# GitHub, git or a lock did not answer. Any other unplanned exit is reported.
 NEXT_BY_EXIT = {2: "fix_input", 3: "hold", 4: "stop_tick", 5: "retry_next_tick"}
 _NEXT: dict = {"action": None, "sent": False}
 # `python -OO` strips docstrings: __doc__ is None then.
@@ -14346,7 +14351,9 @@ def cmd_push(job: str) -> None:
     if d.get("phase") not in ("approve", "pushed"):
         die(f"job is {d.get('phase')}; only an approved job is pushed", 1)
     if d.get("hold"):
-        next_is("report")
+        # GOO-884: escalate, as the skill said: an approved job's hold shows
+        # in no `F waiting` line, and an escalation puts it before the owner.
+        next_is("escalate")
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
     take_lease(d)
     branch = d["branch"]
@@ -14386,6 +14393,7 @@ def cmd_push(job: str) -> None:
         die("job changed during preflight; run the command again", 5)
     if remote == current:
         if remote_head(d) != current:
+            next_is("escalate")   # someone else moved the PR branch (GOO-884)
             die("the remote branch changed during preflight")
         # An earlier run pushed this approved head and then failed to record
         # it (Linear, a concurrent write, a cut call): record it now.
@@ -14399,6 +14407,12 @@ def cmd_push(job: str) -> None:
                         f"--force-with-lease={destination}:{remote or ''}",
                         "origin", f"{current}:{destination}"], REPO)
         if res.returncode != 0:
+            # GOO-884: GitHub refused the ref (the lease: someone moved the
+            # branch; or a rule or hook): escalate, as for a moved branch
+            # above. Anything else did not get through (the network, a
+            # timeout, git.lock), and nothing changed: run it again next tick.
+            refused = re.search(r"\[(?:remote )?rejected\]|stale info", res.stderr or "")
+            next_is("escalate" if refused else "retry_next_tick")
             die("push failed: " + res.stderr.strip())
     d["pushed_head"] = current
     d["phase"] = "pushed"
@@ -17425,6 +17439,7 @@ def _ci_reopen(d: dict, pr: str, closed: bool = False) -> None:
     else 2 (nothing is cleared)."""
     ok, why = _ci_try_reopen(d, pr, closed)
     if not ok:
+        next_is("retry_now")
         print(f"CI-REFRESH: FAILED PR #{pr} is closed and the reopen failed ({why}); "
               f"run F ci-refresh {pr} again now")
         sys.exit(2)
@@ -17588,6 +17603,7 @@ def cmd_ci_refresh(pr: str) -> None:
         # Closed or not, nobody knows: keep the state (gc's closedAt test and
         # the next call sort it out) and never reopen a PR that may be open.
         ci_log("refresh", job=d["id"], pr=pr, result="close-unknown", why=(err or "")[:200])
+        next_is("retry_now")
         print(f"CI-REFRESH: FAILED PR #{pr}: the close was sent and its result could not be read ({err}); "
               f"run F ci-refresh {pr} again now")
         sys.exit(2)
@@ -17599,6 +17615,7 @@ def cmd_ci_refresh(pr: str) -> None:
             d.pop("ci_refresh", None)
         save(d)
         ci_log("refresh", job=d["id"], pr=pr, result="close-failed", why=(err or info.get("state") or "")[:200])
+        next_is("retry_now")
         print(f"CI-REFRESH: FAILED the close of PR #{pr} did not take; nothing changed")
         sys.exit(2)
     # Step 5 review 3, minor 1: no save between the close and the reopen
@@ -17741,11 +17758,13 @@ def cmd_evidence(pr: str) -> None:
 # GOO-884: F checks reads a PR's statusCheckRollup, so the loops stop
 # parsing `gh pr checks`. A check run is judged by `.status`: one that is
 # not COMPLETED is pending (its conclusion is empty while it runs). A
-# COMPLETED run is green only with one of CHECKS_GREEN; any other
-# conclusion (FAILURE, TIMED_OUT, CANCELLED, STARTUP_FAILURE, ...) failed.
-# A status context is judged by its `.state`.
+# COMPLETED run is green with one of CHECKS_GREEN and failed with one of
+# CHECKS_FAILED. Any other conclusion (CANCELLED, STALE: nothing for the
+# branch to fix) reads pending, its name marked with it, so a loop holds the
+# PR and never sends it back for it. A status context is judged by `.state`.
 CHECKS_USAGE = "usage: checks <pr-number> [--repo NAME] [--json]"
 CHECKS_GREEN = ("SUCCESS", "SKIPPED", "NEUTRAL")
+CHECKS_FAILED = ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")
 CHECKS_CONTEXT_FAILED = ("FAILURE", "ERROR")
 # The name statusCheckRollup gives NOUS's CI_WORKFLOW (`workflowName`). F
 # ci-refresh cancels its run in progress; that run's checks (its Release Gate
@@ -17762,7 +17781,8 @@ def check_state(c: dict) -> str:
         return "green" if st == "SUCCESS" else "failed" if st in CHECKS_CONTEXT_FAILED else "pending"
     if str(c.get("status") or "").upper() != "COMPLETED":
         return "pending"
-    return "green" if str(c.get("conclusion") or "").upper() in CHECKS_GREEN else "failed"
+    concl = str(c.get("conclusion") or "").upper()
+    return "green" if concl in CHECKS_GREEN else "failed" if concl in CHECKS_FAILED else "pending"
 
 
 def checks_summary(rollup, refresh_run: int | None) -> dict:
@@ -17783,7 +17803,11 @@ def checks_summary(rollup, refresh_run: int | None) -> dict:
                 out["skipped"].append(name)
                 continue
             newer = True
-        out[check_state(c)].append(name)
+        st = check_state(c)
+        concl = str(c.get("conclusion") or "").lower()
+        if st == "pending" and concl and "state" not in c:
+            name = f"{name} ({concl})"   # a completed run that did not finish its job
+        out[st].append(name)
     if out["skipped"] and not newer:
         out["pending"].append(f"{CI_REFRESH_WORKFLOW_NAME} (the run after F ci-refresh has not started)")
     out["state"] = ("FAILED" if out["failed"] else "PENDING" if out["pending"]
