@@ -172,6 +172,9 @@ source	repo_path	action	reason
 ~/.claude/settings.json	settings/factory-hooks.json	hooks	factory hook entries and statusLine only; home path written as $HOME
 ~/.claude/skills/nous-merge-loop/SKILL.md	skills/nous-merge-loop/SKILL.md	scrub	doc; 4x /Users/<name> -> ~ (lines 85,143,159,165)
 ~/claude-shared/skills/swe-factory/SKILL.md	skills/swe-factory/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
+~/claude-shared/skills/swe-factory/job.md	skills/swe-factory/job.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
+~/claude-shared/skills/swe-factory/loop.md	skills/swe-factory/loop.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
+~/claude-shared/skills/swe-factory/reference.md	skills/swe-factory/reference.md	scrub	doc; split out of SKILL.md (GOO-881), installed beside it in the same skill folder; clean
 ~/claude-shared/skills/swe-review/SKILL.md	skills/swe-review/SKILL.md	scrub	doc; realpath in ~/claude-shared (separate private repo): snapshot copy, canonical stays there; clean
 ~/.claude/factory/**/__pycache__/	-	exclude	bytecode caches
 ~/.claude/factory/agents-backup-2026-11-23/	-	exclude	backup
