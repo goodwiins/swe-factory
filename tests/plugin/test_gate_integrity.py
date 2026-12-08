@@ -91,6 +91,7 @@ def test_gh_guard_refuses_helper_calls_once_the_installed_helper_changed(tmp_pat
     ("installed-lib-changed", True), ("lock-missing", True), ("lock-garbled", True),
     ("installed-old-release", False), ("nothing-installed", False),
     ("nothing-installed-plugin-gate", True),
+    ("installed-part-changed", True), ("installed-part-missing", False), ("plugin-part", True),
 ])
 def test_gate_states(tmp_path, change, refused):
     old = b"# the release before\n"
@@ -104,6 +105,14 @@ def test_gate_states(tmp_path, change, refused):
         (home / ".claude/factory/lib/gate_integrity.py").unlink()
     elif change == "installed-lib-changed":
         (home / ".claude/factory/lib/gate_integrity.py").write_text("def binding(*a): ...\n")
+    elif change == "installed-part-changed":
+        # GOO-882: a part of the helper is the helper's own code.
+        (home / ".claude" / G.HELPER_PARTS[0]).write_text("def save(*a): ...\n")
+    elif change == "installed-part-missing":
+        # New in this release, like gate_integrity.py.
+        (home / ".claude" / G.HELPER_PARTS[0]).unlink()
+    elif change == "plugin-part":
+        (root / "payload" / G.HELPER_PARTS[0]).write_text("def save(*a): ...\n")
     elif change == "lock-missing":
         (root / "payload.lock.json").unlink()
     elif change == "lock-garbled":
@@ -118,6 +127,15 @@ def test_gate_states(tmp_path, change, refused):
     why = run_guard(root / "payload/factory/bin/gh-guard", home, bash(HELPER_CALLS[0]))
     assert bool(why) == refused, why
     assert (G.gate_problems(home, root) == []) == (not refused)
+
+
+def test_every_part_of_the_helper_is_a_gate():
+    """GOO-882: the helper runs lib/helper/*.py as its own code, so each is
+    a gate like bin/factory, allowed to be missing only as a new file."""
+    shipped = sorted("factory/lib/helper/" + p.name
+                     for p in (REPO / "payload/factory/lib/helper").glob("*.py"))
+    assert shipped and sorted(G.HELPER_PARTS) == shipped
+    assert set(shipped) <= set(G.GATES) and set(shipped) <= set(G.INSTALLED_MAY_BE_MISSING)
 
 
 def test_a_symlinked_or_hard_linked_gate_is_not_the_lock_s(tmp_path):

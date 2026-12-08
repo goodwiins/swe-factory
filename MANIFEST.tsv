@@ -27,6 +27,7 @@ source	repo_path	action	reason
 ~/.claude/factory/bin/statusline-tap	factory/bin/statusline-tap	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/factory_verify_plugin.py	factory/lib/factory_verify_plugin.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/gate_integrity.py	factory/lib/gate_integrity.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/helper/store.py	factory/lib/helper/store.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/_verify.ts	factory/lib/verify-templates/_verify.ts	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/playwright.verify.config.ts	factory/lib/verify-templates/playwright.verify.config.ts	copy	code; clean (no home paths, emails, secrets)
@@ -158,6 +159,7 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/test_budget_limits.py	factory/tests/test_budget_limits.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/test_factory.py	factory/tests/test_factory.py	redact	code; redact: the real Claude Code session id used as scan-test input (lines 197-198) becomes the synthetic session_01ABCDEFGHIJKLMNOPQRSTUV; lin_api_SECRETVALUE123 placeholder; example emails only
 ~/.claude/factory/tests/test_guard.py	factory/tests/test_guard.py	copy	code; clean or synthetic test values only
+~/.claude/factory/tests/test_helper_parts.py	factory/tests/test_helper_parts.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/test_hooks.py	factory/tests/test_hooks.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/test_verify_lib.py	factory/tests/test_verify_lib.py	copy	code; clean or synthetic test values only
 ~/.claude/factory/tests/test_verify_min.py	factory/tests/test_verify_min.py	copy	code; clean or synthetic test values only

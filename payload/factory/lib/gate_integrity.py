@@ -8,11 +8,12 @@ This module raises the bar and makes tampering visible. It does not make
 tampering impossible: see "Limits".
 
 1. Gate files. GATES are the helper (bin/factory, where `F push` and
-   `F evidence` live), the hook gates and this module. When the plugin's
-   gh-guard runs a Bash call that may run the helper or a gate script,
-   guard() checks each gate, as installed under ~/.claude/factory and as
-   shipped in the plugin, against payload.lock.json in the plugin folder
-   that holds this file. The plugin's copy must hold the lock's sha256. The
+   `F evidence` live, and its parts in lib/helper/), the hook gates and
+   this module. When the plugin's gh-guard runs a Bash call that may run
+   the helper or a gate script, guard() checks each gate, as installed
+   under ~/.claude/factory and as shipped in the plugin, against
+   payload.lock.json in the plugin folder that holds this file. The
+   plugin's copy must hold the lock's sha256. The
    installed copy must hold it too, or a hash the lock's history lists (an
    older release that stays installed while a job runs), or one a newer
    release beside this one in the plugin cache ships, with that release's
@@ -69,14 +70,17 @@ import sys
 import time
 from pathlib import Path
 
+# GOO-882: the helper's parts, which bin/factory runs as its own code.
+HELPER_PARTS = ("factory/lib/helper/store.py",)
 # Relative to ~/.claude, and to payload/ in the plugin.
 GATES = ("factory/bin/factory", "factory/bin/gh-guard", "factory/bin/linear-guard",
          "factory/bin/factory-edit-check", "factory/bin/factory-related-tests",
-         "factory/bin/factory-owner-chat", "factory/lib/gate_integrity.py")
+         "factory/bin/factory-owner-chat", "factory/lib/gate_integrity.py", *HELPER_PARTS)
 # The hooks load the plugin's own copy of this module; the installed one is
 # only the helper's. It is new in this release: while an upgrade waits for a
-# running job, it is not installed yet. Present, it must match.
-INSTALLED_MAY_BE_MISSING = ("factory/lib/gate_integrity.py",)
+# running job, it is not installed yet. Present, it must match. So are the
+# helper's parts (GOO-882): the helper installed before them needs none.
+INSTALLED_MAY_BE_MISSING = ("factory/lib/gate_integrity.py", *HELPER_PARTS)
 # A gate or lock larger than this is not hashed (the check must stay fast:
 # the hook's timeout lets the call run). The helper is about 1 MB.
 MAX_BYTES = 8 << 20

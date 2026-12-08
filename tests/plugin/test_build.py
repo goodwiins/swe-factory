@@ -383,3 +383,32 @@ def test_old_helper_backups_are_set_aside() -> None:
              "gh-guard.pre-linear", "gh-guard.pre-review")
     assert lock["set_aside"] == sorted(f".claude/factory/bin/{n}" for n in names)
     assert not set(lock["set_aside"]) & (set(lock["retired"]) | {e["dst"] for e in lock["files"]})
+
+
+def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: Path) -> None:
+    """GOO-882: bin/factory runs its parts from lib/helper/ beside bin/. Every
+    part the helper names ships 0644 at that place, and the helper a sync
+    installs into an empty home runs from there."""
+    import re
+
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    modes = {e["dst"]: e["mode"] for e in lock["files"]}
+    helper = (REPO / "payload" / "factory" / "bin" / "factory").read_text()
+    names = re.search(r"^HELPER_PARTS = \(([^)]*)\)", helper, re.M).group(1)
+    parts = re.findall(r'"([a-z_]+)"', names)
+    folder = REPO / "payload" / "factory" / "lib" / "helper"
+    assert parts and sorted(parts) == sorted(p.stem for p in folder.glob("*.py"))
+    assert sorted(d for d in modes if d.startswith(".claude/factory/lib/helper/")) == sorted(
+        f".claude/factory/lib/helper/{p}.py" for p in parts)
+    assert all(modes[f".claude/factory/lib/helper/{p}.py"] == 0o644 for p in parts)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
+    res = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--session-start"],
+                         capture_output=True, text=True, env=env, timeout=120, stdin=subprocess.DEVNULL)
+    assert res.returncode == 0, res.stderr
+    run = subprocess.run([sys.executable, "-I", str(home / ".claude" / "factory" / "bin" / "factory"),
+                          "constants"], capture_output=True, text=True, timeout=120,
+                         env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
+                         cwd=str(home), stdin=subprocess.DEVNULL)
+    assert run.returncode == 0 and '"job_ports"' in run.stdout, run.stderr[-2000:]
