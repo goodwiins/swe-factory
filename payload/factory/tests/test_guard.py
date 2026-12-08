@@ -1678,6 +1678,54 @@ def test_git_env_prefix_reads_allowed(g, cmd):
 
 
 @pytest.mark.parametrize("cmd", [
+    "env -C /wt git push origin HEAD:fix/q",
+    "env --chdir=/wt git push origin HEAD:fix/q",
+    "env -C/wt FOO=1 git push",
+    "env -i -C /wt git push origin HEAD:fix/q",
+    "sudo -D /wt git push origin HEAD:fix/q",
+    "find /wt/x -execdir git push origin HEAD:fix/q \\;",
+    "uv run --directory /wt git push origin HEAD:fix/q",
+    "uv run --project=/wt git push origin HEAD:fix/q",
+    "tmux new-session -d -c /wt 'gh pr create --title t --body b'",
+    "env -C /wt gh pr comment --body hi",
+    "env -C /wt bash -c 'gh pr comment --body hi'",
+    "env -C /wt python3 -c \"import os; os.system('git push origin HEAD:fix/q')\"",
+    "GIT_DIR=/repo/.git/worktrees/wt gh pr comment --body hi",
+    "GIT_WORK_TREE=/wt gh pr comment 2316 --body hi",
+    "env GIT_COMMON_DIR=/x gh pr edit 2316 --body hi",
+    "export GIT_DIR=/wt/.git; gh pr comment --body hi",
+])
+def test_runner_folders_are_read(g, cmd):
+    """PR #58 review, P1: a runner that runs its command in another folder
+    (env -C, sudo -D, find -execdir, uv --directory, tmux -c) was checked in
+    the call's folder; GIT_DIR and the like point gh at another branch."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("env -C /fix git push origin fix/x", "/wt"),
+    ("env -C /fix gh pr comment --body hi", "/wt"),
+    ("env -C /fix gh pr comment 2316 --body hi", "/repo"),
+    ("uv run --directory /tmp/x pytest -q", "/fix"),
+    ("find . -name '*.py' -execdir ruff check {} +", "/fix"),
+    ("tmux new-session -d -c /repo 'npm run dev'", "/fix"),
+    ("GIT_DIR=/x/.git gh pr view 2316", "/fix"),
+    ("env -u X git -C /wt log -1", "/fix"),
+])
+def test_runner_folders_allowed(g, cmd, cwd):
+    assert not blocked(cmd, cwd), G.verdict(cmd, cwd)
+
+
+@pytest.mark.parametrize("piece", ["env -C x ", "sudo -D x env -C y ", "tmux -c ",
+                                   "find x -execdir ", "uv run --directory "])
+def test_runner_folders_time_is_linear(g, piece):
+    cmd = "echo " + piece * (65536 // len(piece))
+    start = time.monotonic()
+    G.verdict(cmd, "/repo")
+    assert time.monotonic() - start < 1.0
+
+
+@pytest.mark.parametrize("cmd", [
     "git config remote.origin.push HEAD:factory/j && git push origin",
     "git config push.default upstream; git push",
     "git config remote.origin.pushurl https://github.com/o/r && git push origin fix/x",

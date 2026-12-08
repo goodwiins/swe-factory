@@ -1106,7 +1106,7 @@ def gh_sub(group: str, args: list[str]) -> tuple[str | None, list[str], Reason |
 
 # GOO-872 (finding 7): gh's environment variables that change which repository
 # or host a call reaches, or which aliases it has.
-GH_ENV = ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR")
+GH_ENV = ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
 
 
 def gh_env(prefix: list[str], env: dict) -> dict:
@@ -1164,6 +1164,10 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
         if other:
             return deny(f"gh {args[0]} with {other} set: the guard looks PRs up on "
                         "github.com with gh's default config", GENERIC_HINT)
+        other = next((k for k in GH_ENV if k.startswith("GIT_") and k in ghenv), None)
+        if other:  # PR #58 review: gh reads the branch and remotes through git
+            return deny(f"gh {args[0]} with {other} set: gh reads the branch and the "
+                        "repository from another folder than the guard", GENERIC_HINT)
         if state.get("repo") and repo is None and not flag_values(args, GH_GLOBAL_VALUE):
             return deny(f"gh {args[0]} after the same call changes the repository gh "
                         "resolves (git remote, git config, gh repo set-default); name it "
@@ -1264,6 +1268,48 @@ def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None) -> s
     if Path(dest).is_absolute():
         return dest
     return str(Path(cur) / dest) if cur else None
+
+
+# PR #58 review: runners that run their command in another folder. env and
+# sudo name it (-C, -D); tmux -c, uv --directory/--project and find
+# -execdir/-okdir are read as a folder the guard cannot tell.
+DIR_OPTS = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
+DIR_UNKNOWN = {"tmux": {"-c"}, "uv": {"--directory", "--project"},
+               "uvx": {"--directory", "--project"}, "find": {"-execdir", "-okdir"}}
+
+
+def segment_dir(argv: list[str], names: list[str], cur: str | None) -> str | None:
+    """The folder this segment's command runs in: cur, unless a runner
+    moves it (`env -C DIR`, `sudo -D DIR`: that folder; tmux -c, uv
+    --directory or --project, find -execdir: None, a folder the guard
+    cannot tell)."""
+    here, unknown, k, moves = cur, set(), 0, 0  # one pass over the words
+    while k < len(argv):
+        n = names[k]
+        if argv[k] in unknown or argv[k].split("=", 1)[0] in unknown:
+            return None
+        unknown |= DIR_UNKNOWN.get(n, set())
+        k += 1
+        if n not in DIR_OPTS:
+            continue
+        opts = DIR_OPTS[n]
+        while k < len(argv):  # the runner's own options, up to its command
+            a = argv[k]
+            if a in unknown or a.split("=", 1)[0] in unknown or moves > 4:
+                return None  # past a few moves (each joins paths) the guard cannot tell
+            if a in opts:
+                here = chdir(here, argv[k + 1]) if k + 1 < len(argv) else None
+                k, moves = k + 2, moves + 1
+            elif a.split("=", 1)[0] in opts or (a[:2] in opts and len(a) > 2):
+                here = chdir(here, a.split("=", 1)[1] if a.startswith("--") else a[2:])
+                k, moves = k + 1, moves + 1
+            elif a in RUNNERS[n]:
+                k += 2
+            elif a.startswith("-") or (n == "env" and ASSIGN.match(a)):
+                k += 1
+            else:
+                break
+    return here
 
 
 def command_word(argv: list[str]) -> int:
@@ -3679,24 +3725,25 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         names = [Path(a).name for a in argv]
         joined = " ".join(argv)
         http_seen, interp = False, None
+        here = segment_dir(argv, names, cur)  # PR #58 review: env -C DIR, find -execdir, ...
         for k, a in enumerate(argv):
             n = names[k]
             if n in SHELLS:
                 b, dot = shell_c_body(argv, k)
                 if b is not None:
-                    why = verdict(argv[b], cur or "", depth + 1, dotglob or dot)
+                    why = verdict(argv[b], here or "", depth + 1, dotglob or dot)
                     if why:
                         return why
                     body = expand_vars(argv[b], env)  # GOO-872: bash -c "$C"
                     if body is not None:
-                        why = reread(body, cur, depth, dotglob or dot)
+                        why = reread(body, here, depth, dotglob or dot)
                         if why:
                             return why
             elif INTERPRETERS.match(n):
                 interp = n  # GOO-872 (finding 6): every option after it is read below
             elif interp and a.startswith("-"):
                 for code in code_texts(argv, k, interp):
-                    why = code_verdict(code, interp, cur)
+                    why = code_verdict(code, interp, here)
                     if why:
                         return why
             elif n in STRING_FLAGS:  # GOO-872 (finding 6): env -S CMD, su -c CMD, ...
@@ -3705,7 +3752,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 if n == "env" and vals:  # the -S words, then the command env runs
                     texts = [" ".join([*texts, *(shlex.quote(w) for w in argv[vals[-1][1]:])])]
                 for text in texts:
-                    why = reread(text, cur, depth, dotglob)
+                    why = reread(text, here, depth, dotglob)
                     if why:
                         return why
             elif n in AWKS:
@@ -3748,10 +3795,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if word in BLANK_RUNNERS:  # GOO-872 (finding 6): tmux new-session -d 'CMD', ...
             for a in argv[c + 1:]:
                 if re.search(r"\s", a):
-                    why = reread(a, cur, depth, dotglob)
+                    why = reread(a, here, depth, dotglob)
                     if why:
                         return why
-        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, cur, depth, dotglob)
+        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob)
         if why:
             return why
         m = next((i for i, n in enumerate(names) if n == "mcpl"), None)
@@ -3770,10 +3817,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             g, gargs = c, argv[c + 1:]  # G=git; $G push ...
         if g is not None:
             for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
-                why = reread(text, cur, depth, dotglob)
+                why = reread(text, here, depth, dotglob)
                 if why:
                     return why
-            why = git_verdict(gargs, cur, branches, git_state,
+            why = git_verdict(gargs, here, branches, git_state,
                               any(n in PIPED for n in names[:g]), runs=g == c,
                               envvars=git_env(argv[:g], env))
             if why:
@@ -3781,7 +3828,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         g = next((i for i, n in enumerate(names) if n == "gh"), None)
         if g is not None:
             piped = any(n in PIPED for n in names[:g])
-            why = gh_verdict(argv[g + 1:], cur, prs, branches, piped, runs=g == c,
+            why = gh_verdict(argv[g + 1:], here, prs, branches, piped, runs=g == c,
                              state=git_state, ghenv=gh_env(argv[:g], env))
             if why:
                 return why

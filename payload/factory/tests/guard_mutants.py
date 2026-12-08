@@ -161,8 +161,8 @@ def mutants() -> list[dict]:
     add("shellc-dashdash-not-end", "shell-c", [('        if a in ("--", "-"):\n            j += 1\n            break',
                                                 '        if a == "-":\n            j += 1\n            break')])
     add("shellc-body-dot-not-passed", "shell-c",
-        [("verdict(argv[b], cur or \"\", depth + 1, dotglob or dot)",
-          "verdict(argv[b], cur or \"\", depth + 1, dotglob)")])
+        [("verdict(argv[b], here or \"\", depth + 1, dotglob or dot)",
+          "verdict(argv[b], here or \"\", depth + 1, dotglob)")])
     add("shellc-no-inherit", "shell-c",
         [("    dotglob = dotglob or bool(DOTGLOB.search(whole))\n",
           "    dotglob = bool(DOTGLOB.search(whole))\n")])
@@ -223,8 +223,8 @@ def mutants() -> list[dict]:
          "        why = verdict(inner, cwd, depth + 1)"),
         ("inherit-eval-off", 'why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)',
          'why = verdict(" ".join(argv[1:]), cur or "", depth + 1)'),
-        ("inherit-c-body-outer-off", 'why = verdict(argv[b], cur or "", depth + 1, dotglob or dot)',
-         'why = verdict(argv[b], cur or "", depth + 1, dot)'),
+        ("inherit-c-body-outer-off", 'why = verdict(argv[b], here or "", depth + 1, dotglob or dot)',
+         'why = verdict(argv[b], here or "", depth + 1, dot)'),
         ("inherit-ssh-off", 'why = verdict(rcmd, "", depth + 1, dotglob)',
          'why = verdict(rcmd, "", depth + 1)'),
     ]:
@@ -312,7 +312,7 @@ def mutants() -> list[dict]:
         ("git-dashed-off", "push",
          'if n.startswith("git-") and n[4:] in GIT_BUILTINS), None)', "if False), None)"),
         ("stdin-off", "runner",
-         "        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, cur, depth, dotglob)",
+         "        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob)",
          "        why = None"),
         ("stdin-herestring-unread", "runner", "        return reread(stdin_word, cur, depth, dotglob)",
          "        return None"),
@@ -358,6 +358,17 @@ def mutants() -> list[dict]:
         ("segments-quoted-ops-off", "lex", "    command = mark_quoted(command, QUOTED_OP)\n", ""),
         ("chat-quoted-ops-off", "lex", "CHAT_MARKS = {**QUOTED_OP, **QUOTED_GLOB}",
          "CHAT_MARKS = dict(QUOTED_GLOB)"),
+        ("segment-dir-off", "dir", "        here = segment_dir(argv, names, cur)",
+         "        here = cur"),
+        ("segment-dir-unknown-off", "dir", "        unknown |= DIR_UNKNOWN.get(n, set())", ""),
+        ("segment-dir-moves-uncapped", "dir",
+         'if a in unknown or a.split("=", 1)[0] in unknown or moves > 4:',
+         'if a in unknown or a.split("=", 1)[0] in unknown:'),
+        ("segment-dir-named-off", "dir", "        if n not in DIR_OPTS:\n            continue",
+         "        if True:\n            continue"),
+        ("gh-git-env-off", "dir",
+         '        other = next((k for k in GH_ENV if k.startswith("GIT_") and k in ghenv), None)',
+         "        other = None"),
     ]:
         add(mid, group, [(old, new)], tests=("test_guard.py", "test_owner_chat.py"))
     return ms
