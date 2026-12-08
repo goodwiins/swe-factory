@@ -1395,8 +1395,8 @@ def guard(tmp_path, monkeypatch):
     ("gh pr review 2352 --approve", False),
     ("gh pr review -a 2352", False),
     ("gh pr view 2352 --json state", False),
-    ("gh pr merge 2352 --squash", False),
-    ("gh pr ready 2352", False),
+    ("gh pr merge 2352 --squash", True),   # GOO-872: F merge only
+    ("gh pr ready 2352", True),            # GOO-872: F ready only
     ("gh api repos/o/r/pulls/2352", False),
     ("echo gh pr edit 2352", False),
     ("git status", False),
@@ -2268,7 +2268,7 @@ def test_adopted_job_keeps_its_decision(jobs, tmp_path, monkeypatch):
     ("gh pr close 2352", False),
     ("gh api repos/o/r/issues/2352/comments -fbody=x", True),
     ("gh pr merge 2352 --squash --subject x", True),
-    ("gh pr merge 2352 --squash --match-head-commit abc", False),
+    ("gh pr merge 2352 --squash --match-head-commit abc", True),   # GOO-872: F merge only
     ("gh api graphql -f query='mutation { addComment(input:{subjectId:\"x\"}) { x } }'", True),
     ("gh api graphql -f query='query { viewer { login } }'", False),
     ("gh pr comment $(gh pr list -q .[0].number) -b x", True),

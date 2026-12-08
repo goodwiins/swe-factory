@@ -7,17 +7,21 @@ out of it, and on 2026-11-23 a session edited factory PR bodies with raw
 `gh pr edit` and published a session link. So this hook denies every raw gh
 call that writes text to a factory PR or a `factory/` branch: `gh pr create`,
 `gh pr comment`, `gh pr edit|review` with a title or body, `gh pr
-close|reopen --comment`, `gh pr merge` with a subject or body, `gh issue
-comment|edit|close|reopen` with text on a factory PR's number. `gh api` is
-deny-by-default for writes to pulls, issues, git refs, contents and merges:
-only no-text endpoints (update-branch, labels, reviewers, assignees, a merge
-without commit text) and writes to readable non-factory PRs pass. Every
-GraphQL mutation and every GraphQL query read from a file or stdin is denied.
-A PR number the local job files do not know is resolved with `gh pr view`; a
-failed lookup denies. Labels, reviewers, approvals, `update-branch` and plain
-merges pass, as does every other gh call and every non-factory PR.
+close|reopen --comment`, `gh issue comment|edit|close|reopen` with text on a
+factory PR's number. GOO-872 (finding 1): agents never merge and PRs are
+drafts, so `gh pr merge` (plain, --auto, --admin) and `gh pr ready` of a
+factory PR, or of a PR the guard cannot classify, are denied too: the
+helper's `F merge` / `F ready` check `F evidence` on the PR's head first.
+`gh api` is deny-by-default for writes to pulls, issues, git refs, contents
+and merges: only no-text endpoints (update-branch, labels, reviewers,
+assignees) and writes to readable non-factory PRs pass (the REST merge of a
+factory PR does not). Every GraphQL mutation and every GraphQL query read
+from a file or stdin is denied. A PR number the local job files do not know
+is resolved with `gh pr view`; a failed lookup denies. Labels, reviewers,
+approvals and `update-branch` pass, as does every other gh call and every
+non-factory PR (its merges included).
 
-A text write (edit, review, close, reopen, merge, comment) on a factory or
+A text write (edit, review, close, reopen, comment) on a factory or
 unknown PR is also denied when any argument is unreadable (`$VAR`, `$(...)`,
 braces): the hook cannot tell whether it carries text. GOO-872: so is a word
 that decides what runs: gh's command group (as the command word), the
@@ -124,7 +128,6 @@ VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--tit
 REVIEW_VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file"}
 TEXT_FLAGS = {"-t", "--title", "-b", "--body", "-F", "--body-file"}
 COMMENT_FLAGS = {"-c", "--comment"}
-MERGE_TEXT_FLAGS = {"-b", "--body", "-F", "--body-file", "-t", "--subject"}
 INLINE_BODY_FLAGS = {"-b", "--body", "-c", "--comment"}
 GH_GLOBAL_VALUE = {"-R", "--repo"}
 GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse", "release",
@@ -145,11 +148,11 @@ LEADING = {"(", "{", "!", "do", "then", "else", "elif", "if", "while", "until", 
 OPERATOR_CHARS = ";&|()<>\n"
 # A PR's text, comments, reviews: no-text endpoints a loop may write, and the
 # field names each one takes.
+# GOO-872 (finding 1): not `merge`: a factory PR is merged only by F merge.
 SAFE_API = {"update-branch": {"expected_head_sha"},
             "requested_reviewers": {"reviewers", "team_reviewers"},
             "labels": {"labels"},
-            "assignees": {"assignees"},
-            "merge": {"merge_method", "sha"}}
+            "assignees": {"assignees"}}
 API_PR = re.compile(r"^(repos/([^/]+/[^/]+)|repositories/[^/]+)/(pulls|issues)"
                     r"(?:/(\d+))?(?:/(.*))?$")
 API_SENSITIVE = re.compile(r"/(?:pulls|issues|merges)(?:/|$)|/git/|/contents(?:/|$)"
@@ -239,7 +242,7 @@ def risky(text: str, helper: bool = True) -> bool:
     m = RISKY_GIT.search(text)
     return bool(m and RISKY_PUSH.search(text, m.end()))
 CODE_GH_TEXT = re.compile(r"\bgh\b.{0,80}?\b(?:pr|issue)\b.{0,40}?"
-                          r"\b(?:comment|create|edit|review|close|reopen|merge)\b", re.S)
+                          r"\b(?:comment|create|edit|review|close|reopen|merge|ready)\b", re.S)
 CODE_GH_API = re.compile(r"\bgh\b.{0,80}?\bapi\b", re.S)
 CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bjson\s*[=:]|"
                         r"\bbody\s*[=:]|--data|--field|--raw-field|--input|\s-[fFdX]\b|"
@@ -258,6 +261,9 @@ OWNER_HINT = ("the helper's owner check rests on the session identity and a real
 OWNER_TEXT_HINT = ("comments that start with `Owner:` are the owner's answers; "
                    "a session never writes one.")
 GENERIC_HINT = "run gh directly with literal arguments so the guard can read the call."
+MERGE_HINT = ("a factory PR is marked ready and merged only by the helper, which first checks "
+              "F evidence on the PR's current head: ~/.claude/factory/bin/factory ready <pr> / "
+              "factory merge <pr> (--repo <profile> for another repo's PR).")
 LINEAR_HINT = ("Linear is written only through the Linear MCP tools (checked by "
                "linear-guard) and the factory helper; the key file is the helper's alone.")
 
@@ -671,17 +677,18 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
         if head.split(":")[-1].startswith("factory/") or head.split(":")[-1] in branches:
             return deny(f"gh pr create for factory branch {head}")
         return owner_text(rest)
+    if sub in ("merge", "ready"):
+        return merge_verdict(sub, rest, cur, prs, branches, repo, piped)
     # An argument the guard cannot read ($X, $(..), {a,b}, $'..') may be a text flag.
     opaque = next((a for a in rest if unreadable(a)), None)
     text = (sub == "comment" or (sub in ("edit", "review") and has_text_flag(rest))
-            or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS))
-            or (sub == "merge" and has_flag(rest, MERGE_TEXT_FLAGS)))
+            or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)))
     # Denied only because an argument may be a text flag: say so.
     only_opaque = (not text and opaque is not None
-                   and sub in ("edit", "review", "close", "reopen", "merge"))
+                   and sub in ("edit", "review", "close", "reopen"))
     text = text or only_opaque
     if not text:
-        return None  # labels, reviewers, approvals, plain merges: no free text
+        return None  # labels, reviewers, approvals: no free text
     why = owner_text(rest)
     if why:
         return why
@@ -695,7 +702,41 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     if unreadable(sel):
         return deny(f"gh pr {sub} on a PR the guard cannot read ({sel}); name it literally")
     why = factory_reason(f"gh pr {sub}", sel, prs, branches, repo, cur)
-    return opaque_why(why, opaque, "e.g. --match-head-commit <sha>") if only_opaque else why
+    return opaque_why(why, opaque, "e.g. --add-label <name>") if only_opaque else why
+
+
+def merge_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
+                  repo: str | None, piped: bool) -> Reason | None:
+    """GOO-872 (finding 1): agents never merge, and factory PRs stay drafts
+    until the review evidence covers their head. `gh pr merge` (plain,
+    --auto, --admin, --disable-auto) and `gh pr ready` of a factory PR, or of
+    a PR the guard cannot classify (unreadable, from stdin, a failed lookup,
+    a current branch it cannot read), are denied: F merge / F ready run
+    F evidence on the PR's head first. Other PRs pass; a merge body that
+    starts like an owner answer does not."""
+    why = owner_text(rest)
+    if why:
+        return why
+    what = f"gh pr {sub}"
+    if piped:
+        return deny(f"{what} under xargs: the PR comes from stdin; name it literally", MERGE_HINT)
+    sel = selector(rest)
+    if sel is None:
+        if cur is None:
+            return deny(f"{what} in a directory the guard cannot read; name the PR", MERGE_HINT)
+        sel = current_branch(cur)
+        if not sel:
+            return deny(f"{what} of the current branch, which the guard cannot read; name the PR",
+                        MERGE_HINT)
+    if unreadable(sel):
+        return deny(f"{what} on a PR the guard cannot read ({sel}); name it literally", MERGE_HINT)
+    f = is_factory(sel, prs, branches, repo, cur)
+    if f is None:
+        return deny(f"{what} on PR {sel}: the guard could not look up whether it is a factory "
+                    "PR (name the repository with -R, or retry)", MERGE_HINT)
+    if f:
+        return deny(f"{what} on factory PR {sel}", MERGE_HINT)
+    return None
 
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
@@ -1022,8 +1063,8 @@ def gh_read_only(args: list[str]) -> bool:
 
 
 def text_shape(argv: list[str]) -> bool:
-    """Do the words look like a gh text write, whatever runs them?
-    GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
+    """Do the words look like a gh text write, or a PR merge or ready,
+    whatever runs them? GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
     read; the words after it hold those after any later one (linear time)."""
     seen = set()
     for i, a in enumerate(argv):
@@ -1040,7 +1081,7 @@ def text_shape(argv: list[str]) -> bool:
         if a == "pr" and (nxt in ("comment", "create") or
                           (nxt in ("edit", "review") and has_text_flag(rest)) or
                           (nxt in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)) or
-                          (nxt == "merge" and has_flag(rest, MERGE_TEXT_FLAGS))):
+                          nxt in ("merge", "ready")):  # GOO-872: F merge / F ready only
             return True
         if a == "issue" and (nxt == "comment" or (nxt == "edit" and has_text_flag(rest)) or
                              (nxt in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS))):

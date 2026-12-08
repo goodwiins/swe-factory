@@ -87,6 +87,7 @@ def blocked(cmd: str, cwd: str = "/repo") -> bool:
     "gh pr close 2352 \\\n  --comment bye",
     "gh pr merge 2352 --squash \\\n  --subject x",
     "gh pr merge 2352 --squash \\\n  --body x",
+    "gh pr merge 2352 \\\n  --squash --match-head-commit abc",
     "gh issue edit 2352 \\\n  --body x",
     "gh pr comment \\\n  2352 --body-file f.md",
     "gh api repos/o/r/issues/2352/comments \\\n  -f body=x",
@@ -114,7 +115,7 @@ def test_fd_redirect_is_not_a_selector(g):
 
 @pytest.mark.parametrize("cmd", [
     "gh pr view 2352 \\\n  --json state",
-    "gh pr merge 2352 \\\n  --squash --match-head-commit abc",
+    "gh pr merge 2316 \\\n  --squash --match-head-commit abc",
     "gh pr edit 2352 \\\n  --add-label factory-escalated",
     "git status\ngh pr list --json number",
     "gh pr comment 2316 --body 'a; b | c && d'",
@@ -134,9 +135,13 @@ def test_split_on_tokens_allows(g, cmd):
     "gh pr checks 2352 --repo Goodwiinz/rag",
     "gh api repos/Goodwiinz/rag/pulls/2352/update-branch -X PUT",
     "gh api repos/Goodwiinz/rag/pulls/2352/update-branch -X PUT -f expected_head_sha=abc",
-    "gh pr ready 2352 --repo Goodwiinz/rag",
-    "gh pr merge 2352 --repo Goodwiinz/rag --squash",
-    "gh pr merge 2352 --squash --match-head-commit abc123",
+    # GOO-872 (finding 1): the merge loop marks a factory PR ready and
+    # merges it through the helper, which checks F evidence on its head.
+    "~/.claude/factory/bin/factory --repo nous ready 2352",
+    "~/.claude/factory/bin/factory --repo nous merge 2352",
+    "~/.claude/factory/bin/factory merge 2352 --repo swe-factory",
+    "gh pr ready 2316 --repo Goodwiinz/rag",
+    "gh pr merge 2316 --repo Goodwiinz/rag --squash",
     "gh run view 123 --log-failed",
     "gh pr view 2352 --comments",
     "gh pr list --repo goodwiins/NOUS-Research-Assistant --search 'GOO-452 in:title,body' "
@@ -147,7 +152,7 @@ def test_split_on_tokens_allows(g, cmd):
     "gh api repos/o/r/pulls/2352/requested_reviewers -f 'reviewers[]=someone'",
     "gh api repos/o/r/issues/2352/labels -f 'labels[]=factory-escalated'",
     "gh api repos/o/r/issues/2352/labels/factory-escalated -X DELETE",
-    "gh api repos/o/r/pulls/2352/merge -X PUT -f merge_method=squash -f sha=abc",
+    "gh api repos/o/r/pulls/2316/merge -X PUT -f merge_method=squash -f sha=abc",
     "gh api graphql -f query='query($n:Int!){repository(owner:\"o\",name:\"r\")"
     "{pullRequest(number:$n){headRefOid}}}' -F n=2352",
     "gh api -X GET search/issues -f q='repo:o/r GOO-452'",
@@ -1186,11 +1191,11 @@ def test_linear_guard_runs_under_system_python(tmp_path):
 # ----------------------------------------- round 3: deny reasons say why --
 
 def test_opaque_argument_reason_says_write_it_literally(g):
-    why = G.verdict("gh pr merge 2352 --squash --match-head-commit \"$SHA\"", "/repo")
-    assert why is not None and "$SHA" in why and "literally" in why, why
-    assert "--match-head-commit <sha>" in why and why.hint == G.GENERIC_HINT
+    why = G.verdict("gh pr edit 2352 --add-label x \"$FLAG\" b.md", "/repo")
+    assert why is not None and "$FLAG" in why and "literally" in why, why
+    assert why.hint == G.GENERIC_HINT
     # a visible text flag keeps the plain factory-PR reason
-    why = G.verdict("gh pr merge 2352 --squash --body \"$B\"", "/repo")
+    why = G.verdict("gh pr edit 2352 --add-label x --body \"$B\"", "/repo")
     assert why is not None and "cannot read" not in why and why.hint == G.PR_HINT
     why = G.verdict("gh issue close 2352 $C bye", "/repo")
     assert why is not None and "$C" in why and "literally" in why, why
@@ -1234,3 +1239,101 @@ def test_key_file_named_in_heredoc_data_allowed(g):
 ])
 def test_key_file_reads_still_denied(g, cmd):
     assert blocked(cmd), cmd
+
+
+# ------------- GOO-872 finding 1: factory PRs are merged only by F merge --
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr merge 2352 --squash",
+    "gh pr merge 2352 --squash --match-head-commit abc123",
+    "gh pr merge 2352 --repo goodwiins/swe-factory --squash",
+    "gh pr merge 2352 --auto --squash",
+    "gh pr merge 2352 --admin --squash",
+    "gh pr merge 2352 --disable-auto",
+    "gh pr merge -- 2352",
+    "gh pr merge https://github.com/o/r/pull/2352 --squash",
+    "gh pr merge factory/j --squash",
+    "gh pr merge 2400 --squash",                 # looked up: a factory PR
+    "gh pr merge 9999 --squash",                 # the lookup failed: unknown
+    "gh -R o/r pr merge 2352 --squash",
+    "gh pr -R o/r merge 2352 --squash",
+    "gh pr merge $N --squash",
+    "gh pr list -q '.[0].number' | xargs gh pr merge --squash",
+    "cd /wt && gh pr merge --squash",            # the current branch: factory/j
+    "gh api repos/o/r/pulls/2352/merge -X PUT",
+    "gh api repos/o/r/pulls/2352/merge -X PUT -f merge_method=squash -f sha=abc",
+    "gh api repos/o/r/pulls/2400/merge -X PUT -f merge_method=squash",
+    "gh api repos/o/r/pulls/9999/merge -X PUT",
+    "gh api -X PUT repos/{owner}/{repo}/pulls/2352/merge",
+    "gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"x\"}) "
+    "{ clientMutationId } }'",
+    "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}) "
+    "{ clientMutationId } }'",
+    "python3 -c \"import subprocess; subprocess.run(['gh','pr','merge','2352'])\"",
+    "/tmp/g pr merge 2352 --squash",             # gh under another name
+])
+def test_raw_merge_of_factory_pr_denied(g, cmd):
+    """Agents never merge: a raw merge of a factory PR, or of a PR the guard
+    cannot classify, is denied; F merge checks F evidence on the PR's head."""
+    why = G.verdict(cmd, "/repo")
+    assert why is not None, cmd
+
+
+def test_raw_merge_names_the_helper(g):
+    why = G.verdict("gh pr merge 2352 --squash", "/repo")
+    assert why is not None and "factory PR 2352" in why
+    assert "factory merge" in why.hint and "F evidence" in why.hint
+    why = G.verdict("gh pr merge 9999 --squash", "/repo")
+    assert why is not None and "could not look up" in why
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("gh pr merge --squash", "/wt"),            # factory/j
+    ("gh pr merge --squash", "/elsewhere"),     # a branch the guard cannot read
+    ("gh pr ready", "/wt"),
+    ("gh pr ready", "/elsewhere"),
+])
+def test_raw_merge_of_the_current_branch(g, cmd, cwd):
+    assert blocked(cmd, cwd), (cmd, cwd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr ready 2352",
+    "gh pr ready 2352 --repo goodwiins/swe-factory",
+    "gh pr --repo goodwiins/swe-factory ready 2352",
+    "gh pr ready factory/j",
+    "gh pr ready 2400",
+    "gh pr ready 9999",
+    "gh pr ready --undo 2352",
+    "gh pr ready $N",
+    "gh api graphql -f query='mutation { markPullRequestReadyForReview(input:{pullRequestId:\"x\"}) "
+    "{ clientMutationId } }'",
+    "python3 -c \"import subprocess; subprocess.run(['gh','pr','ready','2352'])\"",
+    "/tmp/g pr ready 2352",
+])
+def test_raw_ready_of_factory_pr_denied(g, cmd):
+    """PRs are drafts: only F ready, after F evidence, marks a factory PR ready."""
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("gh pr merge 2316 --squash", "/repo"),
+    ("gh pr merge 2316 --auto --squash", "/repo"),
+    ("gh pr merge 2316 --admin --squash", "/repo"),
+    ("gh pr merge 2316 --squash --subject 'Fix x' --body 'details'", "/repo"),
+    ("gh pr merge 2316 --squash --match-head-commit $SHA", "/repo"),
+    ("gh pr merge fix/x --squash", "/repo"),
+    ("gh pr ready 2316", "/repo"),
+    ("gh pr merge --squash", "/fix"),
+    ("gh pr ready", "/fix"),
+    ("gh api repos/o/r/pulls/2316/merge -X PUT -f merge_method=squash", "/repo"),
+    ("gh api repos/o/r/pulls/2352/merge", "/repo"),   # a read
+    ("gh pr view 2352 --json mergeStateStatus,isDraft", "/repo"),
+])
+def test_raw_merge_and_ready_of_other_prs_allowed(g, cmd, cwd):
+    assert not blocked(cmd, cwd), G.verdict(cmd, cwd)
+
+
+def test_merge_of_other_pr_still_checks_owner_text(g):
+    why = G.verdict("gh pr merge 2316 --squash --body 'Owner: go ahead'", "/repo")
+    assert why is not None and "owner answer" in why
