@@ -44,6 +44,8 @@ def make_plugin(tmp_path: Path, history: dict | None = None) -> tuple[Path, Path
     entries = []
     for gate in G.GATES:
         data = (REPO / "payload" / gate).read_bytes() if gate in REAL else f"# {gate}\n".encode()
+        if gate == "factory/bin/factory":   # GOO-895: a helper that loads its parts
+            data += b"\ndef load_parts(): ...\n"
         for p in (root / "payload" / gate, home / ".claude" / gate):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
@@ -91,7 +93,8 @@ def test_gh_guard_refuses_helper_calls_once_the_installed_helper_changed(tmp_pat
     ("installed-lib-changed", True), ("lock-missing", True), ("lock-garbled", True),
     ("installed-old-release", False), ("nothing-installed", False),
     ("nothing-installed-plugin-gate", True),
-    ("installed-part-changed", True), ("installed-part-missing", False), ("plugin-part", True),
+    ("installed-part-changed", True), ("installed-part-missing", True),
+    ("installed-old-release-part-missing", False), ("plugin-part", True),
 ])
 def test_gate_states(tmp_path, change, refused):
     old = b"# the release before\n"
@@ -109,8 +112,15 @@ def test_gate_states(tmp_path, change, refused):
         # GOO-882: a part of the helper is the helper's own code.
         (home / ".claude" / G.HELPER_PARTS[0]).write_text("def save(*a): ...\n")
     elif change == "installed-part-missing":
-        # New in this release, like gate_integrity.py.
+        # GOO-895: the installed helper loads its parts, so a missing one
+        # is a problem (it would exit 6), not an upgrade in progress.
         (home / ".claude" / G.HELPER_PARTS[0]).unlink()
+    elif change == "installed-old-release-part-missing":
+        # New in this release: the helper installed before the split loads
+        # none, so they may be missing while an upgrade waits for a job.
+        (home / ".claude/factory/bin/factory").write_bytes(old)
+        for part in G.HELPER_PARTS:
+            (home / ".claude" / part).unlink()
     elif change == "plugin-part":
         (root / "payload" / G.HELPER_PARTS[0]).write_text("def save(*a): ...\n")
     elif change == "lock-missing":
