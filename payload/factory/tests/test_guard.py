@@ -5,6 +5,7 @@ GUARD_BIN / LINEAR_GUARD_BIN (absolute paths) point the tests at another copy,
 to prove a test catches a bug in an older guard. No test reaches gh, git or
 the network: `gh pr view` lookups go through a fake subprocess.run.
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -1013,6 +1014,95 @@ def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload):
 def test_deadline_is_off_after_a_quick_call(g, monkeypatch, capsys):
     assert run_hook(G, monkeypatch, capsys, {"tool_input": {"command": "ls"}}) == ""
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def hold_in_c(*a, **k):
+    """Holds the interpreter in C code for seconds: no signal handler runs."""
+    hashlib.pbkdf2_hmac("sha256", b"x", b"y", 20_000_000)
+
+
+def hold_past_alarm(*a, **k):
+    signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    time.sleep(4)
+
+
+@pytest.mark.parametrize("hold", [hold_in_c, hold_past_alarm])
+@pytest.mark.parametrize("payload", [
+    {"tool_input": {"command": "gh pr comment 2316 -b hi"}},
+    {"tool_input": {"command": "ls"}},
+    {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.txt"}},
+])
+def test_hook_deadline_holds_whatever_the_checks_do(g, monkeypatch, capsys, hold, payload):
+    """PR #58 review, P0: the alarm runs only between Python steps, so a
+    pattern working in C held the hook past its 10 s timeout (exit by
+    timeout: the call ran). The checks run in a child; at DEADLINE + GRACE
+    the hook kills it and denies with exit 2."""
+    monkeypatch.setattr(G, "DEADLINE", 0.2)
+    monkeypatch.setattr(G, "GRACE", 0.3)
+    monkeypatch.setattr(G, "verdict", hold)
+    monkeypatch.setattr(G, "file_verdict", hold)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
+    start = time.monotonic()
+    assert G.main() == 2
+    assert time.monotonic() - start < 2.0
+    out = capsys.readouterr()
+    assert out.out == "" and "could not check within 0.5 s" in out.err
+
+
+def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):
+    """A child that exits without a clean verdict (a crash, a kill) is a
+    deny with exit 2, not an allow."""
+    def boom():
+        raise KeyboardInterrupt
+    monkeypatch.setattr(G, "checks", boom)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    assert G.main() == 2
+    assert "could not check" in capsys.readouterr().err
+
+
+def test_time_left_counts_from_the_hook_start(monkeypatch):
+    """One deadline for the hook, counted from START: a check run before
+    main() (or anywhere in it) reads what is left with time_left()."""
+    monkeypatch.setattr(G, "START", time.monotonic() - 2.5)
+    assert G.DEADLINE - 2.6 < G.time_left() < G.DEADLINE - 2.5
+    assert G.time_left(G.GRACE) - G.time_left() == pytest.approx(G.GRACE)
+    assert G.DEADLINE + G.GRACE <= 8.0  # 2 s of the hook's 10 for start and exit
+
+
+def test_owner_prefix_is_linear_in_every_copy():
+    """PR #58 review, P0: `<[^>]*>` over a body of 250k `<` took 15.8 s in
+    the guard. The tag pattern is linear and only the start is read, in the
+    guards and the helper alike."""
+    H = load_module("factory_helper_linear", BIN / "factory")
+    for mod in (G, L, H):
+        if mod is None:
+            continue
+        for text in ("<" * 250000 + "\nx", "<!--" * 60000, "1." * 125000 + "Owner: x",
+                     "\n" * 250000 + "Owner: x"):
+            start = time.monotonic()
+            mod.owner_prefixed(text)
+            assert time.monotonic() - start < 0.5, (mod.__name__, text[:8])
+        # only the first 4096 characters are read, by every copy alike
+        assert mod.owner_prefixed("\n" * 4000 + "Owner: x")
+        assert not mod.owner_prefixed("\n" * 5000 + "Owner: x")
+
+
+@pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
+def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
+    """The review's case, run as the hook runs: a factory PR is denied (the
+    PR is read before the text) well inside the hook's 10 s."""
+    home = write_home(tmp_path, GH_GUARD, "gh-guard")
+    body = "<" * 250000 + "\nx"
+    cmd = f"gh pr comment 2352 --body '{body}' --body 'text'"
+    start = time.monotonic()
+    res = subprocess.run([SYS_PY, str(home / ".claude/factory/bin/gh-guard")],
+                         input=json.dumps({"tool_input": {"command": cmd}, "cwd": ""}),
+                         capture_output=True, text=True,
+                         env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+    assert time.monotonic() - start < 7.0
+    assert res.returncode == 0, res.stderr
+    d = json.loads(res.stdout)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and "factory PR 2352" in d["permissionDecisionReason"]
 
 
 def test_substitution_levels_are_read_in_passes(g):

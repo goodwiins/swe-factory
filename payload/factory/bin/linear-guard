@@ -48,10 +48,11 @@ def owner_prefixed(text: str) -> bool:
     whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
     markers, HTML tags and comments, a fullwidth colon or letters, any case?
     Same rule as gh-guard and the helper."""
-    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
     for line in text.splitlines():
         t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
-        t = re.sub(r"<[^>]*>", "", t)
+        t = re.sub(r"<[^<>]*>", "", t)
         t = re.sub(r"[>*_#`~\\]", "", t).strip()
         t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
         if not t:

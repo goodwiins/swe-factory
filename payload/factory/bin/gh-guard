@@ -112,9 +112,11 @@ API shape.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
 GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
-deadline (DEADLINE, 8 s) and denies any call it has not decided by then; a
-command over MAX_COMMAND with such a shape is denied unread, and the patterns
-run in time linear in the call's length. Hook wiring turns a crash (any exit
+deadline, counted from the hook's start (START): the checks run in a child
+process, which denies any call it has not decided at DEADLINE (7 s); at
+DEADLINE + GRACE (8 s) the hook kills the child, whatever it is doing, and
+denies with exit 2. A command over MAX_COMMAND with such a shape is denied
+unread, and the patterns run in time linear in the call's length. Hook wiring turns a crash (any exit
 other than 0) into exit 2, a refusal.
 Runs under /usr/bin/python3 (3.9).
 """
@@ -127,6 +129,7 @@ import json
 import os
 import pwd
 import re
+import select
 import shlex
 import signal
 import stat as _st
@@ -136,6 +139,10 @@ import time
 import unicodedata
 import urllib.parse
 from pathlib import Path
+
+# GOO-872: when the hook started, read once. Every deadline counts from here,
+# so a check that runs before main() spends the same budget: time_left().
+START = time.monotonic()
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "gh-guard.log"  # tests patch this
@@ -480,10 +487,11 @@ def owner_prefixed(text: str) -> bool:
     whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
     markers, HTML tags and comments, a fullwidth colon or letters, any case?
     Same rule as linear-guard and the helper."""
-    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
     for line in text.splitlines():
         t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
-        t = re.sub(r"<[^>]*>", "", t)
+        t = re.sub(r"<[^<>]*>", "", t)
         t = re.sub(r"[>*_#`~\\]", "", t).strip()
         t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
         if not t:
@@ -783,9 +791,6 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     text = text or only_opaque
     if not text:
         return None  # labels, reviewers, approvals, plain merges: no free text
-    why = owner_text(rest)
-    if why:
-        return why
     if piped:
         return deny(f"gh pr {sub} under xargs: the PR comes from stdin; name it literally")
     sel = selector(rest, REVIEW_VALUE_FLAGS if sub == "review" else VALUE_FLAGS)
@@ -799,8 +804,12 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
             return deny(f"gh pr {sub} with no PR named {BRANCH_UNREAD}; name the PR")
     if unreadable(sel):
         return deny(f"gh pr {sub} on a PR the guard cannot read ({sel}); name it literally")
+    # GOO-872: the PR before the text, so a factory PR is denied before the
+    # guard reads a long body
     why = factory_reason(f"gh pr {sub}", sel, prs, branches, repo, cur)
-    return opaque_why(why, opaque, "e.g. --match-head-commit <sha>") if only_opaque else why
+    if why:
+        return opaque_why(why, opaque, "e.g. --match-head-commit <sha>") if only_opaque else why
+    return owner_text(rest)
 
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
@@ -814,21 +823,20 @@ def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str
     text = text or only_opaque
     if not text:
         return None
-    why = owner_text(rest)
-    if why:
-        return why
     if piped:
         return deny(f"gh issue {sub} under xargs: the number comes from stdin; name it literally")
     sel = selector(rest)
     if sel is None:
-        return None  # gh itself refuses an issue command without a number
+        return owner_text(rest)  # gh itself refuses an issue command without a number
     if unreadable(sel):
         return deny(f"gh issue {sub} on an issue the guard cannot read ({sel}); name it literally")
     if number(sel) is None:
-        return None
+        return owner_text(rest)
     repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
     why = factory_reason(f"gh issue {sub}", sel, prs, branches, repo, cur)
-    return opaque_why(why, opaque, "") if only_opaque else why
+    if why:
+        return opaque_why(why, opaque, "") if only_opaque else why
+    return owner_text(rest)
 
 
 ARTIFACT_VALUE_FLAGS = VALUE_FLAGS | {"--attach", "--name", "--type", "-n", "--limit", "-q",
@@ -857,9 +865,6 @@ def artifact_verdict(rest: list[str], prs, branches, cur: str | None, repo: str 
     what = f"gh issue artifact {sub}"
     if piped:
         return deny(f"{what} under xargs: the number comes from stdin; name it literally")
-    why = owner_text(rest)
-    if why:
-        return why
     sel = words[1] if len(words) > 1 else None
     if sel is None or unreadable(sel) or unreadable(sub):
         return deny(f"{what} on an issue the guard cannot read ({sel}); name it literally",
@@ -870,7 +875,7 @@ def artifact_verdict(rest: list[str], prs, branches, cur: str | None, repo: str 
         return deny(f"{what} on an issue the guard cannot read ({sel}); name it literally",
                     SUB_HINT)
     repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
-    return factory_reason(what, sel, prs, branches, repo, cur)
+    return factory_reason(what, sel, prs, branches, repo, cur) or owner_text(rest)
 
 
 def api_parse(args: list[str]) -> tuple[str | None, list[str], bool, str | None]:
@@ -3774,15 +3779,26 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
         return deny(why, GENERIC_HINT)
 
 
-# GOO-872: one deadline for the whole hook. The hook's 10 s timeout lets the
-# call run, and a call can be made slow on purpose (a long command, slow gh
-# or path lookups). At DEADLINE an alarm stops the checks and the call is
-# denied: the guard could not decide. A command longer than MAX_COMMAND with
-# a risky shape (risky()) is denied without reading it.
-DEADLINE = 8.0
+# GOO-872: one deadline for the whole hook, counted from START. The hook's
+# 10 s timeout lets the call run, and a call can be made slow on purpose (a
+# long command, slow gh or path lookups, a pattern that holds the interpreter
+# in C code, where no signal handler runs). So the checks run in a child
+# process. At DEADLINE an alarm there stops them and the call is denied: the
+# guard could not decide. At DEADLINE + GRACE the hook kills the child,
+# whatever it is doing, and denies with exit 2; 2 s are left of the 10 for
+# the interpreter's start and the exit. A command longer than MAX_COMMAND
+# with a risky shape (risky()) is denied without reading it.
+DEADLINE = 7.0
+GRACE = 1.0
 MAX_COMMAND = 256 * 1024
 DEADLINE_HINT = ("split it into shorter calls and write PR numbers, branches and paths "
                  "literally; factory PRs go through ~/.claude/factory/bin/factory.")
+
+
+def time_left(extra: float = 0.0) -> float:
+    """Seconds until START + DEADLINE (+ extra): the budget every check,
+    in this process or before main(), reads."""
+    return START + DEADLINE + extra - time.monotonic()
 
 
 class Deadline(BaseException):
@@ -3801,7 +3817,7 @@ def arm_deadline():
         old = signal.signal(signal.SIGALRM, _alarm)
     except (ValueError, AttributeError):
         return None
-    signal.setitimer(signal.ITIMER_REAL, DEADLINE)
+    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))
     return old
 
 
@@ -3848,7 +3864,8 @@ def check_input(seen: dict) -> Reason | None:
     return why
 
 
-def main() -> int:
+def checks() -> str:
+    """The hook's output on stdout: a JSON deny, or "" to allow."""
     seen, old = {"raw": "", "file_tool": False}, None
     try:
         try:
@@ -3862,13 +3879,90 @@ def main() -> int:
             log(f"deadline: {e!r} ({len(seen['raw'])} chars)")
         except BaseException:
             pass
-    if why:
-        hint = getattr(why, "hint", PR_HINT)
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": f"Blocked {why}: {hint}",
-        }}))
+    if not why:
+        return ""
+    hint = getattr(why, "hint", PR_HINT)
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": f"Blocked {why}: {hint}",
+    }})
+
+
+def child_checks(w: int) -> None:
+    """In the child: run the checks, write the output to w, exit 0. Its own
+    process group, so a kill also ends the gh and git it started."""
+    code = 1
+    try:
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        data = checks().encode()
+        while data:
+            data = data[os.write(w, data):]
+        code = 0
+    finally:
+        os._exit(code)
+
+
+def wait_child(r: int, pid: int) -> str | None:
+    """The child's output, or None when it did not finish cleanly by START
+    + DEADLINE + GRACE (it is killed then)."""
+    chunks, done = [], False
+    try:
+        while time_left(GRACE) > 0:
+            if not select.select([r], [], [], max(time_left(GRACE), 0))[0]:
+                continue
+            b = os.read(r, 65536)
+            if not b:
+                done = True
+                break
+            chunks.append(b)
+    finally:
+        if not done:
+            for kill in (os.killpg, os.kill):
+                try:
+                    kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        status = os.waitpid(pid, 0)[1]
+    return b"".join(chunks).decode() if done and status == 0 else None
+
+
+def main() -> int:
+    """GOO-872: the checks run in a child process; this one waits for its
+    verdict until START + DEADLINE + GRACE. A child that has not finished
+    cleanly by then is killed, and the call is denied with exit 2."""
+    global START
+    if __name__ != "__main__":  # imported by a test: the call starts now
+        START = time.monotonic()
+    try:
+        r, w = os.pipe()
+        pid = os.fork()
+    except (AttributeError, OSError):  # no child: the alarm alone
+        out = checks()
+    else:
+        if pid == 0:
+            os.close(r)
+            child_checks(w)
+        os.close(w)
+        try:
+            out = wait_child(r, pid)
+        except BaseException:
+            out = None
+        finally:
+            os.close(r)
+    if out is None:
+        reason = f"a call the guard could not check within {DEADLINE + GRACE:g} s"
+        try:
+            log(f"deadline: the checks were killed ({reason})")
+        except BaseException:
+            pass
+        sys.stderr.write(f"Blocked {reason}: {DEADLINE_HINT}\n")
+        return 2
+    if out:
+        print(out)
     return 0
 
 

@@ -13798,10 +13798,11 @@ def owner_prefixed(text: str) -> bool:
     markers, HTML tags and comments, a fullwidth colon or letters, any case?
     GOO-872 (finding 14): the same rule as gh-guard and linear-guard, which
     deny whatever this one reads as an answer."""
-    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
     for line in text.splitlines():
         t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
-        t = re.sub(r"<[^>]*>", "", t)
+        t = re.sub(r"<[^<>]*>", "", t)
         t = re.sub(r"[>*_#`~\\]", "", t).strip()
         t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
         if not t:

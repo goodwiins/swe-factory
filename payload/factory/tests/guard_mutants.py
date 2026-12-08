@@ -232,8 +232,18 @@ def mutants() -> list[dict]:
     # GOO-872 finding 3: the one deadline for the whole hook, and the size
     # limit for a risky-shaped command
     for mid, old, new in [
-        ("hook-deadline-off", "    signal.setitimer(signal.ITIMER_REAL, DEADLINE)\n    return old",
+        ("hook-deadline-off",
+         "    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))\n    return old",
          "    return old"),
+        # PR #58 review, P0: the deadline holds whatever the checks do
+        ("hook-kill-off", "        while time_left(GRACE) > 0:", "        while True:"),
+        ("hook-kill-allows",
+         '        sys.stderr.write(f"Blocked {reason}: {DEADLINE_HINT}\\n")\n        return 2',
+         "        return 0"),
+        ("hook-child-status-ignored", "if done and status == 0 else None", "if done else None"),
+        ("owner-prefix-unbounded",
+         'text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)',
+         'text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)'),
         ("hook-deadline-allows",
          '        why = deny(f"a call the guard could not check within {DEADLINE:g} s", DEADLINE_HINT)',
          "        why = None"),
