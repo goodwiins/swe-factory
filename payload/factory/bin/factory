@@ -13,7 +13,10 @@ Commands:
   init <request...> [--slug S] [--linear GOO-n] [--parallel]
   profile <job> | --repo NAME | --list
                                   print the job's (or NAME's, or every) repo
-                                  profile as JSON
+                                  profile as JSON, `autonomous` filled in (true
+                                  when absent): the skills read gh_repo, base,
+                                  path, linear (team, project, project_id),
+                                  autonomous and sync_host from it
   --repo NAME <command> ...       run a command that names no job (claimable,
                                   ci-stale, evidence, ci-refresh, gc, stats...)
                                   against profile NAME; with a job command it
@@ -21,11 +24,14 @@ Commands:
                                   create job, worktree, port; refuses while another
                                   job is unfinished unless --parallel. Exit 4 with
                                   everything kept when Linear cannot confirm a
-                                  failed init's job is absent or abandoned
+                                  failed init's job is absent or abandoned.
   init <request...> --repo NAME   the same for repo profile NAME
                                   (factory/repos/NAME.json), stored as the job's
                                   `repo`; without it NOUS (also for jobs that
                                   have no `repo`)
+  init <request...> --autonomous  the autonomous loop's init: exit 1 for a
+                                  manual-only profile (`autonomous: false`) or
+                                  an issue in its Linear project
   show <job>                      print job.json, plus `here` (home is this Mac)
                                   and `pr_review_doc_matches` (the Linear
                                   pr-review document is for the CHANGES head)
@@ -47,7 +53,9 @@ Commands:
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its
                                   full number of jobs, and the JSON adds `running`
-                                  and `deferred`)
+                                  and `deferred`). A job of a manual-only profile
+                                  is never handed out (exit 1 lists it under
+                                  `manual`), nor woken by `slot`
   active --slot K                 K of 2 or more: this session's own job (lease
                                   mine) first, in every mode; else {"idle":
                                   ...}, exit 1 (mode on: a queued job that
@@ -223,7 +231,11 @@ Commands:
                                   (escalated jobs homed on the other Mac or on
                                   hold are listed under elsewhere / held; one
                                   whose issue still carries factory-escalated
-                                  is taken: the owner has not answered)
+                                  is taken: the owner has not answered). The
+                                  autonomous loop's check: an issue with a job
+                                  of a manual-only profile, or in its Linear
+                                  project, is taken; under --repo of such a
+                                  profile every issue is
   budget                          may a new job start, given the account's
                                   Claude usage limits? FACTORY_BUDGET_LIMITS
                                   (e.g. "five_hour=90,seven_day=97") is an
@@ -1557,7 +1569,7 @@ def _ro_audit(event: str, args: tuple) -> None:
 class ReadOnlyStore:
     """STORE under --read-only: reads pass to the store, every other call
     raises ReadOnlyViolation (FakeLinear in tests is wrapped the same way)."""
-    READS = ("get", "list", "comments", "issue_labels", "ping", "key", "viewer_id")
+    READS = ("get", "list", "comments", "issue_labels", "issue_projects", "ping", "key", "viewer_id")
 
     def __init__(self, inner) -> None:
         self._inner = inner
@@ -1756,6 +1768,8 @@ PROFILE_GH_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,10
 PROFILE_TEAM = re.compile(r"[A-Z][A-Z0-9]{0,9}")
 PROFILE_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")  # a GitHub login
 PROFILE_LENSES = (*ALWAYS_LENSES, *UI_LENSES, "xmodel", VERIFY_LENS)  # every lens the factory runs
+PROFILE_HOST = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # a Mac, as `F host` prints its name
+PROFILE_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # a Linear id
 # The module names a profile sets; repo_ctx saves and restores exactly these.
 REPO_KEYS = ("REPO_NAME", "REPO", "GH_REPO", "GH_OWNER", "WORKTREES", "BASE", "BASE_BRANCH",
              "JOB_URL", "LINEAR_TEAM", "LINEAR_PROJECT", "CI_WORKFLOW", "UI_PATH")
@@ -1819,6 +1833,20 @@ def read_profile(name: str) -> dict:
             and PROFILE_TEAM.fullmatch(lin["team"]) and isinstance(lin.get("project"), str)
             and lin["project"].strip() and '"' not in lin["project"] and "\\" not in lin["project"]):
         raise ProfileError(f"repo profile {name!r}: bad `linear` (team key, project name)")
+    # GOO-885: the project's Linear id, for the skills: an issue in a renamed
+    # project still matches it.
+    pid = lin.get("project_id")
+    if pid is not None and (not isinstance(pid, str) or not PROFILE_UUID.fullmatch(pid)):
+        raise ProfileError(f"repo profile {name!r}: bad `linear.project_id` (the project's Linear id)")
+    # GOO-879: `autonomous: false` keeps the autonomous loop off the repo
+    # (claimable, init --autonomous, active, slot). True when absent.
+    if not isinstance(prof.get("autonomous", True), bool):
+        raise ProfileError(f"repo profile {name!r}: bad `autonomous` (true or false)")
+    # GOO-885: the Mac whose review loop syncs the repo's Linear issues. For
+    # the skills; the helper does not read it.
+    sync = prof.get("sync_host")
+    if sync is not None and (not isinstance(sync, str) or not PROFILE_HOST.fullmatch(sync)):
+        raise ProfileError(f"repo profile {name!r}: bad `sync_host` (a Mac's name as `F host` prints it)")
     ui = prof.get("ui_path")
     if ui is not None:
         try:
@@ -1833,6 +1861,7 @@ def read_profile(name: str) -> dict:
     feats = prof.get("features", {})
     if not isinstance(feats, dict) or any(not isinstance(v, bool) for v in feats.values()):
         raise ProfileError(f"repo profile {name!r}: bad `features`")
+    prof["autonomous"] = prof.get("autonomous", True)
     return prof
 
 
@@ -1843,7 +1872,7 @@ def builtin_profile() -> dict:
             "gh_repo": b["GH_REPO"], "gh_owner": b["GH_OWNER"], "base": b["BASE_BRANCH"],
             "linear": {"team": b["LINEAR_TEAM"], "project": b["LINEAR_PROJECT"]},
             "ci_workflow": b["CI_WORKFLOW"], "ui_path": b["UI_PATH"].pattern,
-            "features": dict(NOUS_FEATURES)}
+            "features": dict(NOUS_FEATURES), "autonomous": True, "sync_host": "mini"}
 
 
 def profile_names() -> list[str]:
@@ -1871,6 +1900,50 @@ def feature(name: str) -> bool:
         return bool(read_profile(REPO_NAME).get("features", {}).get(name, False))
     except ProfileError:
         return False
+
+
+def autonomous_ok(name: str) -> bool:
+    """GOO-879: may the autonomous loop pick, start or resume a job of
+    profile `name`? The profile's `autonomous` (true when absent). A profile
+    that does not load: no, the loop could not drive its jobs anyway."""
+    try:
+        return read_profile(name)["autonomous"]
+    except ProfileError:
+        return False
+
+
+def manual_only(name: str) -> str:
+    return f"repo profile {name!r} is manual-only (autonomous: false): the owner drives its jobs"
+
+
+def manual_project_issues(issues: list[str]) -> dict[str, str]:
+    """GOO-879: {issue: profile} for the issues that sit in the Linear
+    project of a manual-only profile, matched by the project's id
+    (`linear.project_id`) or its name (`linear.project`). One Linear read,
+    none when no profile is manual-only. Linear failing exits 4: an issue
+    is never called free on a guess."""
+    manual = []
+    for name in profile_names():
+        try:
+            prof = read_profile(name)
+        except ProfileError:
+            continue
+        if not prof["autonomous"]:
+            manual.append((name, prof["linear"]))
+    if not manual or not issues:
+        return {}
+    try:
+        projects = STORE.issue_projects(issues)
+    except StoreError as e:
+        store_fail(e)
+    out = {}
+    for iss in issues:
+        proj = projects.get(iss.upper())
+        for name, lin in manual if proj else ():
+            if proj.get("name") == lin["project"] or (lin.get("project_id") and proj.get("id") == lin["project_id"]):
+                out[iss] = name
+                break
+    return out
 
 
 def use_repo(name: str) -> None:
@@ -2181,6 +2254,20 @@ class LinearStore:
         if not iss:
             raise StoreError(f"Linear issue {linear} not found")
         return [n.get("name") or "" for n in (iss.get("labels") or {}).get("nodes") or []]
+
+    def issue_projects(self, linears: list[str]) -> dict[str, dict]:
+        """{GOO-n: {"id", "name"} of its project} for the issues that are in
+        a project; one query per 50 issues (GOO-879). An id Linear does not
+        know matches nothing and is left out."""
+        out: dict[str, dict] = {}
+        for k in range(0, len(linears), 50):
+            data = self.gql("query($i:[ID!]){issues(first:50,filter:{id:{in:$i}})"
+                            "{nodes{identifier project{id name}}}}", {"i": linears[k:k + 50]})
+            for n in (data.get("issues") or {}).get("nodes") or []:
+                p = n.get("project")
+                if p and n.get("identifier"):
+                    out[n["identifier"].upper()] = {"id": p.get("id"), "name": p.get("name")}
+        return out
 
     def post_comment(self, linear: str, body: str) -> str:
         """A comment on the issue (owner answers from chat, cmd_answers).
@@ -3018,19 +3105,25 @@ def cmd_active(argv: list[str] | None = None) -> None:
     if k >= 2:
         _active_extra(k)
         return
-    rows, elsewhere = [], []
+    rows, elsewhere, manual = [], [], []
     for d in all_jobs():
         if d.get("phase") not in ACTIVE:
             continue
         if d.get("home") not in (None, host()):
             elsewhere.append(f"{d['id']} ({d.get('home')})")
             continue
+        if lease_state(d) != "other" and not autonomous_ok(job_repo(d)):
+            # GOO-879: never handed out. One that another session drives
+            # still holds this Mac (below), as any job does.
+            manual.append(d["id"])
+            continue
         rows.append({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
                      "linear": d.get("linear"), "pr": d.get("pr"),
                      "lease": lease_state(d),
                      "idle_s": int(time.time() - last_activity(d))})
     if not rows:
-        print(json.dumps({"elsewhere": elsewhere} if elsewhere else {}))
+        print(json.dumps({**({"elsewhere": elsewhere} if elsewhere else {}),
+                          **({"manual": manual} if manual else {})}))
         sys.exit(1)
     rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
     rows.sort(key=lambda r: (rank[r["lease"]], r["id"]))
@@ -3047,7 +3140,8 @@ def cmd_active(argv: list[str] | None = None) -> None:
         take_lease(d)  # exits 3 if another session took it meanwhile
         save(d)
         top["lease"] = "mine"
-    print(json.dumps({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere}))
+    print(json.dumps({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere,
+                      **({"manual": manual} if manual else {})}))
     sys.exit(3 if top["lease"] == "other" else 0)
 
 
@@ -3075,6 +3169,8 @@ def _active_on(k: int) -> None:
             if not _here(d):
                 elsewhere.append(f"{d['id']} ({d.get('home')})")
                 continue
+            if not autonomous_ok(job_repo(d)):
+                continue  # GOO-879: never handed out; running, it still fills a slot
             rows.append(d)
         rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
         rows.sort(key=lambda d: (rank[lease_state(d)], d["id"]))
@@ -3120,7 +3216,8 @@ def _active_extra(k: int) -> None:
     job first, its lease refreshed, with no admission; else idle, exit 1."""
     mode, slots, _ = par_mode()
     mine = sorted((d for d in all_jobs() if d.get("phase") in ACTIVE and _here(d)
-                   and session_id() and lease_state(d) == "mine"), key=lambda d: d["id"])
+                   and session_id() and lease_state(d) == "mine" and autonomous_ok(job_repo(d))),
+                  key=lambda d: d["id"])
     if mine:
         d = load(mine[0]["id"])
         take_lease(d)  # exits 3 if another session took it meanwhile
@@ -3166,13 +3263,14 @@ def allocate_port(job: str) -> int:
     return 0
 
 
-INIT_USAGE = ("usage: init <request...> [--slug S] [--linear GOO-n] [--repo NAME] [--parallel]\n"
+INIT_USAGE = ("usage: init <request...> [--slug S] [--linear GOO-n] [--repo NAME] [--parallel] "
+              "[--autonomous]\n"
               "  (a request word that starts with a dash goes after `--`)")
 
 
 def cmd_init(argv: list[str]) -> None:
     slug = linear = repo = None
-    parallel = False
+    parallel = autonomous = False
     words = []
     it = iter(argv)
     for a in it:
@@ -3186,6 +3284,8 @@ def cmd_init(argv: list[str]) -> None:
                 die("--repo needs a profile name")
         elif a == "--parallel":
             parallel = True
+        elif a == "--autonomous":
+            autonomous = True
         elif a in ("-h", "--help"):
             print(INIT_USAGE)
             return
@@ -3204,6 +3304,14 @@ def cmd_init(argv: list[str]) -> None:
     use_repo(repo or REPO_NAME)
     if linear and not re.fullmatch(rf"{re.escape(LINEAR_TEAM)}-\d+", linear):
         die(f"linear id must look like {LINEAR_TEAM}-123, got {linear!r}")
+    if autonomous:
+        # GOO-879: the autonomous loop never starts a job of a manual-only
+        # profile, nor one for an issue in such a profile's Linear project.
+        if not autonomous_ok(REPO_NAME):
+            die(f"init --autonomous: {manual_only(REPO_NAME)}", 1)
+        owner = manual_project_issues([linear]).get(linear) if linear else None
+        if owner:
+            die(f"init --autonomous: {linear} is in the Linear project of {manual_only(owner)}", 1)
     mode, slots, _ = par_mode()
     if mode != "on":
         # parallel.lock is no lock in mode off: init.lock keeps two sessions
@@ -5844,7 +5952,8 @@ def _off_wake(jobs: list[dict]) -> list[str]:
     homed here and not on hold, when no active job is homed here."""
     if any(d.get("phase") in ACTIVE and _here(d) for d in jobs):
         return []
-    w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")),
+    w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
+                and autonomous_ok(job_repo(d))),  # GOO-879: the loop never wakes them
                key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     return [w[0]["id"]] if w else []
 
@@ -5859,7 +5968,7 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
                      key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     wake = []
     for w in waiting:
-        if w.get("hold"):
+        if w.get("hold") or not autonomous_ok(job_repo(w)):  # GOO-879: never woken by the loop
             continue
         mine = _spec_list(w)
         if mine is not None:
@@ -16459,8 +16568,25 @@ def cmd_claimable(issues: list[str]) -> None:
     An issue whose job is escalated POLICY or DEFECT is resumable only once
     the `factory-escalated` label that F escalate put on it is off again (the
     owner answered, or took it off for a retry): this command reads the label
-    itself (GOO-869), and lists the issue as taken while the label is on."""
+    itself (GOO-869), and lists the issue as taken while the label is on.
+    It is the autonomous loop's check (GOO-879): under a manual-only profile
+    (`autonomous: false`) every issue is taken, and so is an issue with a
+    job of such a profile or one in such a profile's Linear project."""
+    res: dict = {"cap_left": None, "free": [], "resume": {}, "elsewhere": {}, "held": {},
+                 "taken": {}}
+    if not autonomous_ok(REPO_NAME):
+        res["taken"] = {iss: manual_only(REPO_NAME) for iss in issues}
+        print(json.dumps(res))
+        return
     jobs = all_jobs()
+    auto: dict[str, bool] = {}
+
+    def manual_job(d: dict) -> bool:
+        name = job_repo(d)
+        if name not in auto:
+            auto[name] = autonomous_ok(name)
+        return not auto[name]
+
     remote = ""
     if READ_ONLY:
         # A fetch writes refs: read the remote's branches without one. A
@@ -16493,11 +16619,14 @@ def cmd_claimable(issues: list[str]) -> None:
                          .splitlines() if not orphan(b, r"^(?:remotes/)?(?:origin/)?factory/(.+)$"))
     worktrees = "\n".join(w for w in git("worktree", "list").lower().splitlines()
                           if not orphan(w, r"\[factory/([^\]]+)\]$"))
-    res: dict = {"cap_left": None, "free": [], "resume": {}, "elsewhere": {}, "held": {},
-                 "taken": {}}
     for iss in issues:
         key = iss.lower()
         why = None
+        manual = [d for d in jobs if d.get("linear") == iss and manual_job(d)]
+        if manual:
+            # Never resumed nor started by the loop, whatever its phase.
+            res["taken"][iss] = f"factory job {manual[-1]['id']}: {manual_only(job_repo(manual[-1]))}"
+            continue
         # A job init abandoned on its own failure never took the issue: the
         # next pass may init it again. Nor did a job abandoned for a narrow
         # rebuild (`F set <job> phase=abandoned rebuild=yes`, GOO-856): the
@@ -16548,6 +16677,9 @@ def cmd_claimable(issues: list[str]) -> None:
             res["taken"][iss] = why
         else:
             res["free"].append(iss)
+    for iss, name in manual_project_issues(res["free"]).items():
+        res["free"].remove(iss)
+        res["taken"][iss] = f"{iss} is in the Linear project of {manual_only(name)}"
     print(json.dumps(res))
 
 

@@ -273,8 +273,10 @@ def test_required_linear_writes_stop_the_pass():
             "them here (below).") in esc
     assert "Add the label `factory-escalated`" not in esc
     sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
-    assert ("The writes of this section run only on the Mac mini: when "
-            "`~/.claude/factory/bin/factory --read-only host` does not print `mini`, skip them and go on to section 3. Each is a required Linear write "
+    assert ("The writes of this section run only on the sync Mac of the issue's profile (section 1): "
+            "when `~/.claude/factory/bin/factory --read-only host` does not print the profile's "
+            "`sync_host` (`mini`, the Mac mini, in every shipped profile), or the profile has none, "
+            "skip that issue's writes, and go on to section 3 after the last issue. Each is a required Linear write "
             "(above): go on to the next issue, and then to section 3, only once the state, the label and "
             "the comment ID are confirmed. If one is unconfirmed, stop the pass with the stopped-pass "
             "report before any PR maintenance or another issue.") in sync
@@ -338,7 +340,7 @@ def test_agent_text_contract():
     assert PLAYWRIGHT in test_part
     assert test_part.index("start the dev server from AGENTS.md") < test_part.index(PLAYWRIGHT)
     conflict = part(b, "## Conflict rework", "## Test against the acceptance criteria")
-    assert conflict.index("git fetch origin develop && git merge") < conflict.index(FETCH_RETRY)
+    assert conflict.index("git fetch origin <base branch> && git merge") < conflict.index(FETCH_RETRY)
     for lens in ("reviewer-ui", "reviewer-ux"):
         look = part(agent(lens), "## Look at it", "## Before/after screenshots")
         assert look.index("Start the dev server from AGENTS.md") < look.index(PLAYWRIGHT), lens
@@ -361,7 +363,7 @@ def test_agent_text_contract():
     s54 = spec.split("**Default ports of the repo's tools.**", 1)[1].split("Nothing else is shared", 1)[0]
     assert "nor `tools/nous-playwright/playwright.config.ts`, which ignores `BASE_URL`" in s54
     review = part(skill("swe-review"), "2. **Conflicts.**", "3. **Failed required checks.**").lower()
-    assert review.index("after `git fetch origin develop`") < review.index(FETCH_RETRY.lower().rstrip("."))
+    assert review.index("after `git -c <path> fetch origin <base branch>`") < review.index(FETCH_RETRY.lower().rstrip("."))
     # Only these files change: the other lenses, the approver and the
     # spec writer carry none of the new lines.
     for other in ("reviewer-code", "reviewer-security", "approver", "spec-writer", "verifier"):
@@ -427,13 +429,16 @@ def test_init_passes_the_request_through_a_quoted_heredoc(tmp_path):
     assert ("Always pass the request through this quoted heredoc, after `--`; "
             "never inside double quotes.") in step
     free = bounded(sf, "**A `free` id.**", "Never add `--parallel`.")
-    assert "step 1's heredoc form, with `--linear GOO-n` before the `--`" in free
-    assert "--repo NAME" not in free
+    assert "step 1's heredoc form, with `--autonomous --linear GOO-n` before the `--`" in free
+    assert "`--repo NAME` only for an issue of another autonomous profile" in free
     block = sf.split("### 1. Create the job", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
     command = (block.replace("<request>", INIT_REQUEST)
                .replace("[--linear GOO-nnn] [--repo NAME]", "--linear GOO-1 --repo NOUS")).strip()
     assert command.startswith("~/.claude/factory/bin/factory init --linear GOO-1 --repo NOUS -- ")
     assert run_gh_guard(tmp_path, command) == ""
+    # The autonomous free-id form (GOO-879) passes the guard the same way.
+    loop = command.replace("init --linear GOO-1 --repo NOUS -- ", "init --autonomous --linear GOO-1 -- ")
+    assert loop != command and run_gh_guard(tmp_path, loop) == ""
 
 
 def test_init_request_text_avoids_the_names_gh_guard_refuses(tmp_path):

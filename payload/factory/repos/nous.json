@@ -9,6 +9,7 @@
     "team": "GOO",
     "project": "NOUS"
   },
+  "sync_host": "mini",
   "ci_workflow": ".github/workflows/test-pipeline.yml",
   "ui_path": "^frontend/(app|src|components|public|styles)/",
   "features": {
