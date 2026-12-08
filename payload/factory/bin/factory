@@ -14259,10 +14259,11 @@ def writers_gate(d: dict, probs: list[str]) -> list[str]:
                 for p in probs]
     log = JOBS.parent / "logs" / "gate-writers.log"
     try:
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a") as fh:
-            for p in probs:
-                fh.write(f"{now()} {host()} {d.get('id')} {p}\n")
+        if not READ_ONLY:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a") as fh:
+                for p in probs:
+                    fh.write(f"{now()} {host()} {d.get('id')} {p}\n")
     except OSError:
         pass
     for p in probs:
