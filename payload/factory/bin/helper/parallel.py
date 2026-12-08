@@ -509,15 +509,23 @@ def covers(a: str, b: str) -> bool:
     return la == lb or (la.endswith("/") and lb.startswith(la))
 
 
-def files_expand(paths: list[str]) -> list[str]:
+def files_expand(paths: list[str], wt: Path | str | None = None) -> list[str]:
     """Spec 3.2 step 5, the implied files: any `package.json` brings
     `pnpm-lock.yaml`; the two files of the API contract bring each other.
-    A file that an entry already covers is not added."""
+    A file that an entry already covers is not added. GOO-890: a folder
+    entry that holds a `package.json` on disk (the job's worktree `wt`, else
+    REPO), or may hold one (new or unreadable), brings it too."""
     implied: list[str] = []
 
     def held(x: str) -> bool:
         return any(covers(p, x) for p in paths + implied)
-    if any(not p.endswith("/") and p.lower().rsplit("/", 1)[-1] == "package.json" for p in paths):
+
+    def has_package(p: str) -> bool:
+        if not p.endswith("/"):
+            return p.lower().rsplit("/", 1)[-1] == "package.json"
+        inside = _folder_files(p, wt)
+        return inside is None or any(q.rsplit("/", 1)[-1] == "package.json" for q in inside)
+    if any(has_package(p) for p in paths):
         if not held("pnpm-lock.yaml"):
             implied.append("pnpm-lock.yaml")
     a, b = PAR_CONTRACT
@@ -719,7 +727,7 @@ def files_check(d: dict) -> dict:
     paths, probs, error = files_exist(paths, base)
     problems += probs
     exclusive = files_exclusive(paths)
-    implied = files_expand(paths)
+    implied = files_expand(paths, d.get("worktree"))
     res = {"id": d["id"], "spec_sha": sha, "predicted": paths[:PAR_MAX_PATHS], "implied": implied,
            **par_classes(paths + implied, d.get("worktree")), "exclusive": exclusive, "problems": problems}
     if error:
@@ -985,7 +993,7 @@ def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -
         # The full list from spec.md (same Files text as at the park): the
         # stored predicted list is cut at PAR_MAX_PATHS and may be dropped.
         paths = files_normalize(files_parse(text)[0])[0]
-        listed = _dedupe(paths + files_expand(paths) + _str_list(f.get("implied")))
+        listed = _dedupe(paths + files_expand(paths, wt) + _str_list(f.get("implied")))
         hit = [p for p in moved if any(covers(a, p) or covers(p, a) for a in listed)]
         if hit:
             return True, f"base moved under the spec: {', '.join(hit[:3])}"
@@ -2729,8 +2737,11 @@ def par_pairs(jobs: list[dict]) -> dict:
         fa, fb = (heads[j][1].get("files") if isinstance(heads[j][1].get("files"), dict) else {} for j in (a, b))
         allowed = None
         if isinstance(fa.get("predicted"), list) and isinstance(fb.get("predicted"), list):
-            ca, cb = (_claim(_dedupe(_str_list(f["predicted"]) + _str_list(f.get("implied"))), "spec")
-                      for f in (fa, fb))
+            # GOO-890: each job's folder entries are read in its own worktree,
+            # and the classes its claim recorded count too, as claim_of does.
+            ca, cb = (_claim(_dedupe(_str_list(f["predicted"]) + _str_list(f.get("implied"))), "spec",
+                             stored=f, wt=heads[j][1].get("worktree"))
+                      for f, j in ((fa, a), (fb, b)))
             for c, f in ((ca, fa), (cb, fb)):
                 c["exclusive"] = files_exclusive(_str_list(f["predicted"]))
             allowed = not claim_overlaps(ca, cb, True)
