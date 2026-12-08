@@ -1016,9 +1016,23 @@ HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel"
 
 
 def load_parts() -> None:
+    """Run the parts. Run as a script, a part that cannot be read, compiled
+    or run is a helper bug, as in run(): the INTERNAL ERROR line, the
+    traceback and exit 6, never exit 1, which callers read as an answer (a
+    call that starts while a sync writes the parts). Loaded by a test or
+    factory-bisect, the error is raised."""
     for name in HELPER_PARTS:
         path = BIN / "helper" / f"{name}.py"
-        exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), globals())
+        try:
+            exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), globals())
+        except Exception:
+            if __name__ != "__main__":
+                raise
+            import traceback
+            print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
+                  "read it as a refusal)", file=sys.stderr)
+            traceback.print_exc(file=sys.stderr)
+            sys.exit(6)
 
 
 load_parts()

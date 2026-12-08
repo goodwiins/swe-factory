@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "e1d03210dc32b74caf7ea3c7b916248306f38f7580f5f8b32e62593b12e26378",
+      "sha256": "bc56bf8cf3a63f53970b7cd41b8973e388f004de282a7f65b34081517a606752",
       "mode": 493
     },
     {
@@ -1126,7 +1126,7 @@
     {
       "src": "payload/factory/tests/test_helper_parts.py",
       "dst": ".claude/factory/tests/test_helper_parts.py",
-      "sha256": "7d76b0be9c3d8e04ecb490957e4162f141a2322c6f0754d74da51f604225fe2b",
+      "sha256": "1a44b68351d21eca341ea6b0826fff54e69836268afc7763dbe417fd39136431",
       "mode": 420
     },
     {

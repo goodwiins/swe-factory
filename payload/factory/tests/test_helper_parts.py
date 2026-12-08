@@ -8,6 +8,7 @@ import ast
 import importlib.machinery
 import inspect
 import re
+import shutil
 import subprocess
 import sys
 import traceback
@@ -104,6 +105,57 @@ def part_files() -> list:
     out = sorted(Path(f) for f in files if f != F.__file__ and Path(f).is_relative_to(BIN.parent))
     assert sorted(p.stem for p in out) == sorted(F.HELPER_PARTS), out
     return out
+
+
+def helper_copy(tmp_path) -> Path:
+    """bin/factory, lib/ and the parts, copied to tmp_path/factory as an
+    install lays them out; the copy of bin/factory."""
+    root = tmp_path / "factory"
+    shutil.copytree(BIN.parent / "lib", root / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "bin").mkdir()
+    shutil.copy2(BIN / "factory", root / "bin" / "factory")
+    for p in part_files():
+        dst = root / p.relative_to(BIN.parent)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, dst)
+    return root / "bin" / "factory"
+
+
+@pytest.mark.parametrize("broken", ["missing", "not Python", "raises"])
+def test_a_part_that_cannot_load_is_an_internal_error(tmp_path, broken):
+    """Review of #60, R1: a part that cannot be read, compiled or run (a sync
+    writing the parts while a call starts, a hand edit) is a helper bug: run
+    as a script, the helper prints the INTERNAL ERROR line and the traceback
+    and exits 6, as run() does, never 1, which callers read as an answer.
+    Loaded under another name (a test, factory-bisect), the error is raised."""
+    helper = helper_copy(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", *argv], capture_output=True, text=True, env=env,
+                              cwd=str(home), timeout=120, stdin=subprocess.DEVNULL)
+
+    ok = run(str(helper), "constants")
+    assert ok.returncode == 0 and '"job_ports"' in ok.stdout, ok.stderr[-2000:]
+    part = next(p for p in helper.parent.parent.rglob("chat.py") if p.parent.name == "helper")
+    if broken == "missing":
+        part.unlink()
+    elif broken == "not Python":
+        part.write_text("def (:\n")
+    else:
+        part.write_text("# a part\nraise RuntimeError('a part that fails as it loads')\n")
+    err = {"missing": "FileNotFoundError", "not Python": "SyntaxError", "raises": "RuntimeError"}[broken]
+    for argv in (["constants"], ["--read-only", "constants"], ["show", "J1"]):
+        res = run(str(helper), *argv)
+        assert res.returncode == 6, (argv, res.returncode, res.stderr[-2000:])
+        assert res.stderr.startswith("factory: INTERNAL ERROR (a helper bug"), res.stderr[-2000:]
+        assert "Traceback (most recent call last)" in res.stderr and err in res.stderr, res.stderr[-2000:]
+        assert str(part) in res.stderr and res.stdout == "", res.stderr[-2000:]
+    loaded = run("-c", f"import runpy; runpy.run_path({str(helper)!r}, run_name='factory_helper')")
+    assert loaded.returncode == 1 and err in loaded.stderr and "INTERNAL ERROR" not in loaded.stderr, (
+        loaded.stderr[-2000:])
 
 
 def sandbox_reads(prof: str, path: str) -> bool:
