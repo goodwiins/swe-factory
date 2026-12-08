@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "143b94047d4cb6246e4abfa1719ce70857e638b236bd07e81f6ce4017ddfd51a",
+      "sha256": "df1b87d3ede21f79e0c9cf0dbead488333a388e237ac9e24d24f841b2da37946",
       "mode": 493
     },
     {
@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "c25d62d878753d9d3801c67254b5fe0f8b590fa886eb81e7a64d24abd29e7c69",
+      "sha256": "c60449a9f004d440e97d37a1e734d7f26f17c91ff34d61ff1c528e83c05feaf1",
       "mode": 493
     },
     {
@@ -1049,6 +1049,12 @@
       "src": "payload/factory/tests/test_job_session.py",
       "dst": ".claude/factory/tests/test_job_session.py",
       "sha256": "b9668f8202fd7531a1f6e8e49b1011b57d13367cb4e83545277b2e7f2398fc87",
+      "mode": 420
+    },
+    {
+      "src": "payload/factory/tests/test_lease_store.py",
+      "dst": ".claude/factory/tests/test_lease_store.py",
+      "sha256": "34ec10ae82c1c4666dd1ad4a01fa1764fd84366f8913bdb9659388cc3b85c184",
       "mode": 420
     },
     {

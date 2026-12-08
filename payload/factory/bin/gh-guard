@@ -30,6 +30,8 @@ It also denies, for any PR:
   `.claude/worktrees/factory-<YYYY-MM-DD>-<slug>`; a factory ref is one whose
   branch part starts with `factory/` (`fix/factory/x` is not); a push fed by xargs, under `-c push.*|remote.*|branch.*|url.*`, or
   of HEAD after the same command switched or renamed the branch is denied;
+- `git push` to the lease store (`refs/factory-state/`): only the helper
+  writes it, from inside its own process (GOO-883);
 - inline comment bodies that start like an owner answer (`Owner:`);
 - unsetting or overriding the session identity variables (`exec -c`/`-a` only
   as the command word), running the helper under a pseudo-terminal wrapper
@@ -179,6 +181,8 @@ FACTORY_WT = re.compile(r"/worktrees/factory-\d{4}-\d{2}-\d{2}-[a-z0-9-]+(?:/|$)
 # The Linear key file the helper reads; `~/.config/nous-factory/host` is not secret.
 # A ref whose branch part is a factory branch; not fix/factory/x.
 FACTORY_REF = re.compile(r"(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?factory/")
+# GOO-883: the lease store's refs (the helper's compare-and-swap pushes).
+STORE_REFS = "refs/factory-state/"
 LINEAR_KEY = re.compile(r"linear\.key|(?:^|[\s/'\"=:])nous-factory(?!/host(?![\w.-]))(?![\w-])")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Words that run the next word, and their options that take a value.
@@ -1196,6 +1200,9 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 return why
         if dst in ("HEAD", "@", ""):
             continue
+        if dst.startswith(STORE_REFS):  # GOO-883: the lease store; only the helper writes it
+            return deny(f"git push to {dst}: the factory's lease store, which only the helper "
+                        "writes", PUSH_HINT)
         if dst.startswith("refs/") and not dst.startswith("refs/heads/"):
             continue  # tags, notes
         if factory_ref(dst):
