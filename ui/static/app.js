@@ -559,16 +559,22 @@
     cols.other = [];
     for (const r of rows) cols[columnOf(r)].push(r);
     const defs = COLUMNS.concat(cols.other.length ? [["other", "Other", []]] : []);
-    // A click flips a column from its default: open, or folded for
-    // Merged and Closed (which a search opens). Empty columns stay folded.
-    const toggled = ui.toggled || [];
+    // A column's fold is the user's last click on it, else its default:
+    // open, or folded for Merged and Closed while a search is off and some
+    // other column has cards (a Done or finished-phase filter leaves none,
+    // and the board would show only strips). A search never refolds a
+    // column the user opened. Empty columns stay folded.
+    const foldState = ui.folds || {};
+    const othersHaveCards = defs.some(([k]) => !FOLDED_COLUMNS.includes(k) && cols[k].length);
     return h(
       "div",
       { class: "board", role: "list", "aria-label": "Jobs by phase" },
       defs.map(([k, label]) => {
         const list = cols[k];
-        const foldedByDefault = FOLDED_COLUMNS.includes(k) && !ui.query;
-        const folded = !list.length || foldedByDefault !== toggled.includes(k);
+        const chosen = Object.hasOwn(foldState, k)
+          ? foldState[k]
+          : FOLDED_COLUMNS.includes(k) && !ui.query && othersHaveCards;
+        const folded = !list.length || chosen;
         const head = h(
           "button",
           {
@@ -582,7 +588,7 @@
           h("span", { class: "col-label" }, label),
           folded ? null : countRing(list.length, rows.length, label),
         );
-        if (actions.fold && list.length) head.addEventListener("click", () => actions.fold(k));
+        if (actions.fold && list.length) head.addEventListener("click", () => actions.fold(k, !folded));
         return h(
           "section",
           { class: "col" + (folded ? " col-folded" : ""), "data-phase": k, role: "listitem", "aria-label": folded && !list.length ? label + ", empty" : label },
@@ -681,7 +687,7 @@
     const rows = data.rows || [];
     const isLive = data.source === "live";
     const actions = data.actions || {};
-    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", toggled: [], ...(data.ui || {}) };
+    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", folds: {}, ...(data.ui || {}) };
     const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
@@ -1264,7 +1270,7 @@
     job: null,
     seq: 0,
     jobs: null, // the last /api/jobs answer, redrawn on filter and search
-    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", toggled: [] },
+    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", folds: {} },
     fieldsOpen: false,
   };
 
@@ -1384,8 +1390,8 @@
         // hashchange redraws; onHash skips the reload for a layout change.
         root.location.hash = jobsHash(v);
       },
-      fold(k) {
-        ui.toggled = ui.toggled.includes(k) ? ui.toggled.filter((x) => x !== k) : ui.toggled.concat([k]);
+      fold(k, folded) {
+        ui.folds = { ...ui.folds, [k]: folded };
         drawJobs();
       },
     };

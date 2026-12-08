@@ -422,8 +422,13 @@ main:has(.board) {
 /* The board scrolls both ways inside itself, so the column headers can
    stay at its top while the cards scroll under them. */
 .board {
-  display: flex;
-  align-items: flex-start;
+  /* A grid row grows to the tallest column and every column fills it, so
+     each sticky header (folded strips too) stays pinned through the whole
+     vertical scroll. A flex row would stop at the board's visible height. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: stretch;
   gap: 12px;
   overflow: auto;
   max-height: calc(100vh - 210px);
@@ -433,11 +438,11 @@ main:has(.board) {
 
 .col {
   --phase: var(--muted);
-  flex: 0 0 320px;
+  width: 320px;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  transition: flex-basis 0.15s;
+  transition: width 0.15s;
 }
 
 .col[data-phase="spec"] { --phase: var(--cyan); }
@@ -449,7 +454,7 @@ main:has(.board) {
 .col[data-phase="closed"] { --phase: var(--changes); }
 
 .col-folded {
-  flex-basis: 56px;
+  width: 56px;
 }
 
 @media (prefers-reduced-motion: reduce) {
