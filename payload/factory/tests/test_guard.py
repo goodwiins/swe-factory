@@ -1613,6 +1613,42 @@ def test_push_of_factory_commit_by_other_name_denied(real_git):
     assert G.verdict("git push origin fix/a", str(repo.parent / "plain")) is None
 
 
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_push_of_earlier_factory_commit_denied(real_git):
+    """PR #58 review, P1: a branch, commit id or tag at an earlier commit of
+    a factory branch (an ancestor of its tip that is on no base branch) left
+    under another name; only the tip and its descendants were checked."""
+    repo, run = real_git
+    run("checkout", "-q", "factory/j")
+    run("commit", "-q", "--allow-empty", "-m", "factory work 2")
+    run("branch", "fix/anc", "factory/j~1")
+    run("tag", "t1", "factory/j~1")
+    run("checkout", "-q", "fix/z")
+    early = run("rev-parse", "factory/j~1")
+    cwd = str(repo)
+    for cmd in ("git push -u origin fix/anc", f"git push origin {early}:refs/heads/fix/q",
+                f"git push origin {early[:12]}:fix/q", "git push origin t1",
+                "git push origin refs/tags/t1:refs/tags/t1", "git push --tags origin",
+                "git push origin --tags", "git push origin fix/anc~0:fix/q"):
+        why = G.verdict(cmd, cwd)
+        assert why is not None and "factory/j" in str(why), (cmd, why)
+    run("checkout", "-q", "fix/anc")
+    for cmd in ("git push", "git push -u origin HEAD", "git push origin @:fix/q"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    run("checkout", "-q", "fix/z")
+    run("tag", "-d", "t1")
+    run("tag", "-d", "v1")
+    for cmd in ("git push --tags origin", "git push origin fix/z", "git push origin main:fix/q",
+                "git push origin v2"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    # once the factory branch is on a base branch, its commits are no secret
+    run("checkout", "-q", "main")
+    run("merge", "-q", "--ff-only", "factory/j")
+    run("checkout", "-q", "fix/z")
+    G.GIT_CACHE.clear()
+    assert G.verdict("git push -u origin fix/anc", cwd) is None
+
+
 @pytest.mark.parametrize("cmd", [
     "GIT_DIR=/wt/.git git push origin fix/x",
     "GIT_WORK_TREE=/wt git push origin fix/x",

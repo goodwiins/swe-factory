@@ -1801,7 +1801,7 @@ def factory_leaks(cur: str, branches) -> dict | None:
         leaks = {}
         if fac:
             names = set().union(*profile_bases()[0].values()) | COMMON_BASES
-            bases = [r for _, r in heads if short_ref(r) in names]
+            bases = GIT_CACHE[("bases", cur)] = [r for _, r in heads if short_ref(r) in names]
             out = _git_out(cur, "for-each-ref", "--format=%(refname)",
                            *[f"--no-merged={b}" for b in bases], *fac)
             leaks = None if out is None else {r: fac[r] for r in out.split() if r in fac}
@@ -1809,11 +1809,35 @@ def factory_leaks(cur: str, branches) -> dict | None:
     return leaks
 
 
+def leak_reached(cur: str, revs: list[str], leaks: dict) -> str | None:
+    """PR #58 review: the factory ref whose unmerged commits (those on no
+    base branch: `git rev-list <leaks> --not <bases>`) one of revs reaches,
+    its tip, an earlier commit or a later one alike; "" for none, None when
+    git cannot tell. revs reach such a commit when excluding the factory
+    tips too drops commits from `git rev-list <revs> --not <bases>`."""
+    bases = GIT_CACHE.get(("bases", cur)) or []
+
+    def count(*tips: str) -> str | None:
+        out = _git_out(cur, "rev-list", "--count", *revs, "--not", *bases, *tips)
+        return None if out is None else out.strip()
+    alone = count()
+    every = count(*sorted(set(leaks.values())))
+    if alone is None or every is None:
+        return None
+    if alone == every:
+        return ""
+    for ref, sha in sorted(leaks.items()):  # name one, for the reason
+        if count(sha) != alone:
+            return ref
+    return sorted(leaks)[0]
+
+
 def push_leak(cur: str | None, branches, src: str | None = None,
               tags: bool = False) -> Reason | None:
     """GOO-872 (finding 8): a push source (a branch, tag, commit id or HEAD;
-    or every tag) that is a factory branch's tip, or holds its commits, while
-    they are on no base branch: rule 5 under another name."""
+    or every tag) that holds any commit of a factory branch that is on no
+    base branch (its tip, an earlier commit or a later one): rule 5 under
+    another name."""
     if not cur:
         return deny("git push from a folder the guard cannot read, so it cannot tell "
                     "whether the commits are a factory branch's", PUSH_HINT)
@@ -1824,28 +1848,24 @@ def push_leak(cur: str | None, branches, src: str | None = None,
     if not leaks:
         return None
     if tags:
-        out = _git_out(cur, "for-each-ref", "--format=%(refname)",
-                       *[f"--contains={s}" for s in sorted(set(leaks.values()))], "refs/tags/")
-        if out is None:
+        hit = leak_reached(cur, ["--tags"], leaks)
+        if hit is None:
             return deny("git push --tags: the guard could not check the tags against the "
                         "factory branches", PUSH_HINT)
-        if out.split():
-            return deny(f"git push --tags: tag {short_ref(out.split()[0])} holds the commits "
-                        "of a factory branch, which leave only through F push", PUSH_HINT)
+        if hit:
+            return deny(f"git push --tags: a tag holds commits of factory branch "
+                        f"{short_ref(hit)}, which leave only through F push", PUSH_HINT)
         return None
     sha = _git_out(cur, "rev-parse", "--verify", "--quiet", f"{src}^{{commit}}")
     if not sha:
         return deny(f"git push of {src}, which the guard cannot resolve (a ref this call "
                     "makes?); push in a separate call, after it exists", PUSH_HINT)
-    tip = next((r for r, s in leaks.items() if s == sha), None)
-    out = None if tip else _git_out(cur, "for-each-ref", "--format=%(refname)",
-                                    f"--merged={sha}", *leaks)
-    if tip is None and out is None:
+    hit = next((r for r, s in leaks.items() if s == sha), None) or leak_reached(cur, [sha], leaks)
+    if hit is None:
         return deny(f"git push of {src}: the guard could not check it against the factory "
                     "branches", PUSH_HINT)
-    hit = tip or next(iter(out.split()), None)
     if hit:
-        return deny(f"git push of {src}: it holds the commits of factory branch "
+        return deny(f"git push of {src}: it holds commits of factory branch "
                     f"{short_ref(hit)}, which leave only through F push", PUSH_HINT)
     return None
 
