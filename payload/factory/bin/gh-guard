@@ -178,15 +178,25 @@ PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osas
                 "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
 PTY_CODE = re.compile(r"\bpty\b|openpty|forkpty|\bspawn\b|node-pty|\bPTY\b|\btty\b")
 # The factory helper by path, or the `F` the skills call it.
-# A path that goes on with a word character, '-' or '.' names another file
-# (factory-up, factory-bisect): not the helper. The untouched old helper
-# copies the parity tests load (tests/reference/factory.pre-*) are still
-# helpers to run (GOO-866).
-HELPER = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*"
-                    r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
-HELPER_PATH = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*")
+# A path that goes on with a word character or '-' names another file
+# (factory-up, factory-bisect): not the helper. An old copy of the helper,
+# in bin/ (factory.pre-docs) or the parity tests' tests/reference/
+# (factory.pre-ro), still counts as the helper (GOO-866); GOO-872 (finding
+# 4): the watchdog's reference copy (factory-up.pre-parallel) does not.
+HELPER_PATH = re.compile(r"factory/(?:bin|tests/reference)/factory(?:\.[\w-]+)*(?![\w.-])")
+HELPER = re.compile(HELPER_PATH.pattern + r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
 HELPER_REMOTE = re.compile(HELPER.pattern + r"|(?:^|[\s;&|(`'\"/])factory(?=[\s;&|)`'\"]|$)")
 HELPER_WORDS = {"F", "$F", "${F}", "factory"}
+# GOO-872 (finding 4): an old copy of the helper, a hand-made backup in bin/
+# (factory.pre-docs) or a parity-test reference (tests/reference/factory*),
+# lacks today's checks (.pre-docs and .pre-linear have no owner check in
+# pr-comment). None runs as a program; reading one stays allowed.
+OLD_HELPER = re.compile(r"(?:^|/)factory/bin/factory\.[^/]+$|(?:^|/)factory/tests/reference/factory[^/]*$")
+OLD_HELPER_NAME = re.compile(r"^factory(?:-up)?\.pre-")  # in a folder the guard cannot read
+OLD_HELPER_HINT = ("old helper copies (bin/factory.<suffix>, tests/reference/factory*) lack today's "
+                   "checks and never run; use ~/.claude/factory/bin/factory. Reading one (diff, "
+                   "cat, python3 -m py_compile) is allowed.")
+SCRIPT_STOP = {"-c", "-m", "-e", "-E", "--eval", "-p", "--print", "--command"}
 # A factory job's worktree: <repo>/.claude/worktrees/factory-<id>, where the
 # helper's job ids are <YYYY-MM-DD>-<slug>[-n]; and the helper's throwaway
 # worktrees: the verifier's verify-<token>-<4 hex> and the canary's
@@ -1201,6 +1211,60 @@ def runs_through(rest: list[str]) -> bool:
     words = words[:2] if words and words[0][0] and re.fullmatch(
         r"-[A-Za-z]", rest[words[0][0] - 1]) else words[:1]
     return any(w in HELPER_WORDS or w in ("./factory", "./F") for _, w in words)
+
+
+def old_helper(word: str, cur: str | None) -> bool:
+    """Does `word`, read from folder `cur` (None: unknown), name an old copy
+    of the helper (OLD_HELPER), also through ~, $HOME, a relative path or a
+    symlink?"""
+    home = str(Path.home())
+    w = HOME_VAR.sub(lambda m: home, re.sub(r"^~(?=/|$)", lambda m: home, word))
+    if OLD_HELPER.search(w):
+        return True
+    if not os.path.isabs(w):
+        if cur is None:
+            return bool(OLD_HELPER_NAME.match(Path(w).name))
+        w = os.path.join(cur, w)
+    w = os.path.normpath(w)
+    if OLD_HELPER.search(w):
+        return True
+    try:
+        return os.path.exists(w) and bool(OLD_HELPER.search(os.path.realpath(w)))
+    except (OSError, ValueError):
+        return False
+
+
+def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
+    """GOO-872 (finding 4): deny a segment that runs an old helper copy: as
+    its command word (past runners), or as the script of a shell or an
+    interpreter anywhere in it (`python3 -I <copy>`, `uv run python <copy>`).
+    Not after a code or module flag (`python3 -m py_compile <copy>`), and not
+    as any other argument (diff, cat, rm): the test runner loads the
+    references in its own process, which no hook sees."""
+    c = command_word(argv)
+    words = argv[c:c + 1]
+    for k in range(c, len(argv)):
+        n = Path(argv[k]).name
+        if n not in SHELLS and not INTERPRETERS.match(n):
+            continue
+        taken = 0
+        for j in range(k + 1, len(argv)):
+            a = argv[j]
+            if a in SCRIPT_STOP or (n in SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)):
+                break
+            if a[:1] in "-+" and a != "-":
+                continue  # an option, or `--`
+            words.append(a)
+            taken += 1
+            # the word after a short option may be its value (python3 -W x, bash -o x):
+            # then the next one is the script
+            if taken == 2 or not re.fullmatch(r"[-+][A-Za-z]", argv[j - 1]):
+                break
+    for w in dict.fromkeys(words):
+        if old_helper(w, cur):
+            return deny(f"{w}: an old copy of the factory helper, run as a program",
+                        OLD_HELPER_HINT)
+    return None
 
 
 def owner_env_verdict(argv: list[str]) -> Reason | None:
@@ -2858,6 +2922,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if not argv:
             continue
         why = owner_env_verdict(argv)
+        if why:
+            return why
+        why = old_helper_verdict(argv, cur)  # GOO-872 (finding 4)
         if why:
             return why
         why = words_verdict(argv, env, call_text, cur, depth, dotglob)

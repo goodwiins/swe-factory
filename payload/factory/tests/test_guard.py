@@ -1337,3 +1337,90 @@ def test_raw_merge_and_ready_of_other_prs_allowed(g, cmd, cwd):
 def test_merge_of_other_pr_still_checks_owner_text(g):
     why = G.verdict("gh pr merge 2316 --squash --body 'Owner: go ahead'", "/repo")
     assert why is not None and "owner answer" in why
+
+
+# ---------- GOO-872 finding 4: old helper copies never run as the helper --
+
+OLD_COPIES = ["~/.claude/factory/bin/factory.pre-docs", "~/.claude/factory/bin/factory.pre-linear",
+              "~/.claude/factory/bin/factory.pre-tests", "~/.claude/factory/bin/factory.pre-ro",
+              "$HOME/.claude/factory/bin/factory.pre-parallel",
+              "/Users/me/.claude/factory/tests/reference/factory.pre-ro",
+              "~/.claude/factory/tests/reference/factory.pre-parallel",
+              "~/.claude/factory/tests/reference/factory-up.pre-parallel",
+              "~/development/swe-factory/payload/factory/tests/reference/factory.pre-ro",
+              "~/.claude/factory/.plugin-sync-bak/x/.claude/factory/bin/factory.pre-docs"]
+
+
+@pytest.mark.parametrize("how", [
+    "{p} pr-comment 2352 note.md",
+    "python3 {p} pr-edit j",
+    "/usr/bin/python3 -I {p} push j",
+    "python3 -W ignore {p} push j",
+    "rtk proxy {p} push j",
+    "env X=1 python3 -u {p} push j",
+    "timeout 30 {p} pr-comment 2352 note.md",
+    "bash -c '{p} pr-comment 2352 n.md'",
+    "bash {p}",
+    "uv run --no-project python {p} push j",
+])
+@pytest.mark.parametrize("path", OLD_COPIES)
+def test_old_helper_copies_are_not_run(g, path, how):
+    """An old copy lacks today's checks (pr-comment had no owner check in
+    .pre-docs and .pre-linear): it never runs as a program."""
+    cmd = how.format(p=path)
+    why = G.verdict(cmd, "/repo")
+    assert why is not None, cmd
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("cd ~/.claude/factory/bin && ./factory.pre-docs pr-comment 2352 n.md", "/repo"),
+    ("cd ~/.claude/factory && python3 bin/factory.pre-ro push j", "/repo"),
+    ("python3 factory.pre-ro push j", str(Path.home() / ".claude/factory/tests/reference")),
+    ("./factory.pre-tests pr-edit j", str(Path.home() / ".claude/factory/bin")),
+    ("cd \"$D\" && ./factory.pre-linear pr-comment 2352 n.md", "/repo"),   # folder unknown
+])
+def test_old_helper_copy_by_a_relative_path(g, cmd, cwd):
+    assert blocked(cmd, cwd), cmd
+
+
+def test_old_helper_copy_through_a_symlink(g, tmp_path):
+    old = tmp_path / ".claude" / "factory" / "bin" / "factory.pre-docs"
+    old.parent.mkdir(parents=True)
+    old.write_text("#!/usr/bin/env python3\n")
+    (tmp_path / "h").symlink_to(old)
+    assert blocked(f"{tmp_path}/h pr-comment 2352 n.md")
+    assert blocked("python3 h push j", str(tmp_path))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -m py_compile ~/.claude/factory/bin/factory.pre-docs",
+    "diff ~/.claude/factory/tests/reference/factory.pre-ro ~/.claude/factory/bin/factory",
+    "cat ~/.claude/factory/bin/factory.pre-tests | head -5",
+    "shasum -a 256 ~/.claude/factory/bin/factory.pre-*",
+    "rm ~/.claude/factory/bin/factory.pre-docs",
+    "python3 -c 'import sys; print(sys.argv)' ~/.claude/factory/bin/factory.pre-docs",
+    "~/.claude/factory/bin/factory pr-comment 2352 note.md",
+    "python3 ~/.claude/factory/bin/factory push j",
+    "~/.claude/factory/bin/factory-up --check",
+    "./run-tests.sh test_parallel.py -q",
+    "cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q",
+    "FACTORY_BIN=../tests/reference/factory.pre-ro python3 -m pytest test_factory.py -q",
+    "python3 app/factory.py",
+])
+def test_old_helper_copies_may_be_read(g, cmd):
+    """Reading a copy, the real helper, the watchdog and the test runner
+    (which loads the references in its own process) stay allowed."""
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+def test_helper_path_does_not_name_the_watchdog_reference():
+    for p in ("~/.claude/factory/tests/reference/factory-up.pre-parallel",
+              "~/.claude/factory/bin/factory-up", "~/.claude/factory/bin/factory-bisect"):
+        assert not G.HELPER_PATH.search(p), p
+    for p in ("~/.claude/factory/bin/factory", "~/.claude/factory/bin/factory.pre-ro",
+              "~/.claude/factory/bin/factory.pre-docs pr-comment 1 x",
+              "~/.claude/factory/tests/reference/factory.pre-parallel"):
+        assert G.HELPER_PATH.search(p), p
+    # so an old copy counts as the helper for the owner checks
+    assert blocked("ssh mbp ~/.claude/factory/bin/factory.pre-docs pr-comment 2352 n.md")
+    assert blocked("script -q /dev/null ~/.claude/factory/bin/factory.pre-linear answers j")
