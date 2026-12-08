@@ -1257,6 +1257,67 @@ def test_file_verdict_checks_both_path_keys(tmp_path, monkeypatch, capsys):
                           "/tmp") is None
 
 
+# ------------------ GOO-872 finding 11: mcpl calls of any shape and server --
+
+OWNER_JSON = "'{\"issueId\":\"GOO-1\",\"body\":\"Owner: yes\"}'"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"mcpl --json call linear save_comment {OWNER_JSON}",
+    "mcpl --config /tmp/c.json call linear merge_diff '{\"id\":\"x\"}'",
+    "mcpl --config=/tmp/c.json call linear merge_diff '{\"id\":\"x\"}'",
+    "mcpl -v --env-file .env call linear save_diff_comment '{}'",
+    f"mcpl call --no-daemon linear save_comment {OWNER_JSON}",
+    "mcpl call --stdin linear save_comment < c.json",
+    "mcpl call linear save_comment --stdin < c.json",
+])
+def test_mcpl_option_before_call(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    f"mcpl call lin save_comment {OWNER_JSON}",
+    "mcpl call tracker merge_diff '{\"id\":\"x\"}'",
+    "mcpl call work submit_diff_review '{}'",
+    "mcpl call work update_diff '{}'",
+    "mcpl call lin save_comment '{\"issueId\":\"GOO-1\",\"text\":\"Owner: yes\"}'",
+    "mcpl call lin save_comment '{\"input\":{\"body\":[\"> Owner: go\"]}}'",
+    "mcpl call lin save_comment \"$(cat c.json)\"",
+    "mcpl call lin save_comment '[\"Owner: yes\"]'",
+    f"mcpl call codex linear_save_comment {OWNER_JSON}",
+    "mcpl call x mcp__claude_ai_Linear__merge_diff '{}'",
+    "mcpl call lin $T '{}'",
+])
+def test_mcpl_any_server_name(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    f"uvx mcpl call linear save_comment {OWNER_JSON}",
+    "flock /tmp/l mcpl call linear save_diff_comment '{}'",
+    f"ionice -c3 mcpl call lin save_comment {OWNER_JSON}",
+    "unbuffer mcpl call linear merge_diff '{}'",
+    "pipx run mcpl call linear merge_diff '{}'",
+    "~/.local/bin/mcpl call linear merge_diff '{}'",
+    "time mcpl call linear merge_diff '{}'",
+])
+def test_mcpl_through_a_runner(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "mcpl call lin save_comment '{\"issueId\":\"GOO-1\",\"body\":\"CI failed on abc\"}'",
+    "mcpl --json call linear list_issues '{\"team\":\"GOO\"}'",
+    "mcpl call linear list_comments --no-daemon '{\"issueId\":\"GOO-1\"}'",
+    "mcpl inspect linear save_comment --example",
+    "mcpl search \"save comment\"",
+    "mcpl -v list linear",
+    "uvx mcpl call linear get_issue '{\"id\":\"GOO-1\"}'",
+])
+def test_mcpl_reads_and_plain_comments_allowed(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")
 def test_linear_guard_runs_under_system_python(tmp_path):
     res = subprocess.run([SYS_PY, str(LINEAR_GUARD)], capture_output=True, text=True,

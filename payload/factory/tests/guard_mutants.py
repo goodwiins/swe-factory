@@ -248,6 +248,17 @@ def mutants() -> list[dict]:
          '"\\u200b-\\u200f\\u2060-\\u2064\\u3164"'),
         ("file-first-path-only", "file-tool", "    for p in file_paths(tool_input):",
          "    for p in file_paths(tool_input)[:1]:"),
+        ("mcpl-command-word-only", "mcpl",
+         '        m = next((i for i, n in enumerate(names) if n == "mcpl"), None)',
+         '        m = c if word == "mcpl" else None'),
+        ("mcpl-linear-servers-only", "mcpl",
+         '    words = [a for a in args[i + 1:] if not a.startswith("-")]',
+         '    words = [a for a in args[i + 1:] if not a.startswith("-")]\n'
+         '    if len(words) < 2 or "linear" not in words[0].lower():\n'
+         '        return None'),
+        ("mcpl-options-not-skipped", "mcpl",
+         "        i += 2 if args[i] in MCPL_VALUE_OPTS else 1",
+         "        return None"),
     ]:
         add(mid, group, [(old, new)], tests=("test_guard.py",))
     return ms

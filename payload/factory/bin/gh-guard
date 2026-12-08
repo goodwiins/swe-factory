@@ -66,8 +66,9 @@ It also denies, for any PR:
 - the Linear side doors: curl/wget writes to api.linear.app, interpreter code
   that names api.linear.app, and any command that names the Linear key file
   (`linear.key`, `~/.config/nous-factory/` other than `host`). Only the
-  helper reads the key, in its own process. `mcpl call <linear> ...` gets
-  linear-guard's rules (diff tools, `Owner:` comments, unreadable JSON).
+  helper reads the key, in its own process. `mcpl call <server> ...` gets
+  linear-guard's rules (diff tools, `Owner:` comments, unreadable JSON) on
+  any server, with options anywhere, and through any runner (GOO-872).
 
 Stated limit: the guard reads the command line only. A script written to a
 file and run later (`cat > x.py <<EOF ... EOF; python3 x.py`, `bash x.sh`, a
@@ -1422,26 +1423,58 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
 LINEAR_DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
 
 
+MCPL_VALUE_OPTS = {"--config", "--env-file"}  # mcpl's options that take a value
+
+
+def json_strings(value, depth: int = 0):
+    """Every string in a JSON value, keys aside (as linear-guard reads them)."""
+    if depth > 20:
+        yield "Owner:"  # deeper than any real input: fail closed
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from json_strings(v, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from json_strings(v, depth + 1)
+
+
 def mcpl_verdict(args: list[str]) -> Reason | None:
-    """`mcpl call <linear server> <tool> '<json>'`: the same rules as linear-guard,
-    which sees only Claude's own MCP calls."""
-    if len(args) < 3 or args[0] != "call" or not re.search(r"(?i)linear", args[1]):
+    """`mcpl [options] call [options] <server> <tool> '<json>'`: the same
+    rules as linear-guard, which sees only Claude's own MCP calls. GOO-872
+    (finding 11): on any server (a Linear server's name need not say
+    linear), with options before or after `call`, and every string of the
+    arguments read; arguments from stdin are unreadable."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in MCPL_VALUE_OPTS else 1
+    if i >= len(args) or (args[i] != "call" and not unreadable(args[i])):
         return None
-    tool = args[2].rsplit("__", 1)[-1]
-    if tool in LINEAR_DIFF_TOOLS:
-        return deny(f"mcpl Linear {tool}: it writes to or merges a GitHub pull request "
+    words = [a for a in args[i + 1:] if not a.startswith("-")]
+    stdin = "--stdin" in args[i + 1:]
+    tool = words[1] if len(words) > 1 else ""
+    if unreadable(tool):
+        return deny(f"mcpl call of a tool the guard cannot read ({tool}); name it literally",
+                    LINEAR_HINT)
+    tool = tool.rsplit("__", 1)[-1]
+    short = next((t for t in sorted(LINEAR_DIFF_TOOLS) + ["save_comment"]
+                  if tool == t or tool.endswith("_" + t)), None)
+    if short in LINEAR_DIFF_TOOLS:
+        return deny(f"mcpl {short}: it writes to or merges a GitHub pull request "
                     "outside the factory's gates", LINEAR_HINT)
-    if tool != "save_comment":
+    if short != "save_comment":
         return None
-    raw = args[3] if len(args) > 3 else ""
+    raw = words[2] if len(words) > 2 and not stdin else ""
     try:
         if OPAQUE in raw or "$" in raw:
             raise ValueError(raw)
-        body = str((json.loads(raw) or {}).get("body") or "")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError(raw)
     except Exception:
-        return deny("mcpl Linear save_comment with arguments the guard cannot read",
-                    LINEAR_HINT)
-    if owner_prefixed(body):
+        return deny("mcpl save_comment with arguments the guard cannot read", LINEAR_HINT)
+    if any(owner_prefixed(s) for s in json_strings(data)):
         return deny("a Linear comment that starts like an owner answer", OWNER_TEXT_HINT)
     return None
 
@@ -2907,8 +2940,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 and runs_through(argv[c + 1:]):
             return deny(f"the factory helper run through {argv[c]!r}, which the guard "
                         "cannot read (E=env; $E -i ...)", OWNER_HINT)
-        if word == "mcpl":
-            why = mcpl_verdict(argv[c + 1:])
+        m = next((i for i, n in enumerate(names) if n == "mcpl"), None)
+        if m is not None:  # GOO-872 (finding 11): through any runner (uvx, flock, ...)
+            why = mcpl_verdict(argv[m + 1:])
             if why:
                 return why
         g = next((i for i, n in enumerate(names) if n == "git"), None)
