@@ -71,7 +71,8 @@ import time
 from pathlib import Path
 
 # GOO-882: the helper's parts, which bin/factory runs as its own code.
-HELPER_PARTS = ("factory/lib/helper/store.py",)
+HELPER_PARTS = tuple("factory/lib/helper/" + n + ".py" for n in (
+    "readonly", "store"))
 # Relative to ~/.claude, and to payload/ in the plugin.
 GATES = ("factory/bin/factory", "factory/bin/gh-guard", "factory/bin/linear-guard",
          "factory/bin/factory-edit-check", "factory/bin/factory-related-tests",

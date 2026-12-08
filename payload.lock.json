@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "a52e5676d726a6cd5286bb160b7e28bfb3854856a4900b46091f89c3d01c992b",
+      "sha256": "0bd4854d17a7825152e487f40b44c60f73628f78371252e84cd05dccdba36a76",
       "mode": 493
     },
     {
@@ -178,7 +178,13 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "353154d6f6031c398b2b3b45f539ddcb7a7674908f5f144b60b512a23e0d6b01",
+      "sha256": "e3c9530687323a8deec069eafb028c66c2e8753bb27d53d766f1db3c4900356e",
+      "mode": 420
+    },
+    {
+      "src": "payload/factory/lib/helper/readonly.py",
+      "dst": ".claude/factory/lib/helper/readonly.py",
+      "sha256": "5ae902fe679fd0c098cf4c6f30674453b2ebbcb192b146c2c5cc55b8e7e04104",
       "mode": 420
     },
     {
