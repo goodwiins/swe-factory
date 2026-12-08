@@ -281,7 +281,7 @@ here).
 | `payload/factory/policy.md`, `payload/factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |
 | `payload/docs/` | `~/.claude/factory/*.md` | design docs: VERIFIER-SPEC (current, v1.0, draft), PARALLEL-SPEC/PLAN, LINEAR-STATE-DESIGN, PIPELINE-BRIEF, GAPS |
 | `payload/agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
-| `payload/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` | `swe-factory`, `swe-review`, `nous-merge-loop` |
+| `payload/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` | `swe-factory`, `swe-review`, `nous-merge-loop`; `swe-factory`'s `SKILL.md` only routes, to `job.md` (one job), `loop.md` (`/swe-factory next`) and `reference.md` (what both share), which install beside it |
 | `payload/settings/factory-hooks.json` | `~/.claude/settings.json` | only the factory hook entries and the `statusLine` |
 | `MANIFEST.tsv` | | every payload file and every excluded path, with the reason |
 | `run-tests.sh` | | runs the suite from this checkout |
