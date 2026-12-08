@@ -534,6 +534,8 @@ through the factory like any other issue.
      publishes the document and is sent back as above.
    - exit 2: the head moved or the file is malformed; review it again next
      pass.
+   - exit 5: GitHub did not answer in time; nothing was recorded. Run
+     `F pr-review <id>` again next pass.
 
 ## 6. Owner answers and screenshots
 

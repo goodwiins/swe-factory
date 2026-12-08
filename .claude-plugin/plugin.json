@@ -1,6 +1,6 @@
 {
   "name": "swe-factory",
-  "version": "0.2.37",
+  "version": "0.2.38",
   "description": "SWE factory: turns a request or Linear issue into a reviewed draft PR (helper, guards, agents, skills) plus a local read-only web UI.",
   "author": { "name": "goodwiins" },
   "repository": "https://github.com/goodwiins/swe-factory"

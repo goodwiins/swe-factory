@@ -117,7 +117,7 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     nous = F.read_profile("nous")
     assert {k: nous[k] for k in F.builtin_profile()} == F.builtin_profile()
     assert (nous["base"], nous["gh_repo"], nous["linear"]) == (
-        "develop", "Goodwiinz/NOUS-Research-Assistant", {"team": "GOO", "project": "NOUS"})
+        "develop", "goodwiins/NOUS-Research-Assistant", {"team": "GOO", "project": "NOUS"})
     swe = F.read_profile("swe-factory")
     assert (swe["base"], swe["gh_repo"], swe["path"]) == ("main", "goodwiins/swe-factory",
                                                           "~/development/swe-factory")
@@ -127,6 +127,24 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     assert swe["related_tests"]["mapping"] == "lanes"
     # NOUS's build prompt is the text related-tests reads as `Backend venv:`.
     assert nous["build_prompt"].startswith("Backend venv: the shared backend/.venv is stale")
+
+
+def test_nous_is_spelled_as_github_returns_it_and_its_jobs_keep_their_key(fx):
+    """GOO-876: NOUS's profile named Goodwiinz/NOUS-Research-Assistant, the
+    owner's old login, while GitHub returns goodwiins/NOUS-Research-Assistant.
+    The old spelling stays the url every NOUS job sits under in Linear (the
+    jobs made so far, and the ones helpers on other Macs look up)."""
+    raw = json.loads((REPOS / "nous.json").read_text())
+    assert raw["gh_repo"] == F.GH_REPO == "goodwiins/NOUS-Research-Assistant"
+    assert raw["gh_owner"] == F.GH_OWNER == "goodwiins"
+    assert F.JOB_URL == "https://github.com/Goodwiinz/NOUS-Research-Assistant/tree/factory/"
+    assert F.job_urls()[0] == ("nous", F.JOB_URL)
+    # The old spelling is NOUS (an older helper's draft_intent), never another repo.
+    assert F.same_gh_repo("Goodwiinz/NOUS-Research-Assistant")
+    with F.repo_ctx("swe-factory"):
+        assert F.same_gh_repo("goodwiins/swe-factory")
+        assert not F.same_gh_repo("Goodwiinz/NOUS-Research-Assistant")
+        assert not F.same_gh_repo("goodwiins/NOUS-Research-Assistant")
 
 
 @pytest.mark.parametrize("bad", [
@@ -183,7 +201,7 @@ def test_nous_is_builtin_even_without_its_file(fx, monkeypatch):
 def test_use_repo_switches_every_constant_and_repo_ctx_restores_them(fx):
     nous = {k: getattr(F, k) for k in F.REPO_KEYS}
     assert (nous["BASE"], nous["BASE_BRANCH"], nous["GH_REPO"]) == (
-        "origin/develop", "develop", "Goodwiinz/NOUS-Research-Assistant")
+        "origin/develop", "develop", "goodwiins/NOUS-Research-Assistant")
     with F.repo_ctx("swe-factory"):
         assert F.REPO_NAME == "swe-factory" and F.BASE == "origin/main" and F.BASE_BRANCH == "main"
         assert F.REPO == fx / "home" / "development" / "swe-factory"

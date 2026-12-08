@@ -153,17 +153,19 @@ def build_home(root: Path) -> dict:
         "session_id": "s", "transcript_path": "/nonexistent.jsonl",
         "ts": "2026-11-04T10:00:00Z"}) + "\n")
     # gh: a fake executable that only prints the answer its map gives.
-    rp = F.GH_REPO
-    ghmap = {
-        f"pr view 40 --repo {rp} --json state": json.dumps({"state": "MERGED"}),
-        f"pr view 41 --repo {rp} --json state": json.dumps({"state": "OPEN"}),
-        f"pr view 41 --repo {rp} --json headRefOid,headRefName,files": json.dumps(
-            {"headRefOid": heads[J2], "headRefName": f"factory/{J2}",
-             "files": [{"path": "backend/x.py"}]}),
-    }
-    for iss in ("GOO-1", "GOO-3", "GOO-4", "GOO-9"):
-        ghmap[f'pr list --repo {rp} --state all --search "{iss}" --json '
-              'number,title,body,headRefName --limit 50'] = "[]"
+    # GOO-876: factory.pre-ro names NOUS by the old spelling (GH_REPO_OLD).
+    ghmap = {}
+    for rp in (F.GH_REPO, F.GH_REPO_OLD):
+        ghmap.update({
+            f"pr view 40 --repo {rp} --json state": json.dumps({"state": "MERGED"}),
+            f"pr view 41 --repo {rp} --json state": json.dumps({"state": "OPEN"}),
+            f"pr view 41 --repo {rp} --json headRefOid,headRefName,files": json.dumps(
+                {"headRefOid": heads[J2], "headRefName": f"factory/{J2}",
+                 "files": [{"path": "backend/x.py"}]}),
+        })
+        for iss in ("GOO-1", "GOO-3", "GOO-4", "GOO-9"):
+            ghmap[f'pr list --repo {rp} --state all --search "{iss}" --json '
+                  'number,title,body,headRefName --limit 50'] = "[]"
     (home / "gh.json").write_text(json.dumps(ghmap))
     gh = home / "fakebin" / "gh"
     gh.write_text(f"#!{sys.executable} -I\nimport json, sys\n"
