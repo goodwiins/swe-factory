@@ -1,5 +1,5 @@
 {
-  "version": "0.2.40",
+  "version": "0.2.41",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -64,13 +64,13 @@
     {
       "src": "payload/docs/PARALLEL-PLAN.md",
       "dst": ".claude/factory/PARALLEL-PLAN.md",
-      "sha256": "c2987a33cf69009f622586e9ab6dc6efa2b691b017704428f1fd6cf06c1d64c5",
+      "sha256": "14d1a9bdfc25e120620cc58c5d22c470c83db265857bc567cb5bbf3f819288a3",
       "mode": 420
     },
     {
       "src": "payload/docs/PARALLEL-SPEC.md",
       "dst": ".claude/factory/PARALLEL-SPEC.md",
-      "sha256": "25ad8b3ca4ca8d0b5e3b09e779c0dea6088798cbbe7218de7afc9c3ee6c4b2c7",
+      "sha256": "d6e459f5388bd42a6555fe55263b890532542753863ca35c822f8e84c8e5732f",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "806b49d60101c95a79ffc5f865a4b1e3d42930e50109cd8554fcdcf6d67c2201",
+      "sha256": "75c40c9fc90031c15318144a12349ab500f3266ea24fae4fab8894a82c7a1ea9",
       "mode": 493
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "f5b1d1faf7be6264f386d4f978f3eb9df3b77c26c6b162977480dc12093d020f",
+      "sha256": "a579fcd87a869400e18b0f54a766a64e134ab45febbe0d7ea12d60d318d28684",
       "mode": 420
     },
     {
@@ -1396,6 +1396,7 @@
     ],
     ".claude/factory/PARALLEL-PLAN.md": [
       "0ee30d33d78a5a2cdc6908096a212a227f1a4206ff623e0101c361ce6b1273ed",
+      "14d1a9bdfc25e120620cc58c5d22c470c83db265857bc567cb5bbf3f819288a3",
       "c2987a33cf69009f622586e9ab6dc6efa2b691b017704428f1fd6cf06c1d64c5"
     ],
     ".claude/factory/PARALLEL-SPEC.md": [
@@ -1403,6 +1404,7 @@
       "792d7b5fed58b9f77cf7e08658886cb216635adace35500547fdde34ab91ec9e",
       "9310140058db536b47abaa4af23654cd2ad92f4a46c53d4a94f556607dc2a117",
       "946f35de947ac31af1dde43fe0a00ad693833957d7b618eac4167b57a3f1e8ef",
+      "d6e459f5388bd42a6555fe55263b890532542753863ca35c822f8e84c8e5732f",
       "dda1992038240565f4b77c8b5e2c3e4e1b85c85a5d6330052a6f6ba875df028b"
     ],
     ".claude/factory/PIPELINE-BRIEF.md": [
@@ -1433,6 +1435,7 @@
       "4280bf5903819eb145f01aaca8ffd6dd974dabdf776961ff20a8697b7088c994",
       "4307d25ba40067d17b865f3c63d38f96b234b9e48bb6aed5267a609752bacf49",
       "4b525b3075287928a206c2bbc83d588eddc32fdead9fcb8fa7e5c4596db47fca",
+      "4d52601dd62dcf03cf7edb0c8448df9c195acf01dd02948a39435b1bdfa160b7",
       "4e81a9bed7abace481db6f8bd2418a96bb5d215c504ea0d118599d9b64b8c3cd",
       "50cc292a6303cc50430d78bb52948ca3873c67ef365d78d2343dc7434d72cd40",
       "5db3b501bf9dc4d98580da8160390a5abd9b0b02476aebe3a013bb86bbaf538d",
@@ -2035,6 +2038,7 @@
       "50bfcff374a97dafc29f639e0959323b6279092c4a7b12cbb92b445c57b170da",
       "80b1515e56be8b2e3453563378dda3e5bc0eb83a76f86e28ec7bd7f0ca85307e",
       "935ca0ad026afececfc2a37e05002ecff5f152b49117a9184b41a4b971d0b123",
+      "a579fcd87a869400e18b0f54a766a64e134ab45febbe0d7ea12d60d318d28684",
       "aa7e136e9bc51bf890a076919ed44c0c928f94009a27f2ce3d3315af0a8a8808",
       "aea71d65697ea91bfc9c5c18bf2a52a20eecb1507a51cdbbed00e1f50836f242",
       "b332162514e5d9955a94dd2eb934b0e90f331fa6aaf0fe51ab53ef32c6eb14f4",
