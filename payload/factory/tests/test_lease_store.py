@@ -584,6 +584,9 @@ def test_gh_guard_denies_agent_pushes_to_the_lease_store(tmp_path, monkeypatch, 
     monkeypatch.setattr(G, "LOG", tmp_path / "gh-guard.log", raising=False)
     monkeypatch.setattr(G, "current_branch", lambda cwd: "fix/x")
     monkeypatch.setattr(G, "remote_slug", lambda remote, cwd: None, raising=False)
+    # GOO-872 (finding 8): a push is judged against the repo's factory
+    # branches first; "/repo" is no repository, so stand in a repo with none.
+    monkeypatch.setattr(G, "factory_leaks", lambda cur, branches: {})
     why = G.verdict(cmd, "/repo")
     assert (why is not None) == denied, why
     if denied:

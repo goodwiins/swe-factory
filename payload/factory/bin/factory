@@ -14562,17 +14562,26 @@ def secrets(text: str, where: str) -> list[str]:
 
 
 # Characters that hide or decorate a line's start: zero-width marks, BOM.
-INVISIBLE = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
+# GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
+# and the other marks that show nothing; the same set in gh-guard,
+# linear-guard and the helper.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+                       "\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164"
+                       "\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
 
 
 def owner_prefixed(text: str) -> bool:
     """Does the text start like an owner's answer, `Owner:`, under any markup:
     whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
-    markers, HTML tags, a fullwidth colon or letters, any case?"""
+    markers, HTML tags and comments, a fullwidth colon or letters, any case?
+    GOO-872 (finding 14): the same rule as gh-guard and linear-guard, which
+    deny whatever this one reads as an answer."""
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
     for line in text.splitlines():
         t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
-        t = re.sub(r"<[^>]*>", "", t)
-        t = re.sub(r"[>*_#`~]", "", t).strip()
+        t = re.sub(r"<[^<>]*>", "", t)
+        t = re.sub(r"[>*_#`~\\]", "", t).strip()
         t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
         if not t:
             continue

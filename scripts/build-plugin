@@ -210,16 +210,30 @@ def validate(lock: dict) -> None:
 
 # Dispatch write guards directly from the versioned plugin.
 PLUGIN_GUARD = '"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/'
+
+
+def fail_closed(name: str) -> str:
+    """GOO-872: Claude Code lets a tool call run when its hook exits with
+    anything but 0 or 2 (a guard that crashed, or a broken python3). A guard
+    that does not exit 0 now ends the hook with exit 2: the call is refused."""
+    return (' || { s=$?; echo "swe-factory: ' + name + ' failed (exit $s), so this tool call is '
+            'refused; run it again, and report it if it keeps failing (log: '
+            '~/.claude/factory/logs/' + name + '.log)" >&2; exit 2; }')
+
+
 GUARD_REWRITES = [
-    ('f="$HOME/.claude/factory/bin/gh-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; fi',
+    ('f="$HOME/.claude/factory/bin/gh-guard"; if [ -f "$f" ]; then python3 "$f"'
+     + fail_closed("gh-guard") + '; else cat >/dev/null; fi',
      'f=' + PLUGIN_GUARD + 'gh-guard"; '
-     '/usr/bin/python3 -I "$f"'),
-    ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"',
+     '/usr/bin/python3 -I "$f"' + fail_closed("gh-guard")),
+    ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"'
+     + fail_closed("gh-guard"),
      'f=' + PLUGIN_GUARD + 'gh-guard"; '
-     'printf "%s" "$input" | /usr/bin/python3 -I "$f"'),
-    ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; exit 0; fi',
+     'printf "%s" "$input" | /usr/bin/python3 -I "$f"' + fail_closed("gh-guard")),
+    ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"'
+     + fail_closed("linear-guard") + '; else cat >/dev/null; exit 0; fi',
      'f=' + PLUGIN_GUARD + 'linear-guard"; '
-     '/usr/bin/python3 -I "$f"'),
+     '/usr/bin/python3 -I "$f"' + fail_closed("linear-guard")),
 ]
 
 

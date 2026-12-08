@@ -249,6 +249,45 @@ def test_gate_hooks_fail_closed_only_where_they_apply(tmp_path: Path, shell, eve
         assert res.returncode == 0 and res.stdout == "" and res.stderr == "", res
 
 
+GUARD_CASES = [
+    # (matcher, guard, stdin): an input each hook hands to its guard
+    ("Bash", "gh-guard", '{"tool_name": "Bash", "tool_input": {"command": "ls"}}'),
+    ("Write|Edit|MultiEdit|NotebookEdit", "gh-guard",
+     '{"tool_name": "Write", "tool_input": {"file_path": "/x/.claude/projects/-p/a.jsonl"}}'),
+    ("^mcp__.+_(save_comment|save_diff_comment|submit_diff_review|update_diff|merge_diff)$",
+     "linear-guard", '{"tool_name": "mcp__claude_ai_Linear__save_comment", "tool_input": {"body": "x"}}'),
+]
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no /usr/bin/python3")
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+@pytest.mark.parametrize("matcher, guard, stdin", GUARD_CASES)
+@pytest.mark.parametrize("body, code", [
+    ("raise RuntimeError('guard bug')", 1),
+    ("sys.exit(3)", 3),
+    ("print('decision')", 0),
+    ("sys.exit(2)", 2),
+])
+def test_guard_hooks_turn_a_crash_into_exit_2(tmp_path: Path, shell, matcher, guard, stdin,
+                                              body, code) -> None:
+    # GOO-872 finding 9: Claude Code runs the tool call when a PreToolUse hook
+    # exits with anything but 0 or 2, so a guard that raised (exit 1) let the
+    # call through. Every guard hook now turns a guard's non-zero exit into
+    # exit 2 (refused) with a message; exit 0 passes the guard's decision on.
+    home, plugin_root = tmp_path / "home", tmp_path / "plugin"
+    home.mkdir()
+    path = plugin_root / "payload/factory/bin" / guard
+    path.parent.mkdir(parents=True)
+    path.write_text(f"import sys\nsys.stdin.read()\n{body}\n")
+    res = run_gate(gate_command("PreToolUse", matcher, guard), stdin, home, plugin_root, shell)
+    if code == 0:
+        assert (res.returncode, res.stdout.strip(), res.stderr) == (0, "decision", ""), res
+    else:
+        assert res.returncode == 2, res
+        if code != 2:
+            assert f"{guard} failed (exit {code}), so this tool call is refused" in res.stderr, res
+
+
 def manifest_rows() -> list:
     with open(REPO / "MANIFEST.tsv", newline="") as fh:
         return list(csv.DictReader(fh, delimiter="\t"))
