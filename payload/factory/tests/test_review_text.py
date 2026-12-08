@@ -225,7 +225,7 @@ def test_escalation_label_and_needs_decision_prefix_are_the_helpers():
     """GOO-869 findings 1 and 4: the model never writes the escalation label
     or the `[needs decision]` prefix; F escalate and pr-create/pr-edit do."""
     sf = sf_all()
-    s6 = part(sf_file("job.md"), "### 6. Push and open the draft PR", "### 7. Escalate")
+    s6 = part(sf_file("job.md"), "### 6. Push and open the draft PR", "### Escalating: step 7 is in `reference.md`")
     assert "prefix the title with `[needs decision] `" not in s6
     assert '--title "<title without [needs decision] >"' not in flat(sf)
     assert ("Never write `[needs decision]` yourself: `F pr-create` and `F pr-edit` add that prefix "
@@ -245,7 +245,7 @@ SF_SECTIONS = {
     "## Steps": "job.md", "### 2. Spec": "job.md", "### 2b. Owner decisions before building": "job.md",
     "### 3. Build": "job.md", "### 4. Review round N": "job.md",
     "### 4b. Canary: a hidden test of the reviewers": "job.md", "### 5. Approve": "job.md",
-    "### 6. Push and open the draft PR": "job.md", "### 7. Escalate": "job.md",
+    "### 6. Push and open the draft PR": "job.md", "### 7. Escalate": "reference.md",
     "#### Owner answers from chat": "job.md", "### Outside reviews": "job.md",
     "### Resuming a job": "job.md",
     "## Autonomous mode: `/swe-factory next`": "loop.md",
@@ -289,6 +289,110 @@ def test_swe_factory_skill_routes_the_loop_past_the_job_text():
     assert pass_bytes * 3 < sum(len(t.encode()) for t in files.values()), pass_bytes
     # `F` is defined where every run reads it.
     assert "- Helper `~/.claude/factory/bin/factory` (call it `F` below)." in router
+
+
+def test_swe_factory_loop_reads_reference_md_where_it_needs_it():
+    """GOO-881 review: a loop pass reads reference.md only at the points its
+    head names. Each point names a section that reference.md holds and
+    loop.md does not, so a pass that reaches one finds the rule."""
+    loop, ref = sf_file("loop.md"), sf_file("reference.md")
+    head = flat(loop.split("## Autonomous mode", 1)[0])
+    when = head.split("Read `~/.claude/skills/swe-factory/reference.md` whole, once in a pass, before the first "
+                      "of these: ", 1)[1]
+    for point in ("a Linear write (its Ground rules say when one counts),",
+                  "A7's step 1 or an owner's answer to act on (both are there),",
+                  "an escalation (step 7 is there),",
+                  "an `F set`,",
+                  "a `next` or an exit code that the step below does not name,",
+                  "or a tool call that a hook or the permission classifier refused (\"Unattended differences\" there).",
+                  "Its Ground rules hold in this pass too; these are the points where they apply.",
+                  "A pass that meets none of them (idle, or waiting on another session) need not read it."):
+        assert point in when, point
+    for section in ("- **Required Linear writes.**", "### 1. Create the job", "## The owner's answer",
+                    "### 7. Escalate", "## Unattended differences", "- **What a session may `F set`.**",
+                    "- **`next`.**", "- **`F` exit codes**"):
+        assert section in ref and section not in loop, section
+
+
+# Where each step a pointer can name is (GOO-881): steps 1 and 7 in
+# reference.md, steps 2 to 6 in job.md, A1 to A8 in loop.md.
+STEP_HOME = {"1": "reference.md", "7": "reference.md",
+             **{n: "job.md" for n in ("2", "2b", "3", "4", "4b", "5", "6")},
+             **{f"A{n}": "loop.md" for n in ("1", "2", "2b", "3", "4", "5", "6", "7", "8")}}
+# What each run loads: a loop pass never reads job.md, a job run never loop.md.
+SF_RUNS = {"loop pass": ("SKILL.md", "loop.md", "reference.md"),
+           "job run": ("SKILL.md", "job.md", "reference.md")}
+_NUM = r"\d+[a-z]?(?:\.\d+)?"
+STEP_POINTER = re.compile(rf"\b[Ss]teps? ({_NUM}(?:(?:, | and | or | to ){_NUM})*)\b|\b(A[1-8]b?)\b")
+# Mentions of a step that a run which loads the file does not load. None is
+# a step to follow there: each says what the other part does.
+SF_POINTER_MENTIONS = {
+    ("job.md", "A7's no-reply note, holds no owner answer)"):
+        "names the one answers.md the loop writes, to say it holds no owner answer",
+    ("job.md", "A3, swe-review section 6), so an answer"):
+        "says the loops post chat answers too; a job session does nothing there",
+    ("loop.md", "its session runs steps 2 to 7 of `## Steps`"):
+        "says what the dispatched session runs; the loop itself does not",
+    ("reference.md", "step 4 Rework), `lenses:<N>`"):
+        "`F set`'s list names the step that sets the field",
+    ("reference.md", "the no-reply case of autonomous A7;"):
+        "Ground rules: names who may write answers.md",
+    ("reference.md", "`rework-<N>.md` (steps 4 and 5)"):
+        "Ground rules: names the steps that write the file",
+    ("reference.md", "  A4)."):
+        "Ground rules: names the loop step that writes scan-cursor.txt",
+    ("reference.md", "the loop dispatches, A7);"):
+        "step 1's `next`: names the loop step that dispatches the new job, beside a manual run's step 2",
+    ("reference.md", "go on to step 2 only once the state and the comment ID"):
+        "step 1's next step in a manual run; the `next` line above it says the loop dispatches instead",
+    ("reference.md", "PR (step 6) and notifies"):
+        "Unattended differences: says what a POLICY escalation after a clean build becomes",
+    ("reference.md", "after the approver confirms a defect (step 5)."):
+        "job inventory: says which step a field of `F show` comes from",
+    ("reference.md", "(step 4); `rebuild: true` escalates POLICY"):
+        "job inventory: says which step a field of `F show` comes from",
+    ("reference.md", "review repair allowance on this job's current spec (step 5)."):
+        "job inventory: says which step a field of `F show` comes from",
+}
+
+
+def test_swe_factory_step_pointers_resolve_in_every_run_that_reads_them():
+    """GOO-881 review: a "step N" or "AN" in a file must be in a file that
+    every run reading it loads (a loop pass: SKILL.md, loop.md and
+    reference.md; a job run: SKILL.md, job.md and reference.md). So job.md
+    never sends a job session to an A-step, and loop.md never sends the loop
+    to a step only job.md holds. The shared files (SKILL.md and
+    reference.md) may name a step of one part when the same line names that
+    part's file. Every other mention is listed above, with why it is not a
+    step to follow; a listed mention that is gone fails too."""
+    files = {f: sf_file(f) for f in ("SKILL.md", "job.md", "loop.md", "reference.md")}
+    for step, home in STEP_HOME.items():
+        heading = rf"(?m)^### {step}\. " if not step.startswith("A") else rf"(?m)^\s*(?:\*\*)?{step}\. "
+        found = [f for f, text in files.items() if re.search(heading, text)]
+        assert found == [home], (step, found)
+    seen, bad = set(), []
+    for name, text in files.items():
+        runs = [run for run, loaded in SF_RUNS.items() if name in loaded]
+        for number, line in enumerate(text.split("\n"), 1):
+            for m in STEP_POINTER.finditer(line):
+                if line[:m.start()].endswith("Dispatch, "):
+                    continue  # Dispatch's own numbered steps, in loop.md
+                steps = [m.group(2)] if m.group(2) else [
+                    re.match(r"\d+[a-z]?", n).group() for n in re.findall(_NUM, m.group(1))]
+                for step in steps:
+                    assert step in STEP_HOME, (name, number, line)
+                    home = STEP_HOME[step]
+                    if all(home in SF_RUNS[run] for run in runs):
+                        continue
+                    if name in ("SKILL.md", "reference.md") and home in line:
+                        continue
+                    listed = [key for key in SF_POINTER_MENTIONS if key[0] == name and key[1] in line]
+                    if listed:
+                        seen.update(listed)
+                    else:
+                        bad.append(f"{name}:{number}: {m.group(0)} is in {home}: {line.strip()}")
+    assert not bad, "\n".join(bad)
+    assert seen == set(SF_POINTER_MENTIONS), set(SF_POINTER_MENTIONS) - seen
 
 
 # --- GOO-885 ---------------------------------------------------------------

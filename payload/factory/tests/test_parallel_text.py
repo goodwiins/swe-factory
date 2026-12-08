@@ -64,9 +64,10 @@ def part(text: str, start: str, end: str) -> str:
 
 
 # GOO-881 split the swe-factory skill: SKILL.md routes and holds the inputs,
-# job.md steps 2 to 7, Outside reviews and Resuming a job, loop.md the
-# autonomous pass, reference.md what both read (the helper's conventions,
-# Ground rules, step 1, Unattended differences, the job inventory).
+# job.md steps 2 to 6, Owner answers from chat, Outside reviews and Resuming a
+# job, loop.md the autonomous pass, reference.md what both read (the helper's
+# conventions, Ground rules, steps 1 and 7, The owner's answer, Unattended
+# differences, the job inventory).
 SF_FILES = ("SKILL.md", "job.md", "loop.md", "reference.md")
 
 
@@ -94,9 +95,9 @@ def test_approved_review_repair_starts_build_before_the_escalation_path():
     success = repair.split('Exit 0 with `"action": "repair"`', 1)[1].split("Exit 1", 1)[0]
     assert "`<folder>/rework-<N+1>.md`" in success
     assert "`F set <id> phase=build round=<N+1>` and continue at step 3" in success
-    assert "Keep the issue In Progress. Skip step 7 and leave `factory-escalated` off." in success
+    assert "Keep the issue In Progress. Skip step 7 (reference.md) and leave `factory-escalated` off." in success
     assert "Run the full review and approval on the new candidate head." in success
-    assert 'Exit 1 with `"action": "escalate"` goes to step 7' in repair
+    assert 'Exit 1 with `"action": "escalate"` goes to step 7 (reference.md)' in repair
     approver = flat((TREE / "agents" / "factory-approver.md").read_text())
     assert "`REWORK: REVIEW` on line 4, just after `HEAD:`" in approver
     assert "findings are the sole blockers" in approver
@@ -115,9 +116,9 @@ def test_skill_text_contract():
             "the `F claim` after a reopen takes the lease as any helper call does (exit 4 or 5 as usual; "
             "the job is reopened either way), and every rule reads as the factory ran before parallel "
             "jobs: one job at a time per Mac.") in inputs
-    rules = part(ref, "## Ground rules", "## Step 1, shared with the loop")
+    rules = part(ref, "## Ground rules", "## Steps 1 and 7, shared with the loop")
     assert "In parallel mode `on` only `F init`, `F active`, `F claim` and `F wake` take a lease" in rules
-    step1 = part(ref, "### 1. Create the job", "## Unattended differences")
+    step1 = part(ref, "### 1. Create the job", "### 7. Escalate")
     assert "While parallel mode is `on`, `--parallel` has no effect" in step1 and "`INIT: REFUSED <reason>`" in step1
     s2b = part(job, "### 2b. Owner decisions before building", "### 3. Build")
     assert "| 0 | no decision needed | `F files <id>` (below), then step 3 |" in s2b
@@ -258,7 +259,7 @@ def test_required_linear_writes_stop_the_pass():
                   "only when Linear shows it is absent; never blindly replay a comment, attachment or "
                   "issue create whose result is unknown."):
             assert s in rule, (name, s)
-    step1 = part(ref, "### 1. Create the job", "## Unattended differences")
+    step1 = part(ref, "### 1. Create the job", "### 7. Escalate")
     assert ("set it to **In Progress** and comment `Factory job <id> started on branch factory/<id>.` Both "
             "are required Linear writes (Ground rules): go on to step 2 only once the state and the "
             "comment ID are confirmed; if either is unconfirmed, stop the pass with the stopped-pass "
@@ -288,13 +289,15 @@ def test_required_linear_writes_stop_the_pass():
             "with the stopped-pass report, which also carries the `## For the human` section. Once it is "
             "confirmed, for POLICY in an attended session the owner started directly, ask the owner here") in spec_q
     assert "add the label `factory-escalated`" not in spec_q
-    esc = part(job, "### 7. Escalate", "#### Owner answers from chat")
+    # GOO-881: step 7 is in reference.md (the loop escalates too); its chat
+    # question is job.md's "Owner answers from chat".
+    esc = part(ref, "### 7. Escalate", "## The owner's answer")
     assert ("`F escalate` puts the label `factory-escalated` on the Linear issue and sets the state to "
             "**Todo** itself, before it parks the job; never write that label or state yourself.") in esc
     assert ("The comment is a required Linear write (Ground rules): if it is unconfirmed, stop the pass "
             "with the stopped-pass report, which also carries the `## For the human` section. Once it is "
             "confirmed, for POLICY and DEFECT, when the owner started this attended session directly, ask "
-            "them here (below).") in esc
+            "them here (\"Owner answers from chat\", job.md).") in esc
     assert "Add the label `factory-escalated`" not in esc
     sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
     assert ("The writes of this section run only on the sync Mac of the issue's profile (section 1): "
@@ -510,12 +513,12 @@ def test_step_5_rewrites_decision_md_when_it_cannot_follow_the_approver():
     orchestrator's own DEFECT escalation, so decision.md says so."""
     sf = sf_all()
     assert "Otherwise treat it as DEFECT" not in sf
-    read = bounded(sf_file("job.md"), "- `APPROVE` → step 6.", "- Anything else → re-run once, then step 7.")
-    rewrite = ("rewrite decision.md as your own escalation (step 7): line 2 `KIND: DEFECT`, keep `HEAD:` "
-               "and the approver's `## For the human`, then go to step 7.")
+    read = bounded(sf_file("job.md"), "- `APPROVE` → step 6.", "- Anything else → re-run once, then step 7 (reference.md).")
+    rewrite = ("rewrite decision.md as your own escalation (step 7, reference.md): line 2 `KIND: DEFECT`, keep "
+               "`HEAD:` and the approver's `## For the human`, then go to step 7 (reference.md).")
     assert f"Otherwise {rewrite}" in read
     assert ("A missing KIND: rewrite decision.md as above (line 2 `KIND: DEFECT`, keep `HEAD:` and the "
-            "approver's `## For the human`), then go to step 7.") in read
+            "approver's `## For the human`), then go to step 7 (reference.md).") in read
 
 
 def test_waiting_digest_is_printed_whole():
@@ -576,26 +579,31 @@ def test_builder_and_lens_agents_name_the_files_they_write():
 def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
     """GOO-856: choosing Rebuild narrow abandons the job without `factory-skip`
     (autonomous step 7 and the chat path); the cap's escalate row sends a
-    `growth.rebuild` job to POLICY instead of DEFECT."""
+    `growth.rebuild` job to POLICY instead of DEFECT. GOO-881: both act on an
+    answer by reference.md's "The owner's answer", which loop.md A7's exit 0
+    cites before its reopen."""
     sf = sf_all()
     exit0 = part(sf_file("loop.md"), "- exit 0: it wrote `<folder>/answers.md`", "- exit 1 (no answer), KIND `DEFECT`")
+    assert exit0.index("\"The owner's answer\" in reference.md") < exit0.index("Otherwise reopen (below)")
+    answer = part(sf_file("reference.md"), "## The owner's answer", "## Unattended differences")
     handler = ("An answer that picks Rebuild narrow: `F set <job> phase=abandoned rebuild=yes`, "
                "comment `Factory: job <id> abandoned for a narrow rebuild; the next pass starts a "
                "fresh job.`, and do not add `factory-skip`. `F claimable` then lists the issue as "
-               "free, and A7 starts a new job from base on the spec's Requirements only.")
-    assert handler in exit0
-    assert exit0.index("declines the work") < exit0.index(handler) < exit0.index("Otherwise reopen (below)")
+               "free, and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.")
+    assert handler in answer
+    assert answer.index("declines the work") < answer.index(handler)
     # GOO-858: the shipped gh-guard denies a close with a comment on a factory
     # PR, so the session leaves the rebuilt job's PR to the owner.
     leave = "If the job has a PR, leave it; the owner closes it."
-    assert exit0.index(handler) < exit0.index(leave) < exit0.index("Otherwise reopen (below)")
-    assert "pr close" not in exit0
+    assert answer.index(handler) < answer.index(leave)
+    assert "pr close" not in exit0 and "pr close" not in answer
     chat = part(sf_file("job.md"), "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
     assert ("an answer that picks Rebuild narrow abandons it with `F set <job> phase=abandoned "
             "rebuild=yes` and without `factory-skip`, so the next pass starts a fresh job from "
             "base") in chat
     assert "`rebuild=yes` (only in the same call as `phase=abandoned`" in flat(sf)
     assert chat.index("Rebuild narrow") < chat.index("then **Reopen**")
+    assert "`answers.md` as \"The owner's answer\" in reference.md says" in chat
     row = part(sf_file("job.md"), '| exit 1, `"action": "escalate"` |', "| exit 2 | escalate DEFECT with the message")
     assert row.startswith("escalate DEFECT with the open findings")
     assert row.endswith("When its `growth.rebuild` is true, escalate POLICY as in Rework above "

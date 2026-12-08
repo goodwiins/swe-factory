@@ -27,7 +27,9 @@ skill runs:
 - `/swe-factory next [--slot K]`, or "run the factory autonomously": read
   `~/.claude/skills/swe-factory/loop.md`. It is the whole autonomous pass and
   says when to read `reference.md` too. The loop never drives a job, so it
-  never reads `job.md`.
+  never reads `job.md`. Codex is the one exception: its `next` drives the
+  job it dispatches in the same conversation, by `job.md` (its own skill
+  says so).
 - Every other input (a request, `--linear GOO-nnn`, "factory job for
   GOO-nnn", `resume <job-id>` with or without `--unattended`, `answers`):
   read `~/.claude/skills/swe-factory/job.md`. It starts by reading
@@ -37,9 +39,10 @@ What each file holds, so that a name in one file leads to the other:
 
 - `reference.md`, shared: the helper's conventions (job state, repo
   profiles, the `next` table, `F` exit codes, a missing worktree, what a
-  session may `F set`), the Ground rules, step 1 (Create the job),
-  "Unattended differences" and the job inventory.
-- `job.md`: the job's pieces (agents, lenses, policy), steps 2 to 7 with
+  session may `F set`), the Ground rules, step 1 (Create the job), step 7
+  (Escalate), "The owner's answer" (acting on `answers.md`), "Unattended
+  differences" and the job inventory.
+- `job.md`: the job's pieces (agents, lenses, policy), steps 2 to 6,
   "Owner answers from chat", Outside reviews and Resuming a job.
 - `loop.md`: Autonomous mode (A1 to A8, with "Dispatch"), the waiting
   digest and `/loop` pacing.
@@ -67,7 +70,7 @@ don't guess fields.
 `/swe-factory resume <job-id>`, `/swe-factory next [--slot K]` (autonomous
 mode, `loop.md`; `--slot K` names the loop's slot, 1 when it is left out), or
 `/swe-factory answers` (the owner is here to answer: "Owner answers from
-chat", under step 7).
+chat", in `job.md`).
 
 `/swe-factory resume <job-id> --unattended` is the form the loop sends to a
 job's own session (Autonomous mode, "Dispatch"): no human watches that

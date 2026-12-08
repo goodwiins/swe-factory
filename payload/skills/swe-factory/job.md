@@ -3,9 +3,9 @@
 The job part of the swe-factory skill: `SKILL.md` routes every input but
 `next` here, and defines `F`. Before you act on the input, read
 `~/.claude/skills/swe-factory/reference.md` whole: its Ground rules bind
-every step below, and it holds step 1 and the helper's conventions (the
-`next` table, `F` exit codes, a missing worktree, what a session may
-`F set`) that the steps use.
+every step below, and it holds step 1, step 7, "The owner's answer" and
+the helper's conventions (the `next` table, `F` exit codes, a missing
+worktree, what a session may `F set`) that the steps use.
 
 Pieces:
 
@@ -35,8 +35,8 @@ State the job back in one line before starting:
 
 ## Steps
 
-Step 1, "Create the job", is in `reference.md`: the loop's A7 runs it too.
-Steps 2 to 7 follow.
+Step 1, "Create the job", and step 7, "Escalate", are in `reference.md`:
+the loop runs them too. Steps 2 to 6 follow.
 
 ### 2. Spec
 
@@ -136,13 +136,13 @@ unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
 Linear issue and kind POLICY: comment `Factory question (job
 <id>): <the For the human section>` and end it with `Answer in a comment that
 starts with "Owner:", then remove the factory-escalated label; the factory
-resumes this job with your answer.` With kind SENSITIVE: step 7's comment
+resumes this job with your answer.` With kind SENSITIVE: step 7's comment (reference.md)
 instead; the human does that work and the loop never resumes it. The comment
 is a required Linear write (Ground rules): if it is unconfirmed, stop the
 pass with the stopped-pass report, which also carries the `## For the human`
 section. Once it is confirmed, for POLICY in an attended
 session the owner started directly, ask the owner here, as "Owner answers from chat"
-(under step 7) says, and on new accepted answers resume the job at once.
+(below) says, and on new accepted answers resume the job at once.
 Without a Linear issue, give the owner the job ID and the channel for its kind. Asking costs one spec; building
 first and asking afterwards costs a whole build and review.
 
@@ -182,7 +182,7 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
 `STATUS: READY`, run --check as below.
 
 - `STATUS: BLOCKED` → write `decision.md` (`ESCALATE`, `KIND: DEFECT`, the
-  `## Blocked` text under `## For the human`) and go to step 7.
+  `## Blocked` text under `## For the human`) and go to step 7 (reference.md).
 - `STATUS: READY` → run the related-tests gate. Run it after every builder
   return (the first build and every send-back), before `F commit`:
 
@@ -229,7 +229,7 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
     lines, verbatim>`. When the builder returns, run --check again. If it
     exits 1 again, write `decision.md` (`ESCALATE`, `KIND: DEFECT`, with the
     report's failing tests, failure tail, lint findings and SKIPPED lines
-    under `## For the human`), then go to step 7.
+    under `## For the human`), then go to step 7 (reference.md).
   - exit 3 (another run was still in progress after the wait) → run --check
     once more. A second exit 3 escalates as DEFECT with its stderr line.
   - exit 2 or 4 (a bad call, a missing job or worktree, a factory-edit-check
@@ -257,7 +257,7 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   stat: a scratch file, log, coverage report,
   screenshot or venv in it is a builder bug; send it back once as a rework.
   - `COMMIT: REFUSED` with `authorized repair stopped` → escalate DEFECT
-    with that reason (step 7). The approved spec or file scope needs the owner.
+    with that reason (step 7, reference.md). The approved spec or file scope needs the owner.
   - Any other `COMMIT: REFUSED` → send the listed problems to the builder once
     as rework (it fixes the working tree, never history). A second refusal escalates.
   - In parallel mode `on` the stat is followed by a `FILES:` line and an
@@ -398,7 +398,7 @@ Once every lens returned (and the verify result is collected), gate:
 |---|---|---|
 | 0 | every lens PASS on the current head (the `verify` row may read `INCONCLUSIVE allowed: not reproducible by design`, or `PASS FLAG: diff-finding: ...`: the verifier read a broken requirement in the diff, and the approver judges it) | step 4b |
 | 1 | at least one CHANGES (a table of lenses); `worktree missing on this Mac` is not one | rework (below); for the missing worktree, see "A missing or foreign worktree" in reference.md |
-| 2, a row that says `escalate` (`INCONCLUSIVE (<why>): escalate`, `verification plan disputed: escalate to the spec`) | the verifier could not decide, or the code reviewer disputes the spec's verification plan | escalate DEFECT now (step 7) with the row; never re-run the verifier |
+| 2, a row that says `escalate` (`INCONCLUSIVE (<why>): escalate`, `verification plan disputed: escalate to the spec`) | the verifier could not decide, or the code reviewer disputes the spec's verification plan | escalate DEFECT now (step 7, reference.md) with the row; never re-run the verifier |
 | 2, the `verify` row is `MISSING` or `not written by verify-collect` | no collected verify result for this head | run `F verify-collect <id> <N>` once; when it has nothing, `F verify-env <id> <N>` once and follow its answer; still so: escalate DEFECT |
 | 2 | a review is missing, malformed, or stale (`HEAD` ≠ branch head) | re-run only those lenses once with the same prompt; still 2 → escalate |
 
@@ -406,7 +406,7 @@ Once every lens returned (and the verify result is collected), gate:
 `~/.claude/factory/bin/factory growth <id>` (read-only, one JSON object).
 When its `rebuild` is true (the change grew 3x or more since round 1 to 300+
 added lines, or 3+ latest rounds had only the cross-model lens asking for
-changes), do not rework: escalate POLICY (step 7, with `KIND: POLICY` and
+changes), do not rework: escalate POLICY (step 7 in reference.md, with `KIND: POLICY` and
 `F escalate <id> POLICY`). The FIRST option in the escalation comment is
 "Rebuild narrow: abandon this job and start a fresh one from base on the
 spec's Requirements only", with `first_added`, `now_added`, `ratio` and
@@ -421,7 +421,7 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
 | exit 0, `"action": "adjudicate"` | the owner's repair allowance may cover open code and cross-model findings. Skip the canary and go to step 5 for the approver to judge them |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7, reference.md). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
 
@@ -529,17 +529,17 @@ head; then run the approver again on the current head, once. Read
   Before pushing, verify the claim yourself: `F verdicts <id> <N>` exits 0,
   or `F show <id>` has `xmodel_dissent.<N>` for this head and `F verdicts`
   exits 1 with only the `xmodel` row at CHANGES. Otherwise rewrite
-  decision.md as your own escalation (step 7): line 2 `KIND: DEFECT`, keep
-  `HEAD:` and the approver's `## For the human`, then go to step 7.
+  decision.md as your own escalation (step 7, reference.md): line 2 `KIND: DEFECT`, keep
+  `HEAD:` and the approver's `## For the human`, then go to step 7 (reference.md).
 - `ESCALATE` with `KIND: DEFECT` and `REWORK: REVIEW` → check the repair
-  allowance below. Any other DEFECT or SENSITIVE → step 7. A missing KIND:
+  allowance below. Any other DEFECT or SENSITIVE → step 7 (reference.md). A missing KIND:
   rewrite decision.md as above (line 2 `KIND: DEFECT`, keep `HEAD:` and the
-  approver's `## For the human`), then go to step 7.
-- Anything else → re-run once, then step 7.
+  approver's `## For the human`), then go to step 7 (reference.md).
+- Anything else → re-run once, then step 7 (reference.md).
 
 **Owner-authorized review repair.** The owner can grant one allowance of
 1–4 extra rounds from their own terminal on the job's home Mac after the
-spec is agreed. An already parked DEFECT still resumes through step 7 or
+spec is agreed. An already parked DEFECT still resumes through step 7 (reference.md) or
 the autonomous loop's normal reopen. The grant is separate from owner answers.
 A build or review DEFECT on the same spec keeps the unused allowance.
 For an older invalidated grant, the owner can renew it on the same spec
@@ -560,13 +560,13 @@ or head, or a finding count greater than at the first authorized repair.
   review references. Tell the builder to stay within the approved `## Files`,
   validate the fixes and report BLOCKED if they need a scope or owner decision.
   Run `F set <id> phase=build round=<N+1>` and continue at step 3 with that
-  note. Keep the issue In Progress. Skip step 7 and leave `factory-escalated`
+  note. Keep the issue In Progress. Skip step 7 (reference.md) and leave `factory-escalated`
   off. Run the full review and approval on the new candidate head.
   If the cross-model lens is unavailable or fails its normal retry, escalate
   DEFECT with the reason. The repaired head needs that review to publish.
-- Exit 1 with `"action": "escalate"` goes to step 7 with the approver's
+- Exit 1 with `"action": "escalate"` goes to step 7 (reference.md) with the approver's
   decision and the helper's `why`. If the helper reports a hold, stop and
-  report the hold. Exit 2 goes to step 7 with the message. For exits 3–6
+  report the hold. Exit 2 goes to step 7 (reference.md) with the message. For exits 3–6
   follow the common `F` exit rules.
 
 ### 6. Push and open the draft PR
@@ -736,42 +736,11 @@ or head, or a finding count greater than at the first authorized repair.
 `F gc` (run by the watchdog) removes the worktree and venv after the PR
 merges or closes.
 
-### 7. Escalate
+### Escalating: step 7 is in `reference.md`
 
-For DEFECT and SENSITIVE escalations, the orchestrator's own escalations, and
-spec-stage questions (2b). POLICY escalations after a clean build go to step 6.
-
-You escalate without the approver only for these reasons: the round cap when
-`F cap` exits 1 or 2, a
-failed gate, repeated agent failure, or a BLOCKED build, or where a step above
-sends the job here; never because the outcome looks certain. In every other
-case run the approver (step 5) and let it decide. For one of these reasons,
-write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
-(or `SENSITIVE`), line 3 `HEAD: <F head <id>>`, then `## Why` and
-`## For the human` with the exact decision needed and the files to read. Then:
-
-```bash
-~/.claude/factory/bin/factory escalate <id> <KIND>
-```
-
-`F escalate` puts the label `factory-escalated` on the Linear issue and sets
-the state to **Todo** itself, before it parks the job; never write that label
-or state yourself. Its exit 4 means Linear did not confirm them and the job is
-unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <KIND>`), which also carries the `## For the human` section.
-
-Post the `## For the human` section to the user verbatim, with the job folder
-path. With a Linear issue, post it there too as a comment starting with
-`Factory escalated (job <id>):`; for POLICY and DEFECT end it with `Answer in
-a comment that starts with "Owner:" (or say nothing, for a plain retry of a
-DEFECT), then remove the factory-escalated label. To answer in chat, start Claude Code directly
-and run /swe-factory answers.` Add no PR. Don't push the branch. The comment
-is a required Linear write (Ground rules): if it is unconfirmed,
-stop the pass with the stopped-pass report, which also carries the `## For
-the human` section. Once it is confirmed, for POLICY and DEFECT, when
-the owner started this attended session directly, ask them here (below).
-A DEFECT goes back without an owner answer (a plain retry) at most twice;
-then `F reopen` refuses and the job waits for an `Owner:` answer.
+Step 7, "Escalate", is in `reference.md`, because the loop escalates too:
+follow it there. What follows is for a job session, once step 7 has asked:
+the owner's answers in chat.
 
 #### Owner answers from chat
 
@@ -801,7 +770,7 @@ before showing a marked AskUserQuestion dialog.
    twice.
 3. Exit 0 with `chat.new` or `chat.accepted` at least 1: the owner answered.
    Continue with today's next step without waiting for "go": read
-   `answers.md` as in autonomous A7 (a declining answer closes the job;
+   `answers.md` as "The owner's answer" in reference.md says (a declining answer closes the job;
    an answer that picks Rebuild narrow abandons it with `F set <job>
    phase=abandoned rebuild=yes` and without `factory-skip`, so the next pass
    starts a fresh job from base), then **Reopen**

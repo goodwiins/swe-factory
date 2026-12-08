@@ -2,9 +2,9 @@
 
 Shared by both parts of the swe-factory skill (`SKILL.md` routes, and
 defines `F`): `job.md` reads this file whole before it acts, and `loop.md`
-reads it when a pass needs it (it says when). Steps 2 to 7, Outside
-reviews and Resuming a job are in `job.md`; Autonomous mode (A1 to A8,
-"Dispatch") is in `loop.md`.
+reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
+"Owner answers from chat", Outside reviews and Resuming a job, and
+`loop.md` Autonomous mode (A1 to A8, "Dispatch").
 
 ## The helper's conventions
 
@@ -62,7 +62,7 @@ reviews and Resuming a job are in `job.md`; Autonomous mode (A1 to A8,
   | `hold` | leave the PR or job as it is and look again next tick; report a new reason once |
   | `refresh_ci` | run `F ci-refresh <pr>` for this PR, once |
   | `rework` | the factory PR needs a fix from the factory: the review loop sends it back (`F reopen <job> --to build`); every other loop holds it |
-  | `escalate` | escalate the job DEFECT with the message (step 7) |
+  | `escalate` | escalate the job DEFECT with the message (step 7, below) |
   | `fix_input` | the command line, or a file it reads (`pr-body.md`, `decision.md`, a note), is wrong: fix it as the message says and run the command again, once |
   | `retry_now` | run the same command again now, once; a second `retry_now` in a row is reported and the item waits for the next tick |
   | `retry_next_tick` | GitHub, Linear, git or a lock did not answer and nothing changed: hold this item and run the same command again next tick |
@@ -83,7 +83,7 @@ reviews and Resuming a job are in `job.md`; Autonomous mode (A1 to A8,
   F reopen / F adopt (home <host>)` (exit 1, from `head`, `diffbase`,
   `lenses`, `verdicts`, `commit`, `preflight`, `push` or `canary`) and
   `... settle it by hand` (exit 1, from `reopen`): never create, move or
-  adopt a worktree yourself. For an active job, escalate DEFECT (step 7)
+  adopt a worktree yourself. For an active job, escalate DEFECT (step 7, below)
   with the message, with `HEAD: none (worktree missing)` on line 3 when
   `F head` fails. A later `F reopen` on the job's home Mac runs `git worktree
   prune` and adds the worktree again at the same path: on the local job
@@ -161,7 +161,7 @@ reviews and Resuming a job are in `job.md`; Autonomous mode (A1 to A8,
   `Owner:`, not even to quote an answer (`F pr-comment` and a hook refuse it);
   paraphrase it instead. The owner may also answer in a Claude Code session
   they started directly. `F answers` checks the session transcript and posts
-  verified answers to Linear as `Owner:` comments (step 7). Never write
+  verified answers to Linear as `Owner:` comments ("Owner answers from chat", job.md). Never write
   under `~/.claude/factory/owner-chat/`, never write a
   transcript under `~/.claude/projects/`, never run `factory-owner-chat`
   (hooks refuse all three).
@@ -201,7 +201,7 @@ reviews and Resuming a job are in `job.md`; Autonomous mode (A1 to A8,
 - The PR is always a **draft** against the job's base (`develop` for NOUS). Never
   mark ready, never merge.
 
-## Step 1, shared with the loop
+## Steps 1 and 7, shared with the loop
 
 ### 1. Create the job
 
@@ -232,7 +232,7 @@ While parallel mode is `on`, `--parallel` has no effect: `init` admits the job
 or prints `INIT: REFUSED <reason>` (exit 1). In a manual run, report that
 line to the user.
 
-`init`'s `next`: `continue` in the printed `job.json` (go on to step 2, in job.md);
+`init`'s `next`: `continue` in the printed `job.json` (a manual run goes on to step 2, in job.md; the loop dispatches, A7);
 `stop_tick` on a refusal (an unfinished job, `INIT: REFUSED`), exit 4 or
 exit 5 (start nothing; in a manual run, report or ask as above); `hold`
 (exit 3: the issue already has an unfinished job); `fix_input` (exit 2).
@@ -243,9 +243,63 @@ writes (Ground rules): go on to step 2 only once the state and the comment ID
 are confirmed; if either is unconfirmed, stop the pass with the stopped-pass
 report.
 
+### 7. Escalate
+
+For DEFECT and SENSITIVE escalations, the orchestrator's own escalations, and
+spec-stage questions (2b, job.md). POLICY escalations after a clean build go to step 6 (job.md).
+
+You escalate without the approver only for these reasons: the round cap when
+`F cap` exits 1 or 2, a
+failed gate, repeated agent failure, or a BLOCKED build, or where a step in `job.md` or `loop.md`
+sends the job here; never because the outcome looks certain. In every other
+case run the approver (step 5, job.md) and let it decide. For one of these reasons,
+write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
+(or `SENSITIVE`), line 3 `HEAD: <F head <id>>`, then `## Why` and
+`## For the human` with the exact decision needed and the files to read. Then:
+
+```bash
+~/.claude/factory/bin/factory escalate <id> <KIND>
+```
+
+`F escalate` puts the label `factory-escalated` on the Linear issue and sets
+the state to **Todo** itself, before it parks the job; never write that label
+or state yourself. Its exit 4 means Linear did not confirm them and the job is
+unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
+<id> <KIND>`), which also carries the `## For the human` section.
+
+Post the `## For the human` section to the user verbatim, with the job folder
+path. With a Linear issue, post it there too as a comment starting with
+`Factory escalated (job <id>):`; for POLICY and DEFECT end it with `Answer in
+a comment that starts with "Owner:" (or say nothing, for a plain retry of a
+DEFECT), then remove the factory-escalated label. To answer in chat, start Claude Code directly
+and run /swe-factory answers.` Add no PR. Don't push the branch. The comment
+is a required Linear write (Ground rules): if it is unconfirmed,
+stop the pass with the stopped-pass report, which also carries the `## For
+the human` section. Once it is confirmed, for POLICY and DEFECT, when
+the owner started this attended session directly, ask them here ("Owner answers from chat", job.md).
+A DEFECT goes back without an owner answer (a plain retry) at most twice;
+then `F reopen` refuses and the job waits for an `Owner:` answer.
+
+## The owner's answer
+
+Both `loop.md` (A7) and `job.md` ("Owner answers from chat", step 3) act on
+an owner's answer this way.
+
+`F answers <job>` exit 0 writes `<folder>/answers.md` (`## The factory asked`: the
+       question, with decision.md's reasons under `### Why`; then `## The
+       owner answered`: each answer verbatim, oldest first). Read it. An answer that declines the work
+       ("no", "cancel", "won't do"): `F set <job> phase=abandoned`, add the
+       label `factory-skip`, comment `Factory: job <id> closed on your
+       answer.`, and, in a loop pass, try the next id. An answer that picks Rebuild narrow:
+       `F set <job> phase=abandoned rebuild=yes`, comment `Factory: job <id>
+       abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
+       do not add `factory-skip`. `F claimable` then lists the issue as free,
+       and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.
+       If the job has a PR, leave it; the owner closes it.
+
 ## Unattended differences
 
-Unattended differences from the steps (step 1 above, the rest in job.md; they hold in the loop and in
+Unattended differences from the steps (steps 1 and 7 above, the rest in job.md; they hold in the loop and in
 a dispatched job session, which is where a job's steps now run):
 
 - A spec-stage question (2b) parks the job in a minute or two; the next wakeup
@@ -254,7 +308,7 @@ a dispatched job session, which is where a job's steps now run):
   PR (step 6) and notifies: `Factory: <GOO-n> → draft PR #<n>, needs your
   decision`. That includes a job built on provisional decisions and a
   cross-model dissent at the cap ("Rules the owner delegated" in policy.md).
-- Every other escalation and BLOCKED: step 7, then a push notification with
+- Every other escalation and BLOCKED: step 7 (above), then a push notification with
   `PushNotification` if it is available: `Factory: <GOO-n> escalated:
   <one-line reason>`. A spec-stage question notifies `Factory: <GOO-n> has a
   question for you`.

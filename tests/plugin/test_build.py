@@ -123,8 +123,21 @@ def test_swe_factory_skill_files_install_where_the_skills_read_them(tmp_path: Pa
     assert files == ["SKILL.md", "job.md", "loop.md", "reference.md"]
     for name in files:
         assert shipped.get(f".claude/skills/swe-factory/{name}") == f"payload/skills/swe-factory/{name}", name
-    texts = "\n".join([p.read_text() for p in folder.iterdir()]
-                      + [(REPO / "codex" / "skills" / "swe-factory" / "SKILL.md").read_text()])
+    codex = (REPO / "codex" / "skills" / "swe-factory" / "SKILL.md").read_text()
+    texts = "\n".join([p.read_text() for p in folder.iterdir()] + [codex])
+    # The Codex skill reads the same install, by its folder and file names.
+    # Its `next` drives the dispatched job by job.md in the same conversation:
+    # the router and loop.md, which otherwise say the loop never reads job.md,
+    # name that exception.
+    flat_codex = " ".join(codex.split())
+    assert "`~/.claude/skills/swe-factory/`" in codex
+    for name in ("`SKILL.md`", "`reference.md`", "`job.md`", "`loop.md`"):
+        assert name in flat_codex, name
+    assert ("through the unattended workflow in `job.md` (the Codex exception that `SKILL.md` and "
+            "`loop.md` name)") in flat_codex
+    for name in ("SKILL.md", "loop.md"):
+        assert "never reads `job.md`. Codex is the one exception: its `next` drives the" in " ".join(
+            (folder / name).read_text().split()), name
     named = set(re.findall(r"~/\.claude/skills/swe-factory/([\w.-]+)", texts))
     named |= set(re.findall(r"`((?:SKILL|job|loop|reference)\.md)`", texts))
     assert {"SKILL.md", "job.md", "loop.md", "reference.md"} <= named

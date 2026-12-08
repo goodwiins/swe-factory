@@ -13,11 +13,11 @@ identity, or a sync conflict involving the helper, policy or a required role
 means setup needs attention. Report the specific condition before taking a lease.
 
 Read the shared workflow in `~/.claude/skills/swe-factory/`: `SKILL.md`
-routes the inputs, `reference.md` holds the ground rules, step 1 and the
-helper's conventions, `job.md` steps 2 to 7 and resuming a job, and
-`loop.md` the autonomous pass. Read `reference.md` and the file for the
-entry point below, and the escalation rules in
-`~/.claude/factory/policy.md`. Use their command arguments, phase transitions,
+routes the inputs, `reference.md` holds the ground rules, steps 1 and 7,
+"The owner's answer" and the helper's conventions, `job.md` steps 2 to 6,
+"Owner answers from chat" and resuming a job, and `loop.md` the autonomous
+pass. Read `reference.md` and the file for the entry point below, and the
+escalation rules in `~/.claude/factory/policy.md`. Use their command arguments, phase transitions,
 exit codes, artifact formats and Linear write confirmations. The host-specific
 instructions below apply wherever the shared workflow uses Claude tools.
 
@@ -32,13 +32,15 @@ instructions below apply wherever the shared workflow uses Claude tools.
   For a named job, use `F --read-only show <id>` and `F --read-only who <id>`.
   Report cache freshness and any errors the helper returns.
 - A request or issue, optionally with `--repo NAME` and `--linear GOO-n`,
-  starts at step 1. Check `F profile --list` for the intended repo and base.
+  starts at step 1 in `reference.md`, then follows `job.md`. Check
+  `F profile --list` for the intended repo and base.
 - `resume <id>` follows “Resuming a job” in `job.md`. Inspect the job, its home and its
   holder. Claim an active job before driving its recorded phase and round.
 - `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” in `loop.md` for
   active work, budget, slot admission, backlog exclusions, blockers, and claims.
   At the dispatch step this Codex conversation drives the one selected job
-  under its own lease through the unattended workflow in `job.md`. Finish when it parks or
+  under its own lease through the unattended workflow in `job.md` (the Codex
+  exception that `SKILL.md` and `loop.md` name). Finish when it parks or
   opens a draft PR. The Herdr dispatcher, watchdog and recurring wake-ups belong
   to the Claude loop. When a gate asks the loop to wake later, report its
   reason and retry time and end the pass. If this Codex session has no usage
@@ -49,7 +51,9 @@ instructions below apply wherever the shared workflow uses Claude tools.
   named job. For a new decision, show the question and the issue link. The
   owner can comment on the issue starting with `Owner:` and remove the
   `factory-escalated` label for a POLICY or DEFECT job. Collect the recorded
-  answer with `F answers` before following the shared reopen procedure.
+  answer with `F answers` before following "The owner's answer" in
+  `reference.md` and the reopen in step 3 of "Owner answers from chat" in
+  `job.md`.
   A SENSITIVE decision belongs in the owner's terminal on the job's home Mac.
   Codex chat replies are outside the Factory's authenticated answer channels.
 

@@ -1098,7 +1098,7 @@ def test_swe_factory_skill_text():
         "verify-collect <id> <N> --tokens <n> --agent-secs <n>",
         "**and the first line of stdout is exactly `RETRY`**",
         "`not written by verify-collect`",                                              # 6
-        "escalate DEFECT now (step 7) with the row; never re-run the verifier",
+        "escalate DEFECT now (step 7, reference.md) with the row; never re-run the verifier",
         "verify_runs.<N>.pr_line, verbatim",                                            # 7
         "| Verification | <model_verify, or \"by design\"",
         "`F sheets <id> --verify`",                                                     # 8

@@ -1090,7 +1090,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "bf7879a5bf97f527fe90c49f562b049258ad6cd3467a889f174e456f552b86e6",
+      "sha256": "df00662244e01a241d1166d15872526051c1122e97233169b9732302aff1ddd9",
       "mode": 420
     },
     {
@@ -1114,7 +1114,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "81abce1c5bfe3db9e8dd5d39533094256df4f8327f3c2413b6ac5f9b8e833124",
+      "sha256": "3089278688ea9b45d645310affca0f1882110fe9aa56c8382ac87fc814cf58aa",
       "mode": 420
     },
     {
@@ -1162,7 +1162,7 @@
     {
       "src": "payload/factory/tests/test_verify_s3.py",
       "dst": ".claude/factory/tests/test_verify_s3.py",
-      "sha256": "bbbeee87509eea3d7d9db5482c4c0e3e43d0b5321ee555c3f4854869c82e1f59",
+      "sha256": "33b3f1080b5e80414ec2cf86121f4e71d28d0f15775ddc309a968a665fa2f238",
       "mode": 420
     },
     {
@@ -1366,25 +1366,25 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "c71f228ba536cef67f7281c9a9d2e764eb2ef53c7ead4d14b39b5733104b5771",
+      "sha256": "f352fb0c92420646aeba5daf566bcc29c60fd6e1ac385ba98e61539ad3ce7b35",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "10a185e0a17ec209ed44491b5d08d3725628aa9c035e0547e48eb1ed1ca09dd6",
+      "sha256": "71281ee36236576f104852a0c4d0f7d94a11f7735a98f508026c2b318cbefce5",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "175f6507d22f11f5f3d24461d6740af8d4ffa142aad88a7477a259237e48e1fa",
+      "sha256": "b6dffea93350483a2c3eb3007e7fe1f6082b3fd9fdb3f24c7dcd622e38e5db36",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "6ab63ab9d0b37e62de5a51bfef1d4aadf5eb3eafe07a465dc0851a025303a7a5",
+      "sha256": "3a72efc25e3439beda1ddfe1f52137cb45e50b7bc16deaac61cd100620253a22",
       "mode": 420
     },
     {

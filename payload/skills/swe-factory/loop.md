@@ -2,16 +2,18 @@
 
 The loop part of the swe-factory skill: `SKILL.md` routes `/swe-factory
 next` here, and defines `F`. This file is the whole pass. The loop never
-drives a job, so it never reads `job.md`.
+drives a job, so it never reads `job.md`. Codex is the one exception: its
+`next` drives the one job it dispatches in the same conversation, by
+`job.md` (its own skill says so).
 
 Read `~/.claude/skills/swe-factory/reference.md` whole, once in a pass,
 before the first of these: a Linear write (its Ground rules say when one
-counts), A7's step 1 (it is there), an `F set`, a `next` or an exit code
-that the step below does not name, or a tool call that a hook or the
-permission classifier refused ("Unattended differences" there). Its Ground
-rules hold in this pass too; these are the points where they apply. A pass
-that meets none of them (idle, or waiting on another session) need not
-read it.
+counts), A7's step 1 or an owner's answer to act on (both are there), an
+escalation (step 7 is there), an `F set`, a `next` or an exit code that
+the step below does not name, or a tool call that a hook or the permission
+classifier refused ("Unattended differences" there). Its Ground rules hold
+in this pass too; these are the points where they apply. A pass that meets
+none of them (idle, or waiting on another session) need not read it.
 
 ## Autonomous mode: `/swe-factory next`
 
@@ -216,17 +218,9 @@ A7. **Resume or start one job**, the first id that passes:
      (NOUS is public), after posting this Mac's accepted owner answers
      from chat to Linear (`chat` in its output). Never read comments for
      answers yourself.
-     - exit 0: it wrote `<folder>/answers.md` (`## The factory asked`: the
-       question, with decision.md's reasons under `### Why`; then `## The
-       owner answered`: each answer verbatim, oldest first). Read it. An answer that declines the work
-       ("no", "cancel", "won't do"): `F set <job> phase=abandoned`, add the
-       label `factory-skip`, comment `Factory: job <id> closed on your
-       answer.`, and try the next id. An answer that picks Rebuild narrow:
-       `F set <job> phase=abandoned rebuild=yes`, comment `Factory: job <id>
-       abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
-       do not add `factory-skip`. `F claimable` then lists the issue as free,
-       and A7 starts a new job from base on the spec's Requirements only.
-       If the job has a PR, leave it; the owner closes it.
+     - exit 0: it wrote `<folder>/answers.md`. Read it and act on it as "The
+       owner's answer" in reference.md says: a declining answer, or one that
+       picks Rebuild narrow, is handled there and not reopened.
        Otherwise reopen (below).
      - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
        the `asked_at` that `F answers` printed other than the factory's or
