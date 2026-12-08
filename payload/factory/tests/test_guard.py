@@ -1268,6 +1268,66 @@ def test_command_line_in_a_variable_reads_allowed(g, cmd):
     assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
 
 
+@pytest.mark.parametrize("cmd", [
+    "\"$PY\" -m pytest -q && git push origin fix/x",
+    "$HOME/.local/bin/uv run pytest && git push origin fix/x",
+    "\"$VIRTUAL_ENV/bin/python\" gen.py > b.md && gh pr create --body-file b.md",
+    "\"${PY}\" -m pytest | tail -5 && git push origin fix/x",
+    "\"$PY\" - <<'EOF'\nprint('hello')\nEOF\ngit push origin fix/x",
+    "D=/opt; \"$D/$TOOL\" build && git push origin fix/x",
+    "$HOME/.local/bin/git push origin fix/x",
+    "\"${HOME}/bin/gh\" pr create --body-file b.md",
+])
+def test_command_word_from_outside_the_call_allowed(g, cmd):
+    """PR #58 review: a command word the guard cannot read denied the whole
+    call when the call held a push or gh write anywhere. A word whose value
+    comes from outside the call ($PY, $VIRTUAL_ENV) now counts only with its
+    own words; $HOME is put in."""
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "\"$SH\" <<< \"git push origin factory/j\"",
+    "\"$SH\" -c 'git push origin factory/j'",
+    "\"$SH\" <<< \"gh pr comment 2352 --body x\"",
+    "\"$SH\" <<'EOF'\ngit push origin factory/j\nEOF",
+    "\"$PY\" - <<'EOF'\nimport os; os.system('git push origin factory/j')\nEOF",
+    "echo hi | \"$X\" && git push origin fix/x",
+    "echo git push origin factory/j | ( \"$SH\" )",
+    "printf x | { true; \"$SH\"; } && git push origin fix/x",
+    "printf x | ( true; \"$SH\" ) && git push origin fix/x",
+    "X=git bash -c '\"$X\" push origin factory/j'",
+    "X=git bash -c '\"$X\" checkout factory/j' && git push origin fix/x",
+    "for C in 'git push origin factory/j' b c d e; do $C; done",
+    "if a; then C='git push origin factory/j'; elif b; then C=b; elif c; then C=c; "
+    "elif d; then C=d; else C=e; fi; $C",
+    "read C <<< \"git push origin factory/j\"; $C",
+    "read PY < f; \"$PY\" -m pytest && git push origin fix/x",
+    "read; $REPLY && git push origin fix/x",
+    "\"$X\" \"$(cat f)\" && git push origin fix/x",
+    "$(cat cmd.txt) && git push origin fix/x",
+    "\"${X:-git}\" checkout factory/j && git push origin fix/x",
+    "eval \"$(direnv export bash)\" && \"$PY\" -m pytest && git push origin fix/x",
+    "source env.sh && \"$PY\" -m pytest && git push origin fix/x",
+    "set -a; . ./env; \"$PY\" -m pytest && git push origin fix/x",
+    "export $(cat .env | xargs) && \"$PY\" -m pytest && git push origin fix/x",
+    "bash -c '\"$1\" -m pytest && git push origin fix/x' _ python3",
+    "export X=git; bash -c '\"$X\" checkout factory/j && git push origin HEAD:fix/q'",
+    "bash <<'EOF'\nsource env.sh\n\"$PY\" -m pytest && git push origin fix/x\nEOF",
+    "f() { \"$@\"; }; f git push origin factory/j",
+    "\"$G\" checkout factory/j && git push origin HEAD:fix/q",
+    "\"$G\" -C /fix reset --hard factory/j && git push origin HEAD:fix/q",
+    "\"$GH\" pr checkout 2352 && git push origin HEAD:fix/q",
+])
+def test_command_word_the_call_may_feed_denied(g, cmd):
+    """PR #58 review: the whole call still counts for a command word the
+    call may give its value (read, a substitution, source, eval, set -a), a
+    pipe feeds, or a nested read takes; and the word's own words (with a
+    here-string or heredoc it reads) count always. Its git-like words move
+    refs for a later push as git's would."""
+    assert blocked(cmd, "/fix"), cmd
+
+
 @pytest.mark.parametrize("cmd,ok", [
     ("gh pr $'comment' 2352 -b x", False),
     ("gh pr $'\\x63omment' 2352 -b x", False),

@@ -674,9 +674,12 @@ def mark_quoted(command: str, marks: dict) -> str:
 class Seg(list):
     """A simple command's words. GOO-872 (finding 6): stdin is its input
     redirection ("<" a file, "<<" a heredoc, "<<<" a here-string; None for
-    none, a pipe included) and stdin_word the word after it."""
+    none, a pipe included) and stdin_word the word after it. pipe_in (PR #58
+    review): its input may come from a pipe (`... | cmd`, also inside a
+    `( )` or `{ }` group a pipe feeds)."""
     stdin: str | None = None
     stdin_word: str | None = None
+    pipe_in: bool = False
 
 
 def segments(command: str) -> list[list[str]]:
@@ -692,6 +695,7 @@ def segments(command: str) -> list[list[str]]:
     lex.whitespace_split = True
     lex.commenters = ""
     segs, cur, redir = [], Seg(), None
+    pipe, groups = False, []  # PR #58 review: what a pipe feeds, by group
     for t in lex:
         if redir is None and t and all(c in OPERATOR_CHARS for c in t):
             if "<" in t or ">" in t:
@@ -700,6 +704,12 @@ def segments(command: str) -> list[list[str]]:
             if cur:
                 segs.append(cur)
             cur = Seg()
+            for op in re.findall(r"\|\||\|&|[()|;&]", t):  # a newline keeps a pipe
+                if op == "(":
+                    groups.append(pipe or bool(groups and groups[-1]))
+                elif op == ")":
+                    groups = groups[:-1]
+                pipe = op in ("|", "|&")
             continue
         t = t.translate(UNQUOTED_OP)
         if redir is not None:  # the redirection's target
@@ -707,6 +717,12 @@ def segments(command: str) -> list[list[str]]:
                 cur.stdin, cur.stdin_word = redir, t
             redir = None
             continue
+        if not cur:
+            if t == "{":
+                groups.append(pipe or bool(groups and groups[-1]))
+            elif t == "}":
+                groups = groups[:-1]
+            cur.pipe_in, pipe = pipe or bool(groups and groups[-1]), False
         cur.append(t)
     if cur:
         segs.append(cur)
@@ -2573,7 +2589,8 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
 def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
     """The command without its heredoc bodies, and the bodies something runs:
     (kind, runner, body) with kind `sh` (`bash <<EOF`), `ssh` or `code`
-    (`python3 <<EOF`). Other bodies are data (`cat > f <<EOF`), not commands."""
+    (`python3 <<EOF`); a body a command word the guard cannot read takes is
+    read both ways. Other bodies are data (`cat > f <<EOF`), not commands."""
     out, found = _heredoc_split(command)
     run = []
     for line, m, text in found:
@@ -2594,6 +2611,8 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
             run.append(("code", first[0], text))
         elif INTERPRETERS.match(word):
             run.append(("code", word, text))
+        elif c < len(words) and unreadable(words[c]):  # PR #58 review: "$SH" <<EOF
+            run += [("sh", "sh", text), ("code", words[c], text)]
     return "\n".join(out), run
 
 
@@ -3855,16 +3874,90 @@ def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | No
     return why
 
 
+# PR #58 review: what makes a command word the guard cannot read take its
+# value from inside the call (outside_word): commands that load variables,
+# and names the shell itself sets from the call's commands.
+LOADS_VARS = re.compile(r"(?<![\w.-])(?:source|eval)(?![\w-])|(?:^|[\s;&|(){}'\"`])\.\s"
+                        r"|\bset\s+(?:[-+][a-zA-Z]*a|-o\s+allexport)")
+DECLARES = re.compile(r"\b(?:export|declare|typeset|local|readonly)\b")
+SHELL_SET = {"_", "REPLY", "MAPFILE", "OPTARG", "BASH_REMATCH", "COPROC", "BASH_ARGV",
+             "BASH_COMMAND", "BASH_EXECUTION_STRING", "FUNCNAME", "BASH_SOURCE"}
+
+
+def loads_vars(text: str) -> bool:
+    """Does text load variables the guard cannot read: source, eval, set -a,
+    or export (declare, ...) with a substitution in the same command?"""
+    if LOADS_VARS.search(text):
+        return True
+    for piece in re.split(r"[;&|\n]", text):
+        m = DECLARES.search(piece)
+        if m and re.search(r"\$\(|`|<\(", piece[m.end():]):
+            return True
+    return False
+
+
+def outside_word(words: list[str], env: dict, call_text: str) -> bool:
+    """PR #58 review: is each part of words the guard cannot read a $NAME
+    whose value comes from outside the call (`"$PY"`, `$VIRTUAL_ENV/bin/x`)?
+    Not when the call (the hook's, or the text read now: a heredoc body)
+    names NAME other than as $NAME (NAME=, read NAME, for NAME, ...), gives
+    it a value the guard cannot read, loads variables (source, eval, set -a,
+    export $(...)), or the word holds a substitution or another expansion
+    ($1, $@, ${X:-y})."""
+    seen = []
+    for t in (CALL_TEXT[0], call_text):  # once per text in a hook call
+        if ("names", t) not in RISKY_SEEN:
+            RISKY_SEEN[("names", t)] = None if loads_vars(t) else set(
+                re.findall(r"[A-Za-z_][A-Za-z0-9_]*", CHAT_VAR.sub(" ", t)))
+        seen.append(RISKY_SEEN[("names", t)])
+    if None in seen:
+        return False
+    for w in words:
+        if not unreadable(w):
+            continue
+        if OPAQUE in w or re.search(r"[$`]", CHAT_VAR.sub("", w)):
+            return False
+        for m in CHAT_VAR.finditer(w):
+            n = m.group(1) or m.group(2)
+            if n in env:  # each value was read again (words_verdict), up to 4
+                if len(env[n]) > 4 or any(unreadable(v) for v in env[n]):
+                    return False
+                continue
+            if n in SHELL_SET or any(n in names for names in seen):
+                return False
+    return True
+
+
+def runner_moves(argv: list[str], c: int, cur: str | None) -> None:
+    """PR #58 review: a command word the guard cannot read may be git (or
+    gh): its words move refs for a later push as git's would."""
+    rest, i = argv[c + 1:], 0
+    while i < len(rest) and rest[i].startswith("-"):
+        i += 2 if rest[i] in ("-C", "-c", "--git-dir", "--work-tree", "-R", "--repo") else 1
+    if i >= len(rest):
+        return
+    if rest[i:i + 2] == ["pr", "checkout"]:
+        CALL_STATE.setdefault("takes", "gh pr checkout")
+    moves = git_moves(rest[i], rest[i + 1:])
+    for k in moves:
+        CALL_STATE[k] = True
+    if "refs" in moves or rest[i] in ("fetch", "pull", "remote"):
+        ref_effects(rest[i], rest[i + 1:], cur, TARGETS["targets"][1], CALL_STATE)
+
+
 def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, depth: int,
-                  dotglob: bool) -> Reason | None:
+                  dotglob: bool, feed: tuple = (None, None, False)) -> Reason | None:
     """GOO-872 (finding 5): what a segment runs when its words come from
     elsewhere in the call. NAME=value (alone, or after export, declare,
     typeset, local, readonly) is kept in env, with each value it is given; a
     name set by read, mapfile, for, printf -v ... has a value the guard
     cannot read. A command word that names them is put in and read again
-    (each value). A command word the guard still cannot read is denied when
-    the call has a gh write, git push or API shape anywhere; one with a
-    `{a,b}` brace group is expanded and read again."""
+    (each value); so is $HOME. A command word the guard still cannot read
+    is denied when its own words (and here-string) have a gh write, git push
+    or API shape, or, when the call may give it its value or a pipe feeds
+    it, when the call has one anywhere (PR #58 review). One with a `{a,b}`
+    brace group is expanded and read again. feed: the segment's (stdin,
+    stdin_word, pipe_in)."""
     c = command_word(argv)
     if c >= len(argv) or Path(argv[c]).name in CHAT_DECLARE:
         for a in argv[:c] if c >= len(argv) else argv[c + 1:]:
@@ -3902,10 +3995,27 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
         why = reread(" ".join(shlex.quote(w) for w in expanded), cur, depth, dotglob)
         if why:
             return why
-    if not resolved and unreadable(word) and word not in ("[", "[[", "test") and (
-            risky_call(call_text) or risky_call(CALL_TEXT[0])):
-        return deny(f"a command word the guard cannot read ({word}) in a call that holds a gh "
-                    "write, git push or API shape", SUB_HINT)
+    if not resolved and unreadable(word):  # PR #58 review: $HOME/.local/bin/uv
+        known = env_value(word, env)
+        if known is not None:
+            resolved = True
+            why = reread(" ".join(shlex.quote(w) for w in [known, *argv[c + 1:]]), cur,
+                         depth, dotglob)
+            if why:
+                return why
+    if not resolved and unreadable(word) and word not in ("[", "[[", "test"):
+        stdin, stdin_word, pipe_in = feed
+        runner_moves(argv, c, cur)
+        own = [*argv, *([stdin_word] if stdin == "<<<" and stdin_word else [])]
+        if risky_call(" ".join(own)):
+            where = "in a command"
+        elif pipe_in or not outside_word(own, env, call_text):
+            where = "in a call" if risky_call(call_text) or risky_call(CALL_TEXT[0]) else None
+        else:
+            where = None
+        if where:
+            return deny(f"a command word the guard cannot read ({word}) {where} that holds a gh "
+                        "write, git push or API shape", SUB_HINT)
     return None
 
 
@@ -3978,6 +4088,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     env: dict[str, list[str]] = {}
     for argv in segs:
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
+        pipe_in = getattr(argv, "pipe_in", False)
         while argv and argv[0] in LEADING:
             argv = argv[1:]
         argv = [a for a in argv if a not in ("}",)]
@@ -3986,7 +4097,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         why = owner_env_verdict(argv)
         if why:
             return why
-        why = words_verdict(argv, env, call_text, cur, depth, dotglob)
+        why = words_verdict(argv, env, call_text, cur, depth, dotglob,
+                            (stdin, stdin_word, pipe_in))
         if why:
             return why
         if argv[0] in ("cd", "pushd"):
