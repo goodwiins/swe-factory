@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """SWE factory helper: the deterministic parts of the pipeline.
 
-The swe-factory skill (~/.claude/skills/swe-factory/SKILL.md) owns the flow and
-calls this script for everything that must not depend on model judgment: job
-ids, worktrees, ports, job leases, lens selection, verdict parsing, the commit
-and push gates, every write to a factory PR, and the cleanup of finished jobs.
+The swe-factory skill owns the flow: ~/.claude/skills/swe-factory/SKILL.md
+routes to job.md (one job) and loop.md (the autonomous pass), with
+reference.md beside them. It calls this script for everything that must not
+depend on model judgment: job ids, worktrees, ports, job leases, lens
+selection, verdict parsing, the commit and push gates, every write to a
+factory PR, and the cleanup of finished jobs.
 
 Exit code 3 always means: another live session holds this job's lease.
 
