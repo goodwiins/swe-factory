@@ -268,6 +268,26 @@ Commands:
                                   develop. Mode on: `EVIDENCE: NONE stale CI`,
                                   `CI running` or `CI freshness unknown` (exit 1)
                                   hold the merge
+  ready <pr-number> [--repo NAME]
+                                  mark a factory PR ready for review, and
+  merge <pr-number> [--repo NAME]
+                                  squash-merge it: the only way (gh-guard
+                                  denies raw `gh pr ready` / `gh pr merge` of
+                                  factory PRs). Both run `evidence` on the PR's
+                                  current head and refuse unless it is OK and
+                                  the PR is the job's own; merge passes
+                                  --match-head-commit <that head> and refuses a
+                                  draft (ready first); ready leaves a PR that is
+                                  not a draft as it is. --repo NAME (or a
+                                  leading `--repo NAME`) for another profile's
+                                  PR. Exit 0 merged / ready (or nothing to do),
+                                  1 refused (`EVIDENCE: NONE ...`, or
+                                  `MERGE|READY: REFUSED <why>`: a moved head, a
+                                  closed PR or a draft, GitHub's refusal), 2
+                                  usage or gh failed, 4 Linear unreachable, 5
+                                  GitHub did not answer (read the PR's state
+                                  before running it again); `next` says what
+                                  to do
   ci-report <pr-number> [--record-timing]  report revision-bound CircleCI evidence for the PR
                                   (a profile with a CircleCI Checks App);
                                   --record-timing also logs the timing locally
@@ -878,6 +898,14 @@ NEXT_PLAN = {
     "ci-refresh": {0: "hold", 1: "hold", 4: "retry_next_tick"},
     "checks": {0: "continue", 1: "hold", 4: "retry_next_tick"},
     "who": {0: "continue", 4: "retry_next_tick"},
+    # GOO-872: merged (0) goes on; marked ready (0) waits a tick, as GitHub
+    # reads a fresh ready PR as DRAFT until then (one not a draft: continue).
+    # A refusal (1: no evidence, a moved head, a draft or closed PR, GitHub's
+    # refusal) holds the PR; the evidence's own refresh_ci and
+    # retry_next_tick stand. gh did not answer (5): run it again next tick,
+    # which reads the PR's state first and refuses a merged or closed PR.
+    "merge": {0: "continue", 1: "hold", 4: "retry_next_tick", 5: "retry_next_tick"},
+    "ready": {0: "hold", 1: "hold", 4: "retry_next_tick", 5: "retry_next_tick"},
     # The factory loop's: a Linear outage stops the pass (4, NEXT_BY_EXIT).
     "claimable": {0: "continue"},
     "init": {0: "continue", 1: "stop_tick", 5: "stop_tick"},
@@ -2866,8 +2894,13 @@ def write_targets(shared: list[dict]) -> None:
     (a refresh)."""
     if READ_ONLY:
         return
-    data = {"prs": sorted({str(s["pr"]) for s in shared if s.get("pr")}),
+    where: dict = {}  # each PR number's profiles: the guard keys factory PRs by repo
+    for s in shared:
+        if s.get("pr"):
+            where.setdefault(str(s["pr"]), set()).add(job_repo(s))
+    data = {"prs": sorted(where),
             "branches": sorted({s["branch"] for s in shared if s.get("branch")}),
+            "pr_repos": {n: sorted(r) for n, r in sorted(where.items())},
             "at": now()}
     try:
         tmp = FACTORY / f"factory-targets.json.{os.getpid()}.tmp"   # per process, every mode
@@ -18498,7 +18531,7 @@ def ci_stats() -> dict:
                             "seen": sum(1 for r in rows if r.get("kind") == "skip-token")}}
 
 
-def cmd_evidence(pr: str) -> None:
+def cmd_evidence(pr: str) -> tuple[dict, str]:
     """Exit 0 only when a factory APPROVE covers the PR's current head.
 
     POLICY escalations ([needs decision] PRs) never qualify: they wait for the
@@ -18595,6 +18628,61 @@ def cmd_evidence(pr: str) -> None:
     ci_check(job, pr, head_sha)   # ci-stale mode off: returns at once, no call
     print(f"EVIDENCE: OK job={job['id']} round={rnd} lenses={','.join(lenses)} head={head_sha}"
           f" pr_review={job['pr_review'][:16]}")
+    return job, head_sha   # for F merge / F ready (GOO-872)
+
+
+def cmd_merge_gate(action: str, argv: list[str]) -> None:
+    """F merge|ready <pr> [--repo NAME] (GOO-872, finding 1): the only way a
+    factory PR is merged or marked ready; gh-guard denies raw `gh pr merge`
+    and `gh pr ready` of factory PRs. Both run `F evidence` on the PR's
+    current head and refuse unless it is OK, then read the PR again through
+    pr_view_checked (the job's own head branch, in this repository) and
+    refuse when its head is not the one the evidence covers. merge squashes
+    with --match-head-commit that head, so GitHub refuses it when someone
+    pushed since; it refuses a draft (F ready first). ready marks a draft
+    ready for review; a PR that is not a draft is left as it is.
+    Exit 0: merged, marked ready, or nothing to mark. 1: refused (the
+    `EVIDENCE: NONE` reasons, a PR that is not the job's, a head that
+    moved, a closed PR, a draft to merge, or GitHub refused). 2: usage, or
+    the evidence's GitHub read failed. 4: Linear unreachable. 5: GitHub did
+    not answer: read the PR's state before running it again. 6: a helper
+    bug."""
+    usage = f"usage: {action} <pr-number> [--repo NAME]"
+    if not argv or not re.fullmatch(r"[0-9]+", argv[0]):
+        die(usage)
+    if argv[1:]:
+        if len(argv) != 3 or argv[1] != "--repo":
+            die(usage)
+        use_repo(argv[2])
+    pr, word = argv[0], action.upper()
+    job, head_sha = cmd_evidence(pr)   # exits unless EVIDENCE: OK on the PR's head
+
+    def refuse(why: str) -> None:
+        print(f"{word}: REFUSED {why}")
+        sys.exit(1)
+    info = pr_view_checked(job, pr, ("headRefOid", "state", "isDraft"))
+    if info.get("state") != "OPEN":
+        refuse(f"PR #{pr} is {info.get('state') or 'not open'}")
+    if info.get("headRefOid") != head_sha:
+        refuse(f"PR #{pr}'s head is {str(info.get('headRefOid') or '?')[:9]}, not {head_sha[:9]} "
+               "that the evidence covers: someone pushed; run it again")
+    if action == "ready":
+        if not info.get("isDraft"):
+            next_is("continue")   # nothing stops the merge: go on (GOO-872)
+            print(f"READY: #{pr} is not a draft; nothing to do (head={head_sha})")
+            return
+        res = gh_pr("pr", "ready", pr, "--repo", GH_REPO)
+    else:
+        if info.get("isDraft"):
+            refuse(f"PR #{pr} is a draft: run F ready {pr} first")
+        res = gh_pr("pr", "merge", pr, "--repo", GH_REPO, "--squash",
+                    "--match-head-commit", head_sha)
+    if res.returncode == GH_TIMED_OUT:
+        die(f"gh pr {action} #{pr} did not answer in time: read the PR's state (gh pr view) "
+            "before running it again", 5)
+    if res.returncode != 0:
+        refuse("GitHub said: " + " ".join((res.stderr or res.stdout or "").split())[-300:])
+    print(f"{'MERGED' if action == 'merge' else 'READY'}: #{pr} job={job['id']} head={head_sha}")
 
 
 # GOO-884: F checks reads a PR's statusCheckRollup, so the loops stop
@@ -20966,6 +21054,7 @@ def dispatch(a: list) -> None:
     elif c == "budget": cmd_budget()
     elif c == "constants" and not rest: cmd_constants()
     elif c == "evidence" and rest: cmd_evidence(rest[0])
+    elif c in ("merge", "ready") and rest: cmd_merge_gate(c, rest)
     elif c == "ci-report" and rest: cmd_ci_report(rest[0], rest[1:])
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])

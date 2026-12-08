@@ -7,17 +7,28 @@ out of it, and on 2026-11-23 a session edited factory PR bodies with raw
 `gh pr edit` and published a session link. So this hook denies every raw gh
 call that writes text to a factory PR or a `factory/` branch: `gh pr create`,
 `gh pr comment`, `gh pr edit|review` with a title or body, `gh pr
-close|reopen --comment`, `gh pr merge` with a subject or body, `gh issue
-comment|edit|close|reopen` with text on a factory PR's number. `gh api` is
-deny-by-default for writes to pulls, issues, git refs, contents and merges:
-only no-text endpoints (update-branch, labels, reviewers, assignees, a merge
-without commit text) and writes to readable non-factory PRs pass. Every
-GraphQL mutation and every GraphQL query read from a file or stdin is denied.
-A PR number the local job files do not know is resolved with `gh pr view`; a
-failed lookup denies. Labels, reviewers, approvals, `update-branch` and plain
-merges pass, as does every other gh call and every non-factory PR.
+close|reopen --comment`, `gh issue comment|edit|close|reopen` with text on a
+factory PR's number. GOO-872 (finding 1): agents never merge and PRs are
+drafts, so `gh pr merge` (plain, --auto, --admin) and `gh pr ready` of a
+factory PR, or of a PR the guard cannot classify, are denied too: the
+helper's `F merge` / `F ready` check `F evidence` on the PR's head first.
+`gh api` is deny-by-default for writes to pulls, issues, git refs, contents
+and merges: only no-text endpoints (update-branch, labels, reviewers,
+assignees) and writes to readable non-factory PRs pass (the REST merge of a
+factory PR does not). Every GraphQL mutation and every GraphQL query read
+from a file or stdin is denied. A PR number the local job files do not know
+is resolved with `gh pr view`; a failed lookup denies. Labels, reviewers,
+approvals and `update-branch` pass, as does every other gh call and every
+non-factory PR (its merges included). GOO-872 (finding 12): a `gh api`
+write whose endpoint holds `%`, `.`, `..` or an empty segment is denied;
+`graphql` and the API host are read in any case; `{branch}` is the current
+branch; a branch rename, protection or merge-upstream write on a factory or
+profiled base branch is denied, and so is `--delete-branch` (`gh pr close`,
+`gh pr merge`) of a factory PR, an unknown PR or a PR whose head is a base.
+It also denies old helper copies (bin/factory.<suffix>,
+tests/reference/factory*) run as a program or a script operand (finding 4).
 
-A text write (edit, review, close, reopen, merge, comment) on a factory or
+A text write (edit, review, close, reopen, comment) on a factory or
 unknown PR is also denied when any argument is unreadable (`$VAR`, `$(...)`,
 braces): the hook cannot tell whether it carries text. GOO-872: so is a word
 that decides what runs: gh's command group (as the command word), the
@@ -158,12 +169,22 @@ VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--tit
                "--add-label", "--remove-label", "--add-reviewer", "--remove-reviewer",
                "--add-assignee", "--remove-assignee", "--add-project", "--remove-project",
                "--template", "-T", "-c", "--comment", "--subject", "--match-head-commit",
-               "-A", "--author-email", "-q", "--jq"}
+               "-A", "--author-email", "-q", "--jq",
+               # gh 2.105: pr/issue comment and edit, issue close (review of #57)
+               "--attach", "--add-blocked-by", "--remove-blocked-by", "--add-blocking",
+               "--remove-blocking", "--add-sub-issue", "--remove-sub-issue", "--parent",
+               "--type", "--duplicate-of", "--reason"}
 # `gh pr review` has boolean -a/-c/-r, so only these take a value there.
 REVIEW_VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file"}
+# The value flags of the subcommands pr_target() reads (gh 2.105): merge's -m
+# (--merge), -r (--rebase), -s and -d take no value, so the PR may follow them.
+TARGET_VALUE_FLAGS = {
+    "merge": {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject",
+              "-A", "--author-email", "--match-head-commit"},
+    "ready": {"-R", "--repo"},
+    "close": {"-R", "--repo", "-c", "--comment"}}
 TEXT_FLAGS = {"-t", "--title", "-b", "--body", "-F", "--body-file"}
 COMMENT_FLAGS = {"-c", "--comment"}
-MERGE_TEXT_FLAGS = {"-b", "--body", "-F", "--body-file", "-t", "--subject"}
 INLINE_BODY_FLAGS = {"-b", "--body", "-c", "--comment"}
 GH_GLOBAL_VALUE = {"-R", "--repo"}
 GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse", "release",
@@ -222,11 +243,11 @@ LEADING = {"(", "{", "!", "do", "then", "else", "elif", "if", "while", "until", 
 OPERATOR_CHARS = ";&|()<>\n"
 # A PR's text, comments, reviews: no-text endpoints a loop may write, and the
 # field names each one takes.
+# GOO-872 (finding 1): not `merge`: a factory PR is merged only by F merge.
 SAFE_API = {"update-branch": {"expected_head_sha"},
             "requested_reviewers": {"reviewers", "team_reviewers"},
             "labels": {"labels"},
-            "assignees": {"assignees"},
-            "merge": {"merge_method", "sha"}}
+            "assignees": {"assignees"}}
 API_PR = re.compile(r"^(repos/([^/]+/[^/]+)|repositories/[^/]+)/(pulls|issues)"
                     r"(?:/(\d+))?(?:/(.*))?$")
 API_SENSITIVE = re.compile(r"/(?:pulls|issues|merges)(?:/|$)|/git/|/contents(?:/|$)"
@@ -257,15 +278,25 @@ PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osas
                 "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
 PTY_CODE = re.compile(r"\bpty\b|openpty|forkpty|\bspawn\b|node-pty|\bPTY\b|\btty\b")
 # The factory helper by path, or the `F` the skills call it.
-# A path that goes on with a word character, '-' or '.' names another file
-# (factory-up, factory-bisect): not the helper. The untouched old helper
-# copies the parity tests load (tests/reference/factory.pre-*) are still
-# helpers to run (GOO-866).
-HELPER = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*"
-                    r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
-HELPER_PATH = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*")
+# A path that goes on with a word character or '-' names another file
+# (factory-up, factory-bisect): not the helper. An old copy of the helper,
+# in bin/ (factory.pre-docs) or the parity tests' tests/reference/
+# (factory.pre-ro), still counts as the helper (GOO-866); GOO-872 (finding
+# 4): the watchdog's reference copy (factory-up.pre-parallel) does not.
+HELPER_PATH = re.compile(r"factory/(?:bin|tests/reference)/factory(?:\.[\w-]+)*(?![\w.-])")
+HELPER = re.compile(HELPER_PATH.pattern + r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
 HELPER_REMOTE = re.compile(HELPER.pattern + r"|(?:^|[\s;&|(`'\"/])factory(?=[\s;&|)`'\"]|$)")
 HELPER_WORDS = {"F", "$F", "${F}", "factory"}
+# GOO-872 (finding 4): an old copy of the helper, a hand-made backup in bin/
+# (factory.pre-docs) or a parity-test reference (tests/reference/factory*),
+# lacks today's checks (.pre-docs and .pre-linear have no owner check in
+# pr-comment). None runs as a program; reading one stays allowed.
+OLD_HELPER = re.compile(r"(?:^|/)factory/bin/factory\.[^/]+$|(?:^|/)factory/tests/reference/factory[^/]*$")
+OLD_HELPER_NAME = re.compile(r"^factory(?:-up)?\.pre-")  # in a folder the guard cannot read
+OLD_HELPER_HINT = ("old helper copies (bin/factory.<suffix>, tests/reference/factory*) lack today's "
+                   "checks and never run; use ~/.claude/factory/bin/factory. Reading one (diff, "
+                   "cat, python3 -m py_compile) is allowed.")
+SCRIPT_STOP = {"-c", "-m", "-e", "-E", "--eval", "-p", "--print", "--command"}
 # A factory job's worktree: <repo>/.claude/worktrees/factory-<id>, where the
 # helper's job ids are <YYYY-MM-DD>-<slug>[-n]; and the helper's throwaway
 # worktrees: the verifier's verify-<token>-<4 hex> and the canary's
@@ -325,7 +356,7 @@ def risky(text: str, helper: bool = True) -> bool:
     m = RISKY_GIT.search(text)
     return bool(m and RISKY_PUSH.search(text, m.end()))
 CODE_GH_TEXT = re.compile(r"\bgh\b.{0,80}?\b(?:pr|issue)\b.{0,40}?"
-                          r"\b(?:comment|create|edit|review|close|reopen|merge)\b", re.S)
+                          r"\b(?:comment|create|edit|review|close|reopen|merge|ready)\b", re.S)
 CODE_GH_API = re.compile(r"\bgh\b.{0,80}?\bapi\b", re.S)
 CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bjson\s*[=:]|"
                         r"\bbody\s*[=:]|--data|--field|--raw-field|--input|\s-[fFdX]\b|"
@@ -376,6 +407,9 @@ OWNER_HINT = ("the helper's owner check rests on the session identity and a real
 OWNER_TEXT_HINT = ("comments that start with `Owner:` are the owner's answers; "
                    "a session never writes one.")
 GENERIC_HINT = "run gh directly with literal arguments so the guard can read the call."
+MERGE_HINT = ("a factory PR is marked ready and merged only by the helper, which first checks "
+              "F evidence on the PR's current head: ~/.claude/factory/bin/factory ready <pr> / "
+              "factory merge <pr> (--repo <profile> for another repo's PR).")
 LINEAR_HINT = ("Linear is written only through the Linear MCP tools (checked by "
                "linear-guard) and the factory helper; the key file is the helper's alone.")
 
@@ -394,7 +428,7 @@ def deny(why: str, hint: str = PR_HINT) -> Reason:
 # ------------------------------------------------------- base branches --
 # Repo profiles (phase 2): every repo the factory builds on has
 # ~/.claude/factory/repos/<name>.json with its GitHub repo and base branch.
-# A base branch changes only through a reviewed PR (gh pr merge), never by
+# A base branch changes only through a reviewed PR (F merge), never by
 # a push or a gh api ref, contents or merge write. NOUS is built in, so its
 # develop stays protected without any profile file. A profile file that
 # cannot be read protects the usual base names in every repo instead (fail
@@ -403,7 +437,10 @@ BUILTIN_BASES = {"goodwiinz/nous-research-assistant": {"develop"},
                  "goodwiins/nous-research-assistant": {"develop"}}
 COMMON_BASES = {"main", "master", "develop", "trunk"}
 BASE_HINT = ("a repo's base branch changes only through a reviewed PR (the factory's "
-             "F pr-create, then gh pr merge); never push or write to it directly.")
+             "F pr-create, then F merge); never push or write to it directly.")
+BRANCH_HINT = ("factory branches move only through ~/.claude/factory/bin/factory push, and a base "
+               "branch only through a reviewed PR: a session never renames, re-protects or "
+               "deletes either. Ask the owner.")
 GH_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 
 
@@ -536,26 +573,101 @@ def owner_prefixed(text: str) -> bool:
     return False
 
 
+class FactoryPRs(set):
+    """Factory PR numbers (strings), with `repos[n]`: the lower-case GitHub
+    repos (owner/name) n is a factory PR in. A number with no such entry
+    (an older targets file, a profile the guard cannot read) counts in every
+    repository: fail closed. Review of #57: a plain PR that shares a number
+    with another repo's factory PR is not one."""
+
+    def __init__(self, *a) -> None:
+        super().__init__(*a)
+        self.repos: dict = {}
+        self.anywhere: set = set()
+
+    def put(self, n: object, profile: str | None, names: dict) -> None:
+        n = str(n)
+        self.add(n)
+        slugs = names.get(profile) if profile else None
+        if slugs:
+            self.repos.setdefault(n, set()).update(slugs)
+        else:
+            self.anywhere.add(n)
+
+
+DEFAULT_PROFILE = "nous"  # the helper's DEFAULT_REPO: a job with no `repo`
+
+
+def profile_repos() -> dict:
+    """{profile name: {lower-case owner/name}}; NOUS built in. A profile
+    file the guard cannot read names nothing (its jobs count everywhere)."""
+    names = {DEFAULT_PROFILE: set(BUILTIN_BASES)}
+    try:
+        files = sorted((FACTORY / "repos").glob("*.json"))
+    except OSError:
+        return names
+    for f in files:
+        try:
+            prof = json.loads(f.read_text())
+            name, slug = prof.get("name") or f.stem, prof["gh_repo"]
+            owner = prof.get("gh_owner") or slug.split("/")[0]
+            if not (isinstance(name, str) and isinstance(slug, str) and GH_SLUG.fullmatch(slug)
+                    and isinstance(owner, str)):
+                continue
+        except Exception:
+            continue
+        names.setdefault(name, set()).update(
+            {slug.lower(), f"{owner}/{slug.split('/', 1)[1]}".lower()})
+    return names
+
+
 def factory_targets() -> tuple[set[str], set[str]]:
-    prs, branches = set(), set()
+    prs, branches, names = FactoryPRs(), set(), profile_repos()
     for jf in (FACTORY / "jobs").glob("*/job.json"):
         try:
             d = json.loads(jf.read_text())
             # Since the Linear store, job.json holds the shared state under `cache`.
             d = d.get("cache") or d
             if d.get("pr"):
-                prs.add(str(d["pr"]))
+                prs.put(d["pr"], str(d.get("repo") or DEFAULT_PROFILE), names)
             if d.get("branch"):
                 branches.add(str(d["branch"]))
         except Exception:  # one unreadable or malformed file never disables the guard
             continue
     try:  # every job, from the helper's last read of Linear
         t = json.loads((FACTORY / "factory-targets.json").read_text())
-        prs |= {str(x) for x in t.get("prs", [])}
+        where = t.get("pr_repos") if isinstance(t.get("pr_repos"), dict) else {}
+        for x in t.get("prs", []):
+            got = where.get(str(x))
+            for profile in (got if isinstance(got, list) and got else [None]):
+                prs.put(x, profile if isinstance(profile, str) else None, names)
         branches |= {str(x) for x in t.get("branches", [])}
     except Exception:
         pass
     return prs, branches
+
+
+def pr_repo_slug(repo: str | None, cwd: str | None) -> str | None:
+    """The lower-case owner/name a gh call acts on: its -R value
+    ([HOST/]OWNER/REPO, or a github.com URL), else the cwd's origin; None
+    when the guard cannot tell."""
+    if repo is None:
+        return (remote_slug("origin", cwd) or None) if cwd else None
+    r = re.sub(r"(?i)^(?:https?://)?(?:www\.)?github\.com/", "", repo.strip())
+    r = re.sub(r"(?:\.git)?/?$", "", r)
+    return r.lower() if GH_SLUG.fullmatch(r) else None
+
+
+def known_pr(prs, n: str, repo: str | None, cwd: str | None) -> bool:
+    """Is PR n a factory PR of the repository the call acts on, by the local
+    job files and targets? A repository the guard cannot tell matches."""
+    if n not in prs:
+        return False
+    where = getattr(prs, "repos", {}).get(n)
+    if where is None or n in getattr(prs, "anywhere", ()):
+        return True
+    slug = pr_repo_slug(repo, cwd)
+    return slug is None or slug in where
 
 
 def current_branch(cwd: str) -> str:
@@ -810,10 +922,11 @@ def is_factory(sel: str, prs, branches, repo: str | None, cwd: str | None) -> bo
     if n is None:
         ref = sel.split(":")[-1]
         return ref in branches or ref.startswith("factory/")
-    if n in prs:
-        return True
     m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/(?:pull|pulls|issues)/", sel)
-    head = pr_head(n, m.group(1) if m else repo, cwd)
+    repo = m.group(1) if m else repo
+    if known_pr(prs, n, repo, cwd):
+        return True
+    head = pr_head(n, repo, cwd)
     if head is None:
         return None
     return head.startswith("factory/") or head in branches
@@ -876,17 +989,23 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
         if head.split(":")[-1].startswith("factory/") or head.split(":")[-1] in branches:
             return deny(f"gh pr create for factory branch {head}")
         return owner_text(rest)
+    if sub in ("merge", "ready"):
+        return merge_verdict(sub, rest, cur, prs, branches, repo, piped, moved)
+    if sub == "close" and has_flag(rest, DELETE_FLAGS):
+        why = (delete_verdict(rest, cur, prs, branches, repo, piped, moved)
+               or owner_text(rest))
+        if why:
+            return why
     # An argument the guard cannot read ($X, $(..), {a,b}, $'..') may be a text flag.
     opaque = next((a for a in rest if unreadable(a)), None)
     text = (sub == "comment" or (sub in ("edit", "review") and has_text_flag(rest))
-            or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS))
-            or (sub == "merge" and has_flag(rest, MERGE_TEXT_FLAGS)))
+            or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)))
     # Denied only because an argument may be a text flag: say so.
     only_opaque = (not text and opaque is not None
-                   and sub in ("edit", "review", "close", "reopen", "merge"))
+                   and sub in ("edit", "review", "close", "reopen"))
     text = text or only_opaque
     if not text:
-        return None  # labels, reviewers, approvals, plain merges: no free text
+        return None  # labels, reviewers, approvals: no free text
     if piped:
         return deny(f"gh pr {sub} under xargs: the PR comes from stdin; name it literally")
     sel = selector(rest, REVIEW_VALUE_FLAGS if sub == "review" else VALUE_FLAGS)
@@ -904,8 +1023,86 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     # guard reads a long body
     why = factory_reason(f"gh pr {sub}", sel, prs, branches, repo, cur)
     if why:
-        return opaque_why(why, opaque, "e.g. --match-head-commit <sha>") if only_opaque else why
+        return opaque_why(why, opaque, "e.g. --add-label <name>") if only_opaque else why
     return owner_text(rest)
+
+
+def merge_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
+                  repo: str | None, piped: bool, moved: bool = False) -> Reason | None:
+    """GOO-872 (finding 1): agents never merge, and factory PRs stay drafts
+    until the review evidence covers their head. `gh pr merge` (plain,
+    --auto, --admin, --disable-auto) and `gh pr ready` of a factory PR, or of
+    a PR the guard cannot classify (unreadable, from stdin, a failed lookup,
+    a current branch it cannot read or that an earlier segment switched),
+    are denied: F merge / F ready run F evidence on the PR's head first.
+    Other PRs pass; a merge body that starts like an owner answer does not."""
+    what = f"gh pr {sub}"
+    sel, why = pr_target(sub, what, rest, cur, piped, MERGE_HINT, moved)
+    if why:
+        return why
+    f = is_factory(sel, prs, branches, repo, cur)
+    if f is None:
+        return deny(f"{what} on PR {sel}: the guard could not look up whether it is a factory "
+                    "PR (name the repository with -R, or retry)", MERGE_HINT)
+    if f:
+        return deny(f"{what} on factory PR {sel}", MERGE_HINT)
+    # the PR before the text, as in pr_verdict
+    return owner_text(rest) or head_delete_verdict(what, sel, rest, repo, cur)
+
+
+def pr_target(sub: str, what: str, rest: list[str], cur: str | None, piped: bool,
+              hint: str, moved: bool = False) -> tuple[str | None, Reason | None]:
+    """(the PR a `gh pr <sub>` call names, else the current branch; why the
+    guard cannot read it). moved: as in pr_verdict."""
+    if piped:
+        return None, deny(f"{what} under xargs: the PR comes from stdin; name it literally", hint)
+    sel = selector(rest, TARGET_VALUE_FLAGS[sub])
+    if sel is None:
+        if cur is None:
+            return None, deny(f"{what} in a directory the guard cannot read; name the PR", hint)
+        if moved:  # GOO-872 (finding 7)
+            return None, deny(f"{what} with no PR named {BRANCH_MOVED}; name the PR", hint)
+        sel = current_branch(cur)
+        if not sel:
+            return None, deny(f"{what} of the current branch, which the guard cannot read; "
+                              "name the PR", hint)
+    if unreadable(sel):
+        return None, deny(f"{what} on a PR the guard cannot read ({sel}); name it literally", hint)
+    return sel, None
+
+
+DELETE_FLAGS = {"-d", "--delete-branch"}
+
+
+def delete_verdict(rest: list[str], cur: str | None, prs, branches, repo: str | None,
+                   piped: bool, moved: bool = False) -> Reason | None:
+    """GOO-872 (finding 12): `gh pr close --delete-branch` deletes the PR's
+    head branch. Never a factory branch (rule 5) or a PR the guard cannot
+    classify; never a profiled base branch (a release PR's head)."""
+    what = "gh pr close --delete-branch"
+    sel, why = pr_target("close", what, rest, cur, piped, BRANCH_HINT, moved)
+    if why:
+        return why
+    why = factory_reason(what, sel, prs, branches, repo, cur)
+    if why:
+        return deny(str(why), BRANCH_HINT)
+    return head_delete_verdict("gh pr close", sel, rest, repo, cur)
+
+
+def head_delete_verdict(what: str, sel: str, rest: list[str], repo: str | None,
+                        cur: str | None) -> Reason | None:
+    """--delete-branch on a PR that is not a factory PR: deny when its head
+    is a profiled base branch (GOO-872, finding 12)."""
+    if not has_flag(rest, DELETE_FLAGS):
+        return None
+    n = number(sel)
+    m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/(?:pull|pulls|issues)/", sel)
+    repo = m.group(1) if m else repo
+    head = sel.split(":")[-1] if n is None else pr_head(n, repo, cur)
+    if head is None:
+        return deny(f"{what} --delete-branch on PR {sel}: the guard could not look up its head "
+                    "branch (name the repository with -R, or retry)", BRANCH_HINT)
+    return base_reason(f"{what} --delete-branch", lambda: pr_repo_slug(repo, cur), head)
 
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
@@ -1015,15 +1212,16 @@ def field(fields: list[str], name: str) -> list[str]:
             re.sub(r"\[\]$", "", f.split("=", 1)[0]) == name]
 
 
-def branch_reason(what: str, br: str | None, branches, slug: str | None = "") -> Reason | None:
+def branch_reason(what: str, br: str | None, branches, slug: str | None = "",
+                  hint: str = PR_HINT) -> Reason | None:
     """`slug`: the repo a ref, contents or merge write goes to (None: the
     guard cannot tell), for the base-branch check; '' skips that check (a
     PR's head branch)."""
     if br is None or unreadable(br):
-        return deny(f"gh api {what} whose branch the guard cannot read")
+        return deny(f"gh api {what} whose branch the guard cannot read", hint)
     br = re.sub(r"^refs/heads/", "", br.split(":")[-1])
     if br.startswith("factory/") or br in branches:
-        return deny(f"gh api {what} on factory branch {br}")
+        return deny(f"gh api {what} on factory branch {br}", hint)
     if slug != "":
         return base_reason(f"gh api {what}", slug, br)
     return None
@@ -1052,10 +1250,24 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
             return deny("a comment that starts like an owner answer", OWNER_TEXT_HINT)
     if path is None:
         return deny("gh api write with no endpoint the guard can read")
-    p = re.sub(r"^https?://api\.github\.com/", "", path).lstrip("/")
+    p = re.sub(r"(?i)^https?://api\.github\.com/", "", path).lstrip("/")
     p = re.split(r"[?#]", p)[0].rstrip("/")
-    named = re.sub(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)\b", "x", p)
-    if p == "graphql" or p.endswith("/graphql"):
+    # GOO-872 (finding 12): GitHub decodes %XX and a client may resolve dot
+    # segments; the guard reads the endpoint as written, so neither passes.
+    below = re.sub(r"(?i)^[a-z][a-z0-9+.-]*://[^/]*", "", p).lstrip("/")  # another host's URL
+    if "%" in p or any(s in ("", ".", "..") for s in below.split("/")):
+        return deny(f"gh api write to {path}: percent-encoding, an empty or a dot segment in the "
+                    "endpoint; write it plainly", GENERIC_HINT)
+    named = re.sub(r"\{(?:owner|repo)\}|:(?:owner|repo)\b", "x", p)
+    if re.search(r"\{branch\}|:branch\b", named):
+        # gh fills {branch} with the current branch (a factory worktree's is
+        # a factory branch).
+        here = current_branch(cur) if cur else ""
+        if not here:
+            return deny(f"gh api write to {path}: the guard cannot read the current branch "
+                        "that {branch} stands for")
+        named = re.sub(r"\{branch\}|:branch\b", lambda m: here, named)
+    if p.lower() == "graphql" or p.lower().endswith("/graphql"):
         queries = field(fields, "query")
         if inp or not queries:
             return deny("gh api graphql with a query the guard cannot read (a file or stdin)")
@@ -1063,11 +1275,32 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
             if q.startswith("@") or q.lstrip().startswith("$") or OPAQUE in q:
                 return deny("gh api graphql with a query the guard cannot read (a file or stdin)")
         if any(re.search(r"\bmutation\b", f) for f in fields):
+            if any(re.search(r"(?i)mergePullRequest|ReadyForReview|PullRequestAutoMerge", f)
+                   for f in fields):
+                return deny("gh api graphql mutation that merges a PR, marks it ready or sets "
+                            "auto-merge", MERGE_HINT)
             return deny("gh api graphql mutation: the guard cannot tell which PR it writes "
                         "to; use the factory helper, or `gh pr comment` on other PRs")
         return None
     if unreadable(named):
         return deny(f"gh api write to an endpoint the guard cannot read ({path}); name it literally")
+    bm = re.match(r"(?i)^repos/[^/]+/[^/]+/branches/(.+)$", named)
+    if bm:
+        # GOO-872 (finding 12): a branch rename or protection write. The
+        # branch name may hold '/', so every leading run of segments counts.
+        segs = bm.group(1).split("/")
+        if inp and segs[-1].lower() == "rename":
+            return deny(f"gh api write to {path} with --input: the guard cannot read the new "
+                        "branch name", BRANCH_HINT)
+        for br in ["/".join(segs[:i]) for i in range(1, len(segs) + 1)] + field(fields, "new_name"):
+            why = branch_reason(f"branch write ({path})", br, branches, api_slug(named, cur),
+                                BRANCH_HINT)
+            if why:
+                return why
+        return None
+    if re.match(r"(?i)^repos/[^/]+/[^/]+/merge-upstream$", named):
+        return branch_reason("merge-upstream", (field(fields, "branch") or [None])[-1]
+                             if not inp else None, branches, api_slug(named, cur), BRANCH_HINT)
     if not (API_SENSITIVE.search("/" + p) or p.startswith("repositories/")):
         return None
     if piped:
@@ -1086,8 +1319,8 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
         keys = {re.sub(r"\[\]$", "", f.split("=", 1)[0]) for f in fields}
         if top in SAFE_API and not inp and keys <= SAFE_API[top] and (
                 tail == top or (top == "labels" and "/" not in tail[len(top) + 1:])):
-            return None  # no text: labels, reviewers, update-branch, a plain merge
-        if n in prs:
+            return None  # no text: labels, reviewers, update-branch
+        if known_pr(prs, n, repo, cur):
             return deny(f"gh api write to factory PR #{n}")
         if m.group(1).startswith("repositories/"):
             return deny(f"gh api write to #{n} by repository id: name it as repos/<owner>/<repo>")
@@ -1279,8 +1512,8 @@ def gh_read_only(args: list[str]) -> bool:
 
 
 def text_shape(argv: list[str]) -> bool:
-    """Do the words look like a gh text write, whatever runs them?
-    GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
+    """Do the words look like a gh text write, or a PR merge or ready,
+    whatever runs them? GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
     read; the words after it hold those after any later one (linear time)."""
     seen = set()
     for i, a in enumerate(argv):
@@ -1297,7 +1530,7 @@ def text_shape(argv: list[str]) -> bool:
         if a == "pr" and (nxt in ("comment", "create") or
                           (nxt in ("edit", "review") and has_text_flag(rest)) or
                           (nxt in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)) or
-                          (nxt == "merge" and has_flag(rest, MERGE_TEXT_FLAGS))):
+                          nxt in ("merge", "ready")):  # GOO-872: F merge / F ready only
             return True
         if a == "issue" and (nxt == "comment" or (nxt == "edit" and has_text_flag(rest)) or
                              (nxt in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS))):
@@ -1607,6 +1840,88 @@ def runs_through(rest: list[str]) -> bool:
     return any(w in HELPER_WORDS or w in ("./factory", "./F") for _, w in words)
 
 
+def old_helper(word: str, cur: str | None) -> bool:
+    """Does `word`, read from folder `cur` (None: unknown), name an old copy
+    of the helper (OLD_HELPER), also through ~, $HOME, a relative path or a
+    symlink?"""
+    home = str(Path.home())
+    w = HOME_VAR.sub(lambda m: home, re.sub(r"^~(?=/|$)", lambda m: home, word))
+    if OLD_HELPER.search(w):
+        return True
+    if not os.path.isabs(w):
+        if cur is None:
+            return bool(OLD_HELPER_NAME.match(Path(w).name))
+        w = os.path.join(cur, w)
+    w = os.path.normpath(w)
+    if OLD_HELPER.search(w):
+        return True
+    try:
+        return os.path.exists(w) and bool(OLD_HELPER.search(os.path.realpath(w)))
+    except (OSError, ValueError):
+        return False
+
+
+# Project launchers that run the next word as the program, with the options
+# among theirs that take a value (uv 0.9, poetry, pipenv, pdm).
+LAUNCHERS = {("uv", "run"): {"--with", "-w", "--with-requirements", "--with-editable",
+                             "--python", "-p", "--project", "--directory", "--package",
+                             "--extra", "--group", "--only-group", "--no-group", "--env-file",
+                             "--index", "--default-index", "-i", "--index-url",
+                             "--extra-index-url", "-f", "--find-links", "--config-file",
+                             "--cache-dir", "--color", "--script", "--gui-script"},
+             ("poetry", "run"): {"-C", "--directory", "-P", "--project"},
+             ("pipenv", "run"): set(), ("pdm", "run"): {"-p", "--project"}}
+
+
+def program_word(argv: list[str]) -> int:
+    """Index of the program a segment runs: command_word() past runners,
+    then past project launchers (`uv run --with x`), repeatedly."""
+    i = command_word(argv)
+    while i + 1 < len(argv) and (Path(argv[i]).name, argv[i + 1]) in LAUNCHERS:
+        flags = LAUNCHERS[(Path(argv[i]).name, argv[i + 1])]
+        i += 2
+        while i < len(argv) and argv[i].startswith("-"):
+            if argv[i] == "--":
+                i += 1
+                break
+            i += 2 if argv[i] in flags else 1
+        i += command_word(argv[i:])
+    return i
+
+
+def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
+    """GOO-872 (finding 4): deny a segment that runs an old helper copy: as
+    the program it runs (past runners and launchers: `timeout 9 <copy>`,
+    `uv run <copy>`), or as the script of that program when it is a shell or
+    an interpreter (`python3 -I <copy>`, `uv run python <copy>`). Not after
+    a code or module flag (`python3 -m py_compile <copy>`), and not as any
+    other argument, even next to an interpreter's name (`grep -n bash
+    <copy>`, diff, cat, rm): the test runner loads the references in its own
+    process, which no hook sees."""
+    c = program_word(argv)
+    words = argv[c:c + 1]
+    n = Path(argv[c]).name if c < len(argv) else ""
+    if n in SHELLS or INTERPRETERS.match(n):
+        taken = 0
+        for j in range(c + 1, len(argv)):
+            a = argv[j]
+            if a in SCRIPT_STOP or (n in SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)):
+                break
+            if a[:1] in "-+" and a != "-":
+                continue  # an option, or `--`
+            words.append(a)
+            taken += 1
+            # the word after a short option may be its value (python3 -W x, bash -o x):
+            # then the next one is the script
+            if taken == 2 or not re.fullmatch(r"[-+][A-Za-z]", argv[j - 1]):
+                break
+    for w in dict.fromkeys(words):
+        if old_helper(w, cur):
+            return deny(f"{w}: an old copy of the factory helper, run as a program",
+                        OLD_HELPER_HINT)
+    return None
+
+
 def owner_env_verdict(argv: list[str]) -> Reason | None:
     """Unsetting or overriding the variables the helper's is_owner() reads."""
     c = 0  # the exec builtin, as the command word: `exec -c` clears the environment
@@ -1761,9 +2076,10 @@ def http_verdict(argv: list[str], k: int, whole: str) -> Reason | None:
             write = True
     if not write:
         return None
-    if any("api.github.com" in a for a in rest):
+    low = [a.lower() for a in rest]  # GOO-872 (finding 12): host names have no case
+    if any("api.github.com" in a for a in low):
         return deny(f"{Path(argv[k]).name} write to api.github.com", GENERIC_HINT)
-    if any("api.linear.app" in a for a in rest):
+    if any("api.linear.app" in a for a in low):
         return deny(f"{Path(argv[k]).name} write to the Linear API (api.linear.app)",
                     LINEAR_HINT)
     if GH_TOKEN.search(whole) and any(unreadable(a) for a in rest if not a.startswith("-")):
@@ -3936,6 +4252,9 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
     if src == "stdin" and stdin == "<<":
         return None
     if src == "stdin" and stdin == "<" and stdin_word is not None and OPAQUE not in stdin_word:
+        if old_helper(stdin_word, cur):  # GOO-872 (finding 4): as `python3 <copy>`
+            return deny(f"{stdin_word}: an old copy of the factory helper, run as a program "
+                        "from stdin", OLD_HELPER_HINT)
         return None  # a file (also `"$F"`): out of reach, like `bash x.sh`
     if src == "stdin" and stdin == "<<<" and stdin_word is not None \
             and not unreadable(stdin_word):
@@ -4183,6 +4502,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if not argv:
             continue
         why = owner_env_verdict(argv)
+        if why:
+            return why
+        why = old_helper_verdict(argv, cur)  # GOO-872 (finding 4)
         if why:
             return why
         why = words_verdict(argv, env, call_text, cur, depth, dotglob,

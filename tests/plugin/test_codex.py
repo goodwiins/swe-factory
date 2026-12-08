@@ -128,7 +128,12 @@ def test_native_shell_guard_uses_workdir(tmp_path):
 def test_native_github_guard(tmp_path, action, args, denied):
     jobs = tmp_path / ".claude/factory/jobs/example"
     jobs.mkdir(parents=True)
-    (jobs / "job.json").write_text(json.dumps({"cache": {"pr": 12, "branch": "factory/demo"}}))
+    (jobs / "job.json").write_text(json.dumps(
+        {"cache": {"pr": 12, "branch": "factory/demo", "repo": "demo"}}))
+    # The guard keys a job's PR number by its profile's repository (review of #57).
+    (tmp_path / ".claude/factory/repos").mkdir()
+    (tmp_path / ".claude/factory/repos/demo.json").write_text(json.dumps(
+        {"name": "demo", "gh_repo": "org/repo", "base": "release"}))
     gh = tmp_path / "bin/gh"
     gh.parent.mkdir()
     gh.write_text("""#!/bin/sh

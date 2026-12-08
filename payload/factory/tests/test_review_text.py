@@ -62,6 +62,47 @@ def test_merge_loop_classifies_a_draft_before_merging():
     assert "`mergeStateStatus == CLEAN`" in table[merge:].split("| `mergeable == CONFLICTING`", 1)[0]
 
 
+def test_merge_loop_marks_ready_and_merges_factory_prs_through_the_helper():
+    """GOO-872 (finding 1): gh-guard denies raw `gh pr ready` and `gh pr
+    merge` of a factory PR; the skill says F ready / F merge, with their
+    exit codes, everywhere it tells the loop to ready or merge one."""
+    ml = skill("nous-merge-loop")
+    factory = part(ml, "## Factory mode", "## Ground rules")
+    assert "`~/.claude/factory/bin/factory --repo <profile> ready <pr-number>`" in factory
+    assert "`~/.claude/factory/bin/factory --repo <profile> merge <pr-number>`" in factory
+    assert "gh-guard denies `gh pr ready`, `gh pr merge` (plain, `--auto`, `--admin`)" in factory
+    assert ("Exit 1 (`EVIDENCE: NONE ...`, or `MERGE: REFUSED` / `READY: REFUSED <why>`: the "
+            "head moved, the PR is a draft or closed, or GitHub refused): hold the PR") in factory
+    table = part(ml, "| Condition | Action |", "**Check-run quirk:**")
+    assert "(factory PR: `F --repo <profile> ready N`)" in table
+    assert "Merge (step 2; factory PR: `F --repo <profile> merge N`)" in table
+    step2 = part(ml, "### 2. Merge", "### 3. Conflicts")
+    assert "A factory PR: never these." in step2
+    assert "`~/.claude/factory/bin/factory --repo <profile> merge N`" in step2
+    rules = part(ml, "## Ground rules", "## The loop (one tick)")
+    assert "It denies `gh pr merge` and `gh pr ready` of a factory PR" in rules
+    # the helper prints what the skill quotes
+    helper = (TREE / "factory" / "bin" / "factory").read_text()
+    assert 'print(f"{word}: REFUSED {why}")' in helper and "MERGED" in helper
+    # GOO-884: both end with a `next`, named for each outcome (test_next.py)
+    assert ("Both end with a `next` as well: `continue` (merged, or `F ready` found no draft: "
+            "go on to the merge), `hold` (marked ready: read the state again next tick; or a "
+            "refusal), `refresh_ci` (stale CI, as for `F evidence`), `fix_input` (exit 2 with "
+            "`usage: ...`: fix the call) or `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear "
+            "did not answer).") in factory
+
+
+def test_merge_loop_points_at_the_next_table_where_it_is():
+    """GOO-881 split the swe-factory skill: the `next` table is in
+    reference.md, not SKILL.md. The merge loop names that file."""
+    ml = flat(skill("nous-merge-loop"))
+    assert ("names the action (the actions: the `next` table in the swe-factory skill's "
+            "`~/.claude/skills/swe-factory/reference.md`, or `F --help`)") in ml
+    table = "| `next` | do |"
+    assert table in sf_file("reference.md") and table not in sf_file("SKILL.md")
+    assert "the swe-factory skill's `next` table" not in ml
+
+
 def test_merge_loop_factory_mode_covers_every_profile_and_paces_itself():
     ml = skill("nous-merge-loop")
     factory = part(ml, "## Factory mode", "## Ground rules")
@@ -155,7 +196,9 @@ def test_merge_loop_factory_mode_keys_on_evidence_and_templates_the_profile():
     assert "`~/.claude/factory/bin/factory --repo <profile> evidence <pr-number>`" in factory \
         or "~/.claude/factory/bin/factory --repo <profile> evidence <pr-number>" in factory
     assert "~/.claude/factory/bin/factory evidence <pr-number>" not in factory
-    assert "`gh pr merge N --repo <gh_repo> --squash --match-head-commit <that head sha>`" in factory
+    # GOO-872 (finding 1): the helper marks ready and merges, never raw gh
+    assert "`~/.claude/factory/bin/factory --repo <profile> merge <pr-number>`" in factory
+    assert "--match-head-commit <that head sha>" not in factory
     assert "gh pr merge N --repo goodwiins/NOUS-Research-Assistant" not in factory
     # the helper's own text for a held escalation is what the skill quotes
     helper = (TREE / "factory" / "bin" / "factory").read_text()

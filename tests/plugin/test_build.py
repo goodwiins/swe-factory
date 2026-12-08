@@ -373,3 +373,13 @@ def test_reference_helpers_ship_outside_bin_and_not_executable() -> None:
         assert modes[f".claude/factory/tests/reference/{name}"] == 0o644
     assert not [d for d in modes if d.startswith(".claude/factory/bin/") and ".pre-" in d]
     assert not (REPO / "export.py").exists()
+
+
+def test_old_helper_backups_are_set_aside() -> None:
+    # GOO-872: hand-made bin/*.pre-* backups (MANIFEST exclude rows) still sat
+    # 0755 in ~/.claude/factory/bin/; the lock names them for the sync to move.
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    names = ("factory.pre-docs", "factory.pre-linear", "factory.pre-tests",
+             "gh-guard.pre-linear", "gh-guard.pre-review")
+    assert lock["set_aside"] == sorted(f".claude/factory/bin/{n}" for n in names)
+    assert not set(lock["set_aside"]) & (set(lock["retired"]) | {e["dst"] for e in lock["files"]})

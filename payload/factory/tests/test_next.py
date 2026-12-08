@@ -10,14 +10,15 @@ Run: ./run-tests.sh test_next.py -q
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 
 import pytest
 
-from test_factory import (BIN, F, call, commit_file, evidence_job, git_repo, gitleaks_ok, jobs,  # noqa: F401
-                          make_job, stub_git)
+from test_factory import (BIN, F, FakePRs, approved_job, call, commit_file, evidence_job,  # noqa: F401
+                          git_repo, gitleaks_ok, jobs, make_job, stub_git)
 
 H = "e" * 40
 
@@ -84,6 +85,14 @@ def test_the_vocabulary_is_closed_named_once_and_listed_in_help():
         assert f"\n    {k:<16} {v}\n" in F.__doc__
     with pytest.raises(ValueError):
         F.next_is("wait")
+
+
+def test_the_skill_names_every_covered_command():
+    """The swe-factory skill's `next` bullet (reference.md, GOO-881) names
+    each command NEXT_PLAN covers, F merge and F ready (GOO-872) too."""
+    ref = (BIN.parent.parent / "skills" / "swe-factory" / "reference.md").read_text()
+    bullet = " ".join(ref.split("- **`next`.**", 1)[1].split("end their", 1)[0].split())
+    assert sorted(re.findall(r"`([a-z-]+)`", bullet)) == sorted(F.NEXT_PLAN), bullet
 
 
 def test_a_crash_prints_no_next(jobs, monkeypatch, capsys):
@@ -157,6 +166,100 @@ def test_evidence_names_merge_hold_refresh_ci_and_the_retries(jobs, monkeypatch,
     # that need no Linear), never stops its tick.
     F.STORE.offline = True
     code, out, _ = run(monkeypatch, capsys, "--read-only", "evidence", "7")
+    assert code == 4 and out == 'NEXT: {"next": "retry_next_tick"}\n'
+
+
+# ------------------------------------------- merge and ready (GOO-872) --
+
+C = "c" * 40
+
+
+def test_merge_names_continue_hold_and_the_retries(jobs, monkeypatch, capsys):
+    """F merge: merged goes on; every refusal holds the PR; gh or Linear
+    not answering runs it again next tick (it reads the PR's state first)."""
+    approved_job(jobs, C)
+    gh = FakePRs(C)
+    monkeypatch.setattr(F, "gh", gh)
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    lines = out.splitlines()
+    assert code == 0 and lines[0].startswith("EVIDENCE: OK job=j") and len(lines) == 3
+    assert lines[1] == f"MERGED: #7 job=j head={C}" and next_of(out) == "continue"
+    # Refused without evidence: F evidence's own `next` (hold, refresh_ci).
+    code, out, _ = run(monkeypatch, capsys, "merge", "8")
+    assert code == 1 and out.startswith("EVIDENCE: NONE no factory job") and next_of(out) == "hold"
+    F.CI_STALE_MODE_FILE.write_text("on\n")
+    monkeypatch.setattr(F, "ci_freshness", lambda pr, head: {
+        "verdict": "stale", "why": "develop moved", "run_id": 11, "run_created_at": "2026-12-07T10:00:00Z",
+        "run_status": "completed", "run_conclusion": "success", "n": 2, "counted": 2, "exempt": 0,
+        "capped": False, "tip": "d" * 40, "newest_at": None})
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    assert code == 1 and "EVIDENCE: NONE stale CI" in out and next_of(out) == "refresh_ci"
+    F.CI_STALE_MODE_FILE.unlink()
+    # The head moved between the evidence and the merge; a draft; a closed PR.
+    gh.heads = [C, "d" * 40]
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    assert code == 1 and "MERGE: REFUSED PR #7's head is ddddddddd" in out and next_of(out) == "hold"
+    gh.pr.update(headRefOid=C, isDraft=True)
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    assert code == 1 and "is a draft: run F ready 7 first" in out and next_of(out) == "hold"
+    gh.pr.update(isDraft=False, state="CLOSED")
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    assert code == 1 and "MERGE: REFUSED PR #7 is CLOSED" in out and next_of(out) == "hold"
+    gh.pr["state"] = "OPEN"
+    # GitHub refused the merge.
+    gh.answer["merge"] = subprocess.CompletedProcess(
+        [], 1, "", "GraphQL: Head branch was modified. Review and try the merge again.")
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    assert code == 1 and "MERGE: REFUSED GitHub said: GraphQL" in out and next_of(out) == "hold"
+    # gh did not answer the merge: the next tick reads the PR's state first.
+    gh.answer["merge"] = subprocess.TimeoutExpired(["gh"], 60)
+    code, out, err = run(monkeypatch, capsys, "merge", "7")
+    assert code == 5 and "read the PR's state" in err and next_of(out) == "retry_next_tick"
+    assert "MERGED" not in out and "REFUSED" not in out
+    # A usage error is the caller's to fix.
+    for argv in (["merge", "x7"], ["merge", "7", "--squash"], ["merge", "7", "--repo"]):
+        code, out, err = run(monkeypatch, capsys, *argv)
+        assert code == 2 and "usage" in err and next_of(out) == "fix_input", argv
+    # GitHub failing at the evidence's read, and Linear down.
+    monkeypatch.setattr(F, "gh", gh_answer(None, code=1))
+    code, out, err = run(monkeypatch, capsys, "merge", "7")
+    assert code == 2 and "gh pr view failed" in err and next_of(out) == "retry_next_tick"
+    F.STORE.offline = True
+    code, out, _ = run(monkeypatch, capsys, "merge", "7")
+    assert code == 4 and out == 'NEXT: {"next": "retry_next_tick"}\n'
+
+
+def test_ready_names_hold_continue_and_the_retries(jobs, monkeypatch, capsys):
+    """F ready: a draft marked ready holds the PR a tick (GitHub reads it as
+    DRAFT until then); one that is not a draft goes on to the merge."""
+    approved_job(jobs, C)
+    gh = FakePRs(C, isDraft=True)
+    monkeypatch.setattr(F, "gh", gh)
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
+    assert code == 0 and f"\nREADY: #7 job=j head={C}\n" in out and next_of(out) == "hold"
+    gh.pr["isDraft"] = False
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
+    assert code == 0 and "not a draft; nothing to do" in out and next_of(out) == "continue"
+    assert len(gh.writes()) == 1
+    # Refused: no evidence, a moved head, a closed PR, GitHub's refusal.
+    code, out, _ = run(monkeypatch, capsys, "ready", "8")
+    assert code == 1 and out.startswith("EVIDENCE: NONE") and next_of(out) == "hold"
+    gh.pr["isDraft"] = True
+    gh.heads = [C, "d" * 40]
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
+    assert code == 1 and "READY: REFUSED PR #7's head is" in out and next_of(out) == "hold"
+    gh.pr.update(headRefOid=C, state="CLOSED")
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
+    assert code == 1 and "READY: REFUSED PR #7 is CLOSED" in out and next_of(out) == "hold"
+    gh.pr["state"] = "OPEN"
+    gh.answer["ready"] = subprocess.CompletedProcess([], 1, "", "GraphQL: not allowed")
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
+    assert code == 1 and "READY: REFUSED GitHub said" in out and next_of(out) == "hold"
+    gh.answer["ready"] = subprocess.TimeoutExpired(["gh"], 60)
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
+    assert code == 5 and next_of(out) == "retry_next_tick"
+    F.STORE.offline = True
+    code, out, _ = run(monkeypatch, capsys, "ready", "7")
     assert code == 4 and out == 'NEXT: {"next": "retry_next_tick"}\n'
 
 
