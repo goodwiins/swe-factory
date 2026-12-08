@@ -259,6 +259,18 @@ def mutants() -> list[dict]:
         ("mcpl-options-not-skipped", "mcpl",
          "        i += 2 if args[i] in MCPL_VALUE_OPTS else 1",
          "        return None"),
+        ("pr-create-unread-branch-allowed", "branch",
+         'return deny(f"gh pr create with no --head {BRANCH_UNREAD}; name --head")', "pass"),
+        ("pr-unread-branch-allowed", "branch",
+         'return deny(f"gh pr {sub} with no PR named {BRANCH_UNREAD}; name the PR")', "pass"),
+        ("pr-moved-ignored", "branch", '                             bool(state.get("moved")))',
+         "                             False)"),
+        ("call-state-per-verdict", "branch", "    git_state = CALL_STATE\n",
+         "    git_state = {}\n"),
+        ("gh-env-ignored", "branch", "state=git_state, ghenv=gh_env(argv[:g], env))",
+         "state=git_state, ghenv=None)"),
+        ("gh-repo-state-ignored", "branch", 'if state.get("repo") and repo is None',
+         "if False and repo is None"),
     ]:
         add(mid, group, [(old, new)], tests=("test_guard.py",))
     return ms

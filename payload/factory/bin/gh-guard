@@ -29,7 +29,12 @@ is put into a command word that names it, and the result read again; a
 command word that stays unreadable is denied when the call has a gh write,
 git push or API shape anywhere (risky()); a brace group in the command word
 is expanded and read again. A call shlex cannot parse is matched on its text
-also with quotes and backslashes dropped.
+also with quotes and backslashes dropped. A PR or head gh takes from the
+current branch is denied when the guard cannot read that branch, or when an
+earlier part of the call switched it (git checkout, switch, symbolic-ref,
+gh pr checkout, ...: git_moves). GH_REPO before gh is the repository; a gh
+write with GH_HOST or GH_CONFIG_DIR, or after the call changed the remotes
+(git remote, git config remote.*, gh repo set-default) without -R, is denied.
 
 It also denies, for any PR:
 - `git push` to a `factory/` branch, from a `factory/` branch (whatever the
@@ -662,8 +667,18 @@ def opaque_why(why: Reason | None, arg: str, example: str) -> Reason | None:
                 f"text flag; {fix}", GENERIC_HINT)
 
 
+BRANCH_MOVED = ("after the same call switches the branch: gh reads the current branch "
+                "when it runs, the guard read it before")
+BRANCH_UNREAD = ("where the guard cannot read the current branch (a detached HEAD, or a "
+                 "folder that is not a repository yet)")
+
+
 def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
-               repo: str | None = None, piped: bool = False) -> Reason | None:
+               repo: str | None = None, piped: bool = False,
+               moved: bool = False) -> Reason | None:
+    """moved: an earlier segment of the call switched the branch (GOO-872,
+    finding 7): a PR or head taken from the current branch is not the one
+    the guard reads."""
     repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
     if sub == "create":
         heads = flag_values(rest, {"-H", "--head"})
@@ -671,7 +686,12 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
         if head is None:
             if cur is None:
                 return deny("gh pr create in a directory the guard cannot read")
+            if moved:
+                return deny(f"gh pr create with no --head {BRANCH_MOVED}; name --head, or "
+                            "create the PR in a separate call")
             head = current_branch(cur)
+            if not head:
+                return deny(f"gh pr create with no --head {BRANCH_UNREAD}; name --head")
         if unreadable(head):
             return deny(f"gh pr create with a head the guard cannot read ({head})")
         if head.split(":")[-1].startswith("factory/") or head.split(":")[-1] in branches:
@@ -697,7 +717,11 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     if sel is None:
         if cur is None:
             return deny(f"gh pr {sub} in a directory the guard cannot read; name the PR")
+        if moved:
+            return deny(f"gh pr {sub} with no PR named {BRANCH_MOVED}; name the PR")
         sel = current_branch(cur)
+        if not sel:
+            return deny(f"gh pr {sub} with no PR named {BRANCH_UNREAD}; name the PR")
     if unreadable(sel):
         return deny(f"gh pr {sub} on a PR the guard cannot read ({sel}); name it literally")
     why = factory_reason(f"gh pr {sub}", sel, prs, branches, repo, cur)
@@ -956,11 +980,31 @@ def gh_sub(group: str, args: list[str]) -> tuple[str | None, list[str], Reason |
     return sub, pre + args[j + 1:], None
 
 
+# GOO-872 (finding 7): gh's environment variables that change which repository
+# or host a call reaches, or which aliases it has.
+GH_ENV = ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR")
+
+
+def gh_env(prefix: list[str], env: dict) -> dict:
+    """GH_ENV values a gh call runs with: set earlier in the call (the last
+    value), or before gh in its own segment (`GH_REPO=o/r gh`, `env GH_HOST=h gh`)."""
+    out = {k: v[-1] for k, v in env.items() if k in GH_ENV and v}
+    for a in prefix:
+        m = ASSIGN.match(a)
+        if m and a[:m.end() - 1].rstrip("+") in GH_ENV:
+            out[a[:m.end() - 1].rstrip("+")] = a[m.end():]
+    return out
+
+
 def gh_verdict(args: list[str], cur: str | None, prs, branches,
-               piped: bool = False, runs: bool = True) -> Reason | None:
+               piped: bool = False, runs: bool = True, state: dict | None = None,
+               ghenv: dict | None = None) -> Reason | None:
     """runs: gh is the word the segment runs (not a word in another
-    command's arguments)."""
-    i, repo = 0, None
+    command's arguments). state: what earlier segments changed (git_moves);
+    ghenv: gh_env()."""
+    state = {} if state is None else state
+    ghenv = ghenv or {}
+    i, repo = 0, ghenv.get("GH_REPO")
     while i < len(args) and args[i].startswith("-"):  # gh -R o/r pr ...
         if args[i] in GH_GLOBAL_VALUE:
             repo = args[i + 1] if i + 1 < len(args) else None
@@ -989,6 +1033,28 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
     if args[0] == "alias" and len(args) > 1 and args[1] in ("set", "import"):
         return deny("gh alias set/import: an alias hides the command from the guard",
                     GENERIC_HINT)
+    # GOO-872 (finding 7): the guard looks PRs up on github.com, in the
+    # repository the remotes name at hook time, with gh's default config.
+    if not gh_read_only(args):
+        other = next((k for k in ("GH_HOST", "GH_CONFIG_DIR") if k in ghenv), None)
+        if other:
+            return deny(f"gh {args[0]} with {other} set: the guard looks PRs up on "
+                        "github.com with gh's default config", GENERIC_HINT)
+        if state.get("repo") and repo is None and not flag_values(args, GH_GLOBAL_VALUE):
+            return deny(f"gh {args[0]} after the same call changes the repository gh "
+                        "resolves (git remote, git config, gh repo set-default); name it "
+                        "with -R, or run gh in a separate call", GENERIC_HINT)
+    if args[0] == "repo" and len(args) > 1 and args[1] in ("set-default", "fork") and not (
+            {"-v", "--view"} & set(args[2:])):
+        state["repo"] = True
+    if args[0] == "api" and "GH_REPO" in ghenv:  # GH_REPO fills {owner} and {repo}
+        slug = "/".join(ghenv["GH_REPO"].split("/")[-2:])
+        owner, name = slug.split("/") if GH_SLUG.fullmatch(slug) else (OPAQUE, OPAQUE)
+        path = api_parse(args[1:])[3]
+        if path is not None:
+            k = args.index(path, 1)
+            args = args[:k] + [re.sub(r"\{repo\}|:repo\b", name, re.sub(
+                r"\{owner\}|:owner\b", owner, path))] + args[k + 1:]
     if args[0] not in GH_COMMANDS:
         if has_flag(args[1:], ALIAS_TEXT_FLAGS):
             return deny(f"gh {args[0]} (an alias or extension) with text the guard cannot "
@@ -999,7 +1065,11 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
         if why or sub is None:
             return why
         if args[0] == "pr":
-            return pr_verdict(sub, rest, cur, prs, branches, repo, piped)
+            why = pr_verdict(sub, rest, cur, prs, branches, repo, piped,
+                             bool(state.get("moved")))
+            if sub == "checkout":  # GOO-872: it switches the branch for later segments
+                state["moved"] = state["refs"] = True
+            return why
         return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
     if len(args) < 2:
         return None
@@ -1361,6 +1431,84 @@ def push_verdict(args: list[str], cur: str | None, branches,
     return None
 
 
+# GOO-872 (findings 7, 8): git commands that change, for the rest of the
+# call, what the guard reads at hook time. "moved": the current branch;
+# "refs": what a branch, tag or the push settings point at; "repo": the
+# repository gh resolves from the remotes.
+GIT_LIST_FLAGS = {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
+                  "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+                  "--format", "--sort", "--column", "--no-column", "--show-current", "-i",
+                  "--ignore-case", "-n"}
+CONFIG_MOVES = re.compile(r"(?i)^(?:remote|push|branch|url|include|includeif|alias)\.")
+CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l",
+                "--get-color", "--get-colorbool", "--show-origin", "--show-scope", "--null",
+                "-z", "--name-only"}
+REMOTE_READS = {"", "show", "get-url", "-v", "--verbose"}
+
+
+def git_moves(sub: str, rest: list[str]) -> set[str]:
+    """What `git <sub> <rest>` may change for the later segments of the call:
+    a subset of {"moved", "refs", "repo"}."""
+    pos = [a for a in rest if not a.startswith("-")]
+    flags = [a for a in rest if a.startswith("-")]
+    short = "".join(f[1:] for f in flags if not f.startswith("--"))
+    if sub in ("checkout", "switch"):
+        create = (any(c in short for c in "bBcC")
+                  or any(f.split("=")[0] in ("--create", "--force-create", "--orphan")
+                         for f in flags))
+        return {"moved", "refs"} if create else {"moved"}
+    if sub == "branch":
+        if any(f in ("-d", "-D", "--delete") for f in flags):
+            return set()
+        out = set()
+        if any(c in short for c in "mMcC") or "--move" in flags or "--copy" in flags:
+            out |= {"moved", "refs"}
+        if ("f" in short or "u" in short or "t" in short
+                or any(f.split("=")[0] in ("--force", "--set-upstream-to", "--unset-upstream",
+                                           "--track", "--no-track") for f in flags)):
+            out.add("refs")
+        if pos and not any(f.split("=")[0] in GIT_LIST_FLAGS for f in flags):
+            out.add("refs")  # git branch NAME [START]
+        return out
+    if sub in ("symbolic-ref", "update-ref"):
+        if sub == "symbolic-ref" and len(pos) < 2 and not ({"-d", "--delete"} & set(flags)):
+            return set()  # a read
+        return {"moved", "refs"}
+    if sub in ("rebase", "bisect", "filter-branch", "filter-repo"):
+        return {"moved", "refs"}
+    if sub in ("merge", "reset", "cherry-pick", "revert", "pull", "am", "replace", "clone"):
+        return {"refs"}
+    if sub == "stash":
+        return {"moved", "refs"} if pos[:1] == ["branch"] else set()
+    if sub == "tag":
+        if any(f.split("=")[0] in GIT_LIST_FLAGS | {"-d", "--delete", "--verify"}
+               for f in flags) or not pos:
+            return set()
+        return {"refs"}
+    if sub == "fetch":
+        return {"refs"} if any(":" in p or unreadable(p) for p in pos[1:]) else set()
+    if sub == "worktree":
+        return {"refs"} if pos[:1] == ["add"] and any(c in short for c in "bB") else set()
+    if sub == "remote":
+        return set() if (pos[:1] or [""])[0] in REMOTE_READS else {"refs", "repo"}
+    if sub == "config":
+        if pos[:1] and pos[0] in ("get", "list"):
+            return set()
+        if set(flags) & CONFIG_READS:
+            return set()
+        if pos[:1] and pos[0] in ("set", "unset", "rename-section", "remove-section"):
+            pos = pos[1:]
+        elif not (len(pos) >= 2 or any(f.split("=")[0] in (
+                "--unset", "--unset-all", "--add", "--replace-all", "--rename-section",
+                "--remove-section", "-e", "--edit") for f in flags) or pos[:1] == ["edit"]):
+            return set()  # `git config key`: a read
+        if not pos or pos[:1] == ["edit"] or any(unreadable(a) or CONFIG_MOVES.match(a)
+                                                 for a in pos):
+            return {"refs", "repo"}
+        return set()
+    return set()
+
+
 def git_verdict(args: list[str], cur: str | None, branches, state: dict | None = None,
                 piped: bool = False, runs: bool = False) -> Reason | None:
     """`state["moved"]` carries a branch switch to the later segments. runs:
@@ -1399,9 +1547,8 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     sub = args[i] if i < len(args) else ""
     if runs and unreadable(sub):  # GOO-872 (finding 5): `git $S origin factory/x`
         return deny(f"git with a subcommand the guard cannot read ({sub})", PUSH_HINT)
-    if sub in ("checkout", "switch") or (sub == "branch" and any(
-            re.fullmatch(r"-[a-zA-Z]*[mMcC][a-zA-Z]*|--move|--copy", a) for a in args[i + 1:])):
-        state["moved"] = True
+    for k in git_moves(sub, args[i + 1:]):  # GOO-872: what this changes for later segments
+        state[k] = True
     if sub in ("push", "send-pack"):
         if piped:
             return deny(f"git {sub} under xargs: the refspec comes from stdin; name it "
@@ -2691,6 +2838,9 @@ CALL_TEXT = [""]  # the hook's whole command (no heredoc data), for nested reads
 # call text has a risky shape, and the re-read texts that were allowed.
 RISKY_SEEN: dict = {}
 RUNS_ALLOWED: set = set()
+# GOO-872 (findings 7, 8): what the call's segments changed so far (git_moves),
+# shared by the nested reads (a shell -c body, eval, a substitution).
+CALL_STATE: dict = {}
 VAR_SETTERS = {"read", "mapfile", "readarray", "getopts", "select", "for", "printf"}
 VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BRACE = re.compile(r"(?<!\$)\{([^{}]*,[^{}]*)\}")
@@ -2737,7 +2887,7 @@ def risky_call(text: str) -> bool:
 
 def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | None:
     """verdict() of a text put together from the call's words, once."""
-    key = (text, cur, dotglob)
+    key = (text, cur, dotglob, tuple(sorted(k for k, v in CALL_STATE.items() if v)))
     if key in RUNS_ALLOWED:
         return None
     why = verdict(text, cur or "", depth + 1, dotglob)
@@ -2814,6 +2964,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         CALL_TEXT[0] = command
         RISKY_SEEN.clear()
         RUNS_ALLOWED.clear()
+        CALL_STATE.clear()
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
@@ -2860,7 +3011,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
         return None
     cur: str | None = cwd or None
-    git_state: dict = {}
+    git_state = CALL_STATE
     env: dict[str, list[str]] = {}
     for argv in segs:
         while argv and argv[0] in LEADING:
@@ -2957,7 +3108,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         g = next((i for i, n in enumerate(names) if n == "gh"), None)
         if g is not None:
             piped = any(n in PIPED for n in names[:g])
-            why = gh_verdict(argv[g + 1:], cur, prs, branches, piped, runs=g == c)
+            why = gh_verdict(argv[g + 1:], cur, prs, branches, piped, runs=g == c,
+                             state=git_state, ghenv=gh_env(argv[:g], env))
             if why:
                 return why
         elif text_shape(argv):

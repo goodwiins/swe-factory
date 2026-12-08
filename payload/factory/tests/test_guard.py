@@ -1318,6 +1318,84 @@ def test_mcpl_reads_and_plain_comments_allowed(g, cmd):
     assert not blocked(cmd), G.verdict(cmd, "/repo")
 
 
+# ------ GOO-872 finding 7: the PR of the current branch, and gh's own env --
+
+@pytest.mark.parametrize("cmd", [
+    "git checkout factory/j && gh pr create --title t --body b",
+    "git switch factory/j; gh pr new --title t --body b",
+    "git switch factory/j; gh pr comment -b hi",
+    "git checkout -q factory/j && gh pr edit --body x",
+    "gh pr checkout 2352 && gh pr comment --body hi",
+    "gh pr co 2352 && gh pr review -c -b hi",
+    "git symbolic-ref HEAD refs/heads/factory/j && gh pr create --title t --body b",
+    "bash -c 'git switch factory/j' && gh pr comment -b hi",
+    "(git checkout factory/j) ; gh pr close --comment bye",
+    "git branch -m factory/j && gh pr create --title t --body b",
+])
+def test_pr_from_current_branch_after_switch_denied(g, cmd):
+    """gh takes the PR (or the head) from the branch current when it runs;
+    the guard read it at hook time, before the switch."""
+    why = G.verdict(cmd, "/fix")
+    assert why is not None and "switch" in why, (cmd, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "git checkout factory/j && gh pr view",
+    "git switch fix/x && gh pr comment 2316 -b hi",
+    "git checkout main && gh pr create --head fix/x --title t --body b",
+    "gh pr checkout 2316 && gh pr diff",
+])
+def test_pr_after_switch_with_a_named_pr_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr create --title t --body b",
+    "gh pr new --fill",
+    "gh pr comment -b hi",
+    "gh pr edit --body x",
+    "gh pr review -c -b hi",
+    "gh pr close --comment bye",
+])
+def test_pr_from_unreadable_branch_denied(g, cmd):
+    """A detached HEAD, a folder that is not a repository yet (made by the
+    same call), or git failing: current_branch() is empty, which read as
+    "not a factory branch"."""
+    why = G.verdict(cmd, "/detached")
+    assert why is not None and "current branch" in why, (cmd, why)
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+    assert not blocked("gh pr create --head fix/x --title t --body b", "/detached")
+    assert not blocked("gh pr view", "/detached")
+
+
+def test_gh_repo_env_prefix_is_read(g):
+    for cmd in ("GH_REPO=a/b gh pr comment 2400 -b x",
+                "env GH_REPO=a/b gh pr comment 2400 -b x",
+                "export GH_REPO=a/b; gh pr comment 2400 -b x",
+                "GH_REPO=o/r gh pr comment 2400 -R a/b -b x",
+                "GH_REPO=o/r gh -R a/b issue comment 2400 -b x"):
+        assert blocked(cmd), cmd
+        assert G.calls[-1][0][-2:] == ["-R", "a/b"], (cmd, G.calls[-1])
+    assert not blocked("GH_REPO=a/b gh pr comment 2316 -b x")
+    assert G.calls[-1][0][-2:] == ["-R", "a/b"]
+    # the API's {owner}/{repo} placeholders are GH_REPO's repository
+    blocked("GH_REPO=a/b gh api repos/{owner}/{repo}/issues/2400/comments -f body=x")
+    assert G.calls[-1][0][-2:] == ["-R", "a/b"], G.calls[-1]
+    for cmd in ("GH_REPO=$R gh pr comment 2316 -b x",
+                "GH_HOST=git.example.com gh pr comment 2316 -b x",
+                "GH_CONFIG_DIR=/tmp/c gh pr comment 2316 -b x",
+                "GH_HOST=git.example.com gh api repos/o/r/issues/1/comments -f body=x",
+                "git remote set-url origin git@github.com:a/b.git && gh pr comment 2316 -b x",
+                "git config remote.origin.url https://github.com/a/b && gh pr comment 2316 -b x",
+                "gh repo set-default a/b && gh pr comment 2316 -b x"):
+        assert blocked(cmd), cmd
+    for cmd in ("GH_HOST=git.example.com gh pr view 2316", "GH_REPO=a/b gh pr list",
+                "git remote -v && gh pr comment 2316 -b x",
+                "gh repo set-default --view && gh pr comment 2316 -b x",
+                "git remote set-url origin git@github.com:a/b.git && gh pr comment 2316 -R o/r -b x"):
+        assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")
 def test_linear_guard_runs_under_system_python(tmp_path):
     res = subprocess.run([SYS_PY, str(LINEAR_GUARD)], capture_output=True, text=True,
