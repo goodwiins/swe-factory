@@ -1586,6 +1586,108 @@ def test_dashed_builtin_push_denied(g, cmd):
     assert blocked(cmd, "/fix"), cmd
 
 
+# GOO-872 (finding 6): command text that reaches a shell or an interpreter
+# other than by -c, eval, ssh or a heredoc it runs.
+@pytest.mark.parametrize("cmd", [
+    "echo 'gh pr comment 2352 -b x' | bash",
+    "printf '%s\\n' 'gh pr comment 2352 -b x' | sh -s",
+    "echo 'gh pr comment 2352 -b x' | bash -",
+    "echo 'gh pr comment 2352 -b x' | zsh /dev/stdin",
+    "echo 'gh pr comment 2352 -b x' | timeout 9 bash -e",
+    "bash <<< 'gh pr comment 2352 -b x'",
+    "sh -s <<<\"gh pr comment 2352 -b x\"",
+    "bash <(echo 'gh pr comment 2352 -b x')",
+    "bash < <(echo 'gh pr comment 2352 -b x')",
+    "source <(echo 'gh pr comment 2352 -b x')",
+    ". /dev/stdin <<< 'gh pr comment 2352 -b x'",
+    "cat <<'EOF' | bash\ngh pr comment 2352 -b x\nEOF",
+    "env FOO=1 bash <<'EOF'\ngh pr comment 2352 -b x\nEOF",
+    "echo 'import os; os.system(\"gh pr comment 2352 -b x\")' | python3",
+    "python3 - <<< 'import os; os.system(\"gh pr comment 2352 -b x\")'",
+    "echo 'system(\"git push origin HEAD:factory/j\")' | perl -Mstrict",
+    "echo 'gh pr comment 2352 -b x' | tcsh",
+    "echo 'git push origin fix/x:factory/j' | mksh",
+])
+def test_shell_reading_stdin_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo 'ls -la' | bash",
+    "bash <<< 'echo hi'",
+    "bash <<'EOF'\necho hi\nEOF",
+    "bash script.sh && gh pr view 2352",
+    "gh pr view 2352 --json body | python3 -c 'import json,sys; print(json.load(sys.stdin))'",
+    "gh pr view 2352 --json body | python3 -m json.tool",
+    "curl -fsSL https://example.com/install.sh | sh",
+    "python3 tool.py < input.txt",
+    "bash < setup.sh",
+    "git push origin fix/x && bash < setup.sh",
+])
+def test_shell_reading_harmless_stdin_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "env -S 'gh pr comment 2352 -b x'",
+    "env -S'gh pr comment 2352' -b x",
+    "env --split-string='gh pr comment 2352 -b x'",
+    "watch -n 5 'gh pr comment 2352 -b x'",
+    "tmux new-session -d 'gh pr comment 2352 -b x'",
+    "tmux new-window 'git push origin HEAD:factory/j'",
+    "screen -S s -X stuff 'gh pr comment 2352 -b x'",
+    "zellij action write-chars 'gh pr comment 2352 -b x'",
+    "parallel 'gh pr comment {} -b x' ::: 2352",
+    "git submodule foreach 'gh pr comment 2352 -b x'",
+    "git submodule --quiet foreach --recursive 'gh pr comment 2352 -b x'",
+    "git rebase -x 'gh pr comment 2352 -b x' main",
+    "git rebase --exec='git push origin HEAD:factory/j' main",
+    "git -C . rebase -i --exec 'gh pr comment 2352 -b x' main",
+    "git filter-branch --msg-filter 'gh pr comment 2352 -b x' HEAD",
+    "git difftool -x 'gh pr comment 2352 -b x'",
+    "git bisect run sh -c 'gh pr comment 2352 -b x'",
+    "git -c core.sshCommand='gh pr comment 2352 -b x' fetch",
+    "su me -c 'gh pr comment 2352 -b x'",
+    "flock /tmp/l -c 'gh pr comment 2352 -b x'",
+    "awk 'BEGIN { system(\"gh pr comment 2352 -b x\") }'",
+    "awk 'BEGIN { print \"gh pr comment 2352 -b x\" | \"sh\" }'",
+    "gawk -v x=1 'BEGIN { system(\"git push origin HEAD:factory/j\") }'",
+])
+def test_string_runners_are_read(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "watch -n 5 'gh pr view 2352'",
+    "tmux new-session -d -s 'my work' 'npm test'",
+    "git rebase -x 'npm test' main",
+    "git submodule foreach 'git status'",
+    "env -S 'ls -la'",
+    "awk '{ print $1 }' file.txt",
+    "awk 'BEGIN { system(\"date\") }'",
+    "su me -c 'ls'",
+    "git -c core.pager='less -R' log",
+])
+def test_string_runners_harmless_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -B -E -s -u -c \"import os; os.system('gh pr comment 2352 -b x')\"",
+    "python3 -W ignore -X utf8 -I -c \"import os; os.system('gh pr comment 2352 -b x')\"",
+    "python3 -Bc \"import os; os.system('gh pr comment 2352 -b x')\"",
+    "python3 -c\"import os; os.system('gh pr comment 2352 -b x')\"",
+    "perl -w -s -l -n -e 'system(\"gh pr comment 2352 -b x\")'",
+    "perl -lne 'system(\"gh pr comment 2352 -b x\")'",
+    "ruby -w -W2 -Ku -e 'system(\"gh pr comment 2352 -b x\")'",
+    "node --no-warnings --max-old-space-size=99 --trace-uncaught -e "
+    "\"require('child_process').execSync('gh pr comment 2352 -b x')\"",
+    "node --eval=\"require('child_process').execSync('gh pr comment 2352 -b x')\"",
+])
+def test_code_flag_after_many_options(g, cmd):
+    assert blocked(cmd), cmd
+
+
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")
 def test_linear_guard_runs_under_system_python(tmp_path):
     res = subprocess.run([SYS_PY, str(LINEAR_GUARD)], capture_output=True, text=True,

@@ -94,6 +94,16 @@ continuations and `$(...)`. Segments are cut on shell operator tokens, so a
 quoted `;`, `|` or `&` is never a separator. When a text write names its PR
 through something the hook cannot read (a variable, a substitution, xargs, an
 unknown directory), it denies: name the PR literally.
+GOO-872 (finding 6): it also reads the command lines that `env -S`, `su -c`,
+`flock -c`, `git rebase -x`, `git submodule foreach`, `git filter-branch
+--*-filter`, `git difftool -x` and git's command-valued `-c` keys run, any
+word with a blank after tmux, screen, zellij, watch or parallel, a
+here-string a shell or interpreter reads, and every option of an
+interpreter (`python3 -B -E -s -c`, `perl -lne`, `python3 -cCODE`). A
+shell, `source`, an interpreter or `at` that reads its program from a pipe
+or from a word the guard cannot read (`bash <(...)`, `bash "$S"`), and awk
+code that runs a command, are denied in a call with a gh write, git push or
+API shape.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
 GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
@@ -148,10 +158,45 @@ GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse"
 # Flags that carry text on an unknown gh word (an alias or extension).
 ALIAS_TEXT_FLAGS = TEXT_FLAGS | COMMENT_FLAGS | {"-f", "--field", "--raw-field", "--input",
                                                  "-m", "--message", "--subject"}
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish",  # GOO-872 (finding 6): and the rest
+          "ash", "csh", "tcsh", "mksh", "oksh", "pdksh", "yash", "posh", "rbash"}
+SOURCERS = {"source", "."}
 INTERPRETERS = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|ruby|perl|"
                           r"php|osascript|expect|lua|tclsh)$")
 CODE_FLAGS = {"-c", "-e", "-E", "--eval", "-p", "--print", "-r"}
+# GOO-872 (finding 6): the letters of an interpreter's options whose value is
+# code (`perl -lne CODE`, `python3 -Bc CODE`, `python3 -cCODE`), by name
+# without its version; others: every CODE_FLAGS letter.
+CODE_LETTERS = {"python": "c", "pypy": "c", "node": "ep", "nodejs": "ep", "bun": "ep",
+                "deno": "", "ruby": "e", "perl": "eE", "php": "r", "osascript": "e",
+                "expect": "c", "lua": "e", "tclsh": ""}
+# The options of an interpreter that take the next word (not its program).
+INTERP_VALUE_FLAGS = {"-W", "-X", "-Q", "-r", "--require", "-I", "--import", "--loader",
+                      "--experimental-loader", "-C", "--conditions", "--input-type", "-x"}
+STDIN_PATHS = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+# GOO-872 (finding 6): commands that run a word as a command line. STRING_FLAGS:
+# the options whose value is one; BLANK_RUNNERS: any word with a blank is one
+# (`tmux new-session -d 'cmd'`, `watch 'cmd'`, `parallel 'cmd {}' ::: x`).
+STRING_FLAGS = {"env": {"-S", "--split-string"}, "su": {"-c", "--command", "--session-command"},
+                "runuser": {"-c", "--command"}, "flock": {"-c", "--command"},
+                "script": {"-c", "--command"}, "npx": {"-c", "--call"},
+                "npm": {"-c", "--call"}, "nodemon": {"-x", "--exec"}}
+BLANK_RUNNERS = {"tmux", "screen", "zellij", "byobu", "parallel", "watch", "dtach", "abduco",
+                 "entr"}
+STDIN_RUNNERS = {"at", "batch"}  # they run the command lines on their stdin (no -f FILE)
+AWKS = {"awk", "gawk", "mawk", "nawk", "busybox-awk"}
+AWK_RUNS = re.compile(r"\bsystem\s*\(|\|")  # system("cmd"), print ... | "cmd", "cmd" | getline
+# git options whose value git runs through the shell, and -c keys that hold a
+# command (GOO-872, finding 6).
+GIT_RUN_FLAGS = {"rebase": {"-x", "--exec"}, "difftool": {"-x", "--extcmd"},
+                 "filter-branch": {"--setup", "--env-filter", "--tree-filter", "--index-filter",
+                                   "--parent-filter", "--msg-filter", "--commit-filter",
+                                   "--tag-name-filter"}}
+GIT_COMMAND_KEYS = re.compile(r"(?i)^(?:core\.(?:sshcommand|pager|editor|askpass|fsmonitor|"
+                              r"gitproxy|hookspath)|sequence\.editor|diff\.external|gpg\..*program"
+                              r"|credential\..*helper|pager\..*|interactive\.difffilter"
+                              r"|(?:diff|merge|filter)\..+\.(?:textconv|command|driver|clean|"
+                              r"smudge|process)|uploadpack\.packobjectshook)=")
 PIPED = {"xargs", "parallel"}
 LEADING = {"(", "{", "!", "do", "then", "else", "elif", "if", "while", "until", "time"}
 OPERATOR_CHARS = ";&|()<>\n"
@@ -544,28 +589,39 @@ def strip_comments(s: str) -> str:
     return "".join(out)
 
 
+class Seg(list):
+    """A simple command's words. GOO-872 (finding 6): stdin is its input
+    redirection ("<" a file, "<<" a heredoc, "<<<" a here-string; None for
+    none, a pipe included) and stdin_word the word after it."""
+    stdin: str | None = None
+    stdin_word: str | None = None
+
+
 def segments(command: str) -> list[list[str]]:
     """The command's simple commands as token lists, cut on operator tokens from
     one shlex lex, so quoted text is never a separator. Redirections and their
-    targets are dropped. Raises ValueError on unbalanced quotes."""
+    targets are dropped (an input one is kept on the Seg). Raises ValueError
+    on unbalanced quotes."""
     # A file-descriptor number glued to a redirection (2>&1) is not an argument.
     command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
-    segs, cur, skip = [], [], False
+    segs, cur, redir = [], Seg(), None
     for t in lex:
-        if skip:
-            skip = False
+        if redir is not None:  # the redirection's target
+            if redir in ("<", "<<", "<<<"):
+                cur.stdin, cur.stdin_word = redir, t
+            redir = None
             continue
         if t and all(c in OPERATOR_CHARS for c in t):
             if "<" in t or ">" in t:
-                skip = True  # the redirection's target
+                redir = t
                 continue
             if cur:
                 segs.append(cur)
-            cur = []
+            cur = Seg()
             continue
         cur.append(t)
     if cur:
@@ -1203,6 +1259,124 @@ def shell_c_body(argv: list[str], k: int) -> tuple[int | None, bool]:
     return (j if has_c and j < len(argv) else None), dot
 
 
+def shell_program(argv: list[str], k: int) -> str:
+    """GOO-872 (finding 6): where the shell argv[k] reads its program: "c"
+    (-c), "stdin" (no operand, -s, -, /dev/stdin), "unreadable" (a variable
+    or a process substitution) or "file"."""
+    j, has_c, has_s = k + 1, False, False
+    while j < len(argv):  # the options, as shell_c_body reads them
+        a = argv[j]
+        if a in ("--", "-"):
+            has_s = has_s or a == "-"
+            j += 1
+            break
+        if a.startswith("--"):
+            j += 1 + (a in SHELL_OPT_ARG)
+            continue
+        if re.fullmatch(r"[-+][a-zA-Z0-9]+", a) is not None:
+            has_c = has_c or (a[0] == "-" and "c" in a[1:])
+            has_s = has_s or (a[0] == "-" and "s" in a[1:])
+            j += 1 + a.count("o") + a.count("O")
+            continue
+        break
+    if has_c:
+        return "c"
+    if has_s or j >= len(argv) or argv[j] in STDIN_PATHS:
+        return "stdin"
+    return "unreadable" if unreadable(argv[j]) else "file"
+
+
+def code_letters(interp: str) -> str:
+    return CODE_LETTERS.get(re.sub(r"[\d.]+$", "", interp), "ceEpr")
+
+
+def code_texts(argv: list[str], j: int, interp: str) -> list[str]:
+    """GOO-872 (finding 6): the code the option argv[j] of the interpreter
+    `interp` may carry: the next word (`-c CODE`, `-lne CODE`, `--eval
+    CODE`) or the rest of the word (`-cCODE`, `--eval=CODE`). Reading too
+    much is harmless: code_verdict only denies the shapes it knows."""
+    a, nxt = argv[j], argv[j + 1:j + 2]
+    if a.startswith("--"):
+        name, eq, val = a.partition("=")
+        if name in ("--eval", "--print"):
+            return [val] if eq else nxt
+        return []
+    if a in CODE_FLAGS or (interp == "osascript" and a == "-e"):
+        return nxt
+    letters = code_letters(interp)
+    m = re.fullmatch(r"-[A-Za-z]*?([%s])(.*)" % re.escape(letters), a, re.S) if letters else None
+    if m is None:
+        return []
+    return [m.group(2)] if m.group(2) else nxt
+
+
+def interp_program(argv: list[str], k: int) -> str:
+    """Where the interpreter argv[k] reads its program, as shell_program:
+    "c" (a code option, python's -m), "stdin", "unreadable" or "file"."""
+    interp, letters = Path(argv[k]).name, code_letters(Path(argv[k]).name)
+    j = k + 1
+    while j < len(argv):
+        a = argv[j]
+        if a == "--":
+            j += 1
+            break
+        if a in STDIN_PATHS or not a.startswith("-"):
+            break
+        if (a in CODE_FLAGS or a.split("=")[0] in ("--eval", "--print")
+                or (letters and re.fullmatch(r"-(?:[A-Za-z]*[%s]|[%s].+)" % (
+                    re.escape(letters), re.escape(letters)), a, re.S))
+                or (interp.startswith("python") and a.startswith("-m"))):
+            return "c"
+        j += 2 if a in INTERP_VALUE_FLAGS else 1
+    if j >= len(argv) or argv[j] in STDIN_PATHS:
+        return "stdin"
+    return "unreadable" if unreadable(argv[j]) else "file"
+
+
+def flag_strings(argv: list[str], k: int, flags: set[str]) -> list[tuple[str, int]]:
+    """Values of `flags` after argv[k] (`-c V`, `--command=V`, `-cV`), each
+    with the index of the word after it. For env, only its own options."""
+    out, j = [], k + 1
+    while j < len(argv):
+        a = argv[j]
+        if a in flags and j + 1 < len(argv):
+            out.append((argv[j + 1], j + 2))
+            j += 2
+            continue
+        if a.startswith("--") and "=" in a and a.split("=", 1)[0] in flags:
+            out.append((a.split("=", 1)[1], j + 1))
+        elif not a.startswith("--") and len(a) > 2 and a[:2] in flags:
+            out.append((a[2:], j + 1))
+        elif Path(argv[k]).name == "env" and not a.startswith("-") and "=" not in a:
+            break  # the command env runs: its options are its own
+        j += 1
+    return out
+
+
+def git_runs(args: list[str]) -> list[str]:
+    """GOO-872 (finding 6): the command lines git runs through the shell
+    from its own words: `-c core.sshCommand=CMD`, `rebase -x CMD`,
+    `submodule foreach CMD`, `filter-branch --msg-filter CMD`,
+    `difftool -x CMD`. A `!` at the start of a value is dropped."""
+    out, i = [], 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-c" and i + 1 < len(args) and GIT_COMMAND_KEYS.match(args[i + 1]):
+            out.append(args[i + 1].split("=", 1)[1])
+        i += 2 if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+                        "--config-env", "--super-prefix") else 1
+    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+    if sub == "submodule" and "foreach" in rest:
+        words = rest[rest.index("foreach") + 1:]
+        while words and words[0].startswith("-"):
+            words = words[1:]
+        if words:
+            out.append(" ".join([words[0], *(shlex.quote(w) for w in words[1:])]))
+    for flag in GIT_RUN_FLAGS.get(sub, ()):
+        out += [v for v, _ in flag_strings([sub, *rest], 0, {flag})]
+    return [v[1:] if v.startswith("!") else v for v in out]
+
+
 def runs_helper(text: str, depth: int = 0) -> bool:
     """Does shell text (an ssh remote command) run the factory helper: a path
     ending factory/bin/factory, or `F`/`factory` as a command word?"""
@@ -1280,7 +1454,7 @@ def owner_env_verdict(argv: list[str]) -> Reason | None:
     return None
 
 
-def code_verdict(code: str, interp: str) -> Reason | None:
+def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | None:
     """Python/node/ruby/perl/expect/osascript code given inline or in a heredoc."""
     if HELPER.search(code) and (interp in ("osascript", "expect") or PTY_CODE.search(code)):
         return deny("the factory helper run under a pseudo-terminal", OWNER_HINT)
@@ -1877,15 +2051,22 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
     run = []
     for line, m, text in found:
         words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
+        while words and words[0] in LEADING:
+            words = words[1:]
         names = [Path(w).name for w in words]
         first = [n for n in names[:3] if n not in ("sudo", "env", "exec", "nohup", "rtk",
                                                    "command", "time")][:1]
+        c = command_word(words)  # GOO-872 (finding 6): past `env A=1`, `timeout 9`, ...
+        word = names[c] if c < len(names) else ""
         if "ssh" in names:
             run.append(("ssh", "ssh", text))
-        elif any(n in SHELLS for n in names[:2]):
+        elif (any(n in SHELLS for n in names[:2]) or word in SHELLS
+              or (c < len(words) and words[c] in SOURCERS)):
             run.append(("sh", "sh", text))
         elif first and INTERPRETERS.match(first[0]):
             run.append(("code", first[0], text))
+        elif INTERPRETERS.match(word):
+            run.append(("code", word, text))
     return "\n".join(out), run
 
 
@@ -2832,8 +3013,12 @@ def launches_claude(argv: list[str], c: int) -> bool:
     if not any(x in CHAT_CLAUDE_WRAPPERS for x in words):
         return False
     rest = argv[c + 1:]
-    return any(_fold(Path(a).name) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip())
-               or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
+    # GOO-872: the join only where the anchored pattern can start (`$(`, a
+    # backtick): one join per word made the call quadratic in its words.
+    return any(_fold(Path(a).name) == "claude" or (
+        a.lstrip().startswith(("$(", "`"))
+        and CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip()))
+        or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
 
 
 MENTION_WHY = ("a Bash call that names {what} other than in a plain read (a reader such as "
@@ -3052,6 +3237,7 @@ RUNS_ALLOWED: set = set()
 # GOO-872 (findings 7, 8): what the call's segments changed so far (git_moves),
 # shared by the nested reads (a shell -c body, eval, a substitution).
 CALL_STATE: dict = {}
+TARGETS: dict = {}  # factory_targets() of the hook call: a nested read reuses it
 VAR_SETTERS = {"read", "mapfile", "readarray", "getopts", "select", "for", "printf"}
 VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BRACE = re.compile(r"(?<!\$)\{([^{}]*,[^{}]*)\}")
@@ -3094,6 +3280,63 @@ def risky_call(text: str) -> bool:
     if hit is None:
         hit = RISKY_SEEN[text] = risky(text, helper=False)
     return hit
+
+
+def awk_program(argv: list[str], k: int) -> str | None:
+    """The program text of the awk at argv[k]; None when it comes from a
+    file (-f) or is missing."""
+    j = k + 1
+    while j < len(argv):
+        a = argv[j]
+        if a == "--":
+            j += 1
+            break
+        if a in ("-f", "--file") or a.startswith(("-f", "--file=")):
+            return None
+        if not a.startswith("-") or a == "-":
+            break
+        j += 2 if a in ("-v", "-F", "--assign", "--field-separator") else 1
+    return argv[j] if j < len(argv) else None
+
+
+def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
+                  stdin_word: str | None, whole: str, cur: str | None, depth: int,
+                  dotglob: bool) -> Reason | None:
+    """GOO-872 (finding 6): a shell, `source`, an interpreter or `at` that
+    reads its program from stdin (a pipe, a here-string, `-`, /dev/stdin)
+    or from a word the guard cannot read (a variable, `<(...)`). Its own
+    heredoc was read (heredocs()); a here-string is read here; a file is
+    out of reach (the stated limit). Anything else is denied when the call
+    has a gh write, git push or API shape."""
+    if word in SHELLS:
+        src = shell_program(argv, c)
+    elif c < len(argv) and argv[c] in SOURCERS:  # Path(".").name is ""
+        op = argv[c + 1] if c + 1 < len(argv) else "-"
+        src = "stdin" if op in STDIN_PATHS else "unreadable" if unreadable(op) else "file"
+    elif INTERPRETERS.match(word):
+        src = interp_program(argv, c)
+    elif word in STDIN_RUNNERS:
+        src = "file" if any(a.startswith("-f") for a in argv[c + 1:]) else "stdin"
+    else:
+        return None
+    if src in ("c", "file"):
+        return None
+    if src == "stdin" and stdin == "<<":
+        return None
+    if src == "stdin" and stdin in ("<<<", "<") and stdin_word is not None \
+            and not unreadable(stdin_word):
+        if stdin == "<":
+            return None  # a file: out of reach, like `bash x.sh`
+        if INTERPRETERS.match(word):
+            return code_verdict(stdin_word, word, cur)
+        return reread(stdin_word, cur, depth, dotglob)
+    if risky_call(whole) or risky_call(CALL_TEXT[0]):
+        how = "a pipe" if src == "stdin" and stdin is None else (
+            "a word the guard cannot read" if src == "unreadable" else "a redirection")
+        return deny(f"{word} reading its commands from {how} in a call that holds a gh "
+                    "write, git push or API shape; pass them with -c, or run a file",
+                    GENERIC_HINT)
+    return None
 
 
 def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | None:
@@ -3169,7 +3412,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         return deny("a command nested too deeply for the guard to read",
                     GENERIC_HINT) if risky(command) else None
     whole = command
-    prs, branches = factory_targets()
+    if depth == 0 or TARGETS.get("factory") != FACTORY:  # GOO-872: once per hook call
+        TARGETS.update(factory=FACTORY, targets=factory_targets())
+    prs, branches = TARGETS["targets"]
     command, bodies = heredocs(command)
     if depth == 0:
         CALL_TEXT[0] = command
@@ -3226,6 +3471,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     git_state = CALL_STATE
     env: dict[str, list[str]] = {}
     for argv in segs:
+        stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         while argv and argv[0] in LEADING:
             argv = argv[1:]
         argv = [a for a in argv if a not in ("}",)]
@@ -3252,7 +3498,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             continue
         names = [Path(a).name for a in argv]
         joined = " ".join(argv)
-        http_seen = False
+        http_seen, interp = False, None
         for k, a in enumerate(argv):
             n = names[k]
             if n in SHELLS:
@@ -3267,11 +3513,27 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                         if why:
                             return why
             elif INTERPRETERS.match(n):
-                for j in range(k + 1, min(k + 4, len(argv) - 1)):
-                    if argv[j] in CODE_FLAGS or (n == "osascript" and argv[j] == "-e"):
-                        why = code_verdict(argv[j + 1], n)
-                        if why:
-                            return why
+                interp = n  # GOO-872 (finding 6): every option after it is read below
+            elif interp and a.startswith("-"):
+                for code in code_texts(argv, k, interp):
+                    why = code_verdict(code, interp, cur)
+                    if why:
+                        return why
+            elif n in STRING_FLAGS:  # GOO-872 (finding 6): env -S CMD, su -c CMD, ...
+                vals = flag_strings(argv, k, STRING_FLAGS[n])
+                texts = [v for v, _ in vals]
+                if n == "env" and vals:  # the -S words, then the command env runs
+                    texts = [" ".join([*texts, *(shlex.quote(w) for w in argv[vals[-1][1]:])])]
+                for text in texts:
+                    why = reread(text, cur, depth, dotglob)
+                    if why:
+                        return why
+            elif n in AWKS:
+                prog = awk_program(argv, k)
+                if prog is not None and AWK_RUNS.search(prog) and (
+                        risky_call(whole) or risky_call(CALL_TEXT[0])):
+                    return deny(f"{n} code that runs a command (system, a pipe) in a call that "
+                                "holds a gh write, git push or API shape", GENERIC_HINT)
             elif n == "ssh":
                 tty, remote = ssh_remote(argv, k)
                 rcmd = " ".join(remote)
@@ -3303,6 +3565,15 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 and runs_through(argv[c + 1:]):
             return deny(f"the factory helper run through {argv[c]!r}, which the guard "
                         "cannot read (E=env; $E -i ...)", OWNER_HINT)
+        if word in BLANK_RUNNERS:  # GOO-872 (finding 6): tmux new-session -d 'CMD', ...
+            for a in argv[c + 1:]:
+                if re.search(r"\s", a):
+                    why = reread(a, cur, depth, dotglob)
+                    if why:
+                        return why
+        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, cur, depth, dotglob)
+        if why:
+            return why
         m = next((i for i, n in enumerate(names) if n == "mcpl"), None)
         if m is not None:  # GOO-872 (finding 11): through any runner (uvx, flock, ...)
             why = mcpl_verdict(argv[m + 1:])
@@ -3318,6 +3589,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 a in GIT_PUSHES for a in argv[c + 1:]):
             g, gargs = c, argv[c + 1:]  # G=git; $G push ...
         if g is not None:
+            for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
+                why = reread(text, cur, depth, dotglob)
+                if why:
+                    return why
             why = git_verdict(gargs, cur, branches, git_state,
                               any(n in PIPED for n in names[:g]), runs=g == c,
                               envvars=git_env(argv[:g], env))

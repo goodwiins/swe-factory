@@ -3206,6 +3206,8 @@ def g6(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "FACTORY", home / ".claude" / "factory")
     monkeypatch.setattr(G, "LOG", tmp_path / "gh-guard.log")
     monkeypatch.setattr(G, "factory_targets", lambda: (set(), set()))
+    if hasattr(G, "push_leak"):  # the folders are no repositories: test_guard's real_git tests it
+        monkeypatch.setattr(G, "push_leak", lambda *a, **k: None)
     return home
 
 
