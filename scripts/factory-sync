@@ -47,6 +47,10 @@ Rules:
   under "set_aside" (build-plugin derives it from MANIFEST.tsv), and the
   sync copies each regular file to ~/.claude/factory/.plugin-sync-bak/<time>/
   and then deletes it from bin/, whatever it holds. A link is left alone.
+  A file it cannot delete (a hard link, a chflags flag, a folder it cannot
+  write) is not copied; that failure, or any other, is reported once and
+  recorded with the file's hash in the state file ("aside_failed"), and the
+  file is not tried again until its content or the plugin release changes.
 - One file that cannot be written (permissions, a folder in its place) is
   reported as an error; the others still install and the state is saved.
 - --force and --reinstall back up each file they replace under
@@ -448,6 +452,8 @@ def load_state(h: Path) -> dict:
     st.setdefault("conflicts", [])
     st.setdefault("errors", {})
     st.setdefault("orphans", [])
+    if not isinstance(st.get("aside_failed"), dict):
+        st["aside_failed"] = {}
     if not isinstance(st.get("lock_shas"), dict):
         st["lock_shas"] = {}
     return st
@@ -455,7 +461,7 @@ def load_state(h: Path) -> dict:
 
 def empty_state() -> dict:
     return {"version": None, "lock_sha": None, "lock_shas": {}, "files": {}, "conflicts": [],
-            "errors": {}, "orphans": []}
+            "errors": {}, "orphans": [], "aside_failed": {}}
 
 
 def write_metadata(parent: int, name: str, data: bytes, mode: int, *, check: bool = True) -> None:
@@ -550,7 +556,8 @@ def stale_temps(h: Path, lock: dict) -> list:
 def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
     """What a sync would do, without changing anything."""
     out = {"write": [], "chmod": [], "ok": {}, "conflicts": {}, "errors": {},
-           "remove": [], "drop": [], "orphans": [], "restore": [], "sweep": [], "aside": []}
+           "remove": [], "drop": [], "orphans": [], "restore": [], "sweep": [], "aside": [],
+           "aside_held": {}}
     recorded = st.get("files", {})
     for e in lock["files"]:
         dst = e["dst"]
@@ -614,12 +621,18 @@ def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
         elif was is not None:
             out["orphans"].append(dst)
         # Not recorded and not plugin content: someone else's file, left alone.
+    failed = st.get("aside_failed", {}) if st.get("version") == lock["version"] else {}
     for dst in sorted(set(lock.get("set_aside", [])) - shipped):
         try:
             kind, cur, _, _ = look(h, dst)
         except OSError:
             continue
-        if kind == "file":
+        if kind != "file":
+            continue
+        rec = failed.get(dst)
+        if isinstance(rec, dict) and rec.get("sha") == cur:
+            out["aside_held"][dst] = rec  # failed before with this content: not retried
+        else:
             out["aside"].append((dst, cur))
     out["sweep"] = stale_temps(h, lock)
     return out
@@ -627,6 +640,34 @@ def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
 
 def busy(p: dict) -> bool:
     return bool(p["write"] or p["chmod"] or p["remove"] or p["drop"] or p["sweep"] or p["aside"])
+
+
+NO_DELETE_FLAGS = (getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0)
+                   | getattr(stat, "SF_IMMUTABLE", 0) | getattr(stat, "SF_APPEND", 0))
+
+
+def aside_blocker(h: Path, dst: str) -> str | None:
+    """Why the sync could not delete `dst` (so it must not copy it first):
+    a hard link, an immutable or append-only flag on the file or its folder,
+    or a folder this user cannot write. None: the delete should work."""
+    folders, name = split(dst)
+    with directory_fd(h, folders) as parent:
+        fst = os.fstat(parent)
+        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("not a regular file")
+        if st.st_nlink != 1:
+            return "a hard link: its other names would keep it"
+        if getattr(st, "st_flags", 0) & NO_DELETE_FLAGS:
+            return "the file is immutable or append-only (chflags)"
+        if getattr(fst, "st_flags", 0) & NO_DELETE_FLAGS:
+            return "its folder is immutable or append-only (chflags)"
+        # (where access() cannot take a folder descriptor, a failed delete is
+        # recorded instead, after one copy)
+        if os.access in os.supports_dir_fd and not os.access(".", os.W_OK | os.X_OK,
+                                                             dir_fd=parent):
+            return "its folder is not writable"
+    return None
 
 
 def backup(h: Path, dst: str, stamp: str) -> str:
@@ -724,6 +765,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
     backed_up: list[str] = []
     set_aside: list[str] = []
     aside_failed: dict[str, str] = {}
+    aside_records: dict = dict(p["aside_held"])
     if force:
         by_dst = {e["dst"]: e for e in lock["files"]}
         for dst in sorted(force & set(conflicts)):
@@ -795,15 +837,23 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                     orphans.append(dst)
         for dst, cur in p["aside"]:
             # No release shipped it: keep a copy, then delete it only while
-            # it still holds what was copied.
+            # it still holds what was copied. Nothing is copied when the
+            # delete cannot work, and a failure is recorded with the file's
+            # hash: no retry (and no new copy) until the content or the
+            # release changes.
             try:
-                if backup(h, dst, stamp) == cur and remove_file(h, dst, {cur}):
-                    set_aside.append(dst)
+                why = aside_blocker(h, dst)
+                if why is None:
+                    if backup(h, dst, stamp) == cur and remove_file(h, dst, {cur}):
+                        set_aside.append(dst)
+                    continue  # moved, or it changed since the plan: the next sync looks again
             except FileNotFoundError:
-                pass
+                continue
             except (OSError, Refused) as err:
-                aside_failed[dst] = (err.strerror if isinstance(err, OSError) else None) or str(err) \
+                why = (err.strerror if isinstance(err, OSError) else None) or str(err) \
                     or type(err).__name__
+            aside_failed[dst] = why
+            aside_records[dst] = {"sha": cur, "why": why}
     finally:
         keep_records(files, recorded, [*conflicts, *errors, *orphans])
         lock_shas = dict(st.get("lock_shas") or {})
@@ -811,7 +861,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
         new = {"version": lock["version"], "lock_sha": lock_sha, "lock_shas": lock_shas,
                "files": files, "conflicts": sorted(conflicts),
                "errors": dict(sorted(errors.items())), "orphans": sorted(orphans),
-               "at": int(time.time())}
+               "aside_failed": dict(sorted(aside_records.items())), "at": int(time.time())}
         save_state(h, new)
     return {**done, "forced": sorted(forced), "restored": sorted(restored),
             "backed_up": sorted(backed_up), "reset": reset,
@@ -836,7 +886,8 @@ def unchanged(st: dict, p: dict, lock: dict, lock_sha: str) -> bool:
             and st.get("version") == lock["version"] and st["files"] == files
             and st["conflicts"] == sorted(p["conflicts"])
             and st["errors"] == dict(sorted(p["errors"].items()))
-            and st["orphans"] == sorted(p["orphans"]))
+            and st["orphans"] == sorted(p["orphans"])
+            and st["aside_failed"] == dict(sorted(p["aside_held"].items())))
 
 
 # ------------------------------------------------- checks without a write --
@@ -970,7 +1021,9 @@ def report(res: dict) -> list[str]:
     if res.get("aside_failed"):
         errs = [f"{d} ({why})" for d, why in sorted(res["aside_failed"].items())]
         parts.append(f"could not move {len(errs)} old helper backup(s) out of "
-                     f"~/.claude/factory/bin/: {listing(errs)}")
+                     f"~/.claude/factory/bin/ (left in place, nothing copied unless the delete "
+                     f"failed; not tried again until the file or the plugin release changes; "
+                     f"see --status): {listing(errs)}")
     if res["conflicts"]:
         parts.append(f"{len(res['conflicts'])} file(s) differ from the plugin and were not "
                      f"replaced: {listing(res['conflicts'])}")
@@ -1048,6 +1101,11 @@ def status() -> int:
         print(f"state file:        unreadable (the next sync backs it up and rebuilds it)")
     print(f"to install:        {len(p['write'])}  (mode fixes: {len(p['chmod'])}, to remove: {len(p['remove'])}, "
           f"old bin/ backups to move: {len(p['aside'])})")
+    if p["aside_held"]:
+        print(f"old bin/ backups not moved: {len(p['aside_held'])}  (the last sync could not; "
+              f"move them out of ~/.claude/factory/bin/ by hand, or the next release tries again)")
+        for dst, rec in sorted(p["aside_held"].items()):
+            print(f"  {dst}  ({rec.get('why')})")
     if p["restore"]:
         print(f"guards to restore: {len(p['restore'])}  (they differ from the plugin or are links; "
               f"the next sync puts the plugin's copy back, backing up any content it replaces)")

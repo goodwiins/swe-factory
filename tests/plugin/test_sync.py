@@ -956,6 +956,102 @@ def test_old_helper_backup_stays_when_no_copy_can_be_kept(env) -> None:
     msg = message(run(home, plugin, "--session-start"))
     assert old.read_bytes() == b"old helper\n"
     assert "could not move 1 old helper backup(s)" in msg and "factory.pre-docs" in msg, msg
+    # recorded: not retried (or reported) while it holds the same content
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+
+
+def copies(home: Path, name: str) -> list:
+    baks = home / ".claude/factory/.plugin-sync-bak"
+    return list(baks.rglob(name)) if baks.is_dir() else []
+
+
+def test_set_aside_in_a_read_only_bin_copies_nothing_and_stops_retrying(env) -> None:
+    # Review of #57: the copy came first and the delete failed, so every
+    # session start left one more copy and took the sync lock again.
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    bin_ = home / ".claude/factory/bin"
+    old = bin_ / "factory.pre-docs"
+    old.write_bytes(b"old helper\n")
+    plugin.set_aside = OLD_BACKUPS
+    plugin.version = "0.2.0"
+    plugin.write()
+    bin_.chmod(0o555)
+    try:
+        msg = message(run(home, plugin, "--session-start"))
+        assert "could not move 1 old helper backup(s)" in msg and "factory.pre-docs" in msg, msg
+        for _ in range(3):
+            assert run(home, plugin, "--session-start").stdout.strip() == ""
+        assert old.read_bytes() == b"old helper\n" and copies(home, "factory.pre-docs") == []
+        st = state(home)
+        assert st["aside_failed"][".claude/factory/bin/factory.pre-docs"]["sha"] == sha(b"old helper\n")
+        status = run(home, plugin, "--status").stdout
+        assert "factory.pre-docs" in status and "not moved" in status, status
+        # the next release tries once more
+        plugin.version = "0.3.0"
+        plugin.write()
+        assert "could not move 1" in message(run(home, plugin, "--session-start"))
+    finally:
+        bin_.chmod(0o755)
+    # once the folder is writable and the release changes, it moves
+    plugin.version = "0.4.0"
+    plugin.write()
+    assert "moved 1 old helper backup(s)" in message(run(home, plugin, "--session-start"))
+    assert not old.exists() and len(copies(home, "factory.pre-docs")) == 1
+    assert state(home)["aside_failed"] == {}
+
+
+def test_set_aside_retries_a_file_whose_content_changed(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    bin_ = home / ".claude/factory/bin"
+    old = bin_ / "factory.pre-docs"
+    old.write_bytes(b"old helper\n")
+    plugin.set_aside = OLD_BACKUPS
+    plugin.version = "0.2.0"
+    plugin.write()
+    bin_.chmod(0o555)
+    try:
+        run(home, plugin, "--session-start")
+    finally:
+        bin_.chmod(0o755)
+    old.write_bytes(b"edited since\n")
+    assert "moved 1 old helper backup(s)" in message(run(home, plugin, "--session-start"))
+    assert not old.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="needs BSD file flags")
+def test_set_aside_of_an_immutable_file_copies_nothing(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    old = home / ".claude/factory/bin/factory.pre-docs"
+    old.write_bytes(b"old helper\n")
+    os.chflags(old, stat.UF_IMMUTABLE)
+    plugin.set_aside = OLD_BACKUPS
+    plugin.version = "0.2.0"
+    plugin.write()
+    try:
+        msg = message(run(home, plugin, "--session-start"))
+        assert "could not move 1" in msg and "immutable" in msg, msg
+        assert run(home, plugin, "--session-start").stdout.strip() == ""
+        assert copies(home, "factory.pre-docs") == []
+    finally:
+        os.chflags(old, 0)
+
+
+def test_set_aside_of_a_hard_link_is_reported_once(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    other = home / "elsewhere"
+    other.write_bytes(b"old helper\n")
+    os.link(other, home / ".claude/factory/bin/factory.pre-docs")
+    plugin.set_aside = OLD_BACKUPS
+    plugin.version = "0.2.0"
+    plugin.write()
+    msg = message(run(home, plugin, "--session-start"))
+    assert "could not move 1" in msg and "hard link" in msg, msg
+    assert run(home, plugin, "--session-start").stdout.strip() == ""
+    assert copies(home, "factory.pre-docs") == []
 
 
 def test_set_aside_never_follows_a_link(env, tmp_path: Path) -> None:
