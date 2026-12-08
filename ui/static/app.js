@@ -821,7 +821,7 @@
           const why = whyText(x);
           lines.push(
             "  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name +
-              (why ? " — " + cut(why, 300) : "") + (x.url ? " " + x.url : ""),
+              (why ? " — " + q(cut(why, 300)) : "") + (x.url ? " " + x.url : ""),
           );
         }
       }

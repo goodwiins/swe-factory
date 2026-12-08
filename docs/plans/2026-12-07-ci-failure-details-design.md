@@ -1,7 +1,7 @@
 # Factory UI: why a GitHub Actions check failed
 
 Date: 2026-12-07
-Status: approved design, not yet implemented
+Status: implemented on branch claude/github-actions-runs-report-e7c08a
 
 ## Problem
 
@@ -36,7 +36,7 @@ closed or merged PRs.
   They use the same environment, sandbox and output limit as `gh pr list`.
   Argv is built only from a slug that matches `profiles.SLUG` and an id made
   of digits:
-  - `gh api repos/{slug}/check-runs/{job}/annotations`. Keep only
+  - `gh api repos/{slug}/check-runs/{job}/annotations?per_page=100`. Keep only
     annotations with `annotation_level == "failure"`: at most 3 messages,
     1000 characters each (the page shows the first 300), control characters
     stripped.
@@ -49,10 +49,10 @@ closed or merged PRs.
   `(slug, job id)`. A completed job does not change, so an answer never
   expires. The cache holds at most 500 entries and drops the oldest first.
   An error is kept for 5 minutes, then the reads are tried again.
-- **Limits.** At most 10 new jobs per repo on each checks refresh, read in
-  parallel. The rest show "details pending" until the next refresh.
-- **Wiring.** `Server.add_checks` sets `check["failure"]` on the matching
-  items of `r["checks"]["checks"]`. The rollup format does not change
+- **Limits.** At most 10 reads per repo in flight at once; the page's 15 s
+  poll picks up the rest. Until then they show "details pending".
+- **Wiring.** `Server.add_checks` calls `add_failures`, which sets
+  `check["failure"]` on the matching items of `r["checks"]["checks"]`. The rollup format does not change
   otherwise.
 
 ## Page
@@ -98,7 +98,7 @@ closed or merged PRs.
   and `test_child_env.py`.
 - Cache tests, with a fake clock:
   - a completed job is read only once;
-  - each refresh reads at most 10 new jobs per repo;
+  - at most 10 reads per repo are in flight at once;
   - an error is retried after 5 minutes.
 - Server test: `add_checks` attaches `failure` only to failing Actions
   checks.

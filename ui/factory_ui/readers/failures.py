@@ -23,10 +23,15 @@ _JOB_URL = re.compile(
 _STOPPED = ("cancelled", "timed_out")
 
 
+def clean(value: str, cap: int) -> str:
+    """`value` without control characters, cut to `cap` characters."""
+    return _CONTROL.sub("", value)[:cap]
+
+
 def _text(value: Any, cap: int) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    return _CONTROL.sub("", value)[:cap] or None
+    return clean(value, cap) or None
 
 
 def job_of(url: Any, slug: str | None) -> str | None:

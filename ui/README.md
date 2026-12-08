@@ -112,7 +112,7 @@ closed states and `https://github.com/` links only. Without gh on the
 For each failing GitHub Actions check it also runs two fixed reads, to say
 why the job failed (`runner.gh_api_argv`, `readers.failures`):
 
-    gh api repos/<owner/repo>/check-runs/<job>/annotations
+    gh api repos/<owner/repo>/check-runs/<job>/annotations?per_page=100
     gh api repos/<owner/repo>/actions/jobs/<job>
 
 The repo is the same checked slug; the job id comes from the check's
@@ -121,8 +121,9 @@ background with the same environment, sandbox and 1 MB output limit as
 `gh pr list`. A finished job does not change, so each answer is read once
 and kept. An error is kept for 5 minutes, then read again. At most 10 jobs
 per repo are read at a time, and at most 500 answers are kept
-(`config.FAILURES_*`). Only the failed step's name and up to 3 failure
-annotations, cut and stripped of control characters, reach the page.
+(`config.FAILURES_*`). Only the failed step's name, up to 3 failure
+annotations and a short error when a read fails, cut and stripped of
+control characters, reach the page.
 
 The child gets an environment built from scratch (`HOME`, `PATH`, `LANG`,
 `LC_ALL`, `TMPDIR`, `USER`, `LOGNAME`, `PYTHONDONTWRITEBYTECODE=1`; for

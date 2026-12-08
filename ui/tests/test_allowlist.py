@@ -111,7 +111,7 @@ def test_gh_api_argv_returns_only_the_two_read_shapes(kind: str) -> None:
     assert len(argv) == 3
     assert argv[1] == "api"
     assert argv[2].startswith("repos/")
-    assert argv[2].endswith("/annotations") or re.search(r"/actions/jobs/[0-9]+$", argv[2])
+    assert argv[2].endswith("/annotations?per_page=100") or re.search(r"/actions/jobs/[0-9]+$", argv[2])
 
 
 def _modules() -> list[Path]:

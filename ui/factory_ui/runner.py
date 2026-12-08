@@ -254,7 +254,7 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
 
 _JOB_ID = re.compile(r"^[0-9]{1,20}$")
 _API_PATHS = {
-    "annotations": "repos/{slug}/check-runs/{job}/annotations",
+    "annotations": "repos/{slug}/check-runs/{job}/annotations?per_page=100",
     "job": "repos/{slug}/actions/jobs/{job}",
 }
 
@@ -279,7 +279,8 @@ def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None, bo
         # Checked before the exit: the drain stops an oversize child.
         return None, "output larger than 1 MB", False
     if out["exit"] != 0:
-        return None, (out["stderr"].strip().splitlines() or ["gh failed"])[0][:200], False
+        first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
+        return None, failures.clean(first, 200), False
     try:
         return loads(text), None, False
     except ValueError as e:

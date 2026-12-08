@@ -119,7 +119,7 @@ def test_api_argv_refuses_odd_job_ids(job: str) -> None:
 
 def test_api_argv_is_fixed() -> None:
     assert runner.gh_api_argv("/bin/gh", NOUS, "annotations", "7") == (
-        "/bin/gh", "api", f"repos/{NOUS}/check-runs/7/annotations",
+        "/bin/gh", "api", f"repos/{NOUS}/check-runs/7/annotations?per_page=100",
     )
     assert runner.gh_api_argv("/bin/gh", NOUS, "job", "7") == ("/bin/gh", "api", f"repos/{NOUS}/actions/jobs/7")
     with pytest.raises(ValueError):
@@ -135,7 +135,7 @@ def _fake_api(tmp_path: Path, annotations: str, job: str, code: int = 0) -> str:
         f'env > "{tmp_path}/env"\n'
         f'[ {code} = 0 ] || {{ echo "HTTP 403: Forbidden" >&2; exit {code}; }}\n'
         'case "$2" in\n'
-        f"  */annotations) cat <<'EOF'\n{annotations}\nEOF\n;;\n"
+        f"  */annotations*) cat <<'EOF'\n{annotations}\nEOF\n;;\n"
         f"  *) cat <<'EOF'\n{job}\nEOF\n;;\n"
         "esac\n"
     )
@@ -151,7 +151,7 @@ def test_run_failure_reads_both_and_summarizes(tmp_path: Path, monkeypatch: pyte
     argv = (tmp_path / "argv").read_text().splitlines()
     assert sorted(argv) == [
         f"api repos/{NOUS}/actions/jobs/145983729867",
-        f"api repos/{NOUS}/check-runs/145983729867/annotations",
+        f"api repos/{NOUS}/check-runs/145983729867/annotations?per_page=100",
     ]
     assert "SECRET_THING" not in (tmp_path / "env").read_text()
     assert "GH_PROMPT_DISABLED=1" in (tmp_path / "env").read_text()
@@ -167,6 +167,13 @@ def test_run_failure_with_both_reads_failing_is_an_error(tmp_path: Path) -> None
     assert s == {"error": "HTTP 403: Forbidden"}
     s = runner.run_failure(str(tmp_path / "missing-gh"), NOUS, "1", 10)
     assert s["error"].startswith("could not start gh")
+
+
+def test_a_gh_error_line_loses_its_control_characters(tmp_path: Path) -> None:
+    gh = _fake_script(tmp_path, "printf 'HTTP 403:\\033[31m bad\\n' >&2; exit 1")
+    s = runner.run_failure(gh, NOUS, "1", 10)
+    assert s == {"error": "HTTP 403:[31m bad"}
+    assert "\x1b" not in s["error"]
 
 
 def _fake_script(tmp_path: Path, body: str) -> str:
@@ -537,10 +544,13 @@ def test_the_agent_brief_says_why_each_check_failed(factory: Factory) -> None:
     for running in _serve(factory, rollup, {"11": NOT_STARTED, "12": RUN_TESTS}):
         brief = _brief(running.get(f"/api/jobs/{PR_OPEN}").json())
         lines = [x for x in brief.splitlines() if x.startswith("  failing: ")]
+        # GitHub's text is outside text: quoted as data, like Linear's.
+        a = json.dumps("not started: " + BILLING)
+        b = json.dumps('step "Run tests": exit code 1')
         assert lines == [
-            f"  failing: plugin / a — not started: {BILLING} {JOB_URL.format(11)}",
-            f"  failing: plugin / b — step \"Run tests\": exit code 1 {JOB_URL.format(12)}",
-            f"  failing: plugin / c — details pending {JOB_URL.format(13)}",
+            f"  failing: plugin / a — {a} {JOB_URL.format(11)}",
+            f"  failing: plugin / b — {b} {JOB_URL.format(12)}",
+            f'  failing: plugin / c — "details pending" {JOB_URL.format(13)}',
         ]
 
 
