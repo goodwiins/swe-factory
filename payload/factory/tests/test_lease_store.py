@@ -923,3 +923,53 @@ def test_an_old_helpers_take_during_the_store_write_is_caught_at_the_linear_writ
     assert "changed in Linear since this command read it" in capsys.readouterr().err
     assert F.STORE.docs["j"]["lease"]["session"] == "Z"
     assert "j" not in read_doc(store)["leases"]
+
+
+KEY_MAKER = """import importlib.machinery, importlib.util, pathlib, sys, time
+loader = importlib.machinery.SourceFileLoader("h", sys.argv[1])
+spec = importlib.util.spec_from_loader("h", loader)
+F = importlib.util.module_from_spec(spec)
+loader.exec_module(F)
+F.FACTORY = pathlib.Path(sys.argv[2])
+go = pathlib.Path(sys.argv[3])
+while not go.exists():
+    time.sleep(0.001)
+print(F._store_key().decode())
+"""
+
+
+def test_the_key_is_made_once_whatever_races_to_make_it(jobs, tmp_path, monkeypatch):
+    """Many threads and two processes make this Mac's key at once: every
+    caller gets the one key on disk. A second key written over the first
+    would turn a session's own store lease into another session's (exit 3)."""
+    monkeypatch.setattr(F, "_STORE_KEYS", {})
+    real_link = F.os.link
+
+    def slow_link(src, dst, *a, **k):       # every maker has its tmp file before any link
+        time.sleep(0.05)
+        return real_link(src, dst, *a, **k)
+    monkeypatch.setattr(F.os, "link", slow_link)
+    helper = BIN / os.environ.get("FACTORY_BIN", "factory")
+    go = tmp_path / "go"
+    procs = [subprocess.Popen(["python3", "-c", KEY_MAKER, str(helper), str(tmp_path), str(go)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    start = threading.Barrier(16)
+    keys, errors = [], []
+
+    def make():
+        start.wait()
+        try:
+            keys.append(F._store_key())
+        except Exception as e:              # noqa: BLE001 - the test reports it
+            errors.append(repr(e))
+    threads = [threading.Thread(target=make) for _ in range(16)]
+    go.write_text("")
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    outs = [p.communicate(timeout=60) for p in procs]
+    assert errors == [] and all(p.returncode == 0 for p in procs), (errors, [e for _, e in outs])
+    on_disk = (tmp_path / "lease-store.key").read_text().strip()
+    assert {k.decode() for k in keys} | {o.strip() for o, _ in outs} == {on_disk}
+    assert not [p.name for p in tmp_path.iterdir() if p.name.startswith("lease-store.key.")]

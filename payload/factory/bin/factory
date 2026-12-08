@@ -3114,14 +3114,23 @@ def _store_key() -> bytes:
         return _STORE_KEYS[str(path)]
     try:
         if not path.exists():
+            # Made at most once: a tmp file of this caller's own (process,
+            # thread, random), complete on disk, then linked to the key's
+            # name, which fails when another caller's key is there already.
+            # Every caller then uses the key read back from disk, never the
+            # bytes it made: a second key would turn a session's own store
+            # lease into another session's.
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}."
+                                 f"{os.urandom(4).hex()}.tmp")
             try:
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w") as fh:
                     fh.write(os.urandom(32).hex() + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
                 try:
-                    os.link(tmp, path)      # never over another process's key
+                    os.link(tmp, path)
                 except FileExistsError:
                     pass
             finally:
