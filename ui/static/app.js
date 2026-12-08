@@ -559,13 +559,16 @@
     cols.other = [];
     for (const r of rows) cols[columnOf(r)].push(r);
     const defs = COLUMNS.concat(cols.other.length ? [["other", "Other", []]] : []);
-    const unfolded = ui.unfolded || [];
+    // A click flips a column from its default: open, or folded for
+    // Merged and Closed (which a search opens). Empty columns stay folded.
+    const toggled = ui.toggled || [];
     return h(
       "div",
       { class: "board", role: "list", "aria-label": "Jobs by phase" },
       defs.map(([k, label]) => {
         const list = cols[k];
-        const folded = !list.length || (FOLDED_COLUMNS.includes(k) && !unfolded.includes(k) && !ui.query);
+        const foldedByDefault = FOLDED_COLUMNS.includes(k) && !ui.query;
+        const folded = !list.length || foldedByDefault !== toggled.includes(k);
         const head = h(
           "button",
           {
@@ -678,7 +681,7 @@
     const rows = data.rows || [];
     const isLive = data.source === "live";
     const actions = data.actions || {};
-    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", unfolded: [], ...(data.ui || {}) };
+    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", toggled: [], ...(data.ui || {}) };
     const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
@@ -1261,7 +1264,7 @@
     job: null,
     seq: 0,
     jobs: null, // the last /api/jobs answer, redrawn on filter and search
-    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", unfolded: [] },
+    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", toggled: [] },
     fieldsOpen: false,
   };
 
@@ -1382,7 +1385,7 @@
         root.location.hash = jobsHash(v);
       },
       fold(k) {
-        ui.unfolded = ui.unfolded.includes(k) ? ui.unfolded.filter((x) => x !== k) : ui.unfolded.concat([k]);
+        ui.toggled = ui.toggled.includes(k) ? ui.toggled.filter((x) => x !== k) : ui.toggled.concat([k]);
         drawJobs();
       },
     };
@@ -1390,7 +1393,16 @@
 
   function drawJobs() {
     if (!state.jobs || !state.route || state.route.view !== "jobs") return;
+    // A redraw (refresh, filter, fold) replaces the board; keep its scroll.
+    const doc = root.document;
+    const old = doc.querySelector ? doc.querySelector(".board") : null;
+    const scroll = old ? [old.scrollLeft, old.scrollTop] : null;
     mount(views.jobs({ ...state.jobs, ui: { ...state.jobsUi }, actions: jobsActions() }));
+    const board = scroll && doc.querySelector(".board");
+    if (board) {
+      board.scrollLeft = scroll[0];
+      board.scrollTop = scroll[1];
+    }
     setTitle(state.jobs);
   }
 
