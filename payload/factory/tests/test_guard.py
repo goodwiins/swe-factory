@@ -1787,6 +1787,32 @@ def test_push_of_factory_commit_by_other_name_denied(real_git):
     assert G.verdict("git push origin fix/a", str(repo.parent / "plain")) is None
 
 
+@pytest.mark.parametrize("argv, where", [
+    (["python3", "-I", "scripts/build-plugin", "--check"], "file"),
+    (["/usr/bin/python3", "-I", "-c", "print(1)"], "c"),
+    (["python3", "-I", "-x", "-m", "pytest"], "c"),
+    (["python3", "-I", "-"], "stdin"),
+    (["python3", "-I"], "stdin"),
+    (["ruby", "-I", "lib", "x.rb"], "file"),
+    (["perl", "-I", "lib", "-"], "stdin"),
+])
+def test_python_isolated_flag_takes_no_value(argv, where):
+    """python's -I (isolated mode) and -x take no value, unlike ruby's and
+    perl's -I: `python3 -I script` reads the script, not stdin, and
+    `python3 -I -c CODE` is code (found merging #58 into #57)."""
+    assert G.interp_program(argv, 0) == where
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_isolated_python_then_push_allowed(real_git):
+    """The repo's own check, `/usr/bin/python3 -I scripts/build-plugin
+    --check`, before a push in the same call: no stdin program to deny."""
+    repo, run = real_git
+    for cmd in ("/usr/bin/python3 -I scripts/build-plugin --check && git push origin fix/z",
+                "python3 -I -m pytest -q tests && git push origin fix/z"):
+        assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
 def test_push_from_a_folder_the_call_names(real_git):
     """PR #58 review: a named push from a folder given by a variable, or by

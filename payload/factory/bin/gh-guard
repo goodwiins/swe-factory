@@ -1499,6 +1499,10 @@ def interp_program(argv: list[str], k: int) -> str:
     """Where the interpreter argv[k] reads its program, as shell_program:
     "c" (a code option, python's -m), "stdin", "unreadable" or "file"."""
     interp, letters = Path(argv[k]).name, code_letters(Path(argv[k]).name)
+    # python's -I (isolated) and -x (skip a line) take no value; ruby's and
+    # perl's -I (a load path) and perl's -x do.
+    value_flags = (INTERP_VALUE_FLAGS - {"-I", "-x"} if interp.startswith("python")
+                   else INTERP_VALUE_FLAGS)
     j = k + 1
     while j < len(argv):
         a = argv[j]
@@ -1512,7 +1516,7 @@ def interp_program(argv: list[str], k: int) -> str:
                     re.escape(letters), re.escape(letters)), a, re.S))
                 or (interp.startswith("python") and a.startswith("-m"))):
             return "c"
-        j += 2 if a in INTERP_VALUE_FLAGS else 1
+        j += 2 if a in value_flags else 1
     if j >= len(argv) or argv[j] in STDIN_PATHS:
         return "stdin"
     return "unreadable" if OPAQUE in argv[j] else "file"

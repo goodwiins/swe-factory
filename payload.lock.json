@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "d945f1e63d6051846b5b9779117fdfc921af5adc0c1a4f46081014362211fc2f",
+      "sha256": "87c67e40ae0983dd7668b52c1a0e03397c5965f682f2615551896d71dbbae20d",
       "mode": 493
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_guard.py",
       "dst": ".claude/factory/tests/test_guard.py",
-      "sha256": "5e6f0d8d649eeab0643220e9493fd1c404a33eba0b56a8a5046a80cb16c082a0",
+      "sha256": "1c421d71e0848de76e3ce1739e7f8bc04f82452c268368838111cda0dd1e5558",
       "mode": 420
     },
     {
