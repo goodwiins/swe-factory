@@ -1604,3 +1604,65 @@ def test_boolean_merge_flags_still_pass_on_other_prs(g):
     for cmd in ("gh pr merge -m 2316", "gh pr merge -r 2316 --auto", "gh pr merge -s -d 2316"):
         assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
 
+
+# ---------------- review of #57: a factory PR number is one repository's --
+
+@pytest.fixture
+def two_repos(g, tmp_path, monkeypatch):
+    """2352 is NOUS's factory PR (its job has no repo: NOUS); 61 is
+    swe-factory's. The same numbers in the other repository are plain PRs."""
+    (tmp_path / "repos").mkdir()
+    (tmp_path / "repos" / "swe-factory.json").write_text(json.dumps(
+        {"name": "swe-factory", "gh_repo": "goodwiins/swe-factory", "base": "main"}))
+    (tmp_path / "jobs" / "k").mkdir(parents=True)
+    (tmp_path / "jobs" / "k" / "job.json").write_text(json.dumps(
+        {"cache": {"pr": 61, "branch": "factory/k2", "repo": "swe-factory"}}))
+    for n in ("2352", "61", "70", "71"):
+        monkeypatch.setitem(HEADS, n, "fix/other")   # what a lookup finds
+    monkeypatch.setattr(G, "remote_slug", lambda remote, cwd: {
+        "/swe": "goodwiins/swe-factory", "/nous": "goodwiins/nous-research-assistant"}.get(cwd))
+    return g
+
+
+@pytest.mark.parametrize("cmd,cwd,denied", [
+    ("gh pr merge 2352 --squash -R goodwiins/NOUS-Research-Assistant", "/fix", True),
+    ("gh pr merge 2352 --squash -R goodwiinz/nous-research-assistant", "/fix", True),
+    ("gh pr merge 2352 --squash", "/nous", True),
+    ("gh pr merge 2352 --squash", "/fix", True),        # the cwd's repo is unknown: fail closed
+    ("gh pr merge 2352 --squash -R goodwiins/swe-factory", "/fix", False),
+    ("gh pr merge 2352 --squash", "/swe", False),
+    ("gh pr merge https://github.com/goodwiins/swe-factory/pull/2352 --squash", "/nous", False),
+    ("gh pr ready 61 -R goodwiins/swe-factory", "/fix", True),
+    ("gh pr ready 61", "/swe", True),
+    ("gh pr ready 61 -R goodwiins/NOUS-Research-Assistant", "/fix", False),
+    ("gh api -X PUT repos/goodwiins/swe-factory/pulls/2352/merge", "/fix", False),
+    ("gh api -X PUT repos/goodwiins/NOUS-Research-Assistant/pulls/2352/merge", "/fix", True),
+    ("gh api -X PUT repos/goodwiins/swe-factory/pulls/61/merge", "/fix", True),
+    ("gh pr comment 2352 -R goodwiins/swe-factory -b x", "/fix", False),
+    ("gh pr comment 2352 -R goodwiins/NOUS-Research-Assistant -b x", "/fix", True),
+])
+def test_a_factory_pr_number_counts_only_in_its_repository(two_repos, cmd, cwd, denied):
+    assert (G.verdict(cmd, cwd) is not None) is denied, (cmd, G.verdict(cmd, cwd))
+
+
+def test_targets_file_names_each_prs_repository(two_repos, tmp_path):
+    (tmp_path / "factory-targets.json").write_text(json.dumps(
+        {"prs": ["70", "71"], "branches": [], "pr_repos": {"70": ["swe-factory"]}}))
+    assert blocked("gh pr merge 70 -R goodwiins/swe-factory", "/fix")
+    assert not blocked("gh pr merge 70 -R goodwiins/NOUS-Research-Assistant", "/fix")
+    # an older targets file, without pr_repos: the number counts in every repository
+    assert blocked("gh pr merge 71 -R goodwiins/swe-factory", "/fix")
+    assert blocked("gh pr merge 71 -R goodwiins/NOUS-Research-Assistant", "/fix")
+
+
+def test_a_job_whose_profile_cannot_be_read_counts_everywhere(two_repos, tmp_path):
+    (tmp_path / "repos" / "swe-factory.json").write_text("{not json")
+    assert blocked("gh pr merge 61 -R goodwiins/NOUS-Research-Assistant", "/fix")
+
+
+@pytest.mark.xfail(strict=False, reason=(
+    "GOO-872 finding 7 (fix/goo-872-guards) makes gh_verdict read a GH_REPO= prefix as "
+    "the repository; passes once that branch and this one are both merged"))
+def test_gh_repo_prefix_names_the_repository(two_repos):
+    cmd = "GH_REPO=goodwiinz/nous-research-assistant gh pr merge 2352 --squash"
+    assert blocked(cmd, "/swe"), cmd

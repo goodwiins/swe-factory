@@ -2733,8 +2733,13 @@ def write_targets(shared: list[dict]) -> None:
     (a refresh)."""
     if READ_ONLY:
         return
-    data = {"prs": sorted({str(s["pr"]) for s in shared if s.get("pr")}),
+    where: dict = {}  # each PR number's profiles: the guard keys factory PRs by repo
+    for s in shared:
+        if s.get("pr"):
+            where.setdefault(str(s["pr"]), set()).add(job_repo(s))
+    data = {"prs": sorted(where),
             "branches": sorted({s["branch"] for s in shared if s.get("branch")}),
+            "pr_repos": {n: sorted(r) for n, r in sorted(where.items())},
             "at": now()}
     try:
         tmp = FACTORY / f"factory-targets.json.{os.getpid()}.tmp"   # per process, every mode

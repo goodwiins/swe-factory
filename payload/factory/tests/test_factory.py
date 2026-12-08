@@ -2431,6 +2431,29 @@ def test_guard_follows_cd_and_reads_all_jobs(guard, monkeypatch, tmp_path):
     assert G.verdict("gh pr comment 777 -b x", "/repo")  # a job built on the other Mac
 
 
+def test_targets_name_each_prs_profiles_for_the_guard(jobs, guard, monkeypatch):
+    """Review of #57: the guard keys factory PR numbers by repository, so the
+    targets file names each number's profiles (a job with no repo is NOUS)."""
+    F.write_targets([{"pr": 5, "branch": "factory/a"},
+                     {"pr": 5, "branch": "factory/b", "repo": "swe-factory"},
+                     {"pr": 7, "branch": "factory/c", "repo": "swe-factory"}, {"branch": "factory/d"}])
+    t = json.loads((Path(F.FACTORY) / "factory-targets.json").read_text())
+    assert t["prs"] == ["5", "7"] and t["pr_repos"] == {"5": ["nous", "swe-factory"],
+                                                        "7": ["swe-factory"]}
+    fac = Path(F.FACTORY)
+    (fac / "repos").mkdir(exist_ok=True)
+    (fac / "repos" / "swe-factory.json").write_text(json.dumps(
+        {"name": "swe-factory", "gh_repo": "goodwiins/swe-factory", "base": "main"}))
+    monkeypatch.setattr(G, "FACTORY", fac)
+    monkeypatch.setattr(G, "pr_head", lambda n, repo, cwd: "fix/x")   # a plain PR elsewhere
+    for n, repo, blocked in (("5", "goodwiins/NOUS-Research-Assistant", True),
+                             ("5", "goodwiins/swe-factory", True),
+                             ("7", "goodwiins/swe-factory", True),
+                             ("7", "goodwiins/NOUS-Research-Assistant", False)):
+        why = G.verdict(f"gh pr comment {n} -R {repo} -b x", "/repo")
+        assert (why is not None) is blocked, (n, repo, why)
+
+
 def test_sessions_never_write_owner_answers(jobs, monkeypatch, tmp_path):
     sent = []
     make_job(jobs, "j", phase="pr-open", pr=5)  # GOO-868: only a factory job's PR

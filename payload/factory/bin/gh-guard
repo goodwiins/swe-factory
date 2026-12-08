@@ -454,26 +454,101 @@ def owner_prefixed(text: str) -> bool:
     return False
 
 
+class FactoryPRs(set):
+    """Factory PR numbers (strings), with `repos[n]`: the lower-case GitHub
+    repos (owner/name) n is a factory PR in. A number with no such entry
+    (an older targets file, a profile the guard cannot read) counts in every
+    repository: fail closed. Review of #57: a plain PR that shares a number
+    with another repo's factory PR is not one."""
+
+    def __init__(self, *a) -> None:
+        super().__init__(*a)
+        self.repos: dict = {}
+        self.anywhere: set = set()
+
+    def put(self, n: object, profile: str | None, names: dict) -> None:
+        n = str(n)
+        self.add(n)
+        slugs = names.get(profile) if profile else None
+        if slugs:
+            self.repos.setdefault(n, set()).update(slugs)
+        else:
+            self.anywhere.add(n)
+
+
+DEFAULT_PROFILE = "nous"  # the helper's DEFAULT_REPO: a job with no `repo`
+
+
+def profile_repos() -> dict:
+    """{profile name: {lower-case owner/name}}; NOUS built in. A profile
+    file the guard cannot read names nothing (its jobs count everywhere)."""
+    names = {DEFAULT_PROFILE: set(BUILTIN_BASES)}
+    try:
+        files = sorted((FACTORY / "repos").glob("*.json"))
+    except OSError:
+        return names
+    for f in files:
+        try:
+            prof = json.loads(f.read_text())
+            name, slug = prof.get("name") or f.stem, prof["gh_repo"]
+            owner = prof.get("gh_owner") or slug.split("/")[0]
+            if not (isinstance(name, str) and isinstance(slug, str) and GH_SLUG.fullmatch(slug)
+                    and isinstance(owner, str)):
+                continue
+        except Exception:
+            continue
+        names.setdefault(name, set()).update(
+            {slug.lower(), f"{owner}/{slug.split('/', 1)[1]}".lower()})
+    return names
+
+
 def factory_targets() -> tuple[set[str], set[str]]:
-    prs, branches = set(), set()
+    prs, branches, names = FactoryPRs(), set(), profile_repos()
     for jf in (FACTORY / "jobs").glob("*/job.json"):
         try:
             d = json.loads(jf.read_text())
             # Since the Linear store, job.json holds the shared state under `cache`.
             d = d.get("cache") or d
             if d.get("pr"):
-                prs.add(str(d["pr"]))
+                prs.put(d["pr"], str(d.get("repo") or DEFAULT_PROFILE), names)
             if d.get("branch"):
                 branches.add(str(d["branch"]))
         except Exception:  # one unreadable or malformed file never disables the guard
             continue
     try:  # every job, from the helper's last read of Linear
         t = json.loads((FACTORY / "factory-targets.json").read_text())
-        prs |= {str(x) for x in t.get("prs", [])}
+        where = t.get("pr_repos") if isinstance(t.get("pr_repos"), dict) else {}
+        for x in t.get("prs", []):
+            got = where.get(str(x))
+            for profile in (got if isinstance(got, list) and got else [None]):
+                prs.put(x, profile if isinstance(profile, str) else None, names)
         branches |= {str(x) for x in t.get("branches", [])}
     except Exception:
         pass
     return prs, branches
+
+
+def pr_repo_slug(repo: str | None, cwd: str | None) -> str | None:
+    """The lower-case owner/name a gh call acts on: its -R value
+    ([HOST/]OWNER/REPO, or a github.com URL), else the cwd's origin; None
+    when the guard cannot tell."""
+    if repo is None:
+        return (remote_slug("origin", cwd) or None) if cwd else None
+    r = re.sub(r"(?i)^(?:https?://)?(?:www\.)?github\.com/", "", repo.strip())
+    r = re.sub(r"(?:\.git)?/?$", "", r)
+    return r.lower() if GH_SLUG.fullmatch(r) else None
+
+
+def known_pr(prs, n: str, repo: str | None, cwd: str | None) -> bool:
+    """Is PR n a factory PR of the repository the call acts on, by the local
+    job files and targets? A repository the guard cannot tell matches."""
+    if n not in prs:
+        return False
+    where = getattr(prs, "repos", {}).get(n)
+    if where is None or n in getattr(prs, "anywhere", ()):
+        return True
+    slug = pr_repo_slug(repo, cwd)
+    return slug is None or slug in where
 
 
 def current_branch(cwd: str) -> str:
@@ -657,10 +732,11 @@ def is_factory(sel: str, prs, branches, repo: str | None, cwd: str | None) -> bo
     if n is None:
         ref = sel.split(":")[-1]
         return ref in branches or ref.startswith("factory/")
-    if n in prs:
-        return True
     m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/(?:pull|pulls|issues)/", sel)
-    head = pr_head(n, m.group(1) if m else repo, cwd)
+    repo = m.group(1) if m else repo
+    if known_pr(prs, n, repo, cwd):
+        return True
+    head = pr_head(n, repo, cwd)
     if head is None:
         return None
     return head.startswith("factory/") or head in branches
@@ -815,13 +891,7 @@ def head_delete_verdict(what: str, sel: str, rest: list[str], repo: str | None,
     if head is None:
         return deny(f"{what} --delete-branch on PR {sel}: the guard could not look up its head "
                     "branch (name the repository with -R, or retry)", BRANCH_HINT)
-    if repo is None:
-        slug = lambda: remote_slug("origin", cur)  # noqa: E731 (gh's repo: the cwd's)
-    else:
-        r = re.sub(r"(?i)^(?:https?://)?(?:www\.)?github\.com/", "", repo.strip())
-        r = re.sub(r"(?:\.git)?/?$", "", r)
-        slug = r.lower() if GH_SLUG.fullmatch(r) else None
-    return base_reason(f"{what} --delete-branch", slug, head)
+    return base_reason(f"{what} --delete-branch", lambda: pr_repo_slug(repo, cur), head)
 
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
@@ -1043,7 +1113,7 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
         if top in SAFE_API and not inp and keys <= SAFE_API[top] and (
                 tail == top or (top == "labels" and "/" not in tail[len(top) + 1:])):
             return None  # no text: labels, reviewers, update-branch
-        if n in prs:
+        if known_pr(prs, n, repo, cur):
             return deny(f"gh api write to factory PR #{n}")
         if m.group(1).startswith("repositories/"):
             return deny(f"gh api write to #{n} by repository id: name it as repos/<owner>/<repo>")
