@@ -148,13 +148,13 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "c25d62d878753d9d3801c67254b5fe0f8b590fa886eb81e7a64d24abd29e7c69",
+      "sha256": "556e820b8612be9d205f08e638d6fcdebf3a37893df9f487a48565f3abd4065c",
       "mode": 493
     },
     {
       "src": "payload/factory/bin/linear-guard",
       "dst": ".claude/factory/bin/linear-guard",
-      "sha256": "08f0b002fa7812f09e4bb7aae56435e330ddab6c65ff1aa52b66cbd85bdd6b42",
+      "sha256": "c2a5c9b188d9230d5352c8210a4e4b4d1bfc5b020d24d638dd32d84c5ef9539a",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "cacb26ba2c17bac55ae747a3d033a2e9e8fc918ca232599f7b8bd7f6762302c2",
+      "sha256": "b9a3e6ffd099dc6d47bb4787886455c4417cf3d28aa741ed09038412cff8dbe6",
       "mode": 420
     },
     {

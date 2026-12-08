@@ -74,7 +74,7 @@ GATE_CALL = re.compile(
 KEY_NAME = re.compile(r"(?i)gate-private|record-key")
 FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
-JOB_ID = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9](?:[a-z0-9-]{0,100}[a-z0-9])?")
+JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
 RECORD = re.compile(r"decision\.md|pr-review\.md|round-[0-9]{1,3}/review-[a-z]{2,20}\.md")
 # A factory role in a hook's agent_type: the agent installed under
 # ~/.claude/agents, or the same agent as this plugin ships it.
@@ -83,8 +83,10 @@ KEY_BYTES = 32
 PRIVATE = "gate-private"
 
 
-def factory_dir(home: Path | None = None) -> Path:
-    return (home or Path.home()) / ".claude" / "factory"
+def factory_dir(factory: Path | None = None) -> Path:
+    """~/.claude/factory, or the folder the caller names (the helper passes
+    its own, which the tests move)."""
+    return factory or Path.home() / ".claude" / "factory"
 
 
 def plugin_root() -> Path | None:
@@ -132,12 +134,20 @@ def gate_problems(home: Path | None = None, root: Path | None = None) -> list[st
     root = root or plugin_root()
     if root is None:
         return []
-    home = home or Path.home()
+    try:
+        return _problems(home or Path.home(), root)
+    except Exception as e:  # a check that fails is a problem (fail closed)
+        return [f"the check itself failed ({type(e).__name__})"]
+
+
+def _problems(home: Path, root: Path) -> list[str]:
     try:
         lock = json.loads((root / "payload.lock.json").read_bytes())
         files = {e["dst"]: e for e in lock["files"]}
         history = lock.get("history") or {}
-    except (OSError, ValueError, KeyError, TypeError) as e:
+        if not isinstance(history, dict):
+            raise TypeError("history")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return [f"the plugin's payload.lock.json cannot be read ({type(e).__name__})"]
     out = []
     for gate in GATES:
@@ -215,10 +225,10 @@ def guard(run, name: str) -> int:
 # ---------------------------------------------------------------- writers --
 
 
-def gate_key(home: Path | None = None, create: bool = False) -> bytes | None:
+def gate_key(factory: Path | None = None, create: bool = False) -> bytes | None:
     """The signing key, or None when it is absent (and not to be made), not
     a regular file of this user's, readable by others, or not 32 bytes."""
-    folder = factory_dir(home) / PRIVATE
+    folder = factory_dir(factory) / PRIVATE
     path = folder / "key"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -257,28 +267,28 @@ def _mac(key: bytes, body: dict) -> str:
     return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
 
 
-def binding_path(job: str, rel: str, home: Path | None = None) -> Path:
-    return factory_dir(home) / PRIVATE / job / (rel.replace("/", "--") + ".json")
+def binding_path(job: str, rel: str, factory: Path | None = None) -> Path:
+    return factory_dir(factory) / PRIVATE / job / (rel.replace("/", "--") + ".json")
 
 
-def record_path(job: str, rel: str, home: Path | None = None) -> Path:
-    return factory_dir(home) / "jobs" / job / rel
+def record_path(job: str, rel: str, factory: Path | None = None) -> Path:
+    return factory_dir(factory) / "jobs" / job / rel
 
 
-def bind(job: str, rel: str, writer: str, home: Path | None = None, **meta) -> bool:
+def bind(job: str, rel: str, writer: str, factory: Path | None = None, **meta) -> bool:
     """Note, signed, that `writer` wrote the record's current content. False
     when the record or the key cannot be read, or the note not written."""
     if not JOB_ID.fullmatch(job or "") or not RECORD.fullmatch(rel or ""):
         return False
-    sha = file_state(record_path(job, rel, home))
-    key = gate_key(home, create=True)
+    sha = file_state(record_path(job, rel, factory))
+    key = gate_key(factory, create=True)
     if not SHA.fullmatch(sha) or key is None:
         return False
     body = {"v": 1, "job": job, "path": rel, "sha256": sha, "writer": writer,
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             **{k: str(v)[:100] for k, v in meta.items() if v}}
     body["mac"] = _mac(key, body)
-    out = binding_path(job, rel, home)
+    out = binding_path(job, rel, factory)
     try:
         out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = out.with_name(f".{out.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
@@ -291,16 +301,16 @@ def bind(job: str, rel: str, writer: str, home: Path | None = None, **meta) -> b
     return True
 
 
-def binding(job: str, rel: str, home: Path | None = None) -> tuple[dict | None, str]:
+def binding(job: str, rel: str, factory: Path | None = None) -> tuple[dict | None, str]:
     """(the signed note on the record's current content, "") or (None, why
     the record has no writer)."""
     if not JOB_ID.fullmatch(job or "") or not RECORD.fullmatch(rel or ""):
         return None, "not a gate record"
-    key = gate_key(home)
+    key = gate_key(factory)
     if key is None:
         return None, f"no usable signing key ({PRIVATE}/key)"
     try:
-        fd = os.open(binding_path(job, rel, home), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(binding_path(job, rel, factory), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
             body = json.loads(fh.read(64 * 1024))
     except FileNotFoundError:
@@ -314,7 +324,7 @@ def binding(job: str, rel: str, home: Path | None = None) -> tuple[dict | None, 
         return None, "the writer note's signature does not match (changed outside the hook)"
     if body.get("job") != job or body.get("path") != rel:
         return None, "the writer note is for another record"
-    if file_state(record_path(job, rel, home)) != body.get("sha256"):
+    if file_state(record_path(job, rel, factory)) != body.get("sha256"):
         return None, "the file changed after its noted write"
     return body, ""
 
@@ -329,7 +339,7 @@ def role(agent_type) -> str:
     return m.group(1) if m else f"other:{str(agent_type)[:60]}"
 
 
-def record_rel(path: str, home: Path | None = None) -> tuple[str, str] | None:
+def record_rel(path: str, factory: Path | None = None) -> tuple[str, str] | None:
     """(job, record) when `path` names a gate record in a job folder, its
     folder resolved (the record itself is never followed)."""
     p = Path(path)
@@ -337,7 +347,7 @@ def record_rel(path: str, home: Path | None = None) -> tuple[str, str] | None:
         return None
     try:
         rel = Path(os.path.realpath(p.parent), p.name).relative_to(
-            os.path.realpath(factory_dir(home) / "jobs"))
+            os.path.realpath(factory_dir(factory) / "jobs"))
     except (OSError, ValueError):
         return None
     if len(rel.parts) < 2 or not JOB_ID.fullmatch(rel.parts[0]):
@@ -346,16 +356,16 @@ def record_rel(path: str, home: Path | None = None) -> tuple[str, str] | None:
     return (rel.parts[0], name) if RECORD.fullmatch(name) else None
 
 
-def record(data: dict, home: Path | None = None) -> bool:
+def record(data: dict, factory: Path | None = None) -> bool:
     """The PostToolUse hook: note who wrote a gate record. Never blocks."""
     if data.get("tool_name") not in ("Write", "Edit", "MultiEdit"):
         return False
     ti = data.get("tool_input")
     path = ti.get("file_path") if isinstance(ti, dict) else None
-    hit = record_rel(path, home) if isinstance(path, str) else None
+    hit = record_rel(path, factory) if isinstance(path, str) else None
     if not hit:
         return False
-    return bind(*hit, role(data.get("agent_type")), home, agent_id=data.get("agent_id"),
+    return bind(*hit, role(data.get("agent_type")), factory, agent_id=data.get("agent_id"),
                 session=data.get("session_id"), tool=data.get("tool_name"))
 
 

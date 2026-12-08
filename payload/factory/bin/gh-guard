@@ -2613,4 +2613,25 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # GOO-880: lib/gate_integrity.py first checks the factory's gate files
+    # against the plugin's lock, then runs main() on the same input. Without
+    # the lib nothing can be checked, so a call that runs the helper is refused.
+    try:
+        import importlib.util as _iu
+        _spec = _iu.spec_from_file_location(
+            "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
+        _gate = _iu.module_from_spec(_spec)
+        _spec.loader.exec_module(_gate)
+        sys.exit(_gate.guard(main, "gh-guard"))
+    except Exception as _e:  # SystemExit passes
+        log(f"gate_integrity: {_e!r}")
+    _raw = sys.stdin.read()
+    if HELPER.search(_raw):
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py cannot be "
+            "loaded, so the gate files cannot be checked (GOO-880). Start a new session to restore it."}}))
+        sys.exit(0)
+    import io
+    sys.stdin = io.StringIO(_raw)
     sys.exit(main())
