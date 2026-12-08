@@ -1018,7 +1018,10 @@ def _binding(job: str, rel: str, factory: Path | None, sha: str | None) -> tuple
         return None, "no writer was noted (written outside Write, Edit and MultiEdit?)"
     except (OSError, ValueError, RecursionError):
         return None, "the writer note cannot be read"
-    if not isinstance(body, dict):
+    # A note is flat: bind() writes no list or object values. A nested one is
+    # read as unreadable on every Python, whether or not its json parser hits
+    # the recursion limit first (3.12's does not at 5000 levels).
+    if not isinstance(body, dict) or any(isinstance(v, (dict, list)) for v in body.values()):
         return None, "the writer note cannot be read"
     mac = body.pop("mac", None)
     if (not isinstance(mac, str) or not SHA.fullmatch(mac)
