@@ -1025,7 +1025,9 @@ def test_long_risky_command_denied_unread(g, monkeypatch, capsys):
     pad = "x" * (G.MAX_COMMAND + 1)
     out = run_hook(G, monkeypatch, capsys,
                    {"tool_input": {"command": f"echo {pad}; gh pr comment 2316 -b hi"}})
-    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    d = json.loads(out)["hookSpecificOutput"]
+    # denied by the length rule, unread (the full read may deny too, at the deadline)
+    assert d["permissionDecision"] == "deny" and "longer than 256 KB" in d["permissionDecisionReason"]
     assert run_hook(G, monkeypatch, capsys, {"tool_input": {"command": f"echo {pad}"}}) == ""
 
 
