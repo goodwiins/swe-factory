@@ -130,9 +130,20 @@ VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--tit
                "--add-label", "--remove-label", "--add-reviewer", "--remove-reviewer",
                "--add-assignee", "--remove-assignee", "--add-project", "--remove-project",
                "--template", "-T", "-c", "--comment", "--subject", "--match-head-commit",
-               "-A", "--author-email", "-q", "--jq"}
+               "-A", "--author-email", "-q", "--jq",
+               # gh 2.105: pr/issue comment and edit, issue close (review of #57)
+               "--attach", "--add-blocked-by", "--remove-blocked-by", "--add-blocking",
+               "--remove-blocking", "--add-sub-issue", "--remove-sub-issue", "--parent",
+               "--type", "--duplicate-of", "--reason"}
 # `gh pr review` has boolean -a/-c/-r, so only these take a value there.
 REVIEW_VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file"}
+# The value flags of the subcommands pr_target() reads (gh 2.105): merge's -m
+# (--merge), -r (--rebase), -s and -d take no value, so the PR may follow them.
+TARGET_VALUE_FLAGS = {
+    "merge": {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject",
+              "-A", "--author-email", "--match-head-commit"},
+    "ready": {"-R", "--repo"},
+    "close": {"-R", "--repo", "-c", "--comment"}}
 TEXT_FLAGS = {"-t", "--title", "-b", "--body", "-F", "--body-file"}
 COMMENT_FLAGS = {"-c", "--comment"}
 INLINE_BODY_FLAGS = {"-b", "--body", "-c", "--comment"}
@@ -742,7 +753,7 @@ def merge_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     if why:
         return why
     what = f"gh pr {sub}"
-    sel, why = pr_target(what, rest, cur, piped, MERGE_HINT)
+    sel, why = pr_target(sub, what, rest, cur, piped, MERGE_HINT)
     if why:
         return why
     f = is_factory(sel, prs, branches, repo, cur)
@@ -754,13 +765,13 @@ def merge_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     return head_delete_verdict(what, sel, rest, repo, cur)
 
 
-def pr_target(what: str, rest: list[str], cur: str | None, piped: bool,
+def pr_target(sub: str, what: str, rest: list[str], cur: str | None, piped: bool,
               hint: str) -> tuple[str | None, Reason | None]:
     """(the PR a `gh pr <sub>` call names, else the current branch; why the
     guard cannot read it)."""
     if piped:
         return None, deny(f"{what} under xargs: the PR comes from stdin; name it literally", hint)
-    sel = selector(rest)
+    sel = selector(rest, TARGET_VALUE_FLAGS[sub])
     if sel is None:
         if cur is None:
             return None, deny(f"{what} in a directory the guard cannot read; name the PR", hint)
@@ -782,7 +793,7 @@ def delete_verdict(rest: list[str], cur: str | None, prs, branches, repo: str | 
     head branch. Never a factory branch (rule 5) or a PR the guard cannot
     classify; never a profiled base branch (a release PR's head)."""
     what = "gh pr close --delete-branch"
-    sel, why = pr_target(what, rest, cur, piped, BRANCH_HINT)
+    sel, why = pr_target("close", what, rest, cur, piped, BRANCH_HINT)
     if why:
         return why
     why = factory_reason(what, sel, prs, branches, repo, cur)

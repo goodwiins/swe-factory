@@ -1271,6 +1271,14 @@ def test_key_file_reads_still_denied(g, cmd):
     "{ clientMutationId } }'",
     "python3 -c \"import subprocess; subprocess.run(['gh','pr','merge','2352'])\"",
     "/tmp/g pr merge 2352 --squash",             # gh under another name
+    # merge's -m (--merge) and -r (--rebase) take no value: the PR follows
+    "gh pr merge -m 2352",
+    "gh pr merge -r 2400 --auto",
+    "gh pr merge -m $N",
+    "gh pr merge -s -m -r 2352",
+    "gh pr merge --merge 2352 --admin",
+    "gh pr merge -A me@x.org -m 2352",
+    "gh pr merge -t subject -m 2352",
 ])
 def test_raw_merge_of_factory_pr_denied(g, cmd):
     """Agents never merge: a raw merge of a factory PR, or of a PR the guard
@@ -1556,3 +1564,33 @@ def test_delete_branch_of_other_prs_passes(g, monkeypatch):
                 "gh pr close 2500 -d -R someone/else",                 # develop is not its base
                 "gh pr merge 2500 --squash -R goodwiinz/nous-research-assistant"):
         assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+# --------------------- review of #57: value flags per subcommand (gh 2.105) --
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr merge -m 2500 -d -R goodwiinz/nous-research-assistant",   # -m is --merge: no value
+    "gh pr merge -r 2352 --squash",
+    "gh pr ready -R o/r 2352",
+    "gh pr close -d -R o/r 2352",
+    "gh pr comment --attach a.png 2352 -b x",
+    "gh pr edit --attach a.png 2352 --body x",
+    "gh issue comment --attach a.png 2352 -b x",
+    "gh issue edit --add-blocked-by 2316 2352 --body x",
+    "gh issue edit --parent 2316 2352 -b x",
+    "gh issue edit --type bug 2352 -b x",
+    "gh issue close --duplicate-of 2316 2352 -c x",
+    "gh issue close --reason completed 2352 -c x",
+])
+def test_a_flag_value_is_never_taken_for_the_pr(g, monkeypatch, cmd):
+    """A boolean flag must not swallow the PR number, and a flag that takes a
+    value must: otherwise the guard checks the current branch, or the value,
+    in place of the PR gh acts on. /fix is a non-factory checkout."""
+    monkeypatch.setitem(HEADS, "2500", "develop")
+    assert blocked(cmd, "/fix"), cmd
+
+
+def test_boolean_merge_flags_still_pass_on_other_prs(g):
+    for cmd in ("gh pr merge -m 2316", "gh pr merge -r 2316 --auto", "gh pr merge -s -d 2316"):
+        assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
