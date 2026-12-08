@@ -30,8 +30,10 @@ tampering impossible: see "Limits".
 
 Keys. gate-private/key is 32 random bytes, mode 0600, made by the first hook
 or helper that needs it. gh-guard refuses a Bash command that names it or
-the verify record key (verify-private/.record-key). The builder and verify
-sandboxes never let a run read either.
+the verify record key (verify-private/.record-key). The helper's run
+sandboxes (verify runs, the builder's checked commands) read nothing under
+the home but their own folders, so a run there cannot read either; an
+agent's own Bash call is not sandboxed (see Limits).
 
 Limits. A same-user process can still read the key by a name built at run
 time, or replace it, and sign what it likes; it can also edit the plugin's
