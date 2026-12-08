@@ -78,16 +78,38 @@ Pieces:
   and "the GitHub repo" are `path` and `gh_repo` of `F profile <id>`; text
   that names `develop`, `RAG_system` or NOUS tooling is NOUS's, and every
   other repo follows its profile.
-- **`F` exit codes.** 0 ok. 1 a refusal, CHANGES, WAIT or "none" (each step
-  says what to do). 2 usage, stale or malformed input. 3 another live session
-  holds the job's lease (below). 4 Linear unreachable or failing: stop this
-  pass and never work from a stale copy. 5 another Mac wrote the job first, or
-  GitHub is unreachable (`git remote unreachable ...; run again later`): run
-  the same `F` command again, later if it repeats; never escalate it and never
-  read it as "branch gone" or "never pushed". 6 a helper bug (`factory:
-  INTERNAL ERROR` and a traceback): stop the pass and report the traceback;
-  never retry it, and never read it as a refusal, CHANGES, WAIT or "nothing to
-  do".
+- **`next`.** `evidence`, `ci-refresh`, `checks`, `claimable`, `init`,
+  `active`, `who`, `push`, `reopen` and `gc` end their stdout with one JSON
+  object holding the key `next`: their own JSON answer (its last key), else a
+  last line `NEXT: {"next": "<action>"}`. Act on that action, not on the exit
+  code; the lines before it are unchanged and give the reason. The actions,
+  here only (`F --help` lists them too; each loop says what its flow does):
+
+  | `next` | do |
+  |---|---|
+  | `continue` | done, or nothing here stops you: go on with the next step |
+  | `none` | nothing to do: go on as the flow does when nothing waits |
+  | `merge` | merge the PR now, at the head the output names |
+  | `hold` | leave the PR or job as it is and look again next tick; report a new reason once |
+  | `refresh_ci` | run `F ci-refresh <pr>` for this PR, once |
+  | `rework` | the factory PR needs a fix from the factory: the review loop sends it back (`F reopen <job> --to build`); every other loop holds it |
+  | `escalate` | escalate the job DEFECT with the message (step 7) |
+  | `fix_input` | the command line, or a file it reads (`pr-body.md`, `decision.md`, a note), is wrong: fix it as the message says and run the command again, once |
+  | `retry_now` | run the same command again now, once; a second `retry_now` in a row is reported and the item waits for the next tick |
+  | `retry_next_tick` | GitHub, git or a lock did not answer and nothing changed: run the same command again next tick |
+  | `stop_tick` | stop this pass or tick now (Linear unreachable, or no job may start now): nothing more on any item; the next one starts over |
+  | `report` | stop acting on this item and report the message: it does not clear by itself |
+- **`F` exit codes**, for the other commands, and the fallback when a covered
+  command prints no `next`. 0 ok. 1 a refusal, CHANGES, WAIT or "none" (each
+  step says what to do). 2 usage, stale or malformed input. 3 another live
+  session holds the job's lease (below). 4 Linear unreachable or failing: stop
+  this pass and never work from a stale copy. 5 another Mac wrote the job
+  first, or GitHub is unreachable (`git remote unreachable ...; run again
+  later`): run the same `F` command again, later if it repeats; never escalate
+  it and never read it as "branch gone" or "never pushed". 6 a helper bug
+  (`factory: INTERNAL ERROR` and a traceback; it prints no `next`): stop the
+  pass and report the traceback; never retry it, and never read it as a
+  refusal, CHANGES, WAIT or "nothing to do".
 - **A missing or foreign worktree.** `job <id>: worktree missing on this Mac:
   F reopen / F adopt (home <host>)` (exit 1, from `head`, `diffbase`,
   `lenses`, `verdicts`, `commit`, `preflight`, `push` or `canary`) and
@@ -270,6 +292,11 @@ on "second job" add `--parallel`. Autonomous mode never passes `--parallel`.
 While parallel mode is `on`, `--parallel` has no effect: `init` admits the job
 or prints `INIT: REFUSED <reason>` (exit 1). In a manual run, report that
 line to the user.
+
+`init`'s `next`: `continue` in the printed `job.json` (go on below);
+`stop_tick` on a refusal (an unfinished job, `INIT: REFUSED`), exit 4 or
+exit 5 (start nothing; in a manual run, report or ask as above); `hold`
+(exit 3: the issue already has an unfinished job); `fix_input` (exit 2).
 
 If there is a Linear issue: set it to **In Progress** and comment
 `Factory job <id> started on branch factory/<id>.` Both are required Linear
@@ -862,28 +889,34 @@ or head, or a finding count greater than at the first authorized repair.
    ~/.claude/factory/bin/factory push <id>
    ```
 
-   On `PREFLIGHT: FAIL`: a problem in `pr-body.md` you fix yourself and retry.
-   Anything in the branch (a privacy hit, a secret, a leak, a conflict)
-   escalates: the commit gate should have stopped it, and fixing it means
-   rewriting history, which is the human's call. `gitleaks is not installed`
-   or `gitleaks failed` also escalates. Never bypass the gate. `push` also
-   refuses (`PUSH: REFUSED`) when `decision.md covers head ...` (run the
-   approver on this head once, step 5), and without this round's APPROVE or
-   ESCALATE / KIND: POLICY decision, without the required lenses (`round <N>
-   lacks the required lens(es) ...`) or every lens PASS on the head, on a job
-   on `hold`, and when the PR branch moved since the factory's last push:
-   escalate DEFECT with its message. For the verify lens, "PASS on the
-   head" means `verify_runs.<N>` is a PASS that flipped, or INCONCLUSIVE by
-   design, on this head (`verify review is not PASS on head ...`).
-   `pr-body.md lacks the line: <line>` is your own `pr-body.md`: add that
-   line exactly, on a line of its own, and retry. Exit 4 or 5 from `push`: run `F push`
-   again; when GitHub already holds the approved head it runs the preflight's
-   content checks again (commits, messages, diff, gitleaks, `pr-body.md`;
-   not the branch, uncommitted-changes or merge-tree checks) and, without a
-   second `git push`, records it (`PUSHED <branch> <sha>`). A missing or
-   failing `pr-body.md` there you fix and retry as above; any other
-   `PREFLIGHT: FAIL` there escalates DEFECT: the head is public already, so
-   the owner must see it.
+   Read its last line, `NEXT: {"next": ...}`. Never bypass the gate.
+   - `continue`: pushed (`PUSHED <branch> <sha>`); go on to 3.
+   - `fix_input`: your own input; fix it and run `F push` again, once. That
+     is only a `pr-body.md` problem under `PREFLIGHT: FAIL` (for
+     `pr-body.md lacks the line: <line>`, add that line exactly, on a line
+     of its own), or `PUSH: REFUSED` with `decision.md covers head ...`
+     (run the approver on this head once, step 5).
+   - `escalate`: escalate DEFECT with its message. That is anything in the
+     branch under `PREFLIGHT: FAIL` (a privacy hit, a secret, a leak, a
+     conflict: the commit gate should have stopped it, and fixing it means
+     rewriting history, which is the human's call),
+     `gitleaks is not installed` or `gitleaks failed`, and `PUSH: REFUSED`
+     without this round's APPROVE or ESCALATE / KIND: POLICY decision, without the
+     required lenses (`round <N> lacks the required lens(es) ...`) or every
+     lens PASS on the head, or when the PR branch moved since the factory's
+     last push. For the verify lens, "PASS on the head" means
+     `verify_runs.<N>` is a PASS that flipped, or INCONCLUSIVE by design, on
+     this head (`verify review is not PASS on head ...`).
+   - `retry_now` (exit 4 or 5): run `F push` again; when GitHub already
+     holds the approved head it runs the preflight's content checks again
+     (commits, messages, diff, gitleaks, `pr-body.md`; not the branch,
+     uncommitted-changes or merge-tree checks) and, without a second
+     `git push`, records it (`PUSHED <branch> <sha>`). Its `next` reads as
+     above: `fix_input` for `pr-body.md`, `escalate` for any other
+     `PREFLIGHT: FAIL` there (the head is public already, so the owner must
+     see it).
+   - `report`: a job on `hold` (never clear a hold to get past it) or a
+     malformed call: stop and report the message.
 
 3. Open or update the PR:
    - New PR: `F pr-create <id> --title "<type>: <spec title>"`. `<type>` is
@@ -1195,7 +1228,10 @@ never guess. Never stop to ask the user a question: every choice has a rule
 here or is an escalation.
 
 A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
-   pass `--slot K` when this loop was started with it):
+   pass `--slot K` when this loop was started with it). Its JSON ends with
+   `next`: act on it as on the exit code it stands for below (`continue`
+   exit 0, `hold` exit 3, `none` exit 1, `stop_tick` exit 4); the exit code
+   is the fallback.
    - exit 0 → dispatch the printed job (Dispatch, below), then stop the
      pass. Its own session resumes it (Resuming a job, above) until it
      reaches `pr-open`, `escalated` or `blocked`.
@@ -1216,7 +1252,7 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
      this Mac runs its full number of jobs; wake in 1800 seconds.
    - exit 4 → Linear is down: print `Factory paused: Linear unreachable` and
      wake in 1800 seconds.
-   - exit 6 → helper bug: print `Factory stopped: helper error` with the
+   - exit 6 (no `next`) → helper bug: print `Factory stopped: helper error` with the
      traceback and wake in 1800 seconds. Never retry the command in the same
      pass.
 
@@ -1360,6 +1396,8 @@ A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    manual-only profile (its job's, or its Linear project's). `elsewhere`
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
+   Its `next`: `continue` when `free` or `resume` lists an id, else `none`
+   (the next window; after the last, A8); `stop_tick` (exit 4) as in A1.
 A6. **Linear-side check**, for each `resume` and `free` id in priority order:
    `get_issue` with `includeRelations: true`. For candidates from A3's
    scan, reapply the project exclusion to the current issue and discard any
@@ -1438,7 +1476,11 @@ A7. **Resume or start one job**, the first id that passes:
      issue In Progress,
      comment `Factory job <id> resumed with your answer.`, and dispatch the
      job (Dispatch, step 1); its session continues at
-     the new phase (Resuming a job). On `F reopen` exit 0, run
+     the new phase (Resuming a job). `F reopen` ends with `next`: act on
+     it as on the exit code it stands for below (`continue` exit 0, `report`
+     exit 1, `fix_input` exit 2, `stop_tick` exit 4, `retry_next_tick` exit
+     5); the exit code is the fallback.
+     On `F reopen` exit 0, run
      `F claim <job>` at once, before the issue update and the comment, and
      do both whatever it answered: the job is reopened either way. `F claim`
      exit 0: dispatch as said above. `F claim` exit 1, 2, 3 (another
@@ -1460,7 +1502,10 @@ A7. **Resume or start one job**, the first id that passes:
    - **A `free` id.** Step 1 of `## Steps` (`F init` and the issue update),
      with the issue title plus the full
      description as the request; on `F init` exit 0, dispatch the new job
-     (Dispatch, step 1): its session runs steps 2 to 7 of `## Steps`. Use
+     (Dispatch, step 1): its session runs steps 2 to 7 of `## Steps`.
+     `F init` ends with `next`: act on it as on the exit code it stands for
+     below (`continue` exit 0, `stop_tick` exit 1, 4 or 5, `hold` exit 3).
+     Use
      step 1's heredoc form, with `--autonomous --linear GOO-n` before the `--`
      (and `--repo NAME` only for an issue of another autonomous profile, A3).
      `F init ... --linear GOO-n` exit 1,
@@ -1536,7 +1581,14 @@ a dispatched job session, which is where a job's steps now run):
 - `F waiting`: one line per job that waits on a human, with its question
   (the digest every `/swe-factory next` pass ends with). Read-only.
 - `F who <id>`: the job's lease holder and whether this session may drive
-  it. Read-only; never takes the lease.
+  it, with `next` `continue` (state `free`, `mine` or `stale`) or `hold`
+  (`other` or `remote`). Read-only; never takes the lease.
+- `F checks <pr> [--repo NAME] [--json]`: the PR's checks (`CHECKS: GREEN`,
+  `PENDING`, `FAILED` or `NONE`, the counts and the failing and pending
+  names), judged by `.status` (a status context by `.state`), skipping the
+  run `F ci-refresh` cancelled. `next`: `continue` green, `hold` pending,
+  `rework` failed on a `pr-open` job's PR, `report` failed on any other PR.
+  Read-only.
 - `~/.claude/factory/bin/factory-job-session status [<id>]`: each job's own
   session (agent name `fjob-...`, its state, whether its workspace is still
   there). Read-only. Run `factory-job-session status` to find the session
@@ -1563,4 +1615,5 @@ a dispatched job session, which is where a job's steps now run):
   Use it to answer "are the reviewers any good". `F --repo NAME stats` for
   another repo.
 - `F gc`: what cleanup would remove (dry run); the watchdog runs it with
-  `--apply`. `F --repo NAME gc` for another repo.
+  `--apply`. `F --repo NAME gc` for another repo. Its `next` is `continue`
+  when it would act (or acted), `none` when there is nothing to clean.

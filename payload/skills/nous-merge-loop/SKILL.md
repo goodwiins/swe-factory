@@ -39,12 +39,12 @@ on `F evidence`, never on the title.
 
 **Job ownership.** Before acting on a factory PR at a tick, ask who drives
 its job: `~/.claude/factory/bin/factory --read-only who <job>` (the job id is
-the head branch without `factory/`). When `state` is `other` or `remote`,
-another session holds the job (a rework, a reopen) or it lives on another
+the head branch without `factory/`). When its `next` is `hold` (`state`
+`other` or `remote`), another session holds the job (a rework, a reopen) or it lives on another
 Mac: hold the PR this tick, report `#<n>: job <job> held by <holder.session>
 on <holder.host>` once, and look again next tick. A head that moves while a
-rework is on it would merge the wrong code. `free`, `stale` and `mine` go on
-as below; `who` never takes the lease.
+rework is on it would merge the wrong code. `continue` (`free`, `stale` and
+`mine`) goes on as below; `who` never takes the lease.
 
 Review evidence for these PRs is the factory's own review, checked per PR at
 every tick, never remembered from an earlier tick:
@@ -55,6 +55,15 @@ every tick, never remembered from an earlier tick:
 
 `<profile>` is the PR's profile: the `F profile --list` entry whose
 `gh_repo` you listed it from (`nous` for goodwiins/NOUS-Research-Assistant).
+
+Its last line, `NEXT: {"next": ...}`, names the action (the actions: the
+swe-factory skill's `next` table, or `F --help`); act on it as below, with
+the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
+`EVIDENCE: NONE`, except `refresh_ci` for stale CI: run `F ci-refresh` as
+below. `retry_next_tick` (exit 2 or 5) and `stop_tick` (exit 4) hold the PR
+this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or 1),
+`retry_now` (exit 2: run it again now, once), `stop_tick` (exit 4) or
+`retry_next_tick` (exit 5).
 
 - `EVIDENCE: OK` (exit 0): the factory approver APPROVED, every review lens
   passed on the PR's current head, and Claude Code's review (run by the
@@ -93,12 +102,16 @@ every tick, never remembered from an earlier tick:
   (`/actions/runs/<id>/`) with an id at or below `ci_refresh.run` in
   `F show <job>`. Skip such entries: they are not a failed check, never
   stop the loop and never hold more than this PR. `F evidence` decides.
+  `F --repo <profile> checks <n>` skips them itself: read a factory PR's
+  checks there (step 1). Its `next`: `continue` (green), `hold` (running,
+  or none reported yet), `rework` (failed: hold the PR and report the
+  failing names once; the review loop sends it back).
 
   Never answer stale CI with `update-branch`, a push or a re-run: they move
   the head or test the old merge, and `F ci-refresh` keeps the head.
 - Exit 2 (gh failed), 4 (Linear unreachable) or 5: hold the PR this tick and
   ask again next tick.
-- Exit 6 (`factory: INTERNAL ERROR` and a traceback): a helper bug. Stop the
+- Exit 6 (`factory: INTERNAL ERROR` and a traceback; no `next`): a helper bug. Stop the
   tick, report the traceback, and never read it as "hold" or retry it in the
   same tick.
 
@@ -179,7 +192,10 @@ Classify:
 (`COMPLETED`/`IN_PROGRESS`/`QUEUED`), not `.conclusion` — conclusion is an **empty
 string** while a check is running and naively reads as "not success". Only a
 COMPLETED check with conclusion FAILURE/TIMED_OUT counts as failed; SKIPPED and
-NEUTRAL are fine.
+NEUTRAL are fine. `~/.claude/factory/bin/factory checks N --repo <profile>`
+reads them this way (a status context by `.state`) and prints `CHECKS:
+GREEN|PENDING|FAILED|NONE`, the failing and pending names and `next`; it
+does not know which checks are required.
 
 ### 2. Merge
 
