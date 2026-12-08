@@ -7,8 +7,11 @@
   "base": "main",
   "linear": {
     "team": "GOO",
-    "project": "SWE Factory"
+    "project": "SWE Factory",
+    "project_id": "dbb4d8da-28a9-4d01-9371-d1308ae15f44"
   },
+  "autonomous": false,
+  "sync_host": "mini",
   "ci_workflow": ".github/workflows/plugin.yml",
   "circleci_checks_app_id": 18001,
   "ui_path": null,
@@ -24,6 +27,7 @@
   ],
   "related_tests": {
     "mapping": "lanes",
+    "unit_lane": "plugin",
     "lanes": [
       {
         "name": "plugin",

@@ -8,7 +8,9 @@ export default defineConfig({
   outputDir: `${OUT}/pw`,
   workers: 1, retries: 0, fullyParallel: false, timeout: 60_000,
   expect: { timeout: 10_000 },
-  reporter: [['list'], ['json', { outputFile: `${OUT}/report.json` }]],
+  // The helper's reporter (lib/verify_pw_reporter.mjs) sends the results down
+  // the helper's pipe, never to a file the test could write (GOO-874).
+  reporter: [['list'], [process.env.VERIFY_REPORTER as string]],
   use: { ...devices['Desktop Chrome'], baseURL, colorScheme: 'light',
          deviceScaleFactor: 1, viewport: { width: 1280, height: 800 },
          trace: 'off', video: 'off' },

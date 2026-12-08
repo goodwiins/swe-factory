@@ -6,8 +6,8 @@ Run: cd ~/.claude/factory/tests &&
 Every test builds a throwaway git repository with a linear history whose
 commit k breaks a tiny test (a Python script, or a Node script on the
 frontend side). `uv` and `corepack` are fakes on PATH that record their calls,
-so nothing is downloaded. The repository's own .claude/worktrees receives the
-bisect worktree, exactly as the real repository would.
+so nothing is downloaded. The bisect worktree goes to <factory>/bisect/worktrees,
+outside the repository, exactly as on a real Mac (GOO-875).
 """
 from __future__ import annotations
 
@@ -95,6 +95,8 @@ class Repo:
         self.fac = root / "factory"
         self.fake = root / "fakebin"
         self.fake_log = root / "fake.log"
+        self.wts = self.fac / "bisect" / "worktrees"  # where bisect worktrees go
+        self.in_repo = self.path / ".claude" / "worktrees"  # where earlier versions put them
         self.shas: list[str] = []
         self.path.mkdir(parents=True)
         self.fake.mkdir()
@@ -151,7 +153,8 @@ class Repo:
         """No worktree, bisect state, venv or run folder survives a run."""
         wts = self.git("worktree", "list", "--porcelain")
         assert wts.count("worktree ") == 1, wts
-        assert not list((self.path / ".claude" / "worktrees").glob("bisect-*"))
+        assert not list(self.wts.glob("bisect-*"))
+        assert not list(self.in_repo.glob("bisect-*"))
         assert self.git("for-each-ref", "refs/bisect") == ""
         assert not (self.path / ".git" / "BISECT_LOG").exists()
         assert not list((self.fac / "venvs").glob("bisect-*")) if (self.fac / "venvs").is_dir() \
@@ -331,6 +334,7 @@ def test_backend_pytest_command_form(repo):
                             FAKE_PY=fake_py)
     assert rc == 0, err
     assert out["culprit"] == shas[3] and out["pr"] == 1003
+    assert out["failure_at_bad"] == {"rc": 1, "ids": [ids]}  # read from real pytest output
     rc, out, err = repo.run(shas[0], shas[5],
                             f"python -m pytest -P -q -p no:cacheprovider {ids}",
                             FAKE_PY=fake_py)
@@ -376,14 +380,24 @@ T_PY4 = T_PY.replace('sys.exit(1 if state == "broken" else 0)',
                      'sys.exit(4 if state == "missing" else 1 if state == "broken" else 0)')
 
 
+T_TESTFILE_OLD = "def test_other():\n    pass\n"
+T_TESTFILE_NEW = T_TESTFILE_OLD + "\n\ndef test_x():\n    pass\n"
+
+
 def test_pytest_exit_4_at_good_is_a_new_test(repo):
     """Fix round, minor: pytest exit 4/5 at good means the test id did not
-    exist there; reason "new test since good", not "already failing"."""
-    shas = history(repo, ["missing", "missing", "broken", "broken"], body=T_PY4)
-    rc, out, err = repo.run(shas[0], shas[3], "python t.py")
+    exist there; reason "new test since good", not "already failing".
+    GOO-865: only when that is proven (here: test_x is not in the file at
+    good); see the config-error test below for the unproven case."""
+    shas = history(repo, ["missing", "missing", "broken", "broken"], body=T_PY4,
+                   extra=lambda i: {"tests/test_t.py": T_TESTFILE_OLD} if i == 0 else
+                   {"tests/test_t.py": T_TESTFILE_NEW} if i == 2 else {})
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py tests/test_t.py::test_x")
     assert rc == 1, err
     assert out["reason"].startswith("new test since good: pytest exit 4 at good")
     assert "did not exist at good" in out["reason"]
+    assert out["added_in"]["sha"] == shas[2]
+    assert out["remembered"] is True
     repo.assert_clean()
 
 
@@ -504,7 +518,7 @@ def test_sigterm_stops_the_test_and_cleans_up(repo):
         assert mark.exists(), "the hanging step never started"
         time.sleep(0.3)
         hang_pid = int(mark.read_text().split()[0])
-        wts = list((repo.path / ".claude" / "worktrees").glob("bisect-*"))
+        wts = list(repo.wts.glob("bisect-*"))
         assert len(wts) == 1
         p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=60)
@@ -550,22 +564,26 @@ def test_another_bisect_running_exits_3(repo):
     assert rc == 3 and "another factory-bisect" in err
 
 
-def test_sweeps_only_its_own_leftovers(repo):
+@pytest.mark.parametrize("where", ["outside", "in-repo"])
+def test_sweeps_only_its_own_leftovers(repo, where):
     """Fix round, major: the sweep removes exactly the worktree and venvs of
-    a run-<8 hex> record; any other bisect-* folder survives untouched."""
+    a run-<8 hex> record; any other bisect-* folder survives untouched.
+    GOO-875: "in-repo" is a run of an earlier version, whose worktree is in
+    <repo>/.claude/worktrees: it is still swept."""
     shas = history(repo, broken_from(2, 4))
-    wts = repo.path / ".claude" / "worktrees"
-    wts.mkdir(parents=True)
+    wts = repo.wts if where == "outside" else repo.in_repo
+    for d in (repo.wts, repo.in_repo):
+        d.mkdir(parents=True, exist_ok=True)
     stale = wts / "bisect-dead0001"
     repo.git("worktree", "add", "-q", "--detach", str(stale), shas[1])
     (repo.fac / "venvs" / "bisect-dead0001-1").mkdir(parents=True)
     run_dir = repo.fac / "bisect" / "run-dead0001"
     run_dir.mkdir(parents=True)
     (run_dir / "state.json").write_text(json.dumps(
-        {"created": [str(repo.fac / "venvs" / "bisect-dead0001-1")]}))
+        {"worktree": str(stale), "created": [str(repo.fac / "venvs" / "bisect-dead0001-1")]}))
     # someone else's work: a named worktree with uncommitted changes, an
     # 8-hex one with no run record, and venvs the tool did not record
-    mine = wts / "bisect-kg-fanout-investigation"
+    mine = repo.in_repo / "bisect-kg-fanout-investigation"
     repo.git("worktree", "add", "-q", "-b", "wip/bisect-notes", str(mine), shas[1])
     (mine / "notes.md").write_text("uncommitted\n")
     (mine / "state.txt").write_text("edited\n")
@@ -656,8 +674,9 @@ def history_lines(repo) -> list:
 
 
 def test_history_refuses_a_rerun_unless_forced(repo):
-    """Fix round, major: every result is remembered by bad SHA + test command;
-    the same key again exits 1 "already bisected" without a new run."""
+    """Fix round, major: every result is remembered by good + bad SHA + test
+    command (GOO-865: good is part of the key); the same key again exits 1
+    "already bisected" without a new run."""
     shas = history(repo, broken_from(6, 11))
     rc, out, err = repo.run(shas[0], shas[10], "python t.py")
     assert rc == 0, err
@@ -665,7 +684,7 @@ def test_history_refuses_a_rerun_unless_forced(repo):
     assert len(h) == 1 and h[0]["bad"] == shas[10] and h[0]["test"] == "python t.py"
     assert h[0]["culprit"] == shas[6] and h[0]["exit"] == 0
     calls = len(repo.fake_calls("uv venv"))
-    rc, out, err = repo.run(shas[2], shas[10][:12], "python t.py")  # other good, short bad
+    rc, out, err = repo.run(shas[0][:12], shas[10][:12], "python t.py")  # short SHAs
     assert rc == 1, err
     assert out["reason"].startswith("already bisected") and out["culprit"] is None
     assert out["previous"]["culprit"] == shas[6]
@@ -1180,3 +1199,311 @@ def test_docs_state_the_deadline_and_the_sigkill_gap():
     doc = TOOL.read_text()
     assert "one deadline for the whole run" in doc
     assert "SIGKILL gap" in doc
+
+
+# ========================================================== GOO-865 ====
+
+# ---- (1) a culprit is re-run, with its parent, before it is a result
+
+T_FLAKY = """import os, sys
+n_file = os.environ["BISECT_COUNT"]
+n = int(open(n_file).read()) + 1 if os.path.exists(n_file) else 1
+open(n_file, "w").write(str(n))
+if n == 3:  # one chance failure, at the first bisect step (after both pre-checks)
+    sys.exit(1)
+sys.exit(1 if open("state.txt").read().strip() == "broken" else 0)
+"""
+
+
+def test_a_chance_failure_never_becomes_a_remembered_culprit(repo):
+    """GOO-865 (1): 16 commits, a real regression at 10 and one chance
+    failure at the first bisect step used to print a wrong culprit with
+    remembered true, and every rerun was refused. The culprit and its parent
+    are now re-run: an unstable pair is an attempt, and the next run finds
+    the real culprit."""
+    shas = history(repo, broken_from(10, 16), body=T_FLAKY)
+    count = repo.root / "count"
+    rc, out, err = repo.run(shas[0], shas[15], "python t.py", BISECT_COUNT=count)
+    assert rc == 1, (err, out)
+    assert out["reason"].startswith("culprit not confirmed"), out["reason"]
+    assert out["culprit"] is None and out["remembered"] is False
+    assert out["unconfirmed"]["sha"] in shas[1:10]  # the commit the chance failure blamed
+    assert "good" in out["confirm"]["culprit"]
+    assert history_lines(repo)[-1]["kind"] == "attempt"
+    rc, out, err = repo.run(shas[0], shas[15], "python t.py", BISECT_COUNT=count)
+    assert rc == 0, err
+    assert out["culprit"] == shas[10] and out["remembered"] is True
+    assert out["previous_attempts"] == 1
+    assert out["confirm"] == {"runs": 3, "culprit": ["bad"] * 3, "parent": ["good"] * 3}
+    repo.assert_clean()
+
+
+T_FLAKY_PARENT = T_PY.replace(
+    'sys.exit(1 if state == "broken" else 0)',
+    'if state == "flaky":\n'
+    '    f = os.environ["BISECT_COUNT"]\n'
+    '    n = int(open(f).read()) + 1 if os.path.exists(f) else 1\n'
+    '    open(f, "w").write(str(n))\n'
+    '    sys.exit(1 if n % 2 == 0 else 0)  # passes the first time, fails the second\n'
+    'sys.exit(1 if state == "broken" else 0)')
+
+
+def test_a_flaky_parent_leaves_the_culprit_unconfirmed(repo):
+    states = broken_from(6, 11)
+    states[5] = "flaky"
+    shas = history(repo, states, body=T_FLAKY_PARENT)
+    rc, out, err = repo.run(shas[0], shas[10], "python t.py",
+                            BISECT_COUNT=repo.root / "count")
+    assert rc == 1, (err, out)
+    assert out["reason"].startswith("culprit not confirmed")
+    assert out["unconfirmed"]["sha"] == shas[6]
+    assert out["confirm"]["culprit"] == ["bad"] * 3 and "bad" in out["confirm"]["parent"]
+    assert out["remembered"] is False
+    repo.assert_clean()
+
+
+def test_confirm_runs_option():
+    a = B.parse_args(["abc1", "def2", "--test", "x", "--side", "backend"])
+    assert a["confirm_runs"] == 3
+    a = B.parse_args(["abc1", "def2", "--test", "x", "--side", "backend", "--confirm-runs", "5"])
+    assert a["confirm_runs"] == 5
+    with pytest.raises(B.Fail) as e:
+        B.parse_args(["abc1", "def2", "--test", "x", "--side", "backend", "--confirm-runs=0"])
+    assert e.value.code == 2
+
+
+# ---- (2) only the failure seen at bad is bad; anything else is a skip
+
+T_PY2 = T_PY.replace('sys.exit(1 if state == "broken" else 0)',
+                     'sys.exit(2 if state == "collect" else 1 if state == "broken" else 0)')
+
+
+def test_collection_error_in_range_is_skipped_not_bad(repo):
+    """GOO-865 (2): commits with an unrelated collection error (pytest exit
+    2), fixed later, used to read as bad: a wrong culprit."""
+    states = broken_from(9, 12)
+    for i in (4, 5, 6, 7):
+        states[i] = "collect"
+    shas = history(repo, states, body=T_PY2)
+    rc, out, err = repo.run(shas[0], shas[11], "python t.py")
+    assert rc == 0, err
+    assert out["culprit"] == shas[9]
+    assert out["skipped"] >= 1
+    assert set(out["skipped_shas"]) <= {shas[i] for i in (4, 5, 6, 7)}
+    repo.assert_clean()
+
+
+def test_collection_error_at_bad_is_not_the_failure(repo):
+    shas = history(repo, ["ok", "ok", "collect", "collect"], body=T_PY2)
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py")
+    assert rc == 1, err
+    assert out["reason"] == ("not reproducible at bad: the test did not run "
+                             "(pytest exit 2: interrupted, e.g. collection errors)")
+    assert out["remembered"] is False and out["culprit"] is None
+    repo.assert_clean()
+
+
+T_IDS = """import sys
+state = open("state.txt").read().strip()
+if state == "broken":
+    print("FAILED tests/test_a.py::test_main - AssertionError: x")
+    sys.exit(1)
+if state == "other":
+    print("FAILED tests/test_b.py::test_unrelated - ImportError: y")
+    sys.exit(1)
+sys.exit(0)
+"""
+
+
+def test_a_different_failure_than_at_bad_is_skipped(repo):
+    """GOO-865 (2): a step that fails other tests than bad did (an unrelated
+    breakage, fixed later) is a skip, not bad."""
+    states = broken_from(9, 12)
+    for i in (4, 5, 6, 7):
+        states[i] = "other"
+    shas = history(repo, states, body=T_IDS)
+    rc, out, err = repo.run(shas[0], shas[11], "python t.py")
+    assert rc == 0, err
+    assert out["culprit"] == shas[9]
+    assert out["failure_at_bad"] == {"rc": 1, "ids": ["tests/test_a.py::test_main"]}
+    assert out["skipped"] >= 1
+    assert set(out["skipped_shas"]) <= {shas[i] for i in (4, 5, 6, 7)}
+    assert "a different failure than at bad" in Path(out["log"]).read_text()
+    repo.assert_clean()
+
+
+def test_verdicts_and_failure_matching():
+    assert B.test_verdict("backend", 0) == "good"
+    assert B.test_verdict("backend", 1) == "bad"
+    for rc in (2, 3, 4, 5, 126, 127, 137, -9, None):
+        assert B.test_verdict("backend", rc) == "skip", rc
+    assert B.test_verdict("frontend", 4) == "bad" and B.test_verdict("frontend", 2) == "bad"
+    for rc in (126, 139, -15, None):
+        assert B.test_verdict("frontend", rc) == "skip", rc
+    assert B.same_failure({"rc": 1, "ids": ["a", "b"]}, {"rc": 1, "ids": ["b", "c"]})
+    assert not B.same_failure({"rc": 1, "ids": ["a"]}, {"rc": 1, "ids": ["c"]})
+    assert not B.same_failure({"rc": 1, "ids": ["a"]}, {"rc": 1, "ids": []})
+    assert B.same_failure({"rc": 1, "ids": []}, {"rc": 1, "ids": []})
+    assert not B.same_failure({"rc": 1, "ids": []}, {"rc": 7, "ids": []})
+
+
+def test_failure_ids_reads_pytest_and_vitest_lines(tmp_path):
+    log = tmp_path / "log"
+    log.write_text("old output\nFAILED before/the_offset.py::t - x\n")
+    offset = log.stat().st_size
+    with open(log, "a") as f:
+        f.write("$ python -m pytest\n# a note\n"
+                "FAILED backend/tests/test_a.py::test_x[a b] - AssertionError: no\n"
+                "ERROR backend/tests/test_b.py - ImportError: nope\n"
+                "ERROR: not found: backend/tests/test_c.py::t\n"
+                " FAIL  src/a.test.tsx > suite > renders\n"
+                "\x1b[31m FAIL \x1b[39m src/b.spec.ts > other\n")
+    assert B.failure_ids(str(log), offset) == [
+        "backend/tests/test_a.py::test_x[a b]", "backend/tests/test_b.py",
+        "src/a.test.tsx > suite > renders", "src/b.spec.ts > other"]
+
+
+# ---- (3) good is part of the history key; exit 4 at good needs a proof
+
+def test_history_key_includes_good(repo):
+    """GOO-865 (3): a first run with a wrong good (already failing there)
+    used to block the retry with the right good for good."""
+    shas = history(repo, broken_from(6, 11))
+    rc, out, _ = repo.run(shas[7], shas[10], "python t.py")
+    assert rc == 1 and out["reason"] == "already failing at good: the test fails"
+    assert out["remembered"] is True
+    rc, out, err = repo.run(shas[0], shas[10], "python t.py")
+    assert rc == 0, err
+    assert out["culprit"] == shas[6] and out["previous_attempts"] == 0
+    rc, out, _ = repo.run(shas[7], shas[10], "python t.py")  # the first key again
+    assert rc == 1 and out["reason"].startswith("already bisected")
+    assert out["previous"]["reason"] == "already failing at good: the test fails"
+    repo.assert_clean()
+
+
+def test_pytest_exit_4_at_good_with_the_test_present_is_a_config_error(repo):
+    """GOO-865 (3): exit 4 at good used to be read as "new test since good"
+    (and remembered) even when the test existed there."""
+    shas = history(repo, ["missing", "missing", "broken", "broken"], body=T_PY4,
+                   extra=lambda i: {"tests/test_t.py": T_TESTFILE_NEW} if i == 0 else {})
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py tests/test_t.py::test_x")
+    assert rc == 1, err
+    assert out["reason"].startswith("config error at good: pytest exit 4 at good"), out["reason"]
+    assert out["remembered"] is False and "added_in" not in out
+    assert history_lines(repo)[-1]["kind"] == "attempt"
+    # a command that names no test file proves nothing either
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py")
+    assert rc == 1 and out["reason"].startswith("config error at good"), err
+    repo.assert_clean()
+
+
+# ---- (4) the caller's Python, pytest and Node settings stay out
+
+T_ENV = """import os, sys
+leak = [k for k in ("PYTHONPATH", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "NODE_PATH")
+        if k in os.environ]
+if leak:
+    print("leaked: " + " ".join(leak))
+    sys.exit(7)
+sys.exit(1 if open("state.txt").read().strip() == "broken" else 0)
+"""
+
+
+def test_caller_python_and_pytest_env_never_reach_the_test(repo):
+    shas = history(repo, broken_from(3, 6), body=T_ENV)
+    empty = repo.root / "empty"
+    empty.mkdir()
+    rc, out, err = repo.run(shas[0], shas[5], "python t.py", PYTHONPATH=empty,
+                            PYTEST_ADDOPTS="-x", PYTEST_PLUGINS="nope", NODE_PATH=empty)
+    assert rc == 0, (err, out)
+    assert out["culprit"] == shas[3]
+    assert "leaked" not in Path(out["log"]).read_text()
+    repo.assert_clean()
+
+
+# ========================================================== GOO-875 ====
+# Bisect worktrees live outside every checkout: Node and Vite look for
+# packages in every folder above a file, so a worktree inside the repo could
+# load the main checkout's node_modules instead of the commit's own.
+
+T_CWD = """import os, sys
+open(os.environ["BISECT_MARK"], "a").write(os.getcwd() + "\\n")
+sys.exit(1 if open("state.txt").read().strip() == "broken" else 0)
+"""
+
+
+def test_worktrees_live_outside_the_repo(repo):
+    shas = history(repo, broken_from(4, 9), body=T_CWD)
+    mark = repo.root / "cwd.txt"
+    rc, out, err = repo.run(shas[0], shas[8], "python t.py", BISECT_MARK=mark)
+    assert rc == 0, err
+    assert out["culprit"] == shas[4]
+    cwds = {Path(x).resolve() for x in mark.read_text().split()}
+    assert len(cwds) == 1  # one worktree for the whole run
+    wt = cwds.pop()
+    assert wt.parent == repo.wts.resolve() and re.fullmatch(r"bisect-[0-9a-f]{8}", wt.name)
+    assert repo.path.resolve() not in wt.parents
+    assert not repo.in_repo.exists()  # nothing made in the repo's .claude/worktrees
+    repo.assert_clean()
+
+
+T_LEAK = """const fs = require("fs");
+try {
+  require.resolve("bisect-leak-probe");
+  console.log("LEAKED: a node_modules above the worktree");
+  process.exit(9);
+} catch (e) {}
+const state = fs.readFileSync("state.txt", "utf8").trim();
+process.exit(state === "broken" ? 1 : 0);
+"""
+
+
+def test_frontend_never_loads_the_main_checkouts_node_modules(repo):
+    """The issue itself: a package in the main checkout's node_modules (and
+    in none of the commits) must not be found by the test."""
+    if not shutil.which("node", path=repo.env()["PATH"]):
+        pytest.skip("node not installed")
+    shas = history(repo, broken_from(3, 7), "t.js", T_LEAK,
+                   extra=lambda i: {"pnpm-lock.yaml": "lockfileVersion: '9.0'\n"} if i == 0 else {})
+    probe = repo.path / "node_modules" / "bisect-leak-probe"
+    probe.mkdir(parents=True)
+    (probe / "index.js").write_text("module.exports = 1;\n")
+    rc, out, err = repo.run(shas[0], shas[6], "node t.js", "frontend")
+    assert rc == 0, (err, out and out.get("reason"))
+    assert out["culprit"] == shas[3]
+    assert "LEAKED" not in Path(out["log"]).read_text()
+    repo.assert_clean()
+
+
+@pytest.mark.parametrize("where", ["worktrees", "factory", "above"])
+def test_refuses_when_node_modules_is_above_the_worktrees(repo, where):
+    """The guarantee is checked, not assumed: a node_modules in the worktrees
+    folder or any folder above it stops the run before anything is built."""
+    shas = history(repo, broken_from(2, 4))
+    base = {"worktrees": repo.wts, "factory": repo.fac, "above": repo.root}[where]
+    (base / "node_modules").mkdir(parents=True)
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py")
+    assert rc == 1, err
+    assert out["culprit"] is None and out["remembered"] is False
+    assert out["reason"].startswith("node_modules above the bisect worktrees: ")
+    assert str(base / "node_modules") in out["reason"]
+    assert not (repo.fac / "bisect-history.jsonl").exists()  # a machine outcome: not stored
+    assert repo.fake_calls("uv") == []  # nothing built
+    assert not list(repo.wts.glob("bisect-*"))
+    repo.assert_clean()
+
+
+def test_node_modules_above_follows_the_real_path(tmp_path):
+    """Node resolves a file's real path before it looks upward."""
+    real = tmp_path / "real"
+    (real / "node_modules").mkdir(parents=True)
+    (real / "deep").mkdir()
+    (tmp_path / "home").mkdir()
+    link = tmp_path / "home" / "factory"
+    link.symlink_to(real / "deep")
+    found = B.node_modules_above(link / "bisect" / "worktrees")
+    assert [p.resolve() for p in found] == [(real / "node_modules").resolve()]
+    assert B.node_modules_above(tmp_path / "home" / "bisect" / "worktrees") == []
+    (tmp_path / "home" / "node_modules").mkdir()
+    assert B.node_modules_above(tmp_path / "home" / "bisect" / "worktrees") \
+        == [tmp_path / "home" / "node_modules"]

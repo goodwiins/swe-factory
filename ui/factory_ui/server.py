@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, links, paths, sources
-from .readers import budget, health, jobs, parallel, profiles, verifier
+from .readers import budget, constants, failures, health, jobs, parallel, profiles, verifier
 from .runner import Checks, Runner
 
 PKG_DIR = Path(__file__).resolve().parent
@@ -162,8 +162,28 @@ class App:
             res = got.get(_slug(r) or "")
             data = res.get("data") if res and res.get("status") == "answer" else None
             if isinstance(data, dict):
-                r["checks"] = data.get(str(r["pr"]), {"state": "unavailable"})
+                c = data.get(str(r["pr"]), {"state": "unavailable"})
+                # A copy of the summary and of each check: add_failures writes
+                # `failure` on the checks, and the cached answer stays as GitHub gave it.
+                r["checks"] = {**c, "checks": [dict(x) for x in c.get("checks", [])]} if "checks" in c else c
+        self.add_failures(want)
         return {s: _command(res) for s, res in got.items()}
+
+    def add_failures(self, rows: list[dict[str, Any]]) -> None:
+        """Put `failure` (why it failed) on each failing Actions check of
+        `rows`, from Checks.failures. Other checks get none."""
+        by_slug: dict[str, list[tuple[dict[str, Any], str]]] = {}
+        for r in rows:
+            slug = _slug(r)
+            for x in (r.get("checks") or {}).get("checks", []):
+                job = failures.job_of(x.get("url"), slug) if x.get("state") == "fail" else None
+                if slug and job:
+                    by_slug.setdefault(slug, []).append((x, job))
+        for slug, items in by_slug.items():
+            got = self.checks.failures.get(slug, [job for _, job in items])
+            for x, job in items:
+                if job in got:
+                    x["failure"] = got[job]
 
     def verifier(self) -> dict[str, Any]:
         mode, since = verifier.verify_mode(self.root)
@@ -188,28 +208,42 @@ class App:
         # The helper's diagnostics can name the usage file: scrub them like
         # the answer.
         command["stderr"] = budget.scrub(command["stderr"], res.get("session"))
+        # The windows, their default limits and the reading ages are the
+        # helper's (GOO-886); without them the page says why.
+        const_res = self.runner.get("constants")
+        rules = constants.from_result(const_res)
+        limits = rules["budget_limits"]
+        readings = budget.recent_readings(self.root, time.time(), rules)
         return {
             "command": command,
-            "answer": budget.answer(res.get("data"), res.get("session")),
+            "answer": budget.answer(res.get("data"), res.get("session"), limits),
             "session": budget.short(res["session"]) if res.get("session") else None,
-            "limits": dict(config.LIMITS),
-            "readings": budget.recent_readings(self.root, time.time()),
+            "limits": limits,
+            "usage_trust_s": rules["usage_trust_s"],
+            "readings": readings,
+            "constants_error": None if limits and readings is not None else _constants_note(const_res),
         }
 
     def health(self, refresh: bool) -> dict[str, Any]:
         res = self.runner.get("doctor", refresh)
         data = res.get("data")
+        command = _command(res)
         return {
-            "command": _command(res),
+            "command": command,
             "doctor": health.doctor(data),
-            "problems": health.problems(data),
+            "problems": health.problems(data, command),
         }
+
+
+def _constants_note(res: dict[str, Any]) -> str:
+    """Why the Budget view shows no limits or readings."""
+    return "F --read-only constants: " + constants.failure(res)
 
 
 def _command(res: dict[str, Any]) -> dict[str, Any]:
     return {
         k: res.get(k)
-        for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at")
+        for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at", "running")
     }
 
 
@@ -241,8 +275,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, body: bool) -> None:
         port = self.server.server_address[1]
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        host = self.headers.get("Host")
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             self._send(403, {"error": "forbidden host"}, body=body)
+            return
+        # Any page in the owner's browser can send a GET here (a link, an
+        # img, a fetch), and a GET can start the helper or gh. The browser
+        # names where a request comes from: refuse every other site.
+        site = self.headers.get("Sec-Fetch-Site")
+        origin = self.headers.get("Origin")
+        if (site is not None and site not in ("same-origin", "none")) or (
+            origin is not None and origin != f"http://{host}"
+        ):
+            self._send(403, {"error": "cross-site request refused: open the UI from the address bar"}, body=body)
             return
         path, _, query = self.path.partition("?")
         try:

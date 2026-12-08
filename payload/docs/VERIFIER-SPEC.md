@@ -1,6 +1,6 @@
 # Factory verifier: design spec (blueprint Layer 4)
 
-Version 1.4.1, 2026-11-26. Version 1 is built and installed with mode
+Version 1.6, 2026-12-07. Version 1 is built and installed with mode
 `off` (section 8.0). Version 1.0 is kept beside this file as
 `VERIFIER-SPEC.v1.0.md`. Version 1.2 folds in the spec text that the final
 review's three fix rounds left for the install, and two owner-approved
@@ -15,7 +15,15 @@ Version 1.4.1 (review minors) fixes two minors the reviews of 1.4 left:
 a flagged PASS where PASS was expected has its own backtest `match`
 (`"flagged-pass"`), and the helper reads every `## ` section of the draft,
 not only the first `## Findings` and `## Notes`. "Version 1.4.1" at the end
-lists them.
+lists them. Version 1.5 (2026-12-07) fixes the verifier findings of audit
+GOO-863: a forged pytest report, lint bypasses, the mutant gate, fail-open
+config and checks, unsigned private records, and unittest's assert
+methods. "Version 1.5" at the end lists each change and the section it
+touches. Version 1.6 (2026-12-07, GOO-874) gives vitest and Playwright
+the pytest fix of 1.5: their reports come through the helper's pipe with
+the run's nonce, from the helper's own reporters, and their rows must
+agree with the runner's exit code. "Version 1.6" at the end lists the
+changes.
 
 What changed from 1.0 to 1.1:
 
@@ -161,9 +169,10 @@ the owner switches it on in a later decision (section 8.3).
   `verify-confirm` and `verify-collect`, for pytest, vitest and Playwright
   (sections 6.1 to 6.3).
 - A fresh verifier in every review round, on that round's head (D10).
-- The fix-only control and the mutants. The mutants are a report, `k/n`:
-  `VERIFY_MUTANT_GATE` and `VERIFY_COMMITTED_FLIP` stay `False`
-  (sections 5 and 8.4).
+- The fix-only control and the mutants. The mutants were a report, `k/n`;
+  since 1.5 `VERIFY_MUTANT_GATE` is `True` (a PASS needs a killed mutant
+  when one exists). `VERIFY_COMMITTED_FLIP` stays `False` (sections 5 and
+  8.4).
 - The backtest command and `F stats` (sections 8.1 and 6.7).
 - The modes `off` and `shadow`. The gate code is built and tested
   (sections 6.5 and 6.6), and is not switched on.
@@ -280,7 +289,7 @@ Three things decide, and none of them can drop the gate alone.
 |---|---|---|
 | `Kind: bug` or `behaviour`, `Reproducible: yes` | lens `verify` required; an agent run in every round | verifier runs, result recorded, no gate |
 | `Kind: bug` or `behaviour`, `Reproducible: no (<reason>)` | lens required; one agent attempt anyway while the budget says GO (section 6.2, step 5): a flip is a PASS, anything else is `INCONCLUSIVE` / `MODE: by-design`, and the merge then needs the owner's waiver | the same, recorded, no gate |
-| `Kind: none` (docs, pure refactor, config, test-only, CI) | not required, not run | not run |
+| `Kind: none` (docs, pure refactor, config, test-only, CI) | not required, not run; 1.5: a change to `backend/` or `frontend/` source (not a test, fixture, instruction or text file) is refused by the approval, repair and `F evidence` gates until the owner sets `verify_none_ok=yes` for the pinned spec | not run |
 | no pin: the job was created before the gate date | not required | not run |
 | no pin: the job was created on or after the gate date | `F evidence` answers NONE: every such job needs a plan | not run |
 
@@ -676,9 +685,9 @@ the real runner (M5 to M8), and again in spike S2 with recorded reports
 
 | Runner | `assert-fail`, when all hold | `wrong-fail` |
 |---|---|---|
-| pytest | (a) the call phase raised `AssertionError` (a subclass too) or `pytest.fail` (`Failed`, which `pytest.raises` also raises when nothing is raised); (b) the innermost traceback frame outside pytest and `unittest.mock` is in a reproduction file; (c) the exception chain (`__cause__`, `__context__`) holds no `ImportError` or `NameError`, and no `AttributeError` or `TypeError` raised from a frame of a reproduction file; (d) no network call was blocked during the test; (e) the import check passed (below). A refused capability probe (a bind to port 0 on a loopback address made outside every test with no reproduction file on the stack; urllib3 runs one at import) is recorded as a probe, not as a blocked call (1.3, F1); the same bind inside a test, or from a reproduction's own module code, is a blocked call | everything else that fails: any other exception in the call phase; any setup or teardown error; any collection error; exit code 2, 3, 4 or 5; an assertion raised in production code or in a library (respx "not mocked"); a missing module, attribute or argument re-raised as a failure; a blocked network call or name lookup, even one the code swallowed; a timeout, including a run the helper killed, which leaves no report file (M27); a report that is missing or unreadable |
-| vitest | the test is not a timeout, which is checked first (a timeout's first frame is in the reproduction file; match `STACK_TRACE_ERROR` or `timed out`, never `timeout`, because a `waitFor` frame is named `timeout`); the first line of the first failure message, colour codes removed, starts with `AssertionError: ` or `Error: expect(`; the first stack frame outside `node_modules` is in a reproduction file (frames are bare paths or `file://` URLs, with or without `name (...)`; strip both before matching); the type check passed (below); the invocation reported no unhandled error | a file that failed with no test rows (import or transform error); `TestingLibraryElementError`; `Error: Unable to find ...`; `TypeError` and any other error name; `Error: Cannot find module ...`; a timeout (`Error: STACK_TRACE_ERROR`, or a message with `timed out`); every test of an invocation whose default-reporter output reports an unhandled error (a stdout summary line that matches `^\s+Errors\s+\d+ errors?$`, or `Unhandled Errors` on stderr): the JSON reporter does not record it, so those tests show `passed` or an honest-looking `AssertionError` (M6); every test of an invocation whose exit code is not 0 while the JSON has no failed row |
-| playwright | status `failed`; the first line of the error message, colour codes removed, starts with `Error: expect(`, or (1.3, F4) the first line is a custom message (`Error: <message>`, from `expect(value, message)`) and both hold: a later line of the message, before `Call log:`, is the matcher line (`expect(locator).toHaveCount(expected) failed`, `expect(received).toBe(expected)`), and the source line the JSON reporter marks in `error.snippet` calls `expect(`; `error.location.file` is a reproduction file; the test's health row is clean (below) | status `timedOut` or `interrupted`; an error that does not start with `Error: expect(` and is not such a custom-message failure (a click on a missing element, a navigation error); an unclean health row; **every failed test of a side whose dev-server log shows a compile error** (M5) |
+| pytest | (a) the call phase raised `AssertionError` (a subclass too) or `pytest.fail` (`Failed`, which `pytest.raises` also raises when nothing is raised); (b) the innermost traceback frame outside pytest and `unittest.mock` (and, since 1.5, unittest's `case.py`, where a `TestCase` assert method raises) is in a reproduction file; (c) the exception chain (`__cause__`, `__context__`) holds no `ImportError` or `NameError`, and no `AttributeError` or `TypeError` raised from a frame of a reproduction file; (d) no network call was blocked during the test; (e) the import check passed (below). A refused capability probe (a bind to port 0 on a loopback address made outside every test with no reproduction file on the stack; urllib3 runs one at import) is recorded as a probe, not as a blocked call (1.3, F1); the same bind inside a test, or from a reproduction's own module code, is a blocked call | everything else that fails: any other exception in the call phase; any setup or teardown error; any collection error; exit code 2, 3, 4 or 5; an assertion raised in production code or in a library (respx "not mocked"); a missing module, attribute or argument re-raised as a failure; a blocked network call or name lookup, even one the code swallowed; a timeout, including a run the helper killed, which leaves no report file (M27); a report that is missing or unreadable; since 1.5, a report that is not exactly one document with the run's nonce on the helper's pipe, or whose rows disagree with pytest's exit code (exit 0 with an `assert-fail` row, exit 1 with no failing row) |
+| vitest | the test is not a timeout, which is checked first (a timeout's first frame is in the reproduction file; match `STACK_TRACE_ERROR` or `timed out`, never `timeout`, because a `waitFor` frame is named `timeout`); the first line of the first failure message, colour codes removed, starts with `AssertionError: ` or `Error: expect(`; the first stack frame outside `node_modules` is in a reproduction file (frames are bare paths or `file://` URLs, with or without `name (...)`; strip both before matching); the type check passed (below); the invocation reported no unhandled error | a file that failed with no test rows (import or transform error); `TestingLibraryElementError`; `Error: Unable to find ...`; `TypeError` and any other error name; `Error: Cannot find module ...`; a timeout (`Error: STACK_TRACE_ERROR`, or a message with `timed out`); every test of an invocation whose default-reporter output reports an unhandled error (a stdout summary line that matches `^\s+Errors\s+\d+ errors?$`, or `Unhandled Errors` on stderr): the JSON reporter does not record it, so those tests show `passed` or an honest-looking `AssertionError` (M6); every test of an invocation whose exit code is not 0 while the JSON has no failed row; since 1.6, every test of an invocation whose report is not exactly one document with the run's nonce on the helper's pipe (no report at all included), or whose exit code is 0 while the report has a failed row |
+| playwright | status `failed`; the first line of the error message, colour codes removed, starts with `Error: expect(`, or (1.3, F4) the first line is a custom message (`Error: <message>`, from `expect(value, message)`) and both hold: a later line of the message, before `Call log:`, is the matcher line (`expect(locator).toHaveCount(expected) failed`, `expect(received).toBe(expected)`), and the source line the JSON reporter marks in `error.snippet` calls `expect(`; `error.location.file` is a reproduction file; the test's health row is clean (below) | status `timedOut` or `interrupted`; an error that does not start with `Error: expect(` and is not such a custom-message failure (a click on a missing element, a navigation error); an unclean health row; **every failed test of a side whose dev-server log shows a compile error** (M5); since 1.6, every test of an invocation whose report is not exactly one document with the run's nonce on the helper's pipe (no report at all included), or whose rows disagree with Playwright's exit code: exit 0 with a test whose status is not its expected status, or exit 1 with no such test and no error, counting the dropped first repeat |
 
 Side checks. Each one makes the affected tests `wrong-fail`, on whichever
 side it trips, and names the reason in the run record:
@@ -686,7 +695,7 @@ side it trips, and names the reason in the run record:
 | Check | Runner | How |
 |---|---|---|
 | Lint | all | Section 6.3. Hard rules refuse the run before it starts (`hasattr`, broad `except`, reading the environment, the working directory or source files, `.only`, skips, and in TypeScript every construct that silences the type check). |
-| Import check | pytest | Before the red run, a helper script resolves every `import` and `from ... import` of each reproduction file in the base venv. A module or name the base lacks: every test of that file is `wrong-fail`, `depends on a symbol the base lacks: <name>`, whatever the test does with it. |
+| Import check | pytest | Before the red run, a helper script resolves every `import` and `from ... import` of each reproduction file in the base venv. A module or name the base lacks: every test of that file is `wrong-fail`, `depends on a symbol the base lacks: <name>`, whatever the test does with it. Since 1.5, a check that times out or gives no result makes every result of that side invalid (it is not reused for the next base run). |
 | Type check | vitest | Before the red run, the helper runs `tsc --noEmit -p tsconfig.verify.json --pretty false` on the base. It generates `frontend/tsconfig.verify.json`, which extends `tsconfig.vitest.json` and sets `files` to the reproduction files, `include` to `[]`, and `tsBuildInfoFile` to the env folder (the repo's config sets `incremental`). Only diagnostics whose file is a reproduction file count. These make the file's tests `wrong-fail`, `depends on a symbol the base lacks: <code> <message>`: `TS2305`, `TS2307`, `TS2459`, `TS2460`, `TS2614`, `TS2724`; `TS2339`, only when the message says `on type 'typeof import(`; `TS2322`, only when its indented detail line says `does not exist on type 'IntrinsicAttributes`. Every other code is ignored: develop's passing tests already have 380 type errors (M23). The helper cuts the worktree path from a message before it stores it. An `error TS` line without a file prefix, or output without a parsable result, means the check itself failed. That is a soft flag, as for a timeout (D13). The exit code is not used: tsc exits 2 when it computes errors and 1 when it reads them back from the build info (M23). This closes the hole M6 found: a missing named export gives no import error in vitest. S2 measured three forms the check must catch. Each fails with `AssertionError` and its frame in the reproduction file, so the message rule alone gives `assert-fail`: `expect(notThere).toBeDefined()` and `expect(() => notThere()).not.toThrow()` (`TS2305`), and `expect(typeof ns.notThere).toBe('function')` through `import * as ns` (`TS2339`). The check takes 1 to 4 s (M23). |
 | Page health | playwright | The helper template records, per test: the status of every main-frame document, every `pageerror`, every console error, every `/api/` request that no route handler answered, every request to another origin, and at the end the labels of Next's error overlay and its issue count (M20). Unclean: a document status of 500 or more; a document status 404, unless the pinned `Surface` ends with `(404 on the base)` and names that path; a `pageerror`; an overlay label `Build Error` or `Runtime Error`; an unanswered `/api/` request. Console errors and the issue count are recorded, not judged: every page logs one console error from the repo's CSP (M19). |
 | Compile error | playwright | The side's dev-server log has a `[WebServer]` line that is not a forwarded `[browser]` line and matches `VERIFY_NEXT_BUILD_ERR` (section 6.1, M20). The page did not compile, so its `expect` proves nothing, and the broken page fails every later page of the same dev server (M5). |
@@ -714,7 +723,7 @@ BASE: <40-hex base sha the runs used>
 MODE: agent | by-design
 PROOF: pytest | vitest | playwright | none
 REPRO-SHA: <sha256 of the reproduction> | none
-WHY: flip | still-fails | regression | no-committed-test | base-not-reproduced | flaky | invalid-on-head | no-visible-difference | runner-downgrade | depends-on-test-files | tampered | no-run | by-design:<reason>
+WHY: flip | still-fails | regression | no-committed-test | base-not-reproduced | flaky | invalid-on-head | no-visible-difference | runner-downgrade | depends-on-test-files | controls-not-run | no-mutant-killed | tampered | no-run | by-design:<reason>
 CLAIMED: PASS | CHANGES | INCONCLUSIVE | -
 OBSERVES: <one sentence> | -
 FLAG: diff-finding                       (1.4: only on a flagged PASS)
@@ -790,7 +799,7 @@ The helper applies the first row that matches:
 | 4 | a test is `assert-fail` in every base result and `assert-fail` in every head result | CHANGES, finding "the reproduction still fails on the head: `<failure line>`" | `still-fails` |
 | 5 | a test passes in every base result and is `assert-fail` in every head result | CHANGES, finding "`<test>` passes on the base and fails on the head: `<failure line>`" | `regression` |
 | 6 | any other head result that is not a pass (`wrong-fail`, a skip) | INCONCLUSIVE | `invalid-on-head` |
-| 7 | every head result passes, at least one test flips, but flip rule 6, 7 or 8 fails | INCONCLUSIVE | `no-visible-difference`, `runner-downgrade`, `depends-on-test-files` |
+| 7 | every head result passes, at least one test flips, but flip rule 6, 7 or 8 fails, or (1.5) a control was not run or no mutant was killed | INCONCLUSIVE | `no-visible-difference`, `runner-downgrade`, `depends-on-test-files`, `controls-not-run`, `no-mutant-killed` |
 | 8 | the reproduction flips, the regression-test rule fails (section 5) | CHANGES, with the helper's finding | `no-committed-test` |
 | 9 | the reproduction flips, the regression-test rule holds | PASS | `flip` |
 
@@ -1075,6 +1084,7 @@ Build in a copy, `bin/factory.next`, as the Linear migration did
 VERIFY_DIR = FACTORY / "verify"            # agent-visible, one folder per env: verify/<token>/
 VERIFY_PRIV = FACTORY / "verify-private"   # helper records: verify-private/<job>/<key>.json, <key>/repro/, <key>/evidence/
 VERIFY_LIB = FACTORY / "lib"               # factory_verify_plugin.py, verify_imports.py, verify_net_guard.cjs, verify-templates/
+#                                           verify_vitest_reporter.mjs, verify_pw_reporter.mjs (since 1.6)
 VERIFY_MODE_FILE = FACTORY / "verify.mode" # "off" | "shadow" | "gate <YYYY-MM-DD>"; absent = off
 VERIFY_BACKTEST = FACTORY / "verify-backtest.jsonl"
 VERIFY_TIKTOKEN_CACHE = FACTORY / "cache" / "tiktoken"   # seeded once by verify-prep; passed as TIKTOKEN_CACHE_DIR (M27)
@@ -1101,7 +1111,7 @@ VERIFY_ALLOW_READ = ("~/.local/share/uv/python", VERIFY_COREPACK_HOME, VERIFY_PW
 VERIFY_ALLOW_WRITE = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper",
                       "/dev/tty", "/dev/fd")   # all other writes are denied (M24)
 VERIFY_COMMITTED_FLIP = False
-VERIFY_MUTANT_GATE = False
+VERIFY_MUTANT_GATE = True      # 1.5 (GOO-863); was False
 VERIFY_BYDESIGN_ATTEMPT = True
 ```
 
@@ -1166,6 +1176,9 @@ New files beside the helper:
   `net.Socket.prototype.connect` and appends one row per non-loopback
   attempt to `VERIFY_NET_LOG`. A prototype is in
   `verify-stage0/s4-sandbox/scripts/`.
+- `lib/verify_vitest_reporter.mjs` and `lib/verify_pw_reporter.mjs`
+  (since 1.6): the vitest and Playwright reporters that send the report
+  down the helper's pipe with the run's nonce (section 6.3, "Reports").
 - `lib/verify-templates/`: `playwright.verify.config.ts`, `_verify.ts`,
   `verify-ready.txt` (section 6.3).
 
@@ -1263,8 +1276,8 @@ All test invocations, in every command, share the pieces below.
 | Runner | cwd | argv |
 |---|---|---|
 | pytest | worktree root | `<venv>/bin/python -P -m pytest -c backend/pytest.ini -p no:cacheprovider -p no:timeout --no-cov -p factory_verify_plugin <targets>` |
-| vitest | `<worktree>/frontend` | `corepack pnpm@10.18.2 exec vitest run <targets relative to frontend> --reporter=default --reporter=json --outputFile=<evidence json>` |
-| playwright | `<worktree>/frontend` | `corepack pnpm@10.18.2 exec playwright test --config=playwright.verify.config.ts --repeat-each=<n>` (one invocation per side; the first repeat warms the dev server and is dropped) |
+| vitest | `<worktree>/frontend` | `node <runner dir>/vitest/vitest.mjs run <targets relative to frontend> --reporter=default --reporter=./verify-vitest-reporter.mjs` (since 1.6) |
+| playwright | `<worktree>/frontend` | `node <runner dir>/@playwright/test/cli.js test --config=playwright.verify.config.ts --repeat-each=<n>` (one invocation per side; the first repeat warms the dev server and is dropped; since 1.6) |
 
 `-P` and the root cwd match the repo's own local CI
 (repo:scripts/ci/run_local_ci.sh:422-439). `-p no:timeout` keeps a hang
@@ -1279,7 +1292,41 @@ timeout as `wrong-fail`. The repo pins that pnpm (repo:package.json:6).
 For vitest, the helper keeps the default reporter's stdout and stderr and
 the exit code: an unhandled error shows only there (section 4.5). An exit
 code other than 0 with no failed row in the JSON is `wrong-fail` for every
-test of that invocation.
+test of that invocation; since 1.6, so is exit 0 with a failed row.
+
+**Reports (since 1.6, GOO-874).** No runner's report comes from a file:
+the test process may write the out folder and the worktree. For every
+invocation the helper opens a pipe, passes its write end as
+`FACTORY_VERIFY_REPORT_FD` (the only descriptor the child gets beyond
+stdio) and a fresh nonce as `FACTORY_VERIFY_NONCE`, and drains the read
+end while the run goes on (`report_pipe_open`). pytest's report comes from
+`lib/factory_verify_plugin.py` (1.5). vitest's comes from
+`lib/verify_vitest_reporter.mjs`: vite loads no module from outside the
+project, so the helper copies it to `frontend/verify-vitest-reporter.mjs`
+(with `safe_write`, which follows no link) before each invocation and
+removes it after, before the clean check; a copy that cannot be written
+makes the invocation invalid and vitest does not run. Playwright's comes
+from `lib/verify_pw_reporter.mjs`, which the template config names through
+`VERIFY_REPORTER`. Each reporter reads both variables when the runner loads
+it, in the runner's own process before any test file runs, and deletes
+them from `process.env`, so the workers, the dev server and every other
+child never see them; on macOS a Node parent passes its children no
+descriptor beyond stdio, so they cannot reach the pipe either. That is why
+node runs the runner's CLI itself: under `corepack pnpm exec` the pipe
+would stop at corepack. `<runner dir>` is `node_modules`, or
+`../node_modules` when only the workspace root has the runner (pnpm's
+hoisted layout). The vitest report has the shape of vitest's JSON reporter
+(`testResults[].assertionResults[]`), the Playwright report that of
+Playwright's JSON reporter (`config.version`, `suites`, `errors`), except
+that each repeat's tests stay in their own file suite with their
+`repeatEachIndex`. A reporter writes once, when the run ends; a run that
+ends before that (a crash, a kill) leaves no report. The helper reads
+exactly one JSON document carrying the nonce (`report_pipe_read`,
+compared as bytes); anything else, or nothing, makes every result of the
+invocation invalid: `forged or damaged report: ...`, or `no readable
+report (a crash or a kill)`. A `report.json` in the out folder is never
+read. `net.jsonl`, `health.jsonl` and the screenshots still come from the
+out folder (known limit).
 
 **Environment.** The helper builds the child environment in `subprocess`;
 `env -i` in a shell is refused by a hook (M10). Each env has one **env
@@ -1344,7 +1391,11 @@ about 104 bytes (M24). The helper passes only:
   row holds the pid, the process argv and, in vitest, the test name. The
   preload never blocks; the sandbox does that (M24).
 - playwright: `VERIFY_PORT`, `VERIFY_OUT=<evidence folder with a random
-  name>`.
+  name>`, and since 1.6 `VERIFY_REPORTER=<VERIFY_LIB>/verify_pw_reporter.mjs`.
+- every runner, since 1.5 (pytest) and 1.6 (vitest, playwright):
+  `FACTORY_VERIFY_REPORT_FD` and `FACTORY_VERIFY_NONCE` ("Reports",
+  above). The plugin or reporter takes both out of the environment when it
+  loads.
 
 **Sandbox.** Every test invocation is wrapped:
 `/usr/bin/sandbox-exec -f <profile file> <argv>`. The helper writes the
@@ -1483,7 +1534,13 @@ Python, through `ast`:
   `pkgutil`, `runpy`;
 - `os.getcwd`, `os.environ`, `os.getenv`, `os.system`, `Path.cwd`,
   `__file__`, `sys.modules`, `sys.path`, `.read_text(`, `.read_bytes(`;
-- `pytest.skip`, `skipif`, `xfail`, `importorskip`.
+- `pytest.skip`, `skipif`, `xfail`, `importorskip`;
+- since 1.5 (GOO-863), the ways to swallow a missing name's
+  `AttributeError` and then fail by assertion: an `__exit__` or
+  `__aexit__` that can return a true value, the string `"__exit__"` or an
+  `__exit__` bound by assignment, `return`, `break` or `continue` in a
+  `finally` block, a future's `.exception()` (logging's
+  `.exception("...")` stays allowed), and `return_exceptions=True`.
 
 TypeScript, by pattern: `.only(`, `.skip(`, `.fixme(`, `.todo(`,
 `process.env`, `process.cwd`, `__dirname`, `__filename`, `import.meta`,
@@ -1520,7 +1577,9 @@ export default defineConfig({
   outputDir: `${OUT}/pw`,
   workers: 1, retries: 0, fullyParallel: false, timeout: 60_000,
   expect: { timeout: 10_000 },
-  reporter: [['list'], ['json', { outputFile: `${OUT}/report.json` }]],
+  // The helper's reporter (lib/verify_pw_reporter.mjs) sends the results down
+  // the helper's pipe, never to a file the test could write (GOO-874).
+  reporter: [['list'], [process.env.VERIFY_REPORTER as string]],
   use: { ...devices['Desktop Chrome'], baseURL, colorScheme: 'light',
          deviceScaleFactor: 1, viewport: { width: 1280, height: 800 },
          trace: 'off', video: 'off' },
@@ -1544,6 +1603,9 @@ export default defineConfig({
   backend that happens to run on this Mac.
 - `stdout` and `stderr` are piped, so the dev-server log is in the
   invocation's log, where the compile-error check reads it.
+- The report goes to the helper's pipe through `VERIFY_REPORTER` (since
+  1.6, "Reports" above); until 1.5 the JSON reporter wrote
+  `<VERIFY_OUT>/report.json`, which the test process could rewrite.
 
 ```ts
 // e2e/verify/_verify.ts (helper template; the agent never edits it)
@@ -1736,9 +1798,13 @@ names of the worktrees used here.
    `mutation_candidates` over the change's diff (factory:2234-2247), picked
    by a hash of job and head. For each: apply the one-line mutation in the
    head worktree, run the reproduction once, restore the file. A mutant is
-   `killed` when a test that flipped no longer passes.
+   `killed` when a test that flipped fails by assertion (`assert-fail`) in
+   a valid result. Since 1.5 a timeout, a crash, a `wrong-fail` or no
+   result is `not killed (...)`, never a kill.
 8. Steps 5 to 7 are dropped, in reverse order, when `VERIFY_CONFIRM_WALL`
-   would be passed; the record says `not run: time`.
+   would be passed; the record says `not run: time`. Since 1.5 a fix-only
+   tree that was not run, or mutants not run for time with none killed,
+   make the result INCONCLUSIVE `controls-not-run`.
 9. Write `confirm` into the private record: every result, health rows,
    screenshot hashes and difference, controls, tool versions, seconds.
    Move logs and screenshots to `verify-private/<job>/<key>/evidence/`.
@@ -1805,9 +1871,10 @@ them.
 
 | Function | Today | Change |
 |---|---|---|
-| `verify_mode()` (new) | - | Reads `verify.mode`. Returns `(mode, since)`. Absent or unknown text: `off`. |
+| `verify_mode()` (new) | - | Reads `verify.mode`. Returns `(mode, since)`. Absent: `off`. Since 1.5, a file that cannot be read or holds unknown text stops the command (exit 2) and `F doctor` lists it as a problem; it was read as `off`. |
 | `verify_plan(job)` (new) | - | Parses `## Verification` with `section()` (factory:571-574). Returns `{"kind", "reproducible", "reason", "proof", "surface", "spec_sha", "problems"}`; `spec_sha` is the SHA-256 of the section text. Problems: unknown `Kind`; `Kind` bug/behaviour with `Reproducible: yes` and a proof not in pytest/vitest/playwright, an empty `Surface`, or an empty `### On the base code` or `### With the change`; `Reproducible: no` without a listed reason or without `### Why not`; `Kind: none` without `### Why not`. |
 | `cmd_decisions` | Reads `spec.md` only; exits 0, 1 or 2 (factory:969-987) | Mode `off`: unchanged. Otherwise it runs `verify_plan`. **Gate mode:** a missing section or any problem prints `{"error": "spec.md Verification: <problems>"}` and exits 2; then the label rule: when the issue has the label `Bug` and `kind != "bug"`, exit 2 with `issue is labelled Bug: Kind must be bug` (`LinearStore.issue_labels(linear)`, one GraphQL query). **Shadow mode:** the problems are printed as `"verify_problems"` and the exit code stays what the `Decisions needed` section gives. **Pin:** when the result is exit 0 and the plan has no problems, `d = load(job)`, `take_lease(d)`, `d["verify_pin"] = {kind, reproducible, reason, proof, surface_404, spec_sha, at}`, `save(d)`. So in shadow and gate mode `decisions` reads and writes Linear, and can exit 3, 4 or 5 with their usual meaning. |
+| `verify_none_problem(d, files)` (1.5) | - | GOO-863: in gate mode, a job pinned `Kind: none` whose change touches `backend/` or `frontend/` source (not a test, test-side, instruction or `.md`/`.txt` file) is refused by `approval_problems`, `cap_repair` and `F evidence` until the owner sets `verify_none_ok=yes` (stored as `yes:<pin spec_sha>`; `F reopen --to spec` clears it). |
 | `cmd_lenses` | Prints `lenses, ui_files, changed, xmodel` (factory:1099-1106) | Adds `"verify": {"mode", "kind", "reproducible", "proof", "need"}` from the pin. Appends `"verify"` to `lenses` only when `verify_needed(d)`. The orchestrator records exactly what it prints (SKILL:281-283). |
 | `verify_needed(d, files)` (new) | - | True when the mode is `gate`, the pinned kind is `bug` or `behaviour`, and the job was created on or after the gate date. Also true when an earlier round of the job already recorded the lens. |
 | `lens_problems(lenses, files, rnd)` | Requires `code, security`, plus `ui, ux` for rendered source (factory:1067-1072) | New parameter `need_verify=False`. Also requires `verify` when it is true. |
@@ -2419,11 +2486,14 @@ result that would be a PASS, with no agent (section 6.3):
   gated job: a failure is INCONCLUSIVE `depends-on-test-files`.
 - **Mutants.** Up to three one-line mutations of the fix, made with the
   existing `MUTATIONS` on added non-test lines (factory:2216-2247). The
-  review reports `killed k of n`. It ships as a report: a mutation can
-  leave the spec's behaviour intact, so a survivor is not always a weak
-  test. With `VERIFY_MUTANT_GATE` on, a PASS needs at least one killed
-  mutant whenever at least one exists. The switch ships `False`
-  (decision D11).
+  review reports `killed k of n`. A mutation can leave the spec's
+  behaviour intact, so a survivor is not always a weak test. With
+  `VERIFY_MUTANT_GATE` on, a PASS needs at least one killed mutant
+  whenever at least one exists. The switch shipped `False` (decision D11);
+  since 1.5 (GOO-863) it is `True`, and only a flipped test that fails by
+  assertion kills a mutant: a timeout or a crash read as a kill, so a
+  reproduction that only hung on a mutant counted against it. A change with
+  no candidate is not gated (`none possible`).
 
 Version 1.0 also had a canary for the verifier itself: a fresh verifier
 run on a head with a planted broken fix. It is v2 (section 11). In v1 the
@@ -3477,3 +3547,104 @@ round (the N4 guard's real jobs and `marks/`) change the tests only.
    (a job made after the before snapshot is not real; `marks/` mtime-only
    changes and a live foreign owner's mark pass, this process's or a dead
    owner's mark fails) are there too.
+
+### Version 1.5 (2026-12-07): audit GOO-863
+
+The verifier findings of audit GOO-863 (epic GOO-862), each with a
+regression test.
+
+1. **Forged pytest report (4.5, 6.3; P0).** The plugin wrote
+   `report.json` into the invocation's out folder, which the sandbox lets
+   the test process write, and the helper never checked the rows against
+   pytest's exit code: `assert False` plus an atexit hook that rewrote the
+   file read as a pass. The helper now gives the plugin the write end of
+   a pipe (`FACTORY_VERIFY_REPORT_FD`) and a nonce
+   (`FACTORY_VERIFY_NONCE`); the plugin takes both out of `os.environ`
+   when it loads, writes the report there at the end of the session, and
+   no longer writes `report.json` (the `.partial` file stays). The helper
+   reads exactly one JSON document from the pipe and refuses one without
+   the nonce (`forged or damaged report: ...`, invalid). `classify_pytest`
+   also makes a result invalid when its rows disagree with pytest's exit
+   code: exit 0 with an `assert-fail` row, or exit 1 with only passing or
+   skipped rows (rule (d) may still make a passing test `wrong-fail`
+   under exit 0). Test code that reaches into the plugin's own state stays
+   a known limit (the lint refuses it).
+2. **Lint bypasses (6.3).** A missing symbol on the base passed the lint
+   and counted as a valid red through a context manager whose `__exit__`
+   returns True, `ThreadPoolExecutor.submit(...).exception() is None`, and
+   `asyncio.gather(return_exceptions=True)`. The lint refuses these and
+   `return` (or `break`, `continue`) in a `finally` block. An exception
+   swallowed in a plain thread is still not caught by the lint; the mutant
+   gate (item 3) is the structural check.
+3. **Mutants (6.3 step 7, 8.4, 4.6 row 7).** A control result of a
+   timeout, a crash or no result read as a killed mutant, `not run: time`
+   did not stop a PASS, and the gate was off. Only an `assert-fail` of a
+   flipped test in a valid result kills a mutant (`mutant_outcome`);
+   anything else but a pass is `not killed (...)`. A fix-only tree that was
+   not run, or mutants not run for time with none killed, give
+   INCONCLUSIVE `controls-not-run`. `VERIFY_MUTANT_GATE` is `True`: a PASS
+   needs a killed mutant whenever a candidate exists (`no-mutant-killed`).
+4. **Fail-open config (6.4, 2).** A `verify.mode` that cannot be read or
+   is malformed was `off`; it now stops the command (exit 2) and `F doctor`
+   lists it (an absent file is still `off`). `Kind: none` skipped the lens
+   whatever the change touched; in gate mode a `Kind: none` job whose
+   change touches `backend/` or `frontend/` source needs the owner's
+   `verify_none_ok=yes` for its pinned spec (`verify_none_problem`).
+5. **Fail-open checks (4.5).** The import check and the type check that
+   timed out or crashed found no missing symbol and the side counted, and
+   `verify-confirm` reused the failed check. A check with no result
+   (`check_gave_no_result`: a timeout, no output, tsc failing with no
+   diagnostic of a file) now makes every result of that side invalid, and
+   it is not reused.
+6. **Private records (6.2).** The records under `verify-private` were
+   same-uid JSON; the token names a record and protects nothing. Each
+   record now carries `_mac`, an HMAC-SHA256 under
+   `verify-private/.record-key` (32 random bytes, 0600, made by the first
+   helper that needs it, never read through a link). `rec_read`,
+   `rec_by_token` and gc refuse a record with no MAC or a wrong one (as
+   missing, with a note on stderr). The frozen reproduction is covered
+   through `red_sha` in the signed record. A record replayed from an older
+   signed copy, and a process that reads the key, stay known limits.
+   Records written before 1.5 carry no MAC and are refused: finish or
+   remove open verify envs before installing.
+7. **unittest assert methods (4.5).** `TestCase.assertEqual` and the
+   other assert methods raise from `unittest/case.py`, so rule (b) read the
+   failure as raised outside the reproduction (`wrong-fail`). Rule (b) now
+   skips `case.py` frames, as it skips pytest's.
+
+### Version 1.6 (2026-12-07): GOO-874
+
+The pytest fix of 1.5 (item 1), for vitest and Playwright. Each change
+has a regression test.
+
+1. **Forged vitest and Playwright reports (4.5, 6.3).** Both runners
+   still wrote their JSON report into the invocation's out folder, which
+   the test process may write, so a failing JS test could rewrite its own
+   result to pass. The helper now gives each runner the pipe and nonce the
+   pytest plugin gets, through its own reporter:
+   `lib/verify_vitest_reporter.mjs` (copied to
+   `frontend/verify-vitest-reporter.mjs` for the run) and
+   `lib/verify_pw_reporter.mjs` (named by the template through
+   `VERIFY_REPORTER`; the template's sha256 in its `MANIFEST.json`
+   changes with it). Node runs the runner's CLI itself instead of
+   `corepack pnpm exec`, which would not pass the pipe on. The helper
+   reads exactly one document with the nonce (the read is shared with
+   pytest's); no report, a second document or a wrong nonce makes every
+   result of the invocation invalid. A `report.json` in the out folder is
+   never read. The nonce is compared as bytes: a forged nonce outside
+   ASCII made `compare_digest` raise, for pytest too.
+2. **Rows against the exit code (4.5).** `classify_vitest` makes a result
+   invalid when vitest exits 0 while a row failed (exit 1 with no failed
+   row already was). `classify_playwright` makes every result invalid when
+   Playwright exits 0 while a test, the dropped first repeat included, did
+   not end with its expected status, or exits 1 with no such test and no
+   error.
+
+Known limits, unchanged: `net.jsonl`, `health.jsonl` and the screenshots
+still come from the out folder; the nonce is in the runner process's
+environment at exec time, where another process of the same user can read
+it (pytest's too); the worktree's `node_modules`, which holds the runner's
+own code, is writable from the sandbox and the clean check ignores it; in
+vitest's `threads` pool the test runs in the runner's process and can
+write to the pipe (which only voids the run) or change the reporter's
+state.

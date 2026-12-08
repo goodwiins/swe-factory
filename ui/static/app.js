@@ -4,6 +4,7 @@
   "use strict";
 
   const FILE_REFRESH_MS = 15000;
+  const PENDING_RETRY_MS = 2000;
   const FILE_VIEWS = ["jobs", "job", "verifier", "parallel"];
 
   // ------------------------------------------------------------ helpers --
@@ -111,12 +112,21 @@
         class: "asof",
         title: "read at " + fmtTime(cmd.as_of) + "; next refresh possible at " + fmtTime(cmd.next_refresh_at),
       },
-      "updated " + fmtAge(now - cmd.as_of) + " ago · refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now"),
+      "updated " + fmtAge(now - cmd.as_of) + " ago · " +
+        (cmd.running ? "refreshing now" : "refresh available " + (wait > 0 ? "in " + fmtAge(wait) : "now")),
     );
+  }
+
+  // The server's first run of a command is still going: no answer yet.
+  function isLoading(cmd) {
+    return Boolean(cmd) && cmd.status === "loading";
   }
 
   function commandStatus(cmd) {
     if (cmd.status === "answer") return null;
+    if (isLoading(cmd)) {
+      return h("p", { class: "note loading" }, "Reading… this page fills in when the answer arrives.");
+    }
     return h(
       "p",
       { class: "error" },
@@ -169,14 +179,58 @@
       .join(", ");
   }
 
+  // Why one failing Actions check failed (readers.failures), or null.
+  function failureOf(x) {
+    return x && x.state === "fail" && x.failure && typeof x.failure === "object" ? x.failure : null;
+  }
+
+  // At most n characters, split by code point so an emoji is never broken.
+  function cut(s, n) {
+    const a = Array.from(String(s));
+    return a.length > n ? a.slice(0, n - 1).join("") + "…" : a.join("");
+  }
+
+  // The reason in a line of text, or null when there is none to give.
+  function whyText(x) {
+    const f = failureOf(x);
+    if (!f) return null;
+    if (f.pending) return "details pending";
+    if (f.error) return "details unavailable: " + f.error;
+    const msg = (f.messages || [])[0];
+    if (f.not_started) return "not started" + (msg ? ": " + msg : "");
+    if (f.step) return 'step "' + f.step + '"' + (msg ? ": " + msg : "");
+    return msg || null;
+  }
+
+  // The job page's Why cell: what the reason says, as text nodes.
+  function whyCell(x) {
+    const f = failureOf(x);
+    if (!f) return dash(null);
+    if (f.pending) return h("span", { class: "v-muted" }, "details pending");
+    if (f.error) return h("span", { class: "v-muted" }, "details unavailable: " + f.error);
+    const msg = (f.messages || [])[0];
+    if (!f.not_started && !f.step && !msg) return dash(null);
+    const note = msg ? h("div", { class: "why-msg", title: msg }, cut(msg, 300)) : null;
+    if (f.not_started) return h("div", null, h("span", { class: "badge v-inconclusive" }, "not started"), note);
+    return h("div", null, f.step ? "step: " + f.step : null, note);
+  }
+
   function ciBadge(r) {
     const c = r.checks;
     if (!c || !Object.hasOwn(CI_LOOK, c.state)) return null;
     const [cls, mark, word] = CI_LOOK[c.state];
     const n = (c.counts || {})[c.state];
-    const failing = (c.checks || []).filter((x) => x.state === "fail").map((x) => x.name);
-    const tip = "GitHub checks: " + (ciCounts(c) || word) + (failing.length ? "\nFailing: " + failing.join(", ") : "");
-    const label = mark + " " + (n == null || c.state === "pass" || c.state === "none" ? word : n + " " + word);
+    const failing = (c.checks || []).filter((x) => x.state === "fail");
+    const lines = failing.map((x) => {
+      const why = whyText(x);
+      return cut(why ? x.name + ": " + why : x.name, 200);
+    });
+    const tip = "GitHub checks: " + (ciCounts(c) || word) + (lines.length ? "\n" + lines.join("\n") : "");
+    // Every failing job never ran (a billing lock, say): say that, not a count.
+    const notStarted =
+      c.state === "fail" && failing.length > 0 && failing.length === n &&
+      failing.every((x) => (failureOf(x) || {}).not_started === true);
+    const label = mark + " " + (notStarted ? "not started" : n == null || c.state === "pass" || c.state === "none" ? word : n + " " + word);
     const url = typeof r.pr_url === "string" ? r.pr_url + "/checks" : null;
     return h("span", { class: "ci " + cls, title: tip }, extLink(url, label));
   }
@@ -195,11 +249,12 @@
       { class: "fold checks", open: c.state === "fail" },
       h("summary", null, "GitHub checks: " + ciCounts(c) + (c.head ? " (head " + c.head + ")" : "")),
       table(
-        ["State", "Workflow", "Check"],
+        ["State", "Workflow", "Check", "Why"],
         c.checks.map((x) => [
           h("span", { class: "badge " + CI_LOOK[x.state === "skipped" ? "none" : x.state][0] }, x.state),
           dash(x.workflow),
           extLink(x.url, x.name),
+          whyCell(x),
         ]),
       ),
       c.more ? h("p", { class: "note" }, "+" + c.more + " more on GitHub") : null,
@@ -296,22 +351,32 @@
     const bad = Object.entries(status || {}).filter(([, c]) => c && c.status !== "answer");
     if (!bad.length) return null;
     return bad.map(([slug, c]) =>
-      h("p", { class: "note" }, "PR checks for " + slug + " not shown: " + (c.error || c.status || "no answer")),
+      isLoading(c)
+        ? h("p", { class: "note loading" }, "PR checks for " + slug + ": reading from GitHub…")
+        : h("p", { class: "note" }, "PR checks for " + slug + " not shown: " + (c.error || c.status || "no answer")),
     );
   }
 
   function jobsSource(data) {
     const cmd = data.command || {};
+    if (data.source !== "live" && isLoading(cmd)) {
+      return h(
+        "p",
+        { class: "banner" },
+        "This list is this Mac's cache (job.json) while the live list is read from Linear " +
+          "(F --read-only list --json); it fills in when the answer arrives.",
+      );
+    }
     if (data.source === "live") {
       return [
         h(
           "p",
           { class: "banner" },
-          "Live from Linear (F --read-only list), read at most once a minute. " +
+          "Live from Linear (F --read-only list --json), read at most once a minute. " +
             "Title, age, Linear id and cache age come from this Mac's cache (job.json).",
         ),
         data.skipped
-          ? h("p", { class: "note" }, data.skipped + " line(s) of F list not shown: an unexpected shape or a repeated job id")
+          ? h("p", { class: "note" }, data.skipped + " job(s) of F list not shown: an unexpected shape or a repeated job id")
           : null,
       ];
     }
@@ -326,7 +391,7 @@
       h(
         "p",
         { class: "error" },
-        "F --read-only list: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
+        "F --read-only list --json: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
         cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
       ),
     ];
@@ -453,6 +518,141 @@
     );
   }
 
+  // ------------------------------------------------------------- board --
+
+  // Board columns follow the factory's phases (ACTIVE, PARKED, DONE in the
+  // helper). A phase the helper adds later lands in "Other".
+  const COLUMNS = [
+    ["spec", "Spec", ["spec"]],
+    ["build", "Build", ["build"]],
+    ["review", "Review", ["review", "approve"]],
+    ["pr", "PR open", ["pushed", "pr-open"]],
+    ["needs", "Needs you", ["escalated", "blocked"]],
+    ["merged", "Merged", ["merged"]],
+    ["closed", "Closed", ["closed", "abandoned"]],
+  ];
+  // Folded by default, like the finished group in the list.
+  const FOLDED_COLUMNS = ["merged", "closed"];
+
+  function columnOf(r) {
+    const c = COLUMNS.find(([, , phases]) => phases.includes(r.phase));
+    return c ? c[0] : "other";
+  }
+
+  function jobCard(r, isLive, multiRepo) {
+    const onDisk = !(r.group === "live-only" && !r.on_disk);
+    const title = r.title || (r.group === "live-only" ? "not on this Mac" : r.id);
+    const meta = [multiRepo ? r.repo || "repo unknown" : null, r.linear ? String(r.linear) : null, r.home, r.age_s !== null && r.age_s !== undefined ? fmtAge(r.age_s) : null]
+      .filter(Boolean)
+      .join(" · ");
+    const sessions = (r.sessions || []).filter((s) => typeof s.url === "string" && s.url.startsWith("https://"));
+    return h(
+      "article",
+      { class: "card" + (r.hold || r.phase === "escalated" ? " card-alert" : "") + (onDisk ? " card-linked" : ""), "aria-label": title },
+      // The whole card opens the job; the links inside sit above this one.
+      onDisk ? h("a", { class: "card-link", href: "#/jobs/" + r.id, "aria-label": "Open " + title }) : null,
+      h("div", { class: "card-meta" }, meta || "\u00a0"),
+      h("div", { class: "card-title", title: title }, title),
+      h("div", { class: "card-id mono" }, r.id),
+      r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+      h(
+        "div",
+        { class: "card-chips" },
+        badge(r.phase),
+        r.round ? h("span", { class: "badge v-muted" }, "round " + dash(r.round) + "/" + dash(r.max_rounds)) : null,
+        r.phase === "escalated" && r.kind ? h("span", { class: "badge v-escalated" }, r.kind) : null,
+        isLive && r.live === false ? h("span", { class: "badge v-muted" }, "cache only") : null,
+        sessions.slice(0, 2).map((s) => h("span", { class: "chip-link" }, extLink(s.url, "Session " + s.short))),
+      ),
+      h(
+        "div",
+        { class: "card-foot" },
+        r.pr ? h("span", { class: "card-pr" }, extLink(r.pr_url, "PR #" + r.pr), ciBadge(r)) : h("span", { class: "v-muted" }, "no PR"),
+        r.linear ? linearLink(r) : null,
+      ),
+    );
+  }
+
+  // SVG needs its own namespace; h() makes HTML elements only.
+  function svg(tag, attrs, ...kids) {
+    const e = root.document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, String(v));
+    for (const kid of kids) e.appendChild(kid);
+    return e;
+  }
+
+  // A column's share of the board's cards, as a ring and its count.
+  function countRing(count, total, label) {
+    const c = 2 * Math.PI * 5;
+    const ratio = total ? Math.min(count / total, 1) : 0;
+    return h(
+      "span",
+      { class: "ring", title: count + " of " + total + " jobs on the board", "aria-label": count + " of " + total + " jobs in " + label },
+      svg(
+        "svg",
+        { viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": "true" },
+        svg("circle", { cx: 7, cy: 7, r: 5, class: "ring-track" }),
+        svg("circle", { cx: 7, cy: 7, r: 5, class: "ring-fill", "stroke-dasharray": c, "stroke-dashoffset": c * (1 - ratio) }),
+      ),
+      h("span", { "aria-hidden": "true" }, String(count)),
+    );
+  }
+
+  function jobsBoard(rows, isLive, multiRepo, ui, actions) {
+    const cols = {};
+    for (const [k] of COLUMNS) cols[k] = [];
+    cols.other = [];
+    for (const r of rows) cols[columnOf(r)].push(r);
+    const defs = COLUMNS.concat(cols.other.length ? [["other", "Other", []]] : []);
+    // A column's fold is the user's last click on it, else its default:
+    // open, or folded for Merged and Closed while a search is off and some
+    // other column has cards (a Done or finished-phase filter leaves none,
+    // and the board would show only strips). A search never refolds a
+    // column the user opened. Empty columns stay folded.
+    const foldState = ui.folds || {};
+    const othersHaveCards = defs.some(([k]) => !FOLDED_COLUMNS.includes(k) && cols[k].length);
+    return h(
+      "div",
+      { class: "board", role: "list", "aria-label": "Jobs by phase" },
+      defs.map(([k, label]) => {
+        const list = cols[k];
+        const chosen = Object.hasOwn(foldState, k)
+          ? foldState[k]
+          : FOLDED_COLUMNS.includes(k) && !ui.query && othersHaveCards;
+        const folded = !list.length || chosen;
+        const head = h(
+          "button",
+          {
+            type: "button",
+            class: "col-head",
+            "aria-expanded": folded ? "false" : "true",
+            title: folded ? "Show " + label : "Fold " + label,
+            disabled: !list.length,
+          },
+          folded ? h("span", { class: "count", "aria-hidden": "true" }, String(list.length)) : h("span", { class: "phase-dot", "aria-hidden": "true" }),
+          h("span", { class: "col-label" }, label),
+          folded ? null : countRing(list.length, rows.length, label),
+        );
+        if (actions.fold && list.length) head.addEventListener("click", () => actions.fold(k, !folded));
+        return h(
+          "section",
+          { class: "col" + (folded ? " col-folded" : ""), "data-phase": k, role: "listitem", "aria-label": folded && !list.length ? label + ", empty" : label },
+          head,
+          folded ? null : h("div", { class: "col-cards" }, list.map((r) => jobCard(r, isLive, multiRepo))),
+        );
+      }),
+    );
+  }
+
+  function layoutToggle(ui, actions) {
+    const btn = (key, label) => {
+      const b = h("button", { type: "button", class: "chip", "aria-pressed": ui.layout === key ? "true" : "false" }, label);
+      if (actions.layout) b.addEventListener("click", () => actions.layout(key));
+      return b;
+    };
+    return h("div", { class: "layout", role: "group", "aria-label": "Layout" }, btn("list", "List"), btn("board", "Board"));
+  }
+
   // A repo picker, only when the jobs span more than one repo.
   function repoPicker(ui, repoCounts, actions) {
     const keys = Object.keys(repoCounts).sort((a, b) => (a === UNKNOWN_REPO) - (b === UNKNOWN_REPO) || a.localeCompare(b));
@@ -519,6 +719,7 @@
     return h(
       "div",
       { class: "filters", role: "group", "aria-label": "Filter jobs" },
+      layoutToggle(ui, actions),
       repoCounts ? repoPicker(ui, repoCounts, actions) : null,
       phaseCounts ? phasePicker(ui, phaseCounts, actions) : null,
       chip("all", "All", total),
@@ -531,7 +732,7 @@
     const rows = data.rows || [];
     const isLive = data.source === "live";
     const actions = data.actions || {};
-    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, ...(data.ui || {}) };
+    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", folds: {}, ...(data.ui || {}) };
     const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
@@ -583,6 +784,8 @@
         "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (where.length ? " in " + where.join(", ") : "") + ". ",
         clear,
       );
+    } else if (ui.layout === "board") {
+      body = jobsBoard(visible, isLive, multiRepo, ui, actions);
     } else if (ui.filter !== "all") {
       body = jobsTable(visible, isLive, multiRepo, sort, actions);
     } else {
@@ -752,7 +955,13 @@
       if (r.checks) {
         const failing = (r.checks.checks || []).filter((x) => x.state === "fail");
         lines.push("GitHub checks: " + (ciCounts(r.checks) || (r.checks.state === "unavailable" ? "unavailable" : "none")));
-        for (const x of failing) lines.push("  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name + (x.url ? " " + x.url : ""));
+        for (const x of failing) {
+          const why = whyText(x);
+          lines.push(
+            "  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name +
+              (why ? " — " + q(cut(why, 300)) : "") + (x.url ? " " + x.url : ""),
+          );
+        }
       }
       if (r.linear) lines.push("Linear: " + r.linear + (r.linear_url ? " " + r.linear_url : ""));
     } else if (r.group === "unreadable") {
@@ -834,7 +1043,7 @@
     return h(
       "section",
       null,
-      h("p", { class: "crumb" }, h("a", { href: "#/jobs" }, "← All jobs")),
+      h("p", { class: "crumb" }, h("a", { href: jobsHash(state.jobsUi.layout) }, "← All jobs")),
       h("h1", null, d.id),
       r.title ? h("p", { class: "title lead" }, r.title) : null,
       r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
@@ -955,24 +1164,45 @@
       h(
         "p",
         { class: "note" },
-        "session " + dash(data.session) + " (newest usage reading when the answer was made)",
+        data.session
+          ? "Answer for session " + data.session + ": the session with the newest usage reading on this Mac " +
+              "when the answer was made. That can be any Claude Code session here, not necessarily the factory loop's."
+          : "No usage reading on this Mac: F budget ran with no session id.",
       ),
-      table(
-        ["Window", "Used", "Resets", "Default limit"],
-        Object.keys(data.limits || {}).map((w) => [w, ...windowCells(windows[w]), data.limits[w] + "%"]),
-      ),
-      h("h2", null, "Readings of the last 6 hours"),
-      (data.readings || []).length
+      data.limits
         ? table(
-            ["Session", "Seen", "five_hour", "five_hour resets", "seven_day", "seven_day resets"],
-            data.readings.map((r) => [
-              r.session,
-              fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
-              ...windowCells(r.windows.five_hour),
-              ...windowCells(r.windows.seven_day),
-            ]),
+            ["Window", "Used", "Resets", "Default limit"],
+            Object.keys(data.limits).map((w) => [w, ...windowCells(windows[w]), data.limits[w] + "%"]),
           )
-        : h("p", { class: "note" }, "no readings"),
+        : null,
+      data.constants_error
+        ? h("p", { class: "error" }, "Default limits or readings not shown: " + data.constants_error)
+        : null,
+      h("h2", null, readingsTitle(data.usage_trust_s)),
+      readingsTable(data),
+    );
+  }
+
+  // The windows, limits and reading ages are the helper's (F --read-only
+  // constants); the server sends them with the answer.
+  function readingsTitle(trust) {
+    if (!trust) return "Readings";
+    const n = trust % 3600 === 0 ? trust / 3600 : Math.round(trust / 60);
+    const unit = trust % 3600 === 0 ? "hour" : "minute";
+    return "Readings of the last " + n + " " + unit + (n === 1 ? "" : "s");
+  }
+
+  function readingsTable(data) {
+    if (!Array.isArray(data.readings)) return null;
+    if (!data.readings.length) return h("p", { class: "note" }, "no readings");
+    const wins = Object.keys(data.limits || {});
+    return table(
+      ["Session", "Seen", ...wins.flatMap((w) => [w, w + " resets"])],
+      data.readings.map((r) => [
+        r.session === data.session ? r.session + " (used for the answer)" : r.session,
+        fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
+        ...wins.flatMap((w) => windowCells((r.windows || {})[w])),
+      ]),
     );
   }
 
@@ -994,7 +1224,9 @@
       refreshButton(data.actions),
       commandStatus(cmd),
       h("h2", null, "Problems"),
-      listOrNone(data.problems),
+      isLoading(cmd)
+        ? h("p", { class: "note" }, "not known yet: F doctor has not answered")
+        : listOrNone(data.problems),
       data.doctor
         ? [
             h("h2", null, "Doctor"),
@@ -1078,12 +1310,18 @@
     ["health", "Health"],
     ["parallel", "Parallel"],
   ];
+  // The Jobs layout lives in the hash (#/jobs?layout=board), so a link or
+  // a reload keeps it. List is the default and adds nothing.
+  function jobsHash(layout) {
+    return layout === "board" ? "#/jobs?layout=board" : "#/jobs";
+  }
+
   const state = {
     route: null,
     job: null,
     seq: 0,
     jobs: null, // the last /api/jobs answer, redrawn on filter and search
-    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false },
+    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", folds: {} },
     fieldsOpen: false,
   };
 
@@ -1103,6 +1341,7 @@
   }
 
   function parseRoute(hash) {
+    if (hash === "#/jobs?layout=board") return { view: "jobs", layout: "board" };
     const m = /^#\/(jobs|verifier|budget|health|parallel)(?:\/([0-9a-z-]+))?$/.exec(hash || "");
     if (!m) return null;
     if (m[2] && m[1] !== "jobs") return null;
@@ -1155,7 +1394,9 @@
   function renderNav() {
     const current = state.route ? (state.route.view === "job" ? "jobs" : state.route.view) : "";
     root.document.getElementById("nav").replaceChildren(
-      ...NAV.map(([k, label]) => h("a", { href: "#/" + k, class: k === current ? "active" : null }, label)),
+      ...NAV.map(([k, label]) =>
+        h("a", { href: k === "jobs" ? jobsHash(state.jobsUi.layout) : "#/" + k, class: k === current ? "active" : null }, label),
+      ),
     );
   }
 
@@ -1196,12 +1437,29 @@
       doneOpen(open) {
         ui.doneOpen = open;
       },
+      layout(v) {
+        // hashchange redraws; onHash skips the reload for a layout change.
+        root.location.hash = jobsHash(v);
+      },
+      fold(k, folded) {
+        ui.folds = { ...ui.folds, [k]: folded };
+        drawJobs();
+      },
     };
   }
 
   function drawJobs() {
     if (!state.jobs || !state.route || state.route.view !== "jobs") return;
+    // A redraw (refresh, filter, fold) replaces the board; keep its scroll.
+    const doc = root.document;
+    const old = doc.querySelector ? doc.querySelector(".board") : null;
+    const scroll = old ? [old.scrollLeft, old.scrollTop] : null;
     mount(views.jobs({ ...state.jobs, ui: { ...state.jobsUi }, actions: jobsActions() }));
+    const board = scroll && doc.querySelector(".board");
+    if (board) {
+      board.scrollLeft = scroll[0];
+      board.scrollTop = scroll[1];
+    }
     setTitle(state.jobs);
   }
 
@@ -1263,6 +1521,19 @@
       });
   }
 
+  // A command the server is still running (a first read, or a refresh
+  // longer than the request's wait): ask again soon for its answer. The
+  // retry is dropped once any other load has started.
+  function pending(data) {
+    const cmds = [data && data.command, ...Object.values((data && data.checks_status) || {})];
+    return cmds.some((c) => c && (isLoading(c) || c.running));
+  }
+
+  function retryIfPending(data, seq) {
+    if (!pending(data)) return;
+    root.setTimeout(() => (seq === state.seq ? load(false) : null), PENDING_RETRY_MS);
+  }
+
   function load(refresh) {
     const route = state.route;
     const seq = ++state.seq;
@@ -1278,6 +1549,7 @@
           if (!res.ok) return showError("no such job: " + route.id);
           ui.detail = res.body;
           drawJob();
+          retryIfPending(res.body, seq);
           return Promise.all([...ui.open].map(loadArtifact));
         })
         .catch(() => {
@@ -1293,6 +1565,7 @@
         const data = res.body;
         const view = Object.hasOwn(views, route.view) ? views[route.view] : null;
         if (typeof view !== "function") return showError("not found");
+        retryIfPending(data, seq);
         if (route.view === "jobs") {
           state.jobs = data;
           return drawJobs();
@@ -1316,6 +1589,17 @@
     }
     const moved = !state.route || state.route.view !== route.view || state.route.id !== route.id;
     state.route = route;
+    if (route.view === "jobs") {
+      const layout = route.layout || "list";
+      if (!moved && state.jobsUi.layout !== layout) {
+        // Only the layout changed: redraw what is loaded, no new read.
+        state.jobsUi.layout = layout;
+        renderNav();
+        drawJobs();
+        return;
+      }
+      state.jobsUi.layout = layout;
+    }
     renderNav();
     if (moved) {
       // Back on Jobs: show the last list at once while it reloads.

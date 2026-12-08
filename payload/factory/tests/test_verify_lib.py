@@ -637,12 +637,15 @@ def test_templates_match_their_manifest():
 def test_playwright_config_template():
     cfg = (TEMPLATES / "playwright.verify.config.ts").read_text()
     for needle in ("testDir: './e2e/verify'", "outputDir: `${OUT}/pw`", "workers: 1", "retries: 0",
-                   "['json', { outputFile: `${OUT}/report.json` }]", "trace: 'off'", "video: 'off'",
+                   "reporter: [['list'], [process.env.VERIFY_REPORTER as string]]",
+                   "trace: 'off'", "video: 'off'",
                    "BACKEND_URL=http://127.0.0.1:9", "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:9",
                    "corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port ${PORT}",
                    "url: `${baseURL}/verify-ready.txt`", "reuseExistingServer: false",
                    "stdout: 'pipe', stderr: 'pipe'"):
         assert needle in cfg, needle
+    # GOO-874: no reporter writes a file the test could rewrite.
+    assert "outputFile" not in cfg and "'json'" not in cfg
     assert "infisical" not in cfg.lower()
     assert (TEMPLATES / "verify-ready.txt").read_bytes() == b"ok\n"
 
@@ -1435,3 +1438,89 @@ def test_node_net_guard_under_real_vitest(live_tmp):
             92: ("Other each 2", "failed"),
         }, pool
         assert str(root) not in log.read_text()
+
+
+# ------------------------------------------------------------ GOO-863 --
+
+def test_plugin_unittest_assert_methods_are_assert_fail(tmp_path, plugin):
+    """GOO-863 (7): a TestCase assert method raises from unittest/case.py.
+    Rule (b) skips those frames as it skips pytest's, so an assertEqual in
+    the reproduction is `assert-fail`; one called from production code is
+    still not the reproduction's."""
+    repro = tmp_path / "test_verify_ut.py"
+    repro.write_text("")
+    ns = _exec_file(repro, """
+        import unittest
+        def eq(): unittest.TestCase().assertEqual(200, 404)
+        def true(): unittest.TestCase().assertTrue(False)
+        def fail(): unittest.TestCase().fail("status is wrong")
+        def in_(): unittest.TestCase().assertIn("x", [])
+        def seq(): unittest.TestCase().assertListEqual([1, 2], [1, 3])
+    """)
+    prod = _exec_file(tmp_path / "prod.py", """
+        import unittest
+        def check(x):
+            unittest.TestCase().assertEqual(x, 1)
+    """)
+    targets = [os.path.realpath(repro)]
+    for name in ("eq", "true", "fail", "in_", "seq"):
+        assert plugin.classify_failure("call", _info(ns[name]), targets) == ("assert-fail", None), name
+    assert plugin.classify_failure("call", _info(lambda: prod["check"](2)), targets) == (
+        "wrong-fail", "assertion raised outside the reproduction: prod.py")
+
+
+def _pipe_run(tmp_path: Path, body: str, nonce: str = "a" * 32, fd: bool = True):
+    """Real pytest (this interpreter) with the plugin and, when `fd`, the
+    helper's report pipe. Returns (pipe bytes, exit code, report file)."""
+    wt = tmp_path / "wt"
+    (wt / "backend" / "tests").mkdir(parents=True, exist_ok=True)
+    (wt / "backend" / "pytest.ini").write_text("[pytest]\n")
+    (wt / "backend" / "tests" / "test_verify_x.py").write_text(textwrap.dedent(body))
+    out = tmp_path / "out" / "report.json"
+    out.parent.mkdir(exist_ok=True)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
+           "TMPDIR": str(tmp_path) + "/", "PYTHONPATH": str(LIB), "FACTORY_VERIFY_OUT": str(out),
+           "FACTORY_VERIFY_TREE": str(wt), "FACTORY_VERIFY_TARGETS": "backend/tests/test_verify_x.py"}
+    r, w = os.pipe()
+    if fd:
+        env.update(FACTORY_VERIFY_REPORT_FD=str(w), FACTORY_VERIFY_NONCE=nonce)
+    with open(tmp_path / "log.txt", "wb") as log:
+        p = subprocess.Popen([sys.executable, "-P", "-m", "pytest", "-c", "backend/pytest.ini", "-p",
+                              "no:cacheprovider", "-p", "factory_verify_plugin",
+                              "backend/tests/test_verify_x.py"],
+                             cwd=wt, env=env, pass_fds=(w,) if fd else (), stdout=log, stderr=log)
+    os.close(w)
+    chunks = []
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        chunks.append(b)
+    os.close(r)
+    return b"".join(chunks), p.wait(timeout=120), out
+
+
+def test_plugin_writes_its_report_to_the_helpers_pipe_only(tmp_path):
+    """GOO-863 (1): with FACTORY_VERIFY_REPORT_FD the report goes to the
+    helper's pipe, with the helper's nonce, and never to the report file
+    the test process could rewrite. The plugin takes both variables out of
+    the environment before any test runs."""
+    data, code, out = _pipe_run(tmp_path, """
+        import os
+
+        def test_env_is_clean():
+            assert "FACTORY_VERIFY_REPORT_FD" not in os.environ
+            assert "FACTORY_VERIFY_NONCE" not in os.environ
+
+        def test_fails():
+            assert 1 == 2
+    """)
+    assert code == 1, (tmp_path / "log.txt").read_text()
+    rep = json.loads(data.decode())
+    assert rep["nonce"] == "a" * 32 and rep["exit"] == 1
+    assert {k.split("::")[-1]: v["status"] for k, v in rep["tests"].items()} == {
+        "test_env_is_clean": "pass", "test_fails": "assert-fail"}
+    assert not out.exists()
+    # Without the pipe (the plugin's own tests), the file as before.
+    data, code, out = _pipe_run(tmp_path, "def test_ok():\n    assert True\n", fd=False)
+    assert data == b"" and json.loads(out.read_text())["tests"] and "nonce" not in json.loads(out.read_text())

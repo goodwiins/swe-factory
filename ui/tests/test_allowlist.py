@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -51,20 +52,31 @@ HOSTILE = [
 ]
 
 
-def test_allowed_has_exactly_doctor_budget_and_list() -> None:
-    assert set(runner.ALLOWED) == {"doctor", "budget", "list"}
-    for name, argv in runner.ALLOWED.items():
+# The four fixed argvs after the helper's path (GOO-886: list's JSON form,
+# and the constants the UI no longer copies).
+ARGVS = {
+    "doctor": ("--read-only", "doctor"),
+    "budget": ("--read-only", "budget"),
+    "list": ("--read-only", "list", "--json"),
+    "constants": ("--read-only", "constants"),
+}
+
+
+def test_allowed_has_exactly_doctor_budget_list_and_constants() -> None:
+    assert runner.ALLOWED == ARGVS
+    for argv in runner.ALLOWED.values():
         assert isinstance(argv, tuple)
-        assert argv == ("--read-only", name)
+        assert argv[0] == "--read-only"
 
 
-@pytest.mark.parametrize("name", ["doctor", "budget", "list"])
+@pytest.mark.parametrize("name", sorted(ARGVS))
 def test_every_child_argv_passes_read_only(name: str, factory: Factory) -> None:
     fbin = str(factory.root / "bin" / "factory")
-    assert runner.argv_for(name, factory.root) == (fbin, "--read-only", name)
+    assert runner.argv_for(name, factory.root) == (fbin, *ARGVS[name])
     runner.run(name, root=factory.root)
     (call,) = factory.calls()
-    assert call["argv"] == [fbin, "--read-only", name]
+    assert call["argv"] == [fbin, *ARGVS[name]]
+    assert call["read_only"] is True
 
 
 @pytest.mark.parametrize("name", FORBIDDEN)
@@ -74,18 +86,32 @@ def test_run_refuses_other_commands(name: str, factory: Factory) -> None:
     assert factory.calls() == []
 
 
-def test_routes_and_hostile_urls_spawn_only_the_three_argvs(running: Running) -> None:
+def test_routes_and_hostile_urls_spawn_only_the_four_argvs(running: Running) -> None:
     for path in ALL_ROUTES + HOSTILE:
         running.get(path)
     for path in ("/api/health?refresh=1", "/api/budget?refresh=1"):
         running.get(path)
     argvs = {tuple(c["argv"]) for c in running.factory.calls()}
     fbin = str(running.factory.root / "bin" / "factory")
-    assert argvs == {
-        (fbin, "--read-only", "doctor"),
-        (fbin, "--read-only", "budget"),
-        (fbin, "--read-only", "list"),
-    }
+    assert argvs == {(fbin, *argv) for argv in ARGVS.values()}
+
+
+@pytest.mark.parametrize(("slug", "kind", "job"), [
+    ("o/r\nx", "job", "1"), ("o/r", "job", "1 2"), ("o/r", "jobs", "1"),
+    ("o/r", "annotations", "1;rm"), ("o/r", "job", "0x1"), ("o/r", "job", "\uff11"),
+])
+def test_gh_api_argv_refuses_anything_but_the_two_reads(slug: str, kind: str, job: str) -> None:
+    with pytest.raises(ValueError):
+        runner.gh_api_argv("gh", slug, kind, job)
+
+
+@pytest.mark.parametrize("kind", ["annotations", "job"])
+def test_gh_api_argv_returns_only_the_two_read_shapes(kind: str) -> None:
+    argv = runner.gh_api_argv("gh", "o/r", kind, "123")
+    assert len(argv) == 3
+    assert argv[1] == "api"
+    assert argv[2].startswith("repos/")
+    assert argv[2].endswith("/annotations?per_page=100") or re.search(r"/actions/jobs/[0-9]+$", argv[2])
 
 
 def _modules() -> list[Path]:

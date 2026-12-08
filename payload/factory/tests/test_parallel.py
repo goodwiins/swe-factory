@@ -10,7 +10,7 @@ are the tests of spec section 11.1.
 
 Mode off, or no mode file, must stay today's behaviour byte for byte: the
 differential test runs the same scripted commands through
-`bin/factory.pre-parallel` and the new helper and compares what they print,
+`tests/reference/factory.pre-parallel` and the new helper and compares what they print,
 their exit codes, the stored documents and every git call they make.
 
 Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
@@ -34,7 +34,7 @@ import pytest
 import par_driver
 import sandbox_guard
 from test_factory import (BIN, F, FakeLinear, as_owner, call, doc_path, git_repo, jobs, load_module,  # noqa: F401
-                          make_job, sh)
+                          helper_text, make_job, sh)
 
 if not hasattr(F, "PAR_VERSION"):
     pytest.skip("the helper under test has no parallel layer (FACTORY_BIN names an older one)",
@@ -489,7 +489,7 @@ def test_push_takes_git_lock_and_keeps_its_failure_text(jobs, tmp_path, monkeypa
 
 # ------------------------------------------------- 1: mode off is today --
 
-F0 = load_module("factory_pre_parallel", BIN / "factory.pre-parallel")
+F0 = load_module("factory_pre_parallel", BIN.parent / "tests" / "reference" / "factory.pre-parallel")
 # Fresh loads whose paths are still the import-time ones (the conftest guard
 # moves some of F's before a test runs): par_driver.point reads them.
 REF = {F.__name__: load_module("factory_ref", BIN / os.environ.get("FACTORY_BIN", "factory"))}
@@ -670,10 +670,42 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     return rows
 
 
+GOO_868_NAMES = ["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d"]
+
+
+def pre_goo_868(calls: list) -> list:
+    """A commit's git trace as it was before GOO-868: no file-name scan,
+    and the staged diff read with textconv and external diff drivers."""
+    out = []
+    for c in map(json.loads, calls):
+        argv = c[1]
+        if any(argv[i:i + len(GOO_868_NAMES)] == GOO_868_NAMES for i in range(len(argv))):
+            continue
+        if "--cached" in argv and "--text" in argv:
+            c[1] = [x for x in argv if x not in ("--no-ext-diff", "--no-textconv")]
+        out.append(c)
+    return out
+
+
+def without_next(row: dict) -> dict:
+    """GOO-884: a command F.NEXT_PLAN covers ends its stdout with the
+    `next` field (the last key of its JSON answer, or a last line
+    `NEXT: {...}`) that the reference helper never printed. The row with
+    it taken out, so the rest still compares byte for byte."""
+    cmd = row["argv"].split()[0]
+    if cmd not in F.NEXT_PLAN:
+        return row
+    out = re.sub(r'NEXT: \{"next": "[a-z_]+"\}\n\Z', "", row["out"])
+    if out == row["out"]:
+        out = re.sub(r',?\n?\s*"next": "[a-z_]+"(\n?)\}(\n?)\Z', r"\1}\2", out)
+    assert out != row["out"], row
+    return {**row, "out": out}
+
+
 @pytest.mark.parametrize("mode", [None, "off"])
 def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     """1 (first part): the same scripted pass through the old helper
-    (bin/factory.pre-parallel) and the new one, with time, randomness and
+    (tests/reference/factory.pre-parallel) and the new one, with time, randomness and
     the date frozen, gives the same stdout, stderr, exit codes, stored
     documents and git calls, with no mode file and with `off`. No git call
     gets a timeout and no lock or log file is made."""
@@ -720,6 +752,8 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
             "mode": "off", "slots": None, "since": None, "version": F.PAR_VERSION}
         assert isinstance(blk["free_gb"], float)
         assert (blk["waiting"], blk["migration_holders"], blk["warnings"]) == ([], [], [])
+        # GOO-866: and `plugin`, just before it.
+        assert list(out)[-1] == "plugin" and set(out.pop("plugin")) >= {"claude", "codex"}
         b["out"] = json.dumps(out, indent=2) + "\n"
     # Goal 3 row i (Step 3 fix round, item 8): the owner's overlap_ok. The
     # old helper stores any value as written (`123` as a number, an empty
@@ -737,7 +771,11 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     assert n2["docs"] == n1["docs"] and n2["out"] == ""
     assert "overlap_ok takes job ids" in n2["err"] and o2["err"] == ""
     assert all(r["git"] == [] for r in (o1, o2, o3, n1, n2, n3))
-    push_call_delta = 0
+    push_call_delta = goo_868_delta = 0
+    new = [without_next(b) for b in new]
+    # GOO-880: the projected decision also notes its writer (none here).
+    for b in new:
+        b["docs"] = b["docs"].replace(', "writer": null', "")
     for a, b in zip(old, new):
         if a["argv"].startswith("init ") and a["code"] == 0:
             # Init now passes its recorded base SHA to worktree add. Compare
@@ -763,12 +801,19 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
                                 f"--force-with-lease={dest}:", "origin", f"{head}:{dest}"]
             push_call_delta = len(b["git"]) - len(a["git"])
             assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+        elif a["argv"].startswith("commit "):
+            # GOO-868: the commit's personal-data scan reads the staged diff
+            # without textconv or an external diff driver, and scans the
+            # staged file names too. Every other git call stays the same.
+            assert {k: v for k, v in a.items() if k != "git"} == {k: v for k, v in b.items() if k != "git"}
+            assert [json.loads(c) for c in a["git"]] == pre_goo_868(b["git"]), a["argv"]
+            goo_868_delta += len(b["git"]) - len(a["git"])
         else:
             assert a == b, a["argv"]
     # The port pick ran (two inits made a job, so each asked a port block).
     assert sum(1 for r in new if r["ports"]) >= 2, [r["argv"] for r in new if r["ports"]]
     assert not any("timeout" in c[3] for c in git_log), [c for c in git_log if "timeout" in c[3]]
-    assert n_old * 2 + push_call_delta == len(git_log)
+    assert n_old * 2 + push_call_delta + goo_868_delta == len(git_log)
     fac = tmp_path / "new" / "factory"
     assert not (fac / "parallel.lock").exists() and not (fac / "git.lock").exists()
     assert not (fac / "parallel-log.jsonl").exists()
@@ -997,8 +1042,9 @@ def test_doctor_has_the_parallel_block_and_keeps_its_exit_code(jobs, monkeypatch
     F.STORE.offline = True
     code, out = run_doctor(capsys)
     assert code == 1 and out["linear"].startswith("Linear unreachable")
-    # Merge stage-final: stage-ro's owner_chat key sits between them.
-    assert list(out)[-3:] == ["verify", "owner_chat", "parallel"]
+    # Merge stage-final: stage-ro's owner_chat key sits between them, and
+    # (GOO-866) the plugin's state just before parallel.
+    assert list(out)[-4:] == ["verify", "owner_chat", "plugin", "parallel"]
     blk = out["parallel"]
     assert list(blk) == ["mode", "slots", "since", "version", "free_gb", "waiting",
                          "migration_holders", "warnings"]
@@ -1290,7 +1336,7 @@ backticks. A folder (ending in `/`) only for new files.
 - `backend/tests/api/threads/` new test file
 * `backend/openapi.json` generated
   - `indented/not/an/entry.py` (prose: not at the line start)
-- not an entry
+Not an entry: prose.
 - `./frontend/src/components/chat/Composer.tsx`
 - `Backend/src/api/threads/threads.py` the same file in another case
 
@@ -1346,6 +1392,27 @@ def test_files_section_parses_entries_and_ignores_prose():
     assert paths == ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                      "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"]
     assert F.files_normalize(["frontend/next-env.d.ts", "a/b.py"]) == (["a/b.py"], [])   # PAR_IGNORE
+    assert F.files_parse(FILES_SPEC.replace("Not an entry: prose.", "- not an entry"))[0] == entries
+
+
+def test_files_list_items_that_are_not_entries_are_problems(jobs, monkeypatch, tmp_path):
+    """GOO-867 (4): a `## Files` list item not of the form - `path` was read
+    as prose, so a file written without backticks (or with `+` or `1.`) left
+    the claim silently; only a section with no entry at all was a problem.
+    Each such item is a problem now, named by its number. Prose lines and
+    indented lines stay prose."""
+    spec = ("# T\n\n## Files\nProse first, `in` backticks.\n- `backend/openapi.json` generated\n"
+            "- backend/src/api/threads/threads.py\n+ `Makefile`\n1. `frontend/package.json`\n"
+            "-`docs/engineering/runbook.md`\n  - `indented/prose.py`\n* `Makefile`\n\n## Verification\n- x\n")
+    files_job(jobs, monkeypatch, tmp_path, spec)
+    res = F.files_check(F.load("j"))
+    assert res["predicted"] == ["backend/openapi.json", "Makefile"]
+    assert [p for p in res["problems"] if "list item" in p] == [
+        f"## Files list item {i} is not an entry: write each file as - `path`, and prose without a "
+        "list marker" for i in (2, 3, 4, 5)]
+    assert len(res["problems"]) == 4
+    (jobs / "j" / "spec.md").write_text(FILES_SPEC)
+    assert F.files_check(F.load("j"))["problems"] == []
 
 
 BAD_ENTRIES = [
@@ -1444,8 +1511,9 @@ def test_files_folder_without_its_slash_is_read_as_a_folder(jobs, monkeypatch, t
     assert out["exclusive"] is True and out["single"][:1] == ["alembic"] and "api-contract" in out["single"]
     assert out["implied"] == ["frontend/src/types/generated/api.d.ts"]
     theirs = {"paths": ["backend/alembic/versions/b2.py"], **F.par_classes(["backend/alembic/versions/b2.py"])}
+    # GOO-867 (5): `backend/` holds backend/alembic/versions/, so it is in the class too.
     for raw, kinds in ((["backend/alembic/versions"], ["alembic", "file"]),
-                       (["infrastructure/helm"], ["exclusive"]), (["backend"], ["file", "exclusive"])):
+                       (["infrastructure/helm"], ["exclusive"]), (["backend"], ["alembic", "file", "exclusive"])):
         fixed, probs, err = F.files_exist(raw, sha)
         assert probs == [] and err is None and fixed == [raw[0] + "/"], raw
         mine = {"paths": fixed, **F.par_classes(fixed), "exclusive": F.files_exclusive(fixed)}
@@ -1580,23 +1648,145 @@ CLASS_CASES = [
     ("docker-compose.yml", "deploy"), ("config/docker-compose/docker-compose.dev.yaml", "deploy"),
     ("Backend/Alembic/Versions/A1.py", "alembic"),                     # case is ignored
     (".github/CODEOWNERS", "ci"), ("frontend/Dockerfile", "deploy"), ("backend/makefile", "entrypoints"),
+    # GOO-867 (5): a folder entry holds new files at any depth (backend/alembic/versions/).
+    ("backend/alembic/", "alembic"),
 ]
 NEAR_MISSES = ["evals/Dockerfile", "docs/ci.yml", ".github/ISSUE_TEMPLATE/bug_report.md",
                "backend/alembic/README", "frontend/src/types/other.ts", "backend/requirements/x.txt",
-               "frontend/next-env.d.ts", "backend/alembic/"]
+               "frontend/next-env.d.ts", "backend/alembic/foo/", "backend/req/"]
+
+
+def on_disk(monkeypatch, root: Path, files=(), folders=()) -> Path:
+    """GOO-878: REPO at `root`, with these files (and empty folders) on disk;
+    the folder-content cache emptied."""
+    for p in files:
+        (root / p).parent.mkdir(parents=True, exist_ok=True)
+        (root / p).write_text("x\n")
+    for p in folders:
+        (root / p).mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(F, "REPO", root)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    return root
 
 
 @pytest.mark.parametrize("path,cls", CLASS_CASES, ids=[p for p, _ in CLASS_CASES])
-def test_classes_match_the_tables(path, cls):
-    """9: one path per class of spec 8.1 (and a folder entry)."""
+def test_classes_match_the_tables(path, cls, monkeypatch, tmp_path):
+    """9: one path per class of spec 8.1 (and a folder entry, on disk and
+    holding no file of a name-only class: GOO-878)."""
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path] if path.endswith("/") else [])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == [cls]
 
 
 @pytest.mark.parametrize("path", NEAR_MISSES)
-def test_classes_near_misses(path):
+def test_classes_near_misses(path, monkeypatch, tmp_path):
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path] if path.endswith("/") else [])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == []
+
+
+FOLDER_CLASSES = [
+    ("frontend/e2e/visual/", "visual-snapshots", "frontend/e2e/visual/__snapshots__/a.png"),
+    ("frontend/src/types/", "api-contract", "frontend/src/types/generated/api.d.ts"),
+    ("backend/src/core/", "entrypoints", "backend/src/core/config.py"),
+    ("frontend/src/test/", "test-infra", "frontend/src/test/setup.ts"),
+    ("supabase/", "supabase-migrations", "supabase/migrations/1_a.sql"),
+    ("backend/scripts/", "ratchets", "backend/scripts/check_coverage_ratchet.py"),
+]
+
+
+@pytest.mark.parametrize("path,cls,held", FOLDER_CLASSES, ids=[p for p, _, _ in FOLDER_CLASSES])
+def test_a_folder_entry_is_in_a_class_that_lies_under_it(path, cls, held, monkeypatch, tmp_path):
+    """GOO-867 (5): a folder entry was classed by itself and `<entry>x` only,
+    so `frontend/e2e/visual/` (new files may land in __snapshots__/),
+    `frontend/src/types/` (generated/) and `backend/src/core/` (config.py)
+    had no class, and a job holding a file of that class did not relate to
+    it. A class whose literal start lies under the folder now applies."""
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path])
+    got = F.par_classes([path])
+    assert got["single"] + got["wide"] == [cls]
+    mine = {"paths": [path], **got, "exclusive": False}
+    theirs = {"paths": [held], **F.par_classes([held]), "exclusive": False}
+    assert (cls, [path]) in F.claim_overlaps(mine, {**theirs, "paths": ["other.py"]}, True)
+
+
+# GOO-878: a folder entry is a writer of each name-only class (`package.json`,
+# `conftest.py`, `pytest.ini`, `tsconfig*.json`, `Makefile`) whose file is in
+# it on disk, in the job's worktree, else REPO; on neither, of each of them.
+NAME_ONLY_FILES = ["frontend/apps/web/package.json", "frontend/apps/web/tsconfig.json",
+                   "frontend/apps/web/src/a.ts", "frontend/packages/ui/package.json",
+                   "frontend/packages/ui/src/b.ts", "backend/tests/unit/conftest.py",
+                   "backend/tests/unit/test_a.py", "backend/tests/api/conftest.py"]
+
+
+def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_share(monkeypatch, tmp_path):
+    """Two jobs claim different folders, each holding a package.json, one
+    also a tsconfig.json: they share node-deps only. Before, a folder entry
+    took no name-only class, so the two jobs could both change package.json
+    files (and pnpm-lock.yaml) at once."""
+    on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
+    assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
+    assert (ui["single"], ui["wide"]) == (["node-deps"], [])
+    assert F.claim_overlaps(web, ui, True) == [("node-deps", ["frontend/apps/web/"])]
+    r = F.relation(web, holder("running"), ui, "claim", T)
+    assert (r["strength"], r["kind"]) == ("hard", "node-deps")
+    # what is under node_modules/ or .git/ is not the job's: never walked
+    on_disk(monkeypatch, tmp_path / "repo", ["frontend/apps/x/node_modules/a/package.json",
+                                             "frontend/apps/x/.git/Makefile", "frontend/apps/x/i.ts"])
+    got = F.par_classes(["frontend/apps/x/"])
+    assert got["single"] + got["wide"] == []
+
+
+def test_goo878_a_folder_claim_overlaps_a_conftest_claim_inside_it(monkeypatch, tmp_path):
+    """A folder claim holding a conftest.py is in test-infra, so it relates
+    to a sibling job's explicit conftest.py claim inside it as that class
+    (beside the same file), and to one in another folder by the class."""
+    on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    mine = claim(["backend/tests/unit/"], id="me")
+    assert (mine["single"], mine["wide"]) == ([], ["test-infra"])
+    got = F.claim_overlaps(mine, claim(["backend/tests/unit/conftest.py"]), True)
+    assert ("test-infra", ["backend/tests/unit/"]) in got and ("file", ["backend/tests/unit/"]) in got
+    other = claim(["backend/tests/api/conftest.py"])
+    assert F.claim_overlaps(mine, other, True) == [("test-infra", ["backend/tests/unit/"])]
+    r = F.relation(mine, holder("running"), other, "claim", T)
+    assert (r["strength"], r["kind"]) == ("hard", "test-infra")
+
+
+def test_goo878_the_job_worktree_first_and_a_folder_on_no_disk_may_hold_each(jobs, monkeypatch, tmp_path):
+    """The job's worktree is looked into first (a file the job added), then
+    REPO. A folder on neither (a new one), a symlink, one with a part that
+    cannot be read, or one over PAR_FOLDER_SCAN_MAX entries may hold each
+    name-only file."""
+    repo = on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    wt = tmp_path / "wt"
+    (wt / "frontend/packages/ui").mkdir(parents=True)
+    (wt / "frontend/packages/ui/Makefile").write_text("x\n")
+    assert F.par_classes(["frontend/packages/ui/"])["wide"] == []
+    got = F.par_classes(["frontend/packages/ui/"], wt)
+    assert (got["single"], got["wide"]) == ([], ["entrypoints"])      # the worktree's, not REPO's
+    assert F.par_classes(["frontend/apps/web/"], wt)["single"] == ["node-deps"]   # not in wt: REPO's
+    everything = {"single": ["node-deps"], "wide": ["test-infra", "entrypoints"], "ui": False}
+    assert F.par_classes(["backend/src/new_feature/"], wt) == everything
+    (repo / "backend/src").mkdir(parents=True)
+    (repo / "backend/src/linked").symlink_to(repo / "frontend/packages/ui")
+    assert F.par_classes(["backend/src/linked/"]) == everything
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 3)
+    assert F.par_classes(["frontend/apps/web/"]) == everything
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 5000)
+    locked = repo / "frontend/packages/ui/src"
+    locked.chmod(0)                                                      # a part it cannot read
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})                          # read once per command
+    try:
+        assert F.par_classes(["frontend/packages/ui/"]) == everything
+    finally:
+        locked.chmod(0o755)
+    # claim_of reads a held claim's folders in the job's own worktree
+    make_job(jobs, "h", phase="build", worktree=str(wt),
+             files={**CLAIMED, "predicted": ["frontend/packages/ui/"], "single": [], "wide": []})
+    c = F.claim_of(F.load("h"), {"local_only": True})
+    assert (c["source"], c["single"], c["wide"]) == ("claim", [], ["entrypoints"])
 
 
 def test_ui_flag_follows_ui_path_also_for_folders():
@@ -1645,8 +1835,10 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
             "implied": ["frontend/src/types/generated/api.d.ts"],
-            "single": ["api-contract"], "wide": [], "ui": True, "exclusive": False,
-            "problems": []}
+            # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
+            # it may hold a package.json, a conftest.py, a Makefile, ...
+            "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
+            "exclusive": False, "problems": []}
     set_par_mode(ON)
     assert call(F.cmd_files, "j") == 0
     out = json.loads(capsys.readouterr().out)
@@ -1886,7 +2078,10 @@ def test_relation_on_a_fixture_of_past_job_sets(jobs):
             if r:
                 soft.add(frozenset((a, b)))
                 assert r["strength"] == "soft"
+    # GOO-878: contract-api's new folder backend/tests/api/threads/ is on no
+    # disk here, so it may hold a Makefile or tsconfig: entrypoints, as main.py.
     assert hard == {frozenset(("contract-api", "contract-client")): "file",
+                    frozenset(("contract-api", "main-py")): "entrypoints",
                     frozenset(("contract-client", "ui-composer")): "ui",
                     frozenset(("contract-client", "ui-sidebar")): "ui",
                     frozenset(("ui-composer", "ui-sidebar")): "ui",
@@ -2786,6 +2981,7 @@ def test_a_parked_cut_set_holds_only_its_real_classes(jobs, tmp_path, monkeypatc
     keeps the union (the safe side)."""
     files = {**CLAIMED, "predicted": ["backend/alembic/versions/"], "single": ["alembic"]}
     wt = commit_job(jobs, tmp_path, monkeypatch, files)
+    (wt / "backend" / "alembic" / "versions").mkdir(parents=True)   # GOO-878: on disk, no name-only file
     set_par_mode("shadow")
     head_sha = sh("git", "rev-parse", "HEAD", cwd=wt)
     monkeypatch.setattr(F, "real_set", lambda w, d=None: ([f"a{i:02}.py" for i in range(45)], head_sha))
@@ -3850,7 +4046,7 @@ def test_active_slot_2_hands_back_this_sessions_job(jobs, monkeypatch, capsys):
     for mode in (None, "shadow"):
         set_par_mode(mode)
         assert call(F.cmd_active, ["--slot", "2"]) == 1
-        assert json.loads(capsys.readouterr().out) == {"idle": "parallel off"}
+        assert json.loads(capsys.readouterr().out) == {"idle": "parallel off", "next": "none"}
     # Build step 6: mode on drives slot 2; with only another session's job
     # here and one slot free, nothing passes: exit 1, `running` names it.
     set_par_mode(ON)
@@ -3858,7 +4054,7 @@ def test_active_slot_2_hands_back_this_sessions_job(jobs, monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["running"] == ["a"] and out["deferred"] == [] and out["id"] == "a"
     assert call(F.cmd_active, ["--slot", "3"]) == 1
-    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot"}
+    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot", "next": "none"}
     make_job(jobs, "b", phase="build", lease={**live(SID), "beat": 1})
     set_par_mode(None)
     assert call(F.cmd_active, ["--slot", "2"]) == 0
@@ -4049,7 +4245,9 @@ def test_evidence_in_ci_stale_off_is_todays(jobs, tmp_path, monkeypatch, capsys)
     """Goal 3: ci-stale mode absent or off: F evidence prints and exits as
     the old helper, with no other gh call and no log, even on stale CI."""
     par_driver.point(F0, tmp_path, setter=monkeypatch.setattr, ref=F0)
-    for name, val in (("STORE", F.STORE), ("SETTLE", 0)):
+    # GOO-876: the old helper names NOUS by the old spelling; GH_REPO is
+    # spelled as GitHub returns it now.
+    for name, val in (("STORE", F.STORE), ("SETTLE", 0), ("GH_REPO", F.GH_REPO)):
         monkeypatch.setattr(F0, name, val)
     evidence_job(jobs)
     g = FakeGH()
@@ -4578,9 +4776,10 @@ def test_every_new_gh_call_of_evidence_ci_refresh_and_gc_has_a_timeout(jobs, mon
     capsys.readouterr()
     kinds = {a[:2] for a, _ in g.calls}
     assert {("pr", "close"), ("pr", "reopen"), ("pr", "view")} <= kinds and any(a[0] == "api" for a, _ in g.calls)
-    bad = [a for a, t in g.calls if t is None and tuple(a) not in OLD_GH]
+    bad = [a for a, t in g.calls if t is None]
     assert bad == [], bad
-    assert all(t is None or 0 < t <= F.CI_GH_TIMEOUT for _, t in g.calls)
+    # GOO-868: the older PR reads now carry the PR writes' timeout too.
+    assert all(0 < t <= (F.PR_GH_TIMEOUT if tuple(a) in OLD_GH else F.CI_GH_TIMEOUT) for a, t in g.calls)
 
 
 def test_shadow_slot_answers_from_the_caches_when_linear_fails(jobs, monkeypatch, capsys):
@@ -4714,7 +4913,7 @@ def test_active_slot_2_never_hands_out_a_free_job(jobs, monkeypatch, capsys):
     s5_env(monkeypatch)
     make_job(jobs, "a", phase="build", lease=None)
     assert call(F.cmd_active, ["--slot", "2"]) == 1
-    assert json.loads(capsys.readouterr().out) == {"idle": "parallel off"}
+    assert json.loads(capsys.readouterr().out) == {"idle": "parallel off", "next": "none"}
     assert F.STORE.docs["a"]["lease"] is None
 
 
@@ -4950,12 +5149,15 @@ def test_attempt_metrics_pair_retries_and_keep_private_job_fields_local(jobs, mo
     other, = [r for r in groups if r["clock"] != group["clock"]]
     assert other["eligible_to_claim"] == {"complete": 0, "incomplete": 1}
     assert "different-private-clock" not in log.read_text()
+    # GOO-887: make the folder before READ_ONLY is set. An in-process
+    # `--read-only` test earlier in the run (test_next.py) leaves the helper's
+    # audit hook installed, and with READ_ONLY set it refuses the mkdir.
+    isolated = jobs.parent / "isolated-eval"
+    isolated.mkdir()
     monkeypatch.setattr(F, "READ_ONLY", True)
     previous = log.read_bytes()
     F.timing_event("claimed", job, admitted_from=4, at=151)
     assert log.read_bytes() == previous
-    isolated = jobs.parent / "isolated-eval"
-    isolated.mkdir()
     monkeypatch.setattr(F, "FACTORY", isolated)
     monkeypatch.setattr(F, "READ_ONLY", False)
     assert F.timing_key() is None
@@ -5787,7 +5989,7 @@ def queued_job(jobs: Path, jid: str, paths: list[str], **kw) -> dict:
 
 def test_on_ready_is_true_in_this_build(jobs):
     """Build step 6 sets PAR_ON_READY: `on` in the mode file is mode on."""
-    assert "\nPAR_ON_READY = True\n" in (BIN / "factory").read_text()
+    assert "\nPAR_ON_READY = True\n" in helper_text()
     set_par_mode(ON)
     assert F.par_mode() == ("on", 2, "2026-11-26")
 
@@ -5920,6 +6122,26 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
+    """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
+    F active refreshed it with no admission while is_running already counted
+    the job out, so a second job could take the only slot and mode on ran
+    two. The lapsed lease is `stale` now: claim and active admit it."""
+    on_env(monkeypatch, slots=1)
+    old = int(time.time()) - F.LEASE_STALE - 60
+    queued_job(jobs, "a", ["a.py"], lease={**live(SID), "beat": old, "since": old, "expires": old})
+    running_job(jobs, "b", ["b.py"], lease=live("s-b"))
+    assert F.lease_state(F.load("a")) == "stale" and [r["id"] for r in F.running_here(F.all_jobs())] == ["b"]
+    assert call(F.cmd_claim, "a") == 3
+    assert "no room to drive a now" in capsys.readouterr().err
+    assert call(F.cmd_active) == 3
+    assert json.loads(capsys.readouterr().out)["running"] == ["b"]
+    assert F.STORE.docs["a"]["lease"]["beat"] == old
+    F.STORE.docs["b"].update(phase="escalated", lease=None)       # b parks: room again
+    assert call(F.cmd_claim, "a") == 0
+    assert F.STORE.docs["a"]["lease"]["beat"] > old
+
+
 def test_a_handed_over_job_keeps_its_slot_and_is_claimed_without_admission(jobs, monkeypatch, capsys):
     """Mode on: between the loop's F handoff and the job session's F claim
     the job still runs (it holds a slot), so another session's F active
@@ -5959,7 +6181,7 @@ def test_active_slot_2_hands_back_my_job_after_the_kill_switch(jobs, monkeypatch
     F.STORE.docs["b"].update(phase="escalated", lease=None)
     queued_job(jobs, "c", ["c.py"])
     assert call(F.cmd_active, ["--slot", "2"]) == 1
-    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot"}
+    assert json.loads(capsys.readouterr().out) == {"idle": "no such slot", "next": "none"}
 
 
 def test_reopened_job_that_overlaps_a_running_job_stays_queued(jobs, monkeypatch, capsys, tmp_path):
@@ -6130,6 +6352,30 @@ def files_on(jobs, monkeypatch, tmp_path, *paths, jid="w", lease=True):
     if lease:
         F.STORE.docs[jid]["lease"] = live(SID)
     return claim_spec(jobs, jid, *paths)
+
+
+def test_files_relates_the_claim_the_size_guard_makes_exclusive(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-867 (11): F files checked the relations, then the 14 KB guard
+    (par_fit) made the claim exclusive in the same save: an exclusive claim
+    written beside a running job it relates to hard. The guard runs first
+    now: the claim is related as it is saved, and here it parks."""
+    paths = [f"backend/src/api/threads/mod_{i:02d}.py" for i in range(30)]
+    files_on(jobs, monkeypatch, tmp_path, *paths)
+    running_job(jobs, "h", ["docs/engineering/runbook.md"])
+    doc = {k: v for k, v in F.STORE.docs["w"].items() if k not in F.LOCAL_FIELDS}
+    monkeypatch.setattr(F, "PAR_DOC_MAX", len(json.dumps(doc).encode()) + 600)
+    assert call(F.cmd_files, "w") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["wait"] == {"on": ["h"], "why": ["exclusive"]}
+    f = F.STORE.docs["w"]["files"]
+    assert F.STORE.docs["w"]["phase"] == "blocked" and f["exclusive"] is True
+    assert "predicted" not in f and "claimed_at" not in f
+    # With no running job the same claim is written, exclusive.
+    F.STORE.docs["w"].update(phase="spec", lease=live(SID), waits_on=None, files=None)
+    F.STORE.docs["h"].update(phase="merged", lease=None)
+    assert call(F.cmd_files, "w") == 0
+    f = F.STORE.docs["w"]["files"]
+    assert f["exclusive"] is True and f["claimed_at"] and "predicted" not in f
 
 
 def test_files_with_a_hard_relation_parks_as_blocked_and_frees_the_lease(jobs, monkeypatch, tmp_path, capsys):
@@ -6322,14 +6568,15 @@ def _escalated_alembic_holder(jobs, **kw):
 def test_wake_refuses_while_an_escalated_holder_keeps_the_migration(jobs, tmp_path, monkeypatch, capsys):
     """Wait/wake polish (GOO-747, 2026-12-01): the holder is escalated and
     still holds the alembic lock, so a wake would only park again after a
-    spec run. Exit 4, nothing changed, the unblock action named."""
+    spec run. Exit 7 (GOO-867 (12): it was 4, which is also Linear being
+    unreachable), nothing changed, the unblock action named."""
     wake_job(jobs, tmp_path, monkeypatch)
     on_env(monkeypatch)
     F.STORE.docs["j"]["files"] = {**CLAIMED, "predicted": [ALEMBIC]}
     F.STORE.docs["j"]["waits_on"] = [{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}]
     _escalated_alembic_holder(jobs)
     rev = F.STORE.docs["j"]["rev"]
-    assert call(F.cmd_wake, "j") == 4
+    assert call(F.cmd_wake, "j") == 7
     cap = capsys.readouterr()
     out = json.loads(cap.out)
     assert out["woke"] is False and out["blocked_by"][0]["job"] == "h"
@@ -6934,6 +7181,33 @@ def test_m56_claim_gate_on_entry_to_build_review_and_approve_from_any_phase(jobs
     capsys.readouterr()
 
 
+def test_the_claim_refusal_past_the_spec_names_the_way_back(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-867 (10): past the spec, a move into build, review or approve with
+    no current claim said `run F files <id>`, and F files refuses outside the
+    spec stage: a loop. The refusal names the way back to the spec, and that
+    way works."""
+    files_on(jobs, monkeypatch, tmp_path, "backend/openapi.json")
+    assert call(F.cmd_files, "w") == 0
+    assert call(F.cmd_set, "w", ["phase=build", "round=1"]) == 0
+    claim_spec(jobs, "w", "backend/openapi.json", "Makefile")       # the spec changed
+    capsys.readouterr()
+    assert call(F.cmd_set, "w", ["phase=review"]) == 1
+    assert "run F files w in the spec stage (F set w phase=spec first)" in capsys.readouterr().err
+    assert call(F.cmd_files, "w") == 2                               # as the refusal says: not here
+    assert call(F.cmd_set, "w", ["phase=spec"]) == 0
+    assert call(F.cmd_files, "w") == 0
+    assert call(F.cmd_set, "w", ["phase=review"]) == 0
+    claim_spec(jobs, "w", "backend/openapi.json")                   # changed again, then parked
+    assert call(F.cmd_set, "w", ["phase=blocked"]) == 0
+    capsys.readouterr()
+    (tmp_path / "n.md").write_text("rework\n")
+    assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 1
+    assert "(F reopen w --to spec first)" in capsys.readouterr().err
+    F.STORE.docs["w"]["pr"] = 7
+    assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 1
+    assert "only the owner reopens it" in capsys.readouterr().err
+
+
 def test_m56_a_held_claim_moves_through_every_phase(jobs, monkeypatch, tmp_path, capsys):
     """The gate stops nothing that holds its claim: spec, build, review,
     build, review, approve, build again."""
@@ -7330,13 +7604,18 @@ def test_k29_wake_repairs_a_port_another_active_job_uses(jobs, tmp_path, monkeyp
 def test_k30_wake_refuses_a_hard_relation_to_its_parked_spec_list(jobs, tmp_path, monkeypatch, capsys):
     """Spec 4.6 step 4 as amended by the wait/wake polish (2026-12-01): a
     running job on the woken job's parked spec list refuses the wake (exit
-    4), as slot_answer already does before it lists a wake; a job with no
-    spec list is left to F files."""
+    7; GOO-867 (12): not 4, which Linear being down exits), as slot_answer
+    already does before it lists a wake; a job with no spec list is left to
+    F files."""
     wake_job(jobs, tmp_path, monkeypatch)
     on_env(monkeypatch)
     running_job(jobs, "r", ["a.py"], port=4999)
-    assert call(F.cmd_wake, "j") == 4
+    assert call(F.cmd_wake, "j") == 7
     assert json.loads(capsys.readouterr().out)["blocked_by"][0]["job"] == "r"
+    F.STORE.offline = True
+    assert call(F.cmd_wake, "j") == 4                               # Linear down: its own code
+    assert "Linear unreachable" in capsys.readouterr().err
+    F.STORE.offline = False
     F.STORE.docs["j"]["files"] = {k: v for k, v in CLAIMED.items() if k != "predicted"}
     assert call(F.cmd_wake, "j") == 0
     assert json.loads(capsys.readouterr().out)["phase"] == "spec"

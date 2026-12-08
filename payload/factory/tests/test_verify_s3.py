@@ -578,7 +578,7 @@ def pr_job(jobs_dir, monkeypatch, jid="j", pr=7, lenses=("code", "security", "ve
             review(jobs_dir, jid, lens, h=pr_head)
     PRS[str(pr)] = {"headRefOid": pr_head, "headRefName": f"factory/{jid}",
                     "files": [{"path": "backend/src/a.py"}]}
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps(PRS[a[2]]), ""))
 
 
@@ -650,6 +650,14 @@ def test_evidence_needs_a_plan_for_jobs_created_after_the_gate_date(gated, monke
     pr_job(gated, monkeypatch, "n", pr=10, lenses=("code", "security"),
            pin={**PIN, "kind": "none", "reproducible": None, "proof": None})
     publish("n")
+    # GOO-863 (4): Kind none on a change to backend source needs the owner.
+    assert evidence("10", capsys=capsys) == (
+        1, "EVIDENCE: NONE Kind: none, but the change touches backend/src/a.py: the owner "
+           "accepts it (F set n verify_none_ok=yes) or reopens the spec")
+    pr_job(gated, monkeypatch, "n", pr=10, lenses=("code", "security"),
+           pin={**PIN, "kind": "none", "reproducible": None, "proof": None},
+           verify_none_ok="yes:" + "a" * 64)
+    publish("n")
     assert evidence("10", capsys=capsys)[0] == 0
     for mode in ("shadow", "off"):
         set_mode(mode)
@@ -712,6 +720,9 @@ def test_pr_body_needs_the_verification_line_when_gated(gated, monkeypatch, caps
     def fake_gh(*a, **k):
         if a[:2] == ("pr", "list"):
             return subprocess.CompletedProcess(a, 0, "[]", "")
+        if a[:2] == ("pr", "view"):  # GOO-868: pr-edit checks the PR's head first
+            return subprocess.CompletedProcess(a, 0, json.dumps({
+                "headRefName": "factory/j", "headRepository": {"nameWithOwner": F.GH_REPO}}), "")
         writes.append(a)
         return subprocess.CompletedProcess(a, 0, "https://github.com/x/y/pull/5\n", "")
 
@@ -1063,10 +1074,16 @@ def read(rel: str) -> str:
     return (STAGE / rel).read_text()
 
 
+def swe_factory() -> str:
+    """The swe-factory skill, every file (GOO-881 split SKILL.md into a
+    router, job.md, loop.md and reference.md)."""
+    return "\n".join(read(f"skills/swe-factory/{f}") for f in ("SKILL.md", "job.md", "loop.md", "reference.md"))
+
+
 def test_swe_factory_skill_text():
     """6.9, swe-factory items 1 to 11, and erratum 3 (RETRY is the first
     stdout line)."""
-    s = read("skills/swe-factory/SKILL.md")
+    s = swe_factory()
     for needle in (
         "reviewer-security, reviewer-ui, reviewer-ux, verifier, approver.",            # 1
         "The verify lens: `factory-verifier` writes a reproduction that is red on",     # 1
@@ -1081,7 +1098,7 @@ def test_swe_factory_skill_text():
         "verify-collect <id> <N> --tokens <n> --agent-secs <n>",
         "**and the first line of stdout is exactly `RETRY`**",
         "`not written by verify-collect`",                                              # 6
-        "escalate DEFECT now (step 7) with the row; never re-run the verifier",
+        "escalate DEFECT now (step 7, reference.md) with the row; never re-run the verifier",
         "verify_runs.<N>.pr_line, verbatim",                                            # 7
         "| Verification | <model_verify, or \"by design\"",
         "`F sheets <id> --verify`",                                                     # 8
@@ -1153,7 +1170,7 @@ def test_shadow_mode_plan_changed_is_recorded_and_skipped(vt, capsys):
 
 def test_skill_says_exit_2_is_gate_mode_only():
     """Fix round 2 (review issue 2): the orchestrator's table."""
-    s = read("skills/swe-factory/SKILL.md")
+    s = swe_factory()
     assert ("| exit 2 | escalate DEFECT with the message (the pinned plan changed). Gate "
             "mode only: in shadow mode `verify-env` records the skip and exits 1 |") in s
 
@@ -1306,7 +1323,7 @@ def test_rework_fallback_never_passes_a_shadow_result():
     """Final review, minor (s3 minor 3, spec 8.2): the rework-<N+1>.md
     fallback lists CHANGES findings from the round folder, where
     shadow-verify.md also sits; the skill says to leave it out."""
-    s = " ".join(read("skills/swe-factory/SKILL.md").split())
+    s = " ".join(swe_factory().split())
     part = s[s.index("If the builder can't be resumed"):][:1000]
     # Fix round 2 of the final review: every shadow-*.md, in every mode (a
     # job that ran in shadow mode keeps those files after a switch to gate).

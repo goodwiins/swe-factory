@@ -14,7 +14,7 @@ build).
 - other commands under --read-only exit 2 `read-only: <cmd> changes state`;
 - a forced write of every kind under --read-only exits 2 naming it;
 - without the flag, each command behaves exactly as the untouched copy
-  bin/factory.pre-ro (differential: exit code, output, Linear writes and
+  tests/reference/factory.pre-ro (differential: exit code, output, Linear writes and
   state, and every file afterwards).
 """
 from __future__ import annotations
@@ -35,7 +35,10 @@ from test_factory import F, call, jobs, make_job  # noqa: F401  (jobs is a fixtu
 TESTS = Path(__file__).resolve().parent
 BIN = TESTS.parent / "bin"
 DRIVER = TESTS / "ro_driver.py"
-PRE_RO = BIN / "factory.pre-ro"
+# The untouched helper copy, kept outside bin/ and not executable (GOO-866);
+# FACTORY_BIN names it relative to bin/ for ro_driver.
+PRE_RO_BIN = "../tests/reference/factory.pre-ro"
+PRE_RO = BIN / PRE_RO_BIN
 J1, J2, J3, J4 = "2026-11-01-a-job", "2026-11-02-b-job", "2026-10-01-c-job", "2026-11-03-d-job"
 GIT_DATE = "2026-11-01T10:00:00+00:00"
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -50,6 +53,8 @@ RO_CMDS = [
 ]
 # fix round 2: new read commands (not in the differential: factory.pre-ro lacks them)
 RO_NEW = [["chat-pending"], ["ask-marker", J4], ["growth", J1]]  # ask-marker: fix round 4
+# GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
+RO_NEW += [["list", "--json"], ["constants"]]
 REFUSED = [
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
     ["answers", J4], ["gc", "--apply"], ["push", J1], ["reopen", J4, "--to", "build"],
@@ -150,17 +155,19 @@ def build_home(root: Path) -> dict:
         "session_id": "s", "transcript_path": "/nonexistent.jsonl",
         "ts": "2026-11-04T10:00:00Z"}) + "\n")
     # gh: a fake executable that only prints the answer its map gives.
-    rp = F.GH_REPO
-    ghmap = {
-        f"pr view 40 --repo {rp} --json state": json.dumps({"state": "MERGED"}),
-        f"pr view 41 --repo {rp} --json state": json.dumps({"state": "OPEN"}),
-        f"pr view 41 --repo {rp} --json headRefOid,headRefName,files": json.dumps(
-            {"headRefOid": heads[J2], "headRefName": f"factory/{J2}",
-             "files": [{"path": "backend/x.py"}]}),
-    }
-    for iss in ("GOO-1", "GOO-3", "GOO-4", "GOO-9"):
-        ghmap[f'pr list --repo {rp} --state all --search "{iss}" --json '
-              'number,title,body,headRefName --limit 50'] = "[]"
+    # GOO-876: factory.pre-ro names NOUS by the old spelling (GH_REPO_OLD).
+    ghmap = {}
+    for rp in (F.GH_REPO, F.GH_REPO_OLD):
+        ghmap.update({
+            f"pr view 40 --repo {rp} --json state": json.dumps({"state": "MERGED"}),
+            f"pr view 41 --repo {rp} --json state": json.dumps({"state": "OPEN"}),
+            f"pr view 41 --repo {rp} --json headRefOid,headRefName,files": json.dumps(
+                {"headRefOid": heads[J2], "headRefName": f"factory/{J2}",
+                 "files": [{"path": "backend/x.py"}]}),
+        })
+        for iss in ("GOO-1", "GOO-3", "GOO-4", "GOO-9"):
+            ghmap[f'pr list --repo {rp} --state all --search "{iss}" --json '
+                  'number,title,body,headRefName --limit 50'] = "[]"
     (home / "gh.json").write_text(json.dumps(ghmap))
     gh = home / "fakebin" / "gh"
     gh.write_text(f"#!{sys.executable} -I\nimport json, sys\n"
@@ -203,6 +210,7 @@ def drive(tmp: Path, built: dict, argv: list, binary: str = "factory", force: st
     spec = {"tmp": str(tmp), "argv": argv, "store": built["store"], "force": force, "job": J1,
             "result": str(tmp / f"{tag}-result.json")}
     (tmp / f"{tag}-spec.json").write_text(json.dumps(spec))
+    (tmp / f"{tag}-result.json").unlink(missing_ok=True)  # tags repeat: `list`, `list --json`
     env = {"HOME": str(home), "PATH": f"{home / 'fakebin'}:{os.environ['PATH']}",
            "FACTORY_HOST": "mini", "CLAUDE_CODE_SESSION_ID": "s-ro", "PYTHONDONTWRITEBYTECODE": "1",
            "FACTORY_BIN": binary, "RO_REAL_HOME": os.path.expanduser("~"), **GIT_ENV}
@@ -241,6 +249,11 @@ def test_read_only_outputs_are_the_reads(ro_home):
     tmp, built = ro_home
     lst = drive(tmp, built, ["--read-only", "list"], tag="o-list")
     assert lst["code"] == 0 and J1 in lst["stdout"] and J4 in lst["stdout"]
+    lj = drive(tmp, built, ["--read-only", "list", "--json"], tag="o-list-json")
+    assert lj["code"] == 0 and json.loads(lj["stdout"])["offline"] is None, lj
+    assert {r["id"] for r in json.loads(lj["stdout"])["jobs"]} == {J1, J2, J3, J4}
+    co = drive(tmp, built, ["--read-only", "constants"], tag="o-const")
+    assert co["code"] == 0 and json.loads(co["stdout"])["budget_limits"] == F.LIMITS, co
     ev = drive(tmp, built, ["--read-only", "evidence", "41"], tag="o-ev")
     assert ev["code"] == 0 and "EVIDENCE: OK" in ev["stdout"], ev
     gc = drive(tmp, built, ["--read-only", "gc"], tag="o-gc")
@@ -373,11 +386,11 @@ DIFF_CMDS = RO_CMDS + [["gc", "--apply"], ["active"], ["claim", J1], ["release",
 @pytest.mark.parametrize("argv", DIFF_CMDS, ids=lambda a: " ".join(a))
 def test_without_the_flag_behaves_as_before(tmp_path, argv):
     """Differential: the same command on two identical fake homes, one run by
-    the untouched copy bin/factory.pre-ro, one by bin/factory."""
+    the untouched copy tests/reference/factory.pre-ro, one by bin/factory."""
     assert PRE_RO.exists()
     runs = {}
-    for binary in ("factory.pre-ro", "factory"):
-        root = tmp_path / binary
+    for binary in (PRE_RO_BIN, "factory"):
+        root = tmp_path / Path(binary).name
         root.mkdir()
         built = build_home(root)
         out = drive(root, built, argv, binary=binary, tag="d")
@@ -386,7 +399,7 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
                         "stderr": norm_text(out["stderr"], h),
                         "calls": norm(out["calls"], h), "docs": norm(out["docs"], h),
                         "tree": tree(built["home"]), "git": git_state(built["home"])}
-    old, new = runs["factory.pre-ro"], runs["factory"]
+    old, new = runs[PRE_RO_BIN], runs["factory"]
     if argv == ["doctor"]:
         # Fix round 4: doctor gained one key, the transcript shape check
         # (test_owner_chat.py); everything else is unchanged.
@@ -395,6 +408,8 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         # Merge stage-final: and the parallel block (stage-parallel step 2),
         # mode off here (no parallel.mode in the fake home).
         assert got.pop("parallel")["mode"] == "off"
+        # GOO-866: and the plugin block (the fake home enables it nowhere).
+        assert got.pop("plugin")["claude"] == "not listed"
         new["stdout"] = json.dumps(got, indent=2) + "\n"
     # A command that takes the lease now also notes the session on the job
     # (`sessions`, which the UI links to); everything else is unchanged.
@@ -403,10 +418,37 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
     # A printed job (times already replaced by N, so not JSON) loses the
     # same block.
     new["stdout"] = re.sub(r'\n  "sessions": \[\n.*?\n  \],', "", new["stdout"], flags=re.S)
+    # GOO-884: a command in NEXT_PLAN ends with its `next` (a last `NEXT:`
+    # line, or the last key of its JSON answer); all before it is unchanged.
+    if argv[0] in F.NEXT_PLAN:
+        before = new["stdout"]
+        new["stdout"] = re.sub(r'NEXT: \{"next": "[a-z_]+"\}\n\Z', "", new["stdout"])
+        new["stdout"] = re.sub(r'(?:, )?"next": "[a-z_]+"\}(\n?)\Z', r"}\1", new["stdout"])
+        assert new["stdout"] != before, before
     for doc in [*new["docs"].values(), *local]:
         if isinstance(doc, dict) and "sessions" in doc:
             rows = doc.pop("sessions")
             assert rows and all(isinstance(r.get("session"), str) and r.get("host") for r in rows), rows
+    # GOO-872 (review of #57): the targets file also names each PR's
+    # profiles, so the guard counts a PR number only in its repository.
+    targets = new["tree"].get(".claude/factory/factory-targets.json")
+    if isinstance(targets, dict) and "pr_repos" in targets:
+        repos = targets.pop("pr_repos")
+        assert sorted(repos) == sorted(targets["prs"]) and all(repos.values()), repos
+    # GOO-880: the home Mac's projection also notes each record's writer
+    # (none in this fake home), and the gates report, in shadow, a record
+    # without its writer on stderr; everything else is unchanged.
+    for doc in [*new["docs"].values(), *local]:
+        if not isinstance(doc, dict):
+            continue
+        rows = [doc.get("decision"), *((doc.get("verdicts") or {}).values())]
+        for row in [r for r in rows if isinstance(r, dict)]:
+            for lens in [row, *(v for v in row.values() if isinstance(v, dict))]:
+                if "writer" in lens:
+                    assert lens.pop("writer") is None, lens
+    new["stdout"] = re.sub(r',\n *"writer": null', "", new["stdout"])
+    new["stderr"] = re.sub(r"(?m)^factory: GOO-880 shadow, not enforced: .*\n", "", new["stderr"])
+    new["tree"].pop(".claude/factory/logs/gate-writers.log", None)
     for k in old:
         assert old[k] == new[k], (k, old[k], new[k])
 
@@ -603,6 +645,7 @@ def test_read_only_commands_run_under_a_write_denying_sandbox(ro_home, argv):
            "FACTORY_HOST": "mini", "CLAUDE_CODE_SESSION_ID": "s-ro", "PYTHONDONTWRITEBYTECODE": "1",
            "FACTORY_BIN": "factory", "RO_REAL_HOME": os.path.expanduser("~"), **GIT_ENV}
     before = snapshot(built["home"])
+    res_file.unlink(missing_ok=True)  # `list` and `list --json` share the name
     res = subprocess.run([SANDBOX, "-p", profile, sys.executable, str(DRIVER), str(spec)],
                          env=env, capture_output=True, text=True, timeout=300, cwd=str(tmp))
     assert res_file.exists(), res.stderr[-3000:]

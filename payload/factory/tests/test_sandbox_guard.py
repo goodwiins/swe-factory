@@ -125,8 +125,8 @@ def test_proc_up_runs_with_the_fake_bin(tmp_path):
     """The control: with the fake bin, one mode-off case of the watchdog
     differential runs as real processes (old and new factory-up, dry and
     real) and differs in nothing; nothing reaches the trap."""
-    if not (BIN / "factory-up").exists() or not (BIN / "factory-up.pre-parallel").exists():
-        pytest.skip("no factory-up and factory-up.pre-parallel beside the helper")
+    if not (BIN / "factory-up").exists() or not (TESTS / "reference" / "factory-up.pre-parallel").exists():
+        pytest.skip("no factory-up beside the helper, or no reference/factory-up.pre-parallel")
     trap = _trap(tmp_path)
     fake = sandbox_guard.make_fake_bin(tmp_path / "fakebin")
     env = _env(trap)

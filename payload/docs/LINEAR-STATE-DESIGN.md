@@ -86,8 +86,10 @@ a home directory. A reader on the other Mac sees
 
 ### Chosen option: one attachment per job
 
-- `url` is `https://github.com/goodwiins/NOUS-Research-Assistant/tree/factory/<job-id>`.
+- `url` is `https://github.com/Goodwiinz/NOUS-Research-Assistant/tree/factory/<job-id>`.
   It is unique per job, public and harmless, and it is useful to click.
+  `Goodwiinz` is the owner's old login, which GitHub redirects. It stays in
+  the url because the url is the key of every NOUS job (GOO-876).
 - `title` is `Factory job <id>`.
 - `subtitle` is a one-line human summary, rewritten on each write. Example:
   `pr-open · round 2 · PR #2359 · review ✔ 8478ffb4`.
@@ -160,7 +162,9 @@ These replace the activity-based lease.
 - On the holder's own host, `active` and `claim` also renew it when the local
   activity signal shows activity. That signal is the current
   `last_activity()`: job folder mtimes and worktree changes. Long builder runs
-  therefore keep the lease alive on the host where they run.
+  therefore keep the lease alive on the host where they run. A file time in
+  the future counts as now, and activity counts only up to
+  `LEASE_ACTIVITY_MAX` (4 h) past the holder's last beat (GOO-867).
 - Another host sees only `expires`. It never sees the other host's files.
 
 ### Active phases are pinned to their host
@@ -196,6 +200,70 @@ factory on either Mac can pick up the rework.
 
 **Humans (no session id).** As today, a human is never refused by a lease.
 Their writes still go through CAS.
+
+### 3a. The lease store (GOO-883)
+
+The settle delay narrows the race; it does not close it. Two writers can
+still both pass the checks. With the lease store on (`F lease-store on`, the
+owner, per Mac; off by default), leases and parallel claims also live where
+a real conditional write exists:
+
+- One git ref per repo profile, on the repo's `origin`:
+  `refs/factory-state/store`. It points at a commit with no parent whose tree
+  holds `store.json`: `{"v": 1, "leases": {job: lease}, "claims": {job:
+  claim}, "at", "nonce"}`. A lease names its holder by an HMAC of host and
+  session id under this Mac's secret key (`FACTORY/lease-store.key`, made on
+  first use, mode 600, never copied): a public repo's refs are public, and a
+  plain hash of `mini` or of a session id is reversed by guessing. No host
+  name is stored. A hand-off carries a per-Mac token instead of a holder.
+  Job ids, timestamps and the paths each claim lists are stored as they are.
+  The nonce makes every write a new commit.
+- Every change reads the ref (`git ls-remote`, then `git fetch` of the
+  commit when this Mac lacks it) and pushes the new commit with
+  `--force-with-lease=refs/factory-state/store:<id read>`. The server
+  compares the id under the ref lock. A push that does not report success
+  is decided by reading the ref again, not by the wording of the refusal:
+  moved, a lost race (read again and re-check, up to 3 times); unchanged,
+  exit 5.
+- take, renew, takeover, hand-off and release of a lease are such writes. A
+  held lease is written to the store again only after 15 minutes; every call
+  still renews it in Linear. A hand-off from this Mac is accepted by its
+  retry, its release and its holder's renewal, so a hand-off whose Linear
+  save failed locks nobody out.
+- A decision across jobs (admission in parallel mode on, the claim of
+  `F files` in mode on) reads the store with the jobs
+  (`all_jobs(store=True)`), and its write expects the id it read. Another
+  write in between is accepted only when it changed nothing the decision
+  read (another job's renewal); otherwise exit 5, run again. Mode shadow
+  writes its claim best effort, on no snapshot.
+- What a decision reads: an active job with no live Linear lease takes
+  another session's live store lease; another session's live store lease on
+  a job Linear shows not active (`F wake` before its save), or on a job
+  Linear does not know (`F init` before its save), counts as running. A
+  newer store claim replaces the Linear one. Never saved.
+- Linear keeps its copy of every lease and claim. A lease written with the
+  store carries `store: {at, expires}`. A take checks Linear first, as
+  before, and `save_shared` reads the job again right before the Linear
+  write, so an older helper's take of the same job during the store round
+  trip is still exit 5. An admission, though, does not see an older
+  helper's take of another job made during that round trip (seconds): with
+  one Mac on an older helper, that cross-job window is wider than before.
+  It closes when both Macs run the store.
+- A take whose Linear save never lands (exit 3, 4 or 5 after the store
+  write, or a crash) is dropped from the store as the process ends, best
+  effort.
+- The store unreachable is exit 5 (no lease, no work). A malformed store
+  (an entry this helper does not write: bad JSON, a non-numeric time, a
+  claim that is not an object) is exit 5 too, never a crash or a takeable
+  lease, until the owner runs `F lease-store reset` (a compare-and-swap of
+  the malformed commit to an empty store). A failed release warns: the
+  lease lapses. `F gc --apply` drops the entries no job needs: a lapsed
+  lease; a lease of a job Linear shows not active or does not know, 10
+  minutes after its last beat; a claim of a finished job; a claim of an
+  unknown job older than 10 minutes.
+- `gh-guard` denies a `git push` to any destination with a `factory-state`
+  path component (`refs/factory-state/store`, `factory-state/store`, a
+  deletion, `--delete`); the helper's own pushes run inside its process.
 
 ## 4. Reads, cache and offline behaviour
 

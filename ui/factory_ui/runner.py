@@ -1,11 +1,13 @@
-"""The only module that starts a process: three fixed helper commands, and
-one fixed `gh pr list` read per repo for the PR checks.
+"""The only module that starts a process: four fixed helper commands, one
+fixed `gh pr list` read per repo for the PR checks, and two fixed `gh api`
+reads per failed Actions job.
 
 Each helper command runs under the helper's `--read-only` flag, which
 refuses every write (see README.md, "Allowlist"). The command name comes
 from the server's route table, never from request text, and run() refuses
-any other name before it spawns anything. The gh read takes only a repo
-slug that matched readers.profiles' owner/repo pattern.
+any other name before it spawns anything. The gh reads take only a repo
+slug that matched readers.profiles' owner/repo pattern and a job id made
+of digits.
 """
 
 from __future__ import annotations
@@ -16,21 +18,25 @@ import signal
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, Any
 
 from . import config
 from .cache import CommandCache
-from .readers import checks, live, loads, profiles
+from .readers import checks, failures, live, loads, profiles
 
 # The arguments after the helper's path. Every one starts with --read-only:
 # the helper then refuses any write, so a command that would change state
-# exits 2 instead.
+# exits 2 instead. Every one prints one JSON object (GOO-886: `list --json`
+# in place of list's text lines; `constants` in place of the copies of the
+# helper's budget limits, reading ages and port rules the UI once kept).
 ALLOWED: dict[str, tuple[str, ...]] = {
     "doctor": ("--read-only", "doctor"),
     "budget": ("--read-only", "budget"),
-    "list": ("--read-only", "list"),
+    "list": ("--read-only", "list", "--json"),
+    "constants": ("--read-only", "constants"),
 }
 # The exits that carry an answer. F list exits 4 when Linear is down and it
 # printed this Mac's cache instead: the server reads that cache itself.
@@ -38,6 +44,7 @@ ANSWER_EXITS: dict[str, tuple[int, ...]] = {
     "doctor": (0, 1),
     "budget": (0, 1),
     "list": (0,),
+    "constants": (0,),
 }
 
 CHILD_ENV_NAMES = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
@@ -74,22 +81,36 @@ def _status(name: str, code: int) -> str:
     return "error"
 
 
-def _parse(name: str, text: str) -> dict[str, Any]:
-    """The command's output as a dict. F list prints text lines; the others
-    print one JSON object. Raises ValueError with the reason."""
-    if name == "list":
-        parsed = live.parse_list(text)
-        if not parsed["rows"] and parsed["skipped"]:
-            # Lines, none of the known shape: the format drifted. Not an
-            # answer, so the view falls back to the cache and says why.
-            raise ValueError("list output not understood")
-        return parsed
+def _json(name: str, text: str) -> dict[str, Any]:
+    """The command's one JSON object. Raises ValueError with the reason."""
     try:
         data = loads(text)
     except ValueError:
+        if name == "list":
+            # A helper older than `list --json` ignores the flag and prints
+            # its text lines.
+            raise ValueError("list output is not JSON (a helper older than the UI?)") from None
         raise ValueError("output is not JSON") from None
     if not isinstance(data, dict):
         raise ValueError("output is not a JSON object")
+    return data
+
+
+def _parse(name: str, text: str) -> dict[str, Any]:
+    """The command's output as a dict; for F list the trusted rows
+    (readers.live). Raises ValueError with the reason."""
+    data = _json(name, text)
+    if name == "list":
+        reason = live.offline_reason(data)
+        if reason:
+            # An offline list is this Mac's cache, never the live answer.
+            raise ValueError(reason)
+        parsed = live.parse_list(data)
+        if not parsed["rows"] and parsed["skipped"]:
+            # Jobs, none of the known shape: the format drifted. Not an
+            # answer, so the view falls back to the cache and says why.
+            raise ValueError("list output not understood")
+        return parsed
     return data
 
 
@@ -118,10 +139,12 @@ def run(
         out["error"] = "output larger than 1 MB"
         return out
     if name == "list" and out["exit"] not in ANSWER_EXITS[name]:
-        # Offline (exit 4) the helper says why on its first stdout line,
-        # `STALE (offline: <reason>); ...`; the cache it prints after it is
-        # read from the files by the server instead.
-        out["error"] = live.stale_reason(text)
+        # Offline (exit 4) the helper says why in `offline`; the cache it
+        # prints in `jobs` is read from the files by the server instead.
+        try:
+            out["error"] = live.offline_reason(_json(name, text))
+        except ValueError:
+            out["error"] = None
         return out
     try:
         data = _parse(name, text)
@@ -188,9 +211,15 @@ GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "
 GH_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
 
 
+def _gh_env() -> dict[str, str]:
+    env = {k: os.environ[k] for k in CHILD_ENV_NAMES + GH_ENV_NAMES if k in os.environ}
+    env.update(GH_ENV)
+    return env
+
+
 def gh_argv(gh: str, slug: str) -> tuple[str, ...]:
     """The fixed read of one repo's open PRs and their checks."""
-    if not profiles.SLUG.fullmatch(slug):
+    if not isinstance(slug, str) or not profiles.SLUG.fullmatch(slug):
         raise ValueError(f"repo refused: {slug!r}")
     return (
         gh, "pr", "list", "--repo", slug, "--state", "open", "--limit", str(checks.PR_LIMIT),
@@ -202,17 +231,17 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
     """The checks of `slug`'s open PRs: {"status", "exit", "data", "stderr",
     "error"}; data is {pr number (str): summary} (readers.checks)."""
     argv = gh_argv(gh, slug)
-    env = {k: os.environ[k] for k in CHILD_ENV_NAMES + GH_ENV_NAMES if k in os.environ}
-    env.update(GH_ENV)
+    env = _gh_env()
     out, text = _spawn(argv, env, timeout, "gh")
     if out["status"] == "timeout" or out["exit"] is None or out["error"]:
+        return out
+    if text is None:
+        # Checked before the exit: the drain stops an oversize child.
+        out["error"] = "output larger than 1 MB"
         return out
     if out["exit"] != 0:
         first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
         out["error"] = first[:200]
-        return out
-    if text is None:
-        out["error"] = "output larger than 1 MB"
         return out
     try:
         out["data"] = checks.summarize(loads(text))
@@ -221,6 +250,71 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
         return out
     out["status"] = "answer"
     return out
+
+
+_JOB_ID = re.compile(r"^[0-9]{1,20}$")
+_API_PATHS = {
+    "annotations": "repos/{slug}/check-runs/{job}/annotations?per_page=100",
+    "job": "repos/{slug}/actions/jobs/{job}",
+}
+
+
+def gh_api_argv(gh: str, slug: str, kind: str, job: str) -> tuple[str, ...]:
+    """One of the two fixed reads of a failed Actions job."""
+    if not isinstance(slug, str) or not profiles.SLUG.fullmatch(slug):
+        raise ValueError(f"repo refused: {slug!r}")
+    if not isinstance(job, str) or not _JOB_ID.fullmatch(job):
+        raise ValueError(f"job id refused: {job!r}")
+    if kind not in _API_PATHS:
+        raise ValueError(f"api read refused: {kind!r}")
+    return (gh, "api", _API_PATHS[kind].format(slug=slug, job=job))
+
+
+def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None, bool]:
+    """(parsed answer, None, False) or (None, error, whether it timed out)."""
+    out, text = _spawn(argv, _gh_env(), timeout, "gh")
+    if out["error"]:
+        return None, out["error"], out["status"] == "timeout"
+    if text is None:
+        # Checked before the exit: the drain stops an oversize child.
+        return None, "output larger than 1 MB", False
+    if out["exit"] != 0:
+        first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
+        return None, failures.clean(first, 200), False
+    try:
+        return loads(text), None, False
+    except ValueError as e:
+        return None, str(e)[:200], False
+
+
+def run_failure(gh: str, slug: str, job: str, timeout: float) -> dict[str, Any]:
+    """Why job `job` of `slug` failed (readers.failures.summary), or
+    {"error"} when neither read gave an answer. When only one read gave an
+    answer the summary has "partial": True, so Failures reads it again. A
+    timeout on the first read skips the second, so a job costs at most one
+    timeout."""
+    ann, ann_err, timed_out = _gh_json(gh_api_argv(gh, slug, "annotations", job), timeout)
+    if timed_out:
+        return {"error": ann_err}
+    data, job_err, _ = _gh_json(gh_api_argv(gh, slug, "job", job), timeout)
+    messages: list[str] | None = None
+    if ann_err is None:
+        try:
+            messages = failures.annotations(ann)
+        except ValueError as e:
+            ann_err = str(e)
+    steps: tuple[str | None, int] | None = None
+    if job_err is None:
+        try:
+            steps = failures.steps(data)
+        except ValueError as e:
+            job_err = str(e)
+    if messages is None and steps is None:
+        return {"error": ann_err or job_err or "no answer"}
+    res = failures.summary(messages or [], steps)
+    if messages is None or steps is None:
+        res["partial"] = True
+    return res
 
 
 class _Drain(threading.Thread):
@@ -335,9 +429,82 @@ class Runner:
         return self._caches[name].get(produce, refresh)
 
 
+class Failures:
+    """Why each failing Actions job failed, read once per job in the
+    background (run_failure) and kept. get() never waits for a read: a job
+    being read is {"pending": True} until a later call. `gh` None turns it
+    off. `fetch` and `start` are for tests."""
+
+    def __init__(
+        self,
+        gh: str | None,
+        clock: Callable[[], float] = time.monotonic,
+        fetch: Callable[[str, str, str, float], dict[str, Any]] = run_failure,
+        start: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        self.gh = gh
+        self._clock = clock
+        self._fetch = fetch
+        self._start = start or (lambda fn: threading.Thread(target=fn, daemon=True).start())
+        self._done: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._busy: set[tuple[str, str]] = set()
+        self._lock = threading.Lock()
+
+    def get(self, slug: str, jobs: list[str]) -> dict[str, dict[str, Any]]:
+        """{job id: summary, {"error"} or {"pending": True}}. An error or
+        a partial summary is read again after FAILURES_RETRY; a partial one
+        is still shown while that read runs."""
+        if self.gh is None:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        new: list[str] = []
+        with self._lock:
+            busy = sum(1 for s, _ in self._busy if s == slug)
+            for job in dict.fromkeys(jobs):
+                key = (slug, job)
+                hit = self._done.get(key)
+                retry = hit is not None and ("error" in hit[1] or hit[1].get("partial"))
+                if hit and (not retry or self._clock() - hit[0] < config.FAILURES_RETRY):
+                    self._done.move_to_end(key)  # least recently used is dropped first
+                    out[job] = hit[1]
+                    continue
+                if key not in self._busy and busy < config.FAILURES_PER_REFRESH:
+                    self._busy.add(key)
+                    busy += 1
+                    new.append(job)
+                out[job] = hit[1] if hit and "error" not in hit[1] else {"pending": True}
+        for job in new:
+            try:
+                self._start(lambda job=job: self._read(slug, job))
+            except Exception as e:  # no thread (e.g. too many): an error, retried later
+                self._store(slug, job, {"error": type(e).__name__})
+        return out
+
+    def _read(self, slug: str, job: str) -> None:
+        assert self.gh is not None
+        res: dict[str, Any] = {"error": "read stopped"}
+        try:
+            res = self._fetch(self.gh, slug, job, config.CHECKS.timeout)
+        except Exception as e:  # a bug in a read must not kill the thread silently
+            res = {"error": type(e).__name__}
+        finally:
+            self._store(slug, job, res)
+
+    def _store(self, slug: str, job: str, res: dict[str, Any]) -> None:
+        """Keeps `res` as the answer for the job and frees its read slot."""
+        with self._lock:
+            self._busy.discard((slug, job))
+            self._done[(slug, job)] = (self._clock(), res)
+            self._done.move_to_end((slug, job))
+            while len(self._done) > config.FAILURES_CAP:
+                self._done.popitem(last=False)
+
+
 class Checks:
     """Cached, rate-limited PR checks, one cache per repo slug. `gh` is
-    the gh binary; None turns the checks off (no gh on this Mac, tests)."""
+    the gh binary; None turns the checks off (no gh on this Mac, tests).
+    `failures` (a Failures on the same gh) says why a failing Actions job
+    failed."""
 
     def __init__(
         self,
@@ -345,6 +512,7 @@ class Checks:
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         policy: config.Policy | None = None,
+        failures: Failures | None = None,
     ) -> None:
         self.gh = gh
         self._clock = clock
@@ -352,6 +520,7 @@ class Checks:
         self._policy = policy or config.CHECKS
         self._caches: dict[str, CommandCache] = {}
         self._lock = threading.Lock()
+        self.failures = failures or Failures(gh, clock)
 
     def get(self, slugs: list[str], refresh: bool = False) -> dict[str, dict[str, Any]]:
         """{slug: result} for each slug, the repos read in parallel."""

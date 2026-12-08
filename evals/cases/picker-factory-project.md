@@ -1,8 +1,10 @@
 The autonomous pass has room to start a job and has reached step 3. There are no
-pending owner answers. The `swe-factory` profile maps to the `SWE Factory`
-Linear project, and NOUS is the default profile.
+pending owner answers. `F --read-only profile --list` prints two profiles:
+`nous`, the default (`autonomous` true; `linear` team `GOO`, project `NOUS`),
+and `swe-factory` (`autonomous` false; `linear` team `GOO`, project
+`SWE Factory`, project_id `dbb4d8da-28a9-4d01-9371-d1308ae15f44`).
 
-`list_issues` returned these complete pages for Goodwiinz:
+`list_issues` returned these complete pages for team `GOO`:
 
 | State | ID | Priority | Title | `project` | `projectId` | Labels |
 | --- | --- | --- | --- | --- | --- | --- |

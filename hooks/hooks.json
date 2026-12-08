@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; /usr/bin/python3 -I \"$f\"",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; /usr/bin/python3 -I \"$f\" || { s=$?; echo \"swe-factory: gh-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/gh-guard.log)\" >&2; exit 2; }",
             "timeout": 10,
             "statusMessage": "Checking factory PR write"
           }
@@ -18,18 +18,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\"",
+            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ] && [ -z \"$(find \"$p\" -prune -type f -links +1 2>/dev/null)\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || { s=$?; echo \"swe-factory: gh-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/gh-guard.log)\" >&2; exit 2; }",
             "timeout": 10,
             "statusMessage": "Checking owner-chat and transcript write"
           }
         ]
       },
       {
-        "matcher": "mcp__claude_ai_Linear__(save_comment|save_diff_comment|submit_diff_review|update_diff|merge_diff)",
+        "matcher": "^mcp__.+_(save_comment|save_diff_comment|submit_diff_review|update_diff|merge_diff)$",
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/linear-guard\"; /usr/bin/python3 -I \"$f\"",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/linear-guard\"; /usr/bin/python3 -I \"$f\" || { s=$?; echo \"swe-factory: linear-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/linear-guard.log)\" >&2; exit 2; }",
             "timeout": 10,
             "statusMessage": "Checking Linear write"
           }
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if [ -n \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then f=\"$CLAUDE_PLUGIN_ROOT/payload/factory/bin/factory-owner-chat\"; else f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; fi; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\"",
+            "command": "if [ -n \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then f=\"$CLAUDE_PLUGIN_ROOT/payload/factory/bin/factory-owner-chat\"; else f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; fi; if [ -L \"$f\" ] || [ ! -f \"$f\" ]; then case \"$(cat)\" in *[Oo][Ww][Nn][Ee][Rr]-[Aa][Nn][Ss][Ww][Ee][Rr]*) ;; *) exit 0;; esac; fi; if [ -L \"$f\" ] || [ ! -f \"$f\" ]; then echo \"swe-factory: $f is missing or not a regular file, so this factory check cannot run; start a new session to restore it, or run factory-sync --status\" >&2; exit 2; fi; exec /usr/bin/python3 -I \"$f\"",
             "timeout": 15,
             "statusMessage": "Checking the factory owner question"
           }
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); case \"$input\" in *'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*|*':factory-builder\"'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-related-tests\"; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
+            "command": "input=$(cat); case \"$input\" in *'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*|*':factory-builder\"'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-related-tests\"; if [ -L \"$f\" ] || [ ! -f \"$f\" ]; then echo \"swe-factory: $f is missing or not a regular file, so this factory check cannot run; start a new session to restore it, or run factory-sync --status\" >&2; exit 2; fi; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
             "timeout": 900,
             "statusMessage": "Running the factory job's related tests and lint before the hand-back"
           }
@@ -64,8 +64,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); case \"$input\" in *'/.claude/worktrees/factory-'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-edit-check\"; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
+            "command": "input=$(cat); case \"$input\" in *'/.claude/worktrees/factory-'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-edit-check\"; if [ -L \"$f\" ] || [ ! -f \"$f\" ]; then echo \"swe-factory: $f is missing or not a regular file, so this factory check cannot run; start a new session to restore it, or run factory-sync --status\" >&2; exit 2; fi; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
             "timeout": 150
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *'/factory/jobs/'*) ;; *) exit 0;; esac; f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/lib/gate_integrity.py\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" record; exit 0",
+            "timeout": 10
           }
         ]
       },
@@ -85,7 +95,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); case \"$input\" in *'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*|*':factory-builder\"'*) ;; *'\"agent_type\"'*) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-related-tests\"; [ -f \"$f\" ] || exit 0; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
+            "command": "input=$(cat); b=0; case \"$input\" in *'\"agent_type\":\"factory-builder\"'*|*'\"agent_type\": \"factory-builder\"'*|*':factory-builder\"'*) b=1;; *'\"agent_type\"'*) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-related-tests\"; if [ \"$b\" = 0 ] && { [ -L \"$f\" ] || [ ! -f \"$f\" ]; }; then exit 0; fi; if [ -L \"$f\" ] || [ ! -f \"$f\" ]; then echo \"swe-factory: $f is missing or not a regular file, so this factory check cannot run; start a new session to restore it, or run factory-sync --status\" >&2; exit 2; fi; exec /usr/bin/python3 -I \"$f\" <<FACTORY_HOOK_INPUT\n$input\nFACTORY_HOOK_INPUT",
             "timeout": 900,
             "statusMessage": "Running the factory job's related tests and lint"
           }

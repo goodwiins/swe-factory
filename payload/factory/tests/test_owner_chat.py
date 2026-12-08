@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import F, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
+from test_factory import F, LINEAR_ME, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
 
 TESTS = Path(__file__).resolve().parent
 BIN = TESTS.parent / "bin"
@@ -28,6 +28,14 @@ SYS_PY = "/usr/bin/python3"
 H = load_module("owner_chat_hook", HOOK)
 G = load_module("gh_guard_chat", BIN / "gh-guard")
 L = load_module("linear_guard_chat", BIN / "linear-guard")
+
+
+def swe_factory_text() -> str:
+    """The swe-factory skill, every file: GOO-881 split SKILL.md into a
+    router, job.md, loop.md and reference.md; these checks read the skill
+    as a whole."""
+    d = STAGE / "skills" / "swe-factory"
+    return "\n".join((d / f).read_text() for f in ("SKILL.md", "job.md", "loop.md", "reference.md"))
 ASKED = "2026-11-24T10:00:00+00:00"
 LATER = "2026-11-24T11:00:00.000Z"
 JOB = "2026-11-20-some-job"
@@ -241,7 +249,8 @@ class ChatLinear(FakeLinear):
             raise F.StoreError("Linear unreachable: test")
         self.posted.append((linear, body))
         self.notes.setdefault(linear, []).append(
-            {"body": body, "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat()})
+            {"body": body, "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat(),
+             "user": LINEAR_ME})  # GOO-868: the API key's user wrote it
         return f"c{len(self.posted)}"
 
     def remove_label(self, linear, name):
@@ -349,7 +358,7 @@ def chat(jobs, monkeypatch, tmp_path):
     monkeypatch.setattr(F, "CLAUDE_PROJECTS", projects)
     monkeypatch.setattr(H, "CHAT_DIR", F.FACTORY / "owner-chat")
     monkeypatch.setattr(H, "LOG", tmp_path / "logs" / "owner-chat.log")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
     make_job(jobs, JOB, phase="escalated", kind="POLICY", escalated_at=ASKED, linear="GOO-1")
     (jobs / JOB / "decision.md").write_text(
         "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay CI skip e2e on docs PRs?\n")
@@ -610,7 +619,7 @@ def test_label_removal_left_pending_is_retried(chat, monkeypatch, capsys):
 def test_answers_without_chat_records_is_unchanged(chat, capsys):
     code, out = answers(capsys)
     assert code == 1 and "chat" not in out
-    chat["store"].notes["GOO-1"] = [{"body": "Owner: yes", "createdAt": LATER}]
+    chat["store"].notes["GOO-1"] = [{"body": "Owner: yes", "createdAt": LATER, "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and "chat" not in out and chat["store"].posted == []
 
@@ -664,6 +673,31 @@ def ghome(tmp_path, monkeypatch):
 def test_guard_denies_owner_chat_and_transcript_writes(ghome, cmd):
     why = G.verdict(cmd.replace("/H/", str(ghome) + "/"), "/repo")
     assert why and "factory-owner-chat hook" in why.hint, (cmd, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm '<' ~/.claude/factory/owner-chat/GOO-1.jsonl",
+    "rm \\< ~/.claude/factory/owner-chat/GOO-1.jsonl",
+    "rm \"<<\" ~/.claude/projects/-p/abc.jsonl",
+    "mv '<' ~/.claude/projects/-p/abc.jsonl",
+])
+def test_guard_reads_quoted_operator_words_as_words(ghome, cmd):
+    """PR #58 review: a quoted `<` was lexed as a redirection, and the path
+    after it read as its target, not as the argument rm and mv get."""
+    why = G.verdict(cmd, "/repo")
+    assert why and "factory-owner-chat hook" in why.hint, (cmd, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep ';' ~/.claude/projects/-p/abc.jsonl",
+    "grep -c '|' ~/.claude/factory/owner-chat/GOO-1.jsonl",
+    "grep -n '>' ~/.claude/projects/-p/abc.jsonl",
+    "rg '<' ~/.claude/projects/-p/abc.jsonl",
+])
+def test_guard_reads_quoted_operator_words_in_plain_reads(ghome, cmd):
+    """The same lex: a quoted `;` or `>` in a plain read is a pattern, not a
+    second command or a write to the transcript."""
+    assert G.verdict(cmd, "/repo") is None, cmd
 
 
 def test_guard_follows_links_to_transcripts(ghome, tmp_path):
@@ -804,7 +838,7 @@ def test_linear_guard_still_blocks_session_owner_comments(monkeypatch, capsys, t
 
 
 def test_skills_route_owner_answers_to_an_owner_started_session():
-    s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    s = " ".join(swe_factory_text().split())
     assert "`[owner-answer <job id> q=<hash>]`" in s and "`owner: <job id> <answers>`" in s
     assert 'without waiting for "go"' in s and "`F reopen <job> --note <folder>/answers.md`" in s
     assert "The Linear `Owner:` comment path stays valid" in s
@@ -1253,7 +1287,7 @@ def test_hook_context_names_the_step_that_posts():
 
 
 def test_skills_post_recorded_answers_from_every_session():
-    s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    s = " ".join(swe_factory_text().split())
     assert "**A recorded answer is always posted.**" in s and "autonomous too" in s
     assert "First post owner answers from chat: run `F chat-pending`" in s
     assert "`F reopen <job> --to approve --note <folder>/answers.md`" in s
@@ -1899,12 +1933,89 @@ def test_a_crash_after_the_post_is_found_by_its_ref(chat, monkeypatch, capsys):
     assert out["chat"]["label_removed"] is True
 
 
+def _crash_after_the_post(chat, monkeypatch, capsys):
+    """Post one chat answer, then fail the mark that records the post (the
+    crash window between Linear accepting the comment and the helper
+    recording it)."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    real_mark = F.chat_mark
+
+    def failing_mark(ident, entry):
+        if "comment" in entry:
+            raise OSError("disk full")
+        return real_mark(ident, entry)
+    monkeypatch.setattr(F, "chat_mark", failing_mark)
+    assert call(F.cmd_answers, JOB) == 4 and len(s.posted) == 1
+    capsys.readouterr()
+    monkeypatch.setattr(F, "chat_mark", real_mark)
+    return s
+
+
+def _reruns_post_nothing_new(s, capsys):
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1, out
+    assert out["chat"]["new"] == 0 and out["chat"]["accepted"] == 1
+    assert out["chat"]["label_removed"] is True
+    (st,) = F.chat_used(JOB).values()
+    assert st["label"] == "done" and st["entry"]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 0
+
+
+def test_a_rerun_finds_the_post_when_the_crash_lost_its_posting_mark(chat, monkeypatch, capsys):
+    """GOO-876: the post reached Linear, but the crash also lost the
+    "posting" mark (power off before the sidecar reached the disk). The
+    rerun looked on Linear only after a "posting" mark, so it posted the
+    answer a second time. Now every post looks for its marker first."""
+    s = _crash_after_the_post(chat, monkeypatch, capsys)
+    (F.FACTORY / "owner-chat" / f"{JOB}.used").unlink()
+    _reruns_post_nothing_new(s, capsys)
+    assert F.chat_used(JOB)[F.chat_records(JOB)[0]["key"]]["recovered"]
+
+
+@pytest.mark.parametrize("rewrite", [
+    lambda b: b.replace("(from chat", "\\(from chat")[:-1] + "\\)",   # escaped parentheses
+    lambda b: b + "\n\n(edited)",                                     # a line after the trailer
+])
+def test_a_rerun_finds_the_post_when_linear_moved_its_trailer(chat, monkeypatch, capsys, rewrite):
+    """GOO-876: the ref was read only from a trailer on the body's last line.
+    A body Linear rewrote around it was not found, and the rerun posted the
+    answer again. The marker now counts anywhere in the body."""
+    s = _crash_after_the_post(chat, monkeypatch, capsys)
+    note = s.notes["GOO-1"][0]
+    note["body"] = rewrite(note["body"])
+    assert F.chat_ref(note["body"]) is None  # the last-line reading misses it
+    _reruns_post_nothing_new(s, capsys)
+
+
+@pytest.mark.parametrize("author", [
+    {"user": "user-someone-else"},              # another workspace member
+    {"user": None, "bot": True},                # an integration relaying a comment
+    {"user": LINEAR_ME, "prefix": ""},          # a session's comment: no `Owner:` prefix
+])
+def test_only_the_owners_own_comment_counts_as_the_post(chat, monkeypatch, capsys, author):
+    """GOO-876: a comment that carries the record's marker is the post only
+    when the owner's own Linear user wrote it as an `Owner:` comment (as the
+    GOO-868 "posting" recovery). Anything else is no reason to skip the post."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    marker = F.chat_marker(F.chat_records(JOB)[0]["key"])
+    s.notes["GOO-1"] = [{"body": f"{author.get('prefix', 'Owner: ')}yes\n\n(from chat, mini, "
+                                 f"2026-11-24T11:00:00Z, {marker})",
+                         "createdAt": LATER, "user": author["user"], "bot": author.get("bot", False)}]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 1, out
+
+
 def test_answers_md_marks_chat_answers_chat_tier(chat, monkeypatch, capsys):
     write_transcript(chat["tp"], [user_entry(PROMPT)])
     hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
     s = chat["store"]
     s.notes["GOO-1"] = [{"body": "Owner: and from Linear itself",
-                         "createdAt": "2026-11-24T12:00:00.000Z"}]
+                         "createdAt": "2026-11-24T12:00:00.000Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0
     assert [a["source"] for a in out["answers"]] == ["Linear GOO-1", "Linear GOO-1 (from chat)"]
@@ -2016,7 +2127,7 @@ def test_file_hook_prefilter_reads_only_the_tools_path(tmp_path, path, content, 
 
 
 def test_skills_and_policy_say_round_4():
-    s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    s = " ".join(swe_factory_text().split())
     assert "`F ask-marker <job id>`" in s and "`/swe-factory answers`" in s
     assert "never call AskUserQuestion" in s
     assert "No `owner answer recorded for <id>` line after the owner's answer means nothing was recorded" in s
@@ -2879,7 +2990,7 @@ def test_policy_says_round_4_2():
         assert w in p, w
     assert "Only the process chain rejects that caller" not in p
     assert "reads process paths, so a program a session puts at a listed host's path" not in p
-    sw = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    sw = " ".join(swe_factory_text().split())
     assert "each question's text that decision's words copied exactly from \"For the human\"" in sw
     assert f"a part of at least {F.CHAT_ASK_TEXT_MIN} characters" in sw
     assert f"a part of at least {F.CHAT_ASK_TEXT_MIN} characters" in p
@@ -3069,7 +3180,7 @@ def test_r5_ref_recovery_needs_the_owner_prefix(chat, monkeypatch, capsys):
     (r,) = F.chat_records(JOB)
     F.chat_mark(JOB, {"key": r["key"], "label": "posting"})
     s.notes["GOO-1"] = [{"body": f"note\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
-                         "createdAt": "2026-11-24T11:01:00Z"}]
+                         "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0, out
     assert len(s.posted) == 1 and F.owner_prefixed(s.posted[0][1]), s.posted
@@ -3086,7 +3197,7 @@ def test_r5_ref_recovery_still_takes_the_owner_comment(chat, monkeypatch, capsys
     (r,) = F.chat_records(JOB)
     F.chat_mark(JOB, {"key": r["key"], "label": "posting"})
     s.notes["GOO-1"] = [{"body": f"Owner: yes\n\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
-                         "createdAt": "2026-11-24T11:01:00Z"}]
+                         "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and s.posted == [] and s.removed == [("GOO-1", "factory-escalated")], out
 
@@ -3128,6 +3239,8 @@ def g6(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "FACTORY", home / ".claude" / "factory")
     monkeypatch.setattr(G, "LOG", tmp_path / "gh-guard.log")
     monkeypatch.setattr(G, "factory_targets", lambda: (set(), set()))
+    if hasattr(G, "push_leak"):  # the folders are no repositories: test_guard's real_git tests it
+        monkeypatch.setattr(G, "push_leak", lambda *a, **k: None)
     return home
 
 

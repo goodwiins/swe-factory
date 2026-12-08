@@ -13,8 +13,14 @@ The Linear diff tools act on GitHub pull requests outside the factory's gates
 and `save_diff_comment` are denied outright. Factory PR text and merges go
 through gh and the factory helper.
 
-On an internal error it denies the diff tools and allows the rest (fails
-open), and logs the error. Runs under /usr/bin/python3 (3.9).
+`save_comment` is checked on every string in its input, not only `body`
+(GOO-872), and an input that is not an object is denied.
+
+The hook runs for these five tool names on any MCP server (GOO-872: the
+claude.ai connector, a local `linear` server, Codex's apps). On an internal
+error it denies (fails closed) and logs the error: every tool it runs for
+either writes to a PR or may carry an `Owner:` comment. Runs under
+/usr/bin/python3 (3.9).
 """
 from __future__ import annotations
 
@@ -27,9 +33,13 @@ from pathlib import Path
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "linear-guard.log"  # tests patch this
-PREFIX = "mcp__claude_ai_Linear__"
 DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
-INVISIBLE = re.compile("[​-‏⁠-⁤﻿­]")
+# GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
+# and the other marks that show nothing; the same set in gh-guard,
+# linear-guard and the helper.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+                       "\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164"
+                       "\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
 
 
 def owner_prefixed(text: str) -> bool:
@@ -37,10 +47,11 @@ def owner_prefixed(text: str) -> bool:
     whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
     markers, HTML tags and comments, a fullwidth colon or letters, any case?
     Same rule as gh-guard and the helper."""
-    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
     for line in text.splitlines():
         t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
-        t = re.sub(r"<[^>]*>", "", t)
+        t = re.sub(r"<[^<>]*>", "", t)
         t = re.sub(r"[>*_#`~\\]", "", t).strip()
         t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
         if not t:
@@ -50,9 +61,13 @@ def owner_prefixed(text: str) -> bool:
 
 
 def tool_short(name: str) -> str:
-    if name.startswith("mcp__codex_apps__linear_"):
-        return name[len("mcp__codex_apps__linear_"):].lstrip("_")
-    return name[len(PREFIX):] if name.startswith(PREFIX) else name.rsplit("__", 1)[-1]
+    """The tool a server's tool name is (save_comment, merge_diff, ...).
+    PR #58 review: the hook's matcher takes any `_` before the tool
+    (mcp__tracker_save_comment), so the name's end is matched the same way,
+    as gh-guard reads an mcpl call."""
+    tail = name.rsplit("__", 1)[-1]
+    return next((t for t in sorted(DIFF_TOOLS) + ["save_comment"]
+                 if tail == t or tail.endswith("_" + t)), tail)
 
 
 def verdict(tool: str, args: dict) -> str | None:
@@ -62,10 +77,29 @@ def verdict(tool: str, args: dict) -> str | None:
         return (f"Linear {short}: it writes to or merges a GitHub pull request outside "
                 "the factory's gates. Factory PR text and merges go through gh and "
                 "~/.claude/factory/bin/factory (pr-edit, pr-comment, evidence).")
-    if short == "save_comment" and owner_prefixed(str(args.get("body") or "")):
+    if short != "save_comment":
+        return None
+    if not isinstance(args, dict):
+        return "a Linear save_comment whose input the guard cannot read"
+    if any(owner_prefixed(s) for s in strings(args)):
         return ("a Linear comment that starts like an owner answer (`Owner:`): those "
                 "are the owner's own words, and a session never writes one.")
     return None
+
+
+def strings(value, depth: int = 0):
+    """Every string in a tool input, keys aside, at any depth (GOO-872: a
+    body under another key, or in a list, is a comment's text too)."""
+    if depth > 20:
+        yield "Owner:"  # deeper than any real input: fail closed
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from strings(v, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from strings(v, depth + 1)
 
 
 def log(msg: str) -> None:
@@ -82,11 +116,16 @@ def main() -> int:
     try:
         raw = sys.stdin.read()
         data = json.loads(raw)
-        why = verdict(str(data.get("tool_name") or ""), data.get("tool_input") or {})
+        ti = data.get("tool_input")
+        why = verdict(str(data.get("tool_name") or ""), {} if ti is None else ti)
     except Exception as e:
+        # GOO-872: fail closed. The hook runs only for the diff tools and
+        # save_comment, and a comment the guard could not read may be an
+        # `Owner:` answer.
         log(f"error: {e!r}")
-        hit = re.search(r"(%s)" % "|".join(DIFF_TOOLS), raw)
-        why = f"Linear {hit.group(1)} (the guard hit an internal error)" if hit else None
+        hit = re.search(r"(%s|save_comment)" % "|".join(sorted(DIFF_TOOLS)), raw)
+        why = (f"Linear {hit.group(1) if hit else 'write'}: the guard hit an internal error "
+               "and could not check it")
     if why:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
