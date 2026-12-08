@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import PR_OPEN, Factory, start
 from factory_ui import config, runner
+from factory_ui.readers import checks as checks_reader
 from factory_ui.readers import failures
 
 NOUS = "goodwiins/NOUS-Research-Assistant"
@@ -330,3 +332,58 @@ def test_a_job_being_read_in_a_thread_is_not_read_twice() -> None:
         got = f.get(NOUS, ["1"])["1"]
     assert got.get("step") == "Build"
     assert ran == ["1"]
+
+
+JOB_URL = f"https://github.com/{NOUS}/actions/runs/9/job/{{}}"
+
+
+def _check_run(name: str, conclusion: str, url: str) -> dict:
+    return {"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion,
+            "workflowName": "plugin", "detailsUrl": url}
+
+
+class FakeFailures(runner.Failures):
+    def __init__(self, answers: dict[str, dict]) -> None:
+        super().__init__("gh")
+        self.answers = answers
+        self.asked: list[tuple[str, list[str]]] = []
+
+    def get(self, slug: str, jobs: list[str]) -> dict[str, dict]:
+        self.asked.append((slug, jobs))
+        return {j: self.answers.get(j, {"pending": True}) for j in jobs}
+
+
+class FakeChecks(runner.Checks):
+    def __init__(self, answers: dict[str, dict], failures: runner.Failures) -> None:
+        super().__init__("gh", failures=failures)
+        self.answers = answers
+
+    def get(self, slugs: list[str], refresh: bool = False) -> dict[str, dict]:
+        return {s: self.answers[s] for s in slugs if s in self.answers}
+
+
+def test_only_failing_actions_checks_get_a_failure(factory: Factory) -> None:
+    rollup = [
+        _check_run("plugin (3.12)", "FAILURE", JOB_URL.format(11)),
+        _check_run("dashboard", "STARTUP_FAILURE", JOB_URL.format(12)),
+        _check_run("lint", "SUCCESS", JOB_URL.format(13)),
+        _check_run("other repo", "FAILURE", "https://github.com/o/r/actions/runs/1/job/14"),
+        _check_run("circle", "FAILURE", "https://github.com/o/r/runs/15"),
+    ]
+    answer = {"status": "answer", "exit": 0, "data": {"42": checks_reader.summarize_pr(rollup)},
+              "stderr": "", "error": None, "as_of": 1.0}
+    ff = FakeFailures({"11": {"step": None, "messages": [BILLING], "not_started": True}})
+    for running in start(factory, checks=FakeChecks({NOUS: answer}, ff)):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        got = {x["name"]: x.get("failure") for x in rows[PR_OPEN]["checks"]["checks"]}
+        assert got == {
+            "plugin (3.12)": {"step": None, "messages": [BILLING], "not_started": True},
+            "dashboard": {"pending": True},
+            "lint": None,
+            "other repo": None,
+            "circle": None,
+        }
+        # Failing checks sort by workflow then name: the order is not the rollup's.
+        assert [(s, sorted(j)) for s, j in ff.asked] == [(NOUS, ["11", "12"])]
+        # The cached rollup is not changed: a second read starts clean.
+        assert [x for x in answer["data"]["42"]["checks"] if "failure" in x] == []

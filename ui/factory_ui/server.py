@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, links, paths, sources
-from .readers import budget, constants, health, jobs, parallel, profiles, verifier
+from .readers import budget, constants, failures, health, jobs, parallel, profiles, verifier
 from .runner import Checks, Runner
 
 PKG_DIR = Path(__file__).resolve().parent
@@ -162,8 +162,27 @@ class App:
             res = got.get(_slug(r) or "")
             data = res.get("data") if res and res.get("status") == "answer" else None
             if isinstance(data, dict):
-                r["checks"] = data.get(str(r["pr"]), {"state": "unavailable"})
+                c = data.get(str(r["pr"]), {"state": "unavailable"})
+                # A copy: the cached answer stays as GitHub gave it.
+                r["checks"] = {**c, "checks": [dict(x) for x in c.get("checks", [])]} if "checks" in c else c
+        self.add_failures(want)
         return {s: _command(res) for s, res in got.items()}
+
+    def add_failures(self, rows: list[dict[str, Any]]) -> None:
+        """Put `failure` (why it failed) on each failing Actions check of
+        `rows`, from Checks.failures. Other checks get none."""
+        by_slug: dict[str, list[tuple[dict[str, Any], str]]] = {}
+        for r in rows:
+            slug = _slug(r)
+            for x in (r.get("checks") or {}).get("checks", []):
+                job = failures.job_of(x.get("url"), slug) if x.get("state") == "fail" else None
+                if slug and job:
+                    by_slug.setdefault(slug, []).append((x, job))
+        for slug, items in by_slug.items():
+            got = self.checks.failures.get(slug, [job for _, job in items])
+            for x, job in items:
+                if job in got:
+                    x["failure"] = got[job]
 
     def verifier(self) -> dict[str, Any]:
         mode, since = verifier.verify_mode(self.root)
