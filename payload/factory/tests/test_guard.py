@@ -1614,6 +1614,33 @@ def test_push_of_factory_commit_by_other_name_denied(real_git):
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_push_from_a_folder_the_call_names(real_git):
+    """PR #58 review: a named push from a folder given by a variable, or by
+    `$(git rev-parse --show-toplevel)`, was always denied: the folder is
+    read from the call's assignment, or as the repository's top."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    (repo / "sub").mkdir()
+    out, sub = str(repo.parent), str(repo / "sub")
+    for cmd, cwd in ((f"WT={repo}; cd \"$WT\" && git push -u origin fix/z", out),
+                     (f"export WT={repo}; cd $WT/sub && git push origin fix/z", out),
+                     ("cd \"$(git rev-parse --show-toplevel)\" && git push origin fix/z", sub),
+                     ("cd `git rev-parse --show-toplevel` && git push origin fix/z", sub),
+                     (f"d={repo}; git -C \"$d\" push origin fix/z", out),
+                     ("git -C \"$(git rev-parse --show-toplevel)\" push origin fix/z", sub),
+                     (f"d={repo}; env -C \"$d\" git push origin fix/z", out)):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+        assert G.verdict(cmd.replace("fix/z", "fix/y"), cwd) is not None, cmd
+    for cmd in (f"WT={repo}; WT=/tmp; cd \"$WT\" && git push origin fix/z",
+                f"for d in {repo} /tmp; do cd \"$d\" && git push origin fix/z; done",
+                "cd \"$UNSET\" && git push origin fix/z",
+                "cd \"$(git rev-parse --git-dir)\" && git push origin fix/z"):
+        assert G.verdict(cmd, out) is not None, cmd
+    assert G.env_value("$HOME/x", {}) == str(Path.home()) + "/x"
+    assert G.env_value("$HOME/x", {"HOME": ["/h"]}) == "/h/x"
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
 def test_ref_moves_then_push_without_factory_commits(real_git):
     """PR #58 review, P1: a push after pull, rebase, merge, reset,
     cherry-pick, checkout -b, tag, remote add or branch -u was denied in
@@ -1710,8 +1737,11 @@ def test_push_of_earlier_factory_commit_denied(real_git):
     run("tag", "-d", "t1")
     run("tag", "-d", "v1")
     for cmd in ("git push --tags origin", "git push origin fix/z", "git push origin main:fix/q",
-                "git push origin v2"):
+                "git push origin v2", "git push origin --delete fix/gone",
+                "git push -d origin fix/gone", "git push origin :fix/gone"):
         assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    # PR #58 review: a deletion sends no commits; deleting a factory branch is still denied
+    assert G.verdict("git push origin --delete factory/j", cwd) is not None
     # once the factory branch is on a base branch, its commits are no secret
     run("checkout", "-q", "main")
     run("merge", "-q", "--ff-only", "factory/j")
@@ -2080,6 +2110,38 @@ def test_git_push_in_interpreter_code_denied(g, cmd):
 ])
 def test_git_push_in_interpreter_code_with_literal_words_allowed(g, cmd):
     assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"print('next: git push')\"",
+    "node -e \"console.log('remember to git push')\"",
+    "python3 -c \"# git push later\nprint(1)\"",
+    "python3 - <<'EOF'\n\"\"\"Helper. Run git push after this.\"\"\"\nprint('done')\nEOF",
+    "python3 -c \"import subprocess  # then git push\nsubprocess.run(['pytest'])\"",
+    "node -e \"// git push after\nrequire('child_process').execSync('npm test')\"",
+    "node -e \"/* git push */ require('child_process').execSync('npm test')\"",
+])
+def test_git_push_only_mentioned_in_code_allowed(g, cmd):
+    """PR #58 review: code that only mentions git push (a print, a log line,
+    a comment, a docstring) was denied. Python and JavaScript code that names
+    no command runner runs nothing, and a comment there is skipped."""
+    assert not blocked(cmd, "/wt"), (cmd, G.verdict(cmd, "/wt"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import os; os.system('git push origin factory/j')\"",
+    "python3 -c \"x = 'git push origin HEAD:factory/j'; import os; os.system(x)\"",
+    "python3 -c \"print('git push origin factory/j'); import subprocess\"",
+    "python3 -c \"f = getattr(__import__('o' + 's'), 'system'); f('git push origin factory/j')\"",
+    "python3 -c \"import subprocess  # x\nsubprocess.run(['git', 'push', 'origin', 'factory/j'])\"",
+    "python3 -c \"s = '#'; import os; os.system('git push origin factory/j')\"",
+    "node -e \"require('child_process').execSync('git push origin factory/j')\"",
+    "node -e \"const s = '//'; require('child_process').execSync('git push origin factory/j')\"",
+    "node -e \"$`git push origin factory/j`\"",
+    "perl -e \"print 'git push origin factory/j'\"",
+])
+def test_git_push_in_code_that_runs_commands_denied(g, cmd):
+    assert blocked(cmd, "/fix"), cmd
 
 
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")

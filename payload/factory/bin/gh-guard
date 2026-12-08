@@ -227,6 +227,11 @@ API_SENSITIVE = re.compile(r"/(?:pulls|issues|merges)(?:/|$)|/git/|/contents(?:/
                            r"|/commits/[^/]+/comments(?:/|$)|/comments/[^/]+"
                            r"|/statuses/|/check-runs(?:/|$)", re.I)  # odd case: deny below
 OPAQUE = "__SUBST__"
+# PR #58 review: `$(git rev-parse --show-toplevel)`, which chdir() reads as
+# the top folder of the repository it runs in. It holds OPAQUE, so every
+# other check reads it as a word it cannot read.
+TOPLEVEL = OPAQUE + "TOPLEVEL__"
+TOPLEVEL_CMD = re.compile(r"\s*git\s+rev-parse\s+--show-toplevel\s*")
 SUBST_LEVELS = 32  # GOO-872: deeper `$(` nesting is denied (one pass per level)
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -322,6 +327,20 @@ CODE_GIT_PLACE = re.compile(r"\bcwd\b|chdir|\bGIT_|\benv\s*[=:]|--git-dir|--work
 CODE_INTERP = re.compile(r"[$`\\]|\{|%[sdr(]|#\{")  # interpolation, escapes, formats
 CODE_JOIN = re.compile(r"\s*(?:[+*%<'\"]|\.(?!\d)|\[)")  # a literal joined to what follows
 CODE_ITEM = re.compile(r"\s*,\s*(['\"])([^'\"\n]*)\1")
+# PR #58 review: Python or JavaScript code that names none of these runs no
+# command, so a `git push` in its text (a print, a docstring, a comment) is
+# words only. Broad on purpose: any name that may reach a command runner
+# keeps every mention counted; other languages always count them.
+CODE_RUNS = {
+    "py": re.compile(r"\b(?:system|popen\w*|spawn\w*|exec\w*|Popen|check_output|check_call|"
+                     r"getoutput|getstatusoutput|eval|compile|getattr|__import__|subprocess|"
+                     r"pexpect|plumbum|ctypes|cffi|importlib|globals|vars|pty|asyncio|"
+                     r"multiprocessing|run|call|sh|os|sys|builtins|__builtins__|open|pickle|"
+                     r"marshal|runpy|types|code)\b"),
+    "js": re.compile(r"\b(?:exec\w*|spawn\w*|fork|eval|Function|require|import|"
+                     r"child_process|Deno|Bun|process|globalThis|global|Reflect|"
+                     r"constructor|module|run|Command|Worker)\b|[\w$\])]\s*`"),
+}
 
 # GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
 # and the other marks that show nothing; the same set in gh-guard,
@@ -1257,12 +1276,34 @@ def text_shape(argv: list[str]) -> bool:
     return False
 
 
-def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None) -> str | None:
+def env_value(text: str, env: dict | None) -> str | None:
+    """PR #58 review: text with each $NAME put in, when the call gave NAME
+    one value the guard can read ($HOME: the home folder, unless the call
+    sets it); None otherwise."""
+    if "$" not in text or env is None:
+        return None
+    env = {"HOME": [str(Path.home())], **env}
+    names = [m.group(1) or m.group(2) for m in CHAT_VAR.finditer(text)]
+    if not names or any(len(set(env.get(n) or ())) != 1 or unreadable(env[n][0])
+                        for n in names):
+        return None
+    out = CHAT_VAR.sub(lambda m: env[m.group(1) or m.group(2)][0], text)
+    return None if unreadable(out) else out
+
+
+def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None,
+          env: dict | None = None) -> str | None:
+    """The folder after `cd dest` (or the cd words argv) from cur; None when
+    the guard cannot tell. env: the call's variables, for `cd "$WT"`."""
     if argv is not None:  # review 5.1: cd -P DIR, cd -- DIR
-        _, d = chat_cd(argv)
+        _, d = chat_cd(argv, raw=True)
         dest = None if d is None else d or "$"
     if dest is None:
         return str(Path.home())
+    if dest.startswith(TOPLEVEL) and not unreadable(dest[len(TOPLEVEL):]):
+        top = _git_out(cur, "rev-parse", "--show-toplevel") if cur else None
+        dest = top + dest[len(TOPLEVEL):] if top else dest
+    dest = env_value(dest, env) or dest
     if unreadable(dest) or dest.startswith("~") and dest != "~" and not dest.startswith("~/"):
         return None
     dest = str(Path(dest).expanduser())
@@ -1279,7 +1320,8 @@ DIR_UNKNOWN = {"tmux": {"-c"}, "uv": {"--directory", "--project"},
                "uvx": {"--directory", "--project"}, "find": {"-execdir", "-okdir"}}
 
 
-def segment_dir(argv: list[str], names: list[str], cur: str | None) -> str | None:
+def segment_dir(argv: list[str], names: list[str], cur: str | None,
+                env: dict | None = None) -> str | None:
     """The folder this segment's command runs in: cur, unless a runner
     moves it (`env -C DIR`, `sudo -D DIR`: that folder; tmux -c, uv
     --directory or --project, find -execdir: None, a folder the guard
@@ -1299,10 +1341,10 @@ def segment_dir(argv: list[str], names: list[str], cur: str | None) -> str | Non
             if a in unknown or a.split("=", 1)[0] in unknown or moves > 4:
                 return None  # past a few moves (each joins paths) the guard cannot tell
             if a in opts:
-                here = chdir(here, argv[k + 1]) if k + 1 < len(argv) else None
+                here = chdir(here, argv[k + 1], env=env) if k + 1 < len(argv) else None
                 k, moves = k + 2, moves + 1
             elif a.split("=", 1)[0] in opts or (a[:2] in opts and len(a) > 2):
-                here = chdir(here, a.split("=", 1)[1] if a.startswith("--") else a[2:])
+                here = chdir(here, a.split("=", 1)[1] if a.startswith("--") else a[2:], env=env)
                 k, moves = k + 1, moves + 1
             elif a in RUNNERS[n]:
                 k += 2
@@ -1578,7 +1620,13 @@ def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | Non
         return deny(f"{interp} code that writes to api.github.com", GENERIC_HINT)
     if "api.linear.app" in code:  # every Linear GraphQL call is a POST
         return deny(f"{interp} code that calls the Linear API (api.linear.app)", LINEAR_HINT)
+    lang = ("js" if re.match(r"(?:node|nodejs|deno|bun)$", interp)
+            else "py" if interp.startswith(("python", "pypy")) else None)
+    if lang and not CODE_RUNS[lang].search(code):
+        return None  # PR #58 review: nothing here runs a command
     for m in CODE_GIT_PUSH.finditer(code):  # GOO-872: git push, git send-pack, git-push
+        if in_comment(code, m.start(), interp):
+            continue  # PR #58 review: `# then git push`
         text = code_push_text(code, m)
         if text is None or CODE_GIT_PLACE.search(code):
             return deny(f"{interp} code that runs git {m.group(2)} with words, a folder or an "
@@ -1588,6 +1636,31 @@ def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | Non
         if why:
             return why
     return None
+
+
+def in_comment(code: str, at: int, interp: str) -> bool:
+    """PR #58 review: is code[at] inside a comment (# in Python; // and
+    /* */ in JavaScript)? Only those two, whose comments nothing else
+    spells like, are read; the line's strings are skipped."""
+    js = re.match(r"(?:node|nodejs|deno|bun)$", interp) is not None
+    if not (js or interp.startswith(("python", "pypy"))):
+        return False
+    if js and code.rfind("/*", 0, at) > code.rfind("*/", 0, at):
+        return True
+    i, q = code.rfind("\n", 0, at) + 1, None
+    while i < at:
+        ch = code[i]
+        if q:
+            if ch == "\\":
+                i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"" or (js and ch == "`"):
+            q = ch
+        elif (ch == "#" and not js) or (js and code.startswith("//", i)):
+            return True
+        i += 1
+    return False
 
 
 def code_push_text(code: str, m) -> str | None:
@@ -1775,7 +1848,10 @@ def push_verdict(args: list[str], cur: str | None, branches,
             why = base_reason("git push", lambda: slug_of(pos[0]), to)
             if why:
                 return why
-        if src:  # GOO-872 (finding 8): a factory branch's commits under another name
+        # GOO-872 (finding 8): a factory branch's commits under another name.
+        # A deletion (--delete, -d, `:dst`) sends no commits (PR #58 review).
+        if src and not any(a == "--delete" or re.fullmatch(r"-[a-zA-Z0-9]*d[a-zA-Z0-9]*", a)
+                           for a in args):
             src = "HEAD" if src == "@" else src
             why = push_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),
                                                     src))
@@ -3223,9 +3299,10 @@ def _plain_redirect(op: str, target: str) -> bool:
     return op in (">&", "<&") and bool(re.fullmatch(r"\d+-?|-", target))
 
 
-def chat_cd(argv: list[str]) -> tuple[bool, str | None]:
+def chat_cd(argv: list[str], raw: bool = False) -> tuple[bool, str | None]:
     """(is a cd, its folder: None for the home, "" for one the guard cannot
-    read). Options -P, -L, -e, -@ and -- are skipped (review 5.1)."""
+    read). Options -P, -L, -e, -@ and -- are skipped (review 5.1). raw: a
+    folder with a variable or substitution is given as written."""
     k = 0
     while k < len(argv) and argv[k] in ("builtin", "command"):
         k += 1
@@ -3243,7 +3320,7 @@ def chat_cd(argv: list[str]) -> tuple[bool, str | None]:
         return True, None
     dest = rest[0]
     if dest == "-" or dest.startswith(("+", "-")) or "$" in dest or OPAQUE in dest:
-        return True, ""
+        return True, dest if raw and not dest.startswith(("+", "-")) else ""
     return True, dest
 
 
@@ -3884,7 +3961,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             if why:
                 return why
             allowed.add(inner)
-        command = SUBST.sub(f" {OPAQUE} ", command)
+        command = SUBST.sub(lambda m: TOPLEVEL if TOPLEVEL_CMD.fullmatch(
+            next(g for g in m.groups() if g is not None)) else f" {OPAQUE} ", command)
     # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
     command = CHAT_ANSI.sub(_ansi_quoted, command)
     try:
@@ -3912,7 +3990,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if why:
             return why
         if argv[0] in ("cd", "pushd"):
-            cur = chdir(cur, None, argv)
+            cur = chdir(cur, None, argv, env)
             continue
         if argv[0] == "eval":
             why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
@@ -3927,7 +4005,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         names = [Path(a).name for a in argv]
         joined = " ".join(argv)
         http_seen, interp = False, None
-        here = segment_dir(argv, names, cur)  # PR #58 review: env -C DIR, find -execdir, ...
+        here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
         for k, a in enumerate(argv):
             n = names[k]
             if n in SHELLS:
@@ -4018,6 +4096,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 a in GIT_PUSHES for a in argv[c + 1:]):
             g, gargs = c, argv[c + 1:]  # G=git; $G push ...
         if g is not None:
+            # PR #58 review: d=/abs; git -C "$d" ...: the folder the call gave
+            gargs = [(env_value(a, env) or a) if k and gargs[k - 1] == "-C" else a
+                     for k, a in enumerate(gargs)]
             for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
                 why = reread(text, here, depth, dotglob)
                 if why:
