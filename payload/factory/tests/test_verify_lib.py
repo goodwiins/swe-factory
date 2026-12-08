@@ -637,12 +637,15 @@ def test_templates_match_their_manifest():
 def test_playwright_config_template():
     cfg = (TEMPLATES / "playwright.verify.config.ts").read_text()
     for needle in ("testDir: './e2e/verify'", "outputDir: `${OUT}/pw`", "workers: 1", "retries: 0",
-                   "['json', { outputFile: `${OUT}/report.json` }]", "trace: 'off'", "video: 'off'",
+                   "reporter: [['list'], [process.env.VERIFY_REPORTER as string]]",
+                   "trace: 'off'", "video: 'off'",
                    "BACKEND_URL=http://127.0.0.1:9", "NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:9",
                    "corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port ${PORT}",
                    "url: `${baseURL}/verify-ready.txt`", "reuseExistingServer: false",
                    "stdout: 'pipe', stderr: 'pipe'"):
         assert needle in cfg, needle
+    # GOO-874: no reporter writes a file the test could rewrite.
+    assert "outputFile" not in cfg and "'json'" not in cfg
     assert "infisical" not in cfg.lower()
     assert (TEMPLATES / "verify-ready.txt").read_bytes() == b"ok\n"
 
