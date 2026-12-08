@@ -17,7 +17,8 @@ seeded once from the git history of payload.lock.json. factory-sync treats
 those hashes as the plugin's own content: replaced without a backup,
 removed once retired. "retired" is every path in the history (or an earlier
 retired list) that this lock does not ship: the only paths factory-sync may
-delete. Both are carried from the current payload.lock.json, so never
+delete, besides "set_aside": the bin/*.pre-* backups MANIFEST.tsv excludes,
+which it moves to its backup folder. Both are carried from the current payload.lock.json, so never
 hand-edit or delete that file. The new lock is checked with factory-sync's
 own rules before it is written.
 
@@ -128,6 +129,7 @@ def build_lock() -> dict:
     old = current_lock()
     lock["history"] = history(lock, old)
     lock["retired"] = retired(lock, old)
+    lock["set_aside"] = set_aside(rows, lock)
     validate(lock)
     return lock
 
@@ -200,6 +202,19 @@ def retired(lock: dict, old: dict) -> list:
     return sorted(d for d in was - shipped if sync.removable(d))
 
 
+def set_aside(rows: list, lock: dict) -> list:
+    """The hand-made helper and guard backups (bin/*.pre-*) MANIFEST.tsv
+    excludes: runnable old code factory-sync moves out of bin/ (GOO-872)."""
+    skip = set(lock["retired"]) | {e["dst"] for e in lock["files"]}
+    out = set()
+    for row in rows:
+        src = row["source"]
+        if row["action"] == "exclude" and src.startswith("~/.claude/factory/bin/") \
+                and "/" not in src[len("~/.claude/factory/bin/"):] and ".pre-" in src:
+            out.add(live_dst(src))
+    return sorted(out - skip)
+
+
 def validate(lock: dict) -> None:
     sync = sync_module()
     try:
@@ -210,16 +225,30 @@ def validate(lock: dict) -> None:
 
 # Dispatch write guards directly from the versioned plugin.
 PLUGIN_GUARD = '"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/'
+
+
+def fail_closed(name: str) -> str:
+    """GOO-872: Claude Code lets a tool call run when its hook exits with
+    anything but 0 or 2 (a guard that crashed, or a broken python3). A guard
+    that does not exit 0 now ends the hook with exit 2: the call is refused."""
+    return (' || { s=$?; echo "swe-factory: ' + name + ' failed (exit $s), so this tool call is '
+            'refused; run it again, and report it if it keeps failing (log: '
+            '~/.claude/factory/logs/' + name + '.log)" >&2; exit 2; }')
+
+
 GUARD_REWRITES = [
-    ('f="$HOME/.claude/factory/bin/gh-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; fi',
+    ('f="$HOME/.claude/factory/bin/gh-guard"; if [ -f "$f" ]; then python3 "$f"'
+     + fail_closed("gh-guard") + '; else cat >/dev/null; fi',
      'f=' + PLUGIN_GUARD + 'gh-guard"; '
-     '/usr/bin/python3 -I "$f"'),
-    ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"',
+     '/usr/bin/python3 -I "$f"' + fail_closed("gh-guard")),
+    ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"'
+     + fail_closed("gh-guard"),
      'f=' + PLUGIN_GUARD + 'gh-guard"; '
-     'printf "%s" "$input" | /usr/bin/python3 -I "$f"'),
-    ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"; else cat >/dev/null; exit 0; fi',
+     'printf "%s" "$input" | /usr/bin/python3 -I "$f"' + fail_closed("gh-guard")),
+    ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"'
+     + fail_closed("linear-guard") + '; else cat >/dev/null; exit 0; fi',
      'f=' + PLUGIN_GUARD + 'linear-guard"; '
-     '/usr/bin/python3 -I "$f"'),
+     '/usr/bin/python3 -I "$f"' + fail_closed("linear-guard")),
 ]
 
 

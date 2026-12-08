@@ -7,19 +7,45 @@ out of it, and on 2026-11-23 a session edited factory PR bodies with raw
 `gh pr edit` and published a session link. So this hook denies every raw gh
 call that writes text to a factory PR or a `factory/` branch: `gh pr create`,
 `gh pr comment`, `gh pr edit|review` with a title or body, `gh pr
-close|reopen --comment`, `gh pr merge` with a subject or body, `gh issue
-comment|edit|close|reopen` with text on a factory PR's number. `gh api` is
-deny-by-default for writes to pulls, issues, git refs, contents and merges:
-only no-text endpoints (update-branch, labels, reviewers, assignees, a merge
-without commit text) and writes to readable non-factory PRs pass. Every
-GraphQL mutation and every GraphQL query read from a file or stdin is denied.
-A PR number the local job files do not know is resolved with `gh pr view`; a
-failed lookup denies. Labels, reviewers, approvals, `update-branch` and plain
-merges pass, as does every other gh call and every non-factory PR.
+close|reopen --comment`, `gh issue comment|edit|close|reopen` with text on a
+factory PR's number. GOO-872 (finding 1): agents never merge and PRs are
+drafts, so `gh pr merge` (plain, --auto, --admin) and `gh pr ready` of a
+factory PR, or of a PR the guard cannot classify, are denied too: the
+helper's `F merge` / `F ready` check `F evidence` on the PR's head first.
+`gh api` is deny-by-default for writes to pulls, issues, git refs, contents
+and merges: only no-text endpoints (update-branch, labels, reviewers,
+assignees) and writes to readable non-factory PRs pass (the REST merge of a
+factory PR does not). Every GraphQL mutation and every GraphQL query read
+from a file or stdin is denied. A PR number the local job files do not know
+is resolved with `gh pr view`; a failed lookup denies. Labels, reviewers,
+approvals and `update-branch` pass, as does every other gh call and every
+non-factory PR (its merges included). GOO-872 (finding 12): a `gh api`
+write whose endpoint holds `%`, `.`, `..` or an empty segment is denied;
+`graphql` and the API host are read in any case; `{branch}` is the current
+branch; a branch rename, protection or merge-upstream write on a factory or
+profiled base branch is denied, and so is `--delete-branch` (`gh pr close`,
+`gh pr merge`) of a factory PR, an unknown PR or a PR whose head is a base.
+It also denies old helper copies (bin/factory.<suffix>,
+tests/reference/factory*) run as a program or a script operand (finding 4).
 
-A text write (edit, review, close, reopen, merge, comment) on a factory or
+A text write (edit, review, close, reopen, comment) on a factory or
 unknown PR is also denied when any argument is unreadable (`$VAR`, `$(...)`,
-braces, `$'..'`): the hook cannot tell whether it carries text.
+braces): the hook cannot tell whether it carries text. GOO-872: so is a word
+that decides what runs: gh's command group (as the command word), the
+subcommand of `gh pr|issue|repo`, the subcommand of git as the command word.
+`$'..'` words are decoded first. A repo flag may stand between `pr`/`issue`
+and the subcommand; any other flag there, or a subcommand gh does not have,
+is denied (`gh pr new` is `gh pr create`). NAME=value set in the same call
+is put into a command word that names it, and the result read again; a
+command word that stays unreadable is denied when the call has a gh write,
+git push or API shape anywhere (risky()); a brace group in the command word
+is expanded and read again. A call shlex cannot parse is matched on its text
+also with quotes and backslashes dropped. A PR or head gh takes from the
+current branch is denied when the guard cannot read that branch, or when an
+earlier part of the call switched it (git checkout, switch, symbolic-ref,
+gh pr checkout, ...: git_moves). GH_REPO before gh is the repository; a gh
+write with GH_HOST or GH_CONFIG_DIR, or after the call changed the remotes
+(git remote, git config remote.*, gh repo set-default) without -R, is denied.
 
 It also denies, for any PR:
 - `git push` to a `factory/` branch, from a `factory/` branch (whatever the
@@ -30,6 +56,17 @@ It also denies, for any PR:
   `.claude/worktrees/factory-<YYYY-MM-DD>-<slug>`; a factory ref is one whose
   branch part starts with `factory/` (`fix/factory/x` is not); a push fed by xargs, under `-c push.*|remote.*|branch.*|url.*`, or
   of HEAD after the same command switched or renamed the branch is denied;
+  GOO-872 (finding 8): a push of anything that holds the commits of a
+  factory branch not yet on a base branch (another branch name, a tag, a
+  commit id, `--tags`), a push with no refspec under push.default=matching
+  or remote.<name>.mirror (its remote.<name>.push refspecs are read as if
+  named), a `git config` that sets remote.*.push|mirror|pushurl or
+  push.default, `git remote set-url --push`, a push under GIT_DIR,
+  GIT_CONFIG_*, HOME and the like, a push after the same call changed a
+  branch, tag, remote or push setting, `git-push`, `git <alias>` read as
+  what the alias expands to, and git push in interpreter code, read as the
+  command line it runs (denied when its words, folder or environment are
+  not plain literals);
 - `git push` to the lease store (any destination with a `factory-state` path
   component, so `factory-state/store`, a deletion and `--delete` too): only
   the helper writes it, from inside its own process (GOO-883);
@@ -59,8 +96,9 @@ It also denies, for any PR:
 - the Linear side doors: curl/wget writes to api.linear.app, interpreter code
   that names api.linear.app, and any command that names the Linear key file
   (`linear.key`, `~/.config/nous-factory/` other than `host`). Only the
-  helper reads the key, in its own process. `mcpl call <linear> ...` gets
-  linear-guard's rules (diff tools, `Owner:` comments, unreadable JSON).
+  helper reads the key, in its own process. `mcpl call <server> ...` gets
+  linear-guard's rules (diff tools, `Owner:` comments, unreadable JSON) on
+  any server, with options anywhere, and through any runner (GOO-872).
 
 Stated limit: the guard reads the command line only. A script written to a
 file and run later (`cat > x.py <<EOF ... EOF; python3 x.py`, `bash x.sh`, a
@@ -75,8 +113,26 @@ continuations and `$(...)`. Segments are cut on shell operator tokens, so a
 quoted `;`, `|` or `&` is never a separator. When a text write names its PR
 through something the hook cannot read (a variable, a substitution, xargs, an
 unknown directory), it denies: name the PR literally.
+GOO-872 (finding 6): it also reads the command lines that `env -S`, `su -c`,
+`flock -c`, `git rebase -x`, `git submodule foreach`, `git filter-branch
+--*-filter`, `git difftool -x` and git's command-valued `-c` keys run, any
+word with a blank after tmux, screen, zellij, watch or parallel, a
+here-string a shell or interpreter reads, and every option of an
+interpreter (`python3 -B -E -s -c`, `perl -lne`, `python3 -cCODE`). A
+shell, `source`, an interpreter or `at` that reads its program from a pipe
+or from a substitution (`bash <(...)`, `bash < <(...)`), and awk
+code that runs a command, are denied in a call with a gh write, git push or
+API shape.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
+GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
+deadline, counted from the hook's start (START): the checks (GOO-880's gate
+check first, then the guard's own) run in a child
+process, which denies any call it has not decided at DEADLINE (7 s); at
+DEADLINE + GRACE (8 s) the hook kills the child, whatever it is doing, and
+denies with exit 2. A command over MAX_COMMAND with such a shape is denied
+unread, and the patterns run in time linear in the call's length. Hook wiring turns a crash (any exit
+other than 0) into exit 2, a refusal.
 Runs under /usr/bin/python3 (3.9).
 """
 from __future__ import annotations
@@ -84,11 +140,14 @@ from __future__ import annotations
 import codecs
 import fnmatch
 import glob as _glob
+import io
 import json
 import os
 import pwd
 import re
+import select
 import shlex
+import signal
 import stat as _st
 import subprocess
 import sys
@@ -96,6 +155,10 @@ import time
 import unicodedata
 import urllib.parse
 from pathlib import Path
+
+# GOO-872: when the hook started, read once. Every deadline counts from here,
+# so a check that runs before main() spends the same budget: time_left().
+START = time.monotonic()
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "gh-guard.log"  # tests patch this
@@ -106,12 +169,22 @@ VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--tit
                "--add-label", "--remove-label", "--add-reviewer", "--remove-reviewer",
                "--add-assignee", "--remove-assignee", "--add-project", "--remove-project",
                "--template", "-T", "-c", "--comment", "--subject", "--match-head-commit",
-               "-A", "--author-email", "-q", "--jq"}
+               "-A", "--author-email", "-q", "--jq",
+               # gh 2.105: pr/issue comment and edit, issue close (review of #57)
+               "--attach", "--add-blocked-by", "--remove-blocked-by", "--add-blocking",
+               "--remove-blocking", "--add-sub-issue", "--remove-sub-issue", "--parent",
+               "--type", "--duplicate-of", "--reason"}
 # `gh pr review` has boolean -a/-c/-r, so only these take a value there.
 REVIEW_VALUE_FLAGS = {"-R", "--repo", "-b", "--body", "-F", "--body-file"}
+# The value flags of the subcommands pr_target() reads (gh 2.105): merge's -m
+# (--merge), -r (--rebase), -s and -d take no value, so the PR may follow them.
+TARGET_VALUE_FLAGS = {
+    "merge": {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject",
+              "-A", "--author-email", "--match-head-commit"},
+    "ready": {"-R", "--repo"},
+    "close": {"-R", "--repo", "-c", "--comment"}}
 TEXT_FLAGS = {"-t", "--title", "-b", "--body", "-F", "--body-file"}
 COMMENT_FLAGS = {"-c", "--comment"}
-MERGE_TEXT_FLAGS = {"-b", "--body", "-F", "--body-file", "-t", "--subject"}
 INLINE_BODY_FLAGS = {"-b", "--body", "-c", "--comment"}
 GH_GLOBAL_VALUE = {"-R", "--repo"}
 GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse", "release",
@@ -123,20 +196,58 @@ GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse"
 # Flags that carry text on an unknown gh word (an alias or extension).
 ALIAS_TEXT_FLAGS = TEXT_FLAGS | COMMENT_FLAGS | {"-f", "--field", "--raw-field", "--input",
                                                  "-m", "--message", "--subject"}
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish",  # GOO-872 (finding 6): and the rest
+          "ash", "csh", "tcsh", "mksh", "oksh", "pdksh", "yash", "posh", "rbash"}
+SOURCERS = {"source", "."}
 INTERPRETERS = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|ruby|perl|"
                           r"php|osascript|expect|lua|tclsh)$")
 CODE_FLAGS = {"-c", "-e", "-E", "--eval", "-p", "--print", "-r"}
+# GOO-872 (finding 6): the letters of an interpreter's options whose value is
+# code (`perl -lne CODE`, `python3 -Bc CODE`, `python3 -cCODE`), by name
+# without its version; others: every CODE_FLAGS letter.
+CODE_LETTERS = {"python": "c", "pypy": "c", "node": "ep", "nodejs": "ep", "bun": "ep",
+                "deno": "", "ruby": "e", "perl": "eE", "php": "r", "osascript": "e",
+                "expect": "c", "lua": "e", "tclsh": ""}
+# The options of an interpreter that take the next word (not its program).
+INTERP_VALUE_FLAGS = {"-W", "-X", "-Q", "-r", "--require", "-I", "--import", "--loader",
+                      "--experimental-loader", "-C", "--conditions", "--input-type", "-x"}
+STDIN_PATHS = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+# GOO-872 (finding 6): commands that run a word as a command line. STRING_FLAGS:
+# the options whose value is one; BLANK_RUNNERS: any word with a blank is one
+# (`tmux new-session -d 'cmd'`, `watch 'cmd'`, `parallel 'cmd {}' ::: x`).
+STRING_FLAGS = {"env": {"-S", "--split-string"}, "su": {"-c", "--command", "--session-command"},
+                "runuser": {"-c", "--command"}, "flock": {"-c", "--command"},
+                "script": {"-c", "--command"}, "npx": {"-c", "--call"},
+                "npm": {"-c", "--call"}, "nodemon": {"-x", "--exec"}}
+BLANK_RUNNERS = {"tmux", "screen", "zellij", "byobu", "parallel", "watch", "dtach", "abduco",
+                 "entr"}
+STDIN_RUNNERS = {"at", "batch"}  # they run the command lines on their stdin (no -f FILE)
+# PR #58 review: make runs the recipes of a makefile it may read from stdin
+# (-f -) or a substitution; crontab installs the lines on its stdin as jobs.
+MAKES = {"make", "gmake"}
+AWKS = {"awk", "gawk", "mawk", "nawk", "busybox-awk"}
+AWK_RUNS = re.compile(r"\bsystem\s*\(|\|")  # system("cmd"), print ... | "cmd", "cmd" | getline
+# git options whose value git runs through the shell, and -c keys that hold a
+# command (GOO-872, finding 6).
+GIT_RUN_FLAGS = {"rebase": {"-x", "--exec"}, "difftool": {"-x", "--extcmd"},
+                 "filter-branch": {"--setup", "--env-filter", "--tree-filter", "--index-filter",
+                                   "--parent-filter", "--msg-filter", "--commit-filter",
+                                   "--tag-name-filter"}}
+GIT_COMMAND_KEYS = re.compile(r"(?i)^(?:core\.(?:sshcommand|pager|editor|askpass|fsmonitor|"
+                              r"gitproxy|hookspath)|sequence\.editor|diff\.external|gpg\..*program"
+                              r"|credential\..*helper|pager\..*|interactive\.difffilter"
+                              r"|(?:diff|merge|filter)\..+\.(?:textconv|command|driver|clean|"
+                              r"smudge|process)|uploadpack\.packobjectshook)=")
 PIPED = {"xargs", "parallel"}
 LEADING = {"(", "{", "!", "do", "then", "else", "elif", "if", "while", "until", "time"}
 OPERATOR_CHARS = ";&|()<>\n"
 # A PR's text, comments, reviews: no-text endpoints a loop may write, and the
 # field names each one takes.
+# GOO-872 (finding 1): not `merge`: a factory PR is merged only by F merge.
 SAFE_API = {"update-branch": {"expected_head_sha"},
             "requested_reviewers": {"reviewers", "team_reviewers"},
             "labels": {"labels"},
-            "assignees": {"assignees"},
-            "merge": {"merge_method", "sha"}}
+            "assignees": {"assignees"}}
 API_PR = re.compile(r"^(repos/([^/]+/[^/]+)|repositories/[^/]+)/(pulls|issues)"
                     r"(?:/(\d+))?(?:/(.*))?$")
 API_SENSITIVE = re.compile(r"/(?:pulls|issues|merges)(?:/|$)|/git/|/contents(?:/|$)"
@@ -145,6 +256,12 @@ API_SENSITIVE = re.compile(r"/(?:pulls|issues|merges)(?:/|$)|/git/|/contents(?:/
                            r"|/commits/[^/]+/comments(?:/|$)|/comments/[^/]+"
                            r"|/statuses/|/check-runs(?:/|$)", re.I)  # odd case: deny below
 OPAQUE = "__SUBST__"
+# PR #58 review: `$(git rev-parse --show-toplevel)`, which chdir() reads as
+# the top folder of the repository it runs in. It holds OPAQUE, so every
+# other check reads it as a word it cannot read.
+TOPLEVEL = OPAQUE + "TOPLEVEL__"
+TOPLEVEL_CMD = re.compile(r"\s*git\s+rev-parse\s+--show-toplevel\s*")
+SUBST_LEVELS = 32  # GOO-872: deeper `$(` nesting is denied (one pass per level)
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
@@ -161,15 +278,25 @@ PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osas
                 "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
 PTY_CODE = re.compile(r"\bpty\b|openpty|forkpty|\bspawn\b|node-pty|\bPTY\b|\btty\b")
 # The factory helper by path, or the `F` the skills call it.
-# A path that goes on with a word character, '-' or '.' names another file
-# (factory-up, factory-bisect): not the helper. The untouched old helper
-# copies the parity tests load (tests/reference/factory.pre-*) are still
-# helpers to run (GOO-866).
-HELPER = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*"
-                    r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
-HELPER_PATH = re.compile(r"factory/bin/factory(?![\w.-])|factory/tests/reference/factory[\w.-]*")
+# A path that goes on with a word character or '-' names another file
+# (factory-up, factory-bisect): not the helper. An old copy of the helper,
+# in bin/ (factory.pre-docs) or the parity tests' tests/reference/
+# (factory.pre-ro), still counts as the helper (GOO-866); GOO-872 (finding
+# 4): the watchdog's reference copy (factory-up.pre-parallel) does not.
+HELPER_PATH = re.compile(r"factory/(?:bin|tests/reference)/factory(?:\.[\w-]+)*(?![\w.-])")
+HELPER = re.compile(HELPER_PATH.pattern + r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)")
 HELPER_REMOTE = re.compile(HELPER.pattern + r"|(?:^|[\s;&|(`'\"/])factory(?=[\s;&|)`'\"]|$)")
 HELPER_WORDS = {"F", "$F", "${F}", "factory"}
+# GOO-872 (finding 4): an old copy of the helper, a hand-made backup in bin/
+# (factory.pre-docs) or a parity-test reference (tests/reference/factory*),
+# lacks today's checks (.pre-docs and .pre-linear have no owner check in
+# pr-comment). None runs as a program; reading one stays allowed.
+OLD_HELPER = re.compile(r"(?:^|/)factory/bin/factory\.[^/]+$|(?:^|/)factory/tests/reference/factory[^/]*$")
+OLD_HELPER_NAME = re.compile(r"^factory(?:-up)?\.pre-")  # in a folder the guard cannot read
+OLD_HELPER_HINT = ("old helper copies (bin/factory.<suffix>, tests/reference/factory*) lack today's "
+                   "checks and never run; use ~/.claude/factory/bin/factory. Reading one (diff, "
+                   "cat, python3 -m py_compile) is allowed.")
+SCRIPT_STOP = {"-c", "-m", "-e", "-E", "--eval", "-p", "--print", "--command"}
 # A factory job's worktree: <repo>/.claude/worktrees/factory-<id>, where the
 # helper's job ids are <YYYY-MM-DD>-<slug>[-n]; and the helper's throwaway
 # worktrees: the verifier's verify-<token>-<4 hex> and the canary's
@@ -198,22 +325,77 @@ RUNNERS = {"env": {"-u", "--unset", "-S", "--split-string", "-P", "-C", "--chdir
            "xargs": {"-I", "-n", "-L", "-P", "-d", "-E", "-s", "-J", "-R", "-S"},
            "rtk": set()}
 
-# Raw-text shapes, for a command the guard cannot parse or crashed on.
-RISKY = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|edit|review|close|reopen|merge)\b"
-                   r"|\bgh\b.*?\bapi\b.*?(?:\s-[XfF]|--method|--field|--raw-field|--input)"
-                   r"|\bgraphql\b|\bgit\b.*?\b(?:push|send-pack)\b|factory/bin/factory"
-                   r"|api\.github\.com|api\.linear\.app|linear\.key"
-                   r"|owner-chat|\.claude/projects/"
-                   r"|" + OWNER_ENV_RE.pattern, re.S)
+# Raw-text shapes, for a command the guard cannot parse, crashed on or ran
+# out of time on (risky()). GOO-872: the old single pattern held
+# `gh .*? api .*? flag` and `git .*? push`, whose scans grow with the square
+# or cube of the call's length; these parts are linear, and risky() checks
+# the ordered words by position.
+RISKY_CALL = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|new|edit|review|close|reopen|"
+                        r"merge|ready)\b|\bgraphql\b"
+                        r"|api\.github\.com|api\.linear\.app|linear\.key"
+                        r"|owner-chat|\.claude/projects/"
+                        r"|" + OWNER_ENV_RE.pattern, re.I)
+RISKY = re.compile(RISKY_CALL.pattern + r"|factory/bin/factory", re.I)
+RISKY_GH, RISKY_API = re.compile(r"(?i)\bgh\b"), re.compile(r"(?i)\bapi\b")
+RISKY_API_WRITE = re.compile(r"(?i)\s-[XfF]|--method|--field|--raw-field|--input")
+RISKY_GIT, RISKY_PUSH = re.compile(r"(?i)\bgit\b"), re.compile(r"(?i)\b(?:push|send-pack)\b")
+
+
+def risky(text: str, helper: bool = True) -> bool:
+    """Does raw text have the shape of a gh text write, a gh api write, a git
+    push, the helper (unless helper=False), a GitHub or Linear API host, the
+    key file, the chat store or the session identity? Linear in the text's
+    length: `gh` then `api` then a write flag holds when the first `gh`, the
+    first `api` after it and a flag after that do."""
+    if (RISKY if helper else RISKY_CALL).search(text):
+        return True
+    m = RISKY_GH.search(text)
+    a = m and RISKY_API.search(text, m.end())
+    if a and RISKY_API_WRITE.search(text, a.end()):
+        return True
+    m = RISKY_GIT.search(text)
+    return bool(m and RISKY_PUSH.search(text, m.end()))
 CODE_GH_TEXT = re.compile(r"\bgh\b.{0,80}?\b(?:pr|issue)\b.{0,40}?"
-                          r"\b(?:comment|create|edit|review|close|reopen|merge)\b", re.S)
+                          r"\b(?:comment|create|edit|review|close|reopen|merge|ready)\b", re.S)
 CODE_GH_API = re.compile(r"\bgh\b.{0,80}?\bapi\b", re.S)
 CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bjson\s*[=:]|"
                         r"\bbody\s*[=:]|--data|--field|--raw-field|--input|\s-[fFdX]\b|"
                         r"mutation|graphql", re.I)
 GH_TOKEN = re.compile(r"\bgh\s+auth\s+token\b|\bGH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_ENTERPRISE_TOKEN\b")
+# GOO-872: git push in interpreter code. The words between `git` and the push
+# word may be quotes, commas, blanks and brackets only (a list element per
+# word); a git option there (-C, --git-dir) is a place the guard cannot read.
+CODE_GIT_PUSH = re.compile(r"\bgit\b([^\n]{0,80}?)\b(push|send-pack)\b")
+# PR #58 review: git in interpreter code that moves a branch, tag or remote
+# for a later push in the same call (git_moves reads them in a segment).
+CODE_GIT_MOVE = re.compile(r"\bgit\b[^\n]{0,80}?\b(update-ref|symbolic-ref|reset|checkout|switch|"
+                           r"branch|merge|rebase|cherry-pick|revert|pull|fetch|tag|remote|config|"
+                           r"worktree|am|replace|stash|bisect|filter-branch|filter-repo|clone)\b")
+CODE_GIT_PLACE = re.compile(r"\bcwd\b|chdir|\bGIT_|\benv\s*[=:]|--git-dir|--work-tree|\bDir\b")
+CODE_INTERP = re.compile(r"[$`\\]|\{|%[sdr(]|#\{")  # interpolation, escapes, formats
+CODE_JOIN = re.compile(r"\s*(?:[+*%<'\"]|\.(?!\d)|\[)")  # a literal joined to what follows
+CODE_ITEM = re.compile(r"\s*,\s*(['\"])([^'\"\n]*)\1")
+# PR #58 review: Python or JavaScript code that names none of these runs no
+# command, so a `git push` in its text (a print, a docstring, a comment) is
+# words only. Broad on purpose: any name that may reach a command runner
+# keeps every mention counted; other languages always count them.
+CODE_RUNS = {
+    "py": re.compile(r"\b(?:system|popen\w*|spawn\w*|exec\w*|Popen|check_output|check_call|"
+                     r"getoutput|getstatusoutput|eval|compile|getattr|__import__|subprocess|"
+                     r"pexpect|plumbum|ctypes|cffi|importlib|globals|vars|pty|asyncio|"
+                     r"multiprocessing|run|call|sh|os|sys|builtins|__builtins__|open|pickle|"
+                     r"marshal|runpy|types|code)\b"),
+    "js": re.compile(r"\b(?:exec\w*|spawn\w*|fork|eval|Function|require|import|"
+                     r"child_process|Deno|Bun|process|globalThis|global|Reflect|"
+                     r"constructor|module|run|Command|Worker)\b|[\w$\])]\s*`"),
+}
 
-INVISIBLE = re.compile("[​-‏⁠-⁤﻿­]")
+# GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
+# and the other marks that show nothing; the same set in gh-guard,
+# linear-guard and the helper.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+                       "\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164"
+                       "\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
 
 PR_HINT = ("factory PR text goes only through the helper's privacy scan. Use "
            "~/.claude/factory/bin/factory pr-create / pr-edit / pr-comment.")
@@ -225,6 +407,9 @@ OWNER_HINT = ("the helper's owner check rests on the session identity and a real
 OWNER_TEXT_HINT = ("comments that start with `Owner:` are the owner's answers; "
                    "a session never writes one.")
 GENERIC_HINT = "run gh directly with literal arguments so the guard can read the call."
+MERGE_HINT = ("a factory PR is marked ready and merged only by the helper, which first checks "
+              "F evidence on the PR's current head: ~/.claude/factory/bin/factory ready <pr> / "
+              "factory merge <pr> (--repo <profile> for another repo's PR).")
 LINEAR_HINT = ("Linear is written only through the Linear MCP tools (checked by "
                "linear-guard) and the factory helper; the key file is the helper's alone.")
 
@@ -243,7 +428,7 @@ def deny(why: str, hint: str = PR_HINT) -> Reason:
 # ------------------------------------------------------- base branches --
 # Repo profiles (phase 2): every repo the factory builds on has
 # ~/.claude/factory/repos/<name>.json with its GitHub repo and base branch.
-# A base branch changes only through a reviewed PR (gh pr merge), never by
+# A base branch changes only through a reviewed PR (F merge), never by
 # a push or a gh api ref, contents or merge write. NOUS is built in, so its
 # develop stays protected without any profile file. A profile file that
 # cannot be read protects the usual base names in every repo instead (fail
@@ -252,7 +437,10 @@ BUILTIN_BASES = {"goodwiinz/nous-research-assistant": {"develop"},
                  "goodwiins/nous-research-assistant": {"develop"}}
 COMMON_BASES = {"main", "master", "develop", "trunk"}
 BASE_HINT = ("a repo's base branch changes only through a reviewed PR (the factory's "
-             "F pr-create, then gh pr merge); never push or write to it directly.")
+             "F pr-create, then F merge); never push or write to it directly.")
+BRANCH_HINT = ("factory branches move only through ~/.claude/factory/bin/factory push, and a base "
+               "branch only through a reviewed PR: a session never renames, re-protects or "
+               "deletes either. Ask the owner.")
 GH_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 
 
@@ -372,10 +560,11 @@ def owner_prefixed(text: str) -> bool:
     whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
     markers, HTML tags and comments, a fullwidth colon or letters, any case?
     Same rule as linear-guard and the helper."""
-    text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
     for line in text.splitlines():
         t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
-        t = re.sub(r"<[^>]*>", "", t)
+        t = re.sub(r"<[^<>]*>", "", t)
         t = re.sub(r"[>*_#`~\\]", "", t).strip()
         t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
         if not t:
@@ -384,26 +573,101 @@ def owner_prefixed(text: str) -> bool:
     return False
 
 
+class FactoryPRs(set):
+    """Factory PR numbers (strings), with `repos[n]`: the lower-case GitHub
+    repos (owner/name) n is a factory PR in. A number with no such entry
+    (an older targets file, a profile the guard cannot read) counts in every
+    repository: fail closed. Review of #57: a plain PR that shares a number
+    with another repo's factory PR is not one."""
+
+    def __init__(self, *a) -> None:
+        super().__init__(*a)
+        self.repos: dict = {}
+        self.anywhere: set = set()
+
+    def put(self, n: object, profile: str | None, names: dict) -> None:
+        n = str(n)
+        self.add(n)
+        slugs = names.get(profile) if profile else None
+        if slugs:
+            self.repos.setdefault(n, set()).update(slugs)
+        else:
+            self.anywhere.add(n)
+
+
+DEFAULT_PROFILE = "nous"  # the helper's DEFAULT_REPO: a job with no `repo`
+
+
+def profile_repos() -> dict:
+    """{profile name: {lower-case owner/name}}; NOUS built in. A profile
+    file the guard cannot read names nothing (its jobs count everywhere)."""
+    names = {DEFAULT_PROFILE: set(BUILTIN_BASES)}
+    try:
+        files = sorted((FACTORY / "repos").glob("*.json"))
+    except OSError:
+        return names
+    for f in files:
+        try:
+            prof = json.loads(f.read_text())
+            name, slug = prof.get("name") or f.stem, prof["gh_repo"]
+            owner = prof.get("gh_owner") or slug.split("/")[0]
+            if not (isinstance(name, str) and isinstance(slug, str) and GH_SLUG.fullmatch(slug)
+                    and isinstance(owner, str)):
+                continue
+        except Exception:
+            continue
+        names.setdefault(name, set()).update(
+            {slug.lower(), f"{owner}/{slug.split('/', 1)[1]}".lower()})
+    return names
+
+
 def factory_targets() -> tuple[set[str], set[str]]:
-    prs, branches = set(), set()
+    prs, branches, names = FactoryPRs(), set(), profile_repos()
     for jf in (FACTORY / "jobs").glob("*/job.json"):
         try:
             d = json.loads(jf.read_text())
             # Since the Linear store, job.json holds the shared state under `cache`.
             d = d.get("cache") or d
             if d.get("pr"):
-                prs.add(str(d["pr"]))
+                prs.put(d["pr"], str(d.get("repo") or DEFAULT_PROFILE), names)
             if d.get("branch"):
                 branches.add(str(d["branch"]))
         except Exception:  # one unreadable or malformed file never disables the guard
             continue
     try:  # every job, from the helper's last read of Linear
         t = json.loads((FACTORY / "factory-targets.json").read_text())
-        prs |= {str(x) for x in t.get("prs", [])}
+        where = t.get("pr_repos") if isinstance(t.get("pr_repos"), dict) else {}
+        for x in t.get("prs", []):
+            got = where.get(str(x))
+            for profile in (got if isinstance(got, list) and got else [None]):
+                prs.put(x, profile if isinstance(profile, str) else None, names)
         branches |= {str(x) for x in t.get("branches", [])}
     except Exception:
         pass
     return prs, branches
+
+
+def pr_repo_slug(repo: str | None, cwd: str | None) -> str | None:
+    """The lower-case owner/name a gh call acts on: its -R value
+    ([HOST/]OWNER/REPO, or a github.com URL), else the cwd's origin; None
+    when the guard cannot tell."""
+    if repo is None:
+        return (remote_slug("origin", cwd) or None) if cwd else None
+    r = re.sub(r"(?i)^(?:https?://)?(?:www\.)?github\.com/", "", repo.strip())
+    r = re.sub(r"(?:\.git)?/?$", "", r)
+    return r.lower() if GH_SLUG.fullmatch(r) else None
+
+
+def known_pr(prs, n: str, repo: str | None, cwd: str | None) -> bool:
+    """Is PR n a factory PR of the repository the call acts on, by the local
+    job files and targets? A repository the guard cannot tell matches."""
+    if n not in prs:
+        return False
+    where = getattr(prs, "repos", {}).get(n)
+    if where is None or n in getattr(prs, "anywhere", ()):
+        return True
+    slug = pr_repo_slug(repo, cwd)
+    return slug is None or slug in where
 
 
 def current_branch(cwd: str) -> str:
@@ -494,29 +758,100 @@ def strip_comments(s: str) -> str:
     return "".join(out)
 
 
+# PR #58 review: an operator character inside quotes or after a backslash is
+# text, so `--body-file '<' 4242` has no redirection and `-b ';' 2352` no
+# second command. The lexers read the command with these marks in place of
+# such characters and put the characters back in each word.
+QUOTED_OP = {c: chr(0xE010 + i) for i, c in enumerate(OPERATOR_CHARS)}
+UNQUOTED_OP = {ord(v): k for k, v in QUOTED_OP.items()}
+
+
+def mark_quoted(command: str, marks: dict) -> str:
+    """Each character of marks inside quotes or after a backslash replaced by
+    its mark, with the quoting rules shlex follows (posix)."""
+    out, i, n, q = [], 0, len(command), None
+    while i < n:
+        ch = command[i]
+        if q is None:
+            if ch == "\\" and i + 1 < n:
+                out += [ch, marks.get(command[i + 1], command[i + 1])]
+                i += 2
+                continue
+            if ch in "'\"":
+                q = ch
+            out.append(ch)
+        elif q == "'":
+            if ch == "'":
+                q = None
+                out.append(ch)
+            else:
+                out.append(marks.get(ch, ch))
+        else:
+            if ch == "\\" and i + 1 < n:
+                out += [ch, marks.get(command[i + 1], command[i + 1])]
+                i += 2
+                continue
+            if ch == '"':
+                q = None
+                out.append(ch)
+            else:
+                out.append(marks.get(ch, ch))
+        i += 1
+    return "".join(out)
+
+
+class Seg(list):
+    """A simple command's words. GOO-872 (finding 6): stdin is its input
+    redirection ("<" a file, "<<" a heredoc, "<<<" a here-string; None for
+    none, a pipe included) and stdin_word the word after it. pipe_in (PR #58
+    review): its input may come from a pipe (`... | cmd`, also inside a
+    `( )` or `{ }` group a pipe feeds)."""
+    stdin: str | None = None
+    stdin_word: str | None = None
+    pipe_in: bool = False
+
+
 def segments(command: str) -> list[list[str]]:
     """The command's simple commands as token lists, cut on operator tokens from
     one shlex lex, so quoted text is never a separator. Redirections and their
-    targets are dropped. Raises ValueError on unbalanced quotes."""
+    targets are dropped (an input one is kept on the Seg). Raises ValueError
+    on unbalanced quotes."""
+    command = mark_quoted(command, QUOTED_OP)
     # A file-descriptor number glued to a redirection (2>&1) is not an argument.
     command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
-    segs, cur, skip = [], [], False
+    segs, cur, redir = [], Seg(), None
+    pipe, groups = False, []  # PR #58 review: what a pipe feeds, by group
     for t in lex:
-        if skip:
-            skip = False
-            continue
-        if t and all(c in OPERATOR_CHARS for c in t):
+        if redir is None and t and all(c in OPERATOR_CHARS for c in t):
             if "<" in t or ">" in t:
-                skip = True  # the redirection's target
+                redir = t
                 continue
             if cur:
                 segs.append(cur)
-            cur = []
+            cur = Seg()
+            for op in re.findall(r"\|\||\|&|[()|;&]", t):  # a newline keeps a pipe
+                if op == "(":
+                    groups.append(pipe or bool(groups and groups[-1]))
+                elif op == ")":
+                    groups = groups[:-1]
+                pipe = op in ("|", "|&")
             continue
+        t = t.translate(UNQUOTED_OP)
+        if redir is not None:  # the redirection's target
+            if redir in ("<", "<<", "<<<"):
+                cur.stdin, cur.stdin_word = redir, t
+            redir = None
+            continue
+        if not cur:
+            if t == "{":
+                groups.append(pipe or bool(groups and groups[-1]))
+            elif t == "}":
+                groups = groups[:-1]
+            cur.pipe_in, pipe = pipe or bool(groups and groups[-1]), False
         cur.append(t)
     if cur:
         segs.append(cur)
@@ -587,10 +922,11 @@ def is_factory(sel: str, prs, branches, repo: str | None, cwd: str | None) -> bo
     if n is None:
         ref = sel.split(":")[-1]
         return ref in branches or ref.startswith("factory/")
-    if n in prs:
-        return True
     m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/(?:pull|pulls|issues)/", sel)
-    head = pr_head(n, m.group(1) if m else repo, cwd)
+    repo = m.group(1) if m else repo
+    if known_pr(prs, n, repo, cwd):
+        return True
+    head = pr_head(n, repo, cwd)
     if head is None:
         return None
     return head.startswith("factory/") or head in branches
@@ -623,8 +959,18 @@ def opaque_why(why: Reason | None, arg: str, example: str) -> Reason | None:
                 f"text flag; {fix}", GENERIC_HINT)
 
 
+BRANCH_MOVED = ("after the same call switches the branch: gh reads the current branch "
+                "when it runs, the guard read it before")
+BRANCH_UNREAD = ("where the guard cannot read the current branch (a detached HEAD, or a "
+                 "folder that is not a repository yet)")
+
+
 def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
-               repo: str | None = None, piped: bool = False) -> Reason | None:
+               repo: str | None = None, piped: bool = False,
+               moved: bool = False) -> Reason | None:
+    """moved: an earlier segment of the call switched the branch (GOO-872,
+    finding 7): a PR or head taken from the current branch is not the one
+    the guard reads."""
     repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
     if sub == "create":
         heads = flag_values(rest, {"-H", "--head"})
@@ -632,41 +978,137 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
         if head is None:
             if cur is None:
                 return deny("gh pr create in a directory the guard cannot read")
+            if moved:
+                return deny(f"gh pr create with no --head {BRANCH_MOVED}; name --head, or "
+                            "create the PR in a separate call")
             head = current_branch(cur)
+            if not head:
+                return deny(f"gh pr create with no --head {BRANCH_UNREAD}; name --head")
         if unreadable(head):
             return deny(f"gh pr create with a head the guard cannot read ({head})")
         if head.split(":")[-1].startswith("factory/") or head.split(":")[-1] in branches:
             return deny(f"gh pr create for factory branch {head}")
         return owner_text(rest)
+    if sub in ("merge", "ready"):
+        return merge_verdict(sub, rest, cur, prs, branches, repo, piped, moved)
+    if sub == "close" and has_flag(rest, DELETE_FLAGS):
+        why = (delete_verdict(rest, cur, prs, branches, repo, piped, moved)
+               or owner_text(rest))
+        if why:
+            return why
     # An argument the guard cannot read ($X, $(..), {a,b}, $'..') may be a text flag.
     opaque = next((a for a in rest if unreadable(a)), None)
     text = (sub == "comment" or (sub in ("edit", "review") and has_text_flag(rest))
-            or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS))
-            or (sub == "merge" and has_flag(rest, MERGE_TEXT_FLAGS)))
+            or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)))
     # Denied only because an argument may be a text flag: say so.
     only_opaque = (not text and opaque is not None
-                   and sub in ("edit", "review", "close", "reopen", "merge"))
+                   and sub in ("edit", "review", "close", "reopen"))
     text = text or only_opaque
     if not text:
-        return None  # labels, reviewers, approvals, plain merges: no free text
-    why = owner_text(rest)
-    if why:
-        return why
+        return None  # labels, reviewers, approvals: no free text
     if piped:
         return deny(f"gh pr {sub} under xargs: the PR comes from stdin; name it literally")
     sel = selector(rest, REVIEW_VALUE_FLAGS if sub == "review" else VALUE_FLAGS)
     if sel is None:
         if cur is None:
             return deny(f"gh pr {sub} in a directory the guard cannot read; name the PR")
+        if moved:
+            return deny(f"gh pr {sub} with no PR named {BRANCH_MOVED}; name the PR")
         sel = current_branch(cur)
+        if not sel:
+            return deny(f"gh pr {sub} with no PR named {BRANCH_UNREAD}; name the PR")
     if unreadable(sel):
         return deny(f"gh pr {sub} on a PR the guard cannot read ({sel}); name it literally")
+    # GOO-872: the PR before the text, so a factory PR is denied before the
+    # guard reads a long body
     why = factory_reason(f"gh pr {sub}", sel, prs, branches, repo, cur)
-    return opaque_why(why, opaque, "e.g. --match-head-commit <sha>") if only_opaque else why
+    if why:
+        return opaque_why(why, opaque, "e.g. --add-label <name>") if only_opaque else why
+    return owner_text(rest)
+
+
+def merge_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
+                  repo: str | None, piped: bool, moved: bool = False) -> Reason | None:
+    """GOO-872 (finding 1): agents never merge, and factory PRs stay drafts
+    until the review evidence covers their head. `gh pr merge` (plain,
+    --auto, --admin, --disable-auto) and `gh pr ready` of a factory PR, or of
+    a PR the guard cannot classify (unreadable, from stdin, a failed lookup,
+    a current branch it cannot read or that an earlier segment switched),
+    are denied: F merge / F ready run F evidence on the PR's head first.
+    Other PRs pass; a merge body that starts like an owner answer does not."""
+    what = f"gh pr {sub}"
+    sel, why = pr_target(sub, what, rest, cur, piped, MERGE_HINT, moved)
+    if why:
+        return why
+    f = is_factory(sel, prs, branches, repo, cur)
+    if f is None:
+        return deny(f"{what} on PR {sel}: the guard could not look up whether it is a factory "
+                    "PR (name the repository with -R, or retry)", MERGE_HINT)
+    if f:
+        return deny(f"{what} on factory PR {sel}", MERGE_HINT)
+    # the PR before the text, as in pr_verdict
+    return owner_text(rest) or head_delete_verdict(what, sel, rest, repo, cur)
+
+
+def pr_target(sub: str, what: str, rest: list[str], cur: str | None, piped: bool,
+              hint: str, moved: bool = False) -> tuple[str | None, Reason | None]:
+    """(the PR a `gh pr <sub>` call names, else the current branch; why the
+    guard cannot read it). moved: as in pr_verdict."""
+    if piped:
+        return None, deny(f"{what} under xargs: the PR comes from stdin; name it literally", hint)
+    sel = selector(rest, TARGET_VALUE_FLAGS[sub])
+    if sel is None:
+        if cur is None:
+            return None, deny(f"{what} in a directory the guard cannot read; name the PR", hint)
+        if moved:  # GOO-872 (finding 7)
+            return None, deny(f"{what} with no PR named {BRANCH_MOVED}; name the PR", hint)
+        sel = current_branch(cur)
+        if not sel:
+            return None, deny(f"{what} of the current branch, which the guard cannot read; "
+                              "name the PR", hint)
+    if unreadable(sel):
+        return None, deny(f"{what} on a PR the guard cannot read ({sel}); name it literally", hint)
+    return sel, None
+
+
+DELETE_FLAGS = {"-d", "--delete-branch"}
+
+
+def delete_verdict(rest: list[str], cur: str | None, prs, branches, repo: str | None,
+                   piped: bool, moved: bool = False) -> Reason | None:
+    """GOO-872 (finding 12): `gh pr close --delete-branch` deletes the PR's
+    head branch. Never a factory branch (rule 5) or a PR the guard cannot
+    classify; never a profiled base branch (a release PR's head)."""
+    what = "gh pr close --delete-branch"
+    sel, why = pr_target("close", what, rest, cur, piped, BRANCH_HINT, moved)
+    if why:
+        return why
+    why = factory_reason(what, sel, prs, branches, repo, cur)
+    if why:
+        return deny(str(why), BRANCH_HINT)
+    return head_delete_verdict("gh pr close", sel, rest, repo, cur)
+
+
+def head_delete_verdict(what: str, sel: str, rest: list[str], repo: str | None,
+                        cur: str | None) -> Reason | None:
+    """--delete-branch on a PR that is not a factory PR: deny when its head
+    is a profiled base branch (GOO-872, finding 12)."""
+    if not has_flag(rest, DELETE_FLAGS):
+        return None
+    n = number(sel)
+    m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/(?:pull|pulls|issues)/", sel)
+    repo = m.group(1) if m else repo
+    head = sel.split(":")[-1] if n is None else pr_head(n, repo, cur)
+    if head is None:
+        return deny(f"{what} --delete-branch on PR {sel}: the guard could not look up its head "
+                    "branch (name the repository with -R, or retry)", BRANCH_HINT)
+    return base_reason(f"{what} --delete-branch", lambda: pr_repo_slug(repo, cur), head)
 
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
                   repo: str | None = None, piped: bool = False) -> Reason | None:
+    if sub == "artifact":  # GOO-872: documents and links attached to an issue or PR
+        return artifact_verdict(rest, prs, branches, cur, repo, piped)
     opaque = next((a for a in rest if unreadable(a)), None)
     text = (sub == "comment" or (sub == "edit" and has_text_flag(rest))
             or (sub in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)))
@@ -674,21 +1116,59 @@ def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str
     text = text or only_opaque
     if not text:
         return None
-    why = owner_text(rest)
-    if why:
-        return why
     if piped:
         return deny(f"gh issue {sub} under xargs: the number comes from stdin; name it literally")
     sel = selector(rest)
     if sel is None:
-        return None  # gh itself refuses an issue command without a number
+        return owner_text(rest)  # gh itself refuses an issue command without a number
     if unreadable(sel):
         return deny(f"gh issue {sub} on an issue the guard cannot read ({sel}); name it literally")
     if number(sel) is None:
-        return None
+        return owner_text(rest)
     repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
     why = factory_reason(f"gh issue {sub}", sel, prs, branches, repo, cur)
-    return opaque_why(why, opaque, "") if only_opaque else why
+    if why:
+        return opaque_why(why, opaque, "") if only_opaque else why
+    return owner_text(rest)
+
+
+ARTIFACT_VALUE_FLAGS = VALUE_FLAGS | {"--attach", "--name", "--type", "-n", "--limit", "-q",
+                                     "--jq", "-t", "--template", "--json", "-D", "--dir",
+                                     "-p", "--pattern"}
+
+
+def artifact_verdict(rest: list[str], prs, branches, cur: str | None, repo: str | None,
+                     piped: bool) -> Reason | None:
+    """`gh issue artifact create|new|edit|delete <number> ...` writes text to
+    that issue or PR: checked as a comment on it. Reads (list, view,
+    download) pass."""
+    words, skip = [], False
+    for a in rest:
+        if skip:
+            skip = False
+        elif a in ARTIFACT_VALUE_FLAGS:
+            skip = True
+        elif not a.startswith("-"):
+            words.append(a)
+    if not words:
+        return None  # help
+    sub = words[0]
+    if sub in ("list", "ls", "view", "download"):
+        return None
+    what = f"gh issue artifact {sub}"
+    if piped:
+        return deny(f"{what} under xargs: the number comes from stdin; name it literally")
+    sel = words[1] if len(words) > 1 else None
+    if sel is None or unreadable(sel) or unreadable(sub):
+        return deny(f"{what} on an issue the guard cannot read ({sel}); name it literally",
+                    SUB_HINT)
+    m = re.search(r"/(?:issues|pull)/(\d+)", sel)
+    sel = m.group(1) if m else sel
+    if number(sel) is None:
+        return deny(f"{what} on an issue the guard cannot read ({sel}); name it literally",
+                    SUB_HINT)
+    repo = (flag_values(rest, GH_GLOBAL_VALUE) or [repo])[-1]
+    return factory_reason(what, sel, prs, branches, repo, cur) or owner_text(rest)
 
 
 def api_parse(args: list[str]) -> tuple[str | None, list[str], bool, str | None]:
@@ -732,15 +1212,16 @@ def field(fields: list[str], name: str) -> list[str]:
             re.sub(r"\[\]$", "", f.split("=", 1)[0]) == name]
 
 
-def branch_reason(what: str, br: str | None, branches, slug: str | None = "") -> Reason | None:
+def branch_reason(what: str, br: str | None, branches, slug: str | None = "",
+                  hint: str = PR_HINT) -> Reason | None:
     """`slug`: the repo a ref, contents or merge write goes to (None: the
     guard cannot tell), for the base-branch check; '' skips that check (a
     PR's head branch)."""
     if br is None or unreadable(br):
-        return deny(f"gh api {what} whose branch the guard cannot read")
+        return deny(f"gh api {what} whose branch the guard cannot read", hint)
     br = re.sub(r"^refs/heads/", "", br.split(":")[-1])
     if br.startswith("factory/") or br in branches:
-        return deny(f"gh api {what} on factory branch {br}")
+        return deny(f"gh api {what} on factory branch {br}", hint)
     if slug != "":
         return base_reason(f"gh api {what}", slug, br)
     return None
@@ -769,10 +1250,24 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
             return deny("a comment that starts like an owner answer", OWNER_TEXT_HINT)
     if path is None:
         return deny("gh api write with no endpoint the guard can read")
-    p = re.sub(r"^https?://api\.github\.com/", "", path).lstrip("/")
+    p = re.sub(r"(?i)^https?://api\.github\.com/", "", path).lstrip("/")
     p = re.split(r"[?#]", p)[0].rstrip("/")
-    named = re.sub(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)\b", "x", p)
-    if p == "graphql" or p.endswith("/graphql"):
+    # GOO-872 (finding 12): GitHub decodes %XX and a client may resolve dot
+    # segments; the guard reads the endpoint as written, so neither passes.
+    below = re.sub(r"(?i)^[a-z][a-z0-9+.-]*://[^/]*", "", p).lstrip("/")  # another host's URL
+    if "%" in p or any(s in ("", ".", "..") for s in below.split("/")):
+        return deny(f"gh api write to {path}: percent-encoding, an empty or a dot segment in the "
+                    "endpoint; write it plainly", GENERIC_HINT)
+    named = re.sub(r"\{(?:owner|repo)\}|:(?:owner|repo)\b", "x", p)
+    if re.search(r"\{branch\}|:branch\b", named):
+        # gh fills {branch} with the current branch (a factory worktree's is
+        # a factory branch).
+        here = current_branch(cur) if cur else ""
+        if not here:
+            return deny(f"gh api write to {path}: the guard cannot read the current branch "
+                        "that {branch} stands for")
+        named = re.sub(r"\{branch\}|:branch\b", lambda m: here, named)
+    if p.lower() == "graphql" or p.lower().endswith("/graphql"):
         queries = field(fields, "query")
         if inp or not queries:
             return deny("gh api graphql with a query the guard cannot read (a file or stdin)")
@@ -780,11 +1275,32 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
             if q.startswith("@") or q.lstrip().startswith("$") or OPAQUE in q:
                 return deny("gh api graphql with a query the guard cannot read (a file or stdin)")
         if any(re.search(r"\bmutation\b", f) for f in fields):
+            if any(re.search(r"(?i)mergePullRequest|ReadyForReview|PullRequestAutoMerge", f)
+                   for f in fields):
+                return deny("gh api graphql mutation that merges a PR, marks it ready or sets "
+                            "auto-merge", MERGE_HINT)
             return deny("gh api graphql mutation: the guard cannot tell which PR it writes "
                         "to; use the factory helper, or `gh pr comment` on other PRs")
         return None
     if unreadable(named):
         return deny(f"gh api write to an endpoint the guard cannot read ({path}); name it literally")
+    bm = re.match(r"(?i)^repos/[^/]+/[^/]+/branches/(.+)$", named)
+    if bm:
+        # GOO-872 (finding 12): a branch rename or protection write. The
+        # branch name may hold '/', so every leading run of segments counts.
+        segs = bm.group(1).split("/")
+        if inp and segs[-1].lower() == "rename":
+            return deny(f"gh api write to {path} with --input: the guard cannot read the new "
+                        "branch name", BRANCH_HINT)
+        for br in ["/".join(segs[:i]) for i in range(1, len(segs) + 1)] + field(fields, "new_name"):
+            why = branch_reason(f"branch write ({path})", br, branches, api_slug(named, cur),
+                                BRANCH_HINT)
+            if why:
+                return why
+        return None
+    if re.match(r"(?i)^repos/[^/]+/[^/]+/merge-upstream$", named):
+        return branch_reason("merge-upstream", (field(fields, "branch") or [None])[-1]
+                             if not inp else None, branches, api_slug(named, cur), BRANCH_HINT)
     if not (API_SENSITIVE.search("/" + p) or p.startswith("repositories/")):
         return None
     if piped:
@@ -803,8 +1319,8 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
         keys = {re.sub(r"\[\]$", "", f.split("=", 1)[0]) for f in fields}
         if top in SAFE_API and not inp and keys <= SAFE_API[top] and (
                 tail == top or (top == "labels" and "/" not in tail[len(top) + 1:])):
-            return None  # no text: labels, reviewers, update-branch, a plain merge
-        if n in prs:
+            return None  # no text: labels, reviewers, update-branch
+        if known_pr(prs, n, repo, cur):
             return deny(f"gh api write to factory PR #{n}")
         if m.group(1).startswith("repositories/"):
             return deny(f"gh api write to #{n} by repository id: name it as repos/<owner>/<repo>")
@@ -827,9 +1343,77 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
                 "factory helper or gh pr/issue commands")
 
 
+# GOO-872 (finding 2): the subcommands gh knows (gh 2.105), and their
+# aliases. A flag between `pr`/`issue` and the subcommand, or a subcommand
+# not listed here, is denied: the guard could not tell what runs.
+GH_SUBS = {"pr": {"checkout", "checks", "close", "comment", "create", "diff", "edit", "list",
+                  "lock", "merge", "ready", "reopen", "revert", "review", "status", "unlock",
+                  "update-branch", "view"},
+           "issue": {"artifact", "close", "comment", "create", "delete", "develop", "edit",
+                     "list", "lock", "pin", "reopen", "status", "transfer", "unlock", "unpin",
+                     "view"}}
+GH_SUB_ALIASES = {"pr": {"new": "create", "ls": "list", "co": "checkout"},
+                  "issue": {"new": "create", "ls": "list"}}
+SUB_HINT = ("write gh's command group and subcommand literally, right after `gh`, with "
+            "flags after the subcommand; factory PRs go through ~/.claude/factory/bin/factory.")
+
+
+def gh_sub(group: str, args: list[str]) -> tuple[str | None, list[str], Reason | None]:
+    """(subcommand, the other words, a reason to deny) of `gh pr|issue ...`
+    (args after the group). Repo flags may stand before the subcommand;
+    they stay in the other words. (None, [], None): a help call."""
+    j, pre = 0, []
+    while j < len(args) and args[j].startswith("-"):
+        a = args[j]
+        if a in ("-h", "--help") or a.startswith("--help="):
+            return None, [], None
+        if a in GH_GLOBAL_VALUE:
+            pre += args[j:j + 2]
+            j += 2
+        elif a.startswith("--repo=") or (a.startswith("-R") and len(a) > 2):
+            pre.append(a)
+            j += 1
+        else:
+            return None, [], deny(f"gh {group} with {a} before the subcommand, which the guard "
+                                  "cannot place", SUB_HINT)
+    if j >= len(args):
+        return None, [], None  # `gh pr`: its help
+    sub = args[j]
+    if unreadable(sub):
+        return None, [], deny(f"gh {group} with a subcommand the guard cannot read ({sub})",
+                              SUB_HINT)
+    sub = GH_SUB_ALIASES[group].get(sub, sub)
+    if sub not in GH_SUBS[group]:
+        return None, [], deny(f"gh {group} {sub}: a subcommand the guard does not know",
+                              SUB_HINT)
+    return sub, pre + args[j + 1:], None
+
+
+# GOO-872 (finding 7): gh's environment variables that change which repository
+# or host a call reaches, or which aliases it has.
+GH_ENV = ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+
+
+def gh_env(prefix: list[str], env: dict) -> dict:
+    """GH_ENV values a gh call runs with: set earlier in the call (the last
+    value), or before gh in its own segment (`GH_REPO=o/r gh`, `env GH_HOST=h gh`)."""
+    out = {k: v[-1] for k, v in env.items() if k in GH_ENV and v}
+    for a in prefix:
+        m = ASSIGN.match(a)
+        if m and a[:m.end() - 1].rstrip("+") in GH_ENV:
+            out[a[:m.end() - 1].rstrip("+")] = a[m.end():]
+    return out
+
+
 def gh_verdict(args: list[str], cur: str | None, prs, branches,
-               piped: bool = False) -> Reason | None:
-    i, repo = 0, None
+               piped: bool = False, runs: bool = True, state: dict | None = None,
+               ghenv: dict | None = None) -> Reason | None:
+    """runs: gh is the word the segment runs (not a word in another
+    command's arguments). state: what earlier segments changed (git_moves);
+    ghenv: gh_env()."""
+    state = {} if state is None else state
+    ghenv = ghenv or {}
+    i, repo = 0, ghenv.get("GH_REPO")
     while i < len(args) and args[i].startswith("-"):  # gh -R o/r pr ...
         if args[i] in GH_GLOBAL_VALUE:
             repo = args[i + 1] if i + 1 < len(args) else None
@@ -841,6 +1425,11 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
     args = args[i:]
     if not args:
         return None
+    if runs and unreadable(args[0]):  # GOO-872 (finding 5): `gh $G pr comment ...`
+        return deny(f"gh with a command group the guard cannot read ({args[0]})", SUB_HINT)
+    if args[0] == "repo" and len(args) > 1 and unreadable(args[1]):
+        return deny(f"gh {args[0]} with a subcommand the guard cannot read ({args[1]})",
+                    SUB_HINT)
     if cur and THROWAWAY_WT.search(cur) and not gh_read_only(args):
         # A verify or review worktree is the helper's: only plain reads run
         # there. No write (PR or issue text, gists, labels, releases, repo
@@ -853,17 +1442,51 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
     if args[0] == "alias" and len(args) > 1 and args[1] in ("set", "import"):
         return deny("gh alias set/import: an alias hides the command from the guard",
                     GENERIC_HINT)
+    # GOO-872 (finding 7): the guard looks PRs up on github.com, in the
+    # repository the remotes name at hook time, with gh's default config.
+    if not gh_read_only(args):
+        other = next((k for k in ("GH_HOST", "GH_CONFIG_DIR") if k in ghenv), None)
+        if other:
+            return deny(f"gh {args[0]} with {other} set: the guard looks PRs up on "
+                        "github.com with gh's default config", GENERIC_HINT)
+        other = next((k for k in GH_ENV if k.startswith("GIT_") and k in ghenv), None)
+        if other:  # PR #58 review: gh reads the branch and remotes through git
+            return deny(f"gh {args[0]} with {other} set: gh reads the branch and the "
+                        "repository from another folder than the guard", GENERIC_HINT)
+        if state.get("repo") and repo is None and not flag_values(args, GH_GLOBAL_VALUE):
+            return deny(f"gh {args[0]} after the same call changes the repository gh "
+                        "resolves (git remote, git config, gh repo set-default); name it "
+                        "with -R, or run gh in a separate call", GENERIC_HINT)
+    if args[0] == "repo" and len(args) > 1 and args[1] in ("set-default", "fork") and not (
+            {"-v", "--view"} & set(args[2:])):
+        state["repo"] = True
+    if args[0] == "api" and "GH_REPO" in ghenv:  # GH_REPO fills {owner} and {repo}
+        slug = "/".join(ghenv["GH_REPO"].split("/")[-2:])
+        owner, name = slug.split("/") if GH_SLUG.fullmatch(slug) else (OPAQUE, OPAQUE)
+        path = api_parse(args[1:])[3]
+        if path is not None:
+            k = args.index(path, 1)
+            args = args[:k] + [re.sub(r"\{repo\}|:repo\b", name, re.sub(
+                r"\{owner\}|:owner\b", owner, path))] + args[k + 1:]
     if args[0] not in GH_COMMANDS:
         if has_flag(args[1:], ALIAS_TEXT_FLAGS):
             return deny(f"gh {args[0]} (an alias or extension) with text the guard cannot "
                         "place", GENERIC_HINT)
         return None
+    if args[0] in ("pr", "issue"):
+        sub, rest, why = gh_sub(args[0], args[1:])
+        if why or sub is None:
+            return why
+        if args[0] == "pr":
+            why = pr_verdict(sub, rest, cur, prs, branches, repo, piped,
+                             bool(state.get("moved")))
+            if sub == "checkout":  # GOO-872: it switches the branch for later segments
+                state["moved"] = state["refs"] = True
+                state.setdefault("takes", "gh pr checkout")
+            return why
+        return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
     if len(args) < 2:
         return None
-    if args[0] == "pr":
-        return pr_verdict(args[1], args[2:], cur, prs, branches, repo, piped)
-    if args[0] == "issue":
-        return issue_verdict(args[1], args[2:], prs, branches, cur, repo, piped)
     if args[0] == "api":
         return api_verdict(args[1:], prs, branches, cur, piped)
     return None
@@ -889,14 +1512,25 @@ def gh_read_only(args: list[str]) -> bool:
 
 
 def text_shape(argv: list[str]) -> bool:
-    """Do the words look like a gh text write, whatever runs them?"""
+    """Do the words look like a gh text write, or a PR merge or ready,
+    whatever runs them? GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
+    read; the words after it hold those after any later one (linear time)."""
+    seen = set()
     for i, a in enumerate(argv):
+        if a not in ("pr", "issue", "api"):
+            continue
         nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a == "api" and not (i > 0 and (unreadable(argv[i - 1]) or "gh" in argv[i - 1])):
+            continue
+        key = (a, "" if a == "api" else nxt)
+        if key in seen:
+            continue
+        seen.add(key)
         rest = argv[i + 2:]
         if a == "pr" and (nxt in ("comment", "create") or
                           (nxt in ("edit", "review") and has_text_flag(rest)) or
                           (nxt in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS)) or
-                          (nxt == "merge" and has_flag(rest, MERGE_TEXT_FLAGS))):
+                          nxt in ("merge", "ready")):  # GOO-872: F merge / F ready only
             return True
         if a == "issue" and (nxt == "comment" or (nxt == "edit" and has_text_flag(rest)) or
                              (nxt in ("close", "reopen") and has_flag(rest, COMMENT_FLAGS))):
@@ -908,18 +1542,83 @@ def text_shape(argv: list[str]) -> bool:
     return False
 
 
-def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None) -> str | None:
+def env_value(text: str, env: dict | None) -> str | None:
+    """PR #58 review: text with each $NAME put in, when the call gave NAME
+    one value the guard can read ($HOME: the home folder, unless the call
+    sets it); None otherwise."""
+    if "$" not in text or env is None:
+        return None
+    env = {"HOME": [str(Path.home())], **env}
+    names = [m.group(1) or m.group(2) for m in CHAT_VAR.finditer(text)]
+    if not names or any(len(set(env.get(n) or ())) != 1 or unreadable(env[n][0])
+                        for n in names):
+        return None
+    out = CHAT_VAR.sub(lambda m: env[m.group(1) or m.group(2)][0], text)
+    return None if unreadable(out) else out
+
+
+def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None,
+          env: dict | None = None) -> str | None:
+    """The folder after `cd dest` (or the cd words argv) from cur; None when
+    the guard cannot tell. env: the call's variables, for `cd "$WT"`."""
     if argv is not None:  # review 5.1: cd -P DIR, cd -- DIR
-        _, d = chat_cd(argv)
+        _, d = chat_cd(argv, raw=True)
         dest = None if d is None else d or "$"
     if dest is None:
         return str(Path.home())
+    if dest.startswith(TOPLEVEL) and not unreadable(dest[len(TOPLEVEL):]):
+        top = _git_out(cur, "rev-parse", "--show-toplevel") if cur else None
+        dest = top + dest[len(TOPLEVEL):] if top else dest
+    dest = env_value(dest, env) or dest
     if unreadable(dest) or dest.startswith("~") and dest != "~" and not dest.startswith("~/"):
         return None
     dest = str(Path(dest).expanduser())
     if Path(dest).is_absolute():
         return dest
     return str(Path(cur) / dest) if cur else None
+
+
+# PR #58 review: runners that run their command in another folder. env and
+# sudo name it (-C, -D); tmux -c, uv --directory/--project and find
+# -execdir/-okdir are read as a folder the guard cannot tell.
+DIR_OPTS = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
+DIR_UNKNOWN = {"tmux": {"-c"}, "uv": {"--directory", "--project"},
+               "uvx": {"--directory", "--project"}, "find": {"-execdir", "-okdir"}}
+
+
+def segment_dir(argv: list[str], names: list[str], cur: str | None,
+                env: dict | None = None) -> str | None:
+    """The folder this segment's command runs in: cur, unless a runner
+    moves it (`env -C DIR`, `sudo -D DIR`: that folder; tmux -c, uv
+    --directory or --project, find -execdir: None, a folder the guard
+    cannot tell)."""
+    here, unknown, k, moves = cur, set(), 0, 0  # one pass over the words
+    while k < len(argv):
+        n = names[k]
+        if argv[k] in unknown or argv[k].split("=", 1)[0] in unknown:
+            return None
+        unknown |= DIR_UNKNOWN.get(n, set())
+        k += 1
+        if n not in DIR_OPTS:
+            continue
+        opts = DIR_OPTS[n]
+        while k < len(argv):  # the runner's own options, up to its command
+            a = argv[k]
+            if a in unknown or a.split("=", 1)[0] in unknown or moves > 4:
+                return None  # past a few moves (each joins paths) the guard cannot tell
+            if a in opts:
+                here = chdir(here, argv[k + 1], env=env) if k + 1 < len(argv) else None
+                k, moves = k + 2, moves + 1
+            elif a.split("=", 1)[0] in opts or (a[:2] in opts and len(a) > 2):
+                here = chdir(here, a.split("=", 1)[1] if a.startswith("--") else a[2:], env=env)
+                k, moves = k + 1, moves + 1
+            elif a in RUNNERS[n]:
+                k += 2
+            elif a.startswith("-") or (n == "env" and ASSIGN.match(a)):
+                k += 1
+            else:
+                break
+    return here
 
 
 def command_word(argv: list[str]) -> int:
@@ -977,6 +1676,129 @@ def shell_c_body(argv: list[str], k: int) -> tuple[int | None, bool]:
     return (j if has_c and j < len(argv) else None), dot
 
 
+def shell_program(argv: list[str], k: int) -> str:
+    """GOO-872 (finding 6): where the shell argv[k] reads its program: "c"
+    (-c), "stdin" (no operand, -s, -, /dev/stdin), "unreadable" (a
+    substitution: `<(...)`) or "file" (also `"$S"`: a variable names a file)."""
+    j, has_c, has_s = k + 1, False, False
+    while j < len(argv):  # the options, as shell_c_body reads them
+        a = argv[j]
+        if a in ("--", "-"):
+            has_s = has_s or a == "-"
+            j += 1
+            break
+        if a.startswith("--"):
+            j += 1 + (a in SHELL_OPT_ARG)
+            continue
+        if re.fullmatch(r"[-+][a-zA-Z0-9]+", a) is not None:
+            has_c = has_c or (a[0] == "-" and "c" in a[1:])
+            has_s = has_s or (a[0] == "-" and "s" in a[1:])
+            j += 1 + a.count("o") + a.count("O")
+            continue
+        break
+    if has_c:
+        return "c"
+    if has_s or j >= len(argv) or argv[j] in STDIN_PATHS:
+        return "stdin"
+    # a variable or glob names a file; a substitution (`<(...)`) may be text
+    return "unreadable" if OPAQUE in argv[j] else "file"
+
+
+def code_letters(interp: str) -> str:
+    return CODE_LETTERS.get(re.sub(r"[\d.]+$", "", interp), "ceEpr")
+
+
+def code_texts(argv: list[str], j: int, interp: str) -> list[str]:
+    """GOO-872 (finding 6): the code the option argv[j] of the interpreter
+    `interp` may carry: the next word (`-c CODE`, `-lne CODE`, `--eval
+    CODE`) or the rest of the word (`-cCODE`, `--eval=CODE`). Reading too
+    much is harmless: code_verdict only denies the shapes it knows."""
+    a, nxt = argv[j], argv[j + 1:j + 2]
+    if a.startswith("--"):
+        name, eq, val = a.partition("=")
+        if name in ("--eval", "--print"):
+            return [val] if eq else nxt
+        return []
+    if a in CODE_FLAGS or (interp == "osascript" and a == "-e"):
+        return nxt
+    letters = code_letters(interp)
+    m = re.fullmatch(r"-[A-Za-z]*?([%s])(.*)" % re.escape(letters), a, re.S) if letters else None
+    if m is None:
+        return []
+    return [m.group(2)] if m.group(2) else nxt
+
+
+def interp_program(argv: list[str], k: int) -> str:
+    """Where the interpreter argv[k] reads its program, as shell_program:
+    "c" (a code option, python's -m), "stdin", "unreadable" or "file"."""
+    interp, letters = Path(argv[k]).name, code_letters(Path(argv[k]).name)
+    # python's -I (isolated) and -x (skip a line) take no value; ruby's and
+    # perl's -I (a load path) and perl's -x do.
+    value_flags = (INTERP_VALUE_FLAGS - {"-I", "-x"} if interp.startswith("python")
+                   else INTERP_VALUE_FLAGS)
+    j = k + 1
+    while j < len(argv):
+        a = argv[j]
+        if a == "--":
+            j += 1
+            break
+        if a in STDIN_PATHS or not a.startswith("-"):
+            break
+        if (a in CODE_FLAGS or a.split("=")[0] in ("--eval", "--print")
+                or (letters and re.fullmatch(r"-(?:[A-Za-z]*[%s]|[%s].+)" % (
+                    re.escape(letters), re.escape(letters)), a, re.S))
+                or (interp.startswith("python") and a.startswith("-m"))):
+            return "c"
+        j += 2 if a in value_flags else 1
+    if j >= len(argv) or argv[j] in STDIN_PATHS:
+        return "stdin"
+    return "unreadable" if OPAQUE in argv[j] else "file"
+
+
+def flag_strings(argv: list[str], k: int, flags: set[str]) -> list[tuple[str, int]]:
+    """Values of `flags` after argv[k] (`-c V`, `--command=V`, `-cV`), each
+    with the index of the word after it. For env, only its own options."""
+    out, j = [], k + 1
+    while j < len(argv):
+        a = argv[j]
+        if a in flags and j + 1 < len(argv):
+            out.append((argv[j + 1], j + 2))
+            j += 2
+            continue
+        if a.startswith("--") and "=" in a and a.split("=", 1)[0] in flags:
+            out.append((a.split("=", 1)[1], j + 1))
+        elif not a.startswith("--") and len(a) > 2 and a[:2] in flags:
+            out.append((a[2:], j + 1))
+        elif Path(argv[k]).name == "env" and not a.startswith("-") and "=" not in a:
+            break  # the command env runs: its options are its own
+        j += 1
+    return out
+
+
+def git_runs(args: list[str]) -> list[str]:
+    """GOO-872 (finding 6): the command lines git runs through the shell
+    from its own words: `-c core.sshCommand=CMD`, `rebase -x CMD`,
+    `submodule foreach CMD`, `filter-branch --msg-filter CMD`,
+    `difftool -x CMD`. A `!` at the start of a value is dropped."""
+    out, i = [], 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-c" and i + 1 < len(args) and GIT_COMMAND_KEYS.match(args[i + 1]):
+            out.append(args[i + 1].split("=", 1)[1])
+        i += 2 if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+                        "--config-env", "--super-prefix") else 1
+    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+    if sub == "submodule" and "foreach" in rest:
+        words = rest[rest.index("foreach") + 1:]
+        while words and words[0].startswith("-"):
+            words = words[1:]
+        if words:
+            out.append(" ".join([words[0], *(shlex.quote(w) for w in words[1:])]))
+    for flag in GIT_RUN_FLAGS.get(sub, ()):
+        out += [v for v, _ in flag_strings([sub, *rest], 0, {flag})]
+    return [v[1:] if v.startswith("!") else v for v in out]
+
+
 def runs_helper(text: str, depth: int = 0) -> bool:
     """Does shell text (an ssh remote command) run the factory helper: a path
     ending factory/bin/factory, or `F`/`factory` as a command word?"""
@@ -1018,6 +1840,88 @@ def runs_through(rest: list[str]) -> bool:
     return any(w in HELPER_WORDS or w in ("./factory", "./F") for _, w in words)
 
 
+def old_helper(word: str, cur: str | None) -> bool:
+    """Does `word`, read from folder `cur` (None: unknown), name an old copy
+    of the helper (OLD_HELPER), also through ~, $HOME, a relative path or a
+    symlink?"""
+    home = str(Path.home())
+    w = HOME_VAR.sub(lambda m: home, re.sub(r"^~(?=/|$)", lambda m: home, word))
+    if OLD_HELPER.search(w):
+        return True
+    if not os.path.isabs(w):
+        if cur is None:
+            return bool(OLD_HELPER_NAME.match(Path(w).name))
+        w = os.path.join(cur, w)
+    w = os.path.normpath(w)
+    if OLD_HELPER.search(w):
+        return True
+    try:
+        return os.path.exists(w) and bool(OLD_HELPER.search(os.path.realpath(w)))
+    except (OSError, ValueError):
+        return False
+
+
+# Project launchers that run the next word as the program, with the options
+# among theirs that take a value (uv 0.9, poetry, pipenv, pdm).
+LAUNCHERS = {("uv", "run"): {"--with", "-w", "--with-requirements", "--with-editable",
+                             "--python", "-p", "--project", "--directory", "--package",
+                             "--extra", "--group", "--only-group", "--no-group", "--env-file",
+                             "--index", "--default-index", "-i", "--index-url",
+                             "--extra-index-url", "-f", "--find-links", "--config-file",
+                             "--cache-dir", "--color", "--script", "--gui-script"},
+             ("poetry", "run"): {"-C", "--directory", "-P", "--project"},
+             ("pipenv", "run"): set(), ("pdm", "run"): {"-p", "--project"}}
+
+
+def program_word(argv: list[str]) -> int:
+    """Index of the program a segment runs: command_word() past runners,
+    then past project launchers (`uv run --with x`), repeatedly."""
+    i = command_word(argv)
+    while i + 1 < len(argv) and (Path(argv[i]).name, argv[i + 1]) in LAUNCHERS:
+        flags = LAUNCHERS[(Path(argv[i]).name, argv[i + 1])]
+        i += 2
+        while i < len(argv) and argv[i].startswith("-"):
+            if argv[i] == "--":
+                i += 1
+                break
+            i += 2 if argv[i] in flags else 1
+        i += command_word(argv[i:])
+    return i
+
+
+def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
+    """GOO-872 (finding 4): deny a segment that runs an old helper copy: as
+    the program it runs (past runners and launchers: `timeout 9 <copy>`,
+    `uv run <copy>`), or as the script of that program when it is a shell or
+    an interpreter (`python3 -I <copy>`, `uv run python <copy>`). Not after
+    a code or module flag (`python3 -m py_compile <copy>`), and not as any
+    other argument, even next to an interpreter's name (`grep -n bash
+    <copy>`, diff, cat, rm): the test runner loads the references in its own
+    process, which no hook sees."""
+    c = program_word(argv)
+    words = argv[c:c + 1]
+    n = Path(argv[c]).name if c < len(argv) else ""
+    if n in SHELLS or INTERPRETERS.match(n):
+        taken = 0
+        for j in range(c + 1, len(argv)):
+            a = argv[j]
+            if a in SCRIPT_STOP or (n in SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)):
+                break
+            if a[:1] in "-+" and a != "-":
+                continue  # an option, or `--`
+            words.append(a)
+            taken += 1
+            # the word after a short option may be its value (python3 -W x, bash -o x):
+            # then the next one is the script
+            if taken == 2 or not re.fullmatch(r"[-+][A-Za-z]", argv[j - 1]):
+                break
+    for w in dict.fromkeys(words):
+        if old_helper(w, cur):
+            return deny(f"{w}: an old copy of the factory helper, run as a program",
+                        OLD_HELPER_HINT)
+    return None
+
+
 def owner_env_verdict(argv: list[str]) -> Reason | None:
     """Unsetting or overriding the variables the helper's is_owner() reads."""
     c = 0  # the exec builtin, as the command word: `exec -c` clears the environment
@@ -1054,7 +1958,7 @@ def owner_env_verdict(argv: list[str]) -> Reason | None:
     return None
 
 
-def code_verdict(code: str, interp: str) -> Reason | None:
+def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | None:
     """Python/node/ruby/perl/expect/osascript code given inline or in a heredoc."""
     if HELPER.search(code) and (interp in ("osascript", "expect") or PTY_CODE.search(code)):
         return deny("the factory helper run under a pseudo-terminal", OWNER_HINT)
@@ -1068,7 +1972,92 @@ def code_verdict(code: str, interp: str) -> Reason | None:
         return deny(f"{interp} code that writes to api.github.com", GENERIC_HINT)
     if "api.linear.app" in code:  # every Linear GraphQL call is a POST
         return deny(f"{interp} code that calls the Linear API (api.linear.app)", LINEAR_HINT)
+    lang = ("js" if re.match(r"(?:node|nodejs|deno|bun)$", interp)
+            else "py" if interp.startswith(("python", "pypy")) else None)
+    if lang and not CODE_RUNS[lang].search(code):
+        return None  # PR #58 review: nothing here runs a command
+    for m in CODE_GIT_MOVE.finditer(code):  # PR #58 review: python3 -c "...git reset..."
+        if in_comment(code, m.start(), interp):
+            continue
+        CALL_STATE.update(moved=True, refs=True, refs_hard=True)
+        if m.group(1) in ("fetch", "pull", "clone"):
+            CALL_STATE.setdefault("takes", f"a git {m.group(1)} in {interp} code")
+        break
+    for m in CODE_GIT_PUSH.finditer(code):  # GOO-872: git push, git send-pack, git-push
+        if in_comment(code, m.start(), interp):
+            continue  # PR #58 review: `# then git push`
+        text = code_push_text(code, m)
+        if text is None or CODE_GIT_PLACE.search(code):
+            return deny(f"{interp} code that runs git {m.group(2)} with words, a folder or an "
+                        "environment the guard cannot read; push from the shell with literal "
+                        "words", PUSH_HINT)
+        why = verdict(text, cwd or "", 4)  # one nesting level left
+        if why:
+            return why
     return None
+
+
+def in_comment(code: str, at: int, interp: str) -> bool:
+    """PR #58 review: is code[at] inside a comment (# in Python; // and
+    /* */ in JavaScript)? Only those two, whose comments nothing else
+    spells like, are read; the line's strings are skipped."""
+    js = re.match(r"(?:node|nodejs|deno|bun)$", interp) is not None
+    if not (js or interp.startswith(("python", "pypy"))):
+        return False
+    if js and code.rfind("/*", 0, at) > code.rfind("*/", 0, at):
+        return True
+    i, q = code.rfind("\n", 0, at) + 1, None
+    while i < at:
+        ch = code[i]
+        if q:
+            if ch == "\\":
+                i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"" or (js and ch == "`"):
+            q = ch
+        elif (ch == "#" and not js) or (js and code.startswith("//", i)):
+            return True
+        i += 1
+    return False
+
+
+def code_push_text(code: str, m) -> str | None:
+    """The command line of the git push CODE_GIT_PUSH found in interpreter
+    code: the whole string literal it sits in (os.system("cd x && git push
+    ...")), or `git push` and the literal list items after it (["git",
+    "push", "origin", "x"]); None when a word is not a plain literal (a
+    variable, a format, an interpolation, a join)."""
+    between, sub = m.group(1), m.group(2)
+    if re.sub(r"[\s'\",\[\](]", "", between) not in ("", "-"):
+        return None  # git -C dir push, git --git-dir=x push
+    lit, end = f"git {sub}", m.end()
+    if not re.search(r"['\"]", between):  # one literal: `git push ...`, `git-push ...`
+        line0 = code.rfind("\n", 0, m.start()) + 1
+        q, c = max((code.rfind(c, line0, m.start()), c) for c in "'\"`")
+        end = code.find(c, m.end()) if q >= 0 else -1
+        lit = code[q + 1:end] if end >= 0 else ""
+        if end < 0 or "\n" in lit or CODE_INTERP.search(lit) or (
+                q and code[q - 1] in "fFrRbB$"):
+            return None
+        lit = lit.replace("git-" + sub, "git " + sub) if between == "-" else lit
+        if end != m.end():  # the literal goes on after the push word: it is the command
+            return None if CODE_JOIN.match(code, end + 1) else lit
+    if code[end:end + 1] not in ("'", '"'):  # 'git', 'push', then ", 'word'" each
+        return None
+    words, j = [], end + 1
+    while True:
+        it = CODE_ITEM.match(code, j)
+        if it is None:
+            break
+        if CODE_INTERP.search(it.group(2)) or code[it.start(1) - 1] in "fFrRbB":
+            return None
+        words.append(it.group(2))
+        j = it.end()
+    close = re.compile(r"\s*[\])]").match(code, j)
+    if close is None or CODE_JOIN.match(code, close.end()):
+        return None
+    return " ".join([lit, *(shlex.quote(w) for w in words)])
 
 
 def http_verdict(argv: list[str], k: int, whole: str) -> Reason | None:
@@ -1087,9 +2076,10 @@ def http_verdict(argv: list[str], k: int, whole: str) -> Reason | None:
             write = True
     if not write:
         return None
-    if any("api.github.com" in a for a in rest):
+    low = [a.lower() for a in rest]  # GOO-872 (finding 12): host names have no case
+    if any("api.github.com" in a for a in low):
         return deny(f"{Path(argv[k]).name} write to api.github.com", GENERIC_HINT)
-    if any("api.linear.app" in a for a in rest):
+    if any("api.linear.app" in a for a in low):
         return deny(f"{Path(argv[k]).name} write to the Linear API (api.linear.app)",
                     LINEAR_HINT)
     if GH_TOKEN.search(whole) and any(unreadable(a) for a in rest if not a.startswith("-")):
@@ -1106,9 +2096,12 @@ def alias_hides(value: str) -> bool:
 
 
 def push_verdict(args: list[str], cur: str | None, branches,
-                 moved: bool = False) -> Reason | None:
+                 moved: bool = False, state: dict | None = None) -> Reason | None:
     """`moved`: an earlier segment of the command switched or renamed the
-    branch, so the branch read now is not the one the push will see."""
+    branch, so the branch read now is not the one the push will see.
+    state: what earlier segments did (ref_effects): a branch or tag they
+    make is read as its start, a remote they add as its URL."""
+    made, urls = (state or {}).get("made", {}), (state or {}).get("urls", {})
     pos, skip = [], False
     for a in args:
         if skip:
@@ -1128,7 +2121,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
 
     def slug_of(remote: str | None) -> str | None:  # the GitHub repo of a remote, once
         if remote not in slugs:
-            slugs[remote] = remote_slug(remote, cur)
+            slugs[remote] = remote_slug(urls.get(remote, remote), cur)
         return slugs[remote]
 
     def current() -> str:
@@ -1163,6 +2156,10 @@ def push_verdict(args: list[str], cur: str | None, branches,
                         "the worktree, or name the source branch", PUSH_HINT)
         return None  # its name was checked above
 
+    if "--tags" in args:  # GOO-872 (finding 8): a tag that holds factory commits
+        why = push_leak(cur, branches, tags=True)
+        if why:
+            return why
     for spec in pos[1:] or [None]:
         if spec is None:
             why = head()
@@ -1180,8 +2177,18 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 why = base_reason("git push", lambda r=remote: slug_of(r), br)
                 if why:
                     return why
+            remote = pos[0] if pos else (push_remote(cur) if cur else None)
+            why, specs = push_config(cur, remote)
+            if specs and not why:  # remote.<name>.push: what a bare push sends
+                why = push_verdict([remote, *specs], cur, branches, moved, state)
+            why = why or push_leak(cur, branches, "HEAD")
+            if why:
+                return why
             continue
         spec = spec.lstrip("+")
+        if spec == ":":
+            return deny("git push with the `:` refspec: it pushes every matching branch, "
+                        "factory ones too", PUSH_HINT)
         if "*" in spec:
             return deny(f"git push with a wildcard refspec ({spec})", PUSH_HINT)
         if unreadable(spec):
@@ -1201,6 +2208,15 @@ def push_verdict(args: list[str], cur: str | None, branches,
             why = base_reason("git push", lambda: slug_of(pos[0]), to)
             if why:
                 return why
+        # GOO-872 (finding 8): a factory branch's commits under another name.
+        # A deletion (--delete, -d, `:dst`) sends no commits (PR #58 review).
+        if src and not any(a == "--delete" or re.fullmatch(r"-[a-zA-Z0-9]*d[a-zA-Z0-9]*", a)
+                           for a in args):
+            src = "HEAD" if src == "@" else src
+            why = push_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),
+                                                    src))
+            if why:
+                return why
         if dst in ("HEAD", "@", ""):
             continue
         if STORE_REFS.search(dst):  # GOO-883: the lease store; only the helper writes it
@@ -1214,11 +2230,553 @@ def push_verdict(args: list[str], cur: str | None, branches,
     return None
 
 
+# GOO-872 (finding 8): git's own subcommands (git 2.5x). Any other word is
+# looked up as an alias (alias.<word>) where git runs.
+GIT_BUILTINS = set("""add am annotate apply archimport archive backfill bisect blame branch
+bugreport bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout
+checkout-index cherry cherry-pick clean clone column commit commit-graph commit-tree config
+count-objects credential credential-cache credential-store cvsexportcommit cvsimport cvsserver
+daemon describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export
+fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo
+format-patch fsck fsck-objects gc get-tar-commit-id grep hash-object help history hook
+http-backend http-fetch http-push imap-send index-pack init init-db instaweb
+interpret-trailers last-modified log ls-files ls-remote ls-tree mailinfo mailsplit
+maintenance merge merge-base merge-file merge-index merge-octopus merge-one-file merge-ours
+merge-recursive merge-resolve merge-subtree merge-tree mergetool mktag mktree
+multi-pack-index mv name-rev notes pack-objects pack-redundant pack-refs patch-id prune
+prune-packed pull push range-diff read-tree rebase receive-pack reflog refs remote repack
+replace replay repo request-pull rerere reset restore rev-list rev-parse revert rm send-email
+send-pack shell shortlog show show-branch show-index show-ref sparse-checkout stage stash
+status stripspace submodule switch symbolic-ref tag unpack-file unpack-objects update-index
+update-ref update-server-info upload-archive upload-pack var verify-commit verify-pack
+verify-tag version whatchanged worktree write-tree""".split())
+GIT_PUSHES = {"push", "send-pack", "http-push"}
+# Environment variables that change which repository, config, refs or git
+# program a push uses (GOO-872, finding 8): a push under one is denied.
+GIT_PUSH_ENV = re.compile(r"^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|NAMESPACE|CONFIG\w*|EXEC_PATH|"
+                          r"OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|REPLACE_REF_BASE|"
+                          r"CEILING_DIRECTORIES)|HOME|XDG_CONFIG_HOME)$")
+ALIAS_LOOKUPS = 16  # alias lookups per hook call; past it an unknown subcommand is denied
+GIT_CACHE: dict = {}  # per hook call (cleared at depth 0): refs and aliases by folder
+
+
+def git_refs(cur: str) -> list[tuple[str, str]] | None:
+    """(sha, refname) of every branch, remote-tracking branch and tag in
+    `cur`, once per hook call; None when git cannot list them."""
+    key = ("refs", cur)
+    if key not in GIT_CACHE:
+        out = _git_out(cur, "for-each-ref", "--format=%(objectname) %(refname)",
+                       "refs/heads/", "refs/remotes/", "refs/tags/")
+        GIT_CACHE[key] = None if out is None else [
+            tuple(ln.split(" ", 1)) for ln in out.splitlines() if " " in ln]
+    return GIT_CACHE[key]
+
+
+def short_ref(ref: str) -> str:
+    return re.sub(r"^refs/(?:heads/|remotes/[^/]+/|tags/)", "", ref)
+
+
+def factory_leaks(cur: str, branches) -> dict | None:
+    """{refname: sha} of the factory branches (local and remote-tracking)
+    whose tips are on no base branch: their commits leave only through F
+    push. None when git cannot tell."""
+    key = ("leaks", cur)
+    if key in GIT_CACHE:
+        return GIT_CACHE[key]
+    refs = git_refs(cur)
+    leaks = None
+    if refs is not None:
+        heads = [(s, r) for s, r in refs if not r.startswith("refs/tags/")]
+        fac = {r: s for s, r in heads
+               if short_ref(r).startswith("factory/") or short_ref(r) in branches}
+        leaks = {}
+        if fac:
+            names = set().union(*profile_bases()[0].values()) | COMMON_BASES
+            bases = GIT_CACHE[("bases", cur)] = [r for _, r in heads if short_ref(r) in names]
+            out = _git_out(cur, "for-each-ref", "--format=%(refname)",
+                           *[f"--no-merged={b}" for b in bases], *fac)
+            leaks = None if out is None else {r: fac[r] for r in out.split() if r in fac}
+    GIT_CACHE[key] = leaks
+    return leaks
+
+
+def leak_reached(cur: str, revs: list[str], leaks: dict) -> str | None:
+    """PR #58 review: the factory ref whose unmerged commits (those on no
+    base branch: `git rev-list <leaks> --not <bases>`) one of revs reaches,
+    its tip, an earlier commit or a later one alike; "" for none, None when
+    git cannot tell. revs reach such a commit when excluding the factory
+    tips too drops commits from `git rev-list <revs> --not <bases>`."""
+    bases = GIT_CACHE.get(("bases", cur)) or []
+
+    def count(*tips: str) -> str | None:
+        out = _git_out(cur, "rev-list", "--count", *revs, "--not", *bases, *tips)
+        return None if out is None else out.strip()
+    alone = count()
+    every = count(*sorted(set(leaks.values())))
+    if alone is None or every is None:
+        return None
+    if alone == every:
+        return ""
+    for ref, sha in sorted(leaks.items()):  # name one, for the reason
+        if count(sha) != alone:
+            return ref
+    return sorted(leaks)[0]
+
+
+def push_leak(cur: str | None, branches, src: str | None = None,
+              tags: bool = False) -> Reason | None:
+    """GOO-872 (finding 8): a push source (a branch, tag, commit id or HEAD;
+    or every tag) that holds any commit of a factory branch that is on no
+    base branch (its tip, an earlier commit or a later one): rule 5 under
+    another name."""
+    if not cur:
+        return deny("git push from a folder the guard cannot read, so it cannot tell "
+                    "whether the commits are a factory branch's", PUSH_HINT)
+    leaks = factory_leaks(cur, branches)
+    if leaks is None:
+        return deny("git push where the guard cannot list the branches (a folder that is "
+                    "not a repository yet, or git failed); push in a separate call", PUSH_HINT)
+    if not leaks:
+        return None
+    if tags:
+        hit = leak_reached(cur, ["--tags"], leaks)
+        if hit is None:
+            return deny("git push --tags: the guard could not check the tags against the "
+                        "factory branches", PUSH_HINT)
+        if hit:
+            return deny(f"git push --tags: a tag holds commits of factory branch "
+                        f"{short_ref(hit)}, which leave only through F push", PUSH_HINT)
+        return None
+    sha = _git_out(cur, "rev-parse", "--verify", "--quiet", f"{src}^{{commit}}")
+    if not sha:
+        return deny(f"git push of {src}, which the guard cannot resolve (a ref this call "
+                    "makes?); push in a separate call, after it exists", PUSH_HINT)
+    hit = next((r for r, s in leaks.items() if s == sha), None) or leak_reached(cur, [sha], leaks)
+    if hit is None:
+        return deny(f"git push of {src}: the guard could not check it against the factory "
+                    "branches", PUSH_HINT)
+    if hit:
+        return deny(f"git push of {src}: it holds commits of factory branch "
+                    f"{short_ref(hit)}, which leave only through F push", PUSH_HINT)
+    return None
+
+
+def push_remote(cur: str) -> str:
+    """The remote a `git push` with no remote named goes to."""
+    br = current_branch(cur)
+    return ((br and (_git_out(cur, "config", "--get", f"branch.{br}.pushRemote")
+                     or _git_out(cur, "config", "--get", "remote.pushDefault")
+                     or _git_out(cur, "config", "--get", f"branch.{br}.remote")))
+            or "origin")
+
+
+def push_config(cur: str | None, remote: str | None) -> tuple[Reason | None, list[str]]:
+    """A push with no refspec follows push.default and remote.<name>.push
+    or .mirror (GOO-872, finding 8): `matching` and a mirror push branches
+    the guard does not read (a reason to deny); the refspecs configured for
+    `remote` are what it pushes (read as if named)."""
+    if not cur:
+        return None, []
+    out = _git_out(cur, "config", "--get-regexp", r"^push\.default$|^remote\..*\.(push|mirror)$")
+    specs = []
+    for line in (out or "").splitlines():
+        k, _, v = line.partition(" ")
+        v = v.strip()
+        if k == "push.default" and v == "matching":
+            return deny("git push with no refspec while push.default is 'matching': it pushes "
+                        "every branch of the same name, factory ones too; name the refspec",
+                        PUSH_HINT), []
+        if k.endswith(".mirror") and v.lower() in ("true", "yes", "on", "1") and (
+                remote is None or k == f"remote.{remote}.mirror"):
+            return deny(f"git push with no refspec while {k} is true: it pushes every ref",
+                        PUSH_HINT), []
+        if k.endswith(".push") and (remote is None or k == f"remote.{remote}.push"):
+            specs.append(v)
+    return None, specs
+
+
+def git_alias(cur: str | None, sub: str) -> str | None:
+    """The value of alias.<sub> where git runs; None when there is none."""
+    key = ("alias", cur, sub.lower())
+    if key not in GIT_CACHE:
+        GIT_CACHE[key] = _git_out(cur, "config", "--get", f"alias.{sub}") if cur else None
+    return GIT_CACHE[key] or None
+
+
+def git_env(prefix: list[str], env: dict) -> list[str]:
+    """GIT_PUSH_ENV names a git call runs with: set earlier in the call, or
+    before git in its own segment (`GIT_DIR=x git`, `env HOME=y git`)."""
+    names = [k for k in env if GIT_PUSH_ENV.match(k)]
+    for a in prefix:
+        m = ASSIGN.match(a)
+        if m and GIT_PUSH_ENV.match(a[:m.end() - 1].rstrip("+")):
+            names.append(a[:m.end() - 1].rstrip("+"))
+    return names
+
+
+def git_alias_verdict(args: list[str], i: int, cur0: str | None, cur: str | None, branches,
+                      state: dict, piped: bool, runs: bool, envvars,
+                      depth: int) -> Reason | None:
+    """GOO-872 (finding 8): `git <word>` where <word> is not git's own runs
+    alias.<word> if the repository's (or the user's) config has one: read
+    what it expands to, as git does. A shell alias (`!...`) is read as a
+    command, with the call's words after it. PR #58 review: the call's own
+    `-c alias.<word>=...` comes first; with GIT_CONFIG_* (or HOME) set for
+    git, an alias from config is one the guard cannot look up."""
+    sub = args[i]
+    GIT_CACHE["lookups"] = GIT_CACHE.get("lookups", 0) + 1
+    if depth >= 4 or GIT_CACHE["lookups"] > ALIAS_LOOKUPS:
+        return deny(f"git {sub}: more aliases than the guard reads in one call", PUSH_HINT)
+    if not cur:
+        if runs or piped:
+            return deny(f"git {sub} in a folder the guard cannot read: it may be an alias "
+                        f"(alias.{sub}) the guard cannot look up", PUSH_HINT)
+        return None
+    value = next((a.split("=", 1)[1] for k, a in reversed(list(enumerate(args[:i])))
+                  if k and args[k - 1] == "-c" and "=" in a
+                  and a.split("=", 1)[0].lower() == f"alias.{sub.lower()}"), None)
+    config = next((n for n in envvars if n in ("HOME", "XDG_CONFIG_HOME") or (
+        n.startswith("GIT_CONFIG") and n != "GIT_CONFIG_NOSYSTEM")), None)
+    if value is None and config and (runs or piped):  # PR #58 review: GIT_CONFIG_KEY_0=...
+        return deny(f"git {sub} with {config} set: alias.{sub} may come from a config the "
+                    "guard cannot read", PUSH_HINT)
+    if value is None:
+        value = git_alias(cur, sub)
+    if value is None:
+        return None  # an external git-<word> program, or nothing
+    rest = args[i + 1:]
+    if value.startswith("!"):
+        text = " ".join([value[1:], *(shlex.quote(a) for a in rest)])
+        return verdict(text, cur, 3)  # one nesting level left (bash -c ... inside)
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return deny(f"git {sub}: alias.{sub} is a value the guard cannot read", PUSH_HINT)
+    if not words:
+        return None
+    return git_verdict(args[:i] + words + rest, cur0, branches, state, piped, runs, envvars,
+                       depth + 1)
+
+
+# GOO-872 (findings 7, 8): git commands that change, for the rest of the
+# call, what the guard reads at hook time. "moved": the current branch;
+# "refs": what a branch, tag or the push settings point at; "repo": the
+# repository gh resolves from the remotes.
+GIT_LIST_FLAGS = {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
+                  "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+                  "--format", "--sort", "--column", "--no-column", "--show-current", "-i",
+                  "--ignore-case", "-n"}
+CONFIG_MOVES = re.compile(r"(?i)^(?:remote|push|branch|url|include|includeif|alias)\.")
+CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l",
+                "--get-color", "--get-colorbool", "--show-origin", "--show-scope", "--null",
+                "-z", "--name-only"}
+REMOTE_READS = {"", "show", "get-url", "-v", "--verbose"}
+
+
+def git_moves(sub: str, rest: list[str]) -> set[str]:
+    """What `git <sub> <rest>` may change for the later segments of the call:
+    a subset of {"moved", "refs", "repo"}."""
+    pos = [a for a in rest if not a.startswith("-")]
+    flags = [a for a in rest if a.startswith("-")]
+    short = "".join(f[1:] for f in flags if not f.startswith("--"))
+    if sub in ("checkout", "switch"):
+        create = (any(c in short for c in "bBcC")
+                  or any(f.split("=")[0] in ("--create", "--force-create", "--orphan")
+                         for f in flags))
+        return {"moved", "refs"} if create else {"moved"}
+    if sub == "branch":
+        if any(f in ("-d", "-D", "--delete") for f in flags):
+            return set()
+        out = set()
+        if any(c in short for c in "mMcC") or "--move" in flags or "--copy" in flags:
+            out |= {"moved", "refs"}
+        if ("f" in short or "u" in short or "t" in short
+                or any(f.split("=")[0] in ("--force", "--set-upstream-to", "--unset-upstream",
+                                           "--track", "--no-track") for f in flags)):
+            out.add("refs")
+        if pos and not any(f.split("=")[0] in GIT_LIST_FLAGS for f in flags):
+            out.add("refs")  # git branch NAME [START]
+        return out
+    if sub in ("symbolic-ref", "update-ref"):
+        if sub == "symbolic-ref" and len(pos) < 2 and not ({"-d", "--delete"} & set(flags)):
+            return set()  # a read
+        return {"moved", "refs"}
+    if sub == "rebase":  # PR #58 review: `git rebase UPSTREAM BRANCH` checks BRANCH out
+        rpos = git_split(rest, GIT_VALUE_FLAGS["rebase"])[1]
+        return {"moved", "refs"} if len(rpos) > 1 else {"refs"}
+    if sub in ("bisect", "filter-branch", "filter-repo"):
+        return {"moved", "refs"}
+    if sub in ("merge", "reset", "cherry-pick", "revert", "pull", "am", "replace", "clone"):
+        return {"refs"}
+    if sub == "stash":
+        return {"moved", "refs"} if pos[:1] == ["branch"] else set()
+    if sub == "tag":
+        if any(f.split("=")[0] in GIT_LIST_FLAGS | {"-d", "--delete", "--verify"}
+               for f in flags) or not pos:
+            return set()
+        return {"refs"}
+    if sub == "fetch":
+        return {"refs"} if any(":" in p or unreadable(p) for p in pos[1:]) else set()
+    if sub == "worktree":
+        return {"refs"} if pos[:1] == ["add"] and any(c in short for c in "bB") else set()
+    if sub == "remote":
+        return set() if (pos[:1] or [""])[0] in REMOTE_READS else {"refs", "repo"}
+    if sub == "config":
+        if pos[:1] and pos[0] in ("get", "list"):
+            return set()
+        if set(flags) & CONFIG_READS:
+            return set()
+        if pos[:1] and pos[0] in ("set", "unset", "rename-section", "remove-section"):
+            pos = pos[1:]
+        elif not (len(pos) >= 2 or any(f.split("=")[0] in (
+                "--unset", "--unset-all", "--add", "--replace-all", "--rename-section",
+                "--remove-section", "-e", "--edit") for f in flags) or pos[:1] == ["edit"]):
+            return set()  # `git config key`: a read
+        if not pos or pos[:1] == ["edit"] or any(unreadable(a) or CONFIG_MOVES.match(a)
+                                                 for a in pos):
+            return {"refs", "repo"}
+        return set()
+    return set()
+
+
+# PR #58 review: what a git command that moves refs means for a push later
+# in the same call. A source a factory branch names (or that the guard cannot
+# read), and pull or fetch of one, deny the push in any repository. In a
+# repository with unmerged factory commits (factory_leaks), the sources of
+# merge, reset, cherry-pick, revert, rebase, pull and of a new branch or tag
+# are checked with push_leak, and any other ref move denies the push.
+GIT_VALUE_FLAGS = {
+    "merge": {"-m", "--message", "-s", "--strategy", "-X", "--strategy-option", "-F", "--file",
+              "--into-name"},
+    "cherry-pick": {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-option"},
+    "revert": {"-m", "--mainline", "-s", "--strategy", "-X", "--strategy-option"},
+    "rebase": {"--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"},
+    "pull": {"-s", "--strategy", "-X", "--strategy-option", "--depth", "--deepen",
+             "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
+             "--negotiation-tip", "-o", "--server-option"},
+    "fetch": {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs",
+              "--upload-pack", "--negotiation-tip", "-o", "--server-option", "--refmap"},
+    "checkout": {"-b", "-B", "--orphan"},
+    "switch": {"-c", "-C", "--create", "--force-create", "--orphan"},
+    "branch": {"-u", "--set-upstream-to", "--format", "--sort", "--contains", "--no-contains",
+               "--merged", "--no-merged", "--points-at"},
+    "tag": {"-m", "--message", "-F", "--file", "-u", "--local-user"},
+    "remote": {"-t", "-m"},
+}
+SEQUENCER_OPS = {"--abort", "--quit", "--continue", "--skip", "--edit-todo",
+                 "--show-current-patch"}
+
+
+def git_split(rest: list[str], values: set[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """([(option, value or "")], positionals) of a git subcommand's words;
+    `--opt=v` and the value after an option of `values` included, and
+    every word after `--` dropped (paths)."""
+    flags, pos, j = [], [], 0
+    while j < len(rest):
+        a = rest[j]
+        if a == "--":
+            break
+        if a in values:
+            flags.append((a, rest[j + 1] if j + 1 < len(rest) else ""))
+            j += 2
+            continue
+        if a.startswith("-") and len(a) > 1:
+            flags.append(tuple(a.split("=", 1)) if "=" in a else (a, ""))
+        else:
+            pos.append(a)
+        j += 1
+    return flags, pos
+
+
+def factory_named(rev: str, branches) -> bool:
+    """Does a revision name a factory branch (factory/j, origin/factory/j~2,
+    refs/remotes/o/factory/j, a job's branch)?"""
+    name = re.split(r"[~^@:]", rev, 1)[0]
+    if re.search(r"(?:^|/)factory/", name):
+        return True
+    short = re.sub(r"^refs/(?:heads/|remotes/[^/]+/|tags/)", "", name)
+    return short in branches or short.split("/", 1)[-1] in branches
+
+
+def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dict) -> None:
+    """Record in state what `git <sub> <rest>` means for a later push:
+    "takes" (a factory or unreadable source), "sources" ((folder, rev)
+    pairs to check with push_leak), "made" (a new branch or tag: its start),
+    "urls" (remote add/set-url), "upstream" (a bare push goes elsewhere),
+    "fetched", "refs_hard" (a move the guard does not follow) and
+    "dest_hard" (a remote or push setting changed)."""
+    flags, pos = git_split(rest, GIT_VALUE_FLAGS.get(sub, set()))
+    names = {f for f, _ in flags}
+    sources: list[str] = []
+    made: dict = {}
+    upstream = None
+    if sub in ("merge", "cherry-pick", "revert"):
+        if not names & SEQUENCER_OPS:
+            sources = [p for x in pos for p in re.split(r"\.\.\.?", x) if p]
+            if sub == "merge" and not pos:
+                sources = ["@{upstream}"]
+    elif sub == "reset":
+        sources = pos[:1]
+    elif sub == "rebase":
+        if not names & SEQUENCER_OPS:
+            sources = pos + [v for f, v in flags if f == "--onto" and v]
+            if not pos and "--root" not in names:
+                sources.append("@{upstream}")
+    elif sub in ("pull", "fetch"):
+        state["fetched"] = True
+        for spec in pos[1:]:
+            if unreadable(spec) or "*" in spec or any(
+                    factory_named(side, branches) for side in spec.lstrip("+").split(":")):
+                state.setdefault("takes", f"git {sub} {pos[0]} {spec}")
+        if sub == "pull" and len(pos) < 2:
+            sources = ["@{upstream}"]  # pulled refspecs are named and checked above
+        elif sub == "fetch" and any(":" in x for x in pos[1:]):
+            state["refs_hard"] = True  # it writes local refs
+    elif sub in ("checkout", "switch"):
+        new = {"-b", "-B"} if sub == "checkout" else {"-c", "-C", "--create", "--force-create"}
+        name = next((v for f, v in flags if f in new and v), None)
+        if name and "--orphan" not in names:
+            made[name] = pos[0] if pos else "HEAD"
+            sources = [made[name]]
+            if names & {"-t", "--track"}:
+                upstream = made[name]
+        else:
+            state["refs_hard"] = True
+    elif sub == "branch":
+        up = next((v for f, v in flags if f in ("-u", "--set-upstream-to")), None)
+        if names & {"-m", "-M", "-c", "-C", "--move", "--copy"}:
+            state["refs_hard"] = True
+        elif up is not None or "--unset-upstream" in names:
+            upstream = up or ""
+        elif pos:
+            made[pos[0]] = pos[1] if len(pos) > 1 else "HEAD"
+            sources = [made[pos[0]]]
+            if names & {"-t", "--track"}:
+                upstream = made[pos[0]]
+    elif sub == "tag":
+        if pos:
+            made[pos[0]] = pos[1] if len(pos) > 1 else "HEAD"
+            sources = [made[pos[0]]]
+    elif sub == "remote":
+        verb = pos[0] if pos else ""
+        if verb in ("add", "set-url") and len(pos) >= 3 and not unreadable(pos[1]) and not (
+                unreadable(pos[2]) or names & {"--delete", "--push"}):
+            state.setdefault("urls", {})[pos[1]] = pos[2]
+            if verb == "add" and names & {"-f", "--fetch"}:
+                state["fetched"] = True
+        elif verb == "update":
+            state["fetched"] = True
+        elif verb not in REMOTE_READS | {"prune", "set-head", "set-branches"}:
+            state["dest_hard"] = True  # rename, remove: what a remote name means
+    elif sub == "config":
+        state["dest_hard"] = True
+    else:  # update-ref, symbolic-ref, bisect, filter-branch, am, stash branch, ...
+        state["refs_hard"] = True
+    for rev in sources + ([upstream] if upstream else []):
+        if (unreadable(rev) and rev != "@{upstream}") or factory_named(rev, branches):
+            state.setdefault("takes", rev)
+    state.setdefault("sources", []).extend((cur, rev) for rev in sources)
+    state.setdefault("made", {}).update(made)
+    if upstream is not None:
+        state["upstream"] = True
+
+
+FETCHED_REV = re.compile(r"(?i)^(?:FETCH_HEAD|[0-9a-f]{7,40})(?:[~^].*)?$")
+
+
+def refs_verdict(sub: str, pargs: list[str], cur: str | None, branches,
+                 state: dict) -> Reason | None:
+    """PR #58 review: a push after the same call moved refs (ref_effects)."""
+    takes = state.get("takes")
+    if takes:
+        return deny(f"git {sub} after the same call takes {takes}, which may hold a factory "
+                    "branch's commits (they leave only through F push); push in a separate "
+                    "call", PUSH_HINT)
+    if state.get("dest_hard"):
+        return deny(f"git {sub} after the same call changes a remote or push setting (git "
+                    "config, git remote rename): the guard reads them before the call runs; "
+                    "push in a separate call", PUSH_HINT)
+    words, skip = [], False
+    for a in pargs:
+        if skip:
+            skip = False
+        elif a in ("-o", "--push-option", "--receive-pack", "--exec"):
+            skip = True
+        elif not a.startswith("-"):
+            words.append(a)
+    if state.get("upstream") and len(words) < 2:
+        return deny(f"git {sub} with no refspec after the same call sets the branch's "
+                    "upstream: the guard reads where a bare push goes before the call runs; "
+                    "name the destination", PUSH_HINT)
+    if not (state.get("refs") or state.get("fetched")):
+        return None
+    leaks = factory_leaks(cur, branches) if cur else None
+    if leaks == {}:  # no factory commit to leak, unless the call fetches one
+        if state.get("fetched") and any(FETCHED_REV.match(rev)
+                                         for _, rev in state.get("sources", ())):
+            return deny(f"git {sub} after the same call fetches and points a branch at a "
+                        "commit id or FETCH_HEAD, which the guard cannot check before the "
+                        "call runs; push in a separate call", PUSH_HINT)
+        return None
+    if state.get("refs_hard"):
+        return deny(f"git {sub} after the same call changes a branch, tag, remote or "
+                    "push setting (git update-ref, rebase, branch -m, ...) in a repository "
+                    "with unmerged factory commits: the guard reads them before the call "
+                    "runs; push in a separate call", PUSH_HINT)
+    for where, rev in state.get("sources", ()):
+        why = push_leak(where, branches, rev)
+        if why:
+            return why
+    return None
+
+
+# GOO-872 (finding 8): config keys that decide what a bare `git push` sends
+# and where; a `git config` that sets one is denied.
+PUSH_CONFIG_KEY = re.compile(r"(?i)^(?:remote\..+\.(?:push|mirror|pushurl)|push\.default)$")
+CONFIG_VALUE_FLAGS = {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value",
+                      "--url"}
+
+
+def config_push_key(rest: list[str]) -> str | None:
+    """The key a `git config <rest>` sets when it is a PUSH_CONFIG_KEY (or
+    the guard cannot read it); None for reads, unsets and other keys."""
+    pos, flags, j = [], [], 0
+    while j < len(rest):
+        a = rest[j]
+        if a in CONFIG_VALUE_FLAGS:
+            j += 2
+            continue
+        (flags if a.startswith("-") else pos).append(a)
+        j += 1
+    names = {f.split("=")[0] for f in flags}
+    if names & CONFIG_READS or pos[:1] in (["get"], ["list"]):
+        return None
+    if names & {"--unset", "--unset-all", "--remove-section"} or pos[:1] in (
+            ["unset"], ["remove-section"]):
+        return None
+    if names & {"-e", "--edit"} or pos[:1] == ["edit"]:
+        return "--edit"
+    if names & {"--rename-section", "--copy-section"} or pos[:1] in (
+            ["rename-section"], ["copy-section"]):
+        secs = pos[1:] if pos[:1] in (["rename-section"], ["copy-section"]) else pos
+        return next((s for s in secs if unreadable(s) or re.match(r"(?i)(?:remote|push)\b", s)),
+                    None)
+    if pos[:1] == ["set"]:
+        pos = pos[1:]
+    elif len(pos) < 2 and not names & {"--add", "--replace-all"}:
+        return None  # `git config key`: a read
+    key = pos[0] if pos else ""
+    return key if key and (unreadable(key) or PUSH_CONFIG_KEY.match(key)) else None
+
+
 def git_verdict(args: list[str], cur: str | None, branches, state: dict | None = None,
-                piped: bool = False) -> Reason | None:
-    """`state["moved"]` carries a branch switch to the later segments."""
+                piped: bool = False, runs: bool = False, envvars=(),
+                depth: int = 0) -> Reason | None:
+    """`state` carries what a segment changes to the later ones (git_moves).
+    runs: git is the word the segment runs. envvars: GIT_PUSH_ENV names set
+    for it. depth: alias expansions so far."""
     state = {} if state is None else state
-    i, redirect = 0, None
+    cur0, i, redirect = cur, 0, None
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
         nxt = args[i + 1] if i + 1 < len(args) else ""
@@ -1249,19 +2807,44 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
             cur = None
         i += 1
     sub = args[i] if i < len(args) else ""
-    if sub in ("checkout", "switch") or (sub == "branch" and any(
-            re.fullmatch(r"-[a-zA-Z]*[mMcC][a-zA-Z]*|--move|--copy", a) for a in args[i + 1:])):
-        state["moved"] = True
-    if sub in ("push", "send-pack"):
+    if runs and unreadable(sub):  # GOO-872 (finding 5): `git $S origin factory/x`
+        return deny(f"git with a subcommand the guard cannot read ({sub})", PUSH_HINT)
+    if sub and sub not in GIT_BUILTINS and not unreadable(sub):
+        return git_alias_verdict(args, i, cur0, cur, branches, state, piped, runs, envvars,
+                                 depth)
+    moves = git_moves(sub, args[i + 1:])
+    for k in moves:  # GOO-872: what this changes for later segments
+        state[k] = True
+    if "refs" in moves or sub in ("fetch", "pull", "remote"):
+        ref_effects(sub, args[i + 1:], cur, branches, state)  # PR #58 review
+    if sub in GIT_PUSHES:
         if piped:
             return deny(f"git {sub} under xargs: the refspec comes from stdin; name it "
                         "literally", PUSH_HINT)
         if redirect:
             return deny(f"git -c {redirect} {sub}: it changes where the push goes",
                         PUSH_HINT)
-        return push_verdict(args[i + 1:], cur, branches, bool(state.get("moved")))
+        if envvars:  # GOO-872 (finding 8)
+            return deny(f"git {sub} with {envvars[0]} set: it changes which repository, "
+                        "config or git program the push uses", PUSH_HINT)
+        why = refs_verdict(sub, args[i + 1:], cur, branches, state)
+        if why:
+            return why
+        return push_verdict(args[i + 1:], cur, branches, bool(state.get("moved")), state)
+    if sub == "remote":  # GOO-872 (finding 8): where a later push goes
+        rest = args[i + 1:]
+        p = [a for a in rest if not a.startswith("-")]
+        if (p[:1] == ["set-url"] and "--push" in rest) or (
+                p[:1] == ["add"] and any(a.startswith("--mirror") for a in rest)):
+            return deny(f"git remote {p[0]} {'--push' if p[0] == 'set-url' else '--mirror'}: "
+                        "it changes what a later git push sends or where; the factory pushes "
+                        "through F push", PUSH_HINT)
     if sub == "config":  # git config alias.pp push, then `git pp origin factory/j`
         rest = args[i + 1:]
+        key = config_push_key(rest)
+        if key:
+            return deny(f"git config that sets {key}: it changes what a later git push sends "
+                        "or where; the factory pushes through F push", PUSH_HINT)
         k = next((j for j, a in enumerate(rest) if a.lower().startswith("alias.")), None)
         if k is not None and any(alias_hides(a) for a in rest[k + 1:]
                                  if not a.startswith("-")):
@@ -1273,26 +2856,58 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
 LINEAR_DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
 
 
+MCPL_VALUE_OPTS = {"--config", "--env-file"}  # mcpl's options that take a value
+
+
+def json_strings(value, depth: int = 0):
+    """Every string in a JSON value, keys aside (as linear-guard reads them)."""
+    if depth > 20:
+        yield "Owner:"  # deeper than any real input: fail closed
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from json_strings(v, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from json_strings(v, depth + 1)
+
+
 def mcpl_verdict(args: list[str]) -> Reason | None:
-    """`mcpl call <linear server> <tool> '<json>'`: the same rules as linear-guard,
-    which sees only Claude's own MCP calls."""
-    if len(args) < 3 or args[0] != "call" or not re.search(r"(?i)linear", args[1]):
+    """`mcpl [options] call [options] <server> <tool> '<json>'`: the same
+    rules as linear-guard, which sees only Claude's own MCP calls. GOO-872
+    (finding 11): on any server (a Linear server's name need not say
+    linear), with options before or after `call`, and every string of the
+    arguments read; arguments from stdin are unreadable."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in MCPL_VALUE_OPTS else 1
+    if i >= len(args) or (args[i] != "call" and not unreadable(args[i])):
         return None
-    tool = args[2].rsplit("__", 1)[-1]
-    if tool in LINEAR_DIFF_TOOLS:
-        return deny(f"mcpl Linear {tool}: it writes to or merges a GitHub pull request "
+    words = [a for a in args[i + 1:] if not a.startswith("-")]
+    stdin = "--stdin" in args[i + 1:]
+    tool = words[1] if len(words) > 1 else ""
+    if unreadable(tool):
+        return deny(f"mcpl call of a tool the guard cannot read ({tool}); name it literally",
+                    LINEAR_HINT)
+    tool = tool.rsplit("__", 1)[-1]
+    short = next((t for t in sorted(LINEAR_DIFF_TOOLS) + ["save_comment"]
+                  if tool == t or tool.endswith("_" + t)), None)
+    if short in LINEAR_DIFF_TOOLS:
+        return deny(f"mcpl {short}: it writes to or merges a GitHub pull request "
                     "outside the factory's gates", LINEAR_HINT)
-    if tool != "save_comment":
+    if short != "save_comment":
         return None
-    raw = args[3] if len(args) > 3 else ""
+    raw = words[2] if len(words) > 2 and not stdin else ""
     try:
         if OPAQUE in raw or "$" in raw:
             raise ValueError(raw)
-        body = str((json.loads(raw) or {}).get("body") or "")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError(raw)
     except Exception:
-        return deny("mcpl Linear save_comment with arguments the guard cannot read",
-                    LINEAR_HINT)
-    if owner_prefixed(body):
+        return deny("mcpl save_comment with arguments the guard cannot read", LINEAR_HINT)
+    if any(owner_prefixed(s) for s in json_strings(data)):
         return deny("a Linear comment that starts like an owner answer", OWNER_TEXT_HINT)
     return None
 
@@ -1332,20 +2947,31 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
 def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
     """The command without its heredoc bodies, and the bodies something runs:
     (kind, runner, body) with kind `sh` (`bash <<EOF`), `ssh` or `code`
-    (`python3 <<EOF`). Other bodies are data (`cat > f <<EOF`), not commands."""
+    (`python3 <<EOF`); a body a command word the guard cannot read takes is
+    read both ways. Other bodies are data (`cat > f <<EOF`), not commands."""
     out, found = _heredoc_split(command)
     run = []
     for line, m, text in found:
         words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
+        while words and words[0] in LEADING:
+            words = words[1:]
         names = [Path(w).name for w in words]
         first = [n for n in names[:3] if n not in ("sudo", "env", "exec", "nohup", "rtk",
                                                    "command", "time")][:1]
+        c = command_word(words)  # GOO-872 (finding 6): past `env A=1`, `timeout 9`, ...
+        word = names[c] if c < len(names) else ""
         if "ssh" in names:
             run.append(("ssh", "ssh", text))
-        elif any(n in SHELLS for n in names[:2]):
+        elif (any(n in SHELLS for n in names[:2]) or word in SHELLS
+              or (c < len(words) and words[c] in SOURCERS)
+              or word in STDIN_RUNNERS | MAKES | {"crontab"}):  # PR #58 review: and at
             run.append(("sh", "sh", text))
         elif first and INTERPRETERS.match(first[0]):
             run.append(("code", first[0], text))
+        elif INTERPRETERS.match(word):
+            run.append(("code", word, text))
+        elif c < len(words) and unreadable(words[c]):  # PR #58 review: "$SH" <<EOF
+            run += [("sh", "sh", text), ("code", words[c], text)]
     return "\n".join(out), run
 
 
@@ -1434,27 +3060,74 @@ CHAT_CLAUDE_WRAPPERS = {"script", "unbuffer", "expect", "tmux", "screen", "nohup
 # Bash call also holds an owner answer or names the factory helper: herdr's
 # agent prompt/send-keys/start and pane run/send-text/send-keys, tmux
 # send-keys (also `send`, paste-buffer), screen -X stuff, zellij write-chars.
-CHAT_INJECT = re.compile(
-    r"(?i)\bherdr\b[^;&|\n]*?\b(?:agent\s+(?:\S+\s+)*?(?:prompt|send-keys|start)|"
-    r"pane\s+(?:\S+\s+)*?(?:run|send-text|send-keys))\b|"
-    r"\btmux\b[^;&|\n]*?\b(?:send-keys|send|paste-buffer|pasteb)\b|"
-    r"\bscreen\b[^;&|\n]*?-X\s+(?:stuff|paste|exec)\b|"
-    r"\bzellij\b[^;&|\n]*?\b(?:write-chars|write|run)\b|"
-    # Fix round 4.1 (review 4.1): keystrokes through the GUI. osascript (also
-    # JXA, also a heredoc script) with keystroke, key code, iTerm's write
-    # text or Terminal's do script types into the owner's own terminal or
-    # app, or opens a new terminal window.
-    r"\bosascript\b[\s\S]*?(?:\bkeystroke\b|\bkey\s*code\b|\bwrite\s+text\b|"
-    r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\()")
-# Fix round 4.1: a GUI keystroke or new terminal window that names claude is
-# denied too (a claude typed into or opened in a terminal the owner uses).
-CHAT_GUI_INJECT = re.compile(r"(?i)\bosascript\b")
+# Each is matched by chat_inject(), in time linear in the call's length
+# (GOO-872: one regex with three nested lazy scans took seconds on a few KB
+# and passed the hook's timeout, which lets the call run). In one segment
+# (no ; & | or newline between): herdr, then `agent` and later in the call a
+# word prompt|send-keys|start, or `pane` and later run|send-text|send-keys;
+# tmux, then send-keys|send|paste-buffer|pasteb; screen, then
+# -X stuff|paste|exec; zellij, then write-chars|write|run.
+CHAT_SEGMENT = re.compile(r"[^;&|\n]+")
+CHAT_HEADS = {"herdr": re.compile(r"(?i)\bherdr\b"), "tmux": re.compile(r"(?i)\btmux\b"),
+              "screen": re.compile(r"(?i)\bscreen\b"), "zellij": re.compile(r"(?i)\bzellij\b")}
+CHAT_ANY_HEAD = re.compile(r"(?i)\b(?:herdr|tmux|screen|zellij)\b")
+CHAT_TAILS = {"tmux": re.compile(r"(?i)\b(?:send-keys|send|paste-buffer|pasteb)\b"),
+              "zellij": re.compile(r"(?i)\b(?:write-chars|write|run)\b")}
+CHAT_SCREEN_X, CHAT_SCREEN_KEY = re.compile(r"(?i)-X"), re.compile(r"(?i)\s+(?:stuff|paste|exec)\b")
+# herdr: the sub-word in the segment, its keyword anywhere after it (as the
+# old `agent\s+(?:\S+\s+)*?prompt` did).
+CHAT_HERDR = ((re.compile(r"(?i)\bagent\s"), re.compile(r"(?i)\s(?:prompt|send-keys|start)\b")),
+              (re.compile(r"(?i)\bpane\s"), re.compile(r"(?i)\s(?:run|send-text|send-keys)\b")))
+# Fix round 4.1 (review 4.1): keystrokes through the GUI. osascript (also
+# JXA, also a heredoc script) with keystroke, key code, iTerm's write
+# text or Terminal's do script, anywhere after it, types into the owner's own
+# terminal or app, or opens a new terminal window.
+CHAT_OSA = re.compile(r"(?i)\bosascript\b")
+CHAT_OSA_KEYS = re.compile(r"(?i)\bkeystroke\b|\bkey\s*code\b|\bwrite\s+text\b|"
+                           r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\(")
+
+
+def chat_inject(raw: str) -> set:
+    """The tools in the call that type text into another session or app
+    (herdr, tmux, screen, zellij, osascript); empty when none."""
+    found = set()
+    if CHAT_ANY_HEAD.search(raw):
+        last = []
+        for _, kw in CHAT_HERDR:  # the last keyword of each herdr form, once
+            pos = -1
+            for m in kw.finditer(raw):
+                pos = m.start()
+            last.append(pos)
+        for seg in CHAT_SEGMENT.finditer(raw):
+            start, end = seg.span()
+            for name, head in CHAT_HEADS.items():
+                h = name not in found and head.search(raw, start, end)
+                if not h:
+                    continue
+                if name == "herdr":  # `agent` may end the segment before a newline
+                    for (word, _), kw_at in zip(CHAT_HERDR, last):
+                        w = word.search(raw, h.end(), min(end + 1, len(raw)))
+                        if w and w.end() - 1 <= kw_at:
+                            found.add(name)
+                elif name == "screen":  # -X in the segment, the blanks after it may not be
+                    if any(CHAT_SCREEN_KEY.match(raw, x.end())
+                           for x in CHAT_SCREEN_X.finditer(raw, h.end(), end)):
+                        found.add(name)
+                elif CHAT_TAILS[name].search(raw, h.end(), end):
+                    found.add(name)
+    m = CHAT_OSA.search(raw)
+    if m and CHAT_OSA_KEYS.search(raw, m.end()):
+        found.add("osascript")
+    return found
 # Fix round 5 (review 4.3, minor): the desktop app's `claude://` deep link
 # (`claude://code/new?q=<prompt>`, also prompt=) and VS Code's
 # `vscode://anthropic.claude-code/...` open a Claude Code session with that
 # prompt in its composer: a claude launch, wherever it appears. Owner text
-# is looked for after URL-decoding.
-CHAT_DEEPLINK = re.compile(r"(?i)\bclaude:/|[a-z][a-z0-9+.-]*://anthropic\.claude")
+# is looked for after URL-decoding. GOO-872: the scheme is matched from the
+# start of its run of letters, digits and +.- only (from every letter of a
+# long word it took time quadratic in the word's length).
+CHAT_DEEPLINK = re.compile(r"(?i)\bclaude:/|(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*"
+                           r"://anthropic\.claude")
 # Fix round 4.1 (review 4.1 minor): a command substitution whose body names
 # claude stands for claude: `$(which claude)`, `$(type -p claude)`,
 # `$(whence -p claude)`, `$(command -v claude 2>/dev/null)`, backticks, and a
@@ -2004,9 +3677,10 @@ def _plain_redirect(op: str, target: str) -> bool:
     return op in (">&", "<&") and bool(re.fullmatch(r"\d+-?|-", target))
 
 
-def chat_cd(argv: list[str]) -> tuple[bool, str | None]:
+def chat_cd(argv: list[str], raw: bool = False) -> tuple[bool, str | None]:
     """(is a cd, its folder: None for the home, "" for one the guard cannot
-    read). Options -P, -L, -e, -@ and -- are skipped (review 5.1)."""
+    read). Options -P, -L, -e, -@ and -- are skipped (review 5.1). raw: a
+    folder with a variable or substitution is given as written."""
     k = 0
     while k < len(argv) and argv[k] in ("builtin", "command"):
         k += 1
@@ -2024,7 +3698,7 @@ def chat_cd(argv: list[str]) -> tuple[bool, str | None]:
         return True, None
     dest = rest[0]
     if dest == "-" or dest.startswith(("+", "-")) or "$" in dest or OPAQUE in dest:
-        return True, ""
+        return True, dest if raw and not dest.startswith(("+", "-")) else ""
     return True, dest
 
 
@@ -2115,43 +3789,20 @@ UNQUOTED_GLOB = {ord(v): k for k, v in QUOTED_GLOB.items()}
 SHELL_GLOB = re.compile(r"[*?\[{(]")
 
 
+CHAT_MARKS = {**QUOTED_OP, **QUOTED_GLOB}
+CHAT_UNMARK = {**UNQUOTED_OP, **UNQUOTED_GLOB}
+
+
 def _mark_quoted_globs(command: str) -> str:
-    """Each glob, brace and paren character inside quotes or after a
-    backslash replaced by a private-use mark, so the words lexed from it tell
-    which ones the shell expands (chat_segments puts them back)."""
-    out, i, n, q = [], 0, len(command), None
-    while i < n:
-        ch = command[i]
-        if q is None:
-            if ch == "\\" and i + 1 < n:
-                out += [ch, QUOTED_GLOB.get(command[i + 1], command[i + 1])]
-                i += 2
-                continue
-            if ch in "'\"":
-                q = ch
-            out.append(ch)
-        elif q == "'":
-            if ch == "'":
-                q = None
-                out.append(ch)
-            else:
-                out.append(QUOTED_GLOB.get(ch, ch))
-        else:
-            if ch == "\\" and i + 1 < n:
-                out += [ch, QUOTED_GLOB.get(command[i + 1], command[i + 1])]
-                i += 2
-                continue
-            if ch == '"':
-                q = None
-                out.append(ch)
-            else:
-                out.append(QUOTED_GLOB.get(ch, ch))
-        i += 1
-    return "".join(out)
+    """Each glob, brace, paren and operator character inside quotes or after
+    a backslash replaced by a private-use mark, so the words lexed from it
+    tell which ones the shell expands, and a quoted `<` or `;` is a word
+    (chat_segments puts them back)."""
+    return mark_quoted(command, CHAT_MARKS)
 
 
 def _shell_word(t: str) -> ShellWord:
-    w = ShellWord(t.translate(UNQUOTED_GLOB))
+    w = ShellWord(t.translate(CHAT_UNMARK))
     w.shell_glob = bool(SHELL_GLOB.search(t))
     return w
 
@@ -2159,8 +3810,8 @@ def _shell_word(t: str) -> ShellWord:
 def chat_segments(command: str) -> list[tuple[list[str], list[tuple[str, str]], str]]:
     """(argv, [(redirection, target)], operator before it) per simple command.
     Each word is a ShellWord: it records whether the shell expands a glob in it."""
-    command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     command = _mark_quoted_globs(command)
+    command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
@@ -2245,8 +3896,12 @@ def launches_claude(argv: list[str], c: int) -> bool:
     if not any(x in CHAT_CLAUDE_WRAPPERS for x in words):
         return False
     rest = argv[c + 1:]
-    return any(_fold(Path(a).name) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip())
-               or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
+    # GOO-872: the join only where the anchored pattern can start (`$(`, a
+    # backtick): one join per word made the call quadratic in its words.
+    return any(_fold(Path(a).name) == "claude" or (
+        a.lstrip().startswith(("$(", "`"))
+        and CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip()))
+        or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
 
 
 MENTION_WHY = ("a Bash call that names {what} other than in a plain read (a reader such as "
@@ -2261,13 +3916,12 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
     command: the call without its heredoc bodies; raw: the whole call;
     dotglob: an outer call may have turned dot globbing on (fix round 6.2)."""
     raw = command if raw is None else raw
-    inject = CHAT_INJECT.search(raw)
+    inject = chat_inject(raw)
     if inject and (CHAT_OWNER_PROMPT.search(raw) or HELPER.search(raw)):
         return deny("text typed into another session (herdr, tmux, screen, zellij, osascript "
                     "keystrokes) that holds an owner answer or the factory helper",
                     OWNER_CHAT_HINT)
-    if inject and CHAT_GUI_INJECT.search(inject.group(0)) and \
-            CHAT_CLAUDE_WORD.search(chat_resolve_claude(raw)):
+    if "osascript" in inject and CHAT_CLAUDE_WORD.search(chat_resolve_claude(raw)):
         return deny("osascript keystrokes or a new terminal window that names claude",
                     OWNER_CHAT_HINT)
     # Fix round 5 (review 4.3, minor): a deep link that opens a Claude session
@@ -2417,16 +4071,30 @@ def _file_rule(prot: Protected, rel: list[str] | None) -> str | None:
     return None
 
 
+def file_paths(tool_input: dict) -> list[str]:
+    """Every path a file tool's input names: file_path, notebook_path and
+    any other key that ends in `path` (GOO-872, finding 10: with two keys
+    only the first was checked)."""
+    return [v for k, v in tool_input.items()
+            if isinstance(k, str) and k.endswith("path") and isinstance(v, str) and v]
+
+
 def file_verdict(tool_input: dict, cwd: str) -> Reason | None:
     """Write, Edit, MultiEdit and NotebookEdit under owner-chat/ or on a
     session transcript, compared by identity (fix round 6): the path, the
     path with links resolved and through the nearest existing folder's
     (st_dev, st_ino), the firmlink off and case folded, and a second name
-    (hard link) of a transcript or record."""
-    p = tool_input.get("file_path") or tool_input.get("notebook_path")
-    if not isinstance(p, str) or not p:
-        return None
-    prot = Protected()
+    (hard link) of a transcript or record. Every path key is checked."""
+    prot = None
+    for p in file_paths(tool_input):
+        prot = prot or Protected()
+        why = file_path_verdict(p, cwd, prot)
+        if why:
+            return why
+    return None
+
+
+def file_path_verdict(p: str, cwd: str, prot: Protected) -> Reason | None:
     t = _norm_paths(p)
     if not t.startswith("/"):
         if not cwd:
@@ -2444,16 +4112,339 @@ def file_verdict(tool_input: dict, cwd: str) -> Reason | None:
     return None
 
 
+CALL_TEXT = [""]  # the hook's whole command (no heredoc data), for nested reads
+# Per hook call (cleared at depth 0), so each text is read once: whether a
+# call text has a risky shape, and the re-read texts that were allowed.
+RISKY_SEEN: dict = {}
+RUNS_ALLOWED: set = set()
+# GOO-872 (findings 7, 8): what the call's segments changed so far (git_moves),
+# shared by the nested reads (a shell -c body, eval, a substitution).
+CALL_STATE: dict = {}
+TARGETS: dict = {}  # factory_targets() of the hook call: a nested read reuses it
+VAR_SETTERS = {"read", "mapfile", "readarray", "getopts", "select", "for", "printf"}
+VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+BRACE = re.compile(r"(?<!\$)\{([^{}]*,[^{}]*)\}")
+BRACE_WORDS = 64
+
+
+def brace_words(word: str) -> list[str] | None:
+    """The words a `{a,b}` brace group in a word expands to (one level per
+    pass, at most BRACE_WORDS words); None when it has none."""
+    if not BRACE.search(word):
+        return None
+    out = [word]
+    for _ in range(8):
+        nxt, changed = [], False
+        for w in out:
+            m = BRACE.search(w)
+            if m is None:
+                nxt.append(w)
+                continue
+            changed = True
+            nxt += [w[:m.start()] + part + w[m.end():] for part in m.group(1).split(",")]
+        out = nxt
+        if not changed or len(out) > BRACE_WORDS:
+            break
+    return out[:BRACE_WORDS]
+
+
+def expand_vars(text: str, env: dict) -> str | None:
+    """text with $NAME and ${NAME} set earlier in the call put in (their last
+    value), unquoted; None when it names none of them."""
+    if "$" not in text or not env:
+        return None
+    out = CHAT_VAR.sub(lambda m: (env.get(m.group(1) or m.group(2)) or [m.group(0)])[-1], text)
+    return None if out == text else out
+
+
+# PR #58 review: printf 'all:\n\tgit push ...' | make -f -: an escape glued
+# to a word (\tgit) hid it from risky(); each is decoded as printf would.
+ESCAPE = re.compile(r"\\(?:x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|u[0-9A-Fa-f]{4}|[abefnrtv])")
+
+
+def risky_call(text: str) -> bool:
+    """risky(text, helper=False), also with its escapes decoded, once per
+    text in a hook call."""
+    hit = RISKY_SEEN.get(text)
+    if hit is None:
+        hit = RISKY_SEEN[text] = risky(text, helper=False) or (
+            "\\" in text and risky(ESCAPE.sub(lambda m: _ansi_c(m.group(0)), text),
+                                    helper=False))
+    return hit
+
+
+def awk_program(argv: list[str], k: int) -> str | None:
+    """The program text of the awk at argv[k]; None when it comes from a
+    file (-f) or is missing."""
+    j = k + 1
+    while j < len(argv):
+        a = argv[j]
+        if a == "--":
+            j += 1
+            break
+        if a in ("-f", "--file") or a.startswith(("-f", "--file=")):
+            return None
+        if not a.startswith("-") or a == "-":
+            break
+        j += 2 if a in ("-v", "-F", "--assign", "--field-separator") else 1
+    return argv[j] if j < len(argv) else None
+
+
+def make_program(argv: list[str], c: int) -> tuple[str, list[str]]:
+    """Where the make (or crontab) at argv[c] reads its program, as
+    shell_program ("stdin", "unreadable", "file" or "c": none), and make's
+    --eval texts."""
+    rest = argv[c + 1:]
+    if Path(argv[c]).name == "crontab":
+        if any(a in ("-l", "-e", "-r", "-i") for a in rest):
+            return "c", []
+        pos = [a for k, a in enumerate(rest) if not a.startswith("-") or a == "-"
+               if not (k and rest[k - 1] == "-u")]
+        src = pos[0] if pos else "-"
+        return ("stdin" if src in STDIN_PATHS else "unreadable" if OPAQUE in src
+                else "file"), []
+    files, evals = [], []
+    for k, a in enumerate(rest):
+        nxt = rest[k + 1] if k + 1 < len(rest) else ""
+        if a in ("-f", "--file", "--makefile"):
+            files.append(nxt)
+        elif a.startswith(("--file=", "--makefile=")):
+            files.append(a.split("=", 1)[1])
+        elif re.fullmatch(r"-[a-eg-zA-Z]*f.*", a) and not a.startswith("--"):
+            files.append(a.split("f", 1)[1] or nxt)
+        elif a in ("-E", "--eval"):
+            evals.append(nxt)
+        elif a.startswith("--eval="):
+            evals.append(a.split("=", 1)[1])
+    src = ("stdin" if any(f in STDIN_PATHS for f in files) else
+           "unreadable" if any(OPAQUE in f for f in files) else "file")
+    return src, evals
+
+
+def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
+                  stdin_word: str | None, whole: str, cur: str | None, depth: int,
+                  dotglob: bool) -> Reason | None:
+    """GOO-872 (finding 6): a shell, `source`, an interpreter or `at` that
+    reads its program from stdin (a pipe, a here-string, `-`, /dev/stdin)
+    or from a substitution (`<(...)`, `< <(...)`). Its own
+    heredoc was read (heredocs()); a here-string is read here; a file is
+    out of reach (the stated limit). Anything else is denied when the call
+    has a gh write, git push or API shape."""
+    if word in SHELLS:
+        src = shell_program(argv, c)
+    elif c < len(argv) and argv[c] in SOURCERS:  # Path(".").name is ""
+        op = argv[c + 1] if c + 1 < len(argv) else "-"
+        src = "stdin" if op in STDIN_PATHS else "unreadable" if OPAQUE in op else "file"
+    elif INTERPRETERS.match(word):
+        src = interp_program(argv, c)
+    elif word in STDIN_RUNNERS:
+        src = "file" if any(a.startswith("-f") for a in argv[c + 1:]) else "stdin"
+    elif word in MAKES or word == "crontab":  # PR #58 review
+        src, evals = make_program(argv, c)
+        for text in evals:  # make --eval='all: ; CMD'
+            why = reread(text, cur, depth, dotglob)
+            if why:
+                return why
+    else:
+        return None
+    if src in ("c", "file"):
+        return None
+    if src == "stdin" and stdin == "<<":
+        return None
+    if src == "stdin" and stdin == "<" and stdin_word is not None and OPAQUE not in stdin_word:
+        if old_helper(stdin_word, cur):  # GOO-872 (finding 4): as `python3 <copy>`
+            return deny(f"{stdin_word}: an old copy of the factory helper, run as a program "
+                        "from stdin", OLD_HELPER_HINT)
+        return None  # a file (also `"$F"`): out of reach, like `bash x.sh`
+    if src == "stdin" and stdin == "<<<" and stdin_word is not None \
+            and not unreadable(stdin_word):
+        if INTERPRETERS.match(word):
+            return code_verdict(stdin_word, word, cur)
+        return reread(stdin_word, cur, depth, dotglob)
+    if risky_call(whole) or risky_call(CALL_TEXT[0]):
+        how = "a pipe" if src == "stdin" and stdin is None else (
+            "a word the guard cannot read" if src == "unreadable" else "a redirection")
+        return deny(f"{word} reading its commands from {how} in a call that holds a gh "
+                    "write, git push or API shape; pass them with -c, or run a file",
+                    GENERIC_HINT)
+    return None
+
+
+def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | None:
+    """verdict() of a text put together from the call's words, once."""
+    key = (text, cur, dotglob, tuple(sorted(k for k, v in CALL_STATE.items() if v)))
+    if key in RUNS_ALLOWED:
+        return None
+    why = verdict(text, cur or "", depth + 1, dotglob)
+    if why is None:
+        RUNS_ALLOWED.add(key)
+    return why
+
+
+# PR #58 review: what makes a command word the guard cannot read take its
+# value from inside the call (outside_word): commands that load variables,
+# and names the shell itself sets from the call's commands.
+LOADS_VARS = re.compile(r"(?<![\w.-])(?:source|eval)(?![\w-])|(?:^|[\s;&|(){}'\"`])\.\s"
+                        r"|\bset\s+(?:[-+][a-zA-Z]*a|-o\s+allexport)")
+DECLARES = re.compile(r"\b(?:export|declare|typeset|local|readonly)\b")
+SHELL_SET = {"_", "REPLY", "MAPFILE", "OPTARG", "BASH_REMATCH", "COPROC", "BASH_ARGV",
+             "BASH_COMMAND", "BASH_EXECUTION_STRING", "FUNCNAME", "BASH_SOURCE"}
+
+
+def loads_vars(text: str) -> bool:
+    """Does text load variables the guard cannot read: source, eval, set -a,
+    or export (declare, ...) with a substitution in the same command?"""
+    if LOADS_VARS.search(text):
+        return True
+    for piece in re.split(r"[;&|\n]", text):
+        m = DECLARES.search(piece)
+        if m and re.search(r"\$\(|`|<\(", piece[m.end():]):
+            return True
+    return False
+
+
+def outside_word(words: list[str], env: dict, call_text: str) -> bool:
+    """PR #58 review: is each part of words the guard cannot read a $NAME
+    whose value comes from outside the call (`"$PY"`, `$VIRTUAL_ENV/bin/x`)?
+    Not when the call (the hook's, or the text read now: a heredoc body)
+    names NAME other than as $NAME (NAME=, read NAME, for NAME, ...), gives
+    it a value the guard cannot read, loads variables (source, eval, set -a,
+    export $(...)), or the word holds a substitution or another expansion
+    ($1, $@, ${X:-y})."""
+    seen = []
+    for t in (CALL_TEXT[0], call_text):  # once per text in a hook call
+        if ("names", t) not in RISKY_SEEN:
+            RISKY_SEEN[("names", t)] = None if loads_vars(t) else set(
+                re.findall(r"[A-Za-z_][A-Za-z0-9_]*", CHAT_VAR.sub(" ", t)))
+        seen.append(RISKY_SEEN[("names", t)])
+    if None in seen:
+        return False
+    for w in words:
+        if not unreadable(w):
+            continue
+        if OPAQUE in w or re.search(r"[$`]", CHAT_VAR.sub("", w)):
+            return False
+        for m in CHAT_VAR.finditer(w):
+            n = m.group(1) or m.group(2)
+            if n in env:  # each value was read again (words_verdict), up to 4
+                if len(env[n]) > 4 or any(unreadable(v) for v in env[n]):
+                    return False
+                continue
+            if n in SHELL_SET or any(n in names for names in seen):
+                return False
+    return True
+
+
+def runner_moves(argv: list[str], c: int, cur: str | None) -> None:
+    """PR #58 review: a command word the guard cannot read may be git (or
+    gh): its words move refs for a later push as git's would."""
+    rest, i = argv[c + 1:], 0
+    while i < len(rest) and rest[i].startswith("-"):
+        i += 2 if rest[i] in ("-C", "-c", "--git-dir", "--work-tree", "-R", "--repo") else 1
+    if i >= len(rest):
+        return
+    if rest[i:i + 2] == ["pr", "checkout"]:
+        CALL_STATE.setdefault("takes", "gh pr checkout")
+    moves = git_moves(rest[i], rest[i + 1:])
+    for k in moves:
+        CALL_STATE[k] = True
+    if "refs" in moves or rest[i] in ("fetch", "pull", "remote"):
+        ref_effects(rest[i], rest[i + 1:], cur, TARGETS["targets"][1], CALL_STATE)
+
+
+def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, depth: int,
+                  dotglob: bool, feed: tuple = (None, None, False)) -> Reason | None:
+    """GOO-872 (finding 5): what a segment runs when its words come from
+    elsewhere in the call. NAME=value (alone, or after export, declare,
+    typeset, local, readonly) is kept in env, with each value it is given; a
+    name set by read, mapfile, for, printf -v ... has a value the guard
+    cannot read. A command word that names them is put in and read again
+    (each value); so is $HOME. A command word the guard still cannot read
+    is denied when its own words (and here-string) have a gh write, git push
+    or API shape, or, when the call may give it its value or a pipe feeds
+    it, when the call has one anywhere (PR #58 review). One with a `{a,b}`
+    brace group is expanded and read again. feed: the segment's (stdin,
+    stdin_word, pipe_in)."""
+    c = command_word(argv)
+    if c >= len(argv) or Path(argv[c]).name in CHAT_DECLARE:
+        for a in argv[:c] if c >= len(argv) else argv[c + 1:]:
+            m = ASSIGN.match(a)
+            if m:
+                name, val = a[:m.end() - 1].rstrip("+"), a[m.end():]
+                if a[m.end() - 2] == "+":
+                    val = (env.get(name) or [""])[-1] + val
+                env.setdefault(name, []).append(val)
+        return None
+    word, w0 = argv[c], Path(argv[c]).name
+    if w0 in VAR_SETTERS:
+        rest = argv[c + 1:]
+        if w0 == "for" and len(rest) > 2 and rest[1] == "in":
+            env.setdefault(rest[0], []).extend(rest[2:] or [""])
+        for i, a in enumerate(rest):
+            if VAR_NAME.fullmatch(a) and (w0 != "printf" or (i and rest[i - 1] == "-v")):
+                env.setdefault(a, []).append(OPAQUE)
+    resolved = False
+    if "$" in word and env:
+        names = list(dict.fromkeys(m.group(1) or m.group(2) for m in CHAT_VAR.finditer(word)))
+        resolved = all(n in env and len(env[n]) <= 4 and not any(OPAQUE in v for v in env[n])
+                       for n in names)
+        for name in (n for n in names if n in env):
+            for val in env[name][-4:]:  # every value it was given in this call
+                one = {**{k: v[-1] for k, v in env.items()}, name: val}
+                words = [CHAT_VAR.sub(lambda m: one.get(m.group(1) or m.group(2), m.group(0)), a)
+                         if "$" in a else shlex.quote(a) for a in argv[c:]]
+                resolved = resolved and not unreadable(words[0])
+                why = reread(" ".join(words), cur, depth, dotglob)
+                if why:
+                    return why
+    if brace_words(word) is not None:
+        expanded = [w for a in argv for w in (brace_words(a) or [a])]
+        why = reread(" ".join(shlex.quote(w) for w in expanded), cur, depth, dotglob)
+        if why:
+            return why
+    if not resolved and unreadable(word):  # PR #58 review: $HOME/.local/bin/uv
+        known = env_value(word, env)
+        if known is not None:
+            resolved = True
+            why = reread(" ".join(shlex.quote(w) for w in [known, *argv[c + 1:]]), cur,
+                         depth, dotglob)
+            if why:
+                return why
+    if not resolved and unreadable(word) and word not in ("[", "[[", "test"):
+        stdin, stdin_word, pipe_in = feed
+        runner_moves(argv, c, cur)
+        own = [*argv, *([stdin_word] if stdin == "<<<" and stdin_word else [])]
+        if risky_call(" ".join(own)):
+            where = "in a command"
+        elif pipe_in or not outside_word(own, env, call_text):
+            where = "in a call" if risky_call(call_text) or risky_call(CALL_TEXT[0]) else None
+        else:
+            where = None
+        if where:
+            return deny(f"a command word the guard cannot read ({word}) {where} that holds a gh "
+                        "write, git push or API shape", SUB_HINT)
+    return None
+
+
 def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Reason | None:
     """A reason to deny, or None to allow. dotglob: an outer call may have
     turned dot globbing on; every nested call (a shell -c body, eval, a
     substitution, a heredoc a shell runs) inherits it (fix round 6.2)."""
     if depth > 4:
         return deny("a command nested too deeply for the guard to read",
-                    GENERIC_HINT) if RISKY.search(command) else None
+                    GENERIC_HINT) if risky(command) else None
     whole = command
-    prs, branches = factory_targets()
+    if depth == 0 or TARGETS.get("factory") != FACTORY:  # GOO-872: once per hook call
+        TARGETS.update(factory=FACTORY, targets=factory_targets())
+    prs, branches = TARGETS["targets"]
     command, bodies = heredocs(command)
+    if depth == 0:
+        CALL_TEXT[0] = command
+        RISKY_SEEN.clear()
+        RUNS_ALLOWED.clear()
+        CALL_STATE.clear()
+        GIT_CACHE.clear()
+    call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
     if why:
@@ -2466,30 +4457,45 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     for kind, runner, body in bodies:
         if kind == "ssh" and runs_helper(body):
             return deny("ssh that runs the factory helper", OWNER_HINT)
-        why = (code_verdict(body, runner) if kind == "code"
+        why = (code_verdict(body, runner, cwd) if kind == "code"
                else verdict(body, "" if kind == "ssh" else cwd, depth + 1, dotglob))
         if why:
             return why
     command = command.replace("\\\n", "")  # line continuations join the words
     command = strip_comments(command)
-    while True:  # inner commands first, then hide them
-        m = SUBST.search(command)
-        if not m:
+    allowed: set = set()
+    for _ in range(SUBST_LEVELS + 1):  # inner commands first, then hide them
+        found = list(SUBST.finditer(command))
+        if not found:
             break
-        inner = next(g for g in m.groups() if g is not None)
-        why = verdict(inner, cwd, depth + 1, dotglob)
-        if why:
-            return why
-        command = command[:m.start()] + f" {OPAQUE} " + command[m.end():]
+        if _ == SUBST_LEVELS:  # GOO-872: each level is one pass over the call
+            return deny(f"substitutions nested more than {SUBST_LEVELS} deep", GENERIC_HINT)
+        for m in found:
+            inner = next(g for g in m.groups() if g is not None)
+            if inner in allowed:  # the same text was read and allowed
+                continue
+            why = verdict(inner, cwd, depth + 1, dotglob)
+            if why:
+                return why
+            allowed.add(inner)
+        command = SUBST.sub(lambda m: TOPLEVEL if TOPLEVEL_CMD.fullmatch(
+            next(g for g in m.groups() if g is not None)) else f" {OPAQUE} ", command)
+    # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
+    command = CHAT_ANSI.sub(_ansi_quoted, command)
     try:
         segs = segments(command)
     except ValueError:
-        if RISKY.search(command):
+        # GOO-872 (finding 13): also the shape with quotes and backslashes
+        # dropped (g"h" p'r' comment ...)
+        if risky(command) or risky(re.sub(r"[\"'\\]", "", command)):
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
         return None
     cur: str | None = cwd or None
-    git_state: dict = {}
+    git_state = CALL_STATE
+    env: dict[str, list[str]] = {}
     for argv in segs:
+        stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
+        pipe_in = getattr(argv, "pipe_in", False)
         while argv and argv[0] in LEADING:
             argv = argv[1:]
         argv = [a for a in argv if a not in ("}",)]
@@ -2498,30 +4504,65 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         why = owner_env_verdict(argv)
         if why:
             return why
+        why = old_helper_verdict(argv, cur)  # GOO-872 (finding 4)
+        if why:
+            return why
+        why = words_verdict(argv, env, call_text, cur, depth, dotglob,
+                            (stdin, stdin_word, pipe_in))
+        if why:
+            return why
         if argv[0] in ("cd", "pushd"):
-            cur = chdir(cur, None, argv)
+            cur = chdir(cur, None, argv, env)
             continue
         if argv[0] == "eval":
             why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
             if why:
                 return why
+            body = expand_vars(" ".join(argv[1:]), env)  # GOO-872: eval "$C"
+            if body is not None:
+                why = reread(body, cur, depth, dotglob)
+                if why:
+                    return why
             continue
         names = [Path(a).name for a in argv]
         joined = " ".join(argv)
+        http_seen, interp = False, None
+        here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
         for k, a in enumerate(argv):
             n = names[k]
             if n in SHELLS:
                 b, dot = shell_c_body(argv, k)
                 if b is not None:
-                    why = verdict(argv[b], cur or "", depth + 1, dotglob or dot)
+                    why = verdict(argv[b], here or "", depth + 1, dotglob or dot)
                     if why:
                         return why
-            elif INTERPRETERS.match(n):
-                for j in range(k + 1, min(k + 4, len(argv) - 1)):
-                    if argv[j] in CODE_FLAGS or (n == "osascript" and argv[j] == "-e"):
-                        why = code_verdict(argv[j + 1], n)
+                    body = expand_vars(argv[b], env)  # GOO-872: bash -c "$C"
+                    if body is not None:
+                        why = reread(body, here, depth, dotglob or dot)
                         if why:
                             return why
+            elif INTERPRETERS.match(n):
+                interp = n  # GOO-872 (finding 6): every option after it is read below
+            elif interp and a.startswith("-"):
+                for code in code_texts(argv, k, interp):
+                    why = code_verdict(code, interp, here)
+                    if why:
+                        return why
+            elif n in STRING_FLAGS:  # GOO-872 (finding 6): env -S CMD, su -c CMD, ...
+                vals = flag_strings(argv, k, STRING_FLAGS[n])
+                texts = [v for v, _ in vals]
+                if n == "env" and vals:  # the -S words, then the command env runs
+                    texts = [" ".join([*texts, *(shlex.quote(w) for w in argv[vals[-1][1]:])])]
+                for text in texts:
+                    why = reread(text, here, depth, dotglob)
+                    if why:
+                        return why
+            elif n in AWKS:
+                prog = awk_program(argv, k)
+                if prog is not None and AWK_RUNS.search(prog) and (
+                        risky_call(whole) or risky_call(CALL_TEXT[0])):
+                    return deny(f"{n} code that runs a command (system, a pipe) in a call that "
+                                "holds a gh write, git push or API shape", GENERIC_HINT)
             elif n == "ssh":
                 tty, remote = ssh_remote(argv, k)
                 rcmd = " ".join(remote)
@@ -2532,7 +4573,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                     if why:
                         return why
                 break
-            elif n in ("curl", "wget"):
+            elif n in ("curl", "wget") and not http_seen:
+                # GOO-872: the first curl/wget reads every word after it, a
+                # superset of what a later one reads; one scan per segment.
+                http_seen = True
                 why = http_verdict(argv, k, whole)
                 if why:
                     return why
@@ -2550,23 +4594,47 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 and runs_through(argv[c + 1:]):
             return deny(f"the factory helper run through {argv[c]!r}, which the guard "
                         "cannot read (E=env; $E -i ...)", OWNER_HINT)
-        if word == "mcpl":
-            why = mcpl_verdict(argv[c + 1:])
+        if word in BLANK_RUNNERS:  # GOO-872 (finding 6): tmux new-session -d 'CMD', ...
+            for a in argv[c + 1:]:
+                if re.search(r"\s", a):
+                    why = reread(a, here, depth, dotglob)
+                    if why:
+                        return why
+        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob)
+        if why:
+            return why
+        m = next((i for i, n in enumerate(names) if n == "mcpl"), None)
+        if m is not None:  # GOO-872 (finding 11): through any runner (uvx, flock, ...)
+            why = mcpl_verdict(argv[m + 1:])
             if why:
                 return why
         g = next((i for i, n in enumerate(names) if n == "git"), None)
+        gargs = argv[g + 1:] if g is not None else []
+        if g is None:  # GOO-872 (finding 8): git-push, git-send-pack, ...
+            g = next((i for i, n in enumerate(names)
+                      if n.startswith("git-") and n[4:] in GIT_BUILTINS), None)
+            gargs = [names[g][4:], *argv[g + 1:]] if g is not None else []
         if g is None and c < len(argv) and unreadable(argv[c]) and any(
-                a in ("push", "send-pack") for a in argv[c + 1:]):
-            g = c  # G=git; $G push ...
+                a in GIT_PUSHES for a in argv[c + 1:]):
+            g, gargs = c, argv[c + 1:]  # G=git; $G push ...
         if g is not None:
-            why = git_verdict(argv[g + 1:], cur, branches, git_state,
-                              any(n in PIPED for n in names[:g]))
+            # PR #58 review: d=/abs; git -C "$d" ...: the folder the call gave
+            gargs = [(env_value(a, env) or a) if k and gargs[k - 1] == "-C" else a
+                     for k, a in enumerate(gargs)]
+            for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
+                why = reread(text, here, depth, dotglob)
+                if why:
+                    return why
+            why = git_verdict(gargs, here, branches, git_state,
+                              any(n in PIPED for n in names[:g]), runs=g == c,
+                              envvars=git_env(argv[:g], env))
             if why:
                 return why
         g = next((i for i, n in enumerate(names) if n == "gh"), None)
         if g is not None:
             piped = any(n in PIPED for n in names[:g])
-            why = gh_verdict(argv[g + 1:], cur, prs, branches, piped)
+            why = gh_verdict(argv[g + 1:], here, prs, branches, piped, runs=g == c,
+                             state=git_state, ghenv=gh_env(argv[:g], env))
             if why:
                 return why
         elif text_shape(argv):
@@ -2584,68 +4652,267 @@ def log(msg: str) -> None:
         pass
 
 
-def main() -> int:
+def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
+    """The decision after an internal error: deny what could be a risky write.
+    GOO-872: this handler must not raise itself (an exception here ends the
+    hook with exit 1, which lets the call run); when it cannot decide, it
+    denies."""
+    why = "a command the guard could not check (internal error)"
+    try:
+        log(f"error: {e!r}")
+        if not isinstance(raw, str):
+            raw = json.dumps(raw, default=str)
+        # Fix round 6: the chat rules fail closed here too, on a loose
+        # spelling (any case, quotes, backslashes and blanks dropped).
+        loose = re.search(r"(?i)owner.{0,6}chat|projects", re.sub(r"[\s\"'\\]", "", raw))
+        hit = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
+               else risky(raw) or loose)
+        return deny(why, GENERIC_HINT) if hit else None
+    except BaseException:
+        return deny(why, GENERIC_HINT)
+
+
+# GOO-872: one deadline for the whole hook, counted from START. The hook's
+# 10 s timeout lets the call run, and a call can be made slow on purpose (a
+# long command, slow gh or path lookups, a pattern that holds the interpreter
+# in C code, where no signal handler runs). So the checks run in a child
+# process. At DEADLINE an alarm there stops them and the call is denied: the
+# guard could not decide. At DEADLINE + GRACE the hook kills the child,
+# whatever it is doing, and denies with exit 2; 2 s are left of the 10 for
+# the interpreter's start and the exit. A command longer than MAX_COMMAND
+# with a risky shape (risky()) is denied without reading it. PR #58 review:
+# GOO-880's gate check (lib/gate_integrity.py) runs first in the same child,
+# under the same deadline (hook_checks()); its own share of it is at most
+# its DEADLINE.
+DEADLINE = 7.0
+GRACE = 1.0
+MAX_COMMAND = 256 * 1024
+DEADLINE_HINT = ("split it into shorter calls and write PR numbers, branches and paths "
+                 "literally; factory PRs go through ~/.claude/factory/bin/factory.")
+
+
+def time_left(extra: float = 0.0) -> float:
+    """Seconds until START + DEADLINE (+ extra): the budget every check,
+    in this process or before main(), reads."""
+    return START + DEADLINE + extra - time.monotonic()
+
+
+class Deadline(BaseException):
+    """Raised by the alarm at DEADLINE. A BaseException, so no `except
+    Exception` inside a check can swallow it."""
+
+
+def _alarm(signum, frame):
+    raise Deadline(f"no verdict after {DEADLINE} s")
+
+
+def arm_deadline():
+    """Start the alarm. Returns the old handler, or None when no alarm can be
+    set (outside the main thread)."""
+    try:
+        old = signal.signal(signal.SIGALRM, _alarm)
+    except (ValueError, AttributeError):
+        return None
+    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))
+    return old
+
+
+def disarm_deadline(old) -> None:
+    if old is not None:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def check_input(seen: dict) -> Reason | None:
+    """The verdict on the hook's input. seen["raw"] and seen["file_tool"]
+    hold what an error or the deadline is judged on."""
     raw, file_tool = "", False
     try:
-        raw = sys.stdin.read()
+        raw = seen["raw"] = sys.stdin.read()
         data = json.loads(raw)
         if data.get("tool_name") in FILE_TOOLS:
             # Fix round 3: on an internal error a file edit is denied only
             # when its own path names owner-chat or projects (every input's
             # transcript_path names ~/.claude/projects/), else allowed.
             ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-            p = ti.get("file_path") or ti.get("notebook_path")
-            raw, file_tool = (p if isinstance(p, str) else json.dumps(ti)), True
+            paths = file_paths(ti)
+            raw, file_tool = (" ".join(paths) if paths else json.dumps(ti)), True
+            seen.update(raw=raw, file_tool=True)
             why = file_verdict(data.get("tool_input") or {}, data.get("cwd") or "")
         else:
             ti = data.get("tool_input") or {}
             cmd = ti.get("command") or ""
-            raw = cmd
-            cwd = data.get("cwd") or ""
-            why = verdict(cmd, os.path.join(cwd, ti["workdir"]) if ti.get("workdir") else cwd)
+            if not isinstance(cmd, str):
+                # GOO-872: a command that is not text reached re.sub in the
+                # error handler below and ended the hook with exit 1 (allow).
+                raw = seen["raw"] = json.dumps(cmd, default=str)
+                why = deny("a Bash call whose command is not text", GENERIC_HINT)
+            elif len(cmd) > MAX_COMMAND and risky(cmd):
+                seen["raw"] = cmd
+                why = deny(f"a command longer than {MAX_COMMAND // 1024} KB with a gh, git "
+                           "push, helper or owner-chat shape", GENERIC_HINT)
+            else:
+                raw = seen["raw"] = cmd
+                cwd = data.get("cwd") or ""
+                why = verdict(cmd, os.path.join(cwd, ti["workdir"]) if ti.get("workdir") else cwd)
     except Exception as e:  # deny only what could be a risky write
-        log(f"error: {e!r}")
-        # Fix round 6: the chat rules fail closed here too, on a loose
-        # spelling (any case, quotes, backslashes and blanks dropped).
-        loose = re.search(r"(?i)owner.{0,6}chat|projects", re.sub(r"[\s\"'\\]", "", raw))
-        risky = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
-                 else RISKY.search(raw) or loose)
-        why = deny("a command the guard could not check (internal error)",
-                   GENERIC_HINT) if risky else None
-    if why:
-        hint = getattr(why, "hint", PR_HINT)
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": f"Blocked {why}: {hint}",
-        }}))
+        why = error_verdict(e, raw, file_tool)
+    return why
+
+
+def checks() -> str:
+    """The hook's output on stdout: a JSON deny, or "" to allow."""
+    seen, old = {"raw": "", "file_tool": False}, None
+    try:
+        try:
+            old = arm_deadline()
+            why = check_input(seen)
+        finally:
+            disarm_deadline(old)
+    except Deadline as e:  # GOO-872: the checks did not finish
+        why = deny(f"a call the guard could not check within {DEADLINE:g} s", DEADLINE_HINT)
+        try:
+            log(f"deadline: {e!r} ({len(seen['raw'])} chars)")
+        except BaseException:
+            pass
+    if not why:
+        return ""
+    hint = getattr(why, "hint", PR_HINT)
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": f"Blocked {why}: {hint}",
+    }})
+
+
+GATE_LIB = Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py"
+GATE_NAMED = re.compile(r"gate.private|record.key|\.claude/factory/(?:bin|lib)")
+
+
+def load_gate():
+    """GOO-880: lib/gate_integrity.py, or None when it cannot be loaded."""
+    try:
+        import importlib.util as iu
+        spec = iu.spec_from_file_location("gate_integrity", GATE_LIB)
+        gate = iu.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        return gate
+    except Exception as e:
+        log(f"gate_integrity: {e!r}")
+        return None
+
+
+def hook_checks(gated: bool = False) -> str:
+    """The hook's output: with gated, GOO-880's gate check first (the gate
+    files against the plugin's lock, the one-call rules, the key reads),
+    then checks() on the same input; PR #58 review: both in the one child,
+    under the one deadline (the gate's alarm is at most what time_left()
+    gives). Without the lib nothing can be checked, so a call that runs or
+    names a gate is refused."""
+    if not gated:
+        return checks()
+    out = io.StringIO()
+    real, sys.stdout = sys.stdout, out
+    try:
+        gate = load_gate()
+        if gate is not None:
+            gate.guard(lambda: print(checks(), end="") or 0, "gh-guard", time_left)
+        else:
+            raw = sys.stdin.read()
+            if HELPER.search(raw) or GATE_NAMED.search(raw):
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py "
+                    "cannot be loaded, so the gate files cannot be checked (GOO-880). Start a "
+                    "new session to restore it."}}))
+            else:
+                sys.stdin = io.StringIO(raw)
+                print(checks(), end="")
+    finally:
+        sys.stdout = real
+    return out.getvalue().strip()
+
+
+def child_checks(w: int, gated: bool = False) -> None:
+    """In the child: run the checks, write the output to w, exit 0. Its own
+    process group, so a kill also ends the gh and git it started."""
+    code = 1
+    try:
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        data = hook_checks(gated).encode()
+        while data:
+            data = data[os.write(w, data):]
+        code = 0
+    finally:
+        os._exit(code)
+
+
+def wait_child(r: int, pid: int) -> str | None:
+    """The child's output, or None when it did not finish cleanly by START
+    + DEADLINE + GRACE (it is killed then)."""
+    chunks, done = [], False
+    try:
+        while time_left(GRACE) > 0:
+            if not select.select([r], [], [], max(time_left(GRACE), 0))[0]:
+                continue
+            b = os.read(r, 65536)
+            if not b:
+                done = True
+                break
+            chunks.append(b)
+    finally:
+        if not done:
+            for kill in (os.killpg, os.kill):
+                try:
+                    kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        status = os.waitpid(pid, 0)[1]
+    return b"".join(chunks).decode() if done and status == 0 else None
+
+
+def main(gated: bool = False) -> int:
+    """GOO-872: the checks run in a child process; this one waits for its
+    verdict until START + DEADLINE + GRACE. A child that has not finished
+    cleanly by then is killed, and the call is denied with exit 2. gated:
+    the hook's run, with GOO-880's gate check first (hook_checks())."""
+    global START
+    if __name__ != "__main__":  # imported by a test: the call starts now
+        START = time.monotonic()
+    try:
+        r, w = os.pipe()
+        pid = os.fork()
+    except (AttributeError, OSError):  # no child: the alarms alone
+        out = hook_checks(gated)
+    else:
+        if pid == 0:
+            os.close(r)
+            child_checks(w, gated)
+        os.close(w)
+        try:
+            out = wait_child(r, pid)
+        except BaseException:
+            out = None
+        finally:
+            os.close(r)
+    if out is None:
+        reason = f"a call the guard could not check within {DEADLINE + GRACE:g} s"
+        try:
+            log(f"deadline: the checks were killed ({reason})")
+        except BaseException:
+            pass
+        sys.stderr.write(f"Blocked {reason}: {DEADLINE_HINT}\n")
+        return 2
+    if out:
+        print(out)
     return 0
 
 
 if __name__ == "__main__":
-    # GOO-880: lib/gate_integrity.py reads the call first (the gate files
-    # against the plugin's lock, the one-call rules, the key reads), then
-    # runs main() on the same input. Without the lib nothing can be checked,
-    # so a call that runs or names a gate is refused.
-    _gate = None
-    try:
-        import importlib.util as _iu
-        _spec = _iu.spec_from_file_location(
-            "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
-        _gate = _iu.module_from_spec(_spec)
-        _spec.loader.exec_module(_gate)
-    except Exception as _e:
-        _gate = None
-        log(f"gate_integrity: {_e!r}")
-    if _gate is not None:
-        sys.exit(_gate.guard(main, "gh-guard"))
-    _raw = sys.stdin.read()
-    if HELPER.search(_raw) or re.search(r"gate.private|record.key|\.claude/factory/(?:bin|lib)", _raw):
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py cannot be "
-            "loaded, so the gate files cannot be checked (GOO-880). Start a new session to restore it."}}))
-        sys.exit(0)
-    import io
-    sys.stdin = io.StringIO(_raw)
-    sys.exit(main())
+    # GOO-880: lib/gate_integrity.py reads the call first, then the guard's
+    # own checks run on the same input; PR #58 review: both in the child,
+    # under the one deadline from START.
+    sys.exit(main(gated=True))

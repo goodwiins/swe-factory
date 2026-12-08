@@ -47,6 +47,37 @@ def hook(tmp_path, event, name, args):
                           text=True, capture_output=True, timeout=15)
 
 
+@pytest.mark.parametrize("name, guard", [("Bash", "gh-guard"),
+                                         ("mcp__linear__save_comment", "linear-guard")])
+@pytest.mark.parametrize("body, code", [
+    ("raise RuntimeError('guard bug')", 1),
+    ("sys.exit(3)", 3),
+    ("print('decision')", 0),
+    ("sys.exit(2)", 2),
+])
+def test_guard_hooks_turn_a_crash_into_exit_2(tmp_path, name, guard, body, code):
+    # PR #58 review: the Codex hooks ran gh-guard and linear-guard bare, so a
+    # guard that raised (exit 1) left the decision to how Codex reads an
+    # exit other than 0 or 2. As in the Claude Code hooks, a guard's non-zero
+    # exit is now exit 2 (refused) with a message.
+    plugin = tmp_path / "plugin"
+    path = plugin / "payload/factory/bin" / guard
+    path.parent.mkdir(parents=True)
+    path.write_text(f"import sys\nsys.stdin.read()\n{body}\n")
+    groups = json.loads((ROOT / "codex/hooks.json").read_text())["hooks"]["PreToolUse"]
+    group, = [g for g in groups if re.fullmatch(g["matcher"], name)]
+    res = subprocess.run(group["hooks"][0]["command"], shell=True, cwd=tmp_path,
+                         env={"HOME": str(tmp_path), "PLUGIN_ROOT": str(plugin),
+                              "PATH": os.defpath},
+                         input="{}", text=True, capture_output=True, timeout=15)
+    if code == 0:
+        assert (res.returncode, res.stdout.strip(), res.stderr) == (0, "decision", ""), res
+    else:
+        assert res.returncode == 2, res
+        if code != 2:
+            assert f"{guard} failed (exit {code}), so this tool call is refused" in res.stderr
+
+
 @pytest.mark.parametrize("prefix", ["mcp__linear__", "mcp__codex_apps__linear_", "mcp__codex_apps__linear__"])
 def test_native_linear_guard(tmp_path, prefix):
     for body, denied in (("Factory job started.", False), ("Owner: approve it", True)):
@@ -97,7 +128,12 @@ def test_native_shell_guard_uses_workdir(tmp_path):
 def test_native_github_guard(tmp_path, action, args, denied):
     jobs = tmp_path / ".claude/factory/jobs/example"
     jobs.mkdir(parents=True)
-    (jobs / "job.json").write_text(json.dumps({"cache": {"pr": 12, "branch": "factory/demo"}}))
+    (jobs / "job.json").write_text(json.dumps(
+        {"cache": {"pr": 12, "branch": "factory/demo", "repo": "demo"}}))
+    # The guard keys a job's PR number by its profile's repository (review of #57).
+    (tmp_path / ".claude/factory/repos").mkdir()
+    (tmp_path / ".claude/factory/repos/demo.json").write_text(json.dumps(
+        {"name": "demo", "gh_repo": "org/repo", "base": "release"}))
     gh = tmp_path / "bin/gh"
     gh.parent.mkdir()
     gh.write_text("""#!/bin/sh

@@ -57,8 +57,9 @@ every tick, never remembered from an earlier tick:
 `gh_repo` you listed it from (`nous` for goodwiins/NOUS-Research-Assistant).
 
 Its last line, `NEXT: {"next": ...}`, names the action (the actions: the
-swe-factory skill's `next` table, or `F --help`); act on it as below, with
-the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
+`next` table in the swe-factory skill's
+`~/.claude/skills/swe-factory/reference.md`, or `F --help`); act on it as
+below, with the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
 `EVIDENCE: NONE`, except `refresh_ci` for stale CI: run `F ci-refresh` as
 below. `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear did not answer)
 holds the PR this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or
@@ -69,10 +70,25 @@ holds the PR this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or
   passed on the PR's current head, and Claude Code's review (run by the
   review loop, `/swe-review`) passed on that same head. This counts as the
   positive review evidence the review-gate rule requires. CodeRabbit is not
-  part of the gate: the owner dropped it on 2026-11-24. Merge with
-  `gh pr merge N --repo <gh_repo> --squash
-  --match-head-commit <that head sha>`, with the number, the profile's
-  `gh_repo` and the full sha written out literally (see Ground rules).
+  part of the gate: the owner dropped it on 2026-11-24. Mark a draft ready
+  with `~/.claude/factory/bin/factory --repo <profile> ready <pr-number>`
+  and merge with
+  `~/.claude/factory/bin/factory --repo <profile> merge <pr-number>`,
+  with the number written out literally (see Ground rules). Both run `F evidence` again on the PR's current head and refuse unless it
+  is OK; `F merge` squash-merges with `--match-head-commit` that head and
+  refuses a draft. They are the only way: gh-guard denies `gh pr ready`,
+  `gh pr merge` (plain, `--auto`, `--admin`) and the API merge of a factory
+  PR. `F ready` exit 0: read the state again next tick. `F merge` exit 0
+  (`MERGED: #<n> ...`): the PR is merged. Exit 1 (`EVIDENCE: NONE ...`, or
+  `MERGE: REFUSED` / `READY: REFUSED <why>`: the head moved, the PR is a
+  draft or closed, or GitHub refused): hold the PR and report the reason
+  once. Exit 2, 4 or 5 (for exit 5, gh did not answer: the next tick reads
+  the PR's state first): hold it and try next tick. Exit 6: as for `F
+  evidence` exit 6. Both end with a `next` as well: `continue` (merged, or
+  `F ready` found no draft: go on to the merge), `hold` (marked ready: read
+  the state again next tick; or a refusal), `refresh_ci` (stale CI, as for
+  `F evidence`), `fix_input` (exit 2 with `usage: ...`: fix the call) or
+  `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear did not answer).
 - `EVIDENCE: NONE <reason>` (exit 1): hold the PR. Don't merge it; report the
   reason once. Three reasons appear only when `F ci-stale` prints mode `on`
   (with mode `off` or `shadow`, F evidence never prints them):
@@ -124,10 +140,11 @@ and report once `#<n> conflicts with <base>; the review loop sends it back`.
 The review loop (`/swe-review` section 3) sends it back with `F reopen <id>
 --to build --note <file>` describing the conflict; the factory merges
 `origin/<base>` into the job branch in that rework, re-reviews and re-approves
-it, and `F push` publishes it to the same PR. A BEHIND factory PR: merge it
-as usual when the checks are green and `F evidence` is OK (NOUS's develop does
-not require up-to-date branches); if GitHub refuses the merge because the branch
-is behind, hold it and report it once: updating it would void the evidence.
+it, and `F push` publishes it to the same PR. A BEHIND factory PR: `F merge`
+it as usual when the checks are green (NOUS's develop does not require
+up-to-date branches); if GitHub refuses the merge because the branch is behind
+(`MERGE: REFUSED`), hold it and report it once: updating it would void the
+evidence.
 
 A factory PR's profile is its job's (`repo` in `F show`, `F profile <job>`):
 every command in this skill takes that profile's `<gh_repo>`, `<base>` and
@@ -155,14 +172,16 @@ cancels its loop.
   behind); always `git fetch origin` and use `origin/<base>`.
 - Safe-ops: no `git checkout`/`reset`/`pull` in the main working tree. All conflict
   work happens in a throwaway worktree under `<path>/.claude/worktrees/`.
-- **Squash-merge only** (`gh pr merge N --squash`). Never merge-commit or rebase-merge.
+- **Squash-merge only** (`gh pr merge N --squash`; a factory PR only through
+  `F merge`, which squashes). Never merge-commit or rebase-merge.
 - A FAILED required check is a stop, not a retry. No retry storms.
 - Gitops bot commits (`chore(gitops): update dev/staging images … [skip ci]`) land on
   develop after each merge — expect them; they are not conflicts you caused.
 - Write PR numbers, shas and branch names into `gh` and `git` commands
   literally: no variables (`$SHA`, `$BRANCH`) and no substitutions (`$(...)`,
-  backticks). The gh-guard hook reads only the command line. It denies a
-  `gh pr merge`/`edit`/`review`/`close`/`reopen` on a factory PR with an
+  backticks). The gh-guard hook reads only the command line. It denies
+  `gh pr merge` and `gh pr ready` of a factory PR (`F merge` and `F ready`
+  do them), a `gh pr edit`/`review`/`close`/`reopen` on a factory PR with an
   argument it cannot read, and any `git push` whose refspec it cannot read.
   Read the value in one call, then write it out in the next.
 
@@ -183,8 +202,8 @@ Classify:
 |---|---|
 | `state == MERGED` | Mark done, next PR. |
 | Checks still running | Wait (step 4). E2E is the slow gate — often 15–25 min. |
-| `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo <gh_repo>`, then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
-| `isDraft == false` + all checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
+| `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo <gh_repo>` (factory PR: `F --repo <profile> ready N`), then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
+| `isDraft == false` + all checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2; factory PR: `F --repo <profile> merge N`). |
 | `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
 | A **required** check concluded FAILURE / TIMED_OUT / STARTUP_FAILURE / ACTION_REQUIRED | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo <gh_repo>`), do not merge anything further, do not auto-fix unless the user asks. |
 | `mergeStateStatus == BEHIND` | `gh api repos/<gh_repo>/pulls/N/update-branch -X PUT` (or merge `origin/<base>` in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
@@ -206,6 +225,10 @@ does not know which checks are required.
 gh pr ready N --repo <gh_repo>
 gh pr merge N --repo <gh_repo> --squash
 ```
+
+A factory PR: never these. Run `~/.claude/factory/bin/factory --repo <profile> ready N`,
+then, next tick, `~/.claude/factory/bin/factory --repo <profile> merge N` (see
+Factory mode).
 
 After merging, re-check the remaining PRs immediately — a merge often flips
 siblings to BEHIND or CONFLICTING (chat PRs frequently overlap on

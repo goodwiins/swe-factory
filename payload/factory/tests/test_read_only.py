@@ -429,6 +429,12 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         if isinstance(doc, dict) and "sessions" in doc:
             rows = doc.pop("sessions")
             assert rows and all(isinstance(r.get("session"), str) and r.get("host") for r in rows), rows
+    # GOO-872 (review of #57): the targets file also names each PR's
+    # profiles, so the guard counts a PR number only in its repository.
+    targets = new["tree"].get(".claude/factory/factory-targets.json")
+    if isinstance(targets, dict) and "pr_repos" in targets:
+        repos = targets.pop("pr_repos")
+        assert sorted(repos) == sorted(targets["prs"]) and all(repos.values()), repos
     # GOO-880: the home Mac's projection also notes each record's writer
     # (none in this fake home), and the gates report, in shadow, a record
     # without its writer on stderr; everything else is unchanged.
