@@ -44,7 +44,9 @@ commit statuses for diagnostics.
 ## Factory CI report
 
 `factory --repo swe-factory --read-only ci-report <pr-number>` reports the
-head, base, workflow and check verdict. A fresh result also reports whether
+head, base, workflow and check verdict. A fresh result requires one successful
+job each for `packaging-python39`, `packaging-and-dashboard-python312` and
+`factory-payload-linux` in that workflow. A fresh result also reports whether
 the recorded Factory approval matches that PR revision. The command returns
 `unknown` when artifact access or identity cannot be confirmed.
 Configure `FACTORY_CIRCLECI_TOKEN` through the operator's secret
