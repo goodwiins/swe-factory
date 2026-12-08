@@ -16,9 +16,11 @@ MESSAGE_CHARS = 1000
 _STEP_CHARS = 120
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _JOB_URL = re.compile(
-    r"^https://github\.com/([A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})"
-    r"/actions/runs/[0-9]{1,20}/job/([0-9]{1,20})$"
+    r"https://github\.com/([A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})"
+    r"/actions/runs/[0-9]{1,20}/job/([0-9]{1,20})/?(?:\?[A-Za-z0-9=&_.-]{0,200})?"
 )
+# When no step failed, the step that stopped the job.
+_STOPPED = ("cancelled", "timed_out")
 
 
 def _text(value: Any, cap: int) -> str | None:
@@ -28,11 +30,12 @@ def _text(value: Any, cap: int) -> str | None:
 
 
 def job_of(url: Any, slug: str | None) -> str | None:
-    """The job id of an Actions job URL on `slug`, else None."""
+    """The job id of an Actions job URL on `slug` (owner/repo compared
+    without case), else None."""
     if not isinstance(url, str) or not slug:
         return None
     m = _JOB_URL.fullmatch(url)
-    return m.group(2) if m and m.group(1) == slug else None
+    return m.group(2) if m and m.group(1).lower() == slug.lower() else None
 
 
 def annotations(data: Any) -> list[str]:
@@ -52,16 +55,20 @@ def annotations(data: Any) -> list[str]:
 
 
 def steps(data: Any) -> tuple[str | None, int]:
-    """(name of the first failed step, number of steps). Raises ValueError
-    when the answer is not a job."""
+    """(name of the first failed step, or else of the first cancelled or
+    timed-out step; number of steps). Raises ValueError when the answer is
+    not a job."""
     if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
         raise ValueError("job answer has no steps")
     items = [s for s in data["steps"] if isinstance(s, dict)]
     first = next((s for s in items if s.get("conclusion") == "failure"), None)
+    if first is None:
+        first = next((s for s in items if s.get("conclusion") in _STOPPED), None)
     return (_text(first.get("name"), _STEP_CHARS) if first else None), len(items)
 
 
 def summary(messages: list[str], job: tuple[str | None, int] | None) -> dict[str, Any]:
-    """{"step", "messages", "not_started"}; `job` is None when its read failed."""
+    """{"step", "messages", "not_started"}. `messages` comes from
+    annotations(), `job` from steps(), or None when its read failed."""
     step, count = job if job is not None else (None, -1)
     return {"step": step, "messages": messages, "not_started": count == 0}

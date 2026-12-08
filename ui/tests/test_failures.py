@@ -26,6 +26,12 @@ def test_job_of_takes_the_job_id_of_an_actions_url_on_the_same_repo() -> None:
     assert failures.job_of(URL + "/../x", NOUS) is None
 
 
+def test_job_of_ignores_case_a_trailing_slash_and_a_query() -> None:
+    assert failures.job_of("https://github.com/O/R/actions/runs/1/job/2", "o/r") == "2"
+    assert failures.job_of("https://github.com/o/r/actions/runs/1/job/2?pr=5", "o/r") == "2"
+    assert failures.job_of("https://github.com/o/r/actions/runs/1/job/2/", "o/r") == "2"
+
+
 def test_only_failure_annotations_are_kept_and_cleaned() -> None:
     msgs = failures.annotations(ANNOTATIONS)
     assert msgs == [BILLING]
@@ -43,6 +49,23 @@ def test_first_failed_step_and_step_count() -> None:
     ]}
     assert failures.steps(job) == ("Run tests", 3)
     assert failures.steps({"steps": []}) == (None, 0)
+
+
+def test_steps_without_a_failure() -> None:
+    ok = {"steps": [{"name": "a", "conclusion": "success"}, {"name": "b", "conclusion": "success"}]}
+    assert failures.steps(ok) == (None, 2)
+    timed = {"steps": [
+        {"name": "a", "conclusion": "success"},
+        {"name": "Run tests", "conclusion": "timed_out"},
+        {"name": "c", "conclusion": "cancelled"},
+    ]}
+    assert failures.steps(timed) == ("Run tests", 3)
+    assert failures.steps({"steps": [{"name": "c", "conclusion": "cancelled"}]}) == ("c", 1)
+
+
+def test_a_failed_step_with_no_name() -> None:
+    job = {"steps": [{"conclusion": "success", "name": "a"}, {"conclusion": "failure"}]}
+    assert failures.steps(job) == (None, 2)
 
 
 @pytest.mark.parametrize("bad", [None, "x", 3, {"a": 1}])

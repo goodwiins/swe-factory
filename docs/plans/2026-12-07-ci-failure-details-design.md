@@ -38,7 +38,8 @@ closed or merged PRs.
   of digits:
   - `gh api repos/{slug}/check-runs/{job}/annotations`. Keep only
     annotations with `annotation_level == "failure"`: at most 3 messages,
-    300 characters each, control characters stripped.
+    1000 characters each (the page shows the first 300), control characters
+    stripped.
   - `gh api repos/{slug}/actions/jobs/{job}`. Take the name of the first
     step with `conclusion == "failure"` and the step count.
 - **Summary per job.** `{"step": str | None, "messages": [str],
