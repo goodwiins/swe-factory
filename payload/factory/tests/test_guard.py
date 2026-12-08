@@ -803,8 +803,98 @@ def test_linear_other_tools_allowed(lg, monkeypatch, capsys):
 @needs_linear
 def test_linear_internal_error(lg, monkeypatch, capsys, tmp_path):
     assert run_hook(lg, monkeypatch, capsys, "{not json mcp__claude_ai_Linear__merge_diff").strip()
-    assert run_hook(lg, monkeypatch, capsys, "{not json save_comment").strip() == ""
+    # GOO-872: save_comment fails closed too (it was allowed on any error)
+    assert run_hook(lg, monkeypatch, capsys, "{not json save_comment").strip()
     assert "error" in (tmp_path / "logs" / "linear-guard.log").read_text()
+
+
+# ------------------------------------------- GOO-872 finding 9: the wiring --
+
+@needs_linear
+@pytest.mark.parametrize("payload", [
+    "{not json save_comment",
+    "",
+    "[1, 2]",
+    {"tool_name": "mcp__claude_ai_Linear__save_comment", "tool_input": "Owner: yes"},
+    {"tool_name": "mcp__claude_ai_Linear__save_comment", "tool_input": ["Owner: yes"]},
+    {"tool_name": "mcp__claude_ai_Linear__save_comment",
+     "tool_input": {"issueId": "GOO-1", "body": ["Owner: yes"]}},
+    {"tool_name": "mcp__claude_ai_Linear__save_comment",
+     "tool_input": {"issueId": "GOO-1", "body": {"markdown": "Owner: yes"}}},
+    {"tool_name": "mcp__claude_ai_Linear__save_comment",
+     "tool_input": {"issueId": "GOO-1", "comment": "> Owner: yes"}},
+    {"tool_name": "mcp__linear-server__save_comment",
+     "tool_input": {"issueId": "GOO-1", "body": "Owner: yes"}},
+])
+def test_linear_save_comment_fails_closed_on_error(lg, monkeypatch, capsys, payload):
+    """An input the guard cannot read, a body under another key or in a list,
+    and any server's save_comment: denied (all were allowed)."""
+    out = run_hook(lg, monkeypatch, capsys, payload)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", payload
+
+
+@needs_linear
+def test_linear_save_comment_reads_every_string_but_allows_plain_text(lg, monkeypatch, capsys):
+    out = run_hook(lg, monkeypatch, capsys, {
+        "tool_name": "mcp__claude_ai_Linear__save_comment",
+        "tool_input": {"issueId": "GOO-1", "body": "CI failed", "parentId": "Owner-1"}})
+    assert out.strip() == ""
+
+
+def test_linear_matcher_covers_other_server_names():
+    entry = next(e for e in settings()["hooks"]["PreToolUse"]
+                 if any("linear-guard" in h["command"] for h in e["hooks"]))
+    tools = ("save_comment", "save_diff_comment", "submit_diff_review", "update_diff", "merge_diff")
+    for server in ("mcp__claude_ai_Linear__", "mcp__linear__", "mcp__linear-server__",
+                   "mcp__plugin_linear_linear__", "mcp__codex_apps__linear_", "mcp__tracker__"):
+        for tool in tools:
+            assert re.search(entry["matcher"], server + tool), server + tool
+            if L is not None:
+                assert L.tool_short(server + tool) == tool
+    for name in ("mcp__claude_ai_Linear__save_issue", "mcp__x__resave_comment", "Bash",
+                 "mcp__claude_ai_Linear__save_comment_draft"):
+        assert not re.search(entry["matcher"], name), name
+
+
+def test_error_handler_survives_non_string_command(g, monkeypatch, capsys):
+    """A command that is not text reached re.sub in the error handler, which
+    raised: exit 1, and the call ran."""
+    for cmd in (["gh", "pr", "comment", "2352", "-b", "x"], {"x": 1}, 7):
+        monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": cmd}})))
+        assert G.main() == 0
+        out = capsys.readouterr().out
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+    def boom(*a, **k):
+        raise RuntimeError("guard bug")
+    # The handler itself fails: deny, never raise.
+    monkeypatch.setattr(G, "verdict", boom)
+    monkeypatch.setattr(G, "log", boom)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    assert G.main() == 0
+    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("matcher,guard,payload", [
+    ("Bash", "gh-guard", {"tool_input": {"command": "ls"}}),
+    ("Write|Edit|MultiEdit|NotebookEdit", "gh-guard",
+     {"tool_name": "Write", "tool_input": {"file_path": "/x/.claude/projects/-p/a.jsonl"}}),
+    (None, "linear-guard", {"tool_name": "mcp__claude_ai_Linear__save_comment",
+                            "tool_input": {"body": "x"}}),
+])
+def test_settings_guards_fail_closed_on_a_crash(tmp_path, matcher, guard, payload):
+    """The settings form, as the plugin's: a guard that crashes (exit 1)
+    ends the hook with exit 2, so the call is refused."""
+    hooks = settings()["hooks"]["PreToolUse"]
+    cmd = next(h["command"] for e in hooks for h in e["hooks"]
+               if guard in h["command"] and (matcher is None or e["matcher"] == matcher))
+    home = tmp_path / "home"
+    (home / ".claude" / "factory" / "bin").mkdir(parents=True)
+    (home / ".claude" / "factory" / "bin" / guard).write_text(
+        "import sys\nsys.stdin.read()\nraise RuntimeError('guard bug')\n")
+    res = subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), capture_output=True,
+                         text=True, env={"HOME": str(home), "PATH": os.environ["PATH"]})
+    assert res.returncode == 2 and f"{guard} failed (exit 1)" in res.stderr, res
 
 
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")

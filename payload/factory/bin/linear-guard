@@ -13,8 +13,14 @@ The Linear diff tools act on GitHub pull requests outside the factory's gates
 and `save_diff_comment` are denied outright. Factory PR text and merges go
 through gh and the factory helper.
 
-On an internal error it denies the diff tools and allows the rest (fails
-open), and logs the error. Runs under /usr/bin/python3 (3.9).
+`save_comment` is checked on every string in its input, not only `body`
+(GOO-872), and an input that is not an object is denied.
+
+The hook runs for these five tool names on any MCP server (GOO-872: the
+claude.ai connector, a local `linear` server, Codex's apps). On an internal
+error it denies (fails closed) and logs the error: every tool it runs for
+either writes to a PR or may carry an `Owner:` comment. Runs under
+/usr/bin/python3 (3.9).
 """
 from __future__ import annotations
 
@@ -62,10 +68,29 @@ def verdict(tool: str, args: dict) -> str | None:
         return (f"Linear {short}: it writes to or merges a GitHub pull request outside "
                 "the factory's gates. Factory PR text and merges go through gh and "
                 "~/.claude/factory/bin/factory (pr-edit, pr-comment, evidence).")
-    if short == "save_comment" and owner_prefixed(str(args.get("body") or "")):
+    if short != "save_comment":
+        return None
+    if not isinstance(args, dict):
+        return "a Linear save_comment whose input the guard cannot read"
+    if any(owner_prefixed(s) for s in strings(args)):
         return ("a Linear comment that starts like an owner answer (`Owner:`): those "
                 "are the owner's own words, and a session never writes one.")
     return None
+
+
+def strings(value, depth: int = 0):
+    """Every string in a tool input, keys aside, at any depth (GOO-872: a
+    body under another key, or in a list, is a comment's text too)."""
+    if depth > 20:
+        yield "Owner:"  # deeper than any real input: fail closed
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from strings(v, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from strings(v, depth + 1)
 
 
 def log(msg: str) -> None:
@@ -82,11 +107,16 @@ def main() -> int:
     try:
         raw = sys.stdin.read()
         data = json.loads(raw)
-        why = verdict(str(data.get("tool_name") or ""), data.get("tool_input") or {})
+        ti = data.get("tool_input")
+        why = verdict(str(data.get("tool_name") or ""), {} if ti is None else ti)
     except Exception as e:
+        # GOO-872: fail closed. The hook runs only for the diff tools and
+        # save_comment, and a comment the guard could not read may be an
+        # `Owner:` answer.
         log(f"error: {e!r}")
-        hit = re.search(r"(%s)" % "|".join(DIFF_TOOLS), raw)
-        why = f"Linear {hit.group(1)} (the guard hit an internal error)" if hit else None
+        hit = re.search(r"(%s|save_comment)" % "|".join(sorted(DIFF_TOOLS)), raw)
+        why = (f"Linear {hit.group(1) if hit else 'write'}: the guard hit an internal error "
+               "and could not check it")
     if why:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",

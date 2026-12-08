@@ -2574,6 +2574,26 @@ def log(msg: str) -> None:
         pass
 
 
+def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
+    """The decision after an internal error: deny what could be a risky write.
+    GOO-872: this handler must not raise itself (an exception here ends the
+    hook with exit 1, which lets the call run); when it cannot decide, it
+    denies."""
+    try:
+        log(f"error: {e!r}")
+        if not isinstance(raw, str):
+            raw = json.dumps(raw, default=str)
+        # Fix round 6: the chat rules fail closed here too, on a loose
+        # spelling (any case, quotes, backslashes and blanks dropped).
+        loose = re.search(r"(?i)owner.{0,6}chat|projects", re.sub(r"[\s\"'\\]", "", raw))
+        risky = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
+                 else RISKY.search(raw) or loose)
+        return deny("a command the guard could not check (internal error)",
+                    GENERIC_HINT) if risky else None
+    except BaseException:
+        return deny("a command the guard could not check (internal error)", GENERIC_HINT)
+
+
 def main() -> int:
     raw, file_tool = "", False
     try:
@@ -2590,18 +2610,17 @@ def main() -> int:
         else:
             ti = data.get("tool_input") or {}
             cmd = ti.get("command") or ""
-            raw = cmd
-            cwd = data.get("cwd") or ""
-            why = verdict(cmd, os.path.join(cwd, ti["workdir"]) if ti.get("workdir") else cwd)
+            if not isinstance(cmd, str):
+                # GOO-872: a command that is not text reached re.sub in the
+                # error handler below and ended the hook with exit 1 (allow).
+                raw = json.dumps(cmd, default=str)
+                why = deny("a Bash call whose command is not text", GENERIC_HINT)
+            else:
+                raw = cmd
+                cwd = data.get("cwd") or ""
+                why = verdict(cmd, os.path.join(cwd, ti["workdir"]) if ti.get("workdir") else cwd)
     except Exception as e:  # deny only what could be a risky write
-        log(f"error: {e!r}")
-        # Fix round 6: the chat rules fail closed here too, on a loose
-        # spelling (any case, quotes, backslashes and blanks dropped).
-        loose = re.search(r"(?i)owner.{0,6}chat|projects", re.sub(r"[\s\"'\\]", "", raw))
-        risky = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
-                 else RISKY.search(raw) or loose)
-        why = deny("a command the guard could not check (internal error)",
-                   GENERIC_HINT) if risky else None
+        why = error_verdict(e, raw, file_tool)
     if why:
         hint = getattr(why, "hint", PR_HINT)
         print(json.dumps({"hookSpecificOutput": {
