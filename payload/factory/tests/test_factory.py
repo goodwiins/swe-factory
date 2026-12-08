@@ -24,6 +24,21 @@ def doc_path(name: str) -> Path:
                 tree / "factory" / name)
 
 
+def helper_sources() -> list:
+    """GOO-882: the text of bin/factory and of each part it runs
+    (bin/helper/<part>.py, in HELPER_PARTS order), one string per file."""
+    import re
+    text = (BIN / "factory").read_text()
+    m = re.search(r"^HELPER_PARTS = \(([^)]*)\)", text, re.M)
+    names = re.findall(r'"(\w+)"', m.group(1)) if m else []
+    return [text] + [(BIN / "helper" / f"{n}.py").read_text() for n in names]
+
+
+def helper_text() -> str:
+    """The helper's code as one text: bin/factory, then its parts."""
+    return "\n".join(helper_sources())
+
+
 def load_module(name: str, path: Path):
     loader = importlib.machinery.SourceFileLoader(name, str(path))
     spec = importlib.util.spec_from_loader(name, loader)

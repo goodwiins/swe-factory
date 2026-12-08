@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import BIN, F, call, jobs, png, sh  # noqa: F401
+from test_factory import BIN, F, call, helper_text, jobs, png, sh  # noqa: F401
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
 from test_verify_s2 import (JID, clone_add, clone_remove, env_start, last_json, live_factory_owned,
                             live_factory_state, live_factory_writes,
@@ -1849,7 +1849,7 @@ def test_committed_tests_are_written_without_following_a_link(tmp_path):
     with pytest.raises(OSError):
         F.safe_write(envdir, "committed/frontend/src/victim.txt", "x")
     assert victim.read_text() == VICTIM_TEXT
-    src = (BIN / "factory").read_text()
+    src = helper_text()
     assert 'safe_write(envdir, f"committed/{f}"' in src and "(csrc / f).write_text" not in src
 
 

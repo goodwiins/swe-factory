@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from test_factory import BIN, F, doc_path
+from test_factory import BIN, F, doc_path, helper_text
 
 if not hasattr(F, "PAR_VERSION"):
     pytest.skip("the helper under test has no parallel layer (FACTORY_BIN names an older one)",
@@ -493,8 +493,8 @@ def test_autonomous_wake_exit_7_is_a_holder_and_4_is_linear():
     assert "as in step 1" not in step and "step 6's" not in step
     assert "first run A6's Linear-side checks on the waiting job's issue, except \"In Progress\"" in step
     assert "exit 4 or 6: as in A1" in step.split("Else run `F wake <first id>`", 1)[0]
-    assert "{still[0]['unblock']}\", 7)" in (BIN / "factory").read_text()
-    assert '"woke": False, "blocked_by": still' in (BIN / "factory").read_text()
+    assert "{still[0]['unblock']}\", 7)" in helper_text()
+    assert '"woke": False, "blocked_by": still' in helper_text()
 
 
 def test_answers_walk_starts_from_the_waiting_digest():
@@ -559,7 +559,7 @@ def test_ground_rules_and_canary_cover_their_edge_cases():
     canary = bounded(sf, "### 4b. Canary", "### 5. Approve")
     assert ("If the message is `this job already has a canary`, run `F canary-score <id>` (it removes "
             "the old canary's worktree), then go to step 5.") in canary
-    assert "this job already has a canary" in (BIN / "factory").read_text()
+    assert "this job already has a canary" in helper_text()
 
 
 def test_builder_and_lens_agents_name_the_files_they_write():

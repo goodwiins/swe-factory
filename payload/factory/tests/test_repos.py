@@ -240,6 +240,29 @@ def test_use_repo_switches_every_constant_and_repo_ctx_restores_them(fx):
     assert {k: getattr(F, k) for k in F.REPO_KEYS} == nous
 
 
+def test_the_repo_constants_live_on_one_context_object(fx, monkeypatch):
+    """GOO-882: no repo constant is a module global. F.<key> reads and sets
+    F.CTX, so a patch of F.REPO_NAME is what the code reads and undoing it
+    puts CTX back; repo_ctx and in_job_repo restore CTX exactly, also when
+    the block raises."""
+    assert not set(F.REPO_KEYS) & set(vars(F))
+    assert all(getattr(F, k) is getattr(F.CTX, k) for k in F.REPO_KEYS)
+    nous = {k: getattr(F.CTX, k) for k in F.REPO_KEYS}
+    with monkeypatch.context() as m:
+        m.setattr(F, "REPO_NAME", "swe-factory")
+        assert F.CTX.REPO_NAME == "swe-factory" and not F.feature("verify")
+    assert F.CTX.REPO_NAME == "nous" and F.feature("verify")
+    with pytest.raises(RuntimeError):
+        with F.repo_ctx("swe-factory"):
+            with F.repo_ctx("nous"):
+                assert {k: getattr(F.CTX, k) for k in F.REPO_KEYS} == nous
+                raise RuntimeError("inside")
+    assert {k: getattr(F.CTX, k) for k in F.REPO_KEYS} == nous
+    seen = []
+    F.in_job_repo(lambda d: seen.append((F.CTX.REPO_NAME, F.BASE)))({"repo": "swe-factory"})
+    assert seen == [("swe-factory", "origin/main")] and F.CTX.BASE == "origin/develop"
+
+
 def test_use_repo_keeps_the_current_repos_constants(fx, monkeypatch):
     """A test or caller that set NOUS's constants keeps them: switching to
     the repo already in use changes nothing."""

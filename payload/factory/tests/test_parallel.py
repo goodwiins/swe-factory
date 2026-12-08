@@ -34,7 +34,7 @@ import pytest
 import par_driver
 import sandbox_guard
 from test_factory import (BIN, F, FakeLinear, as_owner, call, doc_path, git_repo, jobs, load_module,  # noqa: F401
-                          make_job, sh)
+                          helper_text, make_job, sh)
 
 if not hasattr(F, "PAR_VERSION"):
     pytest.skip("the helper under test has no parallel layer (FACTORY_BIN names an older one)",
@@ -5971,7 +5971,7 @@ def queued_job(jobs: Path, jid: str, paths: list[str], **kw) -> dict:
 
 def test_on_ready_is_true_in_this_build(jobs):
     """Build step 6 sets PAR_ON_READY: `on` in the mode file is mode on."""
-    assert "\nPAR_ON_READY = True\n" in (BIN / "factory").read_text()
+    assert "\nPAR_ON_READY = True\n" in helper_text()
     set_par_mode(ON)
     assert F.par_mode() == ("on", 2, "2026-11-26")
 

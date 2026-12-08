@@ -18,7 +18,7 @@ import time
 import pytest
 
 from test_factory import (BIN, F, FakePRs, approved_job, call, commit_file, evidence_job,  # noqa: F401
-                          git_repo, gitleaks_ok, jobs, make_job, stub_git)
+                          git_repo, gitleaks_ok, helper_sources, jobs, make_job, stub_git)
 
 H = "e" * 40
 
@@ -62,7 +62,7 @@ def named_actions() -> set:
             return strings(node.body) | strings(node.orelse)
         return set()
     found = set()
-    for node in ast.walk(ast.parse((BIN / "factory").read_text())):
+    for node in (n for src in helper_sources() for n in ast.walk(ast.parse(src))):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id == "next_is":
                 found |= strings(node.args[0])

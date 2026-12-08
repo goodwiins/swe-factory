@@ -18,6 +18,13 @@ from pathlib import Path
 TREE = Path(__file__).resolve().parent.parent.parent
 
 
+def helper_code() -> str:
+    """GOO-882: the helper's code as one text, bin/factory and its parts."""
+    factory = TREE / "factory"
+    return "\n".join(p.read_text() for p in [factory / "bin" / "factory",
+                                               *sorted((factory / "bin" / "helper").glob("*.py"))])
+
+
 def flat(text: str) -> str:
     return " ".join(text.split())
 
@@ -82,7 +89,7 @@ def test_merge_loop_marks_ready_and_merges_factory_prs_through_the_helper():
     rules = part(ml, "## Ground rules", "## The loop (one tick)")
     assert "It denies `gh pr merge` and `gh pr ready` of a factory PR" in rules
     # the helper prints what the skill quotes
-    helper = (TREE / "factory" / "bin" / "factory").read_text()
+    helper = helper_code()
     assert 'print(f"{word}: REFUSED {why}")' in helper and "MERGED" in helper
     # GOO-884: both end with a `next`, named for each outcome (test_next.py)
     assert ("Both end with a `next` as well: `continue` (merged, or `F ready` found no draft: "
@@ -201,7 +208,7 @@ def test_merge_loop_factory_mode_keys_on_evidence_and_templates_the_profile():
     assert "--match-head-commit <that head sha>" not in factory
     assert "gh pr merge N --repo goodwiins/NOUS-Research-Assistant" not in factory
     # the helper's own text for a held escalation is what the skill quotes
-    helper = (TREE / "factory" / "bin" / "factory").read_text()
+    helper = helper_code()
     assert 'EVIDENCE: NONE decision is {first or \'missing\'}, needs the human' in helper
 
 
