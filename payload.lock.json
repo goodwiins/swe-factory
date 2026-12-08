@@ -1040,6 +1040,12 @@
       "mode": 420
     },
     {
+      "src": "payload/factory/tests/test_gate_writers.py",
+      "dst": ".claude/factory/tests/test_gate_writers.py",
+      "sha256": "899685e6af78652542b1561c85c61d73699557b25d1bfc2f84153baf8a152794",
+      "mode": 420
+    },
+    {
       "src": "payload/factory/tests/test_guard.py",
       "dst": ".claude/factory/tests/test_guard.py",
       "sha256": "e1a426ca339acfa0d5a03cca0c893908623905b7735aa28287f6f998c6f10ba8",
