@@ -72,8 +72,8 @@ from pathlib import Path
 
 # GOO-882: the helper's parts, which bin/factory runs as its own code.
 HELPER_PARTS = tuple("factory/lib/helper/" + n + ".py" for n in (
-    "readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews", "sandbox",
-    "repro"))
+    "readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews", "sandbox", "repro",
+    "publish"))
 # Relative to ~/.claude, and to payload/ in the plugin.
 GATES = ("factory/bin/factory", "factory/bin/gh-guard", "factory/bin/linear-guard",
          "factory/bin/factory-edit-check", "factory/bin/factory-related-tests",

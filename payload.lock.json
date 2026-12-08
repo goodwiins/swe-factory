@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "78c34d99e7ec09cbf678e5fe75194052849ec68796fe96e2e41e158ead4acf48",
+      "sha256": "9bc39d8d58afacb175d24f1b93bddaf611891e7d05d212d382ee792150419788",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "3d89710ec20d57fe7c236019ee988b318277a5fc3724b65fb256554b386325a8",
+      "sha256": "5dc94680c502ca992843c1469e7f6a909ac5d1c01a15332415c940c04a56347d",
       "mode": 420
     },
     {
@@ -203,6 +203,12 @@
       "src": "payload/factory/lib/helper/parallel.py",
       "dst": ".claude/factory/lib/helper/parallel.py",
       "sha256": "8320a83545d200f349809606c9e897930bf00cccac0598d315b5ea676adfc3c5",
+      "mode": 420
+    },
+    {
+      "src": "payload/factory/lib/helper/publish.py",
+      "dst": ".claude/factory/lib/helper/publish.py",
+      "sha256": "9bfc7bb56265bbbca5aeb597947368101c5e2c16963082b5bbb0b86524611b78",
       "mode": 420
     },
     {
@@ -232,7 +238,7 @@
     {
       "src": "payload/factory/lib/helper/store.py",
       "dst": ".claude/factory/lib/helper/store.py",
-      "sha256": "04e2474d4f43a3141347632767a71f9108fbb51bffeaf8b2fc890af41cd0cf9f",
+      "sha256": "09b081c0e6fc6e4353d1644a296a922db4e85fbd23d166f5437d5ea7f5c794c4",
       "mode": 420
     },
     {
