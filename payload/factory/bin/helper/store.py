@@ -113,6 +113,16 @@ def read_profile(name: str) -> dict:
     for key, kind in (("related_tests", dict), ("lint", dict), ("build_prompt", str)):
         if prof.get(key) is not None and not isinstance(prof[key], kind):
             raise ProfileError(f"repo profile {name!r}: bad `{key}`")
+    # GOO-891: a lanes profile names its unit lane, or a change outside
+    # every lane fails the related-tests gate (factory-related-tests,
+    # NO_UNIT_LANE); refused here, when the profile is read, instead.
+    rt = prof.get("related_tests") or {}
+    if rt.get("mapping") == "lanes":
+        lanes = rt.get("lanes") if isinstance(rt.get("lanes"), list) else []
+        names = [l.get("name") for l in lanes if isinstance(l, dict)]
+        if not isinstance(rt.get("unit_lane"), str) or rt["unit_lane"] not in names:
+            raise ProfileError(f"repo profile {name!r}: a lanes `related_tests` needs "
+                               "`unit_lane`, the name of one of its lanes")
     lin = prof.get("linear")
     if not (isinstance(lin, dict) and isinstance(lin.get("team"), str)
             and PROFILE_TEAM.fullmatch(lin["team"]) and isinstance(lin.get("project"), str)

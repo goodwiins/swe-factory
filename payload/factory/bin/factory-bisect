@@ -1014,19 +1014,27 @@ def _quietly(fn, *a, **kw) -> None:
         pass
 
 
+# GOO-891: what Node, pnpm and Vite look for in every folder above a file:
+# packages, and the files that make a folder above the worktree its
+# package, its workspace root or its registry settings.
+NODE_UPWARD = ("node_modules", "package.json", "pnpm-workspace.yaml", ".npmrc")
+
+
 def node_modules_above(folder: Path) -> list[Path]:
-    """Every node_modules folder that Node or Vite could reach from a
+    """Every NODE_UPWARD entry that Node, pnpm or Vite could reach from a
     worktree in `folder`: in `folder` itself or in any folder above it, on
     its path as given and on its real path (Node resolves symlinks before it
-    looks upward). Each folder is listed once, in the first form found."""
+    looks upward). Each entry is listed once, in the first form found."""
     seen: set[str] = set()
     out: list[Path] = []
     for start in (Path(os.path.abspath(folder)), Path(os.path.realpath(folder))):
         for d in (start, *start.parents):
-            nm = d / "node_modules"
-            if nm.is_dir() and os.path.realpath(nm) not in seen:
-                seen.add(os.path.realpath(nm))
-                out.append(nm)
+            for name in NODE_UPWARD:
+                nm = d / name
+                if (nm.is_dir() if name == "node_modules" else nm.exists()) \
+                        and os.path.realpath(nm) not in seen:
+                    seen.add(os.path.realpath(nm))
+                    out.append(nm)
     return out
 
 
@@ -1246,9 +1254,9 @@ def bisect(args: dict, c: dict, result: dict) -> int:
     above = node_modules_above(wt.parent)
     if above:
         raise Fail(1, f"node_modules above the bisect worktrees: {', '.join(map(str, above))}; "
-                      "Node and Vite look for packages in every folder above a worktree, so "
-                      "the test could load these instead of the commit's own. Move or remove "
-                      "them, then run again")
+                      "Node, pnpm and Vite look for packages, package.json, the workspace file "
+                      "and .npmrc in every folder above a worktree, so the test could load "
+                      "these instead of the commit's own. Move or remove them, then run again")
     prev, attempts = history_find(c["history"], bad, good, test_s)
     result["previous_attempts"] = attempts
     if prev is not None and not args["force"]:

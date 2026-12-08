@@ -1507,3 +1507,15 @@ def test_node_modules_above_follows_the_real_path(tmp_path):
     (tmp_path / "home" / "node_modules").mkdir()
     assert B.node_modules_above(tmp_path / "home" / "bisect" / "worktrees") \
         == [tmp_path / "home" / "node_modules"]
+
+
+
+@pytest.mark.parametrize("name", ["package.json", "pnpm-workspace.yaml", ".npmrc"])
+def test_node_files_above_the_worktrees_are_found(tmp_path, name):
+    """GOO-891: not only node_modules: a package.json, a pnpm workspace file
+    or an .npmrc above the worktrees changes what Node, pnpm or Vite load."""
+    wts = tmp_path / "home" / "bisect" / "worktrees"
+    wts.mkdir(parents=True)
+    assert B.node_modules_above(wts) == []
+    (tmp_path / "home" / name).write_text("{}\n")
+    assert B.node_modules_above(wts) == [tmp_path / "home" / name]

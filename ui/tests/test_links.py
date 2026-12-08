@@ -15,9 +15,20 @@ ISSUE = "https://linear.app/goodwiinz/issue/"
 ODD = "2026-01-22-example-odd-links"
 
 
+NOUS = {"nous": "goodwiins/NOUS-Research-Assistant"}
+
+
 def test_bases_are_fixed() -> None:
-    assert config.PR_URL == PR
     assert config.LINEAR_ISSUE_URL == ISSUE
+    assert not hasattr(config, "PR_URL")  # GOO-891: from the profile only
+
+
+def test_the_default_profile_links_only_from_its_profile() -> None:
+    """GOO-891: a NOUS job links to the repo its profile names, and gets no
+    PR link when that profile is missing."""
+    other = {"nous": "someone/fork"}
+    assert links.add({"id": ACTIVE, "pr": 7}, other)["pr_url"] == "https://github.com/someone/fork/pull/7"
+    assert links.add({"id": ACTIVE, "pr": 7}, {})["pr_url"] is None
 
 
 @pytest.mark.parametrize(
@@ -35,7 +46,7 @@ def test_bases_are_fixed() -> None:
     ],
 )
 def test_link_values_are_validated(pr: object, linear: object, want: tuple) -> None:
-    row = links.add({"id": ACTIVE, "pr": pr, "linear": linear})
+    row = links.add({"id": ACTIVE, "pr": pr, "linear": linear}, NOUS)
     assert (row["pr_url"], row["linear_url"]) == want
 
 
