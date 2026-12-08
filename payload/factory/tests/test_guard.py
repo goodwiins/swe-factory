@@ -56,6 +56,8 @@ def g(tmp_path, monkeypatch):
     if hasattr(G, "_HEADS"):
         monkeypatch.setattr(G, "_HEADS", {})
         monkeypatch.setattr(G, "LOOKUP_BUDGET", [7.0])
+    if hasattr(G, "push_leak"):  # the fake folders have no refs: real_git tests it
+        monkeypatch.setattr(G, "push_leak", lambda *a, **k: None)
     calls = []
 
     def fake_run(cmd, **kw):
@@ -1390,10 +1392,198 @@ def test_gh_repo_env_prefix_is_read(g):
                 "gh repo set-default a/b && gh pr comment 2316 -b x"):
         assert blocked(cmd), cmd
     for cmd in ("GH_HOST=git.example.com gh pr view 2316", "GH_REPO=a/b gh pr list",
+                "GH_REPO=a/b gh pr list -L 5",
                 "git remote -v && gh pr comment 2316 -b x",
                 "gh repo set-default --view && gh pr comment 2316 -b x",
                 "git remote set-url origin git@github.com:a/b.git && gh pr comment 2316 -R o/r -b x"):
         assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+# -------- GOO-872 finding 8: factory commits leave only under their name --
+
+def git_repo(path: Path) -> callable:
+    """A real repository at path, and a git runner for it."""
+    path.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def run(*a):
+        return subprocess.run(["git", *a], cwd=path, env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+    run("init", "-q", "-b", "main")
+    run("commit", "-q", "--allow-empty", "-m", "base")
+    return run
+
+
+@pytest.fixture
+def real_git(tmp_path, monkeypatch):
+    """A repository with factory/j (a commit not on main), factory/fresh (at
+    main), tag v1 on factory/j, fix/y (factory/j and one more commit) and
+    fix/z (main and one commit). The guard runs real git there."""
+    monkeypatch.setattr(G, "FACTORY", tmp_path / "factory")
+    monkeypatch.setattr(G, "LOG", tmp_path / "gh-guard.log", raising=False)
+    repo = tmp_path / "repo"
+    run = git_repo(repo)
+    run("branch", "factory/fresh")
+    run("checkout", "-q", "-b", "factory/j")
+    run("commit", "-q", "--allow-empty", "-m", "factory work")
+    run("tag", "-a", "v1", "-m", "v1")
+    run("checkout", "-q", "-b", "fix/y")
+    run("commit", "-q", "--allow-empty", "-m", "more")
+    run("checkout", "-q", "-b", "fix/z", "main")
+    run("commit", "-q", "--allow-empty", "-m", "clean")
+    run("tag", "v2")
+    return repo, run
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_push_of_factory_commit_by_other_name_denied(real_git):
+    repo, run = real_git
+    tip = run("rev-parse", "factory/j")
+    cwd = str(repo)
+    for cmd in (f"git push origin {tip}:refs/heads/fix/x",
+                f"git push origin {tip[:10]}:fix/x",
+                "git push origin v1:refs/heads/fix/x",
+                "git push origin v1",
+                "git push origin fix/y",
+                "git push origin fix/y:fix/q",
+                "git push origin fix/z fix/y:fix/q",
+                "git push origin nosuch:fix/x",
+                "git push --tags origin",
+                "git checkout -q fix/y 2>/dev/null; git push origin HEAD:fix/q"):
+        why = G.verdict(cmd, cwd)
+        assert why is not None, cmd
+    run("checkout", "-q", "fix/y")
+    for cmd in ("git push", "git push origin", "git push origin HEAD:fix/q", "git push -u origin @"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    run("checkout", "-q", "fix/z")
+    for cmd in ("git push origin fix/z", "git push origin fix/z:fix/q", "git push",
+                "git push origin HEAD:fix/q", "git push origin main:fix/q", "git push origin v2",
+                "git push origin :fix/old"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    assert G.verdict("git push origin :", cwd) is not None  # every matching branch
+    for key, value in (("push.default", "matching"), ("remote.origin.mirror", "true"),
+                       ("remote.origin.push", "refs/heads/*:refs/heads/*")):
+        run("config", key, value)  # a push with no refspec follows them
+        for cmd in ("git push", "git push origin"):
+            assert G.verdict(cmd, cwd) is not None, (key, cmd)
+        assert G.verdict("git push origin fix/z", cwd) is None, key
+        run("config", "--unset", key)
+    run("tag", "-d", "v1")
+    assert G.verdict("git push --tags origin", cwd) is None
+    why = G.verdict("git push origin fix/y", cwd)
+    assert why is not None and "factory/j" in why, why
+    # a repository with no factory branch needs no more than one git call
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    assert G.verdict("git push origin fix/a", str(repo.parent / "plain")) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "GIT_DIR=/wt/.git git push origin fix/x",
+    "GIT_WORK_TREE=/wt git push origin fix/x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:factory/j "
+    "git push origin",
+    "GIT_CONFIG_PARAMETERS=\"'remote.origin.push'='HEAD:factory/j'\" git push origin",
+    "env GIT_DIR=/wt/.git git push origin fix/x",
+    "export GIT_DIR=/wt/.git; git push origin fix/x",
+    "GIT_NAMESPACE=x git push origin fix/x",
+    "GIT_EXEC_PATH=/tmp/x git push origin fix/x",
+    "HOME=/tmp/h git push origin",
+    "GIT_COMMON_DIR=/wt/.git git send-pack origin fix/x",
+])
+def test_git_env_prefix_push_denied(g, cmd):
+    why = G.verdict(cmd, "/fix")
+    assert why is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "GIT_TERMINAL_PROMPT=0 git push origin fix/x",
+    "GIT_SSH_COMMAND='ssh -i k' git push origin fix/x",
+    "GIT_DIR=/wt/.git git log -1",
+    "GIT_TRACE=1 git push origin fix/x",
+])
+def test_git_env_prefix_reads_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.parametrize("cmd", [
+    "git config remote.origin.push HEAD:factory/j && git push origin",
+    "git config push.default upstream; git push",
+    "git config remote.origin.pushurl https://github.com/o/r && git push origin fix/x",
+    "git config --add remote.origin.push +refs/heads/fix/x:refs/heads/factory/j && "
+    "git push origin fix/x",
+    "git config set remote.origin.push HEAD:factory/j && git push origin",
+    "git config include.path /tmp/c && git push origin fix/x",
+    "git remote set-url --push origin git@github.com:o/r.git && git push origin fix/x",
+    "git symbolic-ref HEAD refs/heads/factory/j && git push origin fix/x",
+    "git update-ref refs/heads/fix/x factory/j && git push origin fix/x",
+    "git merge factory/j && git push origin fix/x",
+    "git reset --hard factory/j && git push origin fix/x",
+    "git rebase factory/j && git push origin fix/x",
+    "git cherry-pick factory/j && git push origin fix/x",
+    "git pull origin factory/j && git push origin fix/x",
+    "git fetch . factory/j:fix/x && git push origin fix/x",
+    "git branch -f fix/x factory/j && git push origin fix/x",
+    "git branch fix/q factory/j && git push origin fix/q",
+    "git checkout -B fix/x factory/j && git push origin fix/x",
+    "git switch -C fix/x factory/j && git push origin fix/x",
+    "git tag -f v1 factory/j && git push origin v1",
+    "git worktree add -b fix/q ../q factory/j && git push origin fix/q",
+    "bash -c 'git reset --hard factory/j' && git push origin fix/x",
+    "gh pr checkout 2352 && git push origin fix/x",
+])
+def test_config_change_then_push_denied(g, cmd):
+    why = G.verdict(cmd, "/fix")
+    assert why is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -qm x && git push origin fix/x",
+    "git add -A && git commit -m x && git push",
+    "git config user.name x && git push origin fix/x",
+    "git fetch origin && git push origin fix/x",
+    "git config --get remote.origin.push && git push origin fix/x",
+    "git remote -v && git push origin fix/x",
+    "git tag -l && git push origin fix/x",
+    "git branch --contains HEAD && git push origin fix/x",
+    "git symbolic-ref --short HEAD && git push origin fix/x",
+    "git switch fix/x && git push origin fix/x",
+])
+def test_reads_then_push_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_existing_alias_is_resolved(real_git):
+    repo, run = real_git
+    run("config", "alias.pp", "push")
+    run("config", "alias.p2", "pp origin")
+    run("config", "alias.co", "checkout")
+    run("config", "alias.lg", "log --oneline")
+    run("config", "alias.sh", "!git push origin HEAD:factory/j")
+    run("config", "alias.st", "!git status")
+    run("config", "alias.v", "!echo $HOME")
+    cwd = str(repo)
+    for cmd in ("git pp origin fix/z:factory/j", "git pp origin fix/y", "git PP origin fix/y",
+                "git p2 fix/y", "git co factory/j && git pp origin HEAD:fix/q", "git sh",
+                "git -C . pp origin fix/y"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    for cmd in ("git pp origin fix/z", "git lg -3", "git st", "git v", "git frob origin fix/y",
+                "git co main"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+
+
+@pytest.mark.parametrize("cmd", [
+    "git-push origin factory/j",
+    "/usr/libexec/git-core/git-push origin HEAD:factory/j",
+    "git-send-pack origin factory/j",
+    "\"$(git --exec-path)/git-push\" origin fix/x:factory/j",
+    "git-checkout factory/j && git push",
+    "git-config remote.origin.push HEAD:factory/j && git push origin",
+])
+def test_dashed_builtin_push_denied(g, cmd):
+    assert blocked(cmd, "/fix"), cmd
 
 
 @pytest.mark.skipif(not Path(SYS_PY).exists() or L is None, reason="no /usr/bin/python3")

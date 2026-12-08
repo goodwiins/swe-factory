@@ -45,6 +45,12 @@ It also denies, for any PR:
   `.claude/worktrees/factory-<YYYY-MM-DD>-<slug>`; a factory ref is one whose
   branch part starts with `factory/` (`fix/factory/x` is not); a push fed by xargs, under `-c push.*|remote.*|branch.*|url.*`, or
   of HEAD after the same command switched or renamed the branch is denied;
+  GOO-872 (finding 8): a push of anything that holds the commits of a
+  factory branch not yet on a base branch (another branch name, a tag, a
+  commit id, `--tags`), a push with no refspec under push.default=matching
+  or remote.<name>.push|mirror, a push under GIT_DIR, GIT_CONFIG_*, HOME and
+  the like, a push after the same call changed a branch, tag, remote or push
+  setting, `git-push`, and `git <alias>` read as what the alias expands to;
 - inline comment bodies that start like an owner answer (`Owner:`);
 - unsetting or overriding the session identity variables (`exec -c`/`-a` only
   as the command word), running the helper under a pseudo-terminal wrapper
@@ -1383,6 +1389,10 @@ def push_verdict(args: list[str], cur: str | None, branches,
                         "the worktree, or name the source branch", PUSH_HINT)
         return None  # its name was checked above
 
+    if "--tags" in args:  # GOO-872 (finding 8): a tag that holds factory commits
+        why = push_leak(cur, branches, tags=True)
+        if why:
+            return why
     for spec in pos[1:] or [None]:
         if spec is None:
             why = head()
@@ -1400,8 +1410,14 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 why = base_reason("git push", lambda r=remote: slug_of(r), br)
                 if why:
                     return why
+            why = push_config_reason(cur) or push_leak(cur, branches, "HEAD")
+            if why:
+                return why
             continue
         spec = spec.lstrip("+")
+        if spec == ":":
+            return deny("git push with the `:` refspec: it pushes every matching branch, "
+                        "factory ones too", PUSH_HINT)
         if "*" in spec:
             return deny(f"git push with a wildcard refspec ({spec})", PUSH_HINT)
         if unreadable(spec):
@@ -1421,6 +1437,10 @@ def push_verdict(args: list[str], cur: str | None, branches,
             why = base_reason("git push", lambda: slug_of(pos[0]), to)
             if why:
                 return why
+        if src:  # GOO-872 (finding 8): a factory branch's commits under another name
+            why = push_leak(cur, branches, "HEAD" if src == "@" else src)
+            if why:
+                return why
         if dst in ("HEAD", "@", ""):
             continue
         if dst.startswith("refs/") and not dst.startswith("refs/heads/"):
@@ -1429,6 +1449,185 @@ def push_verdict(args: list[str], cur: str | None, branches,
             return deny(f"git push to factory branch {re.sub(r'^refs/heads/', '', dst)}",
                         PUSH_HINT)
     return None
+
+
+# GOO-872 (finding 8): git's own subcommands (git 2.5x). Any other word is
+# looked up as an alias (alias.<word>) where git runs.
+GIT_BUILTINS = set("""add am annotate apply archimport archive backfill bisect blame branch
+bugreport bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout
+checkout-index cherry cherry-pick clean clone column commit commit-graph commit-tree config
+count-objects credential credential-cache credential-store cvsexportcommit cvsimport cvsserver
+daemon describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export
+fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo
+format-patch fsck fsck-objects gc get-tar-commit-id grep hash-object help history hook
+http-backend http-fetch http-push imap-send index-pack init init-db instaweb
+interpret-trailers last-modified log ls-files ls-remote ls-tree mailinfo mailsplit
+maintenance merge merge-base merge-file merge-index merge-octopus merge-one-file merge-ours
+merge-recursive merge-resolve merge-subtree merge-tree mergetool mktag mktree
+multi-pack-index mv name-rev notes pack-objects pack-redundant pack-refs patch-id prune
+prune-packed pull push range-diff read-tree rebase receive-pack reflog refs remote repack
+replace replay repo request-pull rerere reset restore rev-list rev-parse revert rm send-email
+send-pack shell shortlog show show-branch show-index show-ref sparse-checkout stage stash
+status stripspace submodule switch symbolic-ref tag unpack-file unpack-objects update-index
+update-ref update-server-info upload-archive upload-pack var verify-commit verify-pack
+verify-tag version whatchanged worktree write-tree""".split())
+GIT_PUSHES = {"push", "send-pack", "http-push"}
+# Environment variables that change which repository, config, refs or git
+# program a push uses (GOO-872, finding 8): a push under one is denied.
+GIT_PUSH_ENV = re.compile(r"^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|NAMESPACE|CONFIG\w*|EXEC_PATH|"
+                          r"OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|REPLACE_REF_BASE|"
+                          r"CEILING_DIRECTORIES)|HOME|XDG_CONFIG_HOME)$")
+ALIAS_LOOKUPS = 16  # alias lookups per hook call; past it an unknown subcommand is denied
+GIT_CACHE: dict = {}  # per hook call (cleared at depth 0): refs and aliases by folder
+
+
+def git_refs(cur: str) -> list[tuple[str, str]] | None:
+    """(sha, refname) of every branch, remote-tracking branch and tag in
+    `cur`, once per hook call; None when git cannot list them."""
+    key = ("refs", cur)
+    if key not in GIT_CACHE:
+        out = _git_out(cur, "for-each-ref", "--format=%(objectname) %(refname)",
+                       "refs/heads/", "refs/remotes/", "refs/tags/")
+        GIT_CACHE[key] = None if out is None else [
+            tuple(ln.split(" ", 1)) for ln in out.splitlines() if " " in ln]
+    return GIT_CACHE[key]
+
+
+def short_ref(ref: str) -> str:
+    return re.sub(r"^refs/(?:heads/|remotes/[^/]+/|tags/)", "", ref)
+
+
+def factory_leaks(cur: str, branches) -> dict | None:
+    """{refname: sha} of the factory branches (local and remote-tracking)
+    whose tips are on no base branch: their commits leave only through F
+    push. None when git cannot tell."""
+    key = ("leaks", cur)
+    if key in GIT_CACHE:
+        return GIT_CACHE[key]
+    refs = git_refs(cur)
+    leaks = None
+    if refs is not None:
+        heads = [(s, r) for s, r in refs if not r.startswith("refs/tags/")]
+        fac = {r: s for s, r in heads
+               if short_ref(r).startswith("factory/") or short_ref(r) in branches}
+        leaks = {}
+        if fac:
+            names = set().union(*profile_bases()[0].values()) | COMMON_BASES
+            bases = [r for _, r in heads if short_ref(r) in names]
+            out = _git_out(cur, "for-each-ref", "--format=%(refname)",
+                           *[f"--no-merged={b}" for b in bases], *fac)
+            leaks = None if out is None else {r: fac[r] for r in out.split() if r in fac}
+    GIT_CACHE[key] = leaks
+    return leaks
+
+
+def push_leak(cur: str | None, branches, src: str | None = None,
+              tags: bool = False) -> Reason | None:
+    """GOO-872 (finding 8): a push source (a branch, tag, commit id or HEAD;
+    or every tag) that is a factory branch's tip, or holds its commits, while
+    they are on no base branch: rule 5 under another name."""
+    if not cur:
+        return deny("git push from a folder the guard cannot read, so it cannot tell "
+                    "whether the commits are a factory branch's", PUSH_HINT)
+    leaks = factory_leaks(cur, branches)
+    if leaks is None:
+        return deny("git push where the guard cannot list the branches (a folder that is "
+                    "not a repository yet, or git failed); push in a separate call", PUSH_HINT)
+    if not leaks:
+        return None
+    if tags:
+        out = _git_out(cur, "for-each-ref", "--format=%(refname)",
+                       *[f"--contains={s}" for s in sorted(set(leaks.values()))], "refs/tags/")
+        if out is None:
+            return deny("git push --tags: the guard could not check the tags against the "
+                        "factory branches", PUSH_HINT)
+        if out.split():
+            return deny(f"git push --tags: tag {short_ref(out.split()[0])} holds the commits "
+                        "of a factory branch, which leave only through F push", PUSH_HINT)
+        return None
+    sha = _git_out(cur, "rev-parse", "--verify", "--quiet", f"{src}^{{commit}}")
+    if not sha:
+        return deny(f"git push of {src}, which the guard cannot resolve (a ref this call "
+                    "makes?); push in a separate call, after it exists", PUSH_HINT)
+    tip = next((r for r, s in leaks.items() if s == sha), None)
+    out = None if tip else _git_out(cur, "for-each-ref", "--format=%(refname)",
+                                    f"--merged={sha}", *leaks)
+    if tip is None and out is None:
+        return deny(f"git push of {src}: the guard could not check it against the factory "
+                    "branches", PUSH_HINT)
+    hit = tip or next(iter(out.split()), None)
+    if hit:
+        return deny(f"git push of {src}: it holds the commits of factory branch "
+                    f"{short_ref(hit)}, which leave only through F push", PUSH_HINT)
+    return None
+
+
+def push_config_reason(cur: str | None) -> Reason | None:
+    """A push with no refspec follows push.default and remote.<name>.push
+    or .mirror: `matching`, a configured refspec or a mirror push what the
+    guard did not read (GOO-872, finding 8)."""
+    if not cur:
+        return None
+    out = _git_out(cur, "config", "--get-regexp", r"^push\.default$|^remote\..*\.(push|mirror)$")
+    for line in (out or "").splitlines():
+        k, _, v = line.partition(" ")
+        if (k == "push.default" and v.strip() == "matching") or k.endswith(".push") or (
+                k.endswith(".mirror") and v.strip().lower() in ("true", "yes", "on", "1")):
+            return deny(f"git push with no refspec while {k} is {v.strip()!r}: it pushes "
+                        "branches the guard does not read; name the refspec", PUSH_HINT)
+    return None
+
+
+def git_alias(cur: str | None, sub: str) -> str | None:
+    """The value of alias.<sub> where git runs; None when there is none."""
+    key = ("alias", cur, sub.lower())
+    if key not in GIT_CACHE:
+        GIT_CACHE[key] = _git_out(cur, "config", "--get", f"alias.{sub}") if cur else None
+    return GIT_CACHE[key] or None
+
+
+def git_env(prefix: list[str], env: dict) -> list[str]:
+    """GIT_PUSH_ENV names a git call runs with: set earlier in the call, or
+    before git in its own segment (`GIT_DIR=x git`, `env HOME=y git`)."""
+    names = [k for k in env if GIT_PUSH_ENV.match(k)]
+    for a in prefix:
+        m = ASSIGN.match(a)
+        if m and GIT_PUSH_ENV.match(a[:m.end() - 1].rstrip("+")):
+            names.append(a[:m.end() - 1].rstrip("+"))
+    return names
+
+
+def git_alias_verdict(args: list[str], i: int, cur0: str | None, cur: str | None, branches,
+                      state: dict, piped: bool, runs: bool, envvars,
+                      depth: int) -> Reason | None:
+    """GOO-872 (finding 8): `git <word>` where <word> is not git's own runs
+    alias.<word> if the repository's (or the user's) config has one: read
+    what it expands to, as git does. A shell alias (`!...`) is read as a
+    command, with the call's words after it."""
+    sub = args[i]
+    GIT_CACHE["lookups"] = GIT_CACHE.get("lookups", 0) + 1
+    if depth >= 4 or GIT_CACHE["lookups"] > ALIAS_LOOKUPS:
+        return deny(f"git {sub}: more aliases than the guard reads in one call", PUSH_HINT)
+    if not cur:
+        if runs or piped:
+            return deny(f"git {sub} in a folder the guard cannot read: it may be an alias "
+                        f"(alias.{sub}) the guard cannot look up", PUSH_HINT)
+        return None
+    value = git_alias(cur, sub)
+    if value is None:
+        return None  # an external git-<word> program, or nothing
+    rest = args[i + 1:]
+    if value.startswith("!"):
+        text = " ".join([value[1:], *(shlex.quote(a) for a in rest)])
+        return verdict(text, cur, 3)  # one nesting level left (bash -c ... inside)
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return deny(f"git {sub}: alias.{sub} is a value the guard cannot read", PUSH_HINT)
+    if not words:
+        return None
+    return git_verdict(args[:i] + words + rest, cur0, branches, state, piped, runs, envvars,
+                       depth + 1)
 
 
 # GOO-872 (findings 7, 8): git commands that change, for the rest of the
@@ -1510,11 +1709,13 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
 
 
 def git_verdict(args: list[str], cur: str | None, branches, state: dict | None = None,
-                piped: bool = False, runs: bool = False) -> Reason | None:
-    """`state["moved"]` carries a branch switch to the later segments. runs:
-    git is the word the segment runs."""
+                piped: bool = False, runs: bool = False, envvars=(),
+                depth: int = 0) -> Reason | None:
+    """`state` carries what a segment changes to the later ones (git_moves).
+    runs: git is the word the segment runs. envvars: GIT_PUSH_ENV names set
+    for it. depth: alias expansions so far."""
     state = {} if state is None else state
-    i, redirect = 0, None
+    cur0, i, redirect = cur, 0, None
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
         nxt = args[i + 1] if i + 1 < len(args) else ""
@@ -1547,15 +1748,25 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     sub = args[i] if i < len(args) else ""
     if runs and unreadable(sub):  # GOO-872 (finding 5): `git $S origin factory/x`
         return deny(f"git with a subcommand the guard cannot read ({sub})", PUSH_HINT)
+    if sub and sub not in GIT_BUILTINS and not unreadable(sub):
+        return git_alias_verdict(args, i, cur0, cur, branches, state, piped, runs, envvars,
+                                 depth)
     for k in git_moves(sub, args[i + 1:]):  # GOO-872: what this changes for later segments
         state[k] = True
-    if sub in ("push", "send-pack"):
+    if sub in GIT_PUSHES:
         if piped:
             return deny(f"git {sub} under xargs: the refspec comes from stdin; name it "
                         "literally", PUSH_HINT)
         if redirect:
             return deny(f"git -c {redirect} {sub}: it changes where the push goes",
                         PUSH_HINT)
+        if envvars:  # GOO-872 (finding 8)
+            return deny(f"git {sub} with {envvars[0]} set: it changes which repository, "
+                        "config or git program the push uses", PUSH_HINT)
+        if state.get("refs"):
+            return deny(f"git {sub} after the same call changes a branch, tag, remote or "
+                        "push setting (git merge, reset, config, ...): the guard reads them "
+                        "before the call runs; push in a separate call", PUSH_HINT)
         return push_verdict(args[i + 1:], cur, branches, bool(state.get("moved")))
     if sub == "config":  # git config alias.pp push, then `git pp origin factory/j`
         rest = args[i + 1:]
@@ -2965,6 +3176,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         RISKY_SEEN.clear()
         RUNS_ALLOWED.clear()
         CALL_STATE.clear()
+        GIT_CACHE.clear()
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
@@ -3097,12 +3309,18 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             if why:
                 return why
         g = next((i for i, n in enumerate(names) if n == "git"), None)
+        gargs = argv[g + 1:] if g is not None else []
+        if g is None:  # GOO-872 (finding 8): git-push, git-send-pack, ...
+            g = next((i for i, n in enumerate(names)
+                      if n.startswith("git-") and n[4:] in GIT_BUILTINS), None)
+            gargs = [names[g][4:], *argv[g + 1:]] if g is not None else []
         if g is None and c < len(argv) and unreadable(argv[c]) and any(
-                a in ("push", "send-pack") for a in argv[c + 1:]):
-            g = c  # G=git; $G push ...
+                a in GIT_PUSHES for a in argv[c + 1:]):
+            g, gargs = c, argv[c + 1:]  # G=git; $G push ...
         if g is not None:
-            why = git_verdict(argv[g + 1:], cur, branches, git_state,
-                              any(n in PIPED for n in names[:g]), runs=g == c)
+            why = git_verdict(gargs, cur, branches, git_state,
+                              any(n in PIPED for n in names[:g]), runs=g == c,
+                              envvars=git_env(argv[:g], env))
             if why:
                 return why
         g = next((i for i, n in enumerate(names) if n == "gh"), None)
