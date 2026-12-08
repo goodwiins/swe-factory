@@ -30,6 +30,7 @@ source	repo_path	action	reason
 ~/.claude/factory/lib/helper/ci.py	factory/lib/helper/ci.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/readonly.py	factory/lib/helper/readonly.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/store.py	factory/lib/helper/store.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/helper/verify.py	factory/lib/helper/verify.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/_verify.ts	factory/lib/verify-templates/_verify.ts	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/playwright.verify.config.ts	factory/lib/verify-templates/playwright.verify.config.ts	copy	code; clean (no home paths, emails, secrets)
