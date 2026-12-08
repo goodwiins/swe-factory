@@ -1,0 +1,1742 @@
+# The helper's jobs (GOO-882): job setup (init), the job state moves (set,
+# escalate, reopen), gc, the autonomous loop's helpers (claimable, budget),
+# and the commands list, constants, show, adopt and migrate.
+#
+# A part of bin/factory, not a module: the helper runs this file in its own
+# namespace when it loads its parts (HELPER_PARTS), as if the text stood
+# there. Every name here is a name of the helper (F.<name>), and the code
+# here calls any other part's names directly. Run the helper, not this file.
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+# ------------------------------------------------------------- job setup --
+
+def slugify(text: str) -> str:
+    words = re.sub(r"[^a-z0-9]+", " ", text.lower()).split()
+    return "-".join(words[:6])[:48].strip("-") or "job"
+
+
+def port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def allocate_port(job: str) -> int:
+    taken = {d.get("port") for d in all_jobs()
+             if d.get("phase") in ACTIVE and d.get("id") != job and d.get("home") == host()}
+    slots = (PORT_HI - PORT_LO + 1) // 3
+    start = int(hashlib.sha1(job.encode()).hexdigest(), 16) % slots
+    for i in range(slots):
+        p = PORT_LO + ((start + i) % slots) * 3
+        if p not in taken and all(port_free(p + k) for k in range(3)):
+            return p
+    die("no free port block")
+    return 0
+
+
+INIT_USAGE = ("usage: init <request...> [--slug S] [--linear GOO-n] [--repo NAME] [--parallel] "
+              "[--autonomous]\n"
+              "  (a request word that starts with a dash goes after `--`)")
+
+
+def cmd_init(argv: list[str]) -> None:
+    slug = linear = repo = None
+    parallel = autonomous = False
+    words = []
+    it = iter(argv)
+    for a in it:
+        if a == "--slug":
+            slug = next(it, None)
+        elif a == "--linear":
+            linear = next(it, None)
+        elif a == "--repo":
+            repo = next(it, None)
+            if not repo:
+                die("--repo needs a profile name")
+        elif a == "--parallel":
+            parallel = True
+        elif a == "--autonomous":
+            autonomous = True
+        elif a in ("-h", "--help"):
+            print(INIT_USAGE)
+            return
+        elif a == "--":
+            words.extend(it)  # the rest is the request, a leading dash included
+        elif a.startswith("-") and a != "-":
+            # Never a request word: `init --help` once made a job named "help".
+            die(f"init: unknown option {a}\n{INIT_USAGE}")
+        else:
+            words.append(a)
+    request = " ".join(words).strip()
+    if not request:
+        die("init needs a feature request")
+    # The job's repo: --repo, else the one `F --repo` chose, else NOUS. A
+    # profile that does not load refuses the init (use_repo dies).
+    use_repo(repo or CTX.REPO_NAME)
+    if linear and not re.fullmatch(rf"{re.escape(CTX.LINEAR_TEAM)}-\d+", linear):
+        die(f"linear id must look like {CTX.LINEAR_TEAM}-123, got {linear!r}")
+    if autonomous:
+        # GOO-879: the autonomous loop never starts a job of a manual-only
+        # profile, nor one for an issue in such a profile's Linear project.
+        if not autonomous_ok(CTX.REPO_NAME):
+            die(f"init --autonomous: {manual_only(CTX.REPO_NAME)}", 1)
+        owner = manual_project_issues([linear]).get(linear) if linear else None
+        if owner:
+            die(f"init --autonomous: {linear} is in the Linear project of {manual_only(owner)}", 1)
+    mode, slots, _ = par_mode()
+    if mode != "on":
+        # parallel.lock is no lock in mode off: init.lock keeps two sessions
+        # on this Mac from both passing the one-job check before either saves.
+        with init_lock():
+            _init_job(request, slug, linear, parallel, None)
+        return
+    # Parallel mode on (build step 6): the fetch first, then parallel.lock
+    # from the job list to init_rival, the rollbacks included; one admit
+    # for a new job replaces the one-job refusal.
+    if parallel:
+        print("factory: --parallel has no effect while parallel mode is on", file=sys.stderr)
+    git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
+    with par_lock():
+        _init_job(request, slug, linear, parallel, slots)
+
+
+def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool,
+              on_slots: int | None) -> None:
+    """The body of F init after its arguments. `on_slots` is None outside
+    mode on (today's order and refusal); in mode on it is the slots, the
+    caller holds parallel.lock and has fetched."""
+    jobs = all_jobs(store=on_slots is not None)
+    busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()]
+    if on_slots is not None:
+        ok, why = admit(None, jobs, True, on_slots, session_id())
+        if not ok:
+            print(f"INIT: REFUSED {why}")
+            sys.exit(1)
+    elif busy and not parallel:
+        die("unfinished job(s): " + ", ".join(
+            f"{d['id']} ({d['phase']}, lease {lease_state(d)})" for d in busy)
+            + ". Resume or finish them first, or pass --parallel only when the user "
+            "asked for a second job at the same time.", 1)
+    eligible_at = time.time()
+    if linear:
+        dup = [d for d in jobs if d.get("linear") == linear and d.get("phase") not in DONE]
+        if dup:
+            die(f"issue {linear} already has factory job {dup[0]['id']} ({dup[0].get('phase')}, "
+                f"home {dup[0].get('home') or '?'}): one issue, one job", 3)
+
+    base_id = f"{dt.date.today().isoformat()}-{slugify(slug or request)}"
+    known = {d["id"] for d in jobs}
+    job, n = base_id, 2
+    while job in known or (JOBS / job).exists() or git("branch", "--list", f"factory/{job}"):
+        job, n = f"{base_id}-{n}", n + 1
+
+    branch = f"factory/{job}"
+    worktree = CTX.WORKTREES / f"factory-{job}"
+    if on_slots is None:
+        git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
+    base_sha = git("rev-parse", CTX.BASE)
+    CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "--quiet", "-b", branch, str(worktree), CTX.BASE)
+    # A new branch must not track origin/develop, or a bare `git push` would
+    # target develop.
+    git("branch", "--unset-upstream", branch, check=False)
+
+    try:
+        if not linear:
+            # Every job needs a Linear issue: it holds the job's state. Made
+            # after the fetch and the worktree add, which can fail, so a
+            # failed init that is run again leaves no issue behind.
+            try:
+                linear = STORE.create_issue(request, f"{request}\n\nCreated by the factory for job {job}.")
+            except StoreError as e:
+                store_fail(e)
+            print(f"factory: created Linear issue {linear} for this job", file=sys.stderr)
+        (JOBS / job).mkdir(parents=True)
+        data = {
+            "id": job,
+            "request": request,
+            "linear": linear,
+            "branch": branch,
+            "worktree": str(worktree),
+            "folder": str(JOBS / job),
+            "base": CTX.BASE,
+            "base_sha": base_sha,
+            "port": allocate_port(job),
+            "round": 0,
+            "max_rounds": MAX_ROUNDS,
+            "phase": "spec",
+            "pr": None,
+            "created": dt.datetime.now().isoformat(timespec="seconds"),
+            "lease": None,
+            "home": host(),
+            "rev": 0,
+        }
+        if CTX.REPO_NAME != DEFAULT_REPO:
+            data["repo"] = CTX.REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
+        take_lease(data, acquire=True)
+        # Taken right before the first write: the order in which the two Macs
+        # registered a job for one issue (see init_rival).
+        data["registered_at"] = time.time()
+        save(data)
+        rival = init_rival(data)
+        if not rival:
+            timing_event("eligible", data, admitted_from=0, at=eligible_at)
+    except BaseException:
+        # Nothing of a job that never reached Linear may stay behind: a
+        # leftover branch made `claimable` call the issue taken forever. A job
+        # whose document did reach Linear is marked abandoned first, or
+        # `active` would hand out a job with nothing behind it. When Linear
+        # cannot say either way, nothing is rolled back: the job stays drivable.
+        if "data" in locals() and not abandon_init(data):
+            keep_init(data)
+        rollback_init(job, branch, worktree)
+        raise
+    if rival:
+        # The other Mac registered a job for this issue first: this one steps
+        # aside, recorded as abandoned so nobody drives it.
+        if not abandon_init(data, rival["id"]):
+            keep_init(data)
+        rollback_init(job, branch, worktree)
+        die(f"issue {linear} already has factory job {rival['id']} (home "
+            f"{rival.get('home') or '?'}), registered first; this init was rolled back", 3)
+    print(json.dumps(with_next(data, "continue"), indent=2))
+
+
+def init_rival(data: dict) -> dict | None:
+    """After init's first write: an unfinished job for the same issue that
+    was registered earlier (registered_at, then created; a tie goes to the
+    smaller id). Two Macs that both passed the pre-check see each other here,
+    and only the later one steps aside."""
+    others = [d for d in all_jobs() if d.get("linear") == data["linear"]
+              and d["id"] != data["id"] and d.get("phase") not in DONE]
+
+    def order(d: dict) -> tuple:
+        return (float(d.get("registered_at") or 0), d.get("created") or "", d["id"])
+
+    first = min(others + [data], key=order)
+    return None if first["id"] == data["id"] else first
+
+
+def abandon_init(data: dict, rival: str | None = None) -> bool:
+    """Before init rolls back: True when the rollback is safe, because this
+    init's document is not in Linear (or is one this init did not write) or
+    it was just saved abandoned over the document as read, with its real rev.
+    False when Linear could not be read twice or the save failed: nothing is
+    known, so nothing may be undone. Never acts on a guess."""
+    cur, elsewhere = None, False
+    for attempt in (1, 2):
+        try:
+            cur = STORE.get(data["id"])
+            if cur is not None and cur.get("linear") != data.get("linear"):
+                # Another Mac's init picked the same id the same day, for
+                # another issue, and its document is the one found by id.
+                # This init's own, if it landed, is on this init's issue.
+                cur, elsewhere = STORE.get(data["id"], linear=data.get("linear")), True
+            break
+        except StoreError as e:
+            if attempt == 2:
+                print(f"factory: cannot read job {data['id']} in Linear ({e})", file=sys.stderr)
+                return False
+            time.sleep(SETTLE)
+    if cur is None:
+        return True  # never reached Linear
+    if (cur.get("home") != data.get("home")
+            or cur.get("registered_at") != data.get("registered_at")):
+        return True  # not this init's document: left alone
+    ab = dict(data, phase="abandoned", finished=dt.datetime.now().isoformat(timespec="seconds"),
+              rev=cur.get("rev", 0), abandoned_by="init")
+    if rival:
+        ab["abandoned_for"] = rival
+    if elsewhere:
+        # save() reads by id and would find the other issue's document:
+        # write over this init's own one, which get() above just found.
+        doc = {k: v for k, v in ab.items() if k not in LOCAL_FIELDS}
+        doc.update(lease=None, schema=SCHEMA, rev=ab["rev"] + 1, updated_by=host(),
+                   updated_at=now(), write_token=os.urandom(8).hex())
+        try:
+            STORE.write(doc)
+        except StoreError as e:
+            print(f"factory: cannot mark job {data['id']} on {data.get('linear')} abandoned ({e})",
+                  file=sys.stderr)
+            return False
+        return True
+    try:
+        save(ab)
+    except SystemExit:
+        return False
+    return True
+
+
+def keep_init(data: dict) -> None:
+    """init failed and abandon_init could not confirm the job's state in
+    Linear: keep its branch, worktree and folder, write job.json, exit 4."""
+    write_local(data)
+    die(f"init could not confirm in Linear that job {data['id']} ({data['linear']}) is absent "
+        f"or abandoned: kept its branch, worktree and folder on this Mac. When Linear "
+        f"answers, `F show {data['id']}`: drive it if it is there; if it is not, the "
+        "leftovers claim nothing", 4)
+
+
+def rollback_init(job: str, branch: str, worktree: Path) -> None:
+    """Undo a failed `init` on this Mac: its worktree and branch go, and the
+    job folder moves to <factory>/trash/<id> (never deleted)."""
+    git("worktree", "remove", "--force", str(worktree), check=False)
+    git("branch", "-D", branch, check=False)
+    folder = JOBS / job
+    if folder.exists():
+        trash = FACTORY / "trash"
+        trash.mkdir(parents=True, exist_ok=True)
+        dest, n = trash / job, 2
+        while dest.exists():
+            dest, n = trash / f"{job}-{n}", n + 1
+        shutil.move(str(folder), str(dest))
+
+
+# ------------------------------------------------------ job state moves --
+
+HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verdicts",
+               "lease_generation", "draft_intent", "checkpoint",
+               "decision", "home", "docs", "pr_review_changes", "reworked_heads", "hold_by", "builder_runtime",
+               "verify_pin", "verify_runs", "verify_shadow", "pre_respec",
+               # Parallel jobs (spec 8.3): the claim, the park state and the
+               # recorded overlaps are the helper's (F files, F commit, F wake).
+               "files", "waits_on", "waiting_since", "overlaps",
+               # Rules the owner delegated (2026-11-29): F decisions, F cap.
+               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework")
+# Fields that decide who may move an escalated job, how many rounds it gets,
+# and what the merge gate counts. A session never sets them.
+# verify_reproducible=no is stored as no:<pin spec_sha>, verify_none_ok=yes
+# as yes:<pin spec_sha> (GOO-863); verify_review is one of VERIFY_REVIEWS.
+OWNER_KEYS = ("kind", "escalated_stage", "escalated_at", "asked_at", "max_rounds", "pushed_head",
+              "reopens", "verify_reproducible", "verify_review", "verify_none_ok",
+              # Parallel jobs (spec 4.3): holder ids whose relation to this job
+              # is soft from now on, stored as a list.
+              "overlap_ok")
+WAIVABLE = ("pr_review", "screenshots", "verify_ok")
+# The only keys a session sets (every `set` in the skills), each checked in
+# session_set_problem. Everything else is the owner's, from their terminal.
+# Not `pr` (GOO-868): pr-create records the PR, and adopts one it opened but
+# failed to record; a session's `pr=<n>` pointed pr-edit, pr-comment, gc and
+# answers at any PR.
+SESSION_KEYS = ("phase", "round", "screenshots", "hold", "verify_shots", "rebuild")
+MODEL_KEY = re.compile(r"model_[a-z]+")
+PHASES = ACTIVE + PARKED + DONE
+
+
+def pr_head(d: dict) -> str:
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "headRefOid")
+    if res.returncode != 0:
+        die("gh pr view failed", 2)
+    return json.loads(res.stdout)["headRefOid"]
+
+
+def session_set_problem(d: dict, k: str, v: str) -> str | None:
+    """Why a session may not set k=v, or None. Sessions set only what the
+    skills tell them to, within these bounds."""
+    if MODEL_KEY.fullmatch(k):
+        return None
+    if k not in SESSION_KEYS:
+        return f"{k} is the owner's to set, from their own terminal"
+    if k == "phase":
+        return None if v in PHASES else f"unknown phase {v!r}"
+    if k == "round":
+        cur, cap = int(d.get("round") or 0), int(d.get("max_rounds") or MAX_ROUNDS)
+        if not (v.isascii() and v.isdigit()) or not cur <= int(v) <= cap:
+            return (f"round goes only up, from {cur} to at most max_rounds {cap}; at the cap, "
+                    "run `F cap <job> <round>`")
+        return None
+    if k == "screenshots":
+        return (None if v.isascii() and v.isdigit()
+                else "screenshots takes the number of states; only the owner waives")
+    if k == "verify_shots":
+        return (None if v.isascii() and v.isdigit()
+                else "verify_shots takes the number of states posted")
+    if k == "rebuild":
+        # GOO-856: the owner picked "Rebuild narrow"; cmd_set also requires
+        # phase=abandoned in the same call.
+        return None if v == "yes" else "rebuild takes only `yes`: rebuild=yes goes with phase=abandoned"
+    # hold: a session sets a hold, and changes or clears only a hold a
+    # session set. A hold without hold_by is the owner's.
+    if d.get("hold") and d.get("hold_by") != "session":
+        return "the job is on the owner's hold: only the owner changes or clears it"
+    return None
+
+
+def cmd_set(job: str, pairs: list[str]) -> None:
+    d = load(job)
+    before = d.get("phase")
+    owner = is_owner()
+    updates, lens_updates = {}, {}
+    for p in pairs:
+        k, _, v = p.partition("=")
+        if k.startswith("lenses:"):
+            rnd = k.split(":", 1)[1]
+            if not rnd.isdigit():
+                die(f"lenses:<round> needs a round number, got {k!r}")
+            lens_updates[rnd] = [x for x in v.split(",") if x]
+        elif k == "lease":
+            die("use claim or release for the lease")
+        elif k == "pr_review_changes" and v == "null":
+            # The owner overrides a review's CHANGES (or waives the head instead).
+            if not owner:
+                die("only the owner clears pr_review_changes, from their own terminal", 1)
+            updates[k] = None
+        elif k in HELPER_KEYS:
+            die(f"{k} is kept by the helper" + ("; use adopt to move a job between Macs"
+                                                if k == "home" else ""))
+        elif k in OWNER_KEYS and not owner:
+            die(f"{k} is the owner's to set, from their own terminal", 1)
+        elif k == "verify_reproducible":
+            # The owner accepts that the pinned plan cannot be reproduced. The
+            # answer holds for that plan only: a spec reopen re-pins.
+            if v == "null":
+                updates[k] = None
+            elif v == "no":
+                sha = (d.get("verify_pin") or {}).get("spec_sha")
+                if not sha:
+                    die("the job has no pinned verification plan (F decisions pins it)", 1)
+                updates[k] = f"no:{sha}"
+            else:
+                die("verify_reproducible takes `no` or `null`")
+        elif k == "verify_none_ok":
+            # GOO-863 (4): the owner accepts Kind: none on a change to
+            # backend/ or frontend/ source, for the pinned plan only.
+            if v == "null":
+                updates[k] = None
+            elif v == "yes":
+                sha = (d.get("verify_pin") or {}).get("spec_sha")
+                if not sha:
+                    die("the job has no pinned verification plan (F decisions pins it)", 1)
+                updates[k] = f"yes:{sha}"
+            else:
+                die("verify_none_ok takes `yes` or `null`")
+        elif k == "verify_review":
+            if v not in (*VERIFY_REVIEWS, "null"):
+                die(f"verify_review takes one of {', '.join(VERIFY_REVIEWS)} or null")
+            updates[k] = None if v == "null" else v
+        elif k == "overlap_ok":
+            ids = [x.strip() for x in v.split(",") if x.strip()] if v != "null" else None
+            if ids is not None and (not ids or not all(JOB_ID.fullmatch(x) for x in ids)):
+                die("overlap_ok takes job ids, comma separated (overlap_ok=<id>[,<id>]), or null")
+            updates[k] = list(dict.fromkeys(ids)) if ids else None
+        elif k == "verify_ok" and v not in ("waived", "null"):
+            die("verify_ok takes `waived` (the owner's waiver for the PR head) or `null`")
+        elif k == "rebuild":
+            # GOO-856: the job was abandoned for a narrow rebuild, so `claimable`
+            # offers its issue again. Session and owner alike; the phase=abandoned
+            # in the same call is checked after the loop.
+            why = session_set_problem(d, k, v)
+            if why:
+                die(why, 1)
+            updates[k] = True
+        elif v == "waived" or (k == "pr_review" and v != "null"):
+            # A waiver covers the PR head it was given for: new commits need a
+            # new review and new screenshots.
+            if k not in WAIVABLE or v != "waived":
+                die("pr_review is recorded by `pr-review`; only the owner waives it "
+                    "(`pr_review=waived`)", 1)
+            if not owner:
+                die(f"only the owner waives {k}, from their own terminal", 1)
+            if not d.get("pr"):
+                die("waive once the PR exists: a waiver names the PR head", 1)
+            updates[k] = f"waived:{pr_head(d)}"
+        else:
+            if not owner:
+                why = session_set_problem(d, k, v)
+                if why:
+                    die(why, 1)
+            if v.isdigit() and not v.isascii():
+                die(f"{k}={v}: a number is written in ASCII digits (0-9)")  # GOO-868: int() raised
+            updates[k] = int(v) if v.isdigit() else (None if v == "null" else v)
+            if k == "hold":
+                updates["hold_by"] = None if v == "null" else ("owner" if owner else "session")
+    after = updates.get("phase", before)
+    if "model_builder" in updates and not owner:
+        if (session_id() or "").startswith("codex-"):
+            updates["builder_runtime"] = "codex"
+        elif d.get("builder_runtime") == "codex":
+            updates["builder_runtime"] = "claude"
+    if updates.get("rebuild") and after != "abandoned":
+        die("rebuild=yes goes with phase=abandoned", 1)
+    if before not in ACTIVE and after in ACTIVE:
+        die(f"job is {before}; use `reopen {job} --to {after}` to send it back", 1)
+    if before == "escalated" and after not in ("escalated", *DONE) and not owner:
+        die(f"an escalated job moves on only through `reopen {job}` or to "
+            f"{'/'.join(DONE)}", 1)
+    if before in DONE and after != before and not owner:
+        die(f"job is {before}: finished jobs stay finished; the owner decides otherwise", 1)
+    if ("round" in updates and after not in CLAIM_PHASES and not owner
+            and str(updates["round"]) != str(d.get("round") or 0) and par_mode()[0] == "on"):
+        # Final minors round (spec 3.2): the date pass of claim_problem
+        # needs a job that has built (round 1 or more). In mode on a session
+        # moves the round only in a gated phase or with a move into one, so
+        # `F set phase=blocked round=1` cannot make a job that never left
+        # the spec read as built. A round= that keeps the stored value
+        # changes nothing and passes (close-out round, spec 3.2).
+        die(f"job {job} is {after}: in parallel mode on a session sets the round only in "
+            f"{', '.join(CLAIM_PHASES)}, or with phase=build", 1)
+    if lens_updates:
+        wt = Path(d.get("worktree") or "/nonexistent")
+        files = changed_files(d) if wt.is_dir() else []
+        mode = verify_mode()[0]
+        if mode != "gate" and verify_recorded(d):
+            die("this Mac's verify mode is weaker than the job's: a round of this job recorded "
+                f"the verify lens and this Mac is `{mode}`; drive the job on a Mac in gate mode, "
+                "or the owner sets this Mac's mode (F verify-mode gate --since <date>)", 1)
+        if mode != "gate" and any(VERIFY_LENS in x for x in lens_updates.values()):
+            die("the verify lens is recorded only in gate mode; record what `lenses` prints", 1)
+        need = verify_needed(d, files)
+        for rnd, lenses in lens_updates.items():
+            probs = lens_problems(lenses, files, rnd, need_verify=need)
+            if probs:
+                die(probs[0] + "; record what `lenses` prints", 1)
+    away = d.get("home") not in (None, host())
+    remote_abandon = owner and before in ACTIVE and after == "abandoned" and away
+    if remote_abandon:
+        # GOO-803: the owner closes an active job whose home Mac is off, from
+        # any Mac, once no live session drives it there. Only the shared
+        # document changes: home stays, so that Mac's gc cleans its own files.
+        remote_abandon_check(d)
+        updates.update(abandoned_by="owner", abandoned_on=host(), abandoned_home=d.get("home"),
+                       finished=dt.datetime.now().isoformat(timespec="seconds"))
+    if before in ACTIVE:
+        take_lease(d)
+    if after != before and not owner and is_waiting(d) and par_mode()[0] == "on":
+        # Fix round m56 (Step 6 review 1, minor 3; spec 4.6): no session
+        # moves a waiting job out of its wait, so `F set phase=pr-open`
+        # then `F reopen --to build` cannot pass the claim.
+        die(f"job {job} waits: only F wake sends it back", 1)
+    if after in CLAIM_PHASES and after != before:
+        # Build step 6 (spec 3.2, appendix 8): the build needs a held claim
+        # on the spec as it is now. Fix round m56 (Step 6 review 1, minor
+        # 2): so do review, approve and pushed, from any phase.
+        why = claim_problem(d, before, after)
+        if why:
+            die(why, 1)
+    if before == "approve" and after in ("build", "review"):
+        # The approver's verdict covered the old head: the next approve runs
+        # it again (reopen archives the same way).
+        archive_decision(JOBS / job, len(d.get("reopens") or []) + 1)
+        d["decision"] = None
+    d.update(updates)
+    for rnd, lenses in lens_updates.items():
+        d.setdefault("lenses_round", {})[rnd] = lenses
+    save(d)
+    if remote_abandon:
+        print(f"factory: job {job} abandoned from {host()}; nothing on {d.get('home')} was "
+              f"touched. Commits never pushed are not deleted: they stay on {d.get('home')}'s "
+              f"branch {d.get('branch') or 'factory/' + job}. When {d.get('home')} is back, its "
+              "`F gc --apply` removes the job's worktree if it is clean and keeps the branch.",
+              file=sys.stderr)
+    print(json.dumps(d, indent=2))
+
+
+def remote_abandon_check(d: dict) -> None:
+    """Exit 3 when a live session still drives the job on its home Mac: it is
+    abandoned there, or after the lease lapses. A lapsed or free lease passes."""
+    if lease_state(d) != "other":
+        return
+    lease = d.get("lease") or {}
+    until = dt.datetime.fromtimestamp(lease_expiry(d)).isoformat(timespec="minutes")
+    die(f"job {d['id']} is leased by a live session on {lease.get('host') or d.get('home')} "
+        f"until {until}; abandon it there, or after the lease lapses", 3)
+
+
+def cmd_escalate(job: str, kind: str) -> None:
+    kind = kind.upper()
+    if kind not in KINDS:
+        die(f"kind must be one of {', '.join(KINDS)}")
+    d = load(job)
+
+    def flag_issue() -> None:
+        # GOO-869 (P0): the helper, not the session, puts factory-escalated
+        # on the issue and moves it to Todo, before the job parks. `claimable`
+        # resumes an escalation only once that label is off again (the
+        # owner's answer), so an escalation never waits without it: a write
+        # Linear does not confirm exits 4 with the job unchanged.
+        if not d.get("linear"):
+            return
+        try:
+            STORE.add_label(d["linear"], ESCALATED_LABEL)
+            STORE.set_state(d["linear"], "Todo")
+        except StoreError as e:
+            die(f"{e}; the job is unchanged ({d.get('phase')}): run `F escalate {job} {kind}` "
+                "again", 4)
+
+    if d.get("phase") == "escalated":
+        # On a parked escalation the call only puts the label and the Todo
+        # state back (the owner took the label off without an answer, or a
+        # resume was refused); the ask time and everything else stay.
+        if escalation_kind(d) != kind:
+            die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
+        flag_issue()
+        print(json.dumps({"id": job, "phase": "escalated", "kind": kind, "flagged": d.get("linear")}))
+        return
+    if d.get("phase") not in ACTIVE and d.get("phase") != "pr-open":
+        die(f"job is {d.get('phase')}; only an active or pr-open job escalates", 1)
+    if d.get("phase") in ACTIVE:
+        take_lease(d)
+    dec = JOBS / job / "decision.md"
+    text = dec.read_text() if dec.exists() else ""
+    lines = text.splitlines() + ["", ""]
+    if lines[0].strip() != "ESCALATE" or lines[1].strip() != f"KIND: {kind}":
+        die(f"decision.md must start with `ESCALATE` then `KIND: {kind}`", 1)
+    if not section(text, "For the human"):
+        die("decision.md needs a `## For the human` section", 1)
+    spec = JOBS / job / "spec.md"
+    needed = section(spec.read_text(), "Decisions needed") if spec.exists() else None
+    if (d.get("phase") == "spec" and needed and kind != "SENSITIVE"
+            and decision_kind(cited_rules(needed)) == "SENSITIVE"):
+        die(f"spec.md's decisions cite {', '.join(cited_rules(needed))}: escalate SENSITIVE, "
+            f"not {kind}", 1)
+    flag_issue()
+    d.update(phase="escalated", kind=kind, escalated_stage=d["phase"],
+             escalated_at=dt.datetime.now().isoformat(timespec="seconds"))
+    if not d.get("asked_at"):
+        d["asked_at"] = stamp()
+    grant = active_repair_grant(d)
+    # Parking still stops the job. A build or review interruption leaves
+    # unused rounds available after an ordinary, owner-authorized reopen.
+    if grant and not (kind == "DEFECT" and d["escalated_stage"] in ("build", "review")
+                      and len(grant["uses"]) < grant["rounds"]
+                      and rework_spec(job)[0] == grant["spec_sha"]):
+        grant["invalidated_at"] = stamp()
+    escalated_attempt = d.copy()
+    save(d)
+    timing_event("owner-escalated", escalated_attempt)
+    print(json.dumps({"id": job, "phase": "escalated", "kind": kind,
+                      "stage": d["escalated_stage"]}))
+
+
+def escalation_kind(d: dict) -> str | None:
+    """POLICY, DEFECT or SENSITIVE for an escalated job (or one parked after
+    it), else None. Jobs escalated before 2026-11-24 carry the kind only on
+    decision.md line 2."""
+    if d.get("kind"):
+        return d["kind"]
+    dec = JOBS / d["id"] / "decision.md"
+    lines = dec.read_text().splitlines()[:2] if dec.exists() else []
+    m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip()) if len(lines) > 1 else None
+    kind = m.group(1).upper() if m else None
+    return kind if kind in KINDS else None
+
+
+def sync_worktree(d: dict) -> str | None:
+    """Before rework on a job the factory pushed, bring the worktree to the PR
+    branch's head: someone may have pushed on top of it, or the owner may have
+    reset it. Rework then builds on what the PR holds and never republishes
+    commits the owner removed. Dies when the worktree holds work that was
+    never pushed while the branch moved."""
+    wt = Path(d.get("worktree") or "/nonexistent")
+    if not d.get("pushed_head") or not wt.is_dir():
+        return None
+    remote = remote_head(d)
+    if not remote:
+        die(f"branch {d['branch']} is gone from GitHub; the owner decides what happens next", 1)
+    local = head(d)
+    if remote == local:
+        d["pushed_head"] = remote
+        return None
+    git("fetch", "origin", f"+refs/heads/{d['branch']}:refs/remotes/origin/{d['branch']}",
+        "--quiet", cwd=wt, net=True)
+    if remote == d["pushed_head"] and is_ancestor(remote, local, wt):
+        # The PR branch is where the factory left it and the worktree is only
+        # ahead (rework committed, not pushed yet): nothing to bring in.
+        return None
+    if git("status", "--porcelain", cwd=wt):
+        die("the worktree has uncommitted changes and the PR branch moved; settle it by hand", 1)
+    if local != d["pushed_head"] and not is_ancestor(local, remote, wt):
+        die(f"the worktree holds commits that were never pushed ({local[:9]}) and the PR "
+            f"branch moved to {remote[:9]}; settle it by hand", 1)
+    # Nothing unpushed is lost: the worktree is clean and its commits are on
+    # GitHub, or in the PR's history.
+    git("reset", "--keep", remote, cwd=wt)
+    d["pushed_head"] = remote
+    return f"worktree moved from {local[:9]} to the PR head {remote[:9]}"
+
+
+# GOO-869 (P0): how often a session may send an escalation back without an
+# owner answer (a plain DEFECT retry) before only the owner can.
+ESCALATED_RESUMES = 2
+
+
+def cmd_reopen(job: str, argv: list[str]) -> None:
+    """Send a parked job back: CI or review rework on an open PR (--to build),
+    a fresh review of commits pushed to its PR outside the factory (--to
+    review), an owner's answer to a [needs decision] PR (--to approve), or an
+    owner's answer to an escalation. For an escalated job --to may be left
+    out: the job goes back to the spec when it stopped there, else to build
+    with the answer as the rework."""
+    to, note = flag(argv, "--to"), flag(argv, "--note")
+    d = load(job)
+    ph = d.get("phase")
+    if to is None and ph == "escalated":
+        stage = d.get("escalated_stage")
+        to = "spec" if stage == "spec" or (stage is None and not d.get("round")) else "build"
+    if to not in ("spec", "build", "review", "approve"):
+        die("usage: reopen <job> [--to spec|build|review|approve] [--note FILE]")
+    if ph not in PARKED:
+        die(f"job is {ph}; only pr-open, escalated or blocked jobs reopen", 1)
+    if is_waiting(d) and par_mode()[0] == "on":
+        die(f"job {job} waits: only F wake sends it back", 1)
+    if to in CLAIM_PHASES:
+        # Fix round m56: a reopen is a way into the gated phases too. An
+        # escalation that stopped in the spec never claimed: it reads as a
+        # move out of spec.
+        why = claim_problem(d, "spec" if ph == "escalated" and d.get("escalated_stage") == "spec" else ph, to)
+        if why:
+            die(why, 1)
+    if d.get("hold"):
+        die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
+    if d.get("home") not in (None, host()):
+        die(f"job {job} lives on {d.get('home')}, with its files and worktree: reopen it there", 1)
+    kind = escalation_kind(d)
+    if kind == "SENSITIVE" or (ph == "escalated" and kind not in ("POLICY", "DEFECT")):
+        # Only the owner sends a SENSITIVE or unclassified escalation back,
+        # from whatever parked phase it reached, and the approver needs their
+        # decision in writing.
+        if not is_owner():
+            die("SENSITIVE or unclassified escalations reopen only from the owner's own terminal", 1)
+        if not note:
+            die("write your decision to a file and pass it with --note: the approver reads it", 1)
+        if Path(note).is_file() and chat_only(Path(note).read_text(errors="replace")):
+            # Fix round 4 (design review D-e): chat-tier answers never decide
+            # a SENSITIVE escalation.
+            die("that note holds only answers given in chat (`(from chat)`); a SENSITIVE "
+                "escalation needs your decision written in the note yourself", 1)
+    if to == "spec" and d.get("pr"):
+        die("the job already has a PR; reopen --to build or --to approve", 1)
+    if to == "review" and (ph != "pr-open" or not d.get("pr")):
+        die("--to review re-reviews new commits on an open PR; this job has none", 1)
+    if to in ("build", "review") and not note:
+        next_is("fix_input")
+        die(f"reopen --to {to} needs --note with the reason", 1)
+    if note and not Path(note).exists():
+        die(f"note file {note} not found")
+    answered = False
+    if ph == "escalated":
+        # GOO-869 (P0): an escalation goes back on the owner's answer, the
+        # answers.md that F answers recorded (`answered`, after the ask). A
+        # resume without one (a DEFECT retried because the label came off
+        # with no reply) is capped: past ESCALATED_RESUMES of them a session's
+        # reopen refuses, and the job waits for the owner.
+        rec = d.get("answered") or {}
+        answered = (bool(note) and Path(note).is_file() and file_sha(Path(note)) == rec.get("sha")
+                    and (epoch(rec.get("at")) or 0) > (epoch(d.get("escalated_at")) or 0))
+        bare = sum(1 for r in d.get("reopens") or []
+                   if r.get("from") == "escalated" and r.get("answered") is False)
+        if not answered and bare >= ESCALATED_RESUMES and not is_owner():
+            die(f"job {job} went back {bare} times after an escalation with no owner answer; it "
+                "waits for the owner: an answer in a comment that starts with \"Owner:\", or a "
+                "reopen from the owner's own terminal", 1)
+    rnd, cap = d.get("round", 0), d.get("max_rounds", MAX_ROUNDS)
+    # Rules the owner delegated (2026-11-29): the owner's answer on a
+    # [needs decision] PR that the factory built on a recommended option, or
+    # that carries the cross-model dissent at the cap, may ask for another
+    # option or a fix. That rework gets one round past the cap, once per job.
+    dis = (d.get("xmodel_dissent") or {}).get(str(rnd)) or {}
+    # Only the owner's answer opens it: the PR still asks (decision ESCALATE),
+    # and the note is the answers.md whose answer F answers recorded.
+    owner_round = (to == "build" and ph == "pr-open" and rnd >= cap and not d.get("answer_round")
+                   and waits_on_owner(d) and bool(note) and Path(note).is_file()
+                   and file_sha(Path(note)) == (d.get("answered") or {}).get("sha")
+                   and (owner_answered_after(d, d.get("provisional"))
+                        or (dis.get("head") == d.get("pushed_head")
+                            and owner_answered_after(d, dis))))
+    if to in ("build", "review") and rnd >= cap and ph != "escalated" and not owner_round:
+        next_is("escalate")
+        die(f"round cap {cap} reached; escalate instead of reworking", 1)
+    if owner_round:
+        d["answer_round"] = rnd
+    # The worktree next: it may refuse, and nothing has changed yet.
+    d["home"] = host()
+    ensure_worktree(d)
+    synced = sync_worktree(d)
+    # Fix round m56 (Step 6 review 1, minor 6; spec 5.4): in mode on the
+    # port repair and the save run inside parallel.lock, as F init and
+    # F wake pick, and a busy lock exits 5 before anything is written.
+    # Mode off and shadow: no lock, as today.
+    import contextlib
+    with (par_lock() if par_mode()[0] == "on" else contextlib.nullcontext()):
+        if ph == "pr-open" and to == "build":
+            h = d.get("pushed_head")
+            if h and h in (d.get("reworked_heads") or []):
+                next_is("escalate")
+                die(f"head {h[:9]} went back for rework once already and came back unchanged; "
+                    "escalate it instead of reworking it again", 1)
+            if h:
+                d.setdefault("reworked_heads", []).append(h)
+        folder = JOBS / job
+        reopens = d.setdefault("reopens", [])
+        k = len(reopens) + 1
+        unreviewed = (ph == "escalated" and rnd >= 1
+                      and str(rnd) not in (d.get("lenses_round") or {}))
+        if to in ("build", "review") and unreviewed:
+            # It escalated before this round was reviewed (a blocked build): the
+            # round was never used, so the rework continues it. The owner's answer
+            # joins that round's rework note.
+            dest = folder / f"rework-{rnd}.md"
+        elif to in ("build", "review"):
+            if rnd >= cap:
+                d["max_rounds"] = rnd + 1  # escalated: the owner sanctioned one more round
+            d["round"] = rnd + 1
+            dest = folder / f"rework-{d['round']}.md"
+        elif to == "spec":
+            d["round"] = 0
+            dest = folder / f"answers-{k}.md"
+        else:
+            dest = folder / f"answers-{k}.md"
+        if note and Path(note).resolve() != dest.resolve():
+            text = Path(note).read_text()
+            if to in ("build", "review") and unreviewed and dest.exists():
+                # GOO-868: a rerun after a failed save appends nothing twice.
+                old, block = dest.read_text().rstrip(), "\n\n## After the escalation\n\n" + text
+                text = old + "\n" if old.endswith(block.rstrip()) else old + block
+            dest.write_text(text)
+        ans = folder / f"answers-{k}.md"
+        if note and dest != ans and "## The owner answered" in Path(note).read_text():
+            # An `answers` file sent as rework: the approver reads answers-*.md.
+            ans.write_text(Path(note).read_text())
+        archive_decision(folder, k)
+        if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job
+               for o in all_jobs()):
+            d["port"] = allocate_port(job)
+        reopens.append({"from": ph, "to": to,
+                        "note": dest.name if (note or to in ("build", "review")) else None,
+                        "at": dt.datetime.now().isoformat(timespec="seconds"),
+                        **({"answered": answered} if ph == "escalated" else {})})
+        d["phase"], d["lease"] = to, None
+        d["decision"] = None
+        stale = ("kind", "escalated_stage", "escalated_at")
+        if to in ("approve", "spec") or ph == "escalated":
+            # The answers are consumed. A CI or review rework of an open PR keeps
+            # the ask: the owner may answer while it runs.
+            stale += ("asked_at",)
+        if to != "approve":  # the code may change: reviews and screenshots of the old head lapse
+            stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots")
+        if to == "spec":  # a new spec: the next `F decisions` pins its plan again
+            stale += ("verify_pin", "verify_reproducible", "verify_none_ok")
+            if d.get("review_rework"):
+                d["review_rework"]["invalidated_at"] = stamp()
+        for key in stale:
+            d.pop(key, None)
+        moved: list[str] = []
+        retired: list[str] = []
+        if to == "spec":
+            # Gap N1, review minors: the old spec's rounds are set aside before
+            # the save, so a failed move leaves the job parked as it was and a
+            # retry of this reopen finishes the move (same k: nothing was saved).
+            archive_round_state(d, k)
+            try:
+                set_aside_rounds(folder, k, moved)
+                retire_verify_records(job, k, retired)
+            except OSError as e:
+                left = sorted(p.name for p in folder.glob("round-*")
+                              if p.is_dir() and re.fullmatch(r"round-\d+", p.name))
+                recs = verify_records_left(job)
+                die(f"reopen --to spec could not set the old rounds aside: {e}. Nothing was saved: "
+                    f"the job is still {ph}. Moved: {', '.join(moved + retired) or 'none'}; still in "
+                    f"place: {', '.join(left) or 'none'} (in {folder})"
+                    + (f", verify records {', '.join(recs)} (in {VERIFY_PRIV})" if recs else "")
+                    + f". Fix the cause and run the reopen again, or move each round folder to "
+                    f"round-<N>.pre-respec-{k}/ by hand first.", 1)
+        save(d)
+    print(json.dumps(with_next({"id": job, "phase": to, "round": d.get("round"),
+                                "note": reopens[-1]["note"], **({"synced": synced} if synced else {}),
+                                **({"set_aside": moved} if moved else {}),
+                                **({"verify_set_aside": retired} if retired else {})}, "continue")))
+
+
+# Gap N1, review minors: the per-round fields of job state. A re-spec starts
+# again at round 1, so the old spec's entries move under pre_respec.<k>; else
+# `F verify-env <job> 1` on an unchanged head answers `already verified` from
+# the old round 1 (collected_on), while its review file has moved.
+RESPEC_ARCHIVED = ("lenses_round", "verdicts", "verify_runs", "verify_shadow", "xmodel_skipped",
+                   "xmodel_dissent")
+
+
+def archive_round_state(d: dict, k: int) -> str | None:
+    """Move the round entries (digit keys) of RESPEC_ARCHIVED to
+    d['pre_respec'][<k>]. Other keys stay where they are (verify_shadow.plan
+    is the shadow record of the spec's Verification problems, which the next
+    `F decisions` rewrites). Returns the archive key, or None when there was
+    nothing to move. The caller saves."""
+    old = {}
+    for f in RESPEC_ARCHIVED:
+        cur = d.get(f)
+        if not isinstance(cur, dict):
+            continue
+        rounds = {r: v for r, v in cur.items() if str(r).isdigit()}
+        if not rounds:
+            continue
+        old[f] = rounds
+        rest = {r: v for r, v in cur.items() if not str(r).isdigit()}
+        if rest:
+            d[f] = rest
+        else:
+            d.pop(f)
+    if not old:
+        return None
+    arch = d.setdefault("pre_respec", {})
+    key, n = str(k), 2
+    while key in arch:
+        key, n = f"{k}.{n}", n + 1
+    arch[key] = old
+    return key
+
+
+def set_aside_rounds(folder: Path, k: int, moved: list[str] | None = None) -> list[str]:
+    """Gap N1: a re-spec starts again at round 1, so the earlier spec's
+    round-<N>/ folders move to round-<N>.pre-respec-<k>/, k being this
+    reopen's number (answers-<k>.md), so one re-spec's folders share a
+    suffix. A folder of that name is never overwritten: `.2`, `.3` and on
+    follow it. Their reviews may name the same head, and `F verdicts` would
+    count them for the new spec's rounds. Appends each new name to `moved`
+    as it goes (so a failed rename still reports the earlier ones) and
+    returns it. An OSError from a rename propagates."""
+    moved = [] if moved is None else moved
+    rounds = [p for p in folder.glob("round-*") if p.is_dir() and re.fullmatch(r"round-\d+", p.name)]
+    for p in sorted(rounds, key=lambda p: int(p.name[6:])):
+        dest, n = p.with_name(f"{p.name}.pre-respec-{k}"), 2
+        while dest.exists():
+            dest, n = p.with_name(f"{p.name}.pre-respec-{k}.{n}"), n + 1
+        p.rename(dest)
+        moved.append(dest.name)
+    return moved
+
+
+def retire_verify_records(job: str, k: int, retired: list[str] | None = None) -> list[str]:
+    """Gap N1, review minors: the private verify records of the old spec's
+    rounds (VERIFY_PRIV/<job>/<N>.json, the store <N>/ and its <N>.attempt*
+    copies) move to VERIFY_PRIV/<job>/pre-respec-<k>/, after an env that is
+    still open is torn down. The new round 1 then starts with no record: no
+    old attempt count, and no old token resolves (the `*/*.json` globs never
+    reach that folder). Per round the record <N>.json moves last, so a failed
+    rename leaves it in place and a retry of the same reopen (same k: nothing
+    was saved) moves the rest into the same folder. A name already in that
+    folder is never overwritten: all rounds then go to `.2`, `.3` and on.
+    Appends `pre-respec-<k>/<N>` per round to `retired` and returns it. An
+    OSError from a rename propagates."""
+    retired = [] if retired is None else retired
+    jd = VERIFY_PRIV / job
+    if not jd.is_dir():
+        return retired
+    recs = sorted((p for p in jd.glob("*.json") if re.fullmatch(r"\d+", p.stem)),
+                  key=lambda p: int(p.stem))
+    if not recs:
+        return retired
+    for p in recs:
+        rec = rec_read(job, p.stem) or {}
+        if rec.get("state") not in ("collected", "removed", "retry"):
+            verify_remove_env(job, p.stem)
+    plan = [(p.stem, [s for s in (verify_store(job, p.stem), *sorted(jd.glob(f"{p.stem}.attempt*")), p)
+                      if s.exists()]) for p in recs]
+    dest, n = jd / f"pre-respec-{k}", 2
+    while any((dest / s.name).exists() for _, srcs in plan for s in srcs):
+        dest, n = jd / f"pre-respec-{k}.{n}", n + 1
+    dest.mkdir(parents=True, exist_ok=True)
+    for key, srcs in plan:
+        for src in srcs:
+            src.rename(dest / src.name)
+        retired.append(f"{dest.name}/{key}")
+    return retired
+
+
+def verify_records_left(job: str) -> list[str]:
+    """The round records still at VERIFY_PRIV/<job>/<N>.json, for the error
+    of a reopen whose move failed."""
+    jd = VERIFY_PRIV / job
+    if not jd.is_dir():
+        return []
+    return [f"{jd.name}/{p.name}" for p in sorted(jd.glob("*.json"), key=lambda p: p.stem)
+            if re.fullmatch(r"\d+", p.stem)]
+
+
+# ------------------------------------------------------------------ gc --
+
+VENV_KEEP_DAYS = 7  # escalated and blocked jobs keep their venv this long
+
+
+def venv_owner(name: str, ids: list[str]) -> str | None:
+    """The job a venv folder belongs to: the longest job id that is the folder
+    name or a `<id>-` prefix of it (`<id>-lint` belongs to <id>, but a job
+    `<id>-2` owns its own venvs)."""
+    owners = [i for i in ids if name == i or name.startswith(i + "-")]
+    return max(owners, key=len) if owners else None
+
+
+def listed_worktrees() -> set[str]:
+    """The paths `git worktree list` shows, resolved."""
+    out = git("worktree", "list", "--porcelain", cwd=CTX.REPO, check=False)
+    return {_real_under(l[len("worktree "):]) for l in out.splitlines() if l.startswith("worktree ")}
+
+
+def gc_stale_env(rec: dict, by_id: dict, apply: bool, acts: list[str]) -> bool:
+    """Tear down the worktrees of an env whose job is parked or done and
+    whose walls are long past (fix round 2). True when it was torn down (or,
+    in a dry run, would be): its paths are then not live."""
+    job, key = rec.get("job"), str(rec.get("key"))
+    phase = (by_id.get(job) or {}).get("phase")
+    if phase not in PARKED + DONE or not job:
+        return False
+    started = rec.get("started") or 0
+    if now() < started + VERIFY_ATTEMPT_WALL + VERIFY_CONFIRM_WALL + VERIFY_STALE_MARGIN:
+        return False
+    paths = [p for p in list((rec.get("worktrees") or {}).values())
+             + list((rec.get("confirm_env") or {}).values()) if p]
+    if not paths or any(owner_alive(g) for g in rec.get("groups") or []):
+        return False
+    acts.append(f"tear down the verify worktrees of {job} {key} (job {phase})")
+    if not apply:
+        return True
+    lock = verify_call_lock(job, key)
+    if lock is None:
+        acts.append(f"{job} {key}: kept (a verify command holds it)")
+        return False
+    try:
+        for a in verify_kill_groups(job, key, spare="live"):
+            acts.append(f"verify group {a}")
+        busy = False
+        for p in paths:
+            if VERIFY_WT_NAME.fullmatch(Path(p).name):
+                busy = verify_worktree_remove(p) is False or busy
+            elif VERIFY_TOKEN_NAME.fullmatch(Path(p).name):
+                shutil.rmtree(p, ignore_errors=True)
+                shutil.rmtree(verify_private_dir(Path(p)), ignore_errors=True)
+        if busy:
+            # git.lock was busy (modes shadow and on): the record keeps its
+            # worktrees, and the next gc tears them down.
+            acts.append(f"{job} {key}: verify worktrees kept: lock busy")
+            return False
+        rec_update(job, key, lambda r: r.update(worktrees={"base": None, "head": None},
+                                                confirm_env=None))
+    finally:
+        lock.close()
+    return True
+
+
+def verify_live_jobs() -> set[str]:
+    """Jobs with a verify env that is not over and is still inside its
+    walls, or has a live helper process in its groups. gc keeps their
+    venvs and private store: a backtest (section 8.1) runs on a parked or
+    finished job (build step 5)."""
+    out: set[str] = set()
+    for rf in sorted(VERIFY_PRIV.glob("*/*.json")) if VERIFY_PRIV.is_dir() else []:
+        rec = rec_load(rf)
+        if rec is None:
+            continue
+        if not isinstance(rec, dict) or rec.get("state") in VERIFY_DEAD or not rec.get("job"):
+            continue
+        started = rec.get("started") or 0
+        if now() < started + VERIFY_ATTEMPT_WALL + VERIFY_CONFIRM_WALL + VERIFY_STALE_MARGIN or any(
+                owner_alive(g) for g in rec.get("groups") or []):
+            out.add(rec["job"])
+    return out
+
+
+def gc_verify(by_id: dict, apply: bool) -> list[str]:
+    """The verifier's leftovers (sections 4.7, 6.7): the recorded groups
+    first, then the helper's own `verify-<token>-<4 hex>` worktrees and env
+    folders older than a day, then the private store of finished jobs.
+
+    Groups: an env that is collected, removed or retried is over, so all its
+    groups are killed; any other env keeps the groups of a live helper
+    process (a late verify-confirm, a verify-prep) and loses only orphans.
+    Worktrees: only names of the helper's own form, never one a live env
+    record names; a path that `git worktree list` does not show is removed
+    only when its name has that form (a folder a failed `worktree remove`
+    left).
+
+    Fix round 2: an env that is not over, of a job that is parked or done,
+    past its attempt and confirm walls plus a margin, with no live owner in
+    its groups and no command holding its call lock, loses its worktrees and
+    its confirm leftovers now. The record keeps its state, so a resumed job
+    still confirms a frozen reproduction in fresh worktrees."""
+    acts: list[str] = []
+    live_paths: set[str] = set()
+    live_tokens: set[str] = set()
+    # Review r2, major: processes of a verify sandbox whose helper is gone
+    # (killed before its own reap) end here, whatever their argv, cwd or
+    # environment.
+    orphans = verify_orphan_sandboxed()
+    if orphans:
+        acts.append(f"kill {len(orphans)} process(es) left in a verify sandbox by a helper that is gone")
+        if apply:
+            acts += [f"verify {a}" for a in verify_reap_orphan_sandboxes()]
+    elif apply and orphans is not None:
+        verify_reap_orphan_sandboxes()   # only drops the marks of dead helpers
+    for rf in sorted(VERIFY_PRIV.glob("*/*.json")) if VERIFY_PRIV.is_dir() else []:
+        rec = rec_load(rf)   # GOO-863 (6): gc acts on no path or group of a changed record
+        if rec is None:
+            continue
+        dead = rec.get("state") in VERIFY_DEAD
+        if not dead and gc_stale_env(rec, by_id, apply, acts):
+            live_tokens.add(rec.get("token"))   # the agent's folder (its draft) stays
+            continue
+        if not dead:
+            live_paths |= {_real_under(p) for p in list((rec.get("worktrees") or {}).values())
+                           + list((rec.get("confirm_env") or {}).values()) if p}
+            live_tokens |= {rec.get("token")} | {Path(str((rec.get("confirm_env") or {}).get("dir")
+                                                         or "")).name}
+        if rec.get("groups") or (apply and [x for x in verify_env_paths(rec) if x != rec.get("folder")]):
+            # Fix round 1 of step 4: with no recorded group left, an orphaned
+            # `next dev` in the env's worktrees is still found and killed.
+            if apply:
+                for a in verify_kill_groups(rec["job"], str(rec["key"]),
+                                            spare=None if dead else "live"):
+                    acts.append(f"verify group {a}")
+            else:
+                acts.append(f"kill the {'recorded' if dead else 'orphaned'} groups of "
+                            f"{rec['job']} {rec['key']}")
+    if CTX.WORKTREES.is_dir():
+        listed = listed_worktrees()
+        for wt in sorted(CTX.WORKTREES.iterdir()):
+            if not VERIFY_WT_NAME.fullmatch(wt.name) or _real_under(wt) in live_paths:
+                continue
+            if time.time() - wt.lstat().st_mtime > 86400:
+                acts.append(f"remove verify worktree {wt.name}"
+                            + ("" if _real_under(wt) in listed else " (not a registered worktree)"))
+                if apply:
+                    for a in verify_reap_strays([wt], []):
+                        acts.append(f"verify {a} ({wt.name})")
+                    if verify_worktree_remove(wt) is False:
+                        acts.append(f"keep verify worktree {wt.name}: lock busy")
+    for root in (VERIFY_DIR, VERIFY_PRIV / VERIFY_ENVS):
+        if not root.is_dir():
+            continue
+        for f in sorted(root.iterdir()):
+            if (f.is_dir() and VERIFY_TOKEN_NAME.fullmatch(f.name) and f.name not in live_tokens
+                    and time.time() - f.stat().st_mtime > 86400):
+                acts.append(f"remove verify folder {f.name}")
+                if apply:
+                    shutil.rmtree(f, ignore_errors=True)
+    if VERIFY_PRIV.is_dir():
+        live_jobs = verify_live_jobs()
+        for jd in sorted(p for p in VERIFY_PRIV.iterdir() if p.is_dir()):
+            # Build step 5: a backtest runs on a finished job; its store stays
+            # while its env is live.
+            if (by_id.get(jd.name) or {}).get("phase") in DONE and jd.name not in live_jobs:
+                acts.append(f"remove verify store of {jd.name}")
+                if apply:
+                    shutil.rmtree(jd, ignore_errors=True)
+    return acts
+
+
+def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) -> None:
+    """gc's worktree part: finished jobs' worktrees, old canary and review
+    worktrees, then the verifier's leftovers. Runs inside gc_git_soft(): in
+    modes shadow and on a busy git.lock keeps a worktree for the next run
+    (a `keep ...: lock busy` line), never an exit 5, and only the first
+    busy lock is waited for."""
+    for d in jobs:
+        wt = Path(d.get("worktree") or "/nonexistent")
+        if d.get("phase") in DONE and wt.is_dir():
+            _gc_job_worktree(d, wt, apply, acts)
+    for name in profile_names():
+        try:
+            read_profile(name)
+        except ProfileError as e:
+            acts.append(f"skip repo {name}: {e}")
+            continue
+        with repo_ctx(name):
+            _gc_throwaways(apply, acts)
+    acts += gc_verify(by_id, apply)
+
+
+@in_job_repo
+def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
+    """A finished job's worktree, removed in its own repo."""
+    if not apply:
+        acts.append(f"remove worktree {wt.name} (if clean)")
+        return
+    took = gc_git_soft.acquire()
+    if took is False:
+        acts.append(f"keep worktree {wt.name}: lock busy")
+        return
+    try:
+        res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=CTX.REPO,
+                             capture_output=True, text=True)
+    finally:
+        _GIT_LOCK.release(took)
+    acts.append(f"remove worktree {wt.name}" if res.returncode == 0 else
+                f"keep worktree {wt.name}: {res.stderr.strip()[:120]}")
+
+
+def _gc_throwaways(apply: bool, acts: list[str]) -> None:
+    """Old canary and review worktrees of the current repo."""
+    for cw in [*CTX.WORKTREES.glob("canary-*"), *CTX.WORKTREES.glob("review-*")]:
+        if time.time() - cw.stat().st_mtime > 86400:
+            acts.append(f"remove canary worktree {cw.name}")
+            if apply:
+                try:
+                    git("worktree", "remove", "--force", str(cw), check=False)
+                except GitLockBusy:
+                    acts[-1] = f"keep canary worktree {cw.name}: lock busy"
+
+
+@in_job_repo
+def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
+    """gc's PR part for one job, with its repo's constants."""
+    # Escalated and blocked jobs too: the owner may answer by merging or
+    # closing the PR by hand.
+    if d.get("pr") and d.get("phase") in ("pr-open", "pushed", "escalated", "blocked"):
+        res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "state")
+        state = json.loads(res.stdout).get("state") if res.returncode == 0 else None
+        new = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "")
+        if new == "closed" and ci_refresh_pending(d):
+            # D-d fix 4, fix round 1: F ci-refresh closed it and has not
+            # seen it open again. When its closedAt shows that close,
+            # gc reopens it (--apply) and never closes the job, whatever
+            # its age; a later close (by hand) is read as today.
+            pr = str(d["pr"])
+            info, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "state,closedAt")
+            if info is not None and info.get("state") != "CLOSED":
+                acts.append(f"{d['id']}: PR #{pr} is {info.get('state')} again -> kept")
+                return
+            ours = ci_closed_by_refresh(d, info.get("closedAt")) if info is not None else None
+            if ours is None:
+                acts.append(f"{d['id']}: PR #{pr} closed with a CI refresh pending; closedAt unread "
+                            f"({err or 'none'}) -> kept")
+                return
+            if ours:
+                if not apply:
+                    acts.append(f"{d['id']}: PR #{pr} closed by F ci-refresh -> reopen it; kept")
+                    return
+                ok, why = _ci_try_reopen(d, pr)
+                acts.append(f"{d['id']}: PR #{pr} closed by F ci-refresh -> reopened; kept" if ok else
+                            f"{d['id']}: PR #{pr} closed by F ci-refresh; the reopen failed ({why}) -> "
+                            f"kept; the owner reopens it: gh pr reopen {pr}")
+                return
+        if new:
+            acts.append(f"{d['id']}: PR #{d['pr']} {state.lower()} -> phase {new}")
+            d["phase"] = new  # in memory too, so a dry run shows what follows
+            if ci_refresh_pending(d):
+                # Fix round 2 (minor 4): no reader takes the PR as open now.
+                d["ci_refresh"] = {**d["ci_refresh"], "ended": new}
+            d["finished"] = dt.datetime.now().isoformat(timespec="seconds")
+            if apply:
+                save(d)
+
+
+def cmd_gc(apply: bool) -> None:
+    since = time.time()
+    jobs = all_jobs()
+    ids = [d["id"] for d in jobs]
+    acts: list[str] = []
+    for d in jobs:
+        _gc_job_pr(d, apply, acts)
+    by_id = {d["id"]: d for d in jobs}
+    live_jobs = verify_live_jobs()
+    if VENVS.is_dir():
+        for v in sorted(p for p in VENVS.iterdir() if p.is_dir()):
+            owner = by_id.get(venv_owner(v.name, ids) or "")
+            if owner is not None and owner["id"] in live_jobs:
+                continue   # a live verify env (a backtest of a finished job) uses it
+            ph = owner.get("phase") if owner else None
+            idle_days = (time.time() - (last_activity(owner) if owner else v.stat().st_mtime)) / 86400
+            verify_venv = owner is not None and v.name.startswith(owner["id"] + "-verify")
+            # Verify venvs go for every parked job, pr-open included (6.7).
+            if (owner is None and idle_days > VENV_KEEP_DAYS) or ph in DONE or (
+                    ph in PARKED and verify_venv) or (
+                    ph in ("escalated", "blocked") and idle_days > VENV_KEEP_DAYS):
+                acts.append(f"remove venv {v.name} ({ph or 'no job'})")
+                if apply:
+                    shutil.rmtree(v, ignore_errors=True)
+    with gc_git_soft():
+        gc_worktrees(jobs, by_id, apply, acts)
+    gc_store(jobs, since, apply, acts)   # GOO-883
+    next_is("continue" if acts else "none")
+    print(("GC applied" if apply else "GC dry run (pass --apply)") + f": {len(acts)} action(s)")
+    for a in acts:
+        print(f"- {a}")
+
+
+# -------------------------------------------------- autonomous helpers --
+
+DAILY_CAP = None  # owner removed the daily job cap 2026-11-24
+
+
+def rebuilt(d: dict) -> bool:
+    """A job abandoned for a narrow rebuild: `F set <job> phase=abandoned
+    rebuild=yes` (GOO-856). Its issue is free for a fresh job from base."""
+    return d.get("phase") == "abandoned" and bool(d.get("rebuild"))
+
+
+def cmd_claimable(issues: list[str]) -> None:
+    """Git-side claim check. Linear-side checks (blockers, state, labels) are
+    the orchestrator's job. An issue is free only if no factory job ever
+    touched it, no local branch or worktree names it, and no PR mentions it
+    (the PR of a job abandoned for a narrow rebuild does not count).
+    An issue whose job is escalated POLICY or DEFECT is resumable only once
+    the `factory-escalated` label that F escalate put on it is off again (the
+    owner answered, or took it off for a retry): this command reads the label
+    itself (GOO-869), and lists the issue as taken while the label is on.
+    It is the autonomous loop's check (GOO-879): under a manual-only profile
+    (`autonomous: false`) every issue is taken, and so is an issue with a
+    job of such a profile or one in such a profile's Linear project."""
+    res: dict = {"cap_left": None, "free": [], "resume": {}, "elsewhere": {}, "held": {},
+                 "taken": {}}
+    if not autonomous_ok(CTX.REPO_NAME):
+        res["taken"] = {iss: manual_only(CTX.REPO_NAME) for iss in issues}
+        print(json.dumps(with_next(res, "none")))
+        return
+    jobs = all_jobs()
+    auto: dict[str, bool] = {}
+
+    def manual_job(d: dict) -> bool:
+        name = job_repo(d)
+        if name not in auto:
+            auto[name] = autonomous_ok(name)
+        return not auto[name]
+
+    remote = ""
+    if READ_ONLY:
+        # A fetch writes refs: read the remote's branches without one. A
+        # failure exits 5, as a failed fetch does.
+        remote = "\n".join("origin/" + l.split("\t", 1)[1][len("refs/heads/"):]
+                           for l in git("ls-remote", "--heads", "origin", net=True).splitlines()
+                           if "\trefs/heads/" in l)
+    else:
+        # A failed fetch would hide a branch the other Mac pushed: never "free".
+        git("fetch", "origin", "--quiet", check=False, net=True)
+    # A job abandoned for a narrow rebuild (GOO-856) keeps its branch until the
+    # owner deletes it, and its worktree until `gc`: neither claims the issue.
+    ids = {d["id"].lower() for d in jobs if not rebuilt(d)}
+    # Nor does the PR such a job opened: `prs_naming` searches every state, and
+    # the old PR still names the issue. The owner closes or leaves it; the fresh
+    # job's PR is a different number.
+    rebuilt_prs: dict[str, set[int]] = {}
+    for d in jobs:
+        if rebuilt(d) and str(d.get("pr") or "").isdigit():
+            rebuilt_prs.setdefault(d.get("linear"), set()).add(int(d["pr"]))
+
+    def orphan(text: str, pattern: str) -> bool:
+        """A factory branch (or its worktree) with no job, or only the job
+        abandoned for a rebuild: a failed `init` left it. It claims nothing."""
+        m = re.search(pattern, text.strip())
+        return bool(m) and m.group(1) not in ids
+
+    listed = git("branch", "-a", "--format=%(refname:short)") + ("\n" + remote if remote else "")
+    branches = "\n".join(b for b in listed.lower()
+                         .splitlines() if not orphan(b, r"^(?:remotes/)?(?:origin/)?factory/(.+)$"))
+    worktrees = "\n".join(w for w in git("worktree", "list").lower().splitlines()
+                          if not orphan(w, r"\[factory/([^\]]+)\]$"))
+    for iss in issues:
+        key = iss.lower()
+        why = None
+        manual = [d for d in jobs if d.get("linear") == iss and manual_job(d)]
+        if manual:
+            # Never resumed nor started by the loop, whatever its phase.
+            res["taken"][iss] = f"factory job {manual[-1]['id']}: {manual_only(job_repo(manual[-1]))}"
+            continue
+        # A job init abandoned on its own failure never took the issue: the
+        # next pass may init it again. Nor did a job abandoned for a narrow
+        # rebuild (`F set <job> phase=abandoned rebuild=yes`, GOO-856): the
+        # owner chose a fresh job from base.
+        mine = [d for d in jobs if d.get("linear") == iss and d.get("abandoned_by") != "init"
+                and not rebuilt(d)]
+        if mine:
+            # The unfinished job speaks for the issue; an abandoned duplicate
+            # (see init) never hides it.
+            last = next((d for d in reversed(mine) if d.get("phase") not in DONE), mine[-1])
+            kind = escalation_kind(last) if last.get("phase") == "escalated" else None
+            if kind in ("POLICY", "DEFECT"):
+                # Offered only where `reopen` will take it: on its home Mac and
+                # not on hold. Otherwise listed apart, for the loop to skip.
+                if last.get("hold"):
+                    res["held"][iss] = f"{last['id']} is on hold: {last['hold']}"
+                elif last.get("home") not in (None, host()):
+                    res["elsewhere"][iss] = (f"{last['id']} escalated on {last.get('home')}: "
+                                             "resume it there")
+                else:
+                    try:
+                        flagged = ESCALATED_LABEL in STORE.issue_labels(iss)
+                    except StoreError as e:
+                        store_fail(e)
+                    if flagged:
+                        res["taken"][iss] = (f"factory job {last['id']} is escalated ({kind}) and "
+                                             f"waits on the owner: {ESCALATED_LABEL} is on {iss}")
+                    else:
+                        res["resume"][iss] = last["id"]
+                continue
+            why = f"factory job {last['id']} is {last.get('phase')}" + (
+                f" ({kind or 'unclassified'}; the human does it)"
+                if last.get("phase") == "escalated" else "")
+        elif re.search(rf"\b{re.escape(key)}\b", branches):
+            why = "branch exists"
+        elif re.search(rf"\b{re.escape(key)}\b", worktrees):
+            why = "worktree exists"
+        else:
+            prs = prs_naming(iss)
+            if prs is None:
+                why = "gh failed; treat as taken"
+            else:
+                # A rebuilt job's own PR does not hold the issue; any other does.
+                prs = [n for n in prs if n not in rebuilt_prs.get(iss, ())]
+                if prs:
+                    why = f"PR #{prs[0]} exists"
+        if why:
+            res["taken"][iss] = why
+        else:
+            res["free"].append(iss)
+    for iss, name in manual_project_issues(res["free"]).items():
+        res["free"].remove(iss)
+        res["taken"][iss] = f"{iss} is in the Linear project of {manual_only(name)}"
+    print(json.dumps(with_next(res, "continue" if res["free"] or res["resume"] else "none")))
+
+
+def prs_naming(iss: str) -> list[int] | None:
+    """PRs whose branch, title or body names the issue. GitHub splits a bare
+    GOO-452 into GOO and 452, so search the quoted phrase and check each hit.
+    None when gh fails."""
+    res = gh("pr", "list", "--repo", CTX.GH_REPO, "--state", "all", "--search", f'"{iss}"',
+             "--json", "number,title,body,headRefName", "--limit", "50")
+    if res.returncode != 0:
+        return None
+    word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])", re.I)
+    return [p["number"] for p in json.loads(res.stdout or "[]")
+            if word.search(" ".join(str(p.get(k) or "") for k in ("title", "body", "headRefName")))]
+
+
+# statusline-tap writes usage/<session_id>.json per session (and usage.json,
+# the last writer's, for older readers). The budget reads only its own
+# session's file: another session's reading (a different or stale account
+# view) once paused the factory for hours.
+USAGE_DIR = "usage"  # under FACTORY
+# Start a new job only below these usage levels, leaving headroom for the
+# user's own parallel sessions. Owner asked to pace by Claude limits 2026-11-24.
+# FACTORY_BUDGET_LIMITS ("seven_day=97" or "five_hour=90,seven_day=97") is an
+# owner pacing knob for ONE session (a tester running backtests, say): it
+# moves the named windows' limits in that session's environment only. The
+# factory loops and skills never set it; they always run on these defaults.
+LIMITS = {"five_hour": 75, "seven_day": 85}
+BUDGET_LIMITS_ENV = "FACTORY_BUDGET_LIMITS"
+USAGE_MAX_AGE = 1800  # seconds; older data means no session refreshed it
+USAGE_TRUST = 6 * 3600  # an older reading is ignored: GO
+
+
+def cmd_budget() -> None:
+    """Exit 0: GO. Exit 1: WAIT, with the epoch second to wake at."""
+    st = budget_state()
+    print(json.dumps(st))
+    if not st["go"]:
+        sys.exit(1)
+
+
+def budget_limits() -> tuple[dict, dict]:
+    """The limits this session runs on, and the fields they add to the
+    budget JSON. Unset (or empty) FACTORY_BUDGET_LIMITS: LIMITS, no fields.
+    A valid value ("window=int" items, comma-separated; each window of
+    LIMITS at most once; 1..100) moves those windows only: `limits` and
+    `limits_source: env`. Anything else fails closed: LIMITS for every
+    window, and `limits_error` says why."""
+    raw = os.environ.get(BUDGET_LIMITS_ENV)
+    if not raw:
+        return dict(LIMITS), {}
+
+    def bad(why: str) -> tuple[dict, dict]:
+        return dict(LIMITS), {"limits_error": f"{BUDGET_LIMITS_ENV}: {why}"[:200]}
+
+    caps = dict(LIMITS)
+    seen = set()
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            return bad("empty item")
+        win, eq, val = item.partition("=")
+        win, val = win.strip(), val.strip()
+        if not eq:
+            return bad(f"{item!r} is not window=int")
+        if win not in LIMITS:
+            return bad(f"unknown window {win!r} (known: {', '.join(LIMITS)})")
+        if win in seen:
+            return bad(f"{win} given twice")
+        if not re.fullmatch(r"[0-9]{1,3}", val) or not 1 <= int(val) <= 100:
+            return bad(f"{win} limit {val!r} is not an integer 1..100")
+        seen.add(win)
+        caps[win] = int(val)
+    return caps, {"limits": dict(caps), "limits_source": "env"}
+
+
+def budget_state() -> dict:
+    """The budget answer as a dict: {"go": bool, "why", ...}. Reads only
+    this session's own status-line reading; without a usable one (none, not
+    JSON, older than 6 h, or a full window with no reset time) it is GO, and
+    `reading` says why. The limits are LIMITS, or this session's
+    FACTORY_BUDGET_LIMITS (budget_limits), whose fields every answer carries."""
+    caps, extra = budget_limits()
+    st = _budget_state(caps)
+    st.update(extra)
+    return st
+
+
+def _budget_state(caps: dict) -> dict:
+    t = now()
+    sid = usage_session_id()
+    f = FACTORY / USAGE_DIR / f"{sid}.json" if re.fullmatch(r"[A-Za-z0-9_-]+", sid) else None
+    if f is None or not f.exists():
+        why = "no session id" if f is None else "no reading from this session's status line yet"
+        return {"go": True, "why": "no usage data; starting", "reading": why}
+    try:
+        data = json.loads(f.read_text())
+        seen = int(data.get("seen_at") or 0)
+        limits = data.get("rate_limits") or {}
+        if not isinstance(limits, dict):
+            raise ValueError("rate_limits is not an object")
+        wins = {}
+        for win in LIMITS:
+            w = limits.get(win) or {}
+            pct = w.get("used_percentage")
+            wins[win] = (None if pct is None else float(pct), int(w.get("resets_at") or 0))
+    except (ValueError, OSError, AttributeError, TypeError) as e:
+        return {"go": True, "why": "usage data unreadable; starting",
+                          "reading": f"unparsable: {e}"[:200]}
+    if t - seen > USAGE_TRUST:
+        return {"go": True, "why": "usage data too old; starting",
+                          "reading": f"older than {USAGE_TRUST // 3600} h"}
+    stale = t - seen > USAGE_MAX_AGE
+    wait_until, why, unknown = 0, [], []
+    for win, cap in caps.items():
+        pct, reset = wins[win]
+        if pct is None or (reset and reset <= t):
+            continue  # window absent or already reset
+        if pct >= cap:
+            if not reset:
+                unknown.append(f"{win} {pct:.0f}% >= {cap}% but no resets_at")
+                continue  # no time to wake at: never a pause without end
+            why.append(f"{win} {pct:.0f}% >= {cap}%")
+            wait_until = max(wait_until, reset)
+    if why:
+        return {"go": False, "why": "; ".join(why), "wake_at": wait_until,
+                "stale": stale, "reading": "own"}
+    return {"go": True, "why": "under limits" + (" (data stale)" if stale else ""),
+            "usage": limits,
+            "reading": "; ".join(unknown) if unknown else "own"}
+
+
+def list_row(d: dict, stale: str | None) -> dict:
+    """One job of `F list`: the values both forms print. lease is None for a
+    job that is not active, and for every job when the list is stale."""
+    return {"id": d["id"], "phase": d["phase"], "round": d.get("round"), "pr": d.get("pr") or None,
+            "home": d.get("home") or None,
+            "lease": lease_state(d) if d.get("phase") in ACTIVE and not stale else None}
+
+
+def cmd_list(as_json: bool = False) -> None:
+    """One line per job. `as_json` (`list --json`, GOO-886): the same jobs
+    as one JSON object, the stable shape the usage text documents, so a
+    tool (the factory UI) reads fields instead of parsing the lines."""
+    try:
+        shared, stale = STORE.list(), None
+        write_targets(shared)  # keep gh-guard's list of factory PRs fresh
+        jobs = sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
+    except StoreError as e:
+        jobs, stale = cached_jobs(), str(e)
+    rows = [list_row(d, stale) for d in jobs]
+    if as_json:
+        print(json.dumps({"offline": stale, "jobs": rows}))
+    else:
+        if stale:
+            print(f"STALE (offline: {stale}); showing this Mac's cache")
+        for r in rows:
+            print(f"{r['id']:52} {r['phase']:10} round={r['round']} pr={r['pr'] or '-'}"
+                  f" home={r['home'] or '-'} lease={r['lease'] or '-'}")
+    if stale:
+        sys.exit(4)
+
+
+def cmd_constants() -> None:
+    """GOO-886: the constants other tools read instead of copying them (the
+    factory UI's budget view and its port check). Prints module values only:
+    no job, file, Linear or network access, so it is a read-only command."""
+    print(json.dumps({
+        "budget_limits": dict(LIMITS),
+        "usage_max_age_s": USAGE_MAX_AGE,
+        "usage_trust_s": USAGE_TRUST,
+        "job_ports": [PORT_LO, PORT_HI],
+        "verify_ports": [VERIFY_PORT_LO, VERIFY_PORT_HI],
+        "verify_deny_ports": sorted(set(VERIFY_DENY_PORTS)),
+    }))
+
+
+def cmd_show(job: str) -> None:
+    try:
+        shared = STORE.get(job)
+    except StoreError as e:
+        loc = read_local(job)
+        if not loc.get("cache"):
+            store_fail(e)
+        age = now() - int(loc.get("cache_at") or 0)
+        print(f"STALE (offline: {e}; cache read {age}s ago)", file=sys.stderr)
+        d = merge(loc["cache"], loc)
+        print(json.dumps({**d, "here": d.get("home") == host()}, indent=2))
+        sys.exit(4)
+    if shared is None:
+        die(f"no job {job!r} in Linear")
+    d = merge(shared, read_local(job))
+    write_local(d)
+    # here: the job's home is this Mac, where reopen, push and rework run.
+    # pr_review_doc_matches: the Linear pr-review document holds the findings
+    # for the recorded CHANGES head (None without a recorded CHANGES).
+    ch = d.get("pr_review_changes")
+    doc_head = ((d.get("docs") or {}).get("pr-review") or {}).get("head")
+    if d.get("checkpoint"):
+        d["checkpoint_current"] = checkpoint_current(d)
+    print(json.dumps({**d, "here": d.get("home") == host(),
+                      "pr_review_doc_matches": (doc_head == ch) if ch else None}, indent=2))
+
+
+def ensure_worktree(d: dict) -> None:
+    """Give a job a worktree on this Mac. An existing local job branch is
+    attached as it is, never moved: it may hold commits that exist nowhere
+    else (sync_worktree reconciles it with the PR branch). It only
+    fast-forwards to the pushed branch when every local commit is on it.
+    Without a local branch: from the pushed branch, or off base_sha.
+    An existing folder is reused only when it is a worktree of its own (its
+    top level is that folder) on the job branch, and it fast-forwards the
+    same way: git run inside a plain folder acts on the primary checkout."""
+    recorded = Path(d.get("worktree") or "/nonexistent")
+    wt = recorded if recorded.is_dir() else CTX.WORKTREES / f"factory-{d['id']}"
+    br = d["branch"]
+    if wt.is_dir():  # recorded, or a rerun after a refusal finds it made already
+        top = git("rev-parse", "--show-toplevel", cwd=wt, check=False)
+        if not top or Path(top).resolve() != wt.resolve():
+            die(f"{wt} exists but is not a git worktree of its own (git sees "
+                f"{top or 'no repository'}); settle it by hand", 1)
+        cur = git("branch", "--show-current", cwd=wt, check=False)
+        if cur != br:
+            die(f"worktree {wt} is on {cur or 'a detached HEAD'}, not {br}; settle it by hand", 1)
+        remote = remote_head(d)
+        local = git("rev-parse", "HEAD", cwd=wt)
+        if remote and local != remote:
+            git("fetch", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}", "--quiet",
+                net=True)
+            if is_ancestor(local, remote, wt) and not git("status", "--porcelain", cwd=wt):
+                git("merge", "--ff-only", "--quiet", f"origin/{br}", cwd=wt)
+        if wt == recorded:
+            return
+    else:
+        remote = remote_head(d)
+        CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
+        if remote:
+            git("fetch", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}", "--quiet",
+                net=True)
+        else:
+            git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
+        local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{br}", check=False)
+        # A worktree folder deleted by hand stays registered, and `worktree
+        # add` then refuses its path and its branch. Pruned in the repo
+        # (cwd REPO), never in a job folder.
+        git("worktree", "prune", cwd=CTX.REPO, check=False)
+        if local:
+            git("worktree", "add", "--quiet", str(wt), br)
+            if remote and local != remote and is_ancestor(local, remote, wt):
+                git("merge", "--ff-only", "--quiet", f"origin/{br}", cwd=wt)
+        elif remote:
+            git("worktree", "add", "--quiet", "-b", br, str(wt), f"origin/{br}")
+        else:
+            git("worktree", "add", "--quiet", "-b", br, str(wt), d["base_sha"])
+        git("branch", "--unset-upstream", br, check=False)
+    d["worktree"] = str(wt)
+    d["port"] = allocate_port(d["id"])
+
+
+def cmd_adopt(job: str) -> None:
+    """Move an active job to this Mac. Only the owner, from their own
+    terminal; only when its lease lapsed or is free, and its pushed branch is
+    all there is: nothing unpushed is ever lost."""
+    if not is_owner():
+        die("only the owner moves a job between Macs, from their own terminal; drive it on "
+            "its home Mac", 1)
+    d = load(job)
+    if d.get("draft_intent"):
+        die("draft publication is unresolved; reconcile it on the job's home Mac before moving it", 5)
+    if d.get("phase") not in ACTIVE:
+        die(f"job is {d.get('phase')}; only active jobs live on one Mac", 1)
+    if d.get("home") == host():
+        die("the job already lives on this Mac", 1)
+    lease = d.get("lease") or {}
+    if lease.get("session") and time.time() < float(lease.get("expires") or 0):
+        die(f"job {job} is leased on {lease.get('host')} until "
+            f"{dt.datetime.fromtimestamp(float(lease['expires'])).isoformat(timespec='minutes')}", 3)
+    remote = remote_head(d)
+    if d.get("phase") != "spec":
+        if not remote or not d.get("pushed_head"):
+            die("the branch was never pushed; its commits exist only on "
+                f"{d.get('home')}. Push from there first.", 1)
+        if remote != d["pushed_head"]:
+            die(f"remote head {remote[:9]} != pushed_head {d['pushed_head'][:9]}; "
+                "settle that on the other Mac first", 1)
+    # A job branch left on this Mac from an earlier stay is attached as it is:
+    # it must hold nothing that GitHub lacks.
+    local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{d['branch']}", check=False)
+    if local and remote and local != remote:
+        git("fetch", "origin", f"+refs/heads/{d['branch']}:refs/remotes/origin/{d['branch']}",
+            "--quiet", net=True)
+        if not is_ancestor(local, remote, CTX.REPO):
+            die(f"this Mac's branch {d['branch']} holds commits that are not on GitHub "
+                f"({local[:9]}); settle it by hand before adopting", 1)
+    old = d.get("home")
+    d["worktree"] = None
+    d["lease"], d["home"] = None, host()
+    ensure_worktree(d)
+    take_lease(d)
+    save(d)
+    print(json.dumps({"id": job, "home": host(), "from": old, "worktree": d["worktree"],
+                      "port": d.get("port")}))
+
+
+def cmd_migrate(argv: list[str]) -> None:
+    """Copy pre-Linear job.json files into Linear, once, from the Mac that
+    built them. Jobs already in Linear are left alone."""
+    dry, skip_done = "--dry-run" in argv, "--skip-done" in argv
+    for jf in sorted(JOBS.glob("*/job.json")):
+        try:
+            old = json.loads(jf.read_text())
+            if not isinstance(old, dict) or ("cache" not in old and not isinstance(old.get("id"), str)):
+                raise ValueError("no job id")
+        except (OSError, ValueError) as e:  # GOO-868: was a crash (exit 6)
+            die(f"{jf.parent.name}/job.json is not a job file ({e}); fix or move it, "
+                "then run migrate again (jobs done so far are skipped)")
+        if "cache" in old:
+            continue  # already a cache file
+        jid = old["id"]
+        if skip_done and old.get("phase") in DONE:
+            print(f"skip {jid}: {old.get('phase')}"); continue
+        if not old.get("linear"):
+            print(f"skip {jid}: no Linear issue"); continue
+        try:
+            if STORE.get(jid) is not None:
+                print(f"skip {jid}: already in Linear"); continue
+        except StoreError as e:
+            store_fail(e)
+        print(f"{'would migrate' if dry else 'migrate'} {jid} -> {old['linear']}")
+        if dry:
+            continue
+        backup = jf.with_name("job.pre-linear.json")
+        if not backup.exists():
+            backup.write_text(json.dumps(old, indent=2) + "\n")
+        old.setdefault("home", host())
+        old["rev"] = 0
+        lease = old.get("lease") or {}
+        if lease.get("session"):
+            lease.setdefault("host", host())
+            lease.setdefault("expires", float(lease.get("beat") or 0) + LEASE_STALE)
+        save(old)

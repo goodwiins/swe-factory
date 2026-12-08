@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "ff56d40e558d21c1e051edc06d2d490f6065c2b71ad2cddb8f59556fcdf8ec3a",
+      "sha256": "618bcf46c1d07e98a2bc2d2ea232cfb330bb3fa588540891faac33a906bec54b",
       "mode": 493
     },
     {
@@ -178,13 +178,19 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "09e3a269064db76bb5f763de622999da6a1dec156efd55c3c146233df03c94e4",
+      "sha256": "4e041109f2d866c680b7fd5a91fc0b733d960239658bedbc54a1d3cc2dbae65c",
       "mode": 420
     },
     {
       "src": "payload/factory/lib/helper/ci.py",
       "dst": ".claude/factory/lib/helper/ci.py",
       "sha256": "00c74238ad20a60ddb7d004bcdd41b0c45625b2e5af8a2455a3c2979924538b3",
+      "mode": 420
+    },
+    {
+      "src": "payload/factory/lib/helper/jobs.py",
+      "dst": ".claude/factory/lib/helper/jobs.py",
+      "sha256": "ca051a53e25a5de92de3baac8d49df3200f6db0ec6635107cef5716668b537dd",
       "mode": 420
     },
     {
