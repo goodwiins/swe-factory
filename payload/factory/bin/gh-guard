@@ -126,7 +126,8 @@ API shape.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
 GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
-deadline, counted from the hook's start (START): the checks run in a child
+deadline, counted from the hook's start (START): the checks (GOO-880's gate
+check first, then the guard's own) run in a child
 process, which denies any call it has not decided at DEADLINE (7 s); at
 DEADLINE + GRACE (8 s) the hook kills the child, whatever it is doing, and
 denies with exit 2. A command over MAX_COMMAND with such a shape is denied
@@ -139,6 +140,7 @@ from __future__ import annotations
 import codecs
 import fnmatch
 import glob as _glob
+import io
 import json
 import os
 import pwd
@@ -4674,7 +4676,10 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
 # guard could not decide. At DEADLINE + GRACE the hook kills the child,
 # whatever it is doing, and denies with exit 2; 2 s are left of the 10 for
 # the interpreter's start and the exit. A command longer than MAX_COMMAND
-# with a risky shape (risky()) is denied without reading it.
+# with a risky shape (risky()) is denied without reading it. PR #58 review:
+# GOO-880's gate check (lib/gate_integrity.py) runs first in the same child,
+# under the same deadline (hook_checks()); its own share of it is at most
+# its DEADLINE.
 DEADLINE = 7.0
 GRACE = 1.0
 MAX_COMMAND = 256 * 1024
@@ -4776,7 +4781,55 @@ def checks() -> str:
     }})
 
 
-def child_checks(w: int) -> None:
+GATE_LIB = Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py"
+GATE_NAMED = re.compile(r"gate.private|record.key|\.claude/factory/(?:bin|lib)")
+
+
+def load_gate():
+    """GOO-880: lib/gate_integrity.py, or None when it cannot be loaded."""
+    try:
+        import importlib.util as iu
+        spec = iu.spec_from_file_location("gate_integrity", GATE_LIB)
+        gate = iu.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        return gate
+    except Exception as e:
+        log(f"gate_integrity: {e!r}")
+        return None
+
+
+def hook_checks(gated: bool = False) -> str:
+    """The hook's output: with gated, GOO-880's gate check first (the gate
+    files against the plugin's lock, the one-call rules, the key reads),
+    then checks() on the same input; PR #58 review: both in the one child,
+    under the one deadline (the gate's alarm is at most what time_left()
+    gives). Without the lib nothing can be checked, so a call that runs or
+    names a gate is refused."""
+    if not gated:
+        return checks()
+    out = io.StringIO()
+    real, sys.stdout = sys.stdout, out
+    try:
+        gate = load_gate()
+        if gate is not None:
+            gate.guard(lambda: print(checks(), end="") or 0, "gh-guard", time_left)
+        else:
+            raw = sys.stdin.read()
+            if HELPER.search(raw) or GATE_NAMED.search(raw):
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py "
+                    "cannot be loaded, so the gate files cannot be checked (GOO-880). Start a "
+                    "new session to restore it."}}))
+            else:
+                sys.stdin = io.StringIO(raw)
+                print(checks(), end="")
+    finally:
+        sys.stdout = real
+    return out.getvalue().strip()
+
+
+def child_checks(w: int, gated: bool = False) -> None:
     """In the child: run the checks, write the output to w, exit 0. Its own
     process group, so a kill also ends the gh and git it started."""
     code = 1
@@ -4785,7 +4838,7 @@ def child_checks(w: int) -> None:
             os.setpgid(0, 0)
         except OSError:
             pass
-        data = checks().encode()
+        data = hook_checks(gated).encode()
         while data:
             data = data[os.write(w, data):]
         code = 0
@@ -4817,22 +4870,23 @@ def wait_child(r: int, pid: int) -> str | None:
     return b"".join(chunks).decode() if done and status == 0 else None
 
 
-def main() -> int:
+def main(gated: bool = False) -> int:
     """GOO-872: the checks run in a child process; this one waits for its
     verdict until START + DEADLINE + GRACE. A child that has not finished
-    cleanly by then is killed, and the call is denied with exit 2."""
+    cleanly by then is killed, and the call is denied with exit 2. gated:
+    the hook's run, with GOO-880's gate check first (hook_checks())."""
     global START
     if __name__ != "__main__":  # imported by a test: the call starts now
         START = time.monotonic()
     try:
         r, w = os.pipe()
         pid = os.fork()
-    except (AttributeError, OSError):  # no child: the alarm alone
-        out = checks()
+    except (AttributeError, OSError):  # no child: the alarms alone
+        out = hook_checks(gated)
     else:
         if pid == 0:
             os.close(r)
-            child_checks(w)
+            child_checks(w, gated)
         os.close(w)
         try:
             out = wait_child(r, pid)
@@ -4854,29 +4908,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # GOO-880: lib/gate_integrity.py reads the call first (the gate files
-    # against the plugin's lock, the one-call rules, the key reads), then
-    # runs main() on the same input. Without the lib nothing can be checked,
-    # so a call that runs or names a gate is refused.
-    _gate = None
-    try:
-        import importlib.util as _iu
-        _spec = _iu.spec_from_file_location(
-            "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
-        _gate = _iu.module_from_spec(_spec)
-        _spec.loader.exec_module(_gate)
-    except Exception as _e:
-        _gate = None
-        log(f"gate_integrity: {_e!r}")
-    if _gate is not None:
-        sys.exit(_gate.guard(main, "gh-guard"))
-    _raw = sys.stdin.read()
-    if HELPER.search(_raw) or re.search(r"gate.private|record.key|\.claude/factory/(?:bin|lib)", _raw):
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py cannot be "
-            "loaded, so the gate files cannot be checked (GOO-880). Start a new session to restore it."}}))
-        sys.exit(0)
-    import io
-    sys.stdin = io.StringIO(_raw)
-    sys.exit(main())
+    # GOO-880: lib/gate_integrity.py reads the call first, then the guard's
+    # own checks run on the same input; PR #58 review: both in the child,
+    # under the one deadline from START.
+    sys.exit(main(gated=True))

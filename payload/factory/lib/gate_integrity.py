@@ -85,7 +85,9 @@ MAX_SIBLINGS = 32
 # guard() decides within this, under its own timer, which it clears before
 # the guard's main() runs. main() keeps its own limits after it
 # (LOOKUP_BUDGET, 7 s of gh lookups; LOOKUP_SECONDS, 3 s; 5 s git timeouts);
-# the hook's timeout is 10 s.
+# the hook's timeout is 10 s. PR #58 review: gh-guard runs guard() in its
+# checking child with its time_left(), so the timer is at most what is left
+# of gh-guard's one deadline, which also kills the child at its end.
 DEADLINE = 1.0
 SHA = re.compile(r"[0-9a-f]{64}")
 # A Bash call that may run the helper or a gate script: a script in the
@@ -833,17 +835,18 @@ def one_call_reason(segs: list[Seg], gates: bool = True) -> str | None:
     return None
 
 
-def guard(run, name: str = "gh-guard") -> int:
+def guard(run, name: str = "gh-guard", time_left=None) -> int:
     """The entry of gh-guard: refuse the call when it reads a key, breaks a
     one-call rule, or may run a gate while the gate files differ from the
     lock; else hand the same input to the guard's own main(). An error or
     the deadline refuses a call that runs or names a gate, and hands the
-    rest to main()."""
+    rest to main(). time_left: the seconds left of the caller's deadline;
+    the timer is the smaller of it and DEADLINE."""
     raw = sys.stdin.read()
     why, old = None, None
     try:
         try:
-            old = _arm()
+            old = _arm(DEADLINE if time_left is None else min(DEADLINE, time_left()))
             why = _decide(raw)
         finally:
             _disarm(old)
@@ -895,12 +898,12 @@ def _alarm(signum, frame):
     raise _Late(f"no verdict after {DEADLINE} s")
 
 
-def _arm():
+def _arm(seconds: float = DEADLINE):
     try:
         old = signal.signal(signal.SIGALRM, _alarm)
     except (ValueError, AttributeError, OSError):
         return None
-    signal.setitimer(signal.ITIMER_REAL, DEADLINE)
+    signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
     return old
 
 

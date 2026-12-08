@@ -1115,6 +1115,77 @@ def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):
     assert "could not check" in capsys.readouterr().err
 
 
+def slowed_gate(monkeypatch, reason):
+    """The plugin's gate check (lib/gate_integrity.py) with bash_reason
+    replaced, for main(gated=True), as the hook runs it."""
+    gate = G.load_gate()
+    assert gate is not None, G.GATE_LIB
+    monkeypatch.setattr(gate, "bash_reason", reason)
+    monkeypatch.setattr(G, "load_gate", lambda: gate)
+    return gate
+
+
+def test_slow_gate_and_slow_checks_share_one_deadline(g, monkeypatch, capsys):
+    """PR #58 review: GOO-880's gate check ran before main() under its own
+    1 s alarm, outside the child, so the two checks had two budgets and a
+    gate check stuck in C held the hook. Both now run in the child, under
+    one deadline from the hook's start: a slow gate check leaves the guard's
+    own checks only what is left of it, and the call is denied in time."""
+    monkeypatch.setattr(G, "DEADLINE", 1.0)
+    monkeypatch.setattr(G, "GRACE", 0.5)
+    slowed_gate(monkeypatch, lambda cmd: time.sleep(0.6))
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(5))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {
+        "command": "git push origin fix/x"}})))
+    start = time.monotonic()
+    assert G.main(gated=True) == 0
+    took = time.monotonic() - start
+    d = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and "could not check within 1 s" in \
+        d["permissionDecisionReason"]
+    assert 0.9 < took < 1.4, took  # 0.6 s of gate, then what was left of the 1 s
+
+
+@pytest.mark.parametrize("hold", [hold_in_c, hold_past_alarm])
+def test_gate_and_checks_held_past_their_alarms_denied(g, monkeypatch, capsys, hold):
+    """A gate check and a guard check that both run past their alarms (in C,
+    or with the alarm ignored): the hook kills the child at DEADLINE + GRACE
+    and denies with exit 2."""
+    monkeypatch.setattr(G, "DEADLINE", 0.3)
+    monkeypatch.setattr(G, "GRACE", 0.3)
+    slowed_gate(monkeypatch, lambda cmd: hold() or time.sleep(0.2))
+    monkeypatch.setattr(G, "verdict", hold)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    start = time.monotonic()
+    assert G.main(gated=True) == 2
+    assert time.monotonic() - start < 2.0
+    out = capsys.readouterr()
+    assert out.out == "" and "could not check within 0.6 s" in out.err
+
+
+def test_gate_check_out_of_time_still_fails_closed(g, monkeypatch, capsys):
+    """A gate check that runs out of the shared deadline refuses a call that
+    runs or names a gate, as under its own alarm, and the guard's checks do
+    not run; another call goes on to them and is denied there."""
+    monkeypatch.setattr(G, "DEADLINE", 0.4)
+    monkeypatch.setattr(G, "GRACE", 0.5)
+    slowed_gate(monkeypatch, lambda cmd: time.sleep(5))
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(5))
+    for cmd, says in (("~/.claude/factory/bin/factory push J1", "did not finish in time"),
+                      ("git push origin fix/x", "could not check within 0.4 s")):
+        monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": cmd}})))
+        start = time.monotonic()
+        assert G.main(gated=True) == 0, cmd
+        assert time.monotonic() - start < 0.8, cmd
+        d = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+        assert d["permissionDecision"] == "deny" and says in d["permissionDecisionReason"], d
+
+
+def test_gate_and_checks_allow_a_plain_call(g, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    assert G.main(gated=True) == 0 and capsys.readouterr().out == ""
+
+
 def test_time_left_counts_from_the_hook_start(monkeypatch):
     """One deadline for the hook, counted from START: a check run before
     main() (or anywhere in it) reads what is left with time_left()."""
