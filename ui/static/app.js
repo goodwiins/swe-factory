@@ -473,6 +473,141 @@
     );
   }
 
+  // ------------------------------------------------------------- board --
+
+  // Board columns follow the factory's phases (ACTIVE, PARKED, DONE in the
+  // helper). A phase the helper adds later lands in "Other".
+  const COLUMNS = [
+    ["spec", "Spec", ["spec"]],
+    ["build", "Build", ["build"]],
+    ["review", "Review", ["review", "approve"]],
+    ["pr", "PR open", ["pushed", "pr-open"]],
+    ["needs", "Needs you", ["escalated", "blocked"]],
+    ["merged", "Merged", ["merged"]],
+    ["closed", "Closed", ["closed", "abandoned"]],
+  ];
+  // Folded by default, like the finished group in the list.
+  const FOLDED_COLUMNS = ["merged", "closed"];
+
+  function columnOf(r) {
+    const c = COLUMNS.find(([, , phases]) => phases.includes(r.phase));
+    return c ? c[0] : "other";
+  }
+
+  function jobCard(r, isLive, multiRepo) {
+    const onDisk = !(r.group === "live-only" && !r.on_disk);
+    const title = r.title || (r.group === "live-only" ? "not on this Mac" : r.id);
+    const meta = [multiRepo ? r.repo || "repo unknown" : null, r.linear ? String(r.linear) : null, r.home, r.age_s !== null && r.age_s !== undefined ? fmtAge(r.age_s) : null]
+      .filter(Boolean)
+      .join(" · ");
+    const sessions = (r.sessions || []).filter((s) => typeof s.url === "string" && s.url.startsWith("https://"));
+    return h(
+      "article",
+      { class: "card" + (r.hold || r.phase === "escalated" ? " card-alert" : "") + (onDisk ? " card-linked" : ""), "aria-label": title },
+      // The whole card opens the job; the links inside sit above this one.
+      onDisk ? h("a", { class: "card-link", href: "#/jobs/" + r.id, "aria-label": "Open " + title }) : null,
+      h("div", { class: "card-meta" }, meta || "\u00a0"),
+      h("div", { class: "card-title", title: title }, title),
+      h("div", { class: "card-id mono" }, r.id),
+      r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+      h(
+        "div",
+        { class: "card-chips" },
+        badge(r.phase),
+        r.round ? h("span", { class: "badge v-muted" }, "round " + dash(r.round) + "/" + dash(r.max_rounds)) : null,
+        r.phase === "escalated" && r.kind ? h("span", { class: "badge v-escalated" }, r.kind) : null,
+        isLive && r.live === false ? h("span", { class: "badge v-muted" }, "cache only") : null,
+        sessions.slice(0, 2).map((s) => h("span", { class: "chip-link" }, extLink(s.url, "Session " + s.short))),
+      ),
+      h(
+        "div",
+        { class: "card-foot" },
+        r.pr ? h("span", { class: "card-pr" }, extLink(r.pr_url, "PR #" + r.pr), ciBadge(r)) : h("span", { class: "v-muted" }, "no PR"),
+        r.linear ? linearLink(r) : null,
+      ),
+    );
+  }
+
+  // SVG needs its own namespace; h() makes HTML elements only.
+  function svg(tag, attrs, ...kids) {
+    const e = root.document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, String(v));
+    for (const kid of kids) e.appendChild(kid);
+    return e;
+  }
+
+  // A column's share of the board's cards, as a ring and its count.
+  function countRing(count, total, label) {
+    const c = 2 * Math.PI * 5;
+    const ratio = total ? Math.min(count / total, 1) : 0;
+    return h(
+      "span",
+      { class: "ring", title: count + " of " + total + " jobs on the board", "aria-label": count + " of " + total + " jobs in " + label },
+      svg(
+        "svg",
+        { viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": "true" },
+        svg("circle", { cx: 7, cy: 7, r: 5, class: "ring-track" }),
+        svg("circle", { cx: 7, cy: 7, r: 5, class: "ring-fill", "stroke-dasharray": c, "stroke-dashoffset": c * (1 - ratio) }),
+      ),
+      h("span", { "aria-hidden": "true" }, String(count)),
+    );
+  }
+
+  function jobsBoard(rows, isLive, multiRepo, ui, actions) {
+    const cols = {};
+    for (const [k] of COLUMNS) cols[k] = [];
+    cols.other = [];
+    for (const r of rows) cols[columnOf(r)].push(r);
+    const defs = COLUMNS.concat(cols.other.length ? [["other", "Other", []]] : []);
+    // A column's fold is the user's last click on it, else its default:
+    // open, or folded for Merged and Closed while a search is off and some
+    // other column has cards (a Done or finished-phase filter leaves none,
+    // and the board would show only strips). A search never refolds a
+    // column the user opened. Empty columns stay folded.
+    const foldState = ui.folds || {};
+    const othersHaveCards = defs.some(([k]) => !FOLDED_COLUMNS.includes(k) && cols[k].length);
+    return h(
+      "div",
+      { class: "board", role: "list", "aria-label": "Jobs by phase" },
+      defs.map(([k, label]) => {
+        const list = cols[k];
+        const chosen = Object.hasOwn(foldState, k)
+          ? foldState[k]
+          : FOLDED_COLUMNS.includes(k) && !ui.query && othersHaveCards;
+        const folded = !list.length || chosen;
+        const head = h(
+          "button",
+          {
+            type: "button",
+            class: "col-head",
+            "aria-expanded": folded ? "false" : "true",
+            title: folded ? "Show " + label : "Fold " + label,
+            disabled: !list.length,
+          },
+          folded ? h("span", { class: "count", "aria-hidden": "true" }, String(list.length)) : h("span", { class: "phase-dot", "aria-hidden": "true" }),
+          h("span", { class: "col-label" }, label),
+          folded ? null : countRing(list.length, rows.length, label),
+        );
+        if (actions.fold && list.length) head.addEventListener("click", () => actions.fold(k, !folded));
+        return h(
+          "section",
+          { class: "col" + (folded ? " col-folded" : ""), "data-phase": k, role: "listitem", "aria-label": folded && !list.length ? label + ", empty" : label },
+          head,
+          folded ? null : h("div", { class: "col-cards" }, list.map((r) => jobCard(r, isLive, multiRepo))),
+        );
+      }),
+    );
+  }
+
+  function layoutToggle(ui, actions) {
+    const btn = (key, label) => {
+      const b = h("button", { type: "button", class: "chip", "aria-pressed": ui.layout === key ? "true" : "false" }, label);
+      if (actions.layout) b.addEventListener("click", () => actions.layout(key));
+      return b;
+    };
+    return h("div", { class: "layout", role: "group", "aria-label": "Layout" }, btn("list", "List"), btn("board", "Board"));
+  }
+
   // A repo picker, only when the jobs span more than one repo.
   function repoPicker(ui, repoCounts, actions) {
     const keys = Object.keys(repoCounts).sort((a, b) => (a === UNKNOWN_REPO) - (b === UNKNOWN_REPO) || a.localeCompare(b));
@@ -539,6 +674,7 @@
     return h(
       "div",
       { class: "filters", role: "group", "aria-label": "Filter jobs" },
+      layoutToggle(ui, actions),
       repoCounts ? repoPicker(ui, repoCounts, actions) : null,
       phaseCounts ? phasePicker(ui, phaseCounts, actions) : null,
       chip("all", "All", total),
@@ -551,7 +687,7 @@
     const rows = data.rows || [];
     const isLive = data.source === "live";
     const actions = data.actions || {};
-    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, ...(data.ui || {}) };
+    const ui = { filter: "all", query: "", repo: "all", phase: "all", sort: DEFAULT_SORT, doneOpen: false, layout: "list", folds: {}, ...(data.ui || {}) };
     const all = listed(rows);
     const noCache = rows.filter((r) => r.group === "no-cache");
     const unreadable = rows.filter((r) => r.group === "unreadable");
@@ -603,6 +739,8 @@
         "No jobs match" + (ui.query ? " “" + ui.query + "”" : "") + (where.length ? " in " + where.join(", ") : "") + ". ",
         clear,
       );
+    } else if (ui.layout === "board") {
+      body = jobsBoard(visible, isLive, multiRepo, ui, actions);
     } else if (ui.filter !== "all") {
       body = jobsTable(visible, isLive, multiRepo, sort, actions);
     } else {
@@ -854,7 +992,7 @@
     return h(
       "section",
       null,
-      h("p", { class: "crumb" }, h("a", { href: "#/jobs" }, "← All jobs")),
+      h("p", { class: "crumb" }, h("a", { href: jobsHash(state.jobsUi.layout) }, "← All jobs")),
       h("h1", null, d.id),
       r.title ? h("p", { class: "title lead" }, r.title) : null,
       r.group === "unreadable" ? h("p", { class: "error" }, "job.json is unreadable") : null,
@@ -1121,12 +1259,18 @@
     ["health", "Health"],
     ["parallel", "Parallel"],
   ];
+  // The Jobs layout lives in the hash (#/jobs?layout=board), so a link or
+  // a reload keeps it. List is the default and adds nothing.
+  function jobsHash(layout) {
+    return layout === "board" ? "#/jobs?layout=board" : "#/jobs";
+  }
+
   const state = {
     route: null,
     job: null,
     seq: 0,
     jobs: null, // the last /api/jobs answer, redrawn on filter and search
-    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false },
+    jobsUi: { filter: "all", query: "", repo: "all", phase: "all", sort: { key: "id", dir: "desc" }, doneOpen: false, layout: "list", folds: {} },
     fieldsOpen: false,
   };
 
@@ -1146,6 +1290,7 @@
   }
 
   function parseRoute(hash) {
+    if (hash === "#/jobs?layout=board") return { view: "jobs", layout: "board" };
     const m = /^#\/(jobs|verifier|budget|health|parallel)(?:\/([0-9a-z-]+))?$/.exec(hash || "");
     if (!m) return null;
     if (m[2] && m[1] !== "jobs") return null;
@@ -1198,7 +1343,9 @@
   function renderNav() {
     const current = state.route ? (state.route.view === "job" ? "jobs" : state.route.view) : "";
     root.document.getElementById("nav").replaceChildren(
-      ...NAV.map(([k, label]) => h("a", { href: "#/" + k, class: k === current ? "active" : null }, label)),
+      ...NAV.map(([k, label]) =>
+        h("a", { href: k === "jobs" ? jobsHash(state.jobsUi.layout) : "#/" + k, class: k === current ? "active" : null }, label),
+      ),
     );
   }
 
@@ -1239,12 +1386,29 @@
       doneOpen(open) {
         ui.doneOpen = open;
       },
+      layout(v) {
+        // hashchange redraws; onHash skips the reload for a layout change.
+        root.location.hash = jobsHash(v);
+      },
+      fold(k, folded) {
+        ui.folds = { ...ui.folds, [k]: folded };
+        drawJobs();
+      },
     };
   }
 
   function drawJobs() {
     if (!state.jobs || !state.route || state.route.view !== "jobs") return;
+    // A redraw (refresh, filter, fold) replaces the board; keep its scroll.
+    const doc = root.document;
+    const old = doc.querySelector ? doc.querySelector(".board") : null;
+    const scroll = old ? [old.scrollLeft, old.scrollTop] : null;
     mount(views.jobs({ ...state.jobs, ui: { ...state.jobsUi }, actions: jobsActions() }));
+    const board = scroll && doc.querySelector(".board");
+    if (board) {
+      board.scrollLeft = scroll[0];
+      board.scrollTop = scroll[1];
+    }
     setTitle(state.jobs);
   }
 
@@ -1374,6 +1538,17 @@
     }
     const moved = !state.route || state.route.view !== route.view || state.route.id !== route.id;
     state.route = route;
+    if (route.view === "jobs") {
+      const layout = route.layout || "list";
+      if (!moved && state.jobsUi.layout !== layout) {
+        // Only the layout changed: redraw what is loaded, no new read.
+        state.jobsUi.layout = layout;
+        renderNav();
+        drawJobs();
+        return;
+      }
+      state.jobsUi.layout = layout;
+    }
     renderNav();
     if (moved) {
       // Back on Jobs: show the last list at once while it reloads.

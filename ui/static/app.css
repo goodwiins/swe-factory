@@ -406,3 +406,237 @@ textarea.brief {
   border-radius: 4px;
   padding: 8px;
 }
+
+/* ---- jobs board ---- */
+
+.layout {
+  display: inline-flex;
+  gap: 4px;
+  margin-right: 12px;
+}
+
+main:has(.board) {
+  max-width: none;
+}
+
+/* The board scrolls both ways inside itself, so the column headers can
+   stay at its top while the cards scroll under them. */
+.board {
+  /* A grid row grows to the tallest column and every column fills it, so
+     each sticky header (folded strips too) stays pinned through the whole
+     vertical scroll. A flex row would stop at the board's visible height. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: stretch;
+  gap: 12px;
+  overflow: auto;
+  max-height: calc(100vh - 210px);
+  min-height: 320px;
+  padding: 0 0 16px;
+}
+
+.col {
+  --phase: var(--muted);
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: width 0.15s;
+}
+
+.col[data-phase="spec"] { --phase: var(--cyan); }
+.col[data-phase="build"] { --phase: var(--accent); }
+.col[data-phase="review"] { --phase: var(--inconclusive); }
+.col[data-phase="pr"] { --phase: var(--pass); }
+.col[data-phase="needs"] { --phase: var(--warn); }
+.col[data-phase="merged"] { --phase: var(--escalated); }
+.col[data-phase="closed"] { --phase: var(--changes); }
+
+.col-folded {
+  width: 56px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .col {
+    transition: none;
+  }
+}
+
+.col-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 4px 12px;
+  border: none;
+  border-radius: 0;
+  background: linear-gradient(var(--surface) 75%, transparent);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: left;
+}
+
+.col-head:disabled {
+  cursor: default;
+}
+
+.phase-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: 2px solid var(--phase);
+  border-radius: 50%;
+}
+
+.ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ring svg {
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke-width: 2;
+}
+
+.ring-track {
+  stroke: var(--border);
+}
+
+.ring-fill {
+  stroke: var(--phase);
+  stroke-linecap: round;
+}
+
+/* Folded: the count on top, the name read top to bottom under it. */
+.col-folded .col-head {
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.col-folded .col-head .count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.col-folded .col-label {
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+}
+
+.col-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 132px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  transition: background-color 0.1s;
+}
+
+.card-linked:hover {
+  background: var(--fill-hover);
+}
+
+.card-alert {
+  border-color: var(--warn);
+  background: var(--warn-surface);
+  box-shadow: 0 0 0 1px var(--warn);
+}
+
+/* The whole card is one link; links inside the card sit above it. */
+.card-link {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+}
+
+.card-link:focus-visible {
+  outline-offset: -2px;
+}
+
+.card a:not(.card-link) {
+  position: relative;
+  z-index: 1;
+}
+
+.card-meta,
+.card-id {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-id {
+  font-family: ui-monospace, Menlo, monospace;
+}
+
+.card-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.chip-link {
+  font-size: 12px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.chip-link a {
+  text-decoration: none;
+}
+
+.card-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
