@@ -118,7 +118,7 @@
     {
       "src": "payload/factory/bin/factory-edit-check",
       "dst": ".claude/factory/bin/factory-edit-check",
-      "sha256": "59b40eea637000768b1e01b917c5b06c23ff111b4d027660a79514d808ad2ddd",
+      "sha256": "7afdf55357092314491d8ef26fdceedf86474d36ad1ae2d67200ddb130625857",
       "mode": 493
     },
     {
@@ -1132,7 +1132,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "40810d0bbf42518bcd8a9a5aa0ad056d4a28ae7bdefed5585b708773ff989385",
+      "sha256": "7b6078babd90f836c9476cb55e423d619753795084ad2a4eeaec054aa1c7fc44",
       "mode": 420
     },
     {

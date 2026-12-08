@@ -2662,16 +2662,13 @@ print(json.dumps([{{"filePath": str(pathlib.Path("src/sample.ts").resolve()),
 
 
 def test_builder_sandbox_reads_both_homebrew_openssl_configs():
-    """GOO-609: node from Homebrew loads /opt/homebrew/etc/openssl@4/openssl.cnf
-    on newer installs; the builder sandbox allowed only openssl@3, so every
-    node run under it (related tests, eslint) stopped with an OpenSSL
-    configuration error. Both config folders are readable; the rest of
-    /opt/homebrew/etc stays closed."""
+    """Homebrew Node needs openssl@4/openssl.cnf at startup."""
     edit = load("factory_edit_openssl", EDIT)
     rules = edit.sandbox_profile("/tmp/fixture-tree", "/tmp/fixture-scratch", ()).splitlines()
     allow = next(r for r in rules if r.startswith("(allow file-read* "))
-    for d in ("/opt/homebrew/etc/openssl@3", "/opt/homebrew/etc/openssl@4"):
-        assert f'(subpath "{d}")' in allow, d
+    assert '(subpath "/opt/homebrew/etc/openssl@3")' in allow
+    assert '(literal "/opt/homebrew/etc/openssl@4/openssl.cnf")' in allow
+    assert '(subpath "/opt/homebrew/etc/openssl@4")' not in allow
     assert '(subpath "/opt/homebrew/etc")' not in allow
 
 
