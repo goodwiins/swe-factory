@@ -9,6 +9,7 @@ Run: ./run-tests.sh test_next.py -q
 """
 import ast
 import json
+import os
 import subprocess
 import sys
 import time
@@ -115,7 +116,8 @@ def test_the_helper_loads_with_docstrings_stripped():
     """`python -OO` leaves __doc__ None: the helper still loads and answers
     (exit 2 and fix_input here), never a TypeError at import (exit 1, which
     the skills read as "none")."""
-    res = subprocess.run([sys.executable, "-OO", str(BIN / "factory"), "checks", "0"],
+    helper = BIN / os.environ.get("FACTORY_BIN", "factory")
+    res = subprocess.run([sys.executable, "-OO", str(helper), "checks", "0"],
                          capture_output=True, text=True, timeout=120)
     assert (res.returncode, res.stdout) == (2, 'NEXT: {"next": "fix_input"}\n'), res.stderr[-2000:]
     assert "usage: checks <pr-number>" in res.stderr
