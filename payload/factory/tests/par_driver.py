@@ -119,6 +119,9 @@ class FileLinear:
     def ping(self):
         return "ok"
 
+    def issue_projects(self, linears):
+        return {}  # no issue is in a project (claimable, GOO-879)
+
     def put_doc(self, linear, doc_id, title, content):
         return {"id": doc_id or f"doc-{abs(hash((linear, title))) % 10000}",
                 "url": "https://linear.example/doc"}

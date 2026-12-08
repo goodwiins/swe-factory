@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,17 @@ def sh(*cmd, cwd=None):
 class FakeLinear:
     def __init__(self):
         self.docs, self.issues = {}, []
+        # Issue labels and Linear projects ({"id", "name"}), for claimable
+        # and init --autonomous (GOO-879); `failing` names calls that fail.
+        self.tags, self.projects, self.failing = {}, {}, set()
+
+    def issue_labels(self, linear):
+        return list(self.tags.get(linear, []))
+
+    def issue_projects(self, linears):
+        if "issue_projects" in self.failing:
+            raise F.StoreError("Linear unreachable: test offline")
+        return {i.upper(): dict(self.projects[i]) for i in linears if i in self.projects}
 
     def get(self, job):
         d = self.docs.get(job)
@@ -121,7 +133,10 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     swe = F.read_profile("swe-factory")
     assert (swe["base"], swe["gh_repo"], swe["path"]) == ("main", "goodwiins/swe-factory",
                                                           "~/development/swe-factory")
-    assert swe["linear"] == {"team": "GOO", "project": "SWE Factory"}
+    assert swe["linear"] == {"team": "GOO", "project": "SWE Factory",
+                             "project_id": "dbb4d8da-28a9-4d01-9371-d1308ae15f44"}
+    # GOO-879: the SWE factory's own repo is manual-only, NOUS is not.
+    assert swe["autonomous"] is False and nous["autonomous"] is True
     assert swe["ui_path"] is None and swe["features"] == {"verify": False, "ci_stale": False}
     assert "ui" not in swe["lenses"] and "ux" not in swe["lenses"]
     assert swe["related_tests"]["mapping"] == "lanes"
@@ -140,6 +155,11 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     {"gh_owner": "bad owner"}, {"gh_owner": 5}, {"gh_owner": "-x"},
     {"lenses": ["code", "nope"]}, {"lenses": "code"}, {"lenses": []},
     {"public": "yes"}, {"related_tests": "x"}, {"lint": []}, {"build_prompt": 5},
+    # GOO-879 and GOO-885: the autonomous flag, the sync Mac, the project id.
+    {"autonomous": "false"}, {"autonomous": 0}, {"autonomous": None},
+    {"sync_host": "Mac Mini"}, {"sync_host": 5}, {"sync_host": ""},
+    {"linear": {"team": "GOO", "project": "SWE Factory", "project_id": "P-GOO-4"}},
+    {"linear": {"team": "GOO", "project": "SWE Factory", "project_id": 4}},
 ])
 def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     d = fx / "repos"
@@ -316,6 +336,156 @@ def test_profile_command_prints_the_jobs_profile(fx, monkeypatch, capsys):
     assert [p["name"] for p in json.loads(capsys.readouterr().out)][:1] == ["nous"]
     assert call(F.cmd_profile, ["--repo", "nope"]) == 2
     assert "profile" in F.RO_COMMANDS
+
+
+# ---------------------------------------------------------- autonomous --
+# GOO-879: a profile with `"autonomous": false` is manual-only: the
+# autonomous loop never picks, starts, resumes or wakes its jobs.
+
+SWE_PROJECT_ID = "dbb4d8da-28a9-4d01-9371-d1308ae15f44"
+
+
+def with_profiles(fx, monkeypatch, **swe):
+    """The shipped profiles in a temp folder, swe-factory's fields changed."""
+    d = fx / "repos"
+    d.mkdir(exist_ok=True)
+    for f in REPOS.glob("*.json"):
+        prof = json.loads(f.read_text())
+        if f.stem == "swe-factory":
+            prof.update(swe)
+            prof = {k: v for k, v in prof.items() if v is not None}
+        (d / f.name).write_text(json.dumps(prof))
+    monkeypatch.setattr(F, "REPOS_DIR", d)
+
+
+def test_autonomous_defaults_to_true_and_a_broken_profile_is_not(fx, monkeypatch):
+    assert F.autonomous_ok("nous") and not F.autonomous_ok("swe-factory")   # shipped
+    with_profiles(fx, monkeypatch, autonomous=None)                         # field absent
+    assert F.read_profile("swe-factory")["autonomous"] is True and F.autonomous_ok("swe-factory")
+    with_profiles(fx, monkeypatch, autonomous="no")
+    assert not F.autonomous_ok("swe-factory")      # unloadable: the loop could not drive it
+    assert not F.autonomous_ok("nope")
+
+
+def run_claimable(monkeypatch, capsys, *argv):
+    calls = []
+    monkeypatch.setattr(F, "git", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(F, "gh", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(
+        a, 0, "[]", ""))
+    monkeypatch.setattr(F.sys, "argv", ["factory", *argv])
+    code = call(F.main)
+    out = capsys.readouterr().out
+    return code, (json.loads(out) if out.strip() else None), calls
+
+
+def test_claimable_takes_every_issue_of_a_manual_only_profile(fx, monkeypatch, capsys):
+    """The loop's own check: under the profile nothing is free or resumed,
+    and no git, gh or Linear call is made."""
+    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY")
+    F.STORE.failing.add("issue_projects")
+    code, out, calls = run_claimable(monkeypatch, capsys, "--repo", "swe-factory", "claimable",
+                                     "GOO-1", "GOO-2")
+    assert code == 0 and calls == []
+    assert out["free"] == [] and out["resume"] == {}
+    assert set(out["taken"]) == {"GOO-1", "GOO-2"}
+    assert all("manual-only (autonomous: false)" in why for why in out["taken"].values())
+
+
+def test_claimable_skips_issues_of_a_manual_only_profile(fx, monkeypatch, capsys):
+    """Under NOUS: an issue with a manual-only job, or in a manual-only
+    profile's Linear project (by name, or by id once renamed), is taken."""
+    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY")
+    put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY")
+    F.STORE.projects = {"GOO-3": {"id": "p-swe", "name": "SWE Factory"},
+                        "GOO-4": {"id": SWE_PROJECT_ID, "name": "Renamed"},
+                        "GOO-5": {"id": "p-nous", "name": "NOUS"}}
+    issues = ["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"]
+    code, out, _ = run_claimable(monkeypatch, capsys, "claimable", *issues)
+    assert code == 0
+    assert out["resume"] == {"GOO-2": "nous-esc"} and out["free"] == ["GOO-5", "GOO-6"]
+    assert set(out["taken"]) == {"GOO-1", "GOO-3", "GOO-4"}
+    assert out["taken"]["GOO-1"].startswith("factory job swe-esc: repo profile 'swe-factory'")
+    assert "Linear project of repo profile 'swe-factory'" in out["taken"]["GOO-4"]
+    # Linear failing: never free on a guess.
+    F.STORE.failing.add("issue_projects")
+    assert run_claimable(monkeypatch, capsys, "claimable", "GOO-6")[0] == 4
+    # The same repo made autonomous: its job resumes, its issues are free,
+    # and no project is read.
+    with_profiles(fx, monkeypatch, autonomous=True)
+    code, out, _ = run_claimable(monkeypatch, capsys, "claimable", *issues)
+    assert code == 0 and out["resume"] == {"GOO-1": "swe-esc", "GOO-2": "nous-esc"}
+    assert out["free"] == ["GOO-3", "GOO-4", "GOO-5", "GOO-6"]
+
+
+def test_init_autonomous_refuses_a_manual_only_profile(fx, monkeypatch, capsys):
+    calls = stub_git(monkeypatch)
+    F.STORE.projects = {"GOO-3": {"id": SWE_PROJECT_ID, "name": "SWE Factory"}}
+    for argv in (["x", "--autonomous", "--repo", "swe-factory"],
+                 ["--repo", "swe-factory", "x", "--autonomous", "--linear", "GOO-5"],
+                 ["x", "--autonomous", "--linear", "GOO-3"]):   # NOUS, but the issue is not
+        F.use_repo("nous")
+        assert call(F.cmd_init, argv) == 1, argv
+        assert "manual-only (autonomous: false)" in capsys.readouterr().err
+    assert calls == [] and F.STORE.docs == {} and F.STORE.issues == []
+    # The loop's NOUS job starts; the owner still starts a swe-factory job.
+    F.use_repo("nous")
+    assert call(F.cmd_init, ["x", "--autonomous", "--linear", "GOO-5"]) == 0
+    assert json.loads(capsys.readouterr().out)["base"] == "origin/develop"
+    assert call(F.cmd_init, ["y", "--repo", "swe-factory", "--linear", "GOO-3", "--parallel"]) == 0
+    assert json.loads(capsys.readouterr().out)["repo"] == "swe-factory"
+
+
+def test_active_never_hands_out_a_manual_only_job(fx, monkeypatch, capsys):
+    put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="build")
+    put_job(fx, "b-nous", linear="GOO-2", phase="build")
+    assert call(F.cmd_active, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b-nous" and out["manual"] == ["a-swe"] and "a-swe" not in out["others"]
+    del F.STORE.docs["b-nous"]
+    assert call(F.cmd_active, []) == 1
+    assert json.loads(capsys.readouterr().out) == {"manual": ["a-swe"]}
+    # One the owner drives in another session still holds this Mac.
+    F.STORE.docs["a-swe"]["lease"] = {"session": "owner-session", "host": "mini",
+                                      "beat": time.time(), "expires": time.time() + 3600}
+    put_job(fx, "b-nous", linear="GOO-2", phase="build")
+    assert call(F.cmd_active, []) == 3
+    assert json.loads(capsys.readouterr().out)["id"] == "a-swe"
+
+
+def test_the_loop_never_wakes_a_manual_only_job(fx, monkeypatch):
+    swe = put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="blocked",
+                  waits_on=[{"job": "x"}], waiting_since=1)
+    nous = put_job(fx, "b-nous", linear="GOO-2", phase="blocked",
+                   waits_on=[{"job": "x"}], waiting_since=2)
+    assert F._off_wake([swe, nous]) == ["b-nous"]
+    assert F._off_wake([swe]) == []
+    monkeypatch.setattr(F, "admit", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(F, "_spec_list", lambda d: None)
+    monkeypatch.setattr(F, "par_usage", lambda sid: {})
+    assert F.slot_answer([swe, nous], 2)["wake"] == ["b-nous"]
+
+
+def test_profile_prints_what_the_skills_read(fx, monkeypatch, capsys):
+    """GOO-885: the skills read the repo, base, checkout, Linear project,
+    the autonomous flag and the sync Mac from `F --read-only profile`."""
+    monkeypatch.setattr(F.sys, "argv", ["factory", "--read-only", "profile", "--list"])
+    assert call(F.main) == 0, capsys.readouterr().err
+    profs = {p["name"]: p for p in json.loads(capsys.readouterr().out)}
+    assert {k: profs["nous"][k] for k in ("gh_repo", "base", "path", "linear", "autonomous",
+                                          "sync_host")} == {
+        "gh_repo": "Goodwiinz/NOUS-Research-Assistant", "base": "develop",
+        "path": "~/development/RAG_system", "linear": {"team": "GOO", "project": "NOUS"},
+        "autonomous": True, "sync_host": "mini"}
+    monkeypatch.setattr(F.sys, "argv", ["factory", "--read-only", "profile", "--repo", "swe-factory"])
+    assert call(F.main) == 0
+    swe = json.loads(capsys.readouterr().out)
+    assert {k: swe[k] for k in ("gh_repo", "base", "path", "linear", "autonomous", "sync_host")} == {
+        "gh_repo": "goodwiins/swe-factory", "base": "main", "path": "~/development/swe-factory",
+        "linear": {"team": "GOO", "project": "SWE Factory", "project_id": SWE_PROJECT_ID},
+        "autonomous": False, "sync_host": "mini"}
+    # Without its file NOUS is the built-in profile, sync Mac and all.
+    monkeypatch.setattr(F, "REPOS_DIR", fx / "empty")
+    assert F.read_profile("nous")["sync_host"] == "mini"
 
 
 # --------------------------------------------------------------- store --

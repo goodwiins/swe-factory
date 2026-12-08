@@ -53,6 +53,9 @@ class FakeLinear:
         self.tags: dict[str, list[str]] = {}
         self.states: dict[str, str] = {}
         self.failing: set[str] = set()
+        # Each issue's Linear project, {"id", "name"} (claimable and
+        # init --autonomous, GOO-879); an issue not named here has none.
+        self.projects: dict[str, dict] = {}
 
     def _check(self, call=None):
         if self.offline or call in self.failing:
@@ -61,6 +64,10 @@ class FakeLinear:
     def issue_labels(self, linear):
         self._check("issue_labels")
         return list(self.tags.get(linear, []))
+
+    def issue_projects(self, linears):
+        self._check("issue_projects")
+        return {i.upper(): dict(self.projects[i]) for i in linears if i in self.projects}
 
     def add_label(self, linear, name):
         self._check("add_label")

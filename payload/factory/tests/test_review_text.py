@@ -12,6 +12,7 @@ Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 TREE = Path(__file__).resolve().parent.parent.parent
@@ -45,7 +46,7 @@ def test_merge_loop_classifies_a_draft_before_merging():
     row = table[ready:merge]
     assert "`isDraft == true`" in row
     assert "`mergeable == MERGEABLE`" in row and "`F evidence` OK" in row
-    assert "`gh pr ready N --repo goodwiins/NOUS-Research-Assistant`" in row
+    assert "`gh pr ready N --repo <gh_repo>`" in row   # GOO-885: the profile's repo
     assert "reads `mergeStateStatus` DRAFT until then" in row
     assert "`mergeStateStatus == CLEAN`" in table[merge:].split("| `mergeable == CONFLICTING`", 1)[0]
 
@@ -84,7 +85,7 @@ def test_review_failed_checks_look_for_an_open_ci_issue_first():
     sr = skill("swe-review")
     s3 = part(sr, "## 3. Open factory PRs: rework", "## 4. Bugs on the base branch")
     step = part(s3, "3. **Failed required checks.**", "The factory loop resumes a reopened job next")
-    sentence = ("Before writing the note, search Linear (`list_issues`, team `Goodwiinz`, `query` "
+    sentence = ("Before writing the note, search Linear (`list_issues`, team `<team>`, `query` "
                 "`[CI]` plus the failing test or check name, state not Canceled or Done). If an "
                 "open `[CI]` issue covers it, the failure is the base's: skip the rework and "
                 "comment as in section 4 step 3.")
@@ -112,10 +113,10 @@ def test_review_commands_name_the_jobs_repo_and_path():
     assert "`gh run view <run-id> --repo <gh_repo of the job> --log-failed`" in s3
     assert "gh run view <run-id> --log-failed" not in flat(sr)
     # the conflict listing runs in the profile's checkout, against its base
-    # (test_parallel_text pins the NOUS wording "after `git fetch origin develop`")
-    assert ("`git merge-tree --write-tree origin/develop <head>` after `git fetch origin develop`, "
-            "both run as `git -C <path from F profile <id>> ...` and, for another profile, with "
-            "the job's own base in place of `develop`") in s3
+    # (GOO-885: read from the profile, never NOUS's `develop`)
+    assert ("`git -C <path> merge-tree --write-tree <base> <head>` after `git -C <path> fetch "
+            "origin <base branch>`, with `<path>` from `F profile <id>`, `<base>` the job's base "
+            "and `<base branch>` that without `origin/`") in s3
     s5 = part(sr, "## 5. Claude Code review of factory PRs", "## 6. Owner answers and screenshots")
     assert "`git -C <path from F profile <id>> worktree add --detach`" in s5
 
@@ -156,7 +157,10 @@ def test_swe_review_gates_on_the_helper_host_and_lists_every_write():
     writes in the primary checkout."""
     sr = skill("swe-review")
     sync = part(sr, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
-    assert "when `~/.claude/factory/bin/factory --read-only host` does not print `mini`" in sync
+    # GOO-885: the sync Mac is the profile's `sync_host`, not a name in the text
+    assert ("when `~/.claude/factory/bin/factory --read-only host` does not print the profile's "
+            "`sync_host`") in sync
+    assert "does not print `mini`" not in sync
     assert "cat ~/.config/nous-factory/host" not in flat(sr)
     writes = flat(sr.split("Its only writes are", 1)[1].split("Every Linear comment it writes", 1)[0])
     for item in ("the `[CI]` Linear issues it files", "`~/.claude/factory/review-digest.md` (section 7)",
@@ -175,12 +179,14 @@ def test_factory_setup_checks_the_job_session_rule_and_the_host():
     host = flat(guide.split("**Host name**", 1)[1].split("\n- **", 1)[0])
     assert "`~/.claude/factory/bin/factory --read-only host`" in host
     assert "must print `mini`" in host and "`~/.config/nous-factory/host`" in host
+    assert "the profiles' `sync_host`" in host
 
 
-def test_autonomous_steps_are_a_numbered_and_build_nous_only():
+def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     """GOO-869 findings 2 and 6: the autonomous steps are A1..A8, so "step 7"
-    always means `## Steps`; non-NOUS profiles are manual-only (the SWE
-    Factory project exclusion stays)."""
+    always means `## Steps`. GOO-879: a profile's `autonomous: false` (not a
+    rule about NOUS) makes it manual-only; the SWE Factory project exclusion
+    stays, with the project's id read from the profile (GOO-885)."""
     sf = skill("swe-factory")
     auto = sf.split("## Autonomous mode: `/swe-factory next`", 1)[1].split("**Waiting on the human.**", 1)[0]
     heads = [line.split(".", 1)[0] for line in auto.splitlines() if line[:1] == "A" and ". **" in line[:8]]
@@ -190,12 +196,18 @@ def test_autonomous_steps_are_a_numbered_and_build_nous_only():
     for old in ("autonomous step 7", "autonomous step 4", "autonomous\nstep 3", "autonomous\n  step 4"):
         assert old not in sf, old
     a3 = flat(auto.split("A3. **Find candidates.**", 1)[1].split("A4. **Windows.**", 1)[0])
-    assert "exclude every issue in the `SWE Factory` project (`P-GOO-4`)" in a3
-    assert "`dbb4d8da-28a9-4d01-9371-d1308ae15f44`" in a3
-    assert ("Autonomous mode builds NOUS issues only. The other profiles (`F profile --list`) are "
-            "manual-only: the owner starts their jobs with `/swe-factory <request> --repo NAME`") in a3
-    assert "belongs to that profile" not in a3
-    assert "--repo NAME claimable" not in flat(auto)
+    assert ("exclude every issue in the Linear project of a manual-only profile (`\"autonomous\": "
+            "false`; today `swe-factory`, project `SWE Factory`), even without a `factory-skip` "
+            "label. Match the issue's `projectId` against the profile's `linear.project_id`. When "
+            "either ID is unavailable, match the exact `project` name against its `linear.project`."
+            ) in a3
+    assert "dbb4d8da" not in sf and "Autonomous mode builds NOUS issues only" not in sf
+    assert ("The owner starts a manual-only profile's jobs with `/swe-factory <request> --repo NAME`"
+            ) in a3
+    assert "`F claimable` lists them as taken, and `F init --autonomous` refuses them." in a3
+    assert "Every other issue is the default profile's, `nous`, without `--repo`." in a3
+    free = flat(auto.split("**A `free` id.**", 1)[1].split("Never add `--parallel`.", 1)[0])
+    assert "with `--autonomous --linear GOO-n` before the `--`" in free
 
 
 def test_escalation_label_and_needs_decision_prefix_are_the_helpers():
@@ -210,3 +222,61 @@ def test_escalation_label_and_needs_decision_prefix_are_the_helpers():
     auto = flat(sf.split("## Autonomous mode: `/swe-factory next`", 1)[1])
     assert "re-add `factory-escalated`" not in auto
     assert "run `F escalate <job> <KIND>` again" in auto
+
+
+# --- GOO-885 ---------------------------------------------------------------
+
+# A command an agent runs: a shell line or an inline span that starts with
+# gh, git, cd, the helper (F, factory, ~/.claude/factory/bin/...) or B.
+COMMAND = re.compile(r"(?:gh|git|cd|B|F|factory|~/\.claude/factory/bin/\S+)(?:\s|$)")
+# What only NOUS has: its GitHub repo, its checkout and its base branch.
+NOUS_ONLY = re.compile(r"NOUS-Research-Assistant|RAG_system|\bdevelop\b", re.I)
+
+
+def commands(text: str) -> list[str]:
+    """Every command in a skill or agent text: each line of a fenced block
+    (a trailing backslash joins two), and each inline code span outside the
+    blocks (across line breaks) that starts like a command."""
+    out = []
+    for block in re.findall(r"```[a-z]*\n(.*?)```", text, re.S):
+        out += [ln.strip() for ln in block.replace("\\\n", " ").splitlines() if COMMAND.match(ln.strip())]
+    prose = flat(re.sub(r"```.*?```", " ", text, flags=re.S))
+    out += [span.strip() for span in re.findall(r"`([^`]+)`", prose) if COMMAND.match(span.strip())]
+    return out
+
+
+def test_skill_commands_read_the_repo_and_base_from_the_profile():
+    """GOO-885: a command in a skill or agent that names NOUS's GitHub repo,
+    its checkout or `develop` works for NOUS only. Such commands take the
+    profile's values (`<gh_repo>`, `<path>`, `<base>`, from `F profile`)
+    instead; NOUS's values may appear as examples in the prose around them."""
+    texts = {p.relative_to(TREE).as_posix(): p.read_text()
+             for p in sorted((TREE / "skills").glob("*/SKILL.md")) + sorted((TREE / "agents").glob("*.md"))}
+    assert len(texts) >= 10 and "skills/nous-merge-loop/SKILL.md" in texts
+    found = {name: commands(text) for name, text in texts.items()}
+    # The scan sees the commands it guards: the merge loop's gh calls, the
+    # review loop's merge-tree and bisect detection, the builder's merge.
+    every = [c for cs in found.values() for c in cs]
+    for seen in ("gh pr merge N --repo <gh_repo> --squash", "cd <path>",
+                 "gh pr view N --repo <gh_repo> --json state,isDraft,mergeable,mergeStateStatus,"
+                 "statusCheckRollup,headRefName,title",
+                 "git -C <path> merge-tree --write-tree <base> <head>",
+                 'gh run list --repo <gh_repo> --branch <base> --workflow "Test Pipeline" --event push '
+                 "--limit 30 --json databaseId,status,conclusion,headSha,createdAt",
+                 "cd <worktree> && git fetch origin <base branch> && git merge --no-commit --no-ff <base>"):
+        assert any(flat(c) == flat(seen) for c in every), seen
+    bad = [f"{name}: {c}" for name, cs in found.items() for c in cs if NOUS_ONLY.search(c)]
+    assert bad == []
+    # And the rule the scan cannot see: no Linear project id in the text.
+    uuid = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    assert [name for name, text in texts.items() if uuid.search(text)] == []
+
+
+def test_the_command_scan_catches_a_hard_coded_nous_command():
+    """The scan above fails on the text this PR replaced."""
+    old = ("Read it:\n\n```bash\ngh pr view N --repo goodwiins/NOUS-Research-Assistant \\\n"
+           "  --json state\n```\n\nThen `git fetch origin develop` and `cd ~/development/RAG_system`; "
+           "the base (`origin/develop` for NOUS) is an example.\n")
+    hits = [c for c in commands(old) if NOUS_ONLY.search(c)]
+    assert hits == ["gh pr view N --repo goodwiins/NOUS-Research-Assistant    --json state",
+                    "git fetch origin develop", "cd ~/development/RAG_system"]

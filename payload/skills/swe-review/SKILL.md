@@ -60,7 +60,10 @@ profile's jobs (`F list` lists them all; `F show` names the job's `repo`). Repo:
 the job's `gh_repo` from `F profile <id>` (`goodwiins/NOUS-Research-Assistant`
 for NOUS), so every `gh pr ...` below takes `--repo <gh_repo of the job>`; the
 base is the job's `base` (`origin/develop` for NOUS, `origin/main` for
-swe-factory). Linear team: `Goodwiinz`.
+swe-factory), and the primary checkout is its `path`. Linear team: `<team>`
+below is the profile's `linear.team` (`GOO`, the Goodwiinz team, in every
+shipped profile); a scan of the whole team runs once per distinct
+`linear.team` in `F profile --list`.
 
 **Home Mac.** `F show` prints `"here": true` when the job's home is this Mac.
 Rework runs only there: `F reopen`, `F answers` and escalations (sections 3,
@@ -103,14 +106,15 @@ set one (below); only the owner clears it.
 
 ## 1. Collect
 
-- Linear `list_issues`, team `Goodwiinz`, state `In Review`. Also states
+- Linear `list_issues`, team `<team>`, state `In Review`. Also states
   `In Progress` and `Todo` with label `factory-escalated` (factory work whose
   state may have drifted, and escalated jobs whose PR may have merged or
   closed).
 - For each issue, find its PR. A factory job's `pr` (`F list`, `F show`)
   comes first. Otherwise search the quoted key (GitHub splits a bare GOO-452
-  into GOO and 452), in the repo of the issue's profile (its Linear project's;
-  NOUS when none is named): `gh pr list --repo <gh_repo>
+  into GOO and 452), in the repo of the issue's profile (its job's; else the
+  profile whose `linear.project_id` or `linear.project` matches the issue's
+  project; `nous` when none does): `gh pr list --repo <gh_repo>
   --state all --search '"<GOO-n>"' --json number,state,isDraft,headRefName,title,body,mergedAt,updatedAt,url`,
   and keep only PRs whose branch, title or body names the key. Several left:
   prefer the open one, then the newest. None left: "no PR".
@@ -136,9 +140,11 @@ Todo row also repairs jobs escalated before the review loop set Todo, and a
 pass that died between `F escalate` and the Linear update. This row is a
 Linear write only, so it does not wait for the job's home Mac.
 
-The writes of this section run only on the Mac mini: when
-`~/.claude/factory/bin/factory --read-only host` does not print `mini`, skip
-them and go on to section 3. Each is a required Linear write (above): go on to the next issue,
+The writes of this section run only on the sync Mac of the issue's profile
+(section 1): when `~/.claude/factory/bin/factory --read-only host` does not
+print the profile's `sync_host` (`mini`, the Mac mini, in every shipped
+profile), or the profile has none, skip that issue's writes, and go on to
+section 3 after the last issue. Each is a required Linear write (above): go on to the next issue,
 and then to section 3, only once the state, the label and the comment ID are
 confirmed. If one is unconfirmed, stop the pass with the stopped-pass report
 before any PR maintenance or another issue.
@@ -191,10 +197,10 @@ the next pass.
 2. **Conflicts.** `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY`:
    the merge loop never pushes to factory branches, so the fix comes from
    here. Write `<job folder>/rework-note.md`: `Merge conflict with <base
-   branch> on <short head>.`, the conflicting files (`git merge-tree
-   --write-tree origin/develop <head>` after `git fetch origin develop`, both
-   run as `git -C <path from F profile <id>> ...` and, for another profile,
-   with the job's own base in place of `develop`; a git fetch
+   branch> on <short head>.`, the conflicting files (`git -C <path> merge-tree
+   --write-tree <base> <head>` after `git -C <path> fetch origin <base branch>`,
+   with `<path>` from `F profile <id>`, `<base>` the job's base and `<base
+   branch>` that without `origin/`; a git fetch
    that fails on a lock: wait 5 seconds and run it once more), and the line
    `Merge <base> into the job branch and resolve the conflicts.` Add
    any failed checks from step 3 to the same note. Then `F reopen <id> --to
@@ -209,7 +215,7 @@ the next pass.
    the base branch. Skip the rework when this step or section 4 (including its develop
    bisect) traced the failure to the base: the branch cannot fix it,
    so a rework only burns a round.
-   Before writing the note, search Linear (`list_issues`, team `Goodwiinz`,
+   Before writing the note, search Linear (`list_issues`, team `<team>`,
    `query` `[CI]` plus the failing test or check name, state not Canceled or
    Done). If an open `[CI]` issue covers it, the failure is the base's: skip
    the rework and comment as in section 4 step 3.
@@ -283,10 +289,10 @@ there too, or the cause is in code the PR did not touch, shown with
 evidence), the PR is not at fault and its owner cannot fix it. File it so the
 factory can:
 
-1. Dedupe: Linear `list_issues`, team `Goodwiinz`, `query` = the failing test
+1. Dedupe: Linear `list_issues`, team `<team>`, `query` = the failing test
    or check name, any state except Canceled. If an open issue covers it, add
    one comment with the new occurrence (PR, run link, head SHA) and stop.
-2. Otherwise create one issue: team `Goodwiinz`, the job's project
+2. Otherwise create one issue: team `<team>`, the job's project
    (`linear.project`: `NOUS` for NOUS), state Backlog, label `Bug`, plus
    `Security` if it is one (the factory then leaves it alone, as it should).
    Priority: High when it fails a required check
@@ -316,9 +322,10 @@ failure confirmed by hand is filed as above.
 Once per pass, check whether develop itself went red. `B` is
 `~/.claude/factory/bin/factory-bisect`.
 
-1. **Detect.** Run `gh run list --repo goodwiins/NOUS-Research-Assistant
-   --branch develop --workflow "Test Pipeline" --event push --limit 30 --json
-   databaseId,status,conclusion,headSha,createdAt`. Keep only runs with
+1. **Detect.** Run `gh run list --repo <gh_repo> --branch <base> --workflow
+   "Test Pipeline" --event push --limit 30 --json
+   databaseId,status,conclusion,headSha,createdAt`, with `gh_repo` and `base`
+   of `F --read-only profile --repo nous` (`develop`). Keep only runs with
    `status` `completed` and `conclusion` `success` or `failure` (skip
    cancelled and skipped runs), newest `createdAt` first. Develop is red when
    the newest kept run failed and an earlier kept run succeeded. Then:
@@ -328,7 +335,7 @@ Once per pass, check whether develop itself went red. `B` is
    If the newest kept run succeeded, develop is green: stop. If no success is
    in the window, report "develop red, no green run in the last 30" under
    "CI failing" and stop.
-2. **Dedupe before bisecting.** Use Linear `list_issues`, team `Goodwiinz`,
+2. **Dedupe before bisecting.** Use Linear `list_issues`, team `<team>`,
    with `query` `[CI]` and the failing check name, in any state except
    Canceled and Done. If an open `[CI]` issue already covers this failure
    (with a culprit or "bisect inconclusive"), do not bisect again. If the bad

@@ -59,12 +59,16 @@ Pieces:
   push and rework run.
 - **Repo profiles.** The factory serves several repos. A profile is
   `~/.claude/factory/repos/<name>.json`: `path`, `gh_repo`, `base`,
-  `linear.team` and `linear.project`, `ci_workflow`, `ui_path` (null: no UI or
+  `linear.team` and `linear.project` (and `linear.project_id`, the project's
+  Linear ID), `ci_workflow`, `ui_path` (null: no UI or
   UX lens), `features.verify` and `features.ci_stale` (NOUS-only machinery),
-  `public`, `related_tests`, `lint` and `build_prompt`. The default is `nous`
+  `public`, `related_tests`, `lint`, `build_prompt`, `autonomous` (true when
+  absent; `false`: manual-only, autonomous mode never picks, starts or resumes
+  its jobs) and `sync_host` (the Mac, as `F host` names it, whose review loop
+  syncs the repo's Linear issues). The default is `nous`
   (`~/development/RAG_system`, base `develop`, Linear team `Goodwiinz`, project
   `NOUS`); `swe-factory` is `goodwiins/swe-factory`, base `main`, Linear project
-  `SWE Factory`. A job names its profile in `repo` (absent on an old job:
+  `SWE Factory`, manual-only. A job names its profile in `repo` (absent on an old job:
   `nous`), and every `F` command that takes a job uses the job's own repo.
   `F profile <id>` prints it; `F profile --repo NAME` and `F profile --list`
   print others. A command that names no job (`claimable`, `ci-stale`,
@@ -1201,7 +1205,8 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
      lists the job (its own session drives it), wake in 600 seconds
      instead: the next job starts sooner once it parks.
    - exit 1 → nothing unfinished on this Mac; go on. Jobs under `elsewhere`
-     live on the other Mac and are driven there. In parallel mode `on`,
+     live on the other Mac and are driven there. Jobs under `manual` belong
+     to a manual-only profile: the owner drives them, never this loop. In parallel mode `on`,
      exit 1 also covers "other sessions drive jobs, and this Mac may run
      one more": the JSON lists those jobs under `running`. With `--slot 2`
      or more and parallel mode not `on`, exit 1 (`{"idle": ...}`) means this
@@ -1301,19 +1306,25 @@ A3. **Find candidates.** First post owner answers from chat: run
    comment and takes `factory-escalated` off), and do nothing more with its
    output here: an escalated job then comes back through `F claimable` →
    `resume` (A5) on its home Mac, and a `[needs decision]` PR through
-   the review loop. Exit 1: none. Exit 4 or 6: as in A1. Then: Linear
-   `list_issues` with team `Goodwiinz`, state
+   the review loop. Exit 1: none. Exit 4 or 6: as in A1. Then read the
+   profiles with `F --read-only profile --list`, and run Linear
+   `list_issues` with team `<linear.team>` (once per distinct team of the
+   autonomous profiles; `GOO` in every shipped profile), state
    Backlog, then Todo (follow `cursor` until `hasNextPage` is false). Before
-   ranking, exclude every issue in the `SWE Factory`
-   project (`P-GOO-4`), even without a `factory-skip` label. Match `projectId`
-   against `dbb4d8da-28a9-4d01-9371-d1308ae15f44`. When the ID is unavailable,
-   match the exact `project` name `SWE Factory`.
+   ranking, exclude every issue in the Linear project of a manual-only
+   profile (`"autonomous": false`; today `swe-factory`, project `SWE
+   Factory`), even without a `factory-skip` label. Match the issue's
+   `projectId` against the profile's `linear.project_id`. When either ID is
+   unavailable, match the exact `project` name against its `linear.project`.
 
-   Autonomous mode builds NOUS issues only. The other profiles
-   (`F profile --list`) are manual-only: the owner starts their jobs with
-   `/swe-factory <request> --repo NAME` (or `--linear GOO-n --repo NAME`).
-   Every command below runs without `--repo`. Exclude an issue in the
-   Linear project of any other profile (its `linear.project`) the same way.
+   Autonomous mode builds only the issues of profiles with `"autonomous":
+   true` (the default). The owner starts a manual-only profile's jobs with
+   `/swe-factory <request> --repo NAME` (or `--linear GOO-n --repo NAME`),
+   and the helper refuses them to this loop: `F claimable` lists them as
+   taken, and `F init --autonomous` refuses them. An issue whose project
+   matches another autonomous profile (the same way) is that profile's:
+   its `F claimable` and `F init` below take `--repo NAME`. Every other
+   issue is the default profile's, `nous`, without `--repo`.
    Skip issues that:
    - carry the label `factory-skip` (the user's opt-out) or
      `factory-escalated` (waiting for the owner);
@@ -1339,12 +1350,14 @@ A4. **Windows.** Check the list in windows of 15 ids, at most 4 windows (60
    id that passes A6, and a job it starts or resumes ends the call. When
    no id of a window gets that far, take the next window; after the last
    window, A8.
-A5. **Git-side check.** `F claimable <the window's ids>` prints `{"cap_left",
+A5. **Git-side check.** `F claimable <the window's ids>` (one call per
+   profile among them, as A3 says) prints `{"cap_left",
    "free", "resume", "elsewhere", "held", "taken"}`. `resume` maps an issue to
    its escalated POLICY or DEFECT job, homed here and not on hold, whose
    issue no longer carries `factory-escalated`: the owner removed it, which
    means "answered, go on". A job whose issue still carries the label is
-   under `taken` (it waits on the owner). `elsewhere`
+   under `taken` (it waits on the owner), and so is an issue of a
+   manual-only profile (its job's, or its Linear project's). `elsewhere`
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
 A6. **Linear-side check**, for each `resume` and `free` id in priority order:
@@ -1448,13 +1461,15 @@ A7. **Resume or start one job**, the first id that passes:
      with the issue title plus the full
      description as the request; on `F init` exit 0, dispatch the new job
      (Dispatch, step 1): its session runs steps 2 to 7 of `## Steps`. Use
-     step 1's heredoc form, with `--linear GOO-n` before the `--` (never
-     `--repo`: autonomous mode builds NOUS issues only). `F init ... --linear GOO-n` exit 1,
+     step 1's heredoc form, with `--autonomous --linear GOO-n` before the `--`
+     (and `--repo NAME` only for an issue of another autonomous profile, A3).
+     `F init ... --linear GOO-n` exit 1,
      whatever the text: start nothing, print `Factory paused: <message>` and
      stop the pass. Never add `--parallel`. (In parallel mode `on` the text
-     is `INIT: REFUSED <reason>`; otherwise it is `unfinished job(s) ...`: a
-     job became active on this Mac after A1, and the next pass's
-     `F active` resumes it.) Exit 3 (the
+     is `INIT: REFUSED <reason>`; a manual-only profile or an issue in its
+     Linear project is `init --autonomous: ... manual-only`; otherwise it is
+     `unfinished job(s) ...`: a job became active on this Mac after A1, and
+     the next pass's `F active` resumes it.) Exit 3 (the
      issue already has an unfinished job, or the other Mac registered one
      first): don't start it, don't retry with other wording; try the next id.
      Exit 4 or 5: stop this pass (`Factory paused: <message>`) and wake in

@@ -173,10 +173,11 @@ way:
 
 When your prompt has a `Conflict:` line, or the rework note names a merge
 conflict with the base branch, bring the base into the job branch before
-anything else. `develop` and `origin/develop` below are NOUS's base; for another
-repo use the job's `base` (`origin/main` for swe-factory) instead:
+anything else. `<base>` below is the job's base that the `Conflict:` line or
+the rework note names (`origin/develop` for NOUS, `origin/main` for
+swe-factory), and `<base branch>` is it without `origin/`:
 
-1. `cd <worktree> && git fetch origin develop && git merge --no-commit --no-ff origin/develop`.
+1. `cd <worktree> && git fetch origin <base branch> && git merge --no-commit --no-ff <base>`.
    A git fetch that fails on a lock: wait 5 seconds and run it once more.
 2. Resolve every conflict in the files, keeping both sides' intent and both
    sides' tests. Never take one side wholesale to make the conflict go away.
