@@ -111,7 +111,7 @@ A job is **waiting** exactly when `phase == "blocked"` and `waits_on` is a non-e
 
 ### 2.4 Resource classes
 
-`PAR_SINGLE_WRITER` and `PAR_WIDE` are copied verbatim from spec 8.1. `PAR_MIGRATIONS = ("alembic", "supabase-migrations")`. A folder entry is classified by matching the entry itself and the probe `<entry>x`, and (GOO-867) by every class whose `^`-anchored pattern starts with a literal path under the entry (`frontend/src/types/` holds `frontend/src/types/generated/`); anything it misses is caught as drift at the commit.
+`PAR_SINGLE_WRITER` and `PAR_WIDE` are copied verbatim from spec 8.1. `PAR_MIGRATIONS = ("alembic", "supabase-migrations")`. A folder entry is classified by matching the entry itself and the probe `<entry>x`, and (GOO-867) by every class whose `^`-anchored pattern starts with a literal path under the entry (`frontend/src/types/` holds `frontend/src/types/generated/`). GOO-878: it is also in each class that names a file by its name alone (`(^|/)package\.json$`, `conftest.py`, `pytest.ini`, `tsconfig*.json`, `Makefile`) when such a file is inside the folder on disk (`_folder_files`: the job's worktree, else REPO; `.git` and `node_modules` not walked), and in all of them when the folder is on neither, is a symlink, cannot be read whole, or holds more than `PAR_FOLDER_SCAN_MAX` entries. Anything it misses is caught as drift at the commit.
 
 ### 2.5 Local files (per Mac, under `~/.claude/factory/`)
 

@@ -85,7 +85,8 @@ jobs. Never touch another job's worktree.
   bullet are the NOUS repo's (profile `nous`); another repo's `related_tests`
   and `lint` come from its profile (`F profile <job>`). There, the profile's
   lanes are its CI gates (for swe-factory: the plugin tests, the build check,
-  the version bump and the factory suite). If tests are red, the lint has
+  the version bump and the factory suite). A change no lane covers that is not
+  docs runs the profile's unit lane (for swe-factory: the plugin tests). If tests are red, the lint has
   findings, or the venv or `node_modules` is missing, it sends you back with the
   reason: fix it, rerun as "Rerun tests" below says (the reason prints the
   commands), update build.md, and finish again. The same check runs when you call SubagentHandback; a refused hand-back means fix the listed failures first, then hand back again.

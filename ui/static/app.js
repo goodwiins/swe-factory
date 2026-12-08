@@ -319,7 +319,7 @@
         "p",
         { class: "banner" },
         "This list is this Mac's cache (job.json) while the live list is read from Linear " +
-          "(F --read-only list); it fills in when the answer arrives.",
+          "(F --read-only list --json); it fills in when the answer arrives.",
       );
     }
     if (data.source === "live") {
@@ -327,11 +327,11 @@
         h(
           "p",
           { class: "banner" },
-          "Live from Linear (F --read-only list), read at most once a minute. " +
+          "Live from Linear (F --read-only list --json), read at most once a minute. " +
             "Title, age, Linear id and cache age come from this Mac's cache (job.json).",
         ),
         data.skipped
-          ? h("p", { class: "note" }, data.skipped + " line(s) of F list not shown: an unexpected shape or a repeated job id")
+          ? h("p", { class: "note" }, data.skipped + " job(s) of F list not shown: an unexpected shape or a repeated job id")
           : null,
       ];
     }
@@ -346,7 +346,7 @@
       h(
         "p",
         { class: "error" },
-        "F --read-only list: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
+        "F --read-only list --json: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
         cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
       ),
     ];
@@ -980,22 +980,40 @@
               "when the answer was made. That can be any Claude Code session here, not necessarily the factory loop's."
           : "No usage reading on this Mac: F budget ran with no session id.",
       ),
-      table(
-        ["Window", "Used", "Resets", "Default limit"],
-        Object.keys(data.limits || {}).map((w) => [w, ...windowCells(windows[w]), data.limits[w] + "%"]),
-      ),
-      h("h2", null, "Readings of the last 6 hours"),
-      (data.readings || []).length
+      data.limits
         ? table(
-            ["Session", "Seen", "five_hour", "five_hour resets", "seven_day", "seven_day resets"],
-            data.readings.map((r) => [
-              r.session === data.session ? r.session + " (used for the answer)" : r.session,
-              fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
-              ...windowCells(r.windows.five_hour),
-              ...windowCells(r.windows.seven_day),
-            ]),
+            ["Window", "Used", "Resets", "Default limit"],
+            Object.keys(data.limits).map((w) => [w, ...windowCells(windows[w]), data.limits[w] + "%"]),
           )
-        : h("p", { class: "note" }, "no readings"),
+        : null,
+      data.constants_error
+        ? h("p", { class: "error" }, "Default limits or readings not shown: " + data.constants_error)
+        : null,
+      h("h2", null, readingsTitle(data.usage_trust_s)),
+      readingsTable(data),
+    );
+  }
+
+  // The windows, limits and reading ages are the helper's (F --read-only
+  // constants); the server sends them with the answer.
+  function readingsTitle(trust) {
+    if (!trust) return "Readings";
+    const n = trust % 3600 === 0 ? trust / 3600 : Math.round(trust / 60);
+    const unit = trust % 3600 === 0 ? "hour" : "minute";
+    return "Readings of the last " + n + " " + unit + (n === 1 ? "" : "s");
+  }
+
+  function readingsTable(data) {
+    if (!Array.isArray(data.readings)) return null;
+    if (!data.readings.length) return h("p", { class: "note" }, "no readings");
+    const wins = Object.keys(data.limits || {});
+    return table(
+      ["Session", "Seen", ...wins.flatMap((w) => [w, w + " resets"])],
+      data.readings.map((r) => [
+        r.session === data.session ? r.session + " (used for the answer)" : r.session,
+        fmtTime(r.seen_at) + (r.stale ? " (stale)" : ""),
+        ...wins.flatMap((w) => windowCells((r.windows || {})[w])),
+      ]),
     );
   }
 

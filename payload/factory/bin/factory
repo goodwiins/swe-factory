@@ -36,6 +36,17 @@ Commands:
                                   and `pr_review_doc_matches` (the Linear
                                   pr-review document is for the CHANGES head)
   list                            all jobs with phase and lease
+  list --json                     the same jobs as one JSON object, a stable
+                                  shape for other tools (the factory UI):
+                                  {"offline": null, "jobs": [{"id", "phase",
+                                  "round", "pr", "home", "lease"}]} in `list`'s
+                                  order. round and pr: an integer or null; home:
+                                  a host name or null; lease: free, mine, stale,
+                                  remote or other (lease_state), null for a job
+                                  that is not active. Linear unreachable: exit 4
+                                  as in the text form, `offline` says why, the
+                                  jobs are this Mac's cache, every lease null.
+                                  Keys may be added; none changes meaning
   waiting                         one line per job waiting on a human (escalated,
                                   or a [needs decision] PR), with its question
   active                          the unfinished job to drive, as JSON
@@ -233,6 +244,15 @@ Commands:
                                   session only; the factory loops and skills
                                   never set it. A bad value keeps every default
                                   and says why in `limits_error`
+  constants                       the helper constants other tools read instead
+                                  of copying them (the factory UI), as one JSON
+                                  object: budget_limits (budget's default
+                                  limits, per window), usage_max_age_s and
+                                  usage_trust_s (budget's reading ages),
+                                  job_ports and verify_ports ([lo, hi]) and
+                                  verify_deny_ports (local services no test may
+                                  reach). Reads no job, file or network. Keys
+                                  may be added; none changes meaning
   evidence <pr-number>            may the merge loop count factory reviews as
                                   review evidence? (`--repo NAME evidence` for
                                   another profile's PR.) ci-stale mode shadow:
@@ -295,9 +315,10 @@ Commands:
                                   ci-report, gc without --apply, claimable (git
                                   ls-remote in place of a fetch), chat-pending,
                                   ask-marker, profile, findings, growth, who,
-                                  waiting, session, host. Any other command
-                                  exits 2 `read-only: <cmd> changes state`; a
-                                  write attempt is an internal error, exit 2
+                                  waiting, session, host, constants. Any other
+                                  command exits 2 `read-only: <cmd> changes
+                                  state`; a write attempt is an internal
+                                  error, exit 2
   doctor                          host name, Linear key present, Linear reachable;
                                   the verify mode, its tools and leftovers
   host                            this Mac's name as the helper uses it (homes,
@@ -346,8 +367,13 @@ from pathlib import Path
 
 HOME = Path.home()
 REPO = HOME / "development" / "RAG_system"
-GH_REPO = "Goodwiinz/NOUS-Research-Assistant"
+GH_REPO = "goodwiins/NOUS-Research-Assistant"  # GOO-876: as GitHub returns it
 GH_OWNER = "goodwiins"  # the repository owner's login today (Goodwiinz redirects to it)
+# GOO-876: NOUS under the owner's old login. It stays the key of NOUS's jobs in
+# Linear (JOB_URL): every NOUS job's attachment url starts with it, and helpers
+# on other Macs look jobs up by it. Helpers before GOO-876 also recorded it in
+# a job's draft_intent; same_gh_repo accepts it for NOUS.
+GH_REPO_OLD = "Goodwiinz/NOUS-Research-Assistant"
 FACTORY = HOME / ".claude" / "factory"
 WORKTREES = REPO / ".claude" / "worktrees"
 JOBS = FACTORY / "jobs"
@@ -442,6 +468,10 @@ PAR_MIN_FREE_GB = {1: 10, 2: 20}
 PAR_LIMITS_EXTRA = {"five_hour": 50, "seven_day": 70}
 PAR_STALE_HOLDER_H = 6                           # the only timer: a job homed on another Mac
 PAR_IGNORE = ("frontend/next-env.d.ts",)
+# GOO-878: a folder entry is walked on disk for the files a name-only class
+# names (`(^|/)package\.json$`); past this many entries it may hold any.
+PAR_FOLDER_SCAN_MAX = 5000
+PAR_FOLDER_SKIP = (".git", "node_modules")       # never walked
 PAR_MIGRATIONS = ("alembic", "supabase-migrations")
 PAR_SINGLE_WRITER = {
     "alembic": r"^backend/alembic/(versions/|env\.py$|script\.py\.mako$)|^backend/alembic\.ini$",
@@ -528,6 +558,7 @@ CI_SKIP_TOKEN = re.compile(r"\[(?:skip ci|ci skip|no ci|skip actions|actions ski
 VERIFY_DIR = FACTORY / "verify"            # agent-visible, one folder per env: verify/<token>/
 VERIFY_PRIV = FACTORY / "verify-private"   # helper records: verify-private/<job>/<key>.json, <key>/repro/, <key>/evidence/
 VERIFY_LIB = FACTORY / "lib"               # factory_verify_plugin.py, verify_imports.py, verify_net_guard.cjs, verify-templates/
+#                                           verify_vitest_reporter.mjs, verify_pw_reporter.mjs (GOO-874)
 VERIFY_MODE_FILE = FACTORY / "verify.mode"  # "off" | "shadow" | "gate <YYYY-MM-DD>"; absent = off
 VERIFY_BACKTEST = FACTORY / "verify-backtest.jsonl"
 VERIFY_TIKTOKEN_CACHE = FACTORY / "cache" / "tiktoken"   # seeded once by verify-prep; passed as TIKTOKEN_CACHE_DIR (M27)
@@ -1294,7 +1325,7 @@ READ_ONLY = False
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
                "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
-               "host")
+               "host", "constants")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -1708,7 +1739,7 @@ def ro_disable(store) -> None:
 # belong to this Mac (worktree, port) plus a cache of the last shared read.
 
 LOCAL_FIELDS = ("worktree", "folder", "port")
-JOB_URL = f"https://github.com/{GH_REPO}/tree/factory/"
+JOB_URL = f"https://github.com/{GH_REPO_OLD}/tree/factory/"  # NOUS: the old spelling (GOO-876)
 KEY_FILE = Path(os.environ.get("FACTORY_LINEAR_KEY_FILE")
                 or HOME / ".config" / "nous-factory" / "linear.key")
 LINEAR_API = "https://api.linear.app/graphql"
@@ -4497,13 +4528,8 @@ def _par_probes(p: str) -> list[str]:
 _CLASS_PREFIXES: dict[str, list[str]] = {}
 
 
-def _class_prefixes(pat: str) -> list[str]:
-    """The literal start, lower-cased, of each `^`-anchored alternative of a
-    class pattern: `^backend/src/core/config\\.py$` gives that file and
-    `^frontend/src/types/generated/` that folder. An alternative that starts
-    with no literal (`(^|/)package\\.json$`, `^(a|b)/x`) gives none."""
-    if pat in _CLASS_PREFIXES:
-        return _CLASS_PREFIXES[pat]
+def _class_alts(pat: str) -> list[str]:
+    """The top-level alternatives of a class pattern, as written."""
     alts, depth, start, i = [], 0, 0, 0
     while i < len(pat):
         c = pat[i]
@@ -4518,8 +4544,18 @@ def _class_prefixes(pat: str) -> list[str]:
             start = i + 1
         i += 1
     alts.append(pat[start:])
+    return alts
+
+
+def _class_prefixes(pat: str) -> list[str]:
+    """The literal start, lower-cased, of each `^`-anchored alternative of a
+    class pattern: `^backend/src/core/config\\.py$` gives that file and
+    `^frontend/src/types/generated/` that folder. An alternative that starts
+    with no literal (`(^|/)package\\.json$`, `^(a|b)/x`) gives none."""
+    if pat in _CLASS_PREFIXES:
+        return _CLASS_PREFIXES[pat]
     out = []
-    for a in alts:
+    for a in _class_alts(pat):
         lit, j = "", 1
         while a.startswith("^") and j < len(a):
             if a[j] == "\\" and a[j + 1:j + 2] in (".", "/", "-", "_"):
@@ -4536,7 +4572,54 @@ def _class_prefixes(pat: str) -> list[str]:
     return out
 
 
-def _in_class(p: str, pat: str) -> bool:
+def _name_only(pat: str) -> list[str]:
+    """GOO-878: the alternatives of a class pattern that name a file by its
+    name alone, in any folder: `(^|/)package\\.json$`, `(^|/)Makefile$`."""
+    return [a for a in _class_alts(pat) if a.startswith("(^|/)")]
+
+
+_FOLDER_FILES: dict = {}
+
+
+def _folder_files(p: str, wt: Path | str | None = None) -> list[str] | None:
+    """GOO-878: the files under folder entry `p` that a name-only class
+    names (repo paths, lower-cased), as they are on disk: in the job's
+    worktree `wt`, else in REPO, whichever has the folder first. None when
+    neither has it (a new folder), it is a symlink, a part of it cannot be
+    read, or it holds more than PAR_FOLDER_SCAN_MAX entries: then it may
+    hold each such file.
+    PAR_FOLDER_SKIP folders are not walked. Once per folder per command."""
+    roots = [str(r) for r in (wt, REPO) if r]
+    key = (p.lower(), tuple(roots))
+    if key in _FOLDER_FILES:
+        return _FOLDER_FILES[key]
+    if p.startswith(("/", "~")) or ".." in p.split("/"):
+        return None             # never a path outside the repo
+    alts = [a for pat in (*PAR_SINGLE_WRITER.values(), *PAR_WIDE.values()) for a in _name_only(pat)]
+    found: list[str] | None = None
+    for root in roots:
+        top = os.path.join(root, p.rstrip("/"))
+        if not os.path.isdir(top):
+            continue
+        if os.path.islink(top):
+            break
+        found, n, errs = [], 0, []
+        for dirpath, dirnames, filenames in os.walk(top, onerror=errs.append):
+            dirnames[:] = [x for x in dirnames if x not in PAR_FOLDER_SKIP]
+            n += len(dirnames) + len(filenames)
+            if n > PAR_FOLDER_SCAN_MAX:
+                break
+            rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
+            found += [q for q in (f"{rel}/{fn}".lower() for fn in filenames)
+                      if any(re.search(a, q, re.I) for a in alts)]
+        if errs or n > PAR_FOLDER_SCAN_MAX:
+            found = None        # not all of it could be read
+        break
+    _FOLDER_FILES[key] = found
+    return found
+
+
+def _in_class(p: str, pat: str, wt: Path | str | None = None) -> bool:
     # Ignoring case: the path is lower-cased (spec 8.1), but three patterns
     # of the spec's tables name `Makefile`, `CODEOWNERS` and `Dockerfile`.
     if any(re.search(pat, q, re.I) for q in _par_probes(p)):
@@ -4545,8 +4628,18 @@ def _in_class(p: str, pat: str) -> bool:
     # literal start lies under it (`frontend/src/types/` holds
     # `frontend/src/types/generated/`), which `<entry>x` alone misses.
     low = p.lower()
-    return (low.endswith("/") and low not in PAR_IGNORE
-            and any(pre.startswith(low) for pre in _class_prefixes(pat)))
+    if not low.endswith("/") or low in PAR_IGNORE:
+        return False
+    if any(pre.startswith(low) for pre in _class_prefixes(pat)):
+        return True
+    # GOO-878: and in a name-only class (`package.json`, `conftest.py`,
+    # `Makefile`, ...) when such a file is inside it on disk (the job's
+    # worktree `wt`, else REPO); a folder on neither may hold each of them.
+    names = _name_only(pat)
+    if not names:
+        return False
+    held = _folder_files(p, wt)
+    return held is None or any(re.search(a, q, re.I) for a in names for q in held)
 
 
 def _is_ui(p: str) -> bool:
@@ -4554,12 +4647,12 @@ def _is_ui(p: str) -> bool:
                                        for q in _par_probes(p))
 
 
-def par_classes(paths: list[str]) -> dict:
+def par_classes(paths: list[str], wt: Path | str | None = None) -> dict:
     """The classes of spec 4.2 (PAR_SINGLE_WRITER, PAR_WIDE, in table order)
     and the UI flag (UI_PATH without UI_EXCLUDE, as `ui_changed`), also for
-    folder entries."""
-    return {"single": [c for c, pat in PAR_SINGLE_WRITER.items() if any(_in_class(p, pat) for p in paths)],
-            "wide": [c for c, pat in PAR_WIDE.items() if any(_in_class(p, pat) for p in paths)],
+    folder entries (checked on disk in the job's worktree `wt`, else REPO)."""
+    return {"single": [c for c, pat in PAR_SINGLE_WRITER.items() if any(_in_class(p, pat, wt) for p in paths)],
+            "wide": [c for c, pat in PAR_WIDE.items() if any(_in_class(p, pat, wt) for p in paths)],
             "ui": any(_is_ui(p) for p in paths)}
 
 
@@ -4616,7 +4709,7 @@ def files_check(d: dict) -> dict:
     exclusive = files_exclusive(paths)
     implied = files_expand(paths)
     res = {"id": d["id"], "spec_sha": sha, "predicted": paths[:PAR_MAX_PATHS], "implied": implied,
-           **par_classes(paths + implied), "exclusive": exclusive, "problems": problems}
+           **par_classes(paths + implied, d.get("worktree")), "exclusive": exclusive, "problems": problems}
     if error:
         res["check_error"] = error
     return res
@@ -4754,7 +4847,7 @@ def _files_on(d: dict) -> None:
         jobs = all_jobs()
         cache: dict = {}
         listed = _dedupe(res["predicted"] + res["implied"])
-        mine = {**_claim(listed, "claim"), "exclusive": res["exclusive"] is True, "id": job,
+        mine = {**_claim(listed, "claim", wt=d.get("worktree")), "exclusive": res["exclusive"] is True, "id": job,
                 "overlap_ok": d.get("overlap_ok")}
         old = d.get("files") if isinstance(d.get("files"), dict) else {}
         f = {k: old[k] for k in ("actual", "actual_head", "drift", "actual_classes") if k in old}
@@ -4842,7 +4935,7 @@ def wake_blockers(d: dict, jobs: list[dict], cache: dict | None = None) -> list[
         # not the stale stored one.
         res = files_check(d)
         paths = _dedupe(_str_list(res.get("predicted")) + _str_list(res.get("implied")))
-        c = par_classes(paths)
+        c = par_classes(paths, d.get("worktree"))
         mine = {"paths": paths, "single": c["single"], "wide": c["wide"], "ui": c["ui"],
                 "exclusive": res.get("exclusive") is True}
     if mine is None:
@@ -5009,11 +5102,13 @@ def job_state(d: dict, t: float | None = None) -> str:
     return "parked-commits" if ph in PARKED else "none"
 
 
-def _claim(paths: list[str], source: str, stored: dict | None = None) -> dict:
+def _claim(paths: list[str], source: str, stored: dict | None = None,
+           wt: Path | str | None = None) -> dict:
     """A claim: its paths, classes, UI flag and exclusive flag. A held claim
     (`stored`, the job's files object) keeps the classes it recorded, which
-    stay when the 14 KB guard dropped its lists."""
-    cls = par_classes(paths)
+    stay when the 14 KB guard dropped its lists. `wt`: the job's worktree,
+    where its folder entries are looked into (par_classes)."""
+    cls = par_classes(paths, wt)
     f = stored or {}
     single = set(cls["single"]) | set(_str_list(f.get("single")))
     wide = set(cls["wide"]) | set(_str_list(f.get("wide")))
@@ -5241,7 +5336,7 @@ def claim_of(d: dict, cache: dict | None = None) -> dict | str | None:
         return None
     if ph in ACTIVE and f.get("claimed_at"):
         return _claim(_dedupe(_str_list(f.get("predicted")) + _str_list(f.get("implied"))
-                              + _str_list(f.get("actual"))), "claim", stored=f)
+                              + _str_list(f.get("actual"))), "claim", stored=f, wt=d.get("worktree"))
     if ph == "spec":
         return None
     if isinstance(f.get("actual"), list):
@@ -5468,7 +5563,7 @@ def par_record_commit(d: dict, wt: Path) -> dict:
     listed = _dedupe(_str_list(f.get("predicted")) + _str_list(f.get("implied")))
     if len(kept) < len(paths) or len(kept) > PAR_MAX_PATHS:
         f["exclusive"] = True
-    lc = par_classes(listed)
+    lc = par_classes(listed, wt)
     # Second Step 4 review, N1: the claim before this commit is the list
     # plus the real set it recorded last (`before`, so a class that drift
     # gave it once is not a new late overlap again, M2). The stored classes
@@ -5480,14 +5575,14 @@ def par_record_commit(d: dict, wt: Path) -> dict:
     # only a dropped claim keeps the stored ones (claim_of reads them).
     prev_actual = _str_list(f.get("actual"))
     prev_cut = dropped or was_exclusive or len(prev_actual) >= PAR_MAX_PATHS
-    pc = par_classes(listed + prev_actual)
+    pc = par_classes(listed + prev_actual, wt)
     held = {"single": set(_str_list(f.get("single"))) if prev_cut else set(),
             "wide": set(_str_list(f.get("wide"))) if prev_cut else set(),
             "ui": f.get("ui") is True if prev_cut else False}
     before = {"single": [c for c in PAR_SINGLE_WRITER if c in set(pc["single"]) | held["single"]],
               "wide": [c for c in PAR_WIDE if c in set(pc["wide"]) | held["wide"]],
               "ui": pc["ui"] or held["ui"]}
-    cls = par_classes(listed + kept)
+    cls = par_classes(listed + kept, wt)
     # Step 3 fix round (Step 4 minor): what a parked holder of a cut set
     # holds is its real set's own classes (claim_of, _held_classes).
     own = par_classes(kept)
@@ -5828,7 +5923,7 @@ def _spec_list(d: dict) -> dict | None:
     if not isinstance(f.get("predicted"), list) and f.get("exclusive") is not True:
         return None
     paths = _dedupe(_str_list(f.get("predicted")) + _str_list(f.get("implied")))
-    c = par_classes(paths)
+    c = par_classes(paths, d.get("worktree"))
     return {"paths": paths, "single": c["single"], "wide": c["wide"], "ui": c["ui"],
             "exclusive": f.get("exclusive") is True}
 
@@ -6068,7 +6163,7 @@ def _files_claim_locked(job: str, res: dict, claim: bool) -> tuple:
     jobs = all_jobs()
     cache: dict = {}
     listed = _dedupe(res["predicted"] + res["implied"])
-    mine = {**_claim(listed, "claim"), "exclusive": res["exclusive"] is True, "id": job,
+    mine = {**_claim(listed, "claim", wt=d.get("worktree")), "exclusive": res["exclusive"] is True, "id": job,
             "overlap_ok": d.get("overlap_ok")}
     rels, prev, asif = [], None, None
     try:
@@ -6077,7 +6172,7 @@ def _files_claim_locked(job: str, res: dict, claim: bool) -> tuple:
         if prev is not None:
             pf = prev["files"]
             held = _claim(_dedupe(_str_list(pf.get("predicted")) + _str_list(pf.get("implied"))
-                                  + _str_list(pf.get("actual"))), "claim", stored=pf)
+                                  + _str_list(pf.get("actual"))), "claim", stored=pf, wt=prev.get("worktree"))
             asif = relation(mine, prev, held, "claim", state="running")
     except Exception as e:
         par_log("error", job=job, where="files", why=f"{type(e).__name__}: {e}"[:200])
@@ -7029,8 +7124,8 @@ def run_group(args: list[str], timeout: int, cwd: Path, env: dict | None = None,
     environment (None: inherit). `on_start(pgid)` runs before the wait, so a
     caller can record the group (verify runs, section 4.7); if it raises, the
     group is killed first. A child env that names FACTORY_VERIFY_REPORT_FD
-    (the helper's report pipe of a pytest verify run, GOO-863) gets that fd
-    and no other."""
+    (the helper's report pipe of a verify run: pytest since GOO-863, vitest
+    and playwright since GOO-874) gets that fd and no other."""
     stdin = subprocess.PIPE if input_text is not None else subprocess.DEVNULL
     fd = str((env or {}).get("FACTORY_VERIFY_REPORT_FD") or "")
     p = subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
@@ -7241,6 +7336,15 @@ VERIFY_PYTEST_ENV = {   # repo:scripts/ci/run_local_ci.sh backend_pytest, plus c
 }
 VERIFY_TIKTOKEN_FILE = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"   # cl100k_base
 VERIFY_PNPM = "pnpm@10.18.2"
+# GOO-874: the Node runners' CLI files under node_modules, which node runs
+# itself (section 6.3). `corepack pnpm exec` cannot start them: on macOS a
+# Node parent passes its children no descriptor beyond stdio, so the report
+# pipe would never reach the runner.
+VERIFY_NODE_ENTRY = {"vitest": "vitest/vitest.mjs", "playwright": "@playwright/test/cli.js"}
+# GOO-874: the copy of lib/verify_vitest_reporter.mjs a vitest invocation
+# loads (vite loads no module outside the project); written before each
+# invocation and removed after.
+VERIFY_VITEST_REPORTER = "frontend/verify-vitest-reporter.mjs"
 VERIFY_VENV_EXTRAS = ("pytest-xdist", "respx>=0.22.0,<0.23", "hypothesis==6.112.2")
 VERIFY_VENV_NEEDS = ("respx", "hypothesis", "xdist")
 VERIFY_REQ_FILES = ("backend/requirements-cpu-lock.txt", "backend/requirements-ci.txt")
@@ -8218,7 +8322,10 @@ def verify_child_env(runner: str, envdir: Path, out: Path, tree: Path,
                    # every IP listener.
                    VERIFY_NET_LISTEN="deny" if runner in VERIFY_NO_LISTEN else "loopback")
         if runner == "playwright":
-            env.update(VERIFY_PORT=str(port or 0), VERIFY_OUT=str(out.parent))
+            # GOO-874: the template's reporter is lib/verify_pw_reporter.mjs,
+            # which sends the report down the helper's pipe (invoke_node).
+            env.update(VERIFY_PORT=str(port or 0), VERIFY_OUT=str(out.parent),
+                       VERIFY_REPORTER=str(VERIFY_LIB / "verify_pw_reporter.mjs"))
         else:
             # Fix round 1 of step 4: the service URLs point at the closed
             # port 9, as the Playwright webServer's do. The repo's
@@ -10038,6 +10145,10 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
         out["invalid"] = "no test ran"
     elif exit_code != 0 and not failed_rows:
         out["invalid"] = f"vitest exit {exit_code} with no failed test"
+    elif exit_code == 0 and failed_rows:
+        # GOO-874: vitest exits 1 when a test fails; rows that say otherwise
+        # did not come from this run (as for pytest, GOO-863).
+        out["invalid"] = "the report disagrees with vitest's exit code 0: a test failed"
     missing = [m for ms in (typecheck or {}).values() for m in ms]
     if missing and out["invalid"] and not out["invalid"].startswith(("timeout", "blocked")):
         out["invalid"] = f"depends on a symbol the base lacks: {missing[0]}"
@@ -10200,7 +10311,12 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
                         pin: dict | None, side: str, repeats: int, drop: int = VERIFY_PW_DROP) -> list[dict]:
     """The counted results of one Playwright invocation (the playwright row
     of 4.5): one per repeat after the first `drop`. A test id is
-    `frontend/e2e/verify/<file>::<describes > title>`."""
+    `frontend/e2e/verify/<file>::<describes > title>`.
+
+    GOO-874: the rows must agree with Playwright's exit code, the dropped
+    repeats included: exit 0 with a test whose status is not its expected
+    one, or exit 1 with no such test and no error, makes every result
+    invalid."""
     counted = max(0, repeats - drop)
 
     def blank(invalid=None):
@@ -10217,17 +10333,20 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
     net = net_rows_kept(net or [])
     seen: dict = {}
     results = [blank() for _ in range(counted)]
+    failed_any = False
     for path, file, res, t in _pw_entries(report):
         key = " > ".join(path)
         rep = t.get("repeatEachIndex")
         if not isinstance(rep, int):
             rep = seen.get(key, 0)
         seen[key] = max(seen.get(key, 0), rep + 1)
+        st = res.get("status") or t.get("status")
+        want = t.get("expectedStatus") if t.get("expectedStatus") in ("passed", "failed") else "passed"
+        failed_any = failed_any or st not in ("skipped", want)
         if rep < drop or rep - drop >= counted:
             continue
         f = f"frontend/e2e/verify/{file}"
         tid = f"{f}::{' > '.join(path[1:])}"
-        st = res.get("status") or t.get("status")
         err = res.get("error") or {}
         if not isinstance(err, dict):
             err = {"message": str(err)}
@@ -10273,6 +10392,10 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
             r["invalid"] = f"playwright exit {exit_code}"
         elif not r["tests"]:
             r["invalid"] = "no test ran"
+        elif exit_code == 0 and failed_any:
+            r["invalid"] = "the report disagrees with playwright's exit code 0: a test failed"
+        elif exit_code == 1 and not failed_any:
+            r["invalid"] = "the report disagrees with playwright's exit code 1: no test failed"
     return results
 
 
@@ -10870,50 +10993,28 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
     # longer comes from there. The plugin writes it to a pipe this process
     # holds, with a nonce only the plugin was given (it takes both out of
     # the environment when it loads); report.json is never read.
-    nonce = os.urandom(16).hex()
-    rfd, wfd = os.pipe()
-    env.update(FACTORY_VERIFY_REPORT_FD=str(wfd), FACTORY_VERIFY_NONCE=nonce)
-    chunks: list[bytes] = []
-    reader = threading.Thread(target=_drain_fd, args=(rfd, chunks, VERIFY_OUT_MAX), daemon=True)
-    reader.start()
     argv = pytest_argv(venv, targets)
     timeout = VERIFY_TIMEOUT[runner]
     if deadline is not None:
         timeout = max(1, min(timeout, deadline - time.monotonic()))
     out_real = _real_under(out_dir)
     part: dict = {}
+    pipe = report_pipe_open(env)
     try:
         full = verify_wrap(argv, verify_profile(tree, envdir, venv, rec.get("ports") or [], out=out_dir),
                            envdir)
         res, secs, to = run_recorded(job, key, full, timeout, tree, env, partial=part)
     finally:
-        try:
-            os.close(wfd)
-        except OSError:
-            pass
-    reader.join(timeout=10)
+        report_pipe_close(pipe)
     o, e = ((res.stdout or ""), (res.stderr or "")) if res else (part.get("stdout", ""), part.get("stderr", ""))
     log = ANSI.sub("", (o + "\n" + e) if (res or o or e) else "") + verify_reap_note(part)
     (ev / f"{label}.log").write_text(cut_log(scrub_log(log, venv, envdir)))
-    report, forged = None, None
-    data = b"".join(chunks) if not reader.is_alive() else b""
-    if len(data) > VERIFY_OUT_MAX:
-        forged = "the report is over its size cap"
-    elif data:
-        text = data.decode("utf-8", errors="replace")
+    report, forged, data = report_pipe_read(pipe)
+    if data:
         # Fix round 1 of the final review (minor): the evidence copy, which
         # the agent's folder receives, goes through scrub_log; the verdict
         # is computed from `report`, read here.
-        (ev / f"{label}.json").write_text(scrub_log(text, venv, envdir))
-        try:
-            got = json.loads(text)
-        except ValueError as exc:
-            forged = f"the pipe held no single report ({str(exc)[:80]})"
-        else:
-            if isinstance(got, dict) and hmac.compare_digest(str(got.pop("nonce", "")), nonce):
-                report = got
-            else:
-                forged = "the report does not carry this run's nonce"
+        (ev / f"{label}.json").write_text(scrub_log(data.decode("utf-8", errors="replace"), venv, envdir))
     data = out_file(Path(str(report_f) + ".partial"), out_real)
     if data is not None:
         (ev / f"{label}.partial.json").write_text(scrub_log(data.decode("utf-8", errors="replace"),
@@ -10932,6 +11033,57 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
     r.update(secs=secs, side=side, log=f"{label}.log",
              versions={"python": (report or {}).get("python"), "pytest": (report or {}).get("pytest")})
     return r
+
+
+def report_pipe_open(env: dict) -> dict:
+    """The report pipe of one verify invocation (GOO-863; vitest and
+    playwright since GOO-874): its write end and a fresh nonce go into the
+    child's `env` (run_group passes that fd and no other), and a thread
+    drains the read end from now on, so a large report never stalls the
+    run. The plugin or reporter takes both variables out of the environment
+    when it loads, and writes one JSON document carrying the nonce."""
+    nonce = os.urandom(16).hex()
+    rfd, wfd = os.pipe()
+    env.update(FACTORY_VERIFY_REPORT_FD=str(wfd), FACTORY_VERIFY_NONCE=nonce)
+    chunks: list[bytes] = []
+    reader = threading.Thread(target=_drain_fd, args=(rfd, chunks, VERIFY_OUT_MAX), daemon=True)
+    reader.start()
+    return {"wfd": wfd, "nonce": nonce, "chunks": chunks, "reader": reader}
+
+
+def report_pipe_close(pipe: dict) -> None:
+    """The helper's copy of the write end, closed once the run is over, so
+    the reader sees the end of the pipe when the run's copies are gone."""
+    try:
+        os.close(pipe["wfd"])
+    except OSError:
+        pass
+
+
+def report_pipe_read(pipe: dict) -> tuple[dict | None, str | None, bytes]:
+    """(report, why it is refused, raw bytes) from a closed report pipe. No
+    bytes at all is no report (the run crashed or was killed), never a
+    pass. A document over VERIFY_OUT_MAX, more than one document, or one
+    without this run's nonce is refused: something other than the plugin or
+    reporter wrote to the pipe. A pipe still held open 10 s after the run
+    (a process the run left behind) gives no bytes."""
+    reader = pipe["reader"]
+    reader.join(timeout=10)
+    data = b"".join(pipe["chunks"]) if not reader.is_alive() else b""
+    if len(data) > VERIFY_OUT_MAX:
+        return None, "the report is over its size cap", b""
+    if not data:
+        return None, None, data
+    try:
+        got = json.loads(data.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+        return None, f"the pipe held no single report ({str(exc)[:80]})", data
+    # GOO-874: compared as bytes; compare_digest raises on a str with a
+    # character outside ASCII, which a forged nonce may hold.
+    if isinstance(got, dict) and hmac.compare_digest(str(got.pop("nonce", "")).encode(),
+                                                     pipe["nonce"].encode()):
+        return got, None, data
+    return None, "the report does not carry this run's nonce", data
 
 
 def _drain_fd(fd: int, chunks: list, cap: int) -> None:
@@ -10953,13 +11105,31 @@ def _drain_fd(fd: int, chunks: list, cap: int) -> None:
         os.close(fd)
 
 
-def node_argv(runner: str, targets: list[str], report_f, repeat_each: int | None = None) -> list[str]:
-    """The vitest and playwright argv of section 6.3 (cwd `<worktree>/frontend`)."""
+def node_entry(runner: str, tree: Path | None) -> str:
+    """The runner's CLI file, relative to `<worktree>/frontend`: under
+    frontend/node_modules, else under the workspace root's node_modules
+    (the repo uses pnpm node-linker=hoisted, so the runners live there)."""
+    rel = VERIFY_NODE_ENTRY[runner]
+    if tree is not None and not (tree / "frontend" / "node_modules" / rel).is_file() \
+            and (tree / "node_modules" / rel).is_file():
+        return f"../node_modules/{rel}"
+    return f"node_modules/{rel}"
+
+
+def node_argv(runner: str, targets: list[str], repeat_each: int | None = None,
+              tree: Path | None = None) -> list[str]:
+    """The vitest and playwright argv of section 6.3 (cwd `<worktree>/frontend`).
+    GOO-874: node runs the runner's CLI itself, so the report pipe reaches
+    the runner's process; the report comes from the helper's reporter
+    (lib/verify_vitest_reporter.mjs, copied to VERIFY_VITEST_REPORTER; for
+    playwright the template names lib/verify_pw_reporter.mjs through
+    VERIFY_REPORTER), never from a file."""
+    entry = node_entry(runner, tree)
     if runner == "vitest":
-        return ["corepack", VERIFY_PNPM, "exec", "vitest", "run",
+        return ["node", entry, "run",
                 *[t[len("frontend/"):] if t.startswith("frontend/") else t for t in targets],
-                "--reporter=default", "--reporter=json", f"--outputFile={report_f}"]
-    return ["corepack", VERIFY_PNPM, "exec", "playwright", "test", "--config=playwright.verify.config.ts",
+                "--reporter=default", "--reporter=./" + VERIFY_VITEST_REPORTER[len("frontend/"):]]
+    return ["node", entry, "test", "--config=playwright.verify.config.ts",
             f"--repeat-each={repeat_each or VERIFY_REPEAT + VERIFY_PW_DROP}"]
 
 
@@ -11180,7 +11350,12 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
                 deadline: float | None, repeat: int) -> list[dict]:
     """One sandboxed vitest or playwright invocation, classified (4.5).
     vitest gives one counted result; playwright runs `--repeat-each` with
-    the first repeat dropped and gives `repeat` counted results."""
+    the first repeat dropped and gives `repeat` counted results.
+
+    GOO-874 (report forgery): the run may write out_dir, so the report no
+    longer comes from there. The helper's reporter writes it to a pipe this
+    process holds, with a nonce only the reporter was given, as the pytest
+    plugin does (GOO-863); a report.json in out_dir is never read."""
     out_dir = envdir / f"out-{os.urandom(4).hex()}"
     out_dir.mkdir(parents=True, exist_ok=True)
     report_f = out_dir / "report.json"
@@ -11189,7 +11364,8 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
     env = verify_child_env(runner, envdir, report_f, tree, targets, port=port, ports=rec.get("ports"),
                            busy=busy)
     n = repeat + VERIFY_PW_DROP if runner == "playwright" else None
-    argv = node_argv(runner, targets, report_f, n)
+    counted = max(0, (n or 1) - VERIFY_PW_DROP) if runner == "playwright" else 1
+    argv = node_argv(runner, targets, n, tree)
     timeout = VERIFY_TIMEOUT[runner]
     if deadline is not None:
         timeout = max(1, min(timeout, deadline - time.monotonic()))
@@ -11197,7 +11373,27 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
                                             out=out_dir, busy=busy), envdir)
     out_real = _real_under(out_dir)
     part: dict = {}
-    res, secs, to = run_recorded(job, key, full, timeout, tree / "frontend", env, partial=part)
+    if runner == "vitest":
+        # vite loads no module from outside the project, so the reporter is
+        # copied into frontend/ for this invocation. The worktree is writable
+        # from the sandbox: safe_write removes what is there and creates the
+        # file anew, never through a link.
+        try:
+            safe_write(tree, VERIFY_VITEST_REPORTER, (VERIFY_LIB / "verify_vitest_reporter.mjs").read_bytes())
+        except OSError as e:
+            safe_unlink(tree, VERIFY_VITEST_REPORTER)
+            shutil.rmtree(out_dir, ignore_errors=True)
+            why = f"the vitest reporter could not be written ({e.strerror or e})"
+            (ev / f"{label}.log").write_text(why + "\n")
+            return [{"exit": None, "tests": {}, "invalid": why, "secs": 0, "side": side,
+                     "log": f"{label}.log", "versions": {"vitest": None}}]
+    pipe = report_pipe_open(env)
+    try:
+        res, secs, to = run_recorded(job, key, full, timeout, tree / "frontend", env, partial=part)
+    finally:
+        report_pipe_close(pipe)
+        if runner == "vitest":
+            safe_unlink(tree, VERIFY_VITEST_REPORTER)
     # Fix round 1 of step 4: a server the runner started detached (next dev)
     # and left orphaned is killed here, so the env's ports are free again.
     strays = verify_reap_strays([tree, envdir], rec.get("ports") or [])
@@ -11222,21 +11418,14 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
         except OutFileBad as e:
             unusable.append(str(e))
             return None
-    report = None
-    data = take("report.json")
-    if data is not None:
-        try:
-            got = json.loads(data.decode("utf-8", errors="replace"))
-            (ev / f"{label}.json").write_bytes(scrub_shapes_bytes(data))
-            report = got if isinstance(got, dict) else None
-        except ValueError:
-            pass
+    report, forged, data = report_pipe_read(pipe)
+    if data:
+        (ev / f"{label}.json").write_bytes(scrub_shapes_bytes(data))
     data = take("net.jsonl")
     net = net_rows_parse(data.decode("utf-8", errors="replace")) if data is not None else []
     if data is not None:
         (ev / f"{label}.net.jsonl").write_bytes(scrub_shapes_bytes(data))
     code = res.returncode if res else None
-    counted = max(0, (n or 1) - VERIFY_PW_DROP) if runner == "playwright" else 1
     malformed = "malformed run output (report, health or net row)"
     if runner == "vitest":
         m = re.search(r"(?m)^\s*RUN\s+v(\S+)", ANSI.sub("", stdout))
@@ -11278,6 +11467,9 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
         if results:
             results[-1].update(shots=shots, shots_dir=f"{label}.shots" if shots else None,
                                shots_clean=clean)
+    if forged and not to:
+        for r in results:
+            r.update(tests={}, invalid=f"forged or damaged report: {forged}")
     if unusable:
         for r in results:
             r["invalid"] = r.get("invalid") or f"unusable run output: {unusable[0]}"
@@ -12032,7 +12224,7 @@ def _verify_run(token: str) -> None:
                                              call_end)
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
-                      shown_argv(node_argv(runner, use_targets, "<out>/report.json"), None)),
+                      shown_argv(node_argv(runner, use_targets, tree=tree), None)),
              "results": results, "secs": round(time.monotonic() - t0, 1), "at": now(),
              "soft": soft + ([soft_check] if soft_check else [])}
     if tampered:
@@ -12270,8 +12462,8 @@ def _verify_confirm(job: str, key: str) -> None:
                 if venv is not None:
                     argv_shown = shown_argv(pytest_argv(venv, targets), venv)
                 else:
-                    argv_shown = shown_argv(node_argv(runner, targets, "<out>/report.json",
-                                                      1 + VERIFY_PW_DROP), None)
+                    argv_shown = shown_argv(node_argv(runner, targets, 1 + VERIFY_PW_DROP, tree),
+                                            None)
                 env_shown = shown_env(verify_child_env(runner, envdir, envdir / "out" / "report.json",
                                                        tree, targets,
                                                        port=(rec.get("ports") or [0])[0]
@@ -14145,12 +14337,15 @@ def gh_pr(*args: str, input: str | None = None,
 def same_gh_repo(name_with_owner) -> bool:
     """GOO-868: is `owner/name`, as GitHub returns it, this repository
     (GH_REPO)? In any case, and under the owner's login today (GH_OWNER):
-    GH_REPO may name an old login that redirects (NOUS's Goodwiinz, which
-    GitHub answers as goodwiins)."""
+    GH_REPO may name an old login that redirects. GOO-876: NOUS's GH_REPO is
+    spelled as GitHub returns it; its old spelling (GH_REPO_OLD, the login
+    Goodwiinz) is still NOUS, as an older helper's draft_intent names it."""
     if not isinstance(name_with_owner, str):
         return False
     owner, _, name = name_with_owner.casefold().partition("/")
     want_owner, _, want_name = GH_REPO.casefold().partition("/")
+    if REPO_NAME == DEFAULT_REPO and f"{owner}/{name}" == GH_REPO_OLD.casefold():
+        return True
     return bool(name) and name == want_name and owner in (want_owner, GH_OWNER.casefold())
 
 
@@ -14287,7 +14482,7 @@ def confirm_draft_absent(d: dict) -> None:
     intent = d.get("draft_intent")
     if not intent or d.get("home") != host() or d.get("pr") or d.get("phase") != "pushed":
         die("clearing a draft attempt requires an unresolved pushed job on its home Mac", 1)
-    if str(intent["repository"]).casefold() != GH_REPO.casefold() or intent["head_branch"] != d["branch"]:
+    if not same_gh_repo(intent["repository"]) or intent["head_branch"] != d["branch"]:
         die("draft target changed; reconcile on the original repository and branch", 5)
     if any(p.get("state") == "OPEN" or intent["marker"] in (p.get("body") or "").splitlines()
            for p in draft_candidates(d)):
@@ -14324,7 +14519,10 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     if not target["head_sha"]:
         die("draft creation needs a recorded pushed head", 1)
     intent = d.get("draft_intent")
-    if intent and any(intent.get(k) != v for k, v in target.items()):
+    # GOO-876: the repository as an older helper spelled it (GH_REPO_OLD) is
+    # the same target.
+    if intent and (not same_gh_repo(intent.get("repository"))
+                   or any(intent.get(k) != v for k, v in target.items() if k != "repository")):
         die("the draft target changed while publication was unresolved", 5)
     candidates = draft_candidates(d)
     if not intent:
@@ -17464,7 +17662,7 @@ def cmd_pr_review(job: str) -> None:
     writes to <job folder>/pr-review.md: `VERDICT: PASS|CHANGES`, `HEAD: <sha>`,
     then the findings. A PASS on the PR's current head sets pr_review, which
     `evidence` requires. Exit 0: PASS recorded. 1: CHANGES. 2: malformed, or
-    not the PR's current head."""
+    not the PR's current head. 5: GitHub did not answer in time (GOO-876)."""
     d = load(job)
     if d.get("phase") != "pr-open" or not d.get("pr"):
         die(f"job is {d.get('phase')}; only a pr-open job with a PR gets a PR review", 2)
@@ -17481,7 +17679,10 @@ def cmd_pr_review(job: str) -> None:
     verdict, h, _ = _review_header_lines((review or "").splitlines())
     if review is None or verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
         die("pr-review.md must start with `VERDICT: PASS|CHANGES` then `HEAD: <sha>`", 2)
-    res = gh("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    # GOO-876: with a timeout (gh_pr), so a stalled GitHub never holds the lease.
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    if res.returncode == GH_TIMED_OUT:
+        die("gh pr view did not answer in time; nothing was recorded: run it again later", 5)
     if res.returncode != 0:
         die("gh pr view failed", 2)
     pr_head = json.loads(res.stdout)["headRefOid"]
@@ -18697,12 +18898,32 @@ def owner_linear(c: dict, me: str) -> bool:
     return bool(me) and c.get("user") == me and not c.get("bot")
 
 
+def chat_marker(key: str) -> str:
+    """GOO-876: the marker of the comment that posts the record with this key
+    (sha256 of its line): `ref <its first 12 hex>`, as the trailer has carried
+    it since fix round 4. The trailer's format stays, so older helpers still
+    read it (chat_tier, chat_ref)."""
+    return f"ref {key[:12]}"
+
+
+def chat_marked(body: str, marker: str) -> bool:
+    """GOO-876: the body carries the marker anywhere, not only in a trailer
+    read off its last line (Linear may rewrite a body on save)."""
+    word, _, ref = marker.partition(" ")
+    return re.search(rf"(?<![0-9A-Za-z]){re.escape(word)}\s+{re.escape(ref)}(?![0-9A-Za-z])",
+                     body) is not None
+
+
 def chat_post(d: dict, chat: dict) -> dict:
     """Post each accepted, unused record once as a Linear `Owner:` comment,
     mark it used, and remove factory-escalated when the job waits on the
     owner (waits_on_owner). Exit 4 when Linear fails; a
-    rerun posts nothing twice and retries a label removal left pending."""
+    rerun posts nothing twice and retries a label removal left pending.
+    GOO-876: idempotent as pr-comment is: before each post, the owner's own
+    `Owner:` comments on the issue are searched for the record's marker; one
+    found is recorded and nothing is posted."""
     posted, pending = [], []
+    owned: list | None = None  # the owner's own `Owner:` comment bodies, read once
     for a in chat["accepted"]:
         state = a["used"] or {}
         if state and state.get("label") != "posting":
@@ -18716,27 +18937,27 @@ def chat_post(d: dict, chat: dict) -> dict:
         at = dt.datetime.fromtimestamp(a["t"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         question = chat_question(d)
         qh = chat_qhash(question)
-        ref = a["key"][:12]
+        marker = chat_marker(a["key"])
         body = (f"Owner: {chat_text(a['rec'], question)}\n\n(from chat, {host()}, {at}"
-                + (f", q={qh}" if qh else "") + f", ref {ref})")
-        if state.get("label") == "posting":
-            # Fix round 3: a run died between the post and its mark. Fix round
-            # 4: Linear tells whether that post landed by the comment's last
-            # line (`ref` names this record), even if Linear rewrote the body.
-            # Fix round 5 (review 4.3, minor): only an `Owner:` comment counts;
-            # a session's own comment with the ref (linear-guard allows one
-            # without the prefix) is not the post.
+                + (f", q={qh}" if qh else "") + f", {marker})")
+        # The post may be on Linear already (fix round 3: a run died between
+        # the post and its mark). GOO-876: looked up before every post, not
+        # only after a "posting" mark (a crash can lose that mark with the post
+        # already on Linear), with the marker anywhere in the body. Only an
+        # `Owner:` comment by the owner's own Linear user counts (fix round 5,
+        # GOO-868): a session's comment with the marker is not the post.
+        if owned is None:
             try:
                 me = STORE.viewer_id()
-                there = any(chat_ref(c.get("body") or "") == ref
-                            and owner_prefixed(c.get("body") or "") and owner_linear(c, me)
-                            for c in STORE.comments(d["linear"]))
+                owned = [c.get("body") or "" for c in STORE.comments(d["linear"])
+                         if owner_linear(c, me) and owner_prefixed(c.get("body") or "")]
             except StoreError as e:
                 store_fail(e)
-            if there:
-                chat_mark(a["ident"], {"key": a["key"], "label": "pending", "recovered": stamp()})
-                pending.append(a)
-                continue
+        if any(chat_marked(b, marker) for b in owned):
+            chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
+                                   "label": "pending", "recovered": stamp()})
+            pending.append(a)
+            continue
         # Marked before the post: a failure after it never posts twice.
         chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
                                "label": "posting", "posting_at": stamp()})
@@ -18947,21 +19168,49 @@ def record_answered(job: str, t: float, count: int, sha: str | None) -> None:
               file=sys.stderr)
 
 
-def cmd_list() -> None:
+def list_row(d: dict, stale: str | None) -> dict:
+    """One job of `F list`: the values both forms print. lease is None for a
+    job that is not active, and for every job when the list is stale."""
+    return {"id": d["id"], "phase": d["phase"], "round": d.get("round"), "pr": d.get("pr") or None,
+            "home": d.get("home") or None,
+            "lease": lease_state(d) if d.get("phase") in ACTIVE and not stale else None}
+
+
+def cmd_list(as_json: bool = False) -> None:
+    """One line per job. `as_json` (`list --json`, GOO-886): the same jobs
+    as one JSON object, the stable shape the usage text documents, so a
+    tool (the factory UI) reads fields instead of parsing the lines."""
     try:
         shared, stale = STORE.list(), None
         write_targets(shared)  # keep gh-guard's list of factory PRs fresh
         jobs = sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
     except StoreError as e:
         jobs, stale = cached_jobs(), str(e)
-    if stale:
-        print(f"STALE (offline: {stale}); showing this Mac's cache")
-    for d in jobs:
-        lease = lease_state(d) if d.get("phase") in ACTIVE and not stale else "-"
-        print(f"{d['id']:52} {d['phase']:10} round={d.get('round')} pr={d.get('pr') or '-'}"
-              f" home={d.get('home') or '-'} lease={lease}")
+    rows = [list_row(d, stale) for d in jobs]
+    if as_json:
+        print(json.dumps({"offline": stale, "jobs": rows}))
+    else:
+        if stale:
+            print(f"STALE (offline: {stale}); showing this Mac's cache")
+        for r in rows:
+            print(f"{r['id']:52} {r['phase']:10} round={r['round']} pr={r['pr'] or '-'}"
+                  f" home={r['home'] or '-'} lease={r['lease'] or '-'}")
     if stale:
         sys.exit(4)
+
+
+def cmd_constants() -> None:
+    """GOO-886: the constants other tools read instead of copying them (the
+    factory UI's budget view and its port check). Prints module values only:
+    no job, file, Linear or network access, so it is a read-only command."""
+    print(json.dumps({
+        "budget_limits": dict(LIMITS),
+        "usage_max_age_s": USAGE_MAX_AGE,
+        "usage_trust_s": USAGE_TRUST,
+        "job_ports": [PORT_LO, PORT_HI],
+        "verify_ports": [VERIFY_PORT_LO, VERIFY_PORT_HI],
+        "verify_deny_ports": sorted(set(VERIFY_DENY_PORTS)),
+    }))
 
 
 def cmd_show(job: str) -> None:
@@ -19581,7 +19830,7 @@ def dispatch(a: list) -> None:
     elif c == "migrate": cmd_migrate(rest)
     elif c == "doctor": cmd_doctor()
     elif c == "publish" and rest: cmd_publish(rest[0])
-    elif c == "list": cmd_list()
+    elif c == "list" and rest in ([], ["--json"]): cmd_list(as_json=bool(rest))
     elif c == "waiting" and not rest: cmd_waiting()
     elif c == "active": cmd_active(rest)
     elif c == "slot": cmd_slot(rest)
@@ -19618,6 +19867,7 @@ def dispatch(a: list) -> None:
     elif c == "stats": cmd_stats()
     elif c == "gc": cmd_gc("--apply" in rest)
     elif c == "budget": cmd_budget()
+    elif c == "constants" and not rest: cmd_constants()
     elif c == "evidence" and rest: cmd_evidence(rest[0])
     elif c == "ci-report" and rest: cmd_ci_report(rest[0], rest[1:])
     elif c == "ci-stale": cmd_ci_stale(rest)
