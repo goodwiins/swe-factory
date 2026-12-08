@@ -86,6 +86,7 @@ const mountPoints = { app: new Element("main"), nav: new Element("nav") };
 const documentShim = {
   getElementById: (id) => mountPoints[id] || null,
   createElement: (tag) => new Element(tag),
+  createElementNS: (ns, tag) => new Element(tag),
   createTextNode: (text) => new TextNode(text),
   createDocumentFragment: () => new Element("fragment"),
 };
