@@ -751,17 +751,20 @@ def test_skill_dispatches_instead_of_driving():
     to the job's own session (the opener, which hands the lease over; never
     a release first), in each of the four places it used to drive one; the
     job session claims the lease."""
-    sf = (BIN.parent.parent / "skills" / "swe-factory" / "SKILL.md").read_text()
-    flat = " ".join(sf.split())
-    auto = " ".join(sf.split("## Autonomous mode", 1)[1].split("## Job inventory and health", 1)[0].split())
+    # GOO-881: SKILL.md routes and holds the inputs; job.md, loop.md and
+    # reference.md hold the rest.
+    folder = BIN.parent.parent / "skills" / "swe-factory"
+    router, job, loop, ref = ((folder / f).read_text() for f in ("SKILL.md", "job.md", "loop.md", "reference.md"))
+    flat = " ".join("\n".join((router, job, loop, ref)).split())
+    auto = " ".join(loop.split("## Autonomous mode", 1)[1].split())
     assert "`/swe-factory resume <job-id> --unattended`" in " ".join(
-        sf.split("## Inputs", 1)[1].split("## Ground rules", 1)[0].split())
+        router.split("## Inputs", 1)[1].split())
     d = auto.split("**Dispatch: one session per job.**", 1)[1].split("2. **Check the usage budget**", 1)[0]
     assert "`~/.claude/factory/bin/factory-job-session open <id>`" in d
     assert "never `F release` it first" in d and "(`F handoff <id>`)" in d
     assert "`F release <id>`" not in d
     assert '"stuck": true' in d and '"notify": true' in d and "push notification" in d
-    lease = " ".join(sf.split("- **The lease.**", 1)[1].split("- **Public text", 1)[0].split())
+    lease = " ".join(ref.split("- **The lease.**", 1)[1].split("- **Public text", 1)[0].split())
     assert "`F handoff`" in lease and "hands out no second job" in lease
     assert "Never drive a job in the loop's own session" in d
     assert "never build a `herdr` command yourself" in d
@@ -770,7 +773,7 @@ def test_skill_dispatches_instead_of_driving():
     assert "exit 0 → dispatch the printed job (Dispatch, below)" in auto
     assert auto.count("(Dispatch, step 1)") >= 3    # wake, reopen, a new job
     assert "A job was dispatched → wake in 300 seconds." in auto
-    res = " ".join(sf.split("### Resuming a job", 1)[1].split("## Autonomous mode", 1)[0].split())
+    res = " ".join(job.split("### Resuming a job", 1)[1].split())
     assert "**A dispatched job session.**" in res and "`/swe-factory resume <job-id> --unattended`" in res
     assert "Wait 60 seconds and run `F claim <id>` once more" in res
     assert "`factory-job-session status`" in flat

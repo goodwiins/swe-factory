@@ -28,6 +28,14 @@ SYS_PY = "/usr/bin/python3"
 H = load_module("owner_chat_hook", HOOK)
 G = load_module("gh_guard_chat", BIN / "gh-guard")
 L = load_module("linear_guard_chat", BIN / "linear-guard")
+
+
+def swe_factory_text() -> str:
+    """The swe-factory skill, every file: GOO-881 split SKILL.md into a
+    router, job.md, loop.md and reference.md; these checks read the skill
+    as a whole."""
+    d = STAGE / "skills" / "swe-factory"
+    return "\n".join((d / f).read_text() for f in ("SKILL.md", "job.md", "loop.md", "reference.md"))
 ASKED = "2026-11-24T10:00:00+00:00"
 LATER = "2026-11-24T11:00:00.000Z"
 JOB = "2026-11-20-some-job"
@@ -805,7 +813,7 @@ def test_linear_guard_still_blocks_session_owner_comments(monkeypatch, capsys, t
 
 
 def test_skills_route_owner_answers_to_an_owner_started_session():
-    s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    s = " ".join(swe_factory_text().split())
     assert "`[owner-answer <job id> q=<hash>]`" in s and "`owner: <job id> <answers>`" in s
     assert 'without waiting for "go"' in s and "`F reopen <job> --note <folder>/answers.md`" in s
     assert "The Linear `Owner:` comment path stays valid" in s
@@ -1254,7 +1262,7 @@ def test_hook_context_names_the_step_that_posts():
 
 
 def test_skills_post_recorded_answers_from_every_session():
-    s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    s = " ".join(swe_factory_text().split())
     assert "**A recorded answer is always posted.**" in s and "autonomous too" in s
     assert "First post owner answers from chat: run `F chat-pending`" in s
     assert "`F reopen <job> --to approve --note <folder>/answers.md`" in s
@@ -2094,7 +2102,7 @@ def test_file_hook_prefilter_reads_only_the_tools_path(tmp_path, path, content, 
 
 
 def test_skills_and_policy_say_round_4():
-    s = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    s = " ".join(swe_factory_text().split())
     assert "`F ask-marker <job id>`" in s and "`/swe-factory answers`" in s
     assert "never call AskUserQuestion" in s
     assert "No `owner answer recorded for <id>` line after the owner's answer means nothing was recorded" in s
@@ -2957,7 +2965,7 @@ def test_policy_says_round_4_2():
         assert w in p, w
     assert "Only the process chain rejects that caller" not in p
     assert "reads process paths, so a program a session puts at a listed host's path" not in p
-    sw = " ".join((STAGE / "skills" / "swe-factory" / "SKILL.md").read_text().split())
+    sw = " ".join(swe_factory_text().split())
     assert "each question's text that decision's words copied exactly from \"For the human\"" in sw
     assert f"a part of at least {F.CHAT_ASK_TEXT_MIN} characters" in sw
     assert f"a part of at least {F.CHAT_ASK_TEXT_MIN} characters" in p

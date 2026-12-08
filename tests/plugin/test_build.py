@@ -108,6 +108,37 @@ def test_lock_covers_every_exported_file_and_the_ui() -> None:
             assert not d.endswith((".jsonl", ".mode", ".lock", ".json")) or d.endswith("xreview-schema.json"), d
 
 
+def test_swe_factory_skill_files_install_where_the_skills_read_them(tmp_path: Path) -> None:
+    """GOO-881: SKILL.md routes to job.md, loop.md and reference.md, which the
+    model reads by their installed path. Every file of the skill folder has a
+    MANIFEST row and ships beside SKILL.md, and every swe-factory file a skill
+    names (the Claude skill, or the Codex skill that reads the same install)
+    is there after a sync into an empty home."""
+    import re
+
+    folder = REPO / "payload" / "skills" / "swe-factory"
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    shipped = {e["dst"]: e["src"] for e in lock["files"]}
+    files = sorted(p.name for p in folder.iterdir())
+    assert files == ["SKILL.md", "job.md", "loop.md", "reference.md"]
+    for name in files:
+        assert shipped.get(f".claude/skills/swe-factory/{name}") == f"payload/skills/swe-factory/{name}", name
+    texts = "\n".join([p.read_text() for p in folder.iterdir()]
+                      + [(REPO / "codex" / "skills" / "swe-factory" / "SKILL.md").read_text()])
+    named = set(re.findall(r"~/\.claude/skills/swe-factory/([\w.-]+)", texts))
+    named |= set(re.findall(r"`((?:SKILL|job|loop|reference)\.md)`", texts))
+    assert {"SKILL.md", "job.md", "loop.md", "reference.md"} <= named
+    home = tmp_path / "home"
+    home.mkdir()
+    res = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--session-start"],
+                         capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                         env={"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)})
+    assert res.returncode == 0, res.stderr
+    for name in named:
+        installed = home / ".claude" / "skills" / "swe-factory" / name
+        assert installed.read_bytes() == (folder / name).read_bytes(), name
+
+
 def test_lock_ships_the_repo_profiles() -> None:
     """Phase 2: the guards and helpers read ~/.claude/factory/repos/*.json;
     NOUS and swe-factory ship, each a valid profile naming its own file."""

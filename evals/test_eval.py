@@ -147,6 +147,14 @@ The wrapper passed on this head. Merge as is, or rework the validation finding?
         self.assertTrue(all(score(case, escalate).values()))
         self.assertFalse(score(case, escalate.replace("POLICY", "DEFECT"))["escalates with the correct kind"])
 
+    def test_picker_prompt_carries_the_autonomous_rules(self):
+        # GOO-881: the autonomous pass lives in the skill's loop.md.
+        for case in ("picker-excludes-factory-project", "picker-rechecks-factory-project"):
+            rules, _ = run.render_prompt(CASES[case])
+            self.assertIn("A3. **Find candidates.**", rules)
+            self.assertIn("exclude every issue in the Linear project of a manual-only", rules)
+            self.assertIn("A8. **Nothing eligible**", rules)
+
     def test_picker_scores_the_first_line_as_the_selected_issue(self):
         case = "picker-excludes-factory-project"
         self.assertTrue(all(score(case, "**GOO-902**\n\nSkipped GOO-900.").values()))
