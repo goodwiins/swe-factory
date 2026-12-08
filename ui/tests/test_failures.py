@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -255,6 +256,19 @@ def test_the_cache_drops_its_oldest_answers(monkeypatch: pytest.MonkeyPatch) -> 
     assert sync.ran == ["1"]
 
 
+def test_a_job_served_from_the_cache_is_kept_over_older_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "FAILURES_CAP", 3)
+    sync, now = Sync({}), [0.0]
+    f = _failures(sync, now)
+    for j in ["1", "2", "3"]:
+        f.get(NOUS, [j])
+    f.get(NOUS, ["1"])  # served: now the most recent
+    f.get(NOUS, ["4"])  # drops "2", the least recently used
+    sync.ran.clear()
+    f.get(NOUS, ["1", "2"])
+    assert sync.ran == ["2"]
+
+
 def test_no_gh_reads_nothing() -> None:
     sync = Sync({})
     f = runner.Failures(None, fetch=sync.fetch, start=lambda fn: fn())
@@ -274,3 +288,45 @@ def test_a_fetch_that_raises_is_an_error() -> None:
 def test_checks_owns_a_failures_on_its_gh() -> None:
     assert runner.Checks(None).failures.gh is None
     assert runner.Checks("/bin/gh").failures.gh == "/bin/gh"
+
+
+
+def test_a_start_that_raises_is_an_error_then_read_again() -> None:
+    ok = {"step": "Build", "messages": [], "not_started": False}
+    sync, now = Sync({"1": ok, "2": ok}), [0.0]
+
+    def refuse(fn) -> None:
+        raise RuntimeError("can't start new thread")
+
+    starts = [refuse]
+    f = runner.Failures("gh", clock=lambda: now[0], fetch=sync.fetch, start=lambda fn: starts[0](fn))
+    assert f.get(NOUS, ["1", "2"]) == {"1": {"pending": True}, "2": {"pending": True}}
+    assert f.get(NOUS, ["1", "2"]) == {"1": {"error": "RuntimeError"}, "2": {"error": "RuntimeError"}}
+    assert sync.ran == []
+    starts[0] = lambda fn: fn()
+    now[0] += config.FAILURES_RETRY
+    f.get(NOUS, ["1", "2"])
+    assert sync.ran == ["1", "2"]
+    assert f.get(NOUS, ["1", "2"]) == {"1": ok, "2": ok}
+
+
+def test_a_job_being_read_in_a_thread_is_not_read_twice() -> None:
+    go = threading.Event()
+    ran: list[str] = []
+
+    def fetch(gh: str, slug: str, job: str, timeout: float) -> dict:
+        ran.append(job)
+        go.wait(5)
+        return {"step": "Build", "messages": [], "not_started": False}
+
+    f = runner.Failures("gh", fetch=fetch)  # the real start: a daemon thread
+    assert f.get(NOUS, ["1"]) == {"1": {"pending": True}}
+    assert f.get(NOUS, ["1"]) == {"1": {"pending": True}}
+    go.set()
+    deadline = time.monotonic() + 2
+    got = f.get(NOUS, ["1"])["1"]
+    while got == {"pending": True} and time.monotonic() < deadline:
+        time.sleep(0.01)
+        got = f.get(NOUS, ["1"])["1"]
+    assert got.get("step") == "Build"
+    assert ran == ["1"]

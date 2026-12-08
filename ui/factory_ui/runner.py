@@ -456,6 +456,7 @@ class Failures:
                 key = (slug, job)
                 hit = self._done.get(key)
                 if hit and ("error" not in hit[1] or self._clock() - hit[0] < config.FAILURES_RETRY):
+                    self._done.move_to_end(key)  # least recently used is dropped first
                     out[job] = hit[1]
                     continue
                 if key not in self._busy and busy < config.FAILURES_PER_REFRESH:
@@ -464,15 +465,24 @@ class Failures:
                     new.append(job)
                 out[job] = {"pending": True}
         for job in new:
-            self._start(lambda job=job: self._read(slug, job))
+            try:
+                self._start(lambda job=job: self._read(slug, job))
+            except Exception as e:  # no thread (e.g. too many): an error, retried later
+                self._store(slug, job, {"error": type(e).__name__})
         return out
 
     def _read(self, slug: str, job: str) -> None:
         assert self.gh is not None
+        res: dict[str, Any] = {"error": "read stopped"}
         try:
             res = self._fetch(self.gh, slug, job, config.CHECKS.timeout)
         except Exception as e:  # a bug in a read must not kill the thread silently
             res = {"error": type(e).__name__}
+        finally:
+            self._store(slug, job, res)
+
+    def _store(self, slug: str, job: str, res: dict[str, Any]) -> None:
+        """Keeps `res` as the answer for the job and frees its read slot."""
         with self._lock:
             self._busy.discard((slug, job))
             self._done[(slug, job)] = (self._clock(), res)
