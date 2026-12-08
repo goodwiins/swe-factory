@@ -32,6 +32,9 @@ VERIFY_DIR = FACTORY / "verify"            # agent-visible, one folder per env: 
 VERIFY_PRIV = FACTORY / "verify-private"   # helper records: verify-private/<job>/<key>.json, <key>/repro/, <key>/evidence/
 VERIFY_LIB = FACTORY / "lib"               # factory_verify_plugin.py, verify_imports.py, verify_net_guard.cjs, verify-templates/
 #                                           verify_vitest_reporter.mjs, verify_pw_reporter.mjs (GOO-874)
+# GOO-888: the lib files a run loads, hashed into the confirm record's lib_sha.
+VERIFY_RUN_LIB = ("factory_verify_plugin.py", "verify_imports.py", "verify_net_guard.cjs",
+                  "verify_vitest_reporter.mjs", "verify_pw_reporter.mjs")
 VERIFY_MODE_FILE = FACTORY / "verify.mode"  # "off" | "shadow" | "gate <YYYY-MM-DD>"; absent = off
 VERIFY_BACKTEST = FACTORY / "verify-backtest.jsonl"
 VERIFY_TIKTOKEN_CACHE = FACTORY / "cache" / "tiktoken"   # seeded once by verify-prep; passed as TIKTOKEN_CACHE_DIR (M27)
@@ -1907,6 +1910,8 @@ def _verify_confirm(job: str, key: str) -> None:
         confirm = {"results": results, "committed": committed, "controls": controls,
                    "similarity": similarity, "versions": versions, "argv": argv_shown, "env": env_shown, "shots": shots,
                    "plugin_sha": file_sha(VERIFY_LIB / "factory_verify_plugin.py"),
+                   # GOO-888: every lib file the run loads, the JS reporters too.
+                   "lib_sha": {n: file_sha(VERIFY_LIB / n) for n in VERIFY_RUN_LIB},
                    "templates_sha": {k: v for k, v in verify_templates().items()},
                    "secs": round(time.monotonic() - t0, 1), "soft": soft}
         rec_update(job, key, unless_over(confirm=confirm, state="confirmed"))
@@ -2719,6 +2724,12 @@ def render_verify_review(rec: dict, v: dict, draft: dict, d: dict, mode_line: st
               f"Plugin sha256 {conf.get('plugin_sha') or '-'}, template sha256 "
               + (", ".join(f"{k} {v}" for k, v in sorted((conf.get('templates_sha') or {}).items()))
                  or "-") + ".",
+              *([("Helper files sha256: " + ", ".join(f"{k} {v}" for k, v in sorted(conf["lib_sha"].items()))
+                  + ".")] if conf.get("lib_sha") else []),
+              *(["Before the command, copy the helper's lib/verify_vitest_reporter.mjs to "
+                 "frontend/verify-vitest-reporter.mjs (the helper writes it for each invocation "
+                 "and removes it after); lib/ is the helper's own folder."]
+                if vers.get("vitest") else []),
               f"Command (worktree root as the cwd, under sandbox-exec): `{conf.get('argv') or '-'}`",
               "Environment:", "```json", json.dumps(conf.get("env") or {}, indent=1, sort_keys=True),
               "```", "A reader can rebuild the files from this document, check REPRO-SHA, and run "

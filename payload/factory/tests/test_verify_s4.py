@@ -556,6 +556,7 @@ class NodeRunner:
         self.calls: list[dict] = []
         self.health = {}
         self.shot_sides = {"base", "head"}
+        self.pools = ["forks"]   # GOO-888: the pools the reporter reports
 
     def __call__(self, args, timeout, cwd, env=None, on_start=None):
         side = "base" if sh("git", "rev-parse", "HEAD", cwd=cwd) == self.base else "head"
@@ -583,7 +584,7 @@ class NodeRunner:
                 trs.append({"name": f"{tree}/frontend/{t}", "status": st, "message": "",
                             "assertionResults": [{"ancestorTitles": [], "fullName": full,
                                                   "title": full, "status": st, "failureMessages": msg}]})
-            node_report(env, {"reporter": "factory-verify-vitest", "testResults": trs})
+            node_report(env, {"reporter": "factory-verify-vitest", "pools": self.pools, "testResults": trs})
             return subprocess.CompletedProcess(args, 0 if step == "pass" else 1,
                                                f" RUN  v3.2.7 {tree}/frontend\n", "")
         # playwright
@@ -701,7 +702,7 @@ def test_vitest_flow_with_type_check_and_committed_tests(nt, capsys):
     # reporter, copied into frontend/ for the run and removed after.
     assert c["cwd"].endswith("/frontend") and c["inner"][:3] == ["node", "node_modules/vitest/vitest.mjs", "run"]
     assert c["targets"] == ["src/utils/__tests__/verify-calc.test.ts"]
-    assert c["inner"][-2:] == ["--reporter=default", "--reporter=./verify-vitest-reporter.mjs"]
+    assert c["inner"][-3:] == ["--pool=forks", "--reporter=default", "--reporter=./verify-vitest-reporter.mjs"]
     assert c["reporter"] == (LIB / "verify_vitest_reporter.mjs").read_bytes()
     assert not (Path(c["cwd"]) / "verify-vitest-reporter.mjs").exists()
     assert not any(a.startswith("--outputFile") or a == "--reporter=json" for a in c["inner"])
@@ -714,6 +715,14 @@ def test_vitest_flow_with_type_check_and_committed_tests(nt, capsys):
     # listener (blocker); the preload refuses every IP listen too.
     assert '"localhost:49152"' not in profile and '"localhost:*"' not in profile
     assert '(deny network-inbound (local ip "*:*"))' in profile and c["env"]["VERIFY_NET_LISTEN"] == "deny"
+    # GOO-888: the runners' code under node_modules is not writable; only
+    # vite's and vitest's caches there are.
+    tree = Path(c["cwd"]).parent.resolve()
+    deny_nm = f'(deny file-write* (subpath "{tree}/node_modules") (subpath "{tree}/frontend/node_modules"))'
+    assert deny_nm in profile
+    after = profile[profile.index(deny_nm):]
+    assert f'(subpath "{tree}/node_modules/.vite-temp")' in after
+    assert f'(subpath "{tree}/frontend/node_modules/.vite/vitest")' in after
     code, last, out = run(env["token"], capsys)
     assert (code, last["outcome"]) == (0, "flip"), (out, last)
     assert call(F.cmd_verify_confirm, JID, "1") == 0, capsys.readouterr()
@@ -4299,7 +4308,7 @@ def _vitest_report(tree, statuses, name=VITEST_REPRO) -> dict:
             f"AssertionError: expected 0 to be 4 // Object.is equality\n    at {tree}/{name}:6:22\n"]
         rows.append({"ancestorTitles": [], "fullName": f"t{i}", "title": f"t{i}", "status": st,
                      "failureMessages": msg})
-    return {"testResults": [{"name": f"{tree}/{name}", "status": "passed", "message": "",
+    return {"pools": ["forks"], "testResults": [{"name": f"{tree}/{name}", "status": "passed", "message": "",
                              "assertionResults": rows}]}
 
 
@@ -4467,7 +4476,7 @@ def test_node_argv_runs_the_runner_with_node_from_the_install(tmp_path):
     (tree / "frontend").mkdir(parents=True)
     assert F.node_argv("vitest", [VITEST_REPRO], tree=tree) == [
         "node", "node_modules/vitest/vitest.mjs", "run", "src/utils/__tests__/verify-calc.test.ts",
-        "--reporter=default", "--reporter=./verify-vitest-reporter.mjs"]
+        "--pool=forks", "--reporter=default", "--reporter=./verify-vitest-reporter.mjs"]
     for rel in F.VERIFY_NODE_ENTRY.values():
         (tree / "node_modules" / rel).parent.mkdir(parents=True, exist_ok=True)
         (tree / "node_modules" / rel).write_text("")
@@ -4645,6 +4654,19 @@ def test_vitest_reporter_matches_vitest_json_reporter(tmp_path):
         [(f["name"], f["status"], f["message"], [{k: a[k] for k in pick} for a in f["assertionResults"]])
          for f in theirs["testResults"]]
     assert len(mine["testResults"][0]["assertionResults"]) == 8
+    # GOO-888: the reporter names the pool vitest resolved; with the
+    # helper's --pool=forks a threads config is overridden, and without it
+    # the threads pool is reported, which the helper refuses.
+    assert mine["pools"] == ["forks"]
+    (tree / "frontend" / "vitest.config.mts").write_text("export default { test: { pool: 'threads' } };\n")
+    mine, _, _ = _pipe_and_file(tmp_path, tree, [
+        str(NODE24), F.node_entry("vitest", tree), "run", "src/__tests__/verify-shapes.test.ts",
+        "--pool=forks", "--reporter=./verify-vitest-reporter.mjs"], {})
+    assert mine["pools"] == ["forks"] and F.vitest_pool_problem(mine) is None
+    mine, _, _ = _pipe_and_file(tmp_path, tree, [
+        str(NODE24), F.node_entry("vitest", tree), "run", "src/__tests__/verify-shapes.test.ts",
+        "--reporter=./verify-vitest-reporter.mjs"], {})
+    assert mine["pools"] == ["threads"] and "threads refused" in F.vitest_pool_problem(mine)
 
 
 def test_playwright_reporter_matches_playwright_json_reporter(tmp_path):
@@ -4734,3 +4756,30 @@ def test_a_playwright_test_cannot_rewrite_its_own_report(vjobs, tmp_path, monkey
     assert seen == {"fd": None, "nonce": None}
     assert res[0]["versions"]["playwright"]
     assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-playwright"
+
+
+def test_vitest_pool_other_than_forks_voids_the_run(nt, capsys):
+    """GOO-888: a reporter that names a threads pool (a project config or a
+    poolMatchGlobs entry overriding --pool=forks) makes every invocation
+    invalid, never red; a report with no pools list too."""
+    nt.capsys = capsys
+    env = nt.start("vitest")
+    folder = Path(env["folder"])
+    prep()
+    write_files(folder, {VITEST_REPRO: VITEST_BODY}, "vitest", [VITEST_REPRO])
+    nt.runner.pools = ["forks", "threads"]
+    code, last, out = run(env["token"], capsys)
+    assert last["outcome"] != "red", (out, last)
+    assert "vitest pool threads refused" in out, out
+    nt.runner.pools = None
+    write_files(folder, {VITEST_REPRO: VITEST_BODY + "// again\n"}, "vitest", [VITEST_REPRO])
+    code, last, out = run(env["token"], capsys)
+    assert last["outcome"] != "red", (out, last)
+    assert "vitest pool unknown" in out, out
+
+
+def test_vitest_pool_problem():
+    assert F.vitest_pool_problem({"pools": ["forks"]}) is None
+    assert "vmThreads" in F.vitest_pool_problem({"pools": ["forks", "vmThreads"]})
+    assert "unknown" in F.vitest_pool_problem({"pools": []})
+    assert "unknown" in F.vitest_pool_problem({})

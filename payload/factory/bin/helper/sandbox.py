@@ -90,6 +90,14 @@ VERIFY_NODE_ENTRY = {"vitest": "vitest/vitest.mjs", "playwright": "@playwright/t
 # loads (vite loads no module outside the project); written before each
 # invocation and removed after.
 VERIFY_VITEST_REPORTER = "frontend/verify-vitest-reporter.mjs"
+# GOO-888: the only folders under a worktree's node_modules the sandbox lets
+# a run write (verify_profile).
+VERIFY_NODE_MODULES_WRITE = ("/.vite-temp", "/.vite/vitest")
+# GOO-888: the vitest pool every invocation runs in. In `threads` (and
+# `vmThreads`) the test shares the runner's process, its pipe and the
+# reporter's memory; the reporter reports the pools vitest resolved and the
+# helper voids a run with any other.
+VERIFY_VITEST_POOL = "forks"
 VERIFY_VENV_EXTRAS = ("pytest-xdist", "respx>=0.22.0,<0.23", "hypothesis==6.112.2")
 VERIFY_VENV_NEEDS = ("respx", "hypothesis", "xdist")
 VERIFY_REQ_FILES = ("backend/requirements-cpu-lock.txt", "backend/requirements-ci.txt")
@@ -1346,6 +1354,17 @@ def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int]
     lines.append("(deny file-write*)")
     lines.append("(allow file-write* " + " ".join(f"(subpath {_sb(p)})"
                                                  for p in dict.fromkeys(writes)) + ")")
+    # GOO-888: the runners' own code lives under the worktree's node_modules
+    # (the root's, hoisted, or frontend's, which node_entry prefers when it
+    # exists), and the next invocation runs it with the report pipe. The test
+    # may write neither, nor create frontend/node_modules. Only the two
+    # caches vite and vitest write there stay open: vite's bundled config
+    # (.vite-temp, written anew and imported once per load) and vitest's
+    # results cache (.vite/vitest, a write vitest ignores when it fails).
+    nm = [tree_r + "/node_modules", tree_r + "/frontend/node_modules"]
+    lines.append("(deny file-write* " + " ".join(f"(subpath {_sb(p)})" for p in nm) + ")")
+    lines.append("(allow file-write* " + " ".join(f"(subpath {_sb(p + sub)})" for p in nm
+                                                 for sub in VERIFY_NODE_MODULES_WRITE) + ")")
     # Fix round 3 of step 4: the roots' own entries and the worktree's .git.
     # Fix round 1 of the final review (blocker 2): the owner's Node compile
     # cache, by name, even though no allow above covers it.
@@ -2596,6 +2615,21 @@ def _drain_fd(fd: int, chunks: list, cap: int) -> None:
         os.close(fd)
 
 
+def vitest_pool_problem(report: dict) -> str | None:
+    """GOO-888: why a vitest report's pools void the run, or None. The
+    reporter lists every pool vitest resolved (root config, projects,
+    poolMatchGlobs); only VERIFY_VITEST_POOL keeps the test out of the
+    runner's process."""
+    pools = report.get("pools") if isinstance(report, dict) else None
+    if not isinstance(pools, list) or not pools:
+        return "vitest pool unknown: the reporter could not read it"
+    other = sorted({str(p) for p in pools} - {VERIFY_VITEST_POOL})
+    if other:
+        return (f"vitest pool {', '.join(other)} refused: the test would share the runner's "
+                f"process; run it in pool {VERIFY_VITEST_POOL}")
+    return None
+
+
 def node_entry(runner: str, tree: Path | None) -> str:
     """The runner's CLI file, relative to `<worktree>/frontend`: under
     frontend/node_modules, else under the workspace root's node_modules
@@ -2619,7 +2653,7 @@ def node_argv(runner: str, targets: list[str], repeat_each: int | None = None,
     if runner == "vitest":
         return ["node", entry, "run",
                 *[t[len("frontend/"):] if t.startswith("frontend/") else t for t in targets],
-                "--reporter=default", "--reporter=./" + VERIFY_VITEST_REPORTER[len("frontend/"):]]
+                f"--pool={VERIFY_VITEST_POOL}", "--reporter=default", "--reporter=./" + VERIFY_VITEST_REPORTER[len("frontend/"):]]
     return ["node", entry, "test", "--config=playwright.verify.config.ts",
             f"--repeat-each={repeat_each or VERIFY_REPEAT + VERIFY_PW_DROP}"]
 
@@ -2961,6 +2995,11 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
     if forged and not to:
         for r in results:
             r.update(tests={}, invalid=f"forged or damaged report: {forged}")
+    elif runner == "vitest" and report is not None:
+        why = vitest_pool_problem(report)
+        if why:
+            for r in results:
+                r.update(tests={}, invalid=why)
     if unusable:
         for r in results:
             r["invalid"] = r.get("invalid") or f"unusable run output: {unusable[0]}"
