@@ -8,7 +8,7 @@ description: Start the SWE factory's local read-only web UI (Jobs live from Line
 The UI is installed by the swe-factory plugin at `~/.claude/factory/ui/`. It is a
 Python standard-library server that binds `127.0.0.1:9417`, reads
 `~/.claude/factory/` and never writes anything. It runs only the helper's
-read-only commands (`factory --read-only list|doctor|budget`).
+read-only commands (`factory --read-only list --json|doctor|budget|constants`).
 
 ## Start it
 

@@ -117,4 +117,4 @@ def test_runner_names_no_stats_or_show() -> None:
     helper's --read-only flag."""
     text = (PKG_ROOT / "factory_ui" / "runner.py").read_text()
     assert not re.search(r'"(stats|show)"', text)
-    assert runner.ALLOWED["list"] == ("--read-only", "list")
+    assert runner.ALLOWED["list"] == ("--read-only", "list", "--json")
