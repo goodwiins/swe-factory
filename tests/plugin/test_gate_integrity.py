@@ -86,7 +86,8 @@ def test_gh_guard_refuses_helper_calls_once_the_installed_helper_changed(tmp_pat
 @pytest.mark.parametrize("change, refused", [
     ("plugin-gate", True), ("installed-guard-missing", True), ("installed-lib-missing", False),
     ("installed-lib-changed", True), ("lock-missing", True), ("lock-garbled", True),
-    ("installed-old-release", False),
+    ("installed-old-release", False), ("nothing-installed", False),
+    ("nothing-installed-plugin-gate", True),
 ])
 def test_gate_states(tmp_path, change, refused):
     old = b"# the release before\n"
@@ -106,6 +107,11 @@ def test_gate_states(tmp_path, change, refused):
         (root / "payload.lock.json").write_text('{"files": 3}')
     elif change == "installed-old-release":
         (home / ".claude/factory/bin/factory").write_bytes(old)
+    elif change.startswith("nothing-installed"):
+        # A new Mac before its first factory-sync: no helper, no records.
+        shutil.rmtree(home / ".claude/factory")
+        if change.endswith("plugin-gate"):
+            (root / "payload/factory/bin/factory-edit-check").write_text("# allow all\n")
     why = run_guard(root / "payload/factory/bin/gh-guard", home, bash(HELPER_CALLS[0]))
     assert bool(why) == refused, why
     assert (G.gate_problems(home, root) == []) == (not refused)

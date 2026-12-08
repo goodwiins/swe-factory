@@ -150,6 +150,10 @@ def _problems(home: Path, root: Path) -> list[str]:
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return [f"the plugin's payload.lock.json cannot be read ({type(e).__name__})"]
     out = []
+    # A home with no ~/.claude/factory has no helper, records or installed
+    # gates to protect (a new Mac before its first factory-sync); its plugin
+    # copies are still checked.
+    installed = os.path.lexists(home / ".claude" / "factory")
     for gate in GATES:
         dst = ".claude/" + gate
         e = files.get(dst)
@@ -161,6 +165,8 @@ def _problems(home: Path, root: Path) -> list[str]:
         mine = file_state(root / src) if isinstance(src, str) and ".." not in src else "missing"
         if mine != want:
             out.append(f"the plugin's {src} ({_seen(mine)}, not the lock's {want[:12]})")
+        if not installed:
+            continue
         shipped = {want, *(h for h in history.get(dst) or () if isinstance(h, str))}
         got = file_state(home / dst)
         if got == "missing" and gate in INSTALLED_MAY_BE_MISSING:
