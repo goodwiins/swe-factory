@@ -240,6 +240,9 @@ SYSTEM_READS = ("/System", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", 
                 "/bin", "/sbin", "/Library/Developer/CommandLineTools", "/opt/homebrew/Cellar",
                 "/opt/homebrew/opt", "/opt/homebrew/bin", "/opt/homebrew/lib",
                 "/opt/homebrew/share", "/opt/homebrew/etc/openssl@3",
+                # Homebrew's node stops at start without its openssl.cnf; newer installs
+                # read openssl@4's (the verifier's sandbox allows both too).
+                "/opt/homebrew/etc/openssl@4",
                 "/opt/homebrew/etc/ca-certificates", "/usr/local/Cellar", "/usr/local/opt",
                 "/usr/local/bin", "/usr/local/lib", "/private/var/db/timezone", "/private/var/select")
 SYSTEM_FILES = ("/", "/etc", "/tmp", "/var", "/private/etc/localtime", "/private/etc/hosts",

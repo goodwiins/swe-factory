@@ -2661,6 +2661,37 @@ print(json.dumps([{{"filePath": str(pathlib.Path("src/sample.ts").resolve()),
     assert (wt / "frontend" / "ran-eslint").read_text() == "yes"
 
 
+def test_builder_sandbox_reads_both_homebrew_openssl_configs():
+    """GOO-609: node from Homebrew loads /opt/homebrew/etc/openssl@4/openssl.cnf
+    on newer installs; the builder sandbox allowed only openssl@3, so every
+    node run under it (related tests, eslint) stopped with an OpenSSL
+    configuration error. Both config folders are readable; the rest of
+    /opt/homebrew/etc stays closed."""
+    edit = load("factory_edit_openssl", EDIT)
+    rules = edit.sandbox_profile("/tmp/fixture-tree", "/tmp/fixture-scratch", ()).splitlines()
+    allow = next(r for r in rules if r.startswith("(allow file-read* "))
+    for d in ("/opt/homebrew/etc/openssl@3", "/opt/homebrew/etc/openssl@4"):
+        assert f'(subpath "{d}")' in allow, d
+    assert '(subpath "/opt/homebrew/etc")' not in allow
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists()
+                    or not Path("/opt/homebrew/etc/openssl@4/openssl.cnf").exists(),
+                    reason="requires the macOS builder sandbox and Homebrew's openssl@4")
+def test_builder_sandbox_lets_a_command_read_openssl4_config(tmp_path):
+    """GOO-609, on a Mac that has it: the file node failed to open is readable
+    inside the builder sandbox profile."""
+    edit = load("factory_edit_openssl_live", EDIT)
+    tree, scratch = tmp_path / "tree", tmp_path / "scratch"
+    tree.mkdir()
+    scratch.mkdir()
+    profile = edit.sandbox_profile(str(tree), str(scratch), ())
+    r = subprocess.run([edit.SANDBOX_EXEC, "-p", profile, "/bin/cat",
+                        "/opt/homebrew/etc/openssl@4/openssl.cnf"],
+                       capture_output=True, text=True, cwd=str(tree))
+    assert r.returncode == 0, r.stderr
+
+
 def test_builder_worktree_runner_refuses_unsupported_host(root, monkeypatch):
     edit = load("factory_edit_sandbox", EDIT)
     monkeypatch.setattr(edit, "sandbox_available", lambda: False)
