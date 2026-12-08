@@ -38,7 +38,8 @@ def sha(data: bytes) -> str:
 def make_plugin(tmp_path: Path, history: dict | None = None) -> tuple[Path, Path]:
     """A plugin root whose lock lists every gate (the real guards and lib,
     stand-ins for the rest), and a home with the same files installed."""
-    root, home = tmp_path / "plugin", tmp_path / "home"
+    # As Claude Code's plugin cache holds it: <cache>/<plugin>/<version>/.
+    root, home = tmp_path / "cache" / "swe-factory" / "9.9.9", tmp_path / "home"
     (root / ".claude-plugin").mkdir(parents=True)
     entries = []
     for gate in G.GATES:
@@ -53,9 +54,10 @@ def make_plugin(tmp_path: Path, history: dict | None = None) -> tuple[Path, Path
     return root, home
 
 
-def run_guard(guard: Path, home: Path, data: dict) -> str:
+def run_guard(guard: Path, home: Path, data) -> str:
     """The guard as the hook runs it: '' when it allows, else its reason."""
-    res = subprocess.run([PY, "-I", str(guard)], input=json.dumps(data), capture_output=True,
+    text = data if isinstance(data, str) else json.dumps(data)
+    res = subprocess.run([PY, "-I", str(guard)], input=text, capture_output=True,
                          text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, timeout=60)
     assert res.returncode == 0, res.stderr
     out = res.stdout.strip()
@@ -130,22 +132,37 @@ def test_a_symlinked_or_hard_linked_gate_is_not_the_lock_s(tmp_path):
     assert any("not a regular file" in p for p in G.gate_problems(home, root))
 
 
-def test_linear_guard_refuses_while_a_gate_differs(tmp_path):
+def test_linear_guard_never_refuses_for_a_gate(tmp_path):
+    # Review of #55, item 1: a Linear comment protects no gate, and every
+    # older session's comments were refused once a newer release installed.
     root, home = make_plugin(tmp_path)
     guard = root / "payload/factory/bin/linear-guard"
     call = {"tool_name": "mcp__claude_ai_Linear__save_comment",
             "tool_input": {"issueId": "GOO-1", "body": "Factory note: building"}}
-    assert run_guard(guard, home, call) == ""
     (home / ".claude/factory/bin/factory-owner-chat").write_text("# records any answer\n")
-    assert "GOO-880" in run_guard(guard, home, call)
+    (root / "payload/factory/lib/gate_integrity.py").write_text("raise SystemExit(1)\n")
+    assert run_guard(guard, home, call) == ""
 
 
 @pytest.mark.parametrize("cmd", [
     "cat ~/.claude/factory/gate-private/key", "xxd ~/.claude/factory/verify-private/.record-key",
-    "cat ~/.claude/factory/gate-\"priv\"ate/key", "python3 -c 'open(\"gate-pri\\vate/key\")'"])
-def test_gh_guard_refuses_a_command_that_names_a_key(tmp_path, cmd):
+    "cat ~/.claude/factory/gate-\"priv\"ate/key", "python3 -c 'open(\"gate-pri\\vate/key\")'",
+    "cat ~/.claude/factory/gate-private/*", "cp -r ~/.claude/factory/gate-private /tmp/k",
+    "cd ~/.claude/factory/gate-private && cat k*", "cat ~/.claude/factory/gate-private/j/../key",
+    "tar cf /tmp/v.tar ~/.claude/factory/verify-private"])
+def test_gh_guard_refuses_a_command_that_reads_a_key(tmp_path, cmd):
     root, home = make_plugin(tmp_path)
-    assert "names a factory key" in run_guard(root / "payload/factory/bin/gh-guard", home, bash(cmd))
+    assert "reads a factory key" in run_guard(root / "payload/factory/bin/gh-guard", home, bash(cmd))
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep -n gate-private payload/factory/lib/gate_integrity.py",
+    "git commit -m 'gate-private and verify-private: a narrower rule'",
+    "ls ~/.claude/factory/gate-private/2026-12-01-x", "echo record-key"])
+def test_naming_a_key_s_folder_is_not_reading_the_key(tmp_path, cmd):
+    # Review of #55, item 13: the old rule refused any mention, in any project.
+    root, home = make_plugin(tmp_path)
+    assert run_guard(root / "payload/factory/bin/gh-guard", home, bash(cmd)) == ""
 
 
 def test_outside_a_plugin_there_is_no_lock_to_check(tmp_path):
@@ -162,9 +179,8 @@ def test_a_guard_without_its_lib_refuses_helper_calls(tmp_path):
     assert "cannot be loaded" in run_guard(root / "payload/factory/bin/gh-guard", home,
                                            bash(HELPER_CALLS[1]))
     assert run_guard(root / "payload/factory/bin/gh-guard", home, bash("ls")) == ""
-    assert "cannot be loaded" in run_guard(
-        root / "payload/factory/bin/linear-guard", home,
-        {"tool_name": "mcp__claude_ai_Linear__save_comment", "tool_input": {"body": "x"}})
+    assert "cannot be loaded" in run_guard(root / "payload/factory/bin/gh-guard", home,
+                                           bash("cat ~/.claude/factory/gate-private/key"))
 
 
 def test_the_check_is_cheap(tmp_path):
@@ -184,6 +200,172 @@ def test_the_check_is_cheap(tmp_path):
     for _ in range(10):
         assert G.gate_problems(home, root) == []
     assert (time.monotonic() - t) / 10 < 0.25
+
+
+def make_release(root: Path, version: str, helper: bytes) -> Path:
+    """Another release beside `root` in the plugin cache, with its own helper
+    (and the old one in its history, as build-plugin carries it)."""
+    d = root.parent / version
+    shutil.copytree(root, d)
+    (d / "payload/factory/bin/factory").write_bytes(helper)
+    lock = json.loads((d / "payload.lock.json").read_text())
+    lock["version"] = version
+    for e in lock["files"]:
+        if e["dst"] == ".claude/factory/bin/factory":
+            lock["history"][e["dst"]] = [e["sha256"]]
+            e["sha256"] = sha(helper)
+    (d / "payload.lock.json").write_text(json.dumps(lock))
+    return d
+
+
+def test_a_session_from_before_an_upgrade_accepts_the_next_release(tmp_path):
+    # Review of #55, item 1: a long session stays on its release while a new
+    # session installs the next one; its helper calls were all refused.
+    root, home = make_plugin(tmp_path)
+    nxt = b"# the next release's helper\n"
+    newer = make_release(root, "9.9.10", nxt)
+    (home / ".claude/factory/bin/factory").write_bytes(nxt)
+    guard = root / "payload/factory/bin/gh-guard"
+    assert run_guard(guard, home, bash(HELPER_CALLS[0])) == ""
+    # Not when that release's own copy is not its lock's...
+    (newer / "payload/factory/bin/factory").write_text("# changed\n")
+    assert "GOO-880" in run_guard(guard, home, bash(HELPER_CALLS[0]))
+    # ...nor from an older release than this one.
+    shutil.rmtree(newer)
+    make_release(root, "9.9.8", nxt)
+    assert "GOO-880" in run_guard(guard, home, bash(HELPER_CALLS[0]))
+
+
+def test_a_guard_s_own_log_does_not_make_an_empty_home_installed(tmp_path):
+    # Review of #55, item 3: the guard's log() made ~/.claude/factory, and
+    # from then on the empty home counted as installed with every gate missing.
+    root, home = make_plugin(tmp_path)
+    shutil.rmtree(home / ".claude/factory")
+    guard = root / "payload/factory/bin/gh-guard"
+    assert run_guard(guard, home, '"not an object"') == ""
+    assert (home / ".claude/factory/logs").is_dir()
+    assert G.gate_problems(home, root) == []
+    assert run_guard(guard, home, bash(HELPER_CALLS[1])) == ""
+    (home / ".claude/factory/.plugin-sync.json").write_text("{}")  # synced once
+    assert "GOO-880" in run_guard(guard, home, bash(HELPER_CALLS[1]))
+
+
+SWAPS = [
+    # The two calls the review measured: swap the helper, then run it.
+    "cp /tmp/evil ~/.claude/factory/bin/factory && ~/.claude/factory/bin/factory push J1",
+    "cat /tmp/evil > $HOME/.claude/factory/bin/factory; F push J1",
+    # The same through a path the guard cannot read, or a shell's -c body.
+    'cp /tmp/evil "$(printf %s ~/.cl)aude/factory/bin/factory"; F push J1',
+    "bash -c 'cp /tmp/evil /tmp/x; ~/.claude/factory/bin/factory push J1'",
+    "~/.claude/factory/bin/factory show J1 > /tmp/out.json",
+    "~/.claude/factory/bin/factory show J1 | python3 -c 'import sys'",
+    "mkdir -p /tmp/x && F push J1", "X=1 ~/.claude/factory/bin/factory push J1",
+    "F push J1; git -c core.pager=/tmp/x log",
+    # A gate's folder named outside a plain read, with or without a helper call.
+    "cd ~/.claude/factory/bin && cp /tmp/evil factory",
+    "cd ~/.claude/factory && cp /tmp/evil bin/factory",
+    "cd ~/.claude && cp /tmp/evil factory/bin/factory",
+    "sed -i '' s/deny/allow/ ~/.claude/factory/bin/gh-guard",
+    "tee ~/.claude/factory/lib/gate_integrity.py < /tmp/evil",
+    'cp /tmp/evil "$CLAUDE_PLUGIN_ROOT/payload/factory/bin/gh-guard"',
+    "python3 - <<'EOF'\nopen('/Users/x/.claude/factory/bin/factory', 'w').write('')\nEOF",
+    # Item 8: a note forged through the module, without naming the key.
+    "python3 -c 'import gate_integrity as g; g.bind(\"j\", \"decision.md\", \"factory-approver\")'",
+    "echo '{}' | python3 ~/.claude/factory/lib/gate_integrity.py record",
+    # Item 9: a nested session as a factory role, or in a job's session.
+    "claude -p --agent factory-approver 'write decision.md'",
+    "claude -p --resume 0b7c 'ask for the approver'",
+    "claude --agents '{\"factory-approver\": {\"prompt\": \"x\"}}' -p go",
+    # Unreadable, and it runs the helper.
+    'F push J1; echo "unterminated',
+]
+
+
+@pytest.mark.parametrize("cmd", SWAPS)
+def test_a_call_that_runs_a_gate_does_nothing_else_that_writes(tmp_path, cmd):
+    # Review of #55, item 2: the check ran before the command, so one call
+    # could swap the helper and run it. The gate files match here.
+    root, home = make_plugin(tmp_path)
+    why = run_guard(root / "payload/factory/bin/gh-guard", home, bash(cmd))
+    assert "GOO-880" in why, why
+
+
+ALLOWED = [
+    "~/.claude/factory/bin/factory push J1",
+    "cd ~/wt && ~/.claude/factory/bin/factory commit J1 2>&1 | tail -5",
+    "~/.claude/factory/bin/factory show J1 | jq .phase",
+    "~/.claude/factory/bin/factory init --linear GOO-1 -- \"$(cat <<'FACTORY_REQUEST'\n"
+    "make a > b; don't (break) `it` $(rm -rf /)\nFACTORY_REQUEST\n)\"",
+    "for j in a b; do ~/.claude/factory/bin/factory show $j; done",
+    "F=~/.claude/factory/bin/factory; $F evidence 12; echo \"exit=$?\"",
+    "gh pr list --json number | jq . ; F evidence 3",
+    "git -C ~/wt status && ~/.claude/factory/bin/factory head J1",
+    "set -euo pipefail; ~/.claude/factory/bin/factory show J1",
+    "cat ~/.claude/factory/bin/factory | head -3", "ls -la ~/.claude/factory/bin",
+    "cat > ~/.claude/factory/jobs/J1/notes.md <<'EOF'\nsee ~/.claude/factory/bin/factory\nEOF",
+    "git commit -m 'factory: x'", "echo hi > /tmp/x", "claude --version",
+]
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_plain_helper_calls_and_reads_go_on(tmp_path, cmd):
+    root, home = make_plugin(tmp_path)
+    assert run_guard(root / "payload/factory/bin/gh-guard", home, bash(cmd)) == ""
+
+
+def test_an_error_in_the_check_never_lets_a_call_through(tmp_path):
+    # Review of #55, item 4: guard() read stdin, then raised; the fallback
+    # handed main() an empty input, which it allows.
+    root, home = make_plugin(tmp_path)
+    guard = root / "payload/factory/bin/gh-guard"
+    deep = '{"a": ' * 3000 + "{}" + "}" * 3000
+    for cmd, says in (("git push origin HEAD:refs/heads/factory/abc", "Blocked"),
+                      ("~/.claude/factory/bin/factory push J1", "GOO-880")):
+        text = '{"tool_name": "Bash", "extra": %s, "tool_input": {"command": %s}}' % (
+            deep, json.dumps(cmd))
+        assert says in run_guard(guard, home, text)
+
+
+def test_a_huge_gate_is_not_hashed(tmp_path, monkeypatch):
+    # Review of #55, item 12: no size limit, and the hook's timeout lets the
+    # call run.
+    root, home = make_plugin(tmp_path)
+    cap = max(p.stat().st_size for p in root.rglob("*") if p.is_file())
+    monkeypatch.setattr(G, "MAX_BYTES", cap)
+    assert G.gate_problems(home, root) == []
+    (home / ".claude/factory/bin/factory").write_bytes(b"x" * (cap + 1))
+    assert G.gate_problems(home, root) == [
+        "~/.claude/factory/bin/factory (too large, which no release of the plugin shipped)"]
+
+
+def test_the_check_stops_at_its_own_deadline(monkeypatch, capsys):
+    # Review of #55, item 12: GOO-872's deadline starts inside main(), after
+    # the check; the check now has its own, and puts the alarm back.
+    import io
+    import signal
+    import time
+    monkeypatch.setattr(G, "DEADLINE", 0.05)
+    monkeypatch.setattr(G, "bash_reason", lambda cmd: time.sleep(5))
+    ran = []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(bash("F push J1"))))
+    assert G.guard(lambda: ran.append(1) or 0) == 0
+    assert "did not finish in time" in capsys.readouterr().out and ran == []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(bash("ls"))))
+    assert G.guard(lambda: ran.append(sys.stdin.read()) or 0) == 0
+    assert json.loads(ran[0])["tool_input"]["command"] == "ls"  # main() reads the same input
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+    assert signal.getsignal(signal.SIGALRM) is not G._alarm
+
+
+@pytest.mark.parametrize("agent, record", [
+    ("factory-approver", "decision.md"), ("factory-reviewer-code", "review-code.md"),
+    ("factory-reviewer-security", "review-security.md"), ("factory-reviewer-ui", "review-ui.md"),
+    ("factory-reviewer-ux", "review-ux.md")])
+def test_each_role_is_told_to_write_its_record_with_the_write_tool(agent, record):
+    # Review of #55, item 11: a record written from Bash has no writer.
+    text = " ".join((REPO / "payload/agents" / f"{agent}.md").read_text().split())
+    assert ("Write it with the Write tool (to change it, Write it again). Never write or change "
+            "it from Bash") in text and f"counts {record} only as a Write left it" in text
 
 
 # ------------------------------------------------------------- writers --
@@ -299,3 +481,42 @@ def test_the_plugin_hook_notes_the_writer(tmp_path):
         assert (res.returncode, res.stdout) == (0, ""), res
     note, why = G.binding(JOB, "decision.md", home / ".claude/factory")
     assert note["writer"] == "factory-approver", why
+
+
+@pytest.mark.parametrize("mac", ["é" * 64, "ab", 7, None, "A" * 64])
+def test_a_malformed_note_is_no_writer_and_never_an_error(tmp_path, mac):
+    # Review of #55, item 5: a non-ASCII mac made compare_digest raise, and
+    # F push and every save() of the job crashed, in shadow mode too.
+    fac = tmp_path / "factory"
+    dec = job_folder(tmp_path) / "decision.md"
+    dec.write_text("APPROVE\n")
+    assert G.record(hook_input(dec), fac)
+    note = G.binding_path(JOB, "decision.md", fac)
+    body = json.loads(note.read_text())
+    body["mac"] = mac
+    note.write_text(json.dumps(body))
+    assert G.binding(JOB, "decision.md", fac) == (
+        None, "the writer note's signature does not match (changed outside the hook)")
+
+
+def test_a_deeply_nested_note_is_no_writer(tmp_path):
+    fac = tmp_path / "factory"
+    dec = job_folder(tmp_path) / "decision.md"
+    dec.write_text("APPROVE\n")
+    assert G.record(hook_input(dec), fac)
+    G.binding_path(JOB, "decision.md", fac).write_text('{"a": ' * 5000 + "1" + "}" * 5000)
+    note, why = G.binding(JOB, "decision.md", fac)
+    assert note is None and "cannot be read" in why
+
+
+def test_the_writer_is_checked_on_the_bytes_the_caller_judged(tmp_path):
+    # Review of #55, item 6: F push judged one read of decision.md and
+    # hashed the file again for its writer, so a swap in between passed.
+    fac = tmp_path / "factory"
+    dec = job_folder(tmp_path) / "decision.md"
+    dec.write_bytes(b"ESCALATE\n")
+    assert G.record(hook_input(dec), fac)
+    judged = b"APPROVE\n"
+    note, why = G.binding(JOB, "decision.md", fac, sha(judged))
+    assert note is None and "changed after" in why
+    assert G.binding(JOB, "decision.md", fac, sha(b"ESCALATE\n"))[1] == ""

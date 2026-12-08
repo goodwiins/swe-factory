@@ -4,7 +4,7 @@
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "56804dc7bee349d0ac735d052f805c32abd9902221ade6ffe7f07ee554f341df",
+      "sha256": "0a468ad2f60a4a5f715d9274725743fa28d520f7236c319a12198694991facf6",
       "mode": 420
     },
     {
@@ -16,25 +16,25 @@
     {
       "src": "payload/agents/factory-reviewer-code.md",
       "dst": ".claude/agents/factory-reviewer-code.md",
-      "sha256": "4f60ebf581958ede1e3683c1aef135a528bb644e938bed5a59a56e10c3763aed",
+      "sha256": "8ebd75a8748770764bc53ce7d8eef2799f23db79a1052d8cc4afc268347308c2",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-security.md",
       "dst": ".claude/agents/factory-reviewer-security.md",
-      "sha256": "ef9f415312f81c1ca35cd33a385e593a38639d8a52505165b1a57f788903a785",
+      "sha256": "ef184f482c30a9fa67552b20503d8ab0956876db4782b3a10fb6d90c1747fb99",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-ui.md",
       "dst": ".claude/agents/factory-reviewer-ui.md",
-      "sha256": "bdf6233b53b29e146bbb0950b5098daf345832d6696cfb117ef437878fc9308e",
+      "sha256": "a203c3b8093869e92751f6fba35a6676083dd2412b05209455a675fef0d8b295",
       "mode": 420
     },
     {
       "src": "payload/agents/factory-reviewer-ux.md",
       "dst": ".claude/agents/factory-reviewer-ux.md",
-      "sha256": "7216c5fa657404f47e841b74b9ac9779a1ebda0c7d25200b2b4ffc2b2cc735fd",
+      "sha256": "1a626edc14ada20bace7b9253c6c25dddfef0c0913e0f90e36a5d808a403e4b2",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "94738e5e55c339bc1c949e038c149dbde5b0d48a6ed3079316c63cdb8c1595b0",
+      "sha256": "f7969f1aaff5730c7428ce7bec6e68241c5df771c8be67c8d959521b38054b73",
       "mode": 493
     },
     {
@@ -148,13 +148,13 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "556e820b8612be9d205f08e638d6fcdebf3a37893df9f487a48565f3abd4065c",
+      "sha256": "e95b0a45cf8f87ffa4ac1bc167442820c69b90c6c901ba694fccb2aa4bbca783",
       "mode": 493
     },
     {
       "src": "payload/factory/bin/linear-guard",
       "dst": ".claude/factory/bin/linear-guard",
-      "sha256": "c2a5c9b188d9230d5352c8210a4e4b4d1bfc5b020d24d638dd32d84c5ef9539a",
+      "sha256": "08f0b002fa7812f09e4bb7aae56435e330ddab6c65ff1aa52b66cbd85bdd6b42",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "afa6407c27ec233ca009b3da9232556db6e57da997de0c21edb3f8b347e55797",
+      "sha256": "eac2a8ef78244f7e9003cc940691fd726913cbc4799ec0f63fe4f80951bb20fa",
       "mode": 420
     },
     {

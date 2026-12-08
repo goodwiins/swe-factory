@@ -9,36 +9,47 @@ tampering impossible: see "Limits".
 
 1. Gate files. GATES are the helper (bin/factory, where `F push` and
    `F evidence` live), the hook gates and this module. When the plugin's
-   gh-guard or linear-guard runs, guard() checks each one, as installed under
-   ~/.claude/factory and as shipped in the plugin, against payload.lock.json
-   in the plugin folder that holds this file. The installed copy must hold
-   the lock's sha256, or one the lock's history lists (an older release that
-   stays installed while a job runs); the plugin's copy must hold the lock's
-   own. The sync state file is never read. On a mismatch gh-guard refuses
-   every Bash call that runs the helper or a gate script, and linear-guard
-   refuses its calls (fail closed). Outside a plugin (the test suite, a hand
-   install) there is no lock, so nothing is checked.
+   gh-guard runs a Bash call that may run the helper or a gate script,
+   guard() checks each gate, as installed under ~/.claude/factory and as
+   shipped in the plugin, against payload.lock.json in the plugin folder
+   that holds this file. The plugin's copy must hold the lock's sha256. The
+   installed copy must hold it too, or a hash the lock's history lists (an
+   older release that stays installed while a job runs), or one a newer
+   release beside this one in the plugin cache ships, with that release's
+   own copy in place (this session started before the upgrade). On a
+   mismatch gh-guard refuses the call (fail closed). Outside a plugin (the
+   test suite, a hand install) there is no lock, so nothing is checked.
 
-2. Writers. The PostToolUse hook (`gate_integrity.py record`) notes, for a
+2. One call. The check runs before the command, so the command could swap
+   a gate and then run it. gh-guard refuses a Bash call that runs the helper
+   or a gate script and does anything else than change folder, read, print
+   and filter (bash_reason), and a call that names a gate's folder, this
+   module, or the plugin's folder anywhere but in a plain read.
+
+3. Writers. The PostToolUse hook (`gate_integrity.py record`) notes, for a
    Write, Edit or MultiEdit of a gate record in a job folder (decision.md,
    round-N/review-<lens>.md, pr-review.md), the file's sha256 after the
    write, the agent type, agent id and session id Claude Code put in the hook
    input, signed with an HMAC key. The helper notes its own records (bind) and
    reads a record's writer back (binding): it counts only while the signature
-   holds and the file still has the noted sha256. A file written any other way
-   (Bash, a copy, an edit after the write) has no writer.
+   holds and the bytes the helper judged have the noted sha256. A file
+   written any other way (Bash, a copy, an edit after the write) has no writer.
 
 Keys. gate-private/key is 32 random bytes, mode 0600, made by the first hook
-or helper that needs it. gh-guard refuses a Bash command that names it or
-the verify record key (verify-private/.record-key). The helper's run
+or helper that needs it. gh-guard refuses a Bash call that reads it or the
+verify record key (verify-private/.record-key) by name. The helper's run
 sandboxes (verify runs, the builder's checked commands) read nothing under
 the home but their own folders, so a run there cannot read either; an
 agent's own Bash call is not sandboxed (see Limits).
 
 Limits. A same-user process can still read the key by a name built at run
-time, or replace it, and sign what it likes; it can also edit the plugin's
-lock together with a gate. What it cannot do is pass a gate by writing a
-record or editing a gate file alone. Claude Code's sandbox, with
+time (or with the Read tool, which no hook sees), or replace it, and sign
+what it likes; it can run this module's record entry with a made-up hook
+input through a path built at run time; it can edit the plugin's lock
+together with a gate, or plant a whole newer release beside it in the
+plugin cache; and code it runs from a file or a path built at run time is
+not seen by the text rules of (2). What it cannot do is pass a gate by
+writing a record or editing a gate file alone. Claude Code's sandbox, with
 gate-private/ under sandbox.filesystem.denyRead, takes the key out of Bash's
 reach (the owner's choice).
 
@@ -52,6 +63,7 @@ import io
 import json
 import os
 import re
+import signal
 import stat
 import sys
 import time
@@ -65,15 +77,43 @@ GATES = ("factory/bin/factory", "factory/bin/gh-guard", "factory/bin/linear-guar
 # only the helper's. It is new in this release: while an upgrade waits for a
 # running job, it is not installed yet. Present, it must match.
 INSTALLED_MAY_BE_MISSING = ("factory/lib/gate_integrity.py",)
+# A gate or lock larger than this is not hashed (the check must stay fast:
+# the hook's timeout lets the call run). The helper is about 1 MB.
+MAX_BYTES = 8 << 20
+# The sibling releases looked at in the plugin cache, at most.
+MAX_SIBLINGS = 32
+# guard() decides within this; GOO-872's own deadline (8 s) starts after it,
+# inside the guard's main(), and the hook's timeout is 10 s.
+DEADLINE = 1.0
 SHA = re.compile(r"[0-9a-f]{64}")
-# A Bash call that runs the helper or a gate script: the helper by path, the
-# `F` the skills call it, or `factory` as a word (gh-guard's HELPER_REMOTE).
+# A Bash call that may run the helper or a gate script: the helper by path,
+# the `F` the skills call it, or `factory` as a word (gh-guard's
+# HELPER_REMOTE). Before such a call, the gate files are checked.
 GATE_CALL = re.compile(
     r"factory/bin/(?:factory|factory-related-tests|factory-edit-check|factory-owner-chat)(?![\w.-])"
     r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)"
     r"|(?:^|[\s;&|(`'\"/])factory(?=[\s;&|)`'\"]|$)")
-# The two HMAC keys, by name, after quotes, backslashes and blanks are dropped.
-KEY_NAME = re.compile(r"(?i)gate-private|record-key")
+# Where the gates live: the installed folders, the plugin's folder (by its
+# cache path or its variable), and this module by name.
+GATE_PLACE = re.compile(
+    r"\.claude/factory/(?:bin|lib)(?![\w.-])"
+    r"|\.claude/plugins/\S*?/payload/factory/(?:bin|lib)(?![\w.-])"
+    r"|PLUGIN_ROOT"
+    r"|(?:\bimport|\bfrom|__import__\(|import_module\()\s*['\"]?gate_integrity\b")
+# ~/.claude or ~/.claude/factory as a cd target: then `bin/...`, `lib/...`
+# and `factory/bin/...` name the gates' folders.
+NEAR = re.compile(r"\.claude(?:/factory)?/*$")
+NEAR_WORD = re.compile(r"^(?:\./)*(?:factory/)?(?:bin|lib)(?:/|$)")
+# The two HMAC keys, read by name: the key file itself, a glob in its
+# folder, or the folder as a path (cd there, then `cat key`, or a copy of
+# it), or a `..` below it. Matched after quotes and backslashes are dropped.
+# A word such as `gate-private` in a grep pattern or a commit message is not
+# a read.
+KEY_READ = re.compile(
+    r"gate-private/+(?:key(?![\w.-])|[^/\s;&|<>()]*[*?\[])"
+    r"|/gate-private/*(?=$|[\s;&|<>()])|gate-private/[^\s;&|<>()]*\.\."
+    r"|verify-private/+(?:\.record-key(?![\w.-])|\.?[^/\s;&|<>()]*[*?\[])"
+    r"|/verify-private/*(?=$|[\s;&|<>()])")
 FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
@@ -102,7 +142,8 @@ def plugin_root() -> Path | None:
 
 def file_state(p: Path) -> str:
     """The sha256 of a regular file with one link, or why there is none:
-    `missing`, `not a regular file`, `unreadable`. A link is never followed."""
+    `missing`, `not a regular file`, `unreadable`, `too large`. A link is
+    never followed."""
     try:
         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -113,13 +154,16 @@ def file_state(p: Path) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             return "not a regular file"
-        h = hashlib.sha256()
-        while True:
-            chunk = os.read(fd, 1 << 20)
+        if st.st_size > MAX_BYTES:
+            return "too large"
+        h, left = hashlib.sha256(), MAX_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, min(1 << 20, left))
             if not chunk:
                 break
             h.update(chunk)
-        return h.hexdigest()
+            left -= len(chunk)
+        return h.hexdigest() if left > 0 else "too large"
     except OSError:
         return "unreadable"
     finally:
@@ -128,6 +172,27 @@ def file_state(p: Path) -> str:
 
 def _seen(state: str) -> str:
     return f"sha256 {state[:12]}" if SHA.fullmatch(state) else state
+
+
+def _lock(root: Path) -> dict:
+    """A plugin folder's payload.lock.json: {"version", "files": {dst: entry},
+    "history": {dst: [sha]}}. Raises when it cannot be read."""
+    p = root / "payload.lock.json"
+    if p.stat().st_size > MAX_BYTES:
+        raise ValueError("too large")
+    lock = json.loads(p.read_bytes())
+    files = {e["dst"]: e for e in lock["files"]}
+    history = lock.get("history") or {}
+    if not isinstance(history, dict):
+        raise TypeError("history")
+    return {"version": lock.get("version"), "files": files, "history": history}
+
+
+def _version(v) -> tuple | None:
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return None
 
 
 def gate_problems(home: Path | None = None, root: Path | None = None) -> list[str]:
@@ -144,18 +209,18 @@ def gate_problems(home: Path | None = None, root: Path | None = None) -> list[st
 
 def _problems(home: Path, root: Path) -> list[str]:
     try:
-        lock = json.loads((root / "payload.lock.json").read_bytes())
-        files = {e["dst"]: e for e in lock["files"]}
-        history = lock.get("history") or {}
-        if not isinstance(history, dict):
-            raise TypeError("history")
+        lock = _lock(root)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return [f"the plugin's payload.lock.json cannot be read ({type(e).__name__})"]
+    files, history = lock["files"], lock["history"]
     out = []
-    # A home with no ~/.claude/factory has no helper, records or installed
-    # gates to protect (a new Mac before its first factory-sync); its plugin
-    # copies are still checked.
-    installed = os.path.lexists(home / ".claude" / "factory")
+    # A home with no installed helper and no sync state has nothing installed
+    # to protect (a new Mac before its first factory-sync); its plugin copies
+    # are still checked. The folder alone does not count: a guard's own log
+    # makes it.
+    fac = home / ".claude" / "factory"
+    installed = os.path.lexists(fac / "bin" / "factory") or os.path.lexists(fac / ".plugin-sync.json")
+    newer = None
     for gate in GATES:
         dst = ".claude/" + gate
         e = files.get(dst)
@@ -173,9 +238,52 @@ def _problems(home: Path, root: Path) -> list[str]:
         got = file_state(home / dst)
         if got == "missing" and gate in INSTALLED_MAY_BE_MISSING:
             continue
-        if got not in shipped:
-            out.append(f"~/{dst} ({_seen(got)}, which no release of the plugin shipped)")
+        if got in shipped:
+            continue
+        if newer is None:
+            newer = _newer_releases(root, lock["version"])
+        if SHA.fullmatch(got) and any(_ships(r, dst, got) for r in newer):
+            continue
+        out.append(f"~/{dst} ({_seen(got)}, which no release of the plugin shipped)")
     return out
+
+
+def _newer_releases(root: Path, version) -> list[tuple[Path, dict]]:
+    """The releases newer than this one beside it in the plugin cache
+    (<cache>/<plugin>/<version>/): a session that started before an upgrade
+    runs this release's guards while the next one is installed."""
+    mine = _version(version)
+    if mine is None:
+        return []
+    out = []
+    try:
+        entries = sorted(root.parent.iterdir())[:MAX_SIBLINGS]
+    except OSError:
+        return []
+    for d in entries:
+        if d == root or d.is_symlink() or not d.is_dir():
+            continue
+        try:
+            lock = _lock(d)
+        except Exception:
+            continue
+        v = _version(lock["version"])
+        if v is not None and v > mine:
+            out.append((d, lock))
+    return out
+
+
+def _ships(release: tuple[Path, dict], dst: str, got: str) -> bool:
+    """Does this newer release ship `got` at dst (its own file, or its
+    history), with its own copy of that gate in place?"""
+    d, lock = release
+    e = lock["files"].get(dst)
+    want = e.get("sha256") if isinstance(e, dict) else None
+    src = e.get("src") if isinstance(e, dict) else None
+    if not isinstance(want, str) or not isinstance(src, str) or ".." in src:
+        return False
+    hist = lock["history"].get(dst) or ()
+    return (got == want or got in hist) and file_state(d / src) == want
 
 
 def gate_refusal(problems: list[str]) -> str:
@@ -186,39 +294,498 @@ def gate_refusal(problems: list[str]) -> str:
             "until the owner runs factory-sync --status, then --force <path>, in a terminal.")
 
 
+# ------------------------------------------------------------ shell words --
+# A small reader of Bash's grammar, for the one-call rules: words with quotes
+# removed, redirections, heredoc bodies, and the commands inside $( ),
+# backticks and <( ) >( ) as segments of their own. It fails (Unparsed) on
+# what it does not follow; the rules then refuse a call that runs or names a
+# gate.
+
+
+class Unparsed(ValueError):
+    pass
+
+
+class Seg:
+    """One simple command: its words, its redirections (op, target), and the
+    bodies of its heredocs (quoted delimiter?, text)."""
+    __slots__ = ("words", "redirs", "bodies")
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.redirs: list[tuple[str, str]] = []
+        self.bodies: list[tuple[bool, str]] = []
+
+
+SUB = "\x00"  # a substitution's output inside a word
+REDIR_OPS = ("<<<", "<<-", "&>>", "<<", ">>", ">|", ">&", "<&", "<>", "&>", "<", ">")
+MAX_DEPTH = 12
+
+
+class _Scan:
+    def __init__(self, s: str, depth: int = 0) -> None:
+        if depth > MAX_DEPTH:
+            raise Unparsed("nested too deep")
+        self.s, self.i, self.depth = s, 0, depth
+        self.out: list[Seg] = []
+
+    def nested(self, text: str) -> None:
+        sc = _Scan(text, self.depth + 1)
+        sc.run(None)
+        self.out.extend(sc.out)
+
+    def sub(self) -> None:
+        """A $( ), <( ), >( ) or ( ) body, from self.i to its `)`."""
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise Unparsed("nested too deep")
+        self.run(")")
+        self.depth -= 1
+
+    def backquote(self) -> None:
+        s, j = self.s, self.i + 1
+        body = []
+        while j < len(s) and s[j] != "`":
+            if s[j] == "\\" and j + 1 < len(s):
+                body.append(s[j + 1] if s[j + 1] in "`$\\" else s[j:j + 2])
+                j += 2
+                continue
+            body.append(s[j])
+            j += 1
+        if j >= len(s):
+            raise Unparsed("open backquote")
+        self.i = j + 1
+        self.nested("".join(body))
+
+    def dq_subs(self, text: str) -> None:
+        """The substitutions an unquoted heredoc body runs."""
+        sc = _Scan(text, self.depth + 1)
+        while sc.i < len(text):
+            c = text[sc.i]
+            if c == "\\":
+                sc.i += 2
+            elif text.startswith("$(", sc.i):
+                sc.i += 2
+                sc.sub()
+            elif c == "`":
+                sc.backquote()
+            else:
+                sc.i += 1
+        self.out.extend(sc.out)
+
+    def run(self, stop: str | None) -> None:
+        s, n = self.s, len(self.s)
+        seg = Seg()
+        self.out.append(seg)
+        word: list[str] | None = None
+        quoted = False
+        redir: str | None = None
+        pending: list[tuple[str, bool, bool, Seg]] = []
+
+        def add(text: str, q: bool = False) -> None:
+            nonlocal word, quoted
+            if word is None:
+                word = []
+            word.append(text)
+            quoted = quoted or q
+
+        def end_word() -> None:
+            nonlocal word, quoted, redir
+            if word is None:
+                return
+            w = "".join(word)
+            if redir is None:
+                seg.words.append(w)
+            elif redir in ("<<", "<<-"):
+                pending.append((w, quoted, redir == "<<-", seg))
+            else:
+                seg.redirs.append((redir, w))
+            word, quoted, redir = None, False, None
+
+        def new_seg() -> None:
+            nonlocal seg
+            end_word()
+            if redir is not None:
+                raise Unparsed("a redirection without a target")
+            seg = Seg()
+            self.out.append(seg)
+
+        def bodies() -> None:
+            for delim, q, strip, owner in pending:
+                lines = []
+                while self.i < n:
+                    j = s.find("\n", self.i)
+                    line = s[self.i:] if j < 0 else s[self.i:j]
+                    self.i = n if j < 0 else j + 1
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        break
+                    lines.append(line)
+                text = "\n".join(lines)
+                owner.bodies.append((q, text))
+                if not q:
+                    self.dq_subs(text)
+            pending.clear()
+
+        while self.i < n:
+            c = s[self.i]
+            if c == "\\":
+                nxt = s[self.i + 1:self.i + 2]
+                self.i += 2
+                if nxt != "\n":
+                    add(nxt, True)
+            elif c == "'":
+                j = s.find("'", self.i + 1)
+                if j < 0:
+                    raise Unparsed("open quote")
+                add(s[self.i + 1:j], True)
+                self.i = j + 1
+            elif s.startswith("$'", self.i):
+                j = self.i + 2
+                while j < n and s[j] != "'":
+                    j += 2 if s[j] == "\\" else 1
+                if j >= n:
+                    raise Unparsed("open quote")
+                add(s[self.i + 2:j], True)
+                self.i = j + 1
+            elif c == '"':
+                self.i += 1
+                add("", True)
+                while True:
+                    if self.i >= n:
+                        raise Unparsed("open quote")
+                    d = s[self.i]
+                    if d == '"':
+                        self.i += 1
+                        break
+                    if d == "\\" and s[self.i + 1:self.i + 2] in ('"', "\\", "$", "`", "\n"):
+                        add(s[self.i + 1])
+                        self.i += 2
+                    elif s.startswith("$(", self.i):
+                        self.i += 2
+                        self.sub()
+                        add(SUB)
+                    elif d == "`":
+                        self.backquote()
+                        add(SUB)
+                    else:
+                        add(d)
+                        self.i += 1
+            elif s.startswith("$(", self.i):
+                self.i += 2
+                self.sub()
+                add(SUB)
+            elif c == "`":
+                self.backquote()
+                add(SUB)
+            elif c in "<>" and s[self.i + 1:self.i + 2] == "(":
+                if c == ">":
+                    seg.redirs.append((">(", SUB))
+                self.i += 2
+                self.sub()
+                add(SUB)
+            elif c in "<>" or s.startswith("&>", self.i):
+                if word is not None and not quoted and "".join(word).isdigit():
+                    word = None  # an fd number: 2>file
+                else:
+                    end_word()
+                if redir is not None:
+                    raise Unparsed("two redirections in a row")
+                op = next(o for o in REDIR_OPS if s.startswith(o, self.i))
+                self.i += len(op)
+                redir = op
+            elif c in ";&|":
+                new_seg()
+                self.i += 2 if s[self.i:self.i + 2] in ("&&", "||", ";;", "|&", ";&") else 1
+            elif c == "(":
+                end_word()
+                if seg.words or seg.redirs:
+                    raise Unparsed("( inside a command")
+                self.i += 1
+                self.sub()
+                new_seg()
+            elif c == ")":
+                if stop != ")":
+                    raise Unparsed("unbalanced )")
+                new_seg()
+                self.i += 1
+                return
+            elif c == "\n":
+                end_word()
+                if redir is not None:
+                    raise Unparsed("a redirection without a target")
+                self.i += 1
+                bodies()
+                new_seg()
+            elif c in " \t":
+                end_word()
+                self.i += 1
+            elif c == "#" and word is None:
+                j = s.find("\n", self.i)
+                self.i = n if j < 0 else j
+            else:
+                add(c)
+                self.i += 1
+        if stop is not None:
+            raise Unparsed("open substitution")
+        end_word()
+        if redir is not None:
+            raise Unparsed("a redirection without a target")
+        bodies()
+
+
+def segments(command: str, depth: int = 0) -> list[Seg]:
+    """Every simple command in a Bash call, nested ones included: those in
+    substitutions, and the bodies of `sh -c` and `eval`."""
+    sc = _Scan(command, depth)
+    sc.run(None)
+    out = []
+    for g in sc.out:
+        if not (g.words or g.redirs or g.bodies):
+            continue
+        out.append(g)
+        k, _ = command_at(g.words)
+        base = os.path.basename(g.words[k]) if k < len(g.words) else ""
+        if base in SHELLS:
+            for j in range(k + 1, len(g.words) - 1):
+                if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", g.words[j]):
+                    out.extend(segments(g.words[j + 1], depth + 1))
+                    break
+                if not g.words[j].startswith("-"):
+                    break
+        elif base == "eval":
+            out.extend(segments(" ".join(g.words[k + 1:]), depth + 1))
+    return out
+
+
+ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
+            "time"}
+DATA_HEADS = {"for", "case", "select", "in", "esac"}  # the rest of the segment is data
+WRAPPERS = {"env", "command", "builtin", "nohup", "time", "nice", "exec", "sudo", "caffeinate",
+            "timeout", "gtimeout", "xargs", "stdbuf", "arch"}
+# Commands that only read, print or filter (no writes with the options they
+# are given here: sort -o and tee are not).
+READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "jq", "wc", "ls", "stat",
+           "file", "cmp", "diff", "shasum", "sha256sum", "md5", "md5sum", "od", "hexdump",
+           "strings", "readlink", "realpath", "basename", "dirname", "less", "more", "test",
+           "[", "[[", "cd", "pushd", "popd", "pwd", "echo", "printf", "true", "false", "sort",
+           "cut", "tr", "nl", "column", "tac", "seq", "date", "sleep", "which", "type", ":",
+           "wait", "exit", "uniq", "fold", "paste", "expand", "comm", "join"}
+GIT_READS = {"status", "log", "show", "diff", "rev-parse", "ls-files", "describe", "merge-base",
+             "branch", "remote", "cat-file", "rev-list", "shortlog"}
+GH_READS = {"view", "list", "checks", "diff", "status"}
+EXECUTORS = re.compile(r"(?:python|pypy)[0-9.]*|node|nodejs|deno|bun|perl|ruby|php|lua|"
+                       r"osascript|swift|tclsh|R|Rscript|julia|sh|bash|zsh|dash|ksh|fish|csh|"
+                       r"tcsh|awk|gawk|nawk|mawk|sqlite3|eval|source|\.")
+PYTHON = re.compile(r"python[0-9.]*")
+GATE_NAMES = {"factory", "factory-related-tests", "factory-edit-check", "factory-owner-chat"}
+CLAUDE_RESUME = {"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+GIT_VALUE_OPTS = {"-C", "--git-dir", "--work-tree", "--namespace"}
+
+
+def command_at(words: list[str]) -> tuple[int, list[str]]:
+    """(index of the command word, the NAME=value words before it). The index
+    is len(words) when there is none (only assignments, or a for/case head)."""
+    k, assigns = 0, []
+    while k < len(words):
+        w = words[k]
+        if w in DATA_HEADS:
+            return len(words), assigns
+        if w in KEYWORDS:
+            k += 1
+        elif ASSIGN.match(w):
+            assigns.append(w)
+            k += 1
+        elif os.path.basename(w) in WRAPPERS:
+            base = os.path.basename(w)
+            k += 1
+            while k < len(words) and (words[k].startswith("-") or (base == "env" and ASSIGN.match(words[k]))
+                                      or re.fullmatch(r"[0-9.]+[smhd]?", words[k])):
+                k += 1
+        else:
+            return k, assigns
+    return k, assigns
+
+
+def runs_gate(words: list[str], k: int) -> bool:
+    """Does the command at k run the helper or a gate script?"""
+    if k >= len(words):
+        return False
+    w = words[k]
+    if w in ("F", "$F", "${F}") or os.path.basename(w) in GATE_NAMES:
+        return True
+    if PYTHON.fullmatch(os.path.basename(w)):
+        rest = [a for a in words[k + 1:] if not a.startswith("-")]
+        return bool(rest) and os.path.basename(rest[0]) in GATE_NAMES
+    return False
+
+
+def _reader(words: list[str], k: int) -> bool:
+    base = os.path.basename(words[k])
+    if base not in READERS:
+        return False
+    args = words[k + 1:]
+    if base == "sort" and any(a == "-o" or a.startswith(("-o", "--output")) for a in args):
+        return False
+    if base == "uniq" and len([a for a in args if not a.startswith("-")]) > 1:
+        return False  # uniq in out writes out
+    return True
+
+
+def _beside_gate(words: list[str], k: int) -> bool:
+    """May this command run in the same call as the helper? Readers, the
+    helper itself, F=..., and git and gh reads."""
+    if k >= len(words):
+        return True
+    if runs_gate(words, k) or _reader(words, k):
+        return True
+    base, args = os.path.basename(words[k]), words[k + 1:]
+    if base in ("export", "unset"):
+        return all(re.fullmatch(r"F(?:=.*)?", a, re.S) for a in args)
+    if base == "set":
+        return all(re.fullmatch(r"[+-][a-zA-Z]+|pipefail|errexit|nounset|xtrace", a) for a in args)
+    if base == "git":
+        sub, skip = "", False
+        for a in args:
+            if skip:
+                skip = False
+            elif a in GIT_VALUE_OPTS:
+                skip = True
+            elif not a.startswith("-"):
+                sub = a
+                break
+        return (sub in GIT_READS and not any(a.startswith(("-c", "--output", "--ext-diff",
+                                                           "--config", "--exec-path", "-o"))
+                                                 for a in args))
+    if base == "gh":
+        plain = [a for a in args if not a.startswith("-")]
+        if any(a.startswith(("-O", "--output", "-D", "--dir", "--input")) for a in args):
+            return False
+        return bool(plain) and (plain[0] == "api" or (
+            len(plain) >= 2 and plain[0] in ("pr", "issue", "run", "repo") and plain[1] in GH_READS))
+    return False
+
+
+def _writes(op: str, target: str) -> bool:
+    if op in ("<", "<<", "<<-", "<<<"):
+        return False
+    if op in (">&", "<&") and re.fullmatch(r"[0-9]+-?|-", target):
+        return False  # 2>&1
+    return target not in ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty")
+
+
+def _loose(text: str) -> str:
+    """Quotes and backslashes dropped: `gate-"priv"ate/k\\ey`."""
+    return re.sub(r"[\"'\\]", "", text)
+
+
+def _mentions(text: str) -> bool:
+    return bool(GATE_PLACE.search(text))
+
+
 def bash_reason(command: str) -> str | None:
-    """Why gh-guard refuses this Bash command before its own checks, or None."""
-    if KEY_NAME.search(re.sub(r"[\s\"'\\]", "", command)):
-        return ("Blocked a command that names a factory key (gate-private/ or the verify record "
-                "key, GOO-880): only the hooks and the helper read them.")
-    if GATE_CALL.search(command):
+    """Why gh-guard refuses this Bash call before its own checks, or None."""
+    if KEY_READ.search(_loose(command)):
+        return ("Blocked a command that reads a factory key (gate-private/key or the verify "
+                "record key, GOO-880): only the hooks and the helper read them.")
+    # The gate rules need the lock: outside a plugin (the payload's tests, a
+    # hand install) nothing else checks the gate files either.
+    gates = plugin_root() is not None
+    call = bool(GATE_CALL.search(command))
+    named = gates and (call or _mentions(command))
+    if named or "claude" in command:
+        try:
+            segs = segments(command)
+        except (Unparsed, RecursionError, StopIteration) as e:
+            if named or re.search(r"\bclaude\b.*--(?:agent|resume|continue|session-id)",
+                                  command, re.S):
+                return (f"Blocked a command the guard cannot read ({e}) that runs or names a "
+                        "factory gate (GOO-880): write it in plain Bash, one command per call.")
+            segs = []
+        why = one_call_reason(segs, gates)
+        if why:
+            return why
+    if call and gates:
         probs = gate_problems()
         if probs:
             return gate_refusal(probs)
     return None
 
 
-def hook_reason(data: dict, name: str) -> str | None:
-    if name == "linear-guard":
-        probs = gate_problems()
-        return gate_refusal(probs) if probs else None
-    if data.get("tool_name") in FILE_TOOLS:
+ONE_CALL_HINT = ("Run the factory helper in a Bash call of its own (cd, readers such as cat, "
+                 "grep, jq, head and tail, and git or gh reads may join it); write files with "
+                 "the Write tool or in an earlier call.")
+
+
+def one_call_reason(segs: list[Seg], gates: bool = True) -> str | None:
+    """The one-call rules (GOO-880): no nested Claude session as a factory
+    role or in a job's session; and with `gates`, a call that runs the
+    helper or a gate does nothing else that could write, and a call that
+    names a gate's folder does so only in a plain read."""
+    gate = False
+    for g in segs:
+        k, _ = command_at(g.words)
+        if k < len(g.words) and os.path.basename(g.words[k]) == "claude":
+            args = g.words[k + 1:]
+            agent = any(a.startswith(("--agent", "--agents")) for a in args)
+            if (agent and any("factory-" in a for a in args)) or CLAUDE_RESUME & set(args):
+                return ("Blocked a nested Claude session started from Bash as a factory role or "
+                        "in an existing session (--agent factory-*, --agents, --resume, "
+                        "--continue, --session-id; GOO-880): roles run as subagents only.")
+        gate = gate or runs_gate(g.words, k)
+    if not gates:
         return None
-    ti = data.get("tool_input")
-    cmd = ti.get("command") if isinstance(ti, dict) else None
-    return bash_reason(cmd) if isinstance(cmd, str) else None
+    near = gated = False
+    for g in segs:
+        k, assigns = command_at(g.words)
+        run = runs_gate(g.words, k)
+        words = g.words[k + 1:] if run else g.words
+        base = os.path.basename(g.words[k]) if k < len(g.words) else ""
+        named = (any(_mentions(w) for w in words) or any(_mentions(t) for _, t in g.redirs)
+                 or (near and any(NEAR_WORD.match(w) for w in g.words[k + 1:])))
+        if EXECUTORS.fullmatch(base) and any(_mentions(b) for _, b in g.bodies):
+            named = True
+        reads = k >= len(g.words) or run or _reader(g.words, k)
+        writes = [t for op, t in g.redirs if _writes(op, t)]
+        others = [a for a in assigns if not a.startswith("F=")]
+        if (named or gated) and (not reads or writes or others):
+            return ("Blocked a Bash call that names a factory gate's folder (~/.claude/factory/bin "
+                    "or lib, the plugin's folder, or gate_integrity) other than in a plain read "
+                    "(GOO-880): read it with cat, grep or head, and never write there.")
+        if base in ("cd", "pushd") and len(g.words) > k + 1:
+            dest = g.words[k + 1]
+            gated = gated or _mentions(dest)
+            near = bool(NEAR.search(dest))
+        if gate:
+            if writes or others or not _beside_gate(g.words, k):
+                what = (f"writes {writes[0].replace(SUB, '$(...)')}" if writes
+                        else f"sets {others[0].split('=')[0]}" if others
+                        else f"runs {g.words[k]}")
+                return (f"Blocked a Bash call that runs the factory helper or a gate script and "
+                        f"also {what} (GOO-880): a call that runs a gate may not change files, "
+                        f"since it could swap the gate after the check. {ONE_CALL_HINT}")
+    return None
 
 
-def guard(run, name: str) -> int:
-    """The entry of gh-guard and linear-guard: refuse the call when the gate
-    files differ from the lock (or, for gh-guard, when a command names a
-    key), else hand the same input to the guard's own main()."""
+def guard(run, name: str = "gh-guard") -> int:
+    """The entry of gh-guard: refuse the call when it reads a key, breaks a
+    one-call rule, or may run a gate while the gate files differ from the
+    lock; else hand the same input to the guard's own main(). An error or
+    the deadline refuses a call that runs or names a gate, and hands the
+    rest to main()."""
     raw = sys.stdin.read()
+    why, old = None, None
     try:
-        data = json.loads(raw)
-        why = hook_reason(data, name) if isinstance(data, dict) else None
-    except ValueError:
-        why = None  # unreadable input: the guard's own rules decide
+        try:
+            old = _arm()
+            why = _decide(raw)
+        finally:
+            _disarm(old)
+    except (Exception, _Late) as e:
+        _disarm(old)
+        why = _error_reason(raw, e)
+    sys.stdin = io.StringIO(raw)
     if why:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -226,8 +793,60 @@ def guard(run, name: str) -> int:
             "permissionDecisionReason": why,
         }}))
         return 0
-    sys.stdin = io.StringIO(raw)
     return run()
+
+
+def _decide(raw: str) -> str | None:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None  # unreadable input: the guard's own rules decide
+    if not isinstance(data, dict) or data.get("tool_name") in FILE_TOOLS:
+        return None
+    ti = data.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    return bash_reason(cmd) if isinstance(cmd, str) else None
+
+
+def _error_reason(raw: str, e: BaseException) -> str | None:
+    try:
+        risky = (GATE_CALL.search(raw) or _mentions(raw)
+                 or KEY_READ.search(_loose(raw)))
+    except BaseException:
+        risky = True
+    if not risky:
+        return None
+    late = isinstance(e, _Late)
+    return (f"Blocked a call that runs or names a factory gate: the gate check "
+            f"{'did not finish in time' if late else 'hit an internal error'} "
+            f"({type(e).__name__}; GOO-880). Run the helper in a short call of its own.")
+
+
+class _Late(BaseException):
+    """Raised by the alarm at DEADLINE: no `except Exception` swallows it."""
+
+
+def _alarm(signum, frame):
+    raise _Late(f"no verdict after {DEADLINE} s")
+
+
+def _arm():
+    try:
+        old = signal.signal(signal.SIGALRM, _alarm)
+    except (ValueError, AttributeError, OSError):
+        return None
+    signal.setitimer(signal.ITIMER_REAL, DEADLINE)
+    return old
+
+
+def _disarm(old) -> None:
+    if old is None:
+        return
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    except (ValueError, OSError):
+        pass
 
 
 # ---------------------------------------------------------------- writers --
@@ -309,9 +928,18 @@ def bind(job: str, rel: str, writer: str, factory: Path | None = None, **meta) -
     return True
 
 
-def binding(job: str, rel: str, factory: Path | None = None) -> tuple[dict | None, str]:
-    """(the signed note on the record's current content, "") or (None, why
-    the record has no writer)."""
+def binding(job: str, rel: str, factory: Path | None = None,
+            sha: str | None = None) -> tuple[dict | None, str]:
+    """(the signed note on the record's content, "") or (None, why the record
+    has no writer). `sha` is the sha256 of the bytes the caller judged; the
+    file is hashed again only without it. Never raises."""
+    try:
+        return _binding(job, rel, factory, sha)
+    except Exception as e:
+        return None, f"the writer note cannot be read ({type(e).__name__})"
+
+
+def _binding(job: str, rel: str, factory: Path | None, sha: str | None) -> tuple[dict | None, str]:
     if not JOB_ID.fullmatch(job or "") or not RECORD.fullmatch(rel or ""):
         return None, "not a gate record"
     key = gate_key(factory)
@@ -323,16 +951,18 @@ def binding(job: str, rel: str, factory: Path | None = None) -> tuple[dict | Non
             body = json.loads(fh.read(64 * 1024))
     except FileNotFoundError:
         return None, "no writer was noted (written outside Write, Edit and MultiEdit?)"
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None, "the writer note cannot be read"
     if not isinstance(body, dict):
         return None, "the writer note cannot be read"
     mac = body.pop("mac", None)
-    if not isinstance(mac, str) or not hmac.compare_digest(mac, _mac(key, body)):
+    if (not isinstance(mac, str) or not SHA.fullmatch(mac)
+            or not hmac.compare_digest(mac.encode(), _mac(key, body).encode())):
         return None, "the writer note's signature does not match (changed outside the hook)"
     if body.get("job") != job or body.get("path") != rel:
         return None, "the writer note is for another record"
-    if file_state(record_path(job, rel, factory)) != body.get("sha256"):
+    now = sha if sha is not None else file_state(record_path(job, rel, factory))
+    if now != body.get("sha256"):
         return None, "the file changed after its noted write"
     return body, ""
 
