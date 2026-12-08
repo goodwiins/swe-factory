@@ -975,13 +975,22 @@ OLD_CHAT_INJECT = re.compile(
                                   "{n}; "])
 @pytest.mark.parametrize("name", CHAT_TOOLS)
 def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
-    """A 64 KB harmless call built from each tool name of the chat-inject
-    rule returns in under 1 s (a hook past its timeout lets the call run)."""
+    """A harmless call built from each tool name of the chat-inject rule
+    takes time linear in its length: 4x the text costs well under the 16x a
+    quadratic scan would, and 64 KB stays far inside the hook's deadline.
+    (A fixed 1 s bound failed on CircleCI's slower Linux box at 1.015 s for
+    a call this Mac answers in 0.3 s.)"""
     piece = unit.format(n=name)
-    cmd = "echo " + piece * (65536 // len(piece))
-    start = time.monotonic()
-    assert G.verdict(cmd, "/repo") is None
-    assert time.monotonic() - start < 1.0
+
+    def cost(size: int) -> float:
+        cmd = "echo " + piece * (size // len(piece))
+        start = time.monotonic()
+        assert G.verdict(cmd, "/repo") is None
+        return time.monotonic() - start
+
+    small, large = cost(16384), cost(65536)
+    assert large < 2.0, large
+    assert large < 8 * max(small, 0.02), (small, large)
 
 
 @pytest.mark.parametrize("name,inject", [
@@ -1215,8 +1224,11 @@ def test_owner_prefix_is_linear_in_every_copy():
 
 @pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
 def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
-    """The review's case, run as the hook runs: a factory PR is denied (the
-    PR is read before the text) well inside the hook's 10 s."""
+    """The review's case, run as the hook runs: a factory PR is denied well
+    inside the hook's 10 s. On this Mac the PR rule denies it (the PR is read
+    before the text) in about 3 s; a box a few times slower reaches the
+    guard's deadline first, which denies too (exit 0 with the deny JSON at
+    DEADLINE, or exit 2 at DEADLINE + GRACE). Either way the call never runs."""
     home = write_home(tmp_path, GH_GUARD, "gh-guard")
     body = "<" * 250000 + "\nx"
     cmd = f"gh pr comment 2352 --body '{body}' --body 'text'"
@@ -1225,10 +1237,15 @@ def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
                          input=json.dumps({"tool_input": {"command": cmd}, "cwd": ""}),
                          capture_output=True, text=True,
                          env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
-    assert time.monotonic() - start < 7.0
+    assert time.monotonic() - start < G.DEADLINE + G.GRACE + 1.0
+    if res.returncode == 2:
+        assert "could not check within" in res.stderr, res.stderr
+        return
     assert res.returncode == 0, res.stderr
     d = json.loads(res.stdout)["hookSpecificOutput"]
-    assert d["permissionDecision"] == "deny" and "factory PR 2352" in d["permissionDecisionReason"]
+    assert d["permissionDecision"] == "deny", d
+    why = d["permissionDecisionReason"]
+    assert "factory PR 2352" in why or "could not check within" in why, why
 
 
 def test_substitution_levels_are_read_in_passes(g):
@@ -1781,6 +1798,32 @@ def test_push_of_factory_commit_by_other_name_denied(real_git):
     plain = git_repo(repo.parent / "plain")
     plain("checkout", "-q", "-b", "fix/a")
     assert G.verdict("git push origin fix/a", str(repo.parent / "plain")) is None
+
+
+@pytest.mark.parametrize("argv, where", [
+    (["python3", "-I", "scripts/build-plugin", "--check"], "file"),
+    (["/usr/bin/python3", "-I", "-c", "print(1)"], "c"),
+    (["python3", "-I", "-x", "-m", "pytest"], "c"),
+    (["python3", "-I", "-"], "stdin"),
+    (["python3", "-I"], "stdin"),
+    (["ruby", "-I", "lib", "x.rb"], "file"),
+    (["perl", "-I", "lib", "-"], "stdin"),
+])
+def test_python_isolated_flag_takes_no_value(argv, where):
+    """python's -I (isolated mode) and -x take no value, unlike ruby's and
+    perl's -I: `python3 -I script` reads the script, not stdin, and
+    `python3 -I -c CODE` is code (found merging #58 into #57)."""
+    assert G.interp_program(argv, 0) == where
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_isolated_python_then_push_allowed(real_git):
+    """The repo's own check, `/usr/bin/python3 -I scripts/build-plugin
+    --check`, before a push in the same call: no stdin program to deny."""
+    repo, run = real_git
+    for cmd in ("/usr/bin/python3 -I scripts/build-plugin --check && git push origin fix/z",
+                "python3 -I -m pytest -q tests && git push origin fix/z"):
+        assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
