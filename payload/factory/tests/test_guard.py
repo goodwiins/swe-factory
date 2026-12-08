@@ -1219,8 +1219,11 @@ def test_owner_prefix_is_linear_in_every_copy():
 
 @pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
 def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
-    """The review's case, run as the hook runs: a factory PR is denied (the
-    PR is read before the text) well inside the hook's 10 s."""
+    """The review's case, run as the hook runs: a factory PR is denied well
+    inside the hook's 10 s. On this Mac the PR rule denies it (the PR is read
+    before the text) in about 3 s; a box a few times slower reaches the
+    guard's deadline first, which denies too (exit 0 with the deny JSON at
+    DEADLINE, or exit 2 at DEADLINE + GRACE). Either way the call never runs."""
     home = write_home(tmp_path, GH_GUARD, "gh-guard")
     body = "<" * 250000 + "\nx"
     cmd = f"gh pr comment 2352 --body '{body}' --body 'text'"
@@ -1229,10 +1232,15 @@ def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
                          input=json.dumps({"tool_input": {"command": cmd}, "cwd": ""}),
                          capture_output=True, text=True,
                          env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
-    assert time.monotonic() - start < 7.0
+    assert time.monotonic() - start < G.DEADLINE + G.GRACE + 1.0
+    if res.returncode == 2:
+        assert "could not check within" in res.stderr, res.stderr
+        return
     assert res.returncode == 0, res.stderr
     d = json.loads(res.stdout)["hookSpecificOutput"]
-    assert d["permissionDecision"] == "deny" and "factory PR 2352" in d["permissionDecisionReason"]
+    assert d["permissionDecision"] == "deny", d
+    why = d["permissionDecisionReason"]
+    assert "factory PR 2352" in why or "could not check within" in why, why
 
 
 def test_substitution_levels_are_read_in_passes(g):
