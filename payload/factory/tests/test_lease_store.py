@@ -274,6 +274,75 @@ def test_a_malformed_store_fails_closed(store, jobs, capsys):
     assert "malformed" in capsys.readouterr().err
 
 
+def put_raw(wt: Path, leases=None, claims=None) -> None:
+    """Replace the store with a hand-written document, as an editor could."""
+    with F.repo_ctx(F.DEFAULT_REPO):
+        F._store_push(origin_oid(wt) or None, {"v": 1, "leases": leases or {}, "claims": claims or {}})
+
+
+def live(**kw) -> dict:
+    t = int(time.time())
+    return {"session": F._store_hash("B"), "host": F._store_hash("mini"), "since": t, "beat": t,
+            "expires": t + 3600, **kw}
+
+
+BAD_ENTRIES = {
+    "beat not a number": ({"j": live(beat="soon")}, {}),
+    "since not a number": ({"j": live(since=[1])}, {}),
+    "expires infinite": ({"j": {**live(), "expires": float("inf")}}, {}),
+    "lease not a dict": ({"j": "B"}, {}),
+    "session not a string": ({"j": live(session=7)}, {}),
+    "claim not a dict": ({}, {"gone": "x"}),
+    "claim a list": ({}, {"gone": [1]}),
+    "claimed_at not a number": ({}, {"gone": {"claimed_at": "yesterday"}}),
+    "claim without claimed_at": ({}, {"gone": {"predicted": ["a.py"]}}),
+    "expires not a number": ({"j": live(expires="later")}, {}),   # read as 0 it would be takeable
+}
+
+
+@pytest.mark.parametrize("bad", sorted(BAD_ENTRIES))
+def test_a_hand_edited_entry_is_malformed_exit_5_never_a_crash(store, jobs, capsys, bad):
+    leases, claims = BAD_ENTRIES[bad]
+    put_raw(store, leases, claims)
+    make_job(jobs, "j")
+    # A decision: the overlay never hands a bad value to lease_expiry (exit 6).
+    assert call(lambda: [F.lease_expiry(d) for d in F.all_jobs(store=True)]) == 5
+    assert "F lease-store reset" in capsys.readouterr().err
+    assert call(F.take_lease, F.load("j")) == 5
+    # F gc keeps the store and goes on with the rest of its work.
+    capsys.readouterr()
+    assert call(F.cmd_gc, True) == 0
+    assert "keep the lease store of nous" in capsys.readouterr().out
+
+
+def test_the_owner_resets_a_malformed_store_and_keeps_a_good_one(store, jobs, monkeypatch, capsys):
+    put_raw(store, {"j": live(beat="soon")}, {"k": "x"})
+    bad = origin_oid(store)
+    assert call(F.dispatch, ["lease-store", "reset"]) == 1        # a session never resets it
+    assert origin_oid(store) == bad
+    as_owner(monkeypatch)
+    capsys.readouterr()
+    assert call(F.dispatch, ["lease-store", "reset"]) == 0
+    assert json.loads(capsys.readouterr().out)["lease_store_reset"] == [F.DEFAULT_REPO]
+    assert read_doc(store)["leases"] == {} and read_doc(store)["claims"] == {}
+    put_lease(store, "j", "B")
+    good = origin_oid(store)
+    assert call(F.dispatch, ["lease-store", "reset"]) == 0        # well-formed: kept as it is
+    assert json.loads(capsys.readouterr().out)["kept"] == [F.DEFAULT_REPO]
+    assert origin_oid(store) == good
+
+
+def test_a_non_numeric_linear_since_is_written_to_the_store_as_a_number(store, jobs):
+    d = make_job(jobs, "j")
+    F.take_lease(d)
+    F.save(d)
+    d = F.load("j")
+    d["lease"]["since"] = "2026-12-07"          # a hand-edited Linear lease
+    d["lease"]["store"] = None                   # the store is written again
+    F.take_lease(d)
+    assert isinstance(read_doc(store)["leases"]["j"]["since"], int)
+
+
 def test_renewal_writes_the_store_only_every_15_minutes(store, jobs, monkeypatch):
     d = make_job(jobs, "j")
     F.take_lease(d)
@@ -488,6 +557,15 @@ G = load_module("gh_guard_store", BIN / "gh-guard")
     ("git push origin :refs/factory-state/store", True),
     ("git push origin refs/factory-state/store", True),
     ("git push --force-with-lease=refs/factory-state/store: origin x:refs/factory-state/store", True),
+    # Short names: git matches them against the remote's refs/factory-state/store.
+    ("git push origin 0123abcd:factory-state/store", True),
+    ("git push origin +0123abcd:factory-state/store", True),
+    ("git push --force origin 0123abcd:factory-state/store", True),
+    ("git push origin :factory-state/store", True),
+    ("git push origin --delete factory-state/store", True),
+    ("git push -d origin factory-state/store", True),
+    ("git push origin 0123abcd:refs/factory-state", True),
+    ("git push origin fix/factory-state-view", False),
     ("git push origin v1.0 refs/tags/v2", False),
     ("git push origin fix/x", False),
 ])

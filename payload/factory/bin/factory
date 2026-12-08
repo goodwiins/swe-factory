@@ -117,12 +117,13 @@ Commands:
                                   prints the `parallel` key (mode,
                                   PAR_VERSION, free disk, waiting jobs,
                                   unmerged migration holders) in every mode
-  lease-store [off | on]          print whether this Mac keeps leases and claims
+  lease-store [off | on | reset]  print whether this Mac keeps leases and claims
                                   in the lease store (a git ref on each repo's
                                   origin, compare-and-swap writes; GOO-883); with
                                   an argument the owner turns it on (after one
                                   probe write per repo; exit 5 when it fails)
-                                  or off. Off by default
+                                  or off, or resets a malformed store to an
+                                  empty one. Off by default
   verify-env <job> <round> [--remove]
                                   decide and make the verify env of a round
                                   (JSON: run agent|confirm|collect|none|skip;
@@ -2951,6 +2952,16 @@ class LeaseStoreError(Exception):
     push refused for another reason than a lost race, a malformed store."""
 
 
+class _StoreMalformed(LeaseStoreError):
+    """The store holds a document this helper does not read (hand-edited, or
+    written by a newer format): exit 5 until the owner runs `F lease-store
+    reset`. `oid`: the malformed commit, the reset's expected value."""
+
+    def __init__(self, msg: str, oid: str):
+        super().__init__(msg)
+        self.oid = oid
+
+
 class _StoreRefused(Exception):
     """The store's current state forbids the change (another session's live
     lease): exit 3."""
@@ -2985,6 +2996,26 @@ def _store_mine(lease) -> bool:
 
 def _store_live(lease, t: float) -> bool:
     return isinstance(lease, dict) and t < _num(lease.get("expires"))
+
+
+def _store_num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _store_wellformed(doc) -> bool:
+    """The store document this helper writes: every lease a dict with
+    numeric since, beat and expires and string (or null) session and host,
+    every claim a dict with a numeric claimed_at. Anything else is
+    read as malformed (exit 5), never used: a hand-edited entry must not
+    crash a decision (exit 6) or count as a lease."""
+    if not (isinstance(doc, dict) and doc.get("v") == 1 and isinstance(doc.get("leases"), dict)
+            and isinstance(doc.get("claims"), dict)):
+        return False
+    for x in doc["leases"].values():
+        if not (isinstance(x, dict) and all(_store_num(x.get(k)) for k in ("since", "beat", "expires"))
+                and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("session", "host"))):
+            return False
+    return all(isinstance(c, dict) and _store_num(c.get("claimed_at")) for c in doc["claims"].values())
 
 
 def _store_run(args: list[str], net: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
@@ -3048,10 +3079,9 @@ def store_read() -> tuple[str | None, dict]:
         doc = json.loads(blob.stdout) if blob.returncode == 0 else None
     except ValueError:
         doc = None
-    if not (isinstance(doc, dict) and doc.get("v") == 1 and isinstance(doc.get("leases"), dict)
-            and isinstance(doc.get("claims"), dict)):
-        raise LeaseStoreError(f"{STORE_REF} at {oid[:12]} is malformed; the owner repairs it or "
-                              "runs `F lease-store off`")
+    if not _store_wellformed(doc):
+        raise _StoreMalformed(f"{STORE_REF} at {oid[:12]} is malformed; the owner runs "
+                              "`F lease-store reset`", oid)
     return oid, doc
 
 
@@ -3150,7 +3180,7 @@ def _store_take(d: dict, st: str, lease: dict, acquire: bool) -> None:
         _STORE_HELD.add(d["id"])
         return
     me = {"session": _store_hash(lease["session"]), "host": _store_hash(host()),
-          "since": lease["since"], "beat": t, "expires": t + LEASE_STALE}
+          "since": _num(lease["since"]) or t, "beat": t, "expires": t + LEASE_STALE}
 
     def change(doc: dict) -> dict:
         cur = doc["leases"].get(d["id"])
@@ -3197,7 +3227,7 @@ def store_claim(d: dict) -> None:
     if not lease_store_on():
         return
     f = d.get("files") if isinstance(d.get("files"), dict) else {}
-    entry = {k: f[k] for k in STORE_CLAIM_KEYS if k in f}
+    entry = {**{k: f[k] for k in STORE_CLAIM_KEYS if k in f}, "claimed_at": _num(f.get("claimed_at")) or now()}
 
     def change(doc: dict) -> dict:
         doc["claims"][d["id"]] = entry
@@ -3254,7 +3284,8 @@ def _store_overlay_one(d: dict, doc: dict, t: float) -> None:
         here = sl.get("host") == _store_hash(host())
         holder = "handoff" if sl.get("handoff") else f"store:{sl.get('session')}"
         d["lease"] = {"session": holder, "host": host() if here else "another Mac",
-                      "since": sl.get("since"), "beat": sl.get("beat"), "expires": sl.get("expires"),
+                      "since": _num(sl.get("since")), "beat": _num(sl.get("beat")),
+                      "expires": _num(sl.get("expires")),
                       **({"handoff": True} if sl.get("handoff") else {})}
     sc = doc["claims"].get(d.get("id"))
     f = d.get("files") if isinstance(d.get("files"), dict) else {}
@@ -3279,7 +3310,7 @@ def gc_store(jobs: list[dict], since: float, apply: bool, acts: list[str]) -> No
                       or (j not in by and _num(x.get("beat")) < since - 600)]
             claims = [j for j, c in doc["claims"].items()
                       if (j in by and by[j].get("phase") in DONE)
-                      or (j not in by and _num((c or {}).get("claimed_at")) < since - 600)]
+                      or (j not in by and isinstance(c, dict) and _num(c.get("claimed_at")) < since - 600)]
             return leases, claims
 
         try:
@@ -3308,7 +3339,7 @@ def gc_store(jobs: list[dict], since: float, apply: bool, acts: list[str]) -> No
             store_change(change, repo=name, best_effort=True, what="the prune")
 
 
-LEASE_STORE_USAGE = "usage: lease-store [off | on]"
+LEASE_STORE_USAGE = "usage: lease-store [off | on | reset]"
 
 
 def cmd_lease_store(argv: list[str]) -> None:
@@ -3316,10 +3347,38 @@ def cmd_lease_store(argv: list[str]) -> None:
     own terminal) turn it on or off. `on` first writes the store of every
     repo profile checked out on this Mac once (creating it), so a Mac that
     cannot read it or push to it is refused (exit 5) before it depends on
-    it. The setting is per Mac; off, the helper behaves as before GOO-883."""
-    if argv and argv not in (["on"], ["off"]):
+    it. The setting is per Mac; off, the helper behaves as before GOO-883.
+    `reset` (the owner) replaces a malformed store with an empty one, a
+    compare-and-swap on the malformed commit; a well-formed store is kept.
+    Linear still holds every lease and claim, so nothing is freed by it."""
+    if argv and argv not in (["on"], ["off"], ["reset"]):
         die(LEASE_STORE_USAGE)
     path = FACTORY / "lease-store"
+    if argv == ["reset"]:
+        if not is_owner():
+            die("only the owner resets the lease store, from their own terminal", 1)
+        done = {"reset": [], "kept": []}
+        for name in profile_names():
+            with repo_ctx(name):
+                if not REPO.is_dir():
+                    continue
+                try:
+                    store_read()
+                    done["kept"].append(name)
+                    continue
+                except _StoreMalformed as e:
+                    bad = e.oid
+                except LeaseStoreError as e:
+                    die(f"lease store of {name} unreachable ({e}); run again later", 5)
+                try:
+                    got = _store_push(bad, {"v": 1, "leases": {}, "claims": {}})
+                except LeaseStoreError as e:
+                    die(f"lease store of {name} unreachable ({e}); run again later", 5)
+            if got is None:
+                die(f"the lease store of {name} changed while it was reset; run the command again", 5)
+            done["reset"].append(name)
+        print(json.dumps({"lease_store_reset": done["reset"], "kept": done["kept"], "ref": STORE_REF}))
+        return
     if argv:
         if not is_owner():
             die("only the owner turns the lease store on or off, from their own terminal", 1)
