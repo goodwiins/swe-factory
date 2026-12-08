@@ -283,7 +283,7 @@ def _ships(release: tuple[Path, dict], dst: str, got: str) -> bool:
     src = e.get("src") if isinstance(e, dict) else None
     if not isinstance(want, str) or not isinstance(src, str) or ".." in src:
         return False
-    hist = lock["history"].get(dst) or ()
+    hist = {h for h in lock["history"].get(dst) or () if isinstance(h, str)}
     return (got == want or got in hist) and file_state(d / src) == want
 
 

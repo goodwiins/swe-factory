@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "3b71855b9fce4d324b12e7d9cc9a27f92d8e81235506b7491bedd8c014863e54",
+      "sha256": "1a9f3f5b1dcfe63de46441cbbfcfd75d709aad4b8c64936c5976091c85ec3225",
       "mode": 420
     },
     {
