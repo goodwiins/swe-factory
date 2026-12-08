@@ -903,3 +903,23 @@ def test_store_off_release_handoff_and_gc_run_no_git_and_behave_as_before(store_
     assert "lease store" not in capsys.readouterr().out
     assert store_off == []                                   # no store git call at all
     assert not (Path(F.FACTORY) / "lease-store.key").exists()
+
+
+def test_an_old_helpers_take_during_the_store_write_is_caught_at_the_linear_write(store, jobs, monkeypatch, capsys):
+    """An older helper (no store) takes the job in Linear while this take's
+    store write runs: save_shared's read right before the Linear write finds
+    the new rev, exit 5, and the store lease is dropped as the process ends."""
+    make_job(jobs, "j")
+    real = F._store_push
+
+    def push(expect, doc):
+        out = real(expect, doc)
+        old = F.STORE.docs["j"]                       # the old helper's write lands now
+        F.STORE.docs["j"] = {**old, "rev": old["rev"] + 1, "lease": lease_of("Z")}
+        return out
+    monkeypatch.setattr(F, "_store_push", push)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "claim", "j"])
+    assert call(F.run) == 5
+    assert "changed in Linear since this command read it" in capsys.readouterr().err
+    assert F.STORE.docs["j"]["lease"]["session"] == "Z"
+    assert "j" not in read_doc(store)["leases"]
