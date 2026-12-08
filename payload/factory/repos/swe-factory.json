@@ -24,6 +24,7 @@
   ],
   "related_tests": {
     "mapping": "lanes",
+    "unit_lane": "plugin",
     "lanes": [
       {
         "name": "plugin",

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import (
     BUDGET_GO,
+    CONSTANTS,
     BUDGET_NO_DATA,
     BUDGET_WAIT,
     DOCTOR_LINEAR_DOWN,
@@ -21,7 +22,7 @@ from conftest import (
     start,
 )
 from dom import render
-from factory_ui import config, runner
+from factory_ui import runner
 
 
 @pytest.mark.parametrize(
@@ -39,7 +40,8 @@ def test_budget_shapes_render_as_answers(
     assert data["answer"]["go"] is go
     assert data["answer"]["why"] == out["why"]
     assert data["answer"]["reading"] == out["reading"]
-    assert data["limits"] == config.LIMITS == {"five_hour": 75, "seven_day": 85}
+    assert data["limits"] == CONSTANTS["budget_limits"]
+    assert data["constants_error"] is None
     text = render("budget", data, tmp_path)["text"]
     assert ("GO" if go else "WAIT") in text
     assert out["why"] in text
@@ -78,7 +80,7 @@ def test_budget_without_reading_runs_without_session(factory: Factory) -> None:
     for running in start(factory):
         data = running.get("/api/budget").json()
     assert data["session"] is None
-    (call,) = factory.calls()
+    (call,) = [c for c in factory.calls() if c["name"] == "budget"]
     assert call["session"] is None
 
 
@@ -122,7 +124,7 @@ def test_short_session_id_is_never_shown_whole(factory: Factory) -> None:
     for running in start(factory):
         res = running.get("/api/budget")
     data = res.json()
-    assert factory.calls()[0]["session"] == sid
+    assert [c["session"] for c in factory.calls() if c["name"] == "budget"] == [sid]
     assert data["session"] == "abcd"
     assert data["readings"][0]["session"] == "abcd"
     assert sid.encode() not in res.body
@@ -244,3 +246,85 @@ def test_budget_without_a_reading_says_so(factory: Factory, tmp_path: Path) -> N
     text = render("budget", data, tmp_path)["text"]
     assert "No usage reading on this Mac" in text.split("Window", 1)[0]
     assert "Answer for session" not in text
+
+
+# ---------------------------------------- GOO-886: the helper's constants --
+
+
+def test_budget_windows_limits_and_ages_come_from_the_helper(
+    factory: Factory, tmp_path: Path
+) -> None:
+    """The windows, default limits and reading ages are what F --read-only
+    constants prints, whatever they are: the UI keeps no copy."""
+    factory.set_control(
+        "constants",
+        out={
+            **CONSTANTS,
+            "budget_limits": {"seven_day": 90, "opus_week": 50},
+            "usage_trust_s": 3600,
+            "usage_max_age_s": 300,
+        },
+    )
+    for running in start(factory):
+        data = running.get("/api/budget").json()
+    assert data["limits"] == {"seven_day": 90, "opus_week": 50}
+    assert data["constants_error"] is None and data["usage_trust_s"] == 3600
+    assert set(data["answer"]["usage"]) == {"seven_day", "opus_week"}
+    # Readings of the last hour only (the 2 h one is past usage_trust_s);
+    # the 10 min one is stale (past usage_max_age_s).
+    assert [r["session"] for r in data["readings"]] == [
+        SESSIONS["fresh"][:8],
+        SESSIONS["onewin"][:8],
+    ]
+    assert [r["stale"] for r in data["readings"]] == [False, True]
+    assert set(data["readings"][0]["windows"]) == {"seven_day", "opus_week"}
+    html = render("budget", data, tmp_path)["html"]
+    assert "<td>seven_day</td><td>60%</td>" in html and "<td>90%</td>" in html
+    assert "<td>opus_week</td><td>-</td><td>-</td><td>50%</td>" in html
+    readings = html.split("Readings of the last 1 hour", 1)[1]
+    assert "<th>opus_week resets</th>" in readings and "five_hour" not in readings
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        # A helper older than `constants`: --read-only refuses the command.
+        {"out": {}, "stderr": "factory: read-only: constants changes state\n", "exit": 2},
+        {"raw": "not json", "exit": 0},
+        {"out": {"x": 1}, "exit": 6},
+        # A helper that prints none of the keys the UI reads.
+        {"out": {"verify_deny_ports": [5432]}, "exit": 0},
+        {"out": {**CONSTANTS, "budget_limits": {"five_hour": "75"}}, "exit": 0},
+    ],
+)
+def test_budget_without_the_helpers_constants_says_why(
+    factory: Factory, tmp_path: Path, spec: dict
+) -> None:
+    """No limits and no readings, never a guess; the F budget answer still
+    shows."""
+    factory.set_control("constants", **spec)
+    for running in start(factory):
+        data = running.get("/api/budget").json()
+    assert data["command"]["status"] == "answer" and data["answer"]["go"] is True
+    assert data["limits"] is None and data["readings"] is None
+    assert "usage" not in data["answer"]
+    assert data["constants_error"].startswith("F --read-only constants: ")
+    text = render("budget", data, tmp_path)["text"]
+    assert "GO" in text and BUDGET_GO["why"] in text
+    assert "Default limits or readings not shown: F --read-only constants: " in text
+    assert "Default limit" not in text.replace("Default limits or readings", "")
+    assert "no readings" not in text
+
+
+def test_budget_without_reading_ages_keeps_the_limits(factory: Factory, tmp_path: Path) -> None:
+    out = {k: v for k, v in CONSTANTS.items() if k != "usage_trust_s"}
+    factory.set_control("constants", out=out)
+    for running in start(factory):
+        data = running.get("/api/budget").json()
+    assert data["limits"] == CONSTANTS["budget_limits"]
+    assert data["readings"] is None and data["usage_trust_s"] is None
+    assert data["constants_error"] == (
+        "F --read-only constants: the helper printed no usable value (a helper older than the UI?)"
+    )
+    text = render("budget", data, tmp_path)["text"]
+    assert "Default limit" in text and "Readings" in text

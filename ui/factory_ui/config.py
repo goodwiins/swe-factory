@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 # The factory directory. Tests pass another root to make_server and Runner;
 # no environment variable and no request parameter changes it.
@@ -16,43 +18,28 @@ DEFAULT_PORT = 9417
 PR_URL = "https://github.com/goodwiins/NOUS-Research-Assistant/pull/"
 LINEAR_ISSUE_URL = "https://linear.app/goodwiinz/issue/"
 
-# Copied from the helper (VERIFY_DENY_PORTS): local services no test may reach.
-VERIFY_DENY_PORTS = (
-    *range(3000, 3011),
-    *range(8000, 8011),
-    5432,
-    5433,
-    6379,
-    6333,
-    6334,
-    7474,
-    7687,
-    8080,
-    8888,
-    9000,
-    11434,
-    *range(54321, 54325),
-)
 
-
-def port_refusal(port: int) -> str | None:
-    """Why `port` may not be used, or None when it may."""
+def port_refusal(port: int, rules: Mapping[str, Any] | None) -> str | None:
+    """Why `port` may not be used, or None when it may. `rules`: the
+    helper's port constants (readers.constants: job_ports, verify_ports,
+    verify_deny_ports); the UI keeps no copy of them. Without them only
+    DEFAULT_PORT may be used."""
     if port < 1024 or port > 49151:
         return "port must be between 1024 and 49151"
-    if 3000 <= port <= 3010 or 8000 <= port <= 8010:
-        return "port 3000-3010 and 8000-8010 belong to the app's dev servers"
-    if 4100 <= port <= 4899:
-        return "port 4100-4899 belongs to factory jobs and verify runs"
-    if port in VERIFY_DENY_PORTS:
-        return "port belongs to a local service the factory protects"
+    rules = rules or {}
+    jobs, verify, deny = (rules.get(k) for k in ("job_ports", "verify_ports", "verify_deny_ports"))
+    if jobs is None or verify is None or deny is None:
+        if port == DEFAULT_PORT:
+            return None
+        return f"the helper's port rules could not be read: only the default port {DEFAULT_PORT} may be used"
+    if jobs[0] <= port <= jobs[1]:
+        return f"port {jobs[0]}-{jobs[1]} belongs to factory jobs"
+    if verify[0] <= port <= verify[1]:
+        return f"port {verify[0]}-{verify[1]} belongs to verify runs"
+    if port in deny:
+        return "port belongs to a local service the factory protects (the app's dev servers included)"
     return None
 
-
-# The helper's default budget limits (LIMITS) and reading ages
-# (USAGE_TRUST, USAGE_MAX_AGE). `F budget` does not print the limits.
-LIMITS = {"five_hour": 75, "seven_day": 85}
-USAGE_TRUST = 6 * 3600
-USAGE_MAX_AGE = 1800
 
 READ_CAP = 2 * 1024 * 1024
 STDOUT_CAP = 1024 * 1024
@@ -82,6 +69,9 @@ COMMANDS = {
     "budget": Policy(ttl=15, min_interval=10, timeout=10, serve_stale=False),
     # Reads Linear: at most once a minute, whatever the tabs or clicks.
     "list": Policy(ttl=60, min_interval=60, timeout=30, serve_stale=True, wait=2),
+    # Module values only: read again every 5 minutes, so a helper update is
+    # picked up without a restart.
+    "constants": Policy(ttl=300, min_interval=60, timeout=10, serve_stale=False),
 }
 # The PR checks (gh pr list, one per repo): GitHub's API, at most once a
 # minute per repo.
