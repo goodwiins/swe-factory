@@ -60,8 +60,9 @@ Its last line, `NEXT: {"next": ...}`, names the action (the actions: the
 swe-factory skill's `next` table, or `F --help`); act on it as below, with
 the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
 `EVIDENCE: NONE`, except `refresh_ci` for stale CI: run `F ci-refresh` as
-below. `retry_next_tick` (exit 2 or 5) and `stop_tick` (exit 4) hold the PR
-this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or 1),
+below. `retry_next_tick` (exit 2 or 5) holds the PR this tick; `stop_tick`
+(exit 4, Linear unreachable) ends the tick, as every factory PR waits on it.
+`F ci-refresh` ends with one too: `hold` (exit 0 or 1),
 `retry_now` (exit 2: run it again now, once), `stop_tick` (exit 4) or
 `retry_next_tick` (exit 5).
 
@@ -105,7 +106,8 @@ this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or 1),
   `F --repo <profile> checks <n>` skips them itself: read a factory PR's
   checks there (step 1). Its `next`: `continue` (green), `hold` (running,
   or none reported yet), `rework` (failed: hold the PR and report the
-  failing names once; the review loop sends it back).
+  failing names once; the review loop sends it back), `report` (failed,
+  and the job is not `pr-open`: hold it and report once).
 
   Never answer stale CI with `update-branch`, a push or a re-run: they move
   the head or test the old merge, and `F ci-refresh` keeps the head.
