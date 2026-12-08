@@ -9,7 +9,10 @@ shows:
   age, Linear id, cache age); jobs only Linear knows are listed too. When
   the live list fails, the cache alone, with the reason. Per job the spec, build.md, each round's reviews and
   verdicts, the verify verdict and `diff-finding` flag, decision files,
-  pr-body.md and related-tests.md.
+  pr-body.md and related-tests.md. The list has a Board layout
+  (`#/jobs?layout=board`): one column per phase (Spec, Build, Review,
+  PR open, Needs you, Merged, Closed), empty and finished columns folded,
+  and each card a link to its job with its PR, Linear and session links.
 - **Verifier**: `verify.mode`, the rows of `verify-backtest.jsonl`, the
   backtests block and the verify runs per round, including those a re-spec
   archived.
