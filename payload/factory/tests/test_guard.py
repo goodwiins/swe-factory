@@ -1373,6 +1373,11 @@ OLD_COPIES = ["~/.claude/factory/bin/factory.pre-docs", "~/.claude/factory/bin/f
     "bash -c '{p} pr-comment 2352 n.md'",
     "bash {p}",
     "uv run --no-project python {p} push j",
+    "uv run --with pytest python3 -I {p} push j",
+    "uv run {p} push j",
+    "uv run --python 3.12 -- {p} push j",
+    "env -u X timeout 9 python3 {p} push j",
+    "rtk proxy env X=1 bash {p}",
 ])
 @pytest.mark.parametrize("path", OLD_COPIES)
 def test_old_helper_copies_are_not_run(g, path, how):
@@ -1417,6 +1422,11 @@ def test_old_helper_copy_through_a_symlink(g, tmp_path):
     "cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q",
     "FACTORY_BIN=../tests/reference/factory.pre-ro python3 -m pytest test_factory.py -q",
     "python3 app/factory.py",
+    # an interpreter's name as an argument of a reader is not a run (review of #57)
+    "grep -n bash ~/.claude/factory/bin/factory.pre-docs",
+    "grep -c python3 ~/.claude/factory/tests/reference/factory.pre-ro",
+    "rg -n 'sh -c' ~/.claude/factory/bin/factory.pre-linear",
+    "diff -u ~/.claude/factory/bin/factory.pre-tests python3",
 ])
 def test_old_helper_copies_may_be_read(g, cmd):
     """Reading a copy, the real helper, the watchdog and the test runner

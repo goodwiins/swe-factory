@@ -1345,21 +1345,49 @@ def old_helper(word: str, cur: str | None) -> bool:
         return False
 
 
+# Project launchers that run the next word as the program, with the options
+# among theirs that take a value (uv 0.9, poetry, pipenv, pdm).
+LAUNCHERS = {("uv", "run"): {"--with", "-w", "--with-requirements", "--with-editable",
+                             "--python", "-p", "--project", "--directory", "--package",
+                             "--extra", "--group", "--only-group", "--no-group", "--env-file",
+                             "--index", "--default-index", "-i", "--index-url",
+                             "--extra-index-url", "-f", "--find-links", "--config-file",
+                             "--cache-dir", "--color", "--script", "--gui-script"},
+             ("poetry", "run"): {"-C", "--directory", "-P", "--project"},
+             ("pipenv", "run"): set(), ("pdm", "run"): {"-p", "--project"}}
+
+
+def program_word(argv: list[str]) -> int:
+    """Index of the program a segment runs: command_word() past runners,
+    then past project launchers (`uv run --with x`), repeatedly."""
+    i = command_word(argv)
+    while i + 1 < len(argv) and (Path(argv[i]).name, argv[i + 1]) in LAUNCHERS:
+        flags = LAUNCHERS[(Path(argv[i]).name, argv[i + 1])]
+        i += 2
+        while i < len(argv) and argv[i].startswith("-"):
+            if argv[i] == "--":
+                i += 1
+                break
+            i += 2 if argv[i] in flags else 1
+        i += command_word(argv[i:])
+    return i
+
+
 def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
     """GOO-872 (finding 4): deny a segment that runs an old helper copy: as
-    its command word (past runners), or as the script of a shell or an
-    interpreter anywhere in it (`python3 -I <copy>`, `uv run python <copy>`).
-    Not after a code or module flag (`python3 -m py_compile <copy>`), and not
-    as any other argument (diff, cat, rm): the test runner loads the
-    references in its own process, which no hook sees."""
-    c = command_word(argv)
+    the program it runs (past runners and launchers: `timeout 9 <copy>`,
+    `uv run <copy>`), or as the script of that program when it is a shell or
+    an interpreter (`python3 -I <copy>`, `uv run python <copy>`). Not after
+    a code or module flag (`python3 -m py_compile <copy>`), and not as any
+    other argument, even next to an interpreter's name (`grep -n bash
+    <copy>`, diff, cat, rm): the test runner loads the references in its own
+    process, which no hook sees."""
+    c = program_word(argv)
     words = argv[c:c + 1]
-    for k in range(c, len(argv)):
-        n = Path(argv[k]).name
-        if n not in SHELLS and not INTERPRETERS.match(n):
-            continue
+    n = Path(argv[c]).name if c < len(argv) else ""
+    if n in SHELLS or INTERPRETERS.match(n):
         taken = 0
-        for j in range(k + 1, len(argv)):
+        for j in range(c + 1, len(argv)):
             a = argv[j]
             if a in SCRIPT_STOP or (n in SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)):
                 break
