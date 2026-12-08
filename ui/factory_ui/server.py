@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, links, paths, sources
-from .readers import budget, health, jobs, parallel, profiles, verifier
+from .readers import budget, constants, health, jobs, parallel, profiles, verifier
 from .runner import Checks, Runner
 
 PKG_DIR = Path(__file__).resolve().parent
@@ -188,12 +188,20 @@ class App:
         # The helper's diagnostics can name the usage file: scrub them like
         # the answer.
         command["stderr"] = budget.scrub(command["stderr"], res.get("session"))
+        # The windows, their default limits and the reading ages are the
+        # helper's (GOO-886); without them the page says why.
+        const_res = self.runner.get("constants")
+        rules = constants.from_result(const_res)
+        limits = rules["budget_limits"]
+        readings = budget.recent_readings(self.root, time.time(), rules)
         return {
             "command": command,
-            "answer": budget.answer(res.get("data"), res.get("session")),
+            "answer": budget.answer(res.get("data"), res.get("session"), limits),
             "session": budget.short(res["session"]) if res.get("session") else None,
-            "limits": dict(config.LIMITS),
-            "readings": budget.recent_readings(self.root, time.time()),
+            "limits": limits,
+            "usage_trust_s": rules["usage_trust_s"],
+            "readings": readings,
+            "constants_error": None if limits and readings is not None else _constants_note(const_res),
         }
 
     def health(self, refresh: bool) -> dict[str, Any]:
@@ -205,6 +213,11 @@ class App:
             "doctor": health.doctor(data),
             "problems": health.problems(data, command),
         }
+
+
+def _constants_note(res: dict[str, Any]) -> str:
+    """Why the Budget view shows no limits or readings."""
+    return "F --read-only constants: " + constants.failure(res)
 
 
 def _command(res: dict[str, Any]) -> dict[str, Any]:

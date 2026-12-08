@@ -1,12 +1,14 @@
-"""The live job list: `F --read-only list` text, and its merge over the
+"""The live job list: `F --read-only list --json`, and its merge over the
 job.json rows.
 
-The helper's cmd_list prints one job per line:
+The helper prints one JSON object (its usage text documents the shape):
 
-    <id padded to 52> <phase padded to 10> round=<r> pr=<n|-> home=<h|-> lease=<l>
+    {"offline": null | "<reason>",
+     "jobs": [{"id", "phase", "round", "pr", "home", "lease"}, ...]}
 
-A line that does not match that shape exactly is skipped and counted, never
-guessed at: the values reach the page, so each one has a closed pattern.
+A job whose values do not each match a closed pattern is skipped and
+counted, never guessed at: the values reach the page. A key a job lacks (a
+helper older than the field) reads as null.
 """
 
 from __future__ import annotations
@@ -16,81 +18,83 @@ from typing import Any
 
 from ..paths import JOB_RE
 
-_STALE = re.compile(r"^STALE \((.{1,400}?)\); showing this Mac's cache$")
 _PATHLIKE = re.compile(r"(~|/Users|/home|/private|/var|/tmp)/\S*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 _PHASE = re.compile(r"^[a-z][a-z-]{0,29}$")
 _HOME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+# A lease_state value (free, mine, stale, remote, other): checked by shape,
+# not against a copy of the helper's list, so a new state shows as itself.
+_LEASE = re.compile(r"^[a-z][a-z-]{0,19}$")
 _INT = re.compile(r"^[0-9]{1,9}$")
-# The helper's lease_state values; "-" when the job is not active or the
-# list is stale.
-LEASE_STATES = ("free", "mine", "stale", "remote", "other")
 # The fields F list prints, which win over the cached ones.
 LIVE_FIELDS = ("phase", "round", "pr", "home")
 
 
-def _field(token: str, key: str) -> str | None:
-    prefix = key + "="
-    return token[len(prefix) :] if token.startswith(prefix) else None
-
-
-def _int_or_none(value: str, none: tuple[str, ...]) -> int | None:
-    if value in none:
+def _int_or_none(value: Any) -> int | None:
+    """An integer of at most 9 digits (or its digits as a string), or None."""
+    if value is None:
         return None
-    if not _INT.fullmatch(value):
-        raise ValueError(value)
-    return int(value)
+    if isinstance(value, bool):
+        raise ValueError("bool")
+    if isinstance(value, int) and 0 <= value <= 999_999_999:
+        return value
+    if isinstance(value, str) and _INT.fullmatch(value):
+        return int(value)
+    raise ValueError("integer")
 
 
-def _parse_line(line: str) -> dict[str, Any]:
-    tokens = line.split()
-    if len(tokens) != 6:
-        raise ValueError("token count")
-    job, phase = tokens[0], tokens[1]
-    if not JOB_RE.fullmatch(job) or not _PHASE.fullmatch(phase):
-        raise ValueError("id or phase")
-    values = [_field(t, k) for t, k in zip(tokens[2:], ("round", "pr", "home", "lease"))]
-    if any(v is None for v in values):
-        raise ValueError("field order")
-    rnd, pr, home, lease = (v or "" for v in values)
-    if home != "-" and not _HOME.fullmatch(home):
-        raise ValueError("home")
-    if lease != "-" and lease not in LEASE_STATES:
-        raise ValueError("lease")
+def _text_or_none(value: Any, pattern: re.Pattern[str]) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ValueError("text")
+    return value
+
+
+def _parse_job(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise ValueError("not an object")
+    job, phase = item.get("id"), item.get("phase")
+    if not isinstance(job, str) or not JOB_RE.fullmatch(job):
+        raise ValueError("id")
+    if not isinstance(phase, str) or not _PHASE.fullmatch(phase):
+        raise ValueError("phase")
+    pr = _int_or_none(item.get("pr"))
     return {
         "id": job,
         "phase": phase,
-        "round": _int_or_none(rnd, ("None",)),
-        "pr": _int_or_none(pr, ("-", "None")),
-        "home": None if home == "-" else home,
-        "lease_state": None if lease == "-" else lease,
+        "round": _int_or_none(item.get("round")),
+        "pr": pr or None,
+        "home": _text_or_none(item.get("home") or None, _HOME),
+        "lease_state": _text_or_none(item.get("lease") or None, _LEASE),
     }
 
 
-def stale_reason(text: str) -> str | None:
-    """The reason on F list's offline first line, cut to 200 characters,
-    with control characters dropped and file paths replaced; None when
-    the first line is not that line."""
-    first = text.splitlines()[0] if text else ""
-    m = _STALE.fullmatch(first)
-    if not m:
+def offline_reason(data: Any) -> str | None:
+    """`offline: <reason>` from F list's `offline`, cut to 200 characters,
+    with control characters dropped and file paths replaced; None when the
+    list is not offline."""
+    reason = data.get("offline") if isinstance(data, dict) else None
+    if not isinstance(reason, str) or not reason.strip():
         return None
-    reason = _PATHLIKE.sub("<path>", _CONTROL.sub("", m.group(1)))
-    return reason[:200]
+    reason = _PATHLIKE.sub("<path>", _CONTROL.sub("", reason[:400]))
+    return ("offline: " + reason)[:200]
 
 
-def parse_list(text: str) -> dict[str, Any]:
-    """{"rows": [...], "skipped": n}: one row per trusted line, in the
-    helper's order; a repeated id keeps its first line."""
+def parse_list(data: Any) -> dict[str, Any]:
+    """{"rows": [...], "skipped": n}: one row per trusted job, in the
+    helper's order; a repeated id keeps its first job. Raises ValueError
+    when `data` has no `jobs` array."""
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    if not isinstance(jobs, list):
+        raise ValueError("list output not understood")
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     skipped = 0
-    for line in text.splitlines():
-        if not line.strip():
-            continue
+    for item in jobs:
         try:
-            row = _parse_line(line)
+            row = _parse_job(item)
         except ValueError:
             skipped += 1
             continue

@@ -30,6 +30,17 @@ Commands:
                                   and `pr_review_doc_matches` (the Linear
                                   pr-review document is for the CHANGES head)
   list                            all jobs with phase and lease
+  list --json                     the same jobs as one JSON object, a stable
+                                  shape for other tools (the factory UI):
+                                  {"offline": null, "jobs": [{"id", "phase",
+                                  "round", "pr", "home", "lease"}]} in `list`'s
+                                  order. round and pr: an integer or null; home:
+                                  a host name or null; lease: free, mine, stale,
+                                  remote or other (lease_state), null for a job
+                                  that is not active. Linear unreachable: exit 4
+                                  as in the text form, `offline` says why, the
+                                  jobs are this Mac's cache, every lease null.
+                                  Keys may be added; none changes meaning
   waiting                         one line per job waiting on a human (escalated,
                                   or a [needs decision] PR), with its question
   active                          the unfinished job to drive, as JSON
@@ -221,6 +232,15 @@ Commands:
                                   session only; the factory loops and skills
                                   never set it. A bad value keeps every default
                                   and says why in `limits_error`
+  constants                       the helper constants other tools read instead
+                                  of copying them (the factory UI), as one JSON
+                                  object: budget_limits (budget's default
+                                  limits, per window), usage_max_age_s and
+                                  usage_trust_s (budget's reading ages),
+                                  job_ports and verify_ports ([lo, hi]) and
+                                  verify_deny_ports (local services no test may
+                                  reach). Reads no job, file or network. Keys
+                                  may be added; none changes meaning
   evidence <pr-number>            may the merge loop count factory reviews as
                                   review evidence? (`--repo NAME evidence` for
                                   another profile's PR.) ci-stale mode shadow:
@@ -283,9 +303,10 @@ Commands:
                                   ci-report, gc without --apply, claimable (git
                                   ls-remote in place of a fetch), chat-pending,
                                   ask-marker, profile, findings, growth, who,
-                                  waiting, session, host. Any other command
-                                  exits 2 `read-only: <cmd> changes state`; a
-                                  write attempt is an internal error, exit 2
+                                  waiting, session, host, constants. Any other
+                                  command exits 2 `read-only: <cmd> changes
+                                  state`; a write attempt is an internal
+                                  error, exit 2
   doctor                          host name, Linear key present, Linear reachable;
                                   the verify mode, its tools and leftovers
   host                            this Mac's name as the helper uses it (homes,
@@ -1282,7 +1303,7 @@ READ_ONLY = False
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
                "claimable", "chat-pending", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
-               "host")
+               "host", "constants")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {
@@ -18815,21 +18836,49 @@ def record_answered(job: str, t: float, count: int, sha: str | None) -> None:
               file=sys.stderr)
 
 
-def cmd_list() -> None:
+def list_row(d: dict, stale: str | None) -> dict:
+    """One job of `F list`: the values both forms print. lease is None for a
+    job that is not active, and for every job when the list is stale."""
+    return {"id": d["id"], "phase": d["phase"], "round": d.get("round"), "pr": d.get("pr") or None,
+            "home": d.get("home") or None,
+            "lease": lease_state(d) if d.get("phase") in ACTIVE and not stale else None}
+
+
+def cmd_list(as_json: bool = False) -> None:
+    """One line per job. `as_json` (`list --json`, GOO-886): the same jobs
+    as one JSON object, the stable shape the usage text documents, so a
+    tool (the factory UI) reads fields instead of parsing the lines."""
     try:
         shared, stale = STORE.list(), None
         write_targets(shared)  # keep gh-guard's list of factory PRs fresh
         jobs = sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
     except StoreError as e:
         jobs, stale = cached_jobs(), str(e)
-    if stale:
-        print(f"STALE (offline: {stale}); showing this Mac's cache")
-    for d in jobs:
-        lease = lease_state(d) if d.get("phase") in ACTIVE and not stale else "-"
-        print(f"{d['id']:52} {d['phase']:10} round={d.get('round')} pr={d.get('pr') or '-'}"
-              f" home={d.get('home') or '-'} lease={lease}")
+    rows = [list_row(d, stale) for d in jobs]
+    if as_json:
+        print(json.dumps({"offline": stale, "jobs": rows}))
+    else:
+        if stale:
+            print(f"STALE (offline: {stale}); showing this Mac's cache")
+        for r in rows:
+            print(f"{r['id']:52} {r['phase']:10} round={r['round']} pr={r['pr'] or '-'}"
+                  f" home={r['home'] or '-'} lease={r['lease'] or '-'}")
     if stale:
         sys.exit(4)
+
+
+def cmd_constants() -> None:
+    """GOO-886: the constants other tools read instead of copying them (the
+    factory UI's budget view and its port check). Prints module values only:
+    no job, file, Linear or network access, so it is a read-only command."""
+    print(json.dumps({
+        "budget_limits": dict(LIMITS),
+        "usage_max_age_s": USAGE_MAX_AGE,
+        "usage_trust_s": USAGE_TRUST,
+        "job_ports": [PORT_LO, PORT_HI],
+        "verify_ports": [VERIFY_PORT_LO, VERIFY_PORT_HI],
+        "verify_deny_ports": sorted(set(VERIFY_DENY_PORTS)),
+    }))
 
 
 def cmd_show(job: str) -> None:
@@ -19449,7 +19498,7 @@ def dispatch(a: list) -> None:
     elif c == "migrate": cmd_migrate(rest)
     elif c == "doctor": cmd_doctor()
     elif c == "publish" and rest: cmd_publish(rest[0])
-    elif c == "list": cmd_list()
+    elif c == "list" and rest in ([], ["--json"]): cmd_list(as_json=bool(rest))
     elif c == "waiting" and not rest: cmd_waiting()
     elif c == "active": cmd_active(rest)
     elif c == "slot": cmd_slot(rest)
@@ -19486,6 +19535,7 @@ def dispatch(a: list) -> None:
     elif c == "stats": cmd_stats()
     elif c == "gc": cmd_gc("--apply" in rest)
     elif c == "budget": cmd_budget()
+    elif c == "constants" and not rest: cmd_constants()
     elif c == "evidence" and rest: cmd_evidence(rest[0])
     elif c == "ci-report" and rest: cmd_ci_report(rest[0], rest[1:])
     elif c == "ci-stale": cmd_ci_stale(rest)
