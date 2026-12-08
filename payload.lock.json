@@ -1,5 +1,5 @@
 {
-  "version": "0.2.39",
+  "version": "0.2.40",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1114,7 +1114,7 @@
     {
       "src": "payload/factory/tests/test_verify_s2.py",
       "dst": ".claude/factory/tests/test_verify_s2.py",
-      "sha256": "2e98b9d82c48b3f291db79d0c3cdcda117c7ed862c9a7f037529fd81ee4a96db",
+      "sha256": "3c6ee47b1c95a83577677990aecca105edb768bc8aeb7466cd754dcf6529afab",
       "mode": 420
     },
     {
@@ -1132,7 +1132,7 @@
     {
       "src": "payload/factory/tests/test_verify_s5.py",
       "dst": ".claude/factory/tests/test_verify_s5.py",
-      "sha256": "db65507d4c6ee5a5c8052f32db22c4a92bfe062d10eb93e456f8947730e13a4e",
+      "sha256": "8ec7b60d7adfb19025a1c0ec5d2f6d52a9eef52dc245d8122ff668062633ca99",
       "mode": 420
     },
     {

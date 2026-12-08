@@ -2361,19 +2361,26 @@ def live_dir(request, monkeypatch):
     assert not changed, f"a live test wrote under ~/.claude/factory: {changed}"
 
 
-@pytest.fixture(scope="module")
-def live_venv():
-    """A Python 3.11 venv with pytest and pytest-cov (the argv has --no-cov)."""
-    v = LIVE_ROOT / "venv-pytest"
+def live_pytest_venv(root):
+    """Keep the venv and its Python interpreter on the same test-run lifetime."""
+    v = Path(os.environ.get("FACTORY_LIVE_PYTEST_VENV", root / "venv-pytest"))
     if not (v / "bin" / "python").exists():
-        LIVE_ROOT.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["uv", "venv", "--quiet", "--python", "3.11", str(v)], check=True)
+        v.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        if "FACTORY_LIVE_PYTEST_VENV" in env:
+            env["UV_PYTHON_INSTALL_DIR"] = str(Path.home() / ".local/share/uv/python")
+        subprocess.run(["uv", "venv", "--quiet", "--python", "3.11", str(v)], env=env, check=True)
         args = ["uv", "pip", "install", "--quiet", "--python", str(v / "bin" / "python"),
                 "pytest", "pytest-cov"]
         res = subprocess.run(args, env={**os.environ, "UV_OFFLINE": "1"}, capture_output=True)
         if res.returncode != 0:
             subprocess.run(args, check=True)
     return v
+
+
+@pytest.fixture(scope="module")
+def live_venv():
+    return live_pytest_venv(LIVE_ROOT)
 
 
 SMOKE = r"""

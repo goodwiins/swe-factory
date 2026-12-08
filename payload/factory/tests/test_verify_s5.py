@@ -29,7 +29,7 @@ from test_factory import F, call, jobs, make_job, sh  # noqa: F401
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
 from test_verify_s2 import (JID, LIB, REPRO, REPRO_BODY, VT, Runner, clone_add, clone_remove,
                             env_start, last_json, live, live_factory_owned, live_factory_state,
-                            live_factory_writes, pin_for, rec_of, run,
+                            live_factory_writes, live_pytest_venv, pin_for, rec_of, run,
                             toy_repo, write_repro)
 
 # Live runs only (FACTORY_LIVE=1). The default was a session scratchpad
@@ -834,17 +834,7 @@ def live5(request, monkeypatch):
 
 @pytest.fixture(scope="module")
 def live_venv5():
-    """A Python 3.11 venv with pytest and pytest-cov, under tmp-verify-s5."""
-    v = LIVE_ROOT / "venv-pytest"
-    if not (v / "bin" / "python").exists():
-        LIVE_ROOT.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["uv", "venv", "--quiet", "--python", "3.11", str(v)], check=True)
-        args = ["uv", "pip", "install", "--quiet", "--python", str(v / "bin" / "python"),
-                "pytest", "pytest-cov"]
-        res = subprocess.run(args, env={**os.environ, "UV_OFFLINE": "1"}, capture_output=True)
-        if res.returncode != 0:
-            subprocess.run(args, check=True)
-    return v
+    return live_pytest_venv(LIVE_ROOT)
 
 
 @live
