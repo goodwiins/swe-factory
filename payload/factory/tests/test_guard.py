@@ -1285,6 +1285,9 @@ def test_raw_merge_names_the_helper(g):
     assert "factory merge" in why.hint and "F evidence" in why.hint
     why = G.verdict("gh pr merge 9999 --squash", "/repo")
     assert why is not None and "could not look up" in why
+    for m in ("mergePullRequest", "markPullRequestReadyForReview", "enablePullRequestAutoMerge"):
+        why = G.verdict(f"gh api graphql -f query='mutation {{ {m}(input:{{}}) {{ x }} }}'", "/repo")
+        assert why is not None and "factory merge" in why.hint, m
 
 
 @pytest.mark.parametrize("cmd,cwd", [
@@ -1424,3 +1427,130 @@ def test_helper_path_does_not_name_the_watchdog_reference():
     # so an old copy counts as the helper for the owner checks
     assert blocked("ssh mbp ~/.claude/factory/bin/factory.pre-docs pr-comment 2352 n.md")
     assert blocked("script -q /dev/null ~/.claude/factory/bin/factory.pre-linear answers j")
+
+
+# ------------------- GOO-872 (finding 12): API spellings, branch writes --
+
+NOUS = "repos/goodwiinz/nous-research-assistant"
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api -X POST repos/o/r/%70ulls/2352/comments -f body=x",
+    "gh api -X POST repos/o/r/pulls/2352%2Fcomments -f body=x",
+    "gh api -X PUT repos/o/r/pulls/2316/%2E%2E/2352/merge",
+    "gh api -X PUT repos/o/r/pulls/2316/../2352/merge",
+    "gh api -X PUT repos/o/r/pulls/2316/./merge/../../2352/merge",
+    "gh api -X PATCH repos/o/r/git/refs/heads//factory/j -f sha=abc",
+    "gh api -X POST gr%61phql -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'",
+    "gh api -X DELETE repos/o/r/branches/%66actory%2Fj/protection",
+])
+def test_api_percent_encoded_endpoint_denied(g, cmd):
+    """GitHub decodes %XX and a client may resolve dot segments; the guard
+    reads the endpoint as written, so a write that holds either is denied."""
+    assert blocked(cmd), cmd
+
+
+def test_api_plain_endpoints_still_pass(g):
+    for cmd in ("gh api repos/o/r/contents/a%20b.md",                  # a read
+                "gh api -X PUT repos/o/r/pulls/2316/merge",
+                "gh api -X POST repos/o/r/issues/2316/labels -f 'labels[]=bug'"):
+        assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api GraphQL -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'",
+    "gh api GRAPHQL -f query='mutation { markPullRequestReadyForReview(input:{}) { clientMutationId } }'",
+    "gh api https://API.GitHub.com/graphql -f query='mutation { enablePullRequestAutoMerge(input:{}) { x } }'",
+    "gh api HTTPS://api.github.com/GraphQL -f query='mutation { addComment(input:{}) { x } }'",
+    "gh api GraphQL --input q.json",
+    "gh api HTTPS://API.GITHUB.COM/repos/o/r/issues/2352/comments -f body=x",
+    "curl -X POST https://API.GitHub.com/repos/o/r/issues/2352/comments -d '{\"body\":\"x\"}'",
+    "curl -X POST HTTPS://API.LINEAR.APP/graphql --data @q.json",
+    "wget --post-data=x https://Api.Github.Com/repos/o/r/pulls/2352/merge",
+])
+def test_graphql_and_host_case_folded(g, cmd):
+    assert blocked(cmd), cmd
+
+
+def test_graphql_queries_stay_allowed_in_any_case(g):
+    for cmd in ("gh api GraphQL -f query='query { viewer { login } }'",
+                "curl -s https://API.GitHub.com/repos/o/r"):
+        assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api -X POST repos/o/r/branches/factory/j/rename -f new_name=fix/y",
+    "gh api -X POST repos/o/r/branches/fix/x/rename -f new_name=factory/k",
+    "gh api -X POST repos/o/r/branches/fix/x/rename -f new_name=factory/j",
+    f"gh api -X POST {NOUS}/branches/develop/rename -f new_name=old-develop",
+    f"gh api -X POST {NOUS}/branches/fix/x/rename -f new_name=develop",
+    "gh api -X POST repos/o/r/branches/fix/x/rename --input b.json",
+    f"gh api -X PUT {NOUS}/branches/develop/protection --input p.json",
+    f"gh api -X DELETE {NOUS}/branches/develop/protection",
+    f"gh api -X DELETE {NOUS}/branches/develop/protection/required_status_checks",
+    f"gh api -X POST {NOUS}/branches/develop/protection/enforce_admins -X DELETE",
+    f"gh api -X DELETE {NOUS}/Branches/develop/Protection",
+    "gh api -X DELETE repos/o/r/branches/factory/j/protection",
+    "gh api -X PUT repos/o/r/branches/factory/2026-12-07-x/protection --input p.json",
+    "gh api -X DELETE repos/o/r/branches/$B/protection",
+    "gh api -X DELETE repos/o/r/git/refs/heads/factory/j",
+    f"gh api -X DELETE {NOUS}/git/refs/heads/develop",
+    f"gh api -X POST {NOUS}/merge-upstream -f branch=develop",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=factory/j",
+    "gh api -X POST repos/o/r/merge-upstream --input b.json",
+])
+def test_branch_rename_and_protection_writes(g, cmd):
+    """Rule 5: factory branches move only through F push, and a profiled
+    base branch only through a reviewed PR; renaming, re-protecting or
+    deleting either is a write to it."""
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api -X POST repos/o/r/branches/fix/x/rename -f new_name=fix/y",
+    "gh api -X PUT repos/o/r/branches/fix/x/protection --input p.json",
+    "gh api -X DELETE repos/o/r/branches/main/protection",          # o/r has no profile
+    f"gh api {NOUS}/branches/develop/protection",                   # a read
+    "gh api -X DELETE repos/o/r/git/refs/heads/fix/x",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=fix/x",
+])
+def test_other_branch_writes_pass(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+def test_branch_placeholder_is_the_current_branch(g):
+    """gh fills {branch} with the current branch: in a factory worktree that
+    is the factory branch."""
+    for cmd in ("gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc -F force=true",
+                "gh api -X DELETE repos/{owner}/{repo}/branches/{branch}/protection"):
+        assert blocked(cmd, "/wt"), cmd
+        assert not blocked(cmd, "/fix"), G.verdict(cmd, "/fix")
+    assert blocked("gh api -X DELETE repos/o/r/branches/{branch}/protection", "/nowhere")
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr close 2352 --delete-branch",
+    "gh pr close 2352 -d",
+    "gh pr close 2400 -d -c bye",
+    "gh pr close factory/j --delete-branch",
+    "gh pr close 9999 --delete-branch",                       # lookup fails: unknown
+    "gh pr close --delete-branch",                            # /wt: the factory branch
+    f"gh pr close 2500 -d -R goodwiinz/nous-research-assistant",
+    f"gh pr close https://github.com/Goodwiinz/NOUS-Research-Assistant/pull/2500 -d",
+    f"gh pr merge 2500 --squash --delete-branch -R goodwiinz/nous-research-assistant",
+    f"gh pr merge 2500 -sd -R goodwiinz/nous-research-assistant",
+    "gh pr close $N --delete-branch",
+])
+def test_delete_branch_of_a_factory_or_base_head_denied(g, monkeypatch, cmd):
+    monkeypatch.setitem(HEADS, "2500", "develop")   # a release PR: develop into main
+    assert G.verdict(cmd, "/wt" if cmd.endswith("pr close --delete-branch") else "/repo"), cmd
+
+
+def test_delete_branch_of_other_prs_passes(g, monkeypatch):
+    monkeypatch.setitem(HEADS, "2500", "develop")
+    for cmd in ("gh pr close 2316 --delete-branch",
+                "gh pr merge 2316 --squash --delete-branch",
+                "gh pr close 2352",                                    # no branch deleted
+                "gh pr close 2500 -d -R someone/else",                 # develop is not its base
+                "gh pr merge 2500 --squash -R goodwiinz/nous-research-assistant"):
+        assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))

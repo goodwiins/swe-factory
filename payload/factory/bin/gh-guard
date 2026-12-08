@@ -19,7 +19,14 @@ factory PR does not). Every GraphQL mutation and every GraphQL query read
 from a file or stdin is denied. A PR number the local job files do not know
 is resolved with `gh pr view`; a failed lookup denies. Labels, reviewers,
 approvals and `update-branch` pass, as does every other gh call and every
-non-factory PR (its merges included).
+non-factory PR (its merges included). GOO-872 (finding 12): a `gh api`
+write whose endpoint holds `%`, `.`, `..` or an empty segment is denied;
+`graphql` and the API host are read in any case; `{branch}` is the current
+branch; a branch rename, protection or merge-upstream write on a factory or
+profiled base branch is denied, and so is `--delete-branch` (`gh pr close`,
+`gh pr merge`) of a factory PR, an unknown PR or a PR whose head is a base.
+It also denies old helper copies (bin/factory.<suffix>,
+tests/reference/factory*) run as a program or a script operand (finding 4).
 
 A text write (edit, review, close, reopen, comment) on a factory or
 unknown PR is also denied when any argument is unreadable (`$VAR`, `$(...)`,
@@ -292,7 +299,7 @@ def deny(why: str, hint: str = PR_HINT) -> Reason:
 # ------------------------------------------------------- base branches --
 # Repo profiles (phase 2): every repo the factory builds on has
 # ~/.claude/factory/repos/<name>.json with its GitHub repo and base branch.
-# A base branch changes only through a reviewed PR (gh pr merge), never by
+# A base branch changes only through a reviewed PR (F merge), never by
 # a push or a gh api ref, contents or merge write. NOUS is built in, so its
 # develop stays protected without any profile file. A profile file that
 # cannot be read protects the usual base names in every repo instead (fail
@@ -301,7 +308,10 @@ BUILTIN_BASES = {"goodwiinz/nous-research-assistant": {"develop"},
                  "goodwiins/nous-research-assistant": {"develop"}}
 COMMON_BASES = {"main", "master", "develop", "trunk"}
 BASE_HINT = ("a repo's base branch changes only through a reviewed PR (the factory's "
-             "F pr-create, then gh pr merge); never push or write to it directly.")
+             "F pr-create, then F merge); never push or write to it directly.")
+BRANCH_HINT = ("factory branches move only through ~/.claude/factory/bin/factory push, and a base "
+               "branch only through a reviewed PR: a session never renames, re-protects or "
+               "deletes either. Ask the owner.")
 GH_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 
 
@@ -689,6 +699,10 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
         return owner_text(rest)
     if sub in ("merge", "ready"):
         return merge_verdict(sub, rest, cur, prs, branches, repo, piped)
+    if sub == "close" and has_flag(rest, DELETE_FLAGS):
+        why = owner_text(rest) or delete_verdict(rest, cur, prs, branches, repo, piped)
+        if why:
+            return why
     # An argument the guard cannot read ($X, $(..), {a,b}, $'..') may be a text flag.
     opaque = next((a for a in rest if unreadable(a)), None)
     text = (sub == "comment" or (sub in ("edit", "review") and has_text_flag(rest))
@@ -728,25 +742,75 @@ def merge_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
     if why:
         return why
     what = f"gh pr {sub}"
-    if piped:
-        return deny(f"{what} under xargs: the PR comes from stdin; name it literally", MERGE_HINT)
-    sel = selector(rest)
-    if sel is None:
-        if cur is None:
-            return deny(f"{what} in a directory the guard cannot read; name the PR", MERGE_HINT)
-        sel = current_branch(cur)
-        if not sel:
-            return deny(f"{what} of the current branch, which the guard cannot read; name the PR",
-                        MERGE_HINT)
-    if unreadable(sel):
-        return deny(f"{what} on a PR the guard cannot read ({sel}); name it literally", MERGE_HINT)
+    sel, why = pr_target(what, rest, cur, piped, MERGE_HINT)
+    if why:
+        return why
     f = is_factory(sel, prs, branches, repo, cur)
     if f is None:
         return deny(f"{what} on PR {sel}: the guard could not look up whether it is a factory "
                     "PR (name the repository with -R, or retry)", MERGE_HINT)
     if f:
         return deny(f"{what} on factory PR {sel}", MERGE_HINT)
-    return None
+    return head_delete_verdict(what, sel, rest, repo, cur)
+
+
+def pr_target(what: str, rest: list[str], cur: str | None, piped: bool,
+              hint: str) -> tuple[str | None, Reason | None]:
+    """(the PR a `gh pr <sub>` call names, else the current branch; why the
+    guard cannot read it)."""
+    if piped:
+        return None, deny(f"{what} under xargs: the PR comes from stdin; name it literally", hint)
+    sel = selector(rest)
+    if sel is None:
+        if cur is None:
+            return None, deny(f"{what} in a directory the guard cannot read; name the PR", hint)
+        sel = current_branch(cur)
+        if not sel:
+            return None, deny(f"{what} of the current branch, which the guard cannot read; "
+                              "name the PR", hint)
+    if unreadable(sel):
+        return None, deny(f"{what} on a PR the guard cannot read ({sel}); name it literally", hint)
+    return sel, None
+
+
+DELETE_FLAGS = {"-d", "--delete-branch"}
+
+
+def delete_verdict(rest: list[str], cur: str | None, prs, branches, repo: str | None,
+                   piped: bool) -> Reason | None:
+    """GOO-872 (finding 12): `gh pr close --delete-branch` deletes the PR's
+    head branch. Never a factory branch (rule 5) or a PR the guard cannot
+    classify; never a profiled base branch (a release PR's head)."""
+    what = "gh pr close --delete-branch"
+    sel, why = pr_target(what, rest, cur, piped, BRANCH_HINT)
+    if why:
+        return why
+    why = factory_reason(what, sel, prs, branches, repo, cur)
+    if why:
+        return deny(str(why), BRANCH_HINT)
+    return head_delete_verdict("gh pr close", sel, rest, repo, cur)
+
+
+def head_delete_verdict(what: str, sel: str, rest: list[str], repo: str | None,
+                        cur: str | None) -> Reason | None:
+    """--delete-branch on a PR that is not a factory PR: deny when its head
+    is a profiled base branch (GOO-872, finding 12)."""
+    if not has_flag(rest, DELETE_FLAGS):
+        return None
+    n = number(sel)
+    m = re.search(r"github\.com/([^/\s]+/[^/\s]+)/(?:pull|pulls|issues)/", sel)
+    repo = m.group(1) if m else repo
+    head = sel.split(":")[-1] if n is None else pr_head(n, repo, cur)
+    if head is None:
+        return deny(f"{what} --delete-branch on PR {sel}: the guard could not look up its head "
+                    "branch (name the repository with -R, or retry)", BRANCH_HINT)
+    if repo is None:
+        slug = lambda: remote_slug("origin", cur)  # noqa: E731 (gh's repo: the cwd's)
+    else:
+        r = re.sub(r"(?i)^(?:https?://)?(?:www\.)?github\.com/", "", repo.strip())
+        r = re.sub(r"(?:\.git)?/?$", "", r)
+        slug = r.lower() if GH_SLUG.fullmatch(r) else None
+    return base_reason(f"{what} --delete-branch", slug, head)
 
 
 def issue_verdict(sub: str, rest: list[str], prs, branches=frozenset(), cur: str | None = None,
@@ -860,15 +924,16 @@ def field(fields: list[str], name: str) -> list[str]:
             re.sub(r"\[\]$", "", f.split("=", 1)[0]) == name]
 
 
-def branch_reason(what: str, br: str | None, branches, slug: str | None = "") -> Reason | None:
+def branch_reason(what: str, br: str | None, branches, slug: str | None = "",
+                  hint: str = PR_HINT) -> Reason | None:
     """`slug`: the repo a ref, contents or merge write goes to (None: the
     guard cannot tell), for the base-branch check; '' skips that check (a
     PR's head branch)."""
     if br is None or unreadable(br):
-        return deny(f"gh api {what} whose branch the guard cannot read")
+        return deny(f"gh api {what} whose branch the guard cannot read", hint)
     br = re.sub(r"^refs/heads/", "", br.split(":")[-1])
     if br.startswith("factory/") or br in branches:
-        return deny(f"gh api {what} on factory branch {br}")
+        return deny(f"gh api {what} on factory branch {br}", hint)
     if slug != "":
         return base_reason(f"gh api {what}", slug, br)
     return None
@@ -897,10 +962,23 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
             return deny("a comment that starts like an owner answer", OWNER_TEXT_HINT)
     if path is None:
         return deny("gh api write with no endpoint the guard can read")
-    p = re.sub(r"^https?://api\.github\.com/", "", path).lstrip("/")
+    p = re.sub(r"(?i)^https?://api\.github\.com/", "", path).lstrip("/")
     p = re.split(r"[?#]", p)[0].rstrip("/")
-    named = re.sub(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)\b", "x", p)
-    if p == "graphql" or p.endswith("/graphql"):
+    # GOO-872 (finding 12): GitHub decodes %XX and a client may resolve dot
+    # segments; the guard reads the endpoint as written, so neither passes.
+    if "%" in p or any(s in ("", ".", "..") for s in p.split("/")):
+        return deny(f"gh api write to {path}: percent-encoding, an empty or a dot segment in the "
+                    "endpoint; write it plainly", GENERIC_HINT)
+    named = re.sub(r"\{(?:owner|repo)\}|:(?:owner|repo)\b", "x", p)
+    if re.search(r"\{branch\}|:branch\b", named):
+        # gh fills {branch} with the current branch (a factory worktree's is
+        # a factory branch).
+        here = current_branch(cur) if cur else ""
+        if not here:
+            return deny(f"gh api write to {path}: the guard cannot read the current branch "
+                        "that {branch} stands for")
+        named = re.sub(r"\{branch\}|:branch\b", lambda m: here, named)
+    if p.lower() == "graphql" or p.lower().endswith("/graphql"):
         queries = field(fields, "query")
         if inp or not queries:
             return deny("gh api graphql with a query the guard cannot read (a file or stdin)")
@@ -908,11 +986,32 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
             if q.startswith("@") or q.lstrip().startswith("$") or OPAQUE in q:
                 return deny("gh api graphql with a query the guard cannot read (a file or stdin)")
         if any(re.search(r"\bmutation\b", f) for f in fields):
+            if any(re.search(r"(?i)mergePullRequest|ReadyForReview|PullRequestAutoMerge", f)
+                   for f in fields):
+                return deny("gh api graphql mutation that merges a PR, marks it ready or sets "
+                            "auto-merge", MERGE_HINT)
             return deny("gh api graphql mutation: the guard cannot tell which PR it writes "
                         "to; use the factory helper, or `gh pr comment` on other PRs")
         return None
     if unreadable(named):
         return deny(f"gh api write to an endpoint the guard cannot read ({path}); name it literally")
+    bm = re.match(r"(?i)^repos/[^/]+/[^/]+/branches/(.+)$", named)
+    if bm:
+        # GOO-872 (finding 12): a branch rename or protection write. The
+        # branch name may hold '/', so every leading run of segments counts.
+        segs = bm.group(1).split("/")
+        if inp and segs[-1].lower() == "rename":
+            return deny(f"gh api write to {path} with --input: the guard cannot read the new "
+                        "branch name", BRANCH_HINT)
+        for br in ["/".join(segs[:i]) for i in range(1, len(segs) + 1)] + field(fields, "new_name"):
+            why = branch_reason(f"branch write ({path})", br, branches, api_slug(named, cur),
+                                BRANCH_HINT)
+            if why:
+                return why
+        return None
+    if re.match(r"(?i)^repos/[^/]+/[^/]+/merge-upstream$", named):
+        return branch_reason("merge-upstream", (field(fields, "branch") or [None])[-1]
+                             if not inp else None, branches, api_slug(named, cur), BRANCH_HINT)
     if not (API_SENSITIVE.search("/" + p) or p.startswith("repositories/")):
         return None
     if piped:
@@ -931,7 +1030,7 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
         keys = {re.sub(r"\[\]$", "", f.split("=", 1)[0]) for f in fields}
         if top in SAFE_API and not inp and keys <= SAFE_API[top] and (
                 tail == top or (top == "labels" and "/" not in tail[len(top) + 1:])):
-            return None  # no text: labels, reviewers, update-branch, a plain merge
+            return None  # no text: labels, reviewers, update-branch
         if n in prs:
             return deny(f"gh api write to factory PR #{n}")
         if m.group(1).startswith("repositories/"):
@@ -1336,9 +1435,10 @@ def http_verdict(argv: list[str], k: int, whole: str) -> Reason | None:
             write = True
     if not write:
         return None
-    if any("api.github.com" in a for a in rest):
+    low = [a.lower() for a in rest]  # GOO-872 (finding 12): host names have no case
+    if any("api.github.com" in a for a in low):
         return deny(f"{Path(argv[k]).name} write to api.github.com", GENERIC_HINT)
-    if any("api.linear.app" in a for a in rest):
+    if any("api.linear.app" in a for a in low):
         return deny(f"{Path(argv[k]).name} write to the Linear API (api.linear.app)",
                     LINEAR_HINT)
     if GH_TOKEN.search(whole) and any(unreadable(a) for a in rest if not a.startswith("-")):
