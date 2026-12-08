@@ -157,9 +157,19 @@ once per change. Never touch Canceled or Duplicate issues.
 ## 3. Open factory PRs: rework
 
 Read each open PR with `gh pr view <n> --repo <gh_repo of the job>
---json statusCheckRollup,mergeable,mergeStateStatus,headRefOid`. Judge a run by
+--json statusCheckRollup,mergeable,mergeStateStatus,headRefOid`, and its
+checks with `~/.claude/factory/bin/factory --read-only checks <n> --repo
+<the job's repo>`, which reads them as below. Its `next`: `continue` (green),
+`hold` (running, cancelled or stale, or none reported yet: look again next
+pass), `rework`
+(failed, on a `pr-open` job's PR: step 3) or `report` (failed on any other
+PR: "CI failing", below); `CHECKS: ...` and the `- failed:` lines name the
+checks. Judge a run by
 `.status` (`COMPLETED` / `IN_PROGRESS` / `QUEUED`); only a COMPLETED run with
-conclusion `FAILURE` or `TIMED_OUT` failed. For a factory PR whose job has
+conclusion `FAILURE`, `TIMED_OUT`, `STARTUP_FAILURE` or `ACTION_REQUIRED`
+failed. `CANCELLED` and `STALE` are no result (nothing for the branch to
+fix): they hold the PR as a running check does, never a rework. For a
+factory PR whose job has
 `ci_refresh` in `F show` (`F ci-refresh` closed and reopened it so its CI
 tests today's develop), judge only the newest `pull_request` run, and ignore
 a CANCELLED run: the reopen cancels the run in progress. In
@@ -178,8 +188,8 @@ before. `ci_refresh`, `Test Pipeline` and `Release Gate` are NOUS's (profile
 
 A **factory PR** has a `factory/*` head branch and a job in `F list`. Act on
 it only when `F show` gives phase `pr-open`, `"here": true` and no `hold`,
-and `F --read-only who <job>` gives `"drivable": true`. When `state` is
-`other` or `remote`, another session drives the job or it lives on another
+and `F --read-only who <job>` gives `"drivable": true` (`next` `continue`).
+On `hold` (`state` `other` or `remote`), another session drives the job or it lives on another
 Mac: list it under "Stale" (`#<pr>: job held by <holder.session> on
 <holder.host>, last beat <holder.beat_age_s>s ago`) and leave it this pass.
 `who` reads the lease and never takes it; the state-changing `F` calls
@@ -239,12 +249,15 @@ diagnosis, unless an identical comment exists.
 
 ### Reopen refusals
 
-Every `F reopen` exit 1 takes exactly one of these branches:
+Every `F reopen` refusal (exit 1) takes exactly one of these branches, by
+its last line, `NEXT: {"next": ...}`:
 
-- The message names the round cap (`round cap <n> reached`) or the reworked
+- `escalate`: the message names the round cap (`round cap <n> reached`) or the reworked
   head (`went back for rework once already`): **escalate** (below), once; the
   job leaves `pr-open`, so the next pass does not repeat it.
-- Any other message (`branch ... is gone`, `settle it by hand`, a note
+- `fix_input` (`needs --note with the reason`): this pass left out the
+  note; run it once more with it. A second refusal is `report`.
+- `report`, any other message (`branch ... is gone`, `settle it by hand`, a note
   problem): run `F set <id> "hold=review loop: reopen refused on <short head>:
   <message>"` and report `#<pr>: reopen refused: <message>` under "Stale".
   The hold stops every later pass from retrying it; the owner settles the job

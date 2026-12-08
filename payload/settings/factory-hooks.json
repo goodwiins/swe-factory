@@ -69,6 +69,16 @@
         ]
       },
       {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *'/factory/jobs/'*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/lib/gate_integrity.py\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" record; exit 0",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "AskUserQuestion",
         "hooks": [
           {

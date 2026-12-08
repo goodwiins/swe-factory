@@ -1074,10 +1074,16 @@ def read(rel: str) -> str:
     return (STAGE / rel).read_text()
 
 
+def swe_factory() -> str:
+    """The swe-factory skill, every file (GOO-881 split SKILL.md into a
+    router, job.md, loop.md and reference.md)."""
+    return "\n".join(read(f"skills/swe-factory/{f}") for f in ("SKILL.md", "job.md", "loop.md", "reference.md"))
+
+
 def test_swe_factory_skill_text():
     """6.9, swe-factory items 1 to 11, and erratum 3 (RETRY is the first
     stdout line)."""
-    s = read("skills/swe-factory/SKILL.md")
+    s = swe_factory()
     for needle in (
         "reviewer-security, reviewer-ui, reviewer-ux, verifier, approver.",            # 1
         "The verify lens: `factory-verifier` writes a reproduction that is red on",     # 1
@@ -1092,7 +1098,7 @@ def test_swe_factory_skill_text():
         "verify-collect <id> <N> --tokens <n> --agent-secs <n>",
         "**and the first line of stdout is exactly `RETRY`**",
         "`not written by verify-collect`",                                              # 6
-        "escalate DEFECT now (step 7) with the row; never re-run the verifier",
+        "escalate DEFECT now (step 7, reference.md) with the row; never re-run the verifier",
         "verify_runs.<N>.pr_line, verbatim",                                            # 7
         "| Verification | <model_verify, or \"by design\"",
         "`F sheets <id> --verify`",                                                     # 8
@@ -1164,7 +1170,7 @@ def test_shadow_mode_plan_changed_is_recorded_and_skipped(vt, capsys):
 
 def test_skill_says_exit_2_is_gate_mode_only():
     """Fix round 2 (review issue 2): the orchestrator's table."""
-    s = read("skills/swe-factory/SKILL.md")
+    s = swe_factory()
     assert ("| exit 2 | escalate DEFECT with the message (the pinned plan changed). Gate "
             "mode only: in shadow mode `verify-env` records the skip and exits 1 |") in s
 
@@ -1317,7 +1323,7 @@ def test_rework_fallback_never_passes_a_shadow_result():
     """Final review, minor (s3 minor 3, spec 8.2): the rework-<N+1>.md
     fallback lists CHANGES findings from the round folder, where
     shadow-verify.md also sits; the skill says to leave it out."""
-    s = " ".join(read("skills/swe-factory/SKILL.md").split())
+    s = " ".join(swe_factory().split())
     part = s[s.index("If the builder can't be resumed"):][:1000]
     # Fix round 2 of the final review: every shadow-*.md, in every mode (a
     # job that ran in shadow mode keeps those files after a switch to gate).

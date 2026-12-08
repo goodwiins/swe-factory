@@ -56,6 +56,9 @@ It also denies, for any PR:
   what the alias expands to, and git push in interpreter code, read as the
   command line it runs (denied when its words, folder or environment are
   not plain literals);
+- `git push` to the lease store (any destination with a `factory-state` path
+  component, so `factory-state/store`, a deletion and `--delete` too): only
+  the helper writes it, from inside its own process (GOO-883);
 - inline comment bodies that start like an owner answer (`Owner:`);
 - unsetting or overriding the session identity variables (`exec -c`/`-a` only
   as the command word), running the helper under a pseudo-terminal wrapper
@@ -273,6 +276,10 @@ FACTORY_WT = re.compile(r"/worktrees/factory-\d{4}-\d{2}-\d{2}-[a-z0-9-]+(?:/|$)
 # The Linear key file the helper reads; `~/.config/nous-factory/host` is not secret.
 # A ref whose branch part is a factory branch; not fix/factory/x.
 FACTORY_REF = re.compile(r"(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?factory/")
+# GOO-883: the lease store's refs (the helper's compare-and-swap pushes).
+# Any destination with a factory-state path component: git matches a short
+# name (factory-state/store) against the remote's refs/factory-state/store.
+STORE_REFS = re.compile(r"(?:^|/)factory-state(?:/|$)")
 LINEAR_KEY = re.compile(r"linear\.key|(?:^|[\s/'\"=:])nous-factory(?!/host(?![\w.-]))(?![\w-])")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Words that run the next word, and their options that take a value.
@@ -1890,6 +1897,9 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 return why
         if dst in ("HEAD", "@", ""):
             continue
+        if STORE_REFS.search(dst):  # GOO-883: the lease store; only the helper writes it
+            return deny(f"git push to {dst}: the factory's lease store, which only the helper "
+                        "writes", PUSH_HINT)
         if dst.startswith("refs/") and not dst.startswith("refs/heads/"):
             continue  # tags, notes
         if factory_ref(dst):
@@ -4522,4 +4532,29 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # GOO-880: lib/gate_integrity.py reads the call first (the gate files
+    # against the plugin's lock, the one-call rules, the key reads), then
+    # runs main() on the same input. Without the lib nothing can be checked,
+    # so a call that runs or names a gate is refused.
+    _gate = None
+    try:
+        import importlib.util as _iu
+        _spec = _iu.spec_from_file_location(
+            "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
+        _gate = _iu.module_from_spec(_spec)
+        _spec.loader.exec_module(_gate)
+    except Exception as _e:
+        _gate = None
+        log(f"gate_integrity: {_e!r}")
+    if _gate is not None:
+        sys.exit(_gate.guard(main, "gh-guard"))
+    _raw = sys.stdin.read()
+    if HELPER.search(_raw) or re.search(r"gate.private|record.key|\.claude/factory/(?:bin|lib)", _raw):
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": "Blocked a factory call: lib/gate_integrity.py cannot be "
+            "loaded, so the gate files cannot be checked (GOO-880). Start a new session to restore it."}}))
+        sys.exit(0)
+    import io
+    sys.stdin = io.StringIO(_raw)
     sys.exit(main())
