@@ -1627,6 +1627,91 @@ def test_offline_gates_refuse_and_show_uses_cache(jobs, monkeypatch, capsys):
     assert call(F.cmd_list) == 4
 
 
+LIST_KEYS = {"id", "phase", "round", "pr", "home", "lease"}
+
+
+def _list_jobs(jobs, monkeypatch):
+    now = int(time.time())
+    make_job(jobs, "a-held", lease={"session": "A", "beat": now, "host": "mini"})
+    make_job(jobs, "b-pr", phase="pr-open", round=2, pr=7, home="mbp")
+    make_job(jobs, "c-free", phase="review", home=None)
+    make_job(jobs, "d-esc", phase="escalated", round=None, home="")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
+
+
+def test_list_text_output_is_unchanged(jobs, monkeypatch, capsys):
+    """GOO-886: `list --json` joined; the default text form keeps its shape."""
+    _list_jobs(jobs, monkeypatch)
+    assert call(F.dispatch, ["list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{'a-held':52} {'build':10} round=1 pr=- home=mini lease=other",
+        f"{'b-pr':52} {'pr-open':10} round=2 pr=7 home=mbp lease=-",
+        f"{'c-free':52} {'review':10} round=1 pr=- home=- lease=free",
+        f"{'d-esc':52} {'escalated':10} round=None pr=- home=- lease=-",
+    ]
+
+
+def test_list_json_has_the_documented_shape(jobs, monkeypatch, capsys):
+    """GOO-886: `F list --json` prints the jobs the text form lists as one JSON
+    object (the factory UI reads it instead of parsing the lines)."""
+    _list_jobs(jobs, monkeypatch)
+    assert call(F.dispatch, ["list", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert len(out.splitlines()) == 1
+    data = json.loads(out)
+    assert set(data) == {"offline", "jobs"} and data["offline"] is None
+    assert all(set(r) == LIST_KEYS for r in data["jobs"])
+    assert data["jobs"] == [
+        {"id": "a-held", "phase": "build", "round": 1, "pr": None, "home": "mini", "lease": "other"},
+        {"id": "b-pr", "phase": "pr-open", "round": 2, "pr": 7, "home": "mbp", "lease": None},
+        {"id": "c-free", "phase": "review", "round": 1, "pr": None, "home": None, "lease": "free"},
+        {"id": "d-esc", "phase": "escalated", "round": None, "pr": None, "home": None, "lease": None},
+    ]
+    # The same jobs, in the same order, as the text form.
+    assert call(F.dispatch, ["list"]) == 0
+    text = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in text] == [r["id"] for r in data["jobs"]]
+    # Any other argument is bad usage, never a silent text list.
+    assert call(F.dispatch, ["list", "--xml"]) == 2
+    assert "usage: factory list" in capsys.readouterr().err
+
+
+def test_list_json_offline_says_why_and_lists_the_cache(jobs, monkeypatch, capsys):
+    _list_jobs(jobs, monkeypatch)
+    for j in ("a-held", "b-pr"):
+        F.load(j)  # fills this Mac's cache
+    F.STORE.offline = True
+    capsys.readouterr()
+    assert call(F.cmd_list, True) == 4
+    data = json.loads(capsys.readouterr().out)
+    assert data["offline"] == "Linear unreachable: test offline"
+    assert [r["id"] for r in data["jobs"]] == ["a-held", "b-pr"]
+    assert all(set(r) == LIST_KEYS and r["lease"] is None for r in data["jobs"])
+    # The text form is unchanged offline too.
+    assert call(F.cmd_list) == 4
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "STALE (offline: Linear unreachable: test offline); showing this Mac's cache")
+
+
+def test_constants_prints_the_helper_values(jobs, monkeypatch, capsys):
+    """GOO-886: the factory UI reads these instead of keeping copies."""
+    assert "constants" in F.RO_COMMANDS and "constants" not in F.JOB_COMMANDS
+    assert call(F.dispatch, ["constants"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data == {
+        "budget_limits": F.LIMITS,
+        "usage_max_age_s": F.USAGE_MAX_AGE,
+        "usage_trust_s": F.USAGE_TRUST,
+        "job_ports": [F.PORT_LO, F.PORT_HI],
+        "verify_ports": [F.VERIFY_PORT_LO, F.VERIFY_PORT_HI],
+        "verify_deny_ports": sorted(set(F.VERIFY_DENY_PORTS)),
+    }
+    monkeypatch.setattr(F, "LIMITS", {"five_hour": 50})
+    assert call(F.dispatch, ["constants"]) == 0
+    assert json.loads(capsys.readouterr().out)["budget_limits"] == {"five_hour": 50}
+    assert call(F.dispatch, ["constants", "x"]) == 2
+
+
 def test_key_never_printed(tmp_path, monkeypatch, capsys):
     key = tmp_path / "linear.key"
     key.write_text("lin_api_SECRETVALUE123")

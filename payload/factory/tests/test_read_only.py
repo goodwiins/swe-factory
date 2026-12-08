@@ -53,6 +53,8 @@ RO_CMDS = [
 ]
 # fix round 2: new read commands (not in the differential: factory.pre-ro lacks them)
 RO_NEW = [["chat-pending"], ["ask-marker", J4], ["growth", J1]]  # ask-marker: fix round 4
+# GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
+RO_NEW += [["list", "--json"], ["constants"]]
 REFUSED = [
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
     ["answers", J4], ["gc", "--apply"], ["push", J1], ["reopen", J4, "--to", "build"],
@@ -208,6 +210,7 @@ def drive(tmp: Path, built: dict, argv: list, binary: str = "factory", force: st
     spec = {"tmp": str(tmp), "argv": argv, "store": built["store"], "force": force, "job": J1,
             "result": str(tmp / f"{tag}-result.json")}
     (tmp / f"{tag}-spec.json").write_text(json.dumps(spec))
+    (tmp / f"{tag}-result.json").unlink(missing_ok=True)  # tags repeat: `list`, `list --json`
     env = {"HOME": str(home), "PATH": f"{home / 'fakebin'}:{os.environ['PATH']}",
            "FACTORY_HOST": "mini", "CLAUDE_CODE_SESSION_ID": "s-ro", "PYTHONDONTWRITEBYTECODE": "1",
            "FACTORY_BIN": binary, "RO_REAL_HOME": os.path.expanduser("~"), **GIT_ENV}
@@ -246,6 +249,11 @@ def test_read_only_outputs_are_the_reads(ro_home):
     tmp, built = ro_home
     lst = drive(tmp, built, ["--read-only", "list"], tag="o-list")
     assert lst["code"] == 0 and J1 in lst["stdout"] and J4 in lst["stdout"]
+    lj = drive(tmp, built, ["--read-only", "list", "--json"], tag="o-list-json")
+    assert lj["code"] == 0 and json.loads(lj["stdout"])["offline"] is None, lj
+    assert {r["id"] for r in json.loads(lj["stdout"])["jobs"]} == {J1, J2, J3, J4}
+    co = drive(tmp, built, ["--read-only", "constants"], tag="o-const")
+    assert co["code"] == 0 and json.loads(co["stdout"])["budget_limits"] == F.LIMITS, co
     ev = drive(tmp, built, ["--read-only", "evidence", "41"], tag="o-ev")
     assert ev["code"] == 0 and "EVIDENCE: OK" in ev["stdout"], ev
     gc = drive(tmp, built, ["--read-only", "gc"], tag="o-gc")
@@ -610,6 +618,7 @@ def test_read_only_commands_run_under_a_write_denying_sandbox(ro_home, argv):
            "FACTORY_HOST": "mini", "CLAUDE_CODE_SESSION_ID": "s-ro", "PYTHONDONTWRITEBYTECODE": "1",
            "FACTORY_BIN": "factory", "RO_REAL_HOME": os.path.expanduser("~"), **GIT_ENV}
     before = snapshot(built["home"])
+    res_file.unlink(missing_ok=True)  # `list` and `list --json` share the name
     res = subprocess.run([SANDBOX, "-p", profile, sys.executable, str(DRIVER), str(spec)],
                          env=env, capture_output=True, text=True, timeout=300, cwd=str(tmp))
     assert res_file.exists(), res.stderr[-3000:]

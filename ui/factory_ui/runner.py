@@ -1,4 +1,4 @@
-"""The only module that starts a process: three fixed helper commands, and
+"""The only module that starts a process: four fixed helper commands, and
 one fixed `gh pr list` read per repo for the PR checks.
 
 Each helper command runs under the helper's `--read-only` flag, which
@@ -26,11 +26,14 @@ from .readers import checks, live, loads, profiles
 
 # The arguments after the helper's path. Every one starts with --read-only:
 # the helper then refuses any write, so a command that would change state
-# exits 2 instead.
+# exits 2 instead. Every one prints one JSON object (GOO-886: `list --json`
+# in place of list's text lines; `constants` in place of the copies of the
+# helper's budget limits, reading ages and port rules the UI once kept).
 ALLOWED: dict[str, tuple[str, ...]] = {
     "doctor": ("--read-only", "doctor"),
     "budget": ("--read-only", "budget"),
-    "list": ("--read-only", "list"),
+    "list": ("--read-only", "list", "--json"),
+    "constants": ("--read-only", "constants"),
 }
 # The exits that carry an answer. F list exits 4 when Linear is down and it
 # printed this Mac's cache instead: the server reads that cache itself.
@@ -38,6 +41,7 @@ ANSWER_EXITS: dict[str, tuple[int, ...]] = {
     "doctor": (0, 1),
     "budget": (0, 1),
     "list": (0,),
+    "constants": (0,),
 }
 
 CHILD_ENV_NAMES = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
@@ -74,22 +78,36 @@ def _status(name: str, code: int) -> str:
     return "error"
 
 
-def _parse(name: str, text: str) -> dict[str, Any]:
-    """The command's output as a dict. F list prints text lines; the others
-    print one JSON object. Raises ValueError with the reason."""
-    if name == "list":
-        parsed = live.parse_list(text)
-        if not parsed["rows"] and parsed["skipped"]:
-            # Lines, none of the known shape: the format drifted. Not an
-            # answer, so the view falls back to the cache and says why.
-            raise ValueError("list output not understood")
-        return parsed
+def _json(name: str, text: str) -> dict[str, Any]:
+    """The command's one JSON object. Raises ValueError with the reason."""
     try:
         data = loads(text)
     except ValueError:
+        if name == "list":
+            # A helper older than `list --json` ignores the flag and prints
+            # its text lines.
+            raise ValueError("list output is not JSON (a helper older than the UI?)") from None
         raise ValueError("output is not JSON") from None
     if not isinstance(data, dict):
         raise ValueError("output is not a JSON object")
+    return data
+
+
+def _parse(name: str, text: str) -> dict[str, Any]:
+    """The command's output as a dict; for F list the trusted rows
+    (readers.live). Raises ValueError with the reason."""
+    data = _json(name, text)
+    if name == "list":
+        reason = live.offline_reason(data)
+        if reason:
+            # An offline list is this Mac's cache, never the live answer.
+            raise ValueError(reason)
+        parsed = live.parse_list(data)
+        if not parsed["rows"] and parsed["skipped"]:
+            # Jobs, none of the known shape: the format drifted. Not an
+            # answer, so the view falls back to the cache and says why.
+            raise ValueError("list output not understood")
+        return parsed
     return data
 
 
@@ -118,10 +136,12 @@ def run(
         out["error"] = "output larger than 1 MB"
         return out
     if name == "list" and out["exit"] not in ANSWER_EXITS[name]:
-        # Offline (exit 4) the helper says why on its first stdout line,
-        # `STALE (offline: <reason>); ...`; the cache it prints after it is
-        # read from the files by the server instead.
-        out["error"] = live.stale_reason(text)
+        # Offline (exit 4) the helper says why in `offline`; the cache it
+        # prints in `jobs` is read from the files by the server instead.
+        try:
+            out["error"] = live.offline_reason(_json(name, text))
+        except ValueError:
+            out["error"] = None
         return out
     try:
         data = _parse(name, text)

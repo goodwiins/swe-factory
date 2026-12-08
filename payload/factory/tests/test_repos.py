@@ -125,6 +125,9 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     assert swe["ui_path"] is None and swe["features"] == {"verify": False, "ci_stale": False}
     assert "ui" not in swe["lenses"] and "ux" not in swe["lenses"]
     assert swe["related_tests"]["mapping"] == "lanes"
+    # GOO-877: a change outside every lane runs the plugin tests
+    assert swe["related_tests"]["unit_lane"] == "plugin"
+    assert "plugin" in [lane["name"] for lane in swe["related_tests"]["lanes"]]
     # NOUS's build prompt is the text related-tests reads as `Backend venv:`.
     assert nous["build_prompt"].startswith("Backend venv: the shared backend/.venv is stale")
 
@@ -504,13 +507,17 @@ LANE_OK = [PY39, "-c", "print('lane ran')"]
 LANE_RED = [PY39, "-c", "import sys; print('FAILED tests/plugin/test_x.py::test_y'); sys.exit(1)"]
 
 
-def swe_job(tmp_path, lanes, change="scripts/build-plugin"):
+def swe_job(tmp_path, lanes, change="scripts/build-plugin", unit_lane=None):
     """A swe-factory job: factory home with its profile, a worktree with one
-    commit on origin/main and one change."""
+    commit on origin/main and one change. `unit_lane` names the profile's
+    unit lane (none by default)."""
     home = tmp_path / "home"
     (home / "repos").mkdir(parents=True)
     prof = json.loads((REPOS / "swe-factory.json").read_text())
     prof["related_tests"]["lanes"] = lanes
+    prof["related_tests"].pop("unit_lane", None)
+    if unit_lane is not None:
+        prof["related_tests"]["unit_lane"] = unit_lane
     (home / "repos" / "swe-factory.json").write_text(json.dumps(prof))
     wt = tmp_path / "swe" / ".claude" / "worktrees" / f"factory-{JOB}"
     wt.mkdir(parents=True)
@@ -534,10 +541,11 @@ def swe_job(tmp_path, lanes, change="scripts/build-plugin"):
             "env": dict(os.environ, FACTORY_HOME=str(home), FACTORY_RELATED_BUDGET="120")}
 
 
-def check(job):
-    return subprocess.run([PY39, "-I", str(BIN / "factory-related-tests"), "--check", JOB],
+def check(job, staged=False):
+    return subprocess.run([PY39, "-I", str(BIN / "factory-related-tests"),
+                           "--check-staged" if staged else "--check", JOB],
                           capture_output=True, text=True, env=job["env"], timeout=120,
-                          stdin=subprocess.DEVNULL)
+                          stdin=subprocess.DEVNULL, cwd=job["wt"] if staged else None)
 
 
 @needs_builder_sandbox
@@ -566,6 +574,80 @@ def test_related_tests_refuse_an_unreadable_profile(tmp_path):
     (job["home"] / "repos" / "swe-factory.json").write_text("{bad")
     r = check(job)
     assert r.returncode == 1 and r.stdout.startswith("RELATED: SKIPPED repo profile swe-factory")
+
+
+GOO877_LANES = [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_RED, "timeout": 60},
+                {"name": "ui", "paths": ["ui/"], "argv": LANE_OK, "timeout": 60}]
+
+
+@needs_builder_sandbox
+def test_goo877_a_change_outside_every_lane_runs_the_unit_lane(tmp_path):
+    """GOO-877: a change no lane's paths take reported `RELATED: SKIPPED no
+    changed file maps to a test` and the commit gate passed it untested.
+    Now it runs the profile's unit lane, as a profile without lanes does."""
+    job = swe_job(tmp_path, GOO877_LANES, change=".circleci/config.yml", unit_lane="plugin")
+    for staged in (False, True):
+        r = check(job, staged)
+        rep = (job["folder"] / "related-tests.md").read_text()
+        assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+        assert "## plugin" in rep and "## ui" not in rep
+        assert "no lane covers .circleci/config.yml: ran the unit lane (plugin)" in rep
+    # the unit lane decides: green when it passes
+    job = swe_job(tmp_path / "green", [dict(GOO877_LANES[0], argv=LANE_OK), GOO877_LANES[1]],
+                  change=".circleci/config.yml", unit_lane="plugin")
+    r = check(job, staged=True)
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
+
+
+@needs_builder_sandbox
+@pytest.mark.parametrize("change", ["docs/guide.txt", "NOTES.md", "ui/README.md"])
+def test_goo877_docs_only_still_skips(tmp_path, change):
+    job = swe_job(tmp_path, GOO877_LANES, change=change, unit_lane="plugin")
+    (job["wt"] / "README.md").write_text("changed\n")
+    for staged in (False, True):
+        r = check(job, staged)
+        rep = (job["folder"] / "related-tests.md").read_text()
+        assert r.returncode == 0, r.stdout + r.stderr
+        if change.startswith("ui/"):  # a lane's path, even for Markdown: that lane runs
+            assert r.stdout.splitlines()[0] == "RELATED: GREEN" and "## ui" in rep
+        else:
+            assert r.stdout.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+            assert "## plugin" not in rep
+
+
+@needs_builder_sandbox
+def test_goo877_no_unit_lane_fails_the_gate(tmp_path):
+    """A lanes profile with no unit lane: the change outside every lane
+    fails every gate with the reason, never a pass."""
+    job = swe_job(tmp_path, GOO877_LANES, change=".circleci/config.yml")
+    for staged in (False, True):
+        r = check(job, staged)
+        first = r.stdout.splitlines()[0]
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert first.startswith("RELATED: SKIPPED no unit lane: no lane of repo profile swe-factory covers"), first
+        assert first.endswith("names no related_tests.unit_lane to run instead: .circleci/config.yml"), first
+        assert "## plugin" not in (job["folder"] / "related-tests.md").read_text()
+    # a hook run does not pass it either: the report keeps the reason for --check
+    assert RT.check_exit(first, "LINT: CLEAN 0 python, 0 frontend file(s)") == 1
+
+
+def test_goo877_a_unit_lane_must_name_one_of_the_lanes(tmp_path):
+    (tmp_path / "repos").mkdir()
+    prof = json.loads((REPOS / "swe-factory.json").read_text())
+    job = {"cache": {"repo": "swe-factory"}}
+    for unit, ok in (("plugin", True), ("nope", False), (5, False), ("", False)):
+        prof["related_tests"]["unit_lane"] = unit
+        (tmp_path / "repos" / "swe-factory.json").write_text(json.dumps(prof))
+        got, err = RT.job_profile(str(tmp_path), job)
+        if ok:
+            assert err == "" and RT.unit_lane_of(got)["name"] == unit
+        else:
+            assert got is None and err == ("repo profile swe-factory has a related_tests unit_lane "
+                                           "that names none of its lanes"), unit
+    del prof["related_tests"]["unit_lane"]
+    (tmp_path / "repos" / "swe-factory.json").write_text(json.dumps(prof))
+    got, err = RT.job_profile(str(tmp_path), job)
+    assert err == "" and RT.unit_lane_of(got) is None
 
 
 def test_related_tests_keep_nous_jobs_on_the_nous_mapping(tmp_path):

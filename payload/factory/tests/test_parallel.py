@@ -1627,15 +1627,32 @@ NEAR_MISSES = ["evals/Dockerfile", "docs/ci.yml", ".github/ISSUE_TEMPLATE/bug_re
                "frontend/next-env.d.ts", "backend/alembic/foo/", "backend/req/"]
 
 
+def on_disk(monkeypatch, root: Path, files=(), folders=()) -> Path:
+    """GOO-878: REPO at `root`, with these files (and empty folders) on disk;
+    the folder-content cache emptied."""
+    for p in files:
+        (root / p).parent.mkdir(parents=True, exist_ok=True)
+        (root / p).write_text("x\n")
+    for p in folders:
+        (root / p).mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(F, "REPO", root)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    return root
+
+
 @pytest.mark.parametrize("path,cls", CLASS_CASES, ids=[p for p, _ in CLASS_CASES])
-def test_classes_match_the_tables(path, cls):
-    """9: one path per class of spec 8.1 (and a folder entry)."""
+def test_classes_match_the_tables(path, cls, monkeypatch, tmp_path):
+    """9: one path per class of spec 8.1 (and a folder entry, on disk and
+    holding no file of a name-only class: GOO-878)."""
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path] if path.endswith("/") else [])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == [cls]
 
 
 @pytest.mark.parametrize("path", NEAR_MISSES)
-def test_classes_near_misses(path):
+def test_classes_near_misses(path, monkeypatch, tmp_path):
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path] if path.endswith("/") else [])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == []
 
@@ -1651,17 +1668,96 @@ FOLDER_CLASSES = [
 
 
 @pytest.mark.parametrize("path,cls,held", FOLDER_CLASSES, ids=[p for p, _, _ in FOLDER_CLASSES])
-def test_a_folder_entry_is_in_a_class_that_lies_under_it(path, cls, held):
+def test_a_folder_entry_is_in_a_class_that_lies_under_it(path, cls, held, monkeypatch, tmp_path):
     """GOO-867 (5): a folder entry was classed by itself and `<entry>x` only,
     so `frontend/e2e/visual/` (new files may land in __snapshots__/),
     `frontend/src/types/` (generated/) and `backend/src/core/` (config.py)
     had no class, and a job holding a file of that class did not relate to
     it. A class whose literal start lies under the folder now applies."""
+    on_disk(monkeypatch, tmp_path / "repo", folders=[path])
     got = F.par_classes([path])
     assert got["single"] + got["wide"] == [cls]
     mine = {"paths": [path], **got, "exclusive": False}
     theirs = {"paths": [held], **F.par_classes([held]), "exclusive": False}
     assert (cls, [path]) in F.claim_overlaps(mine, {**theirs, "paths": ["other.py"]}, True)
+
+
+# GOO-878: a folder entry is a writer of each name-only class (`package.json`,
+# `conftest.py`, `pytest.ini`, `tsconfig*.json`, `Makefile`) whose file is in
+# it on disk, in the job's worktree, else REPO; on neither, of each of them.
+NAME_ONLY_FILES = ["frontend/apps/web/package.json", "frontend/apps/web/tsconfig.json",
+                   "frontend/apps/web/src/a.ts", "frontend/packages/ui/package.json",
+                   "frontend/packages/ui/src/b.ts", "backend/tests/unit/conftest.py",
+                   "backend/tests/unit/test_a.py", "backend/tests/api/conftest.py"]
+
+
+def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_share(monkeypatch, tmp_path):
+    """Two jobs claim different folders, each holding a package.json, one
+    also a tsconfig.json: they share node-deps only. Before, a folder entry
+    took no name-only class, so the two jobs could both change package.json
+    files (and pnpm-lock.yaml) at once."""
+    on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
+    assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
+    assert (ui["single"], ui["wide"]) == (["node-deps"], [])
+    assert F.claim_overlaps(web, ui, True) == [("node-deps", ["frontend/apps/web/"])]
+    r = F.relation(web, holder("running"), ui, "claim", T)
+    assert (r["strength"], r["kind"]) == ("hard", "node-deps")
+    # what is under node_modules/ or .git/ is not the job's: never walked
+    on_disk(monkeypatch, tmp_path / "repo", ["frontend/apps/x/node_modules/a/package.json",
+                                             "frontend/apps/x/.git/Makefile", "frontend/apps/x/i.ts"])
+    got = F.par_classes(["frontend/apps/x/"])
+    assert got["single"] + got["wide"] == []
+
+
+def test_goo878_a_folder_claim_overlaps_a_conftest_claim_inside_it(monkeypatch, tmp_path):
+    """A folder claim holding a conftest.py is in test-infra, so it relates
+    to a sibling job's explicit conftest.py claim inside it as that class
+    (beside the same file), and to one in another folder by the class."""
+    on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    mine = claim(["backend/tests/unit/"], id="me")
+    assert (mine["single"], mine["wide"]) == ([], ["test-infra"])
+    got = F.claim_overlaps(mine, claim(["backend/tests/unit/conftest.py"]), True)
+    assert ("test-infra", ["backend/tests/unit/"]) in got and ("file", ["backend/tests/unit/"]) in got
+    other = claim(["backend/tests/api/conftest.py"])
+    assert F.claim_overlaps(mine, other, True) == [("test-infra", ["backend/tests/unit/"])]
+    r = F.relation(mine, holder("running"), other, "claim", T)
+    assert (r["strength"], r["kind"]) == ("hard", "test-infra")
+
+
+def test_goo878_the_job_worktree_first_and_a_folder_on_no_disk_may_hold_each(jobs, monkeypatch, tmp_path):
+    """The job's worktree is looked into first (a file the job added), then
+    REPO. A folder on neither (a new one), a symlink, one with a part that
+    cannot be read, or one over PAR_FOLDER_SCAN_MAX entries may hold each
+    name-only file."""
+    repo = on_disk(monkeypatch, tmp_path / "repo", NAME_ONLY_FILES)
+    wt = tmp_path / "wt"
+    (wt / "frontend/packages/ui").mkdir(parents=True)
+    (wt / "frontend/packages/ui/Makefile").write_text("x\n")
+    assert F.par_classes(["frontend/packages/ui/"])["wide"] == []
+    got = F.par_classes(["frontend/packages/ui/"], wt)
+    assert (got["single"], got["wide"]) == ([], ["entrypoints"])      # the worktree's, not REPO's
+    assert F.par_classes(["frontend/apps/web/"], wt)["single"] == ["node-deps"]   # not in wt: REPO's
+    everything = {"single": ["node-deps"], "wide": ["test-infra", "entrypoints"], "ui": False}
+    assert F.par_classes(["backend/src/new_feature/"], wt) == everything
+    (repo / "backend/src").mkdir(parents=True)
+    (repo / "backend/src/linked").symlink_to(repo / "frontend/packages/ui")
+    assert F.par_classes(["backend/src/linked/"]) == everything
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 3)
+    assert F.par_classes(["frontend/apps/web/"]) == everything
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 5000)
+    locked = repo / "frontend/packages/ui/src"
+    locked.chmod(0)                                                      # a part it cannot read
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})                          # read once per command
+    try:
+        assert F.par_classes(["frontend/packages/ui/"]) == everything
+    finally:
+        locked.chmod(0o755)
+    # claim_of reads a held claim's folders in the job's own worktree
+    make_job(jobs, "h", phase="build", worktree=str(wt),
+             files={**CLAIMED, "predicted": ["frontend/packages/ui/"], "single": [], "wide": []})
+    c = F.claim_of(F.load("h"), {"local_only": True})
+    assert (c["source"], c["single"], c["wide"]) == ("claim", [], ["entrypoints"])
 
 
 def test_ui_flag_follows_ui_path_also_for_folders():
@@ -1710,8 +1806,10 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
             "implied": ["frontend/src/types/generated/api.d.ts"],
-            "single": ["api-contract"], "wide": [], "ui": True, "exclusive": False,
-            "problems": []}
+            # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
+            # it may hold a package.json, a conftest.py, a Makefile, ...
+            "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
+            "exclusive": False, "problems": []}
     set_par_mode(ON)
     assert call(F.cmd_files, "j") == 0
     out = json.loads(capsys.readouterr().out)
@@ -1951,7 +2049,10 @@ def test_relation_on_a_fixture_of_past_job_sets(jobs):
             if r:
                 soft.add(frozenset((a, b)))
                 assert r["strength"] == "soft"
+    # GOO-878: contract-api's new folder backend/tests/api/threads/ is on no
+    # disk here, so it may hold a Makefile or tsconfig: entrypoints, as main.py.
     assert hard == {frozenset(("contract-api", "contract-client")): "file",
+                    frozenset(("contract-api", "main-py")): "entrypoints",
                     frozenset(("contract-client", "ui-composer")): "ui",
                     frozenset(("contract-client", "ui-sidebar")): "ui",
                     frozenset(("ui-composer", "ui-sidebar")): "ui",
@@ -2851,6 +2952,7 @@ def test_a_parked_cut_set_holds_only_its_real_classes(jobs, tmp_path, monkeypatc
     keeps the union (the safe side)."""
     files = {**CLAIMED, "predicted": ["backend/alembic/versions/"], "single": ["alembic"]}
     wt = commit_job(jobs, tmp_path, monkeypatch, files)
+    (wt / "backend" / "alembic" / "versions").mkdir(parents=True)   # GOO-878: on disk, no name-only file
     set_par_mode("shadow")
     head_sha = sh("git", "rev-parse", "HEAD", cwd=wt)
     monkeypatch.setattr(F, "real_set", lambda w, d=None: ([f"a{i:02}.py" for i in range(45)], head_sha))

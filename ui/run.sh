@@ -2,7 +2,7 @@
 # Start the factory UI in the foreground on 127.0.0.1:9417. Ctrl-C stops it.
 #
 # By default the server runs under sandbox-exec with a profile that denies
-# every file write under ~/.claude and ~/.config, for the server and the three
+# every file write under ~/.claude and ~/.config, for the server and the four
 # helper commands it may run. --no-sandbox skips the sandbox. --reload
 # restarts the server whenever a .py file under factory_ui/ or a static file
 # changes (checked every second); an open page then reloads itself. Other
