@@ -89,15 +89,15 @@ Pieces:
   |---|---|
   | `continue` | done, or nothing here stops you: go on with the next step |
   | `none` | nothing to do: go on as the flow does when nothing waits |
-  | `merge` | merge the PR now, at the head the output names |
+  | `merge` | merge the PR at the head the output names, once the loop's own gates (green checks, ready, `mergeStateStatus` CLEAN) pass |
   | `hold` | leave the PR or job as it is and look again next tick; report a new reason once |
   | `refresh_ci` | run `F ci-refresh <pr>` for this PR, once |
   | `rework` | the factory PR needs a fix from the factory: the review loop sends it back (`F reopen <job> --to build`); every other loop holds it |
   | `escalate` | escalate the job DEFECT with the message (step 7) |
   | `fix_input` | the command line, or a file it reads (`pr-body.md`, `decision.md`, a note), is wrong: fix it as the message says and run the command again, once |
   | `retry_now` | run the same command again now, once; a second `retry_now` in a row is reported and the item waits for the next tick |
-  | `retry_next_tick` | GitHub, git or a lock did not answer and nothing changed: run the same command again next tick |
-  | `stop_tick` | stop this pass or tick now (Linear unreachable, or no job may start now): nothing more on any item; the next one starts over |
+  | `retry_next_tick` | GitHub, Linear, git or a lock did not answer and nothing changed: hold this item and run the same command again next tick |
+  | `stop_tick` | stop this pass now (the factory loop lost Linear, or no job may start now): nothing more on any item; the next pass starts over |
   | `report` | stop acting on this item and report the message: it does not clear by itself |
 - **`F` exit codes**, for the other commands, and the fallback when a covered
   command prints no `next`. 0 ok. 1 a refusal, CHANGES, WAIT or "none" (each
@@ -903,8 +903,10 @@ or head, or a finding count greater than at the first authorized repair.
      `gitleaks is not installed` or `gitleaks failed`, and `PUSH: REFUSED`
      without this round's APPROVE or ESCALATE / KIND: POLICY decision, without the
      required lenses (`round <N> lacks the required lens(es) ...`) or every
-     lens PASS on the head, or when the PR branch moved since the factory's
-     last push. For the verify lens, "PASS on the head" means
+     lens PASS on the head, on a job on `hold` (never clear a hold to get
+     past it), when the PR branch moved since the factory's last push
+     (also during the preflight), and a `push failed: ...` that GitHub
+     refused (`[rejected]`, `[remote rejected]`). For the verify lens, "PASS on the head" means
      `verify_runs.<N>` is a PASS that flipped, or INCONCLUSIVE by design, on
      this head (`verify review is not PASS on head ...`).
    - `retry_now` (exit 4 or 5): run `F push` again; when GitHub already
@@ -915,8 +917,11 @@ or head, or a finding count greater than at the first authorized repair.
      above: `fix_input` for `pr-body.md`, `escalate` for any other
      `PREFLIGHT: FAIL` there (the head is public already, so the owner must
      see it).
-   - `report`: a job on `hold` (never clear a hold to get past it) or a
-     malformed call: stop and report the message.
+   - `retry_next_tick`: a `push failed: ...` that did not get through (the
+     network, a timeout, a lock); nothing changed. Stop the pass; the next
+     one runs `F push` again.
+   - `report`: a malformed call (`refusing to push a non-factory branch`):
+     stop and report the message.
 
 3. Open or update the PR:
    - New PR: `F pr-create <id> --title "<type>: <spec title>"`. `<type>` is
@@ -1585,8 +1590,9 @@ a dispatched job session, which is where a job's steps now run):
   (`other` or `remote`). Read-only; never takes the lease.
 - `F checks <pr> [--repo NAME] [--json]`: the PR's checks (`CHECKS: GREEN`,
   `PENDING`, `FAILED` or `NONE`, the counts and the failing and pending
-  names), judged by `.status` (a status context by `.state`), skipping the
-  run `F ci-refresh` cancelled. `next`: `continue` green, `hold` pending,
+  names), judged by `.status` (a status context by `.state`; a cancelled or
+  stale run reads pending, its name marked so), skipping the run
+  `F ci-refresh` cancelled. `next`: `continue` green, `hold` pending,
   `rework` failed on a `pr-open` job's PR, `report` failed on any other PR.
   Read-only.
 - `~/.claude/factory/bin/factory-job-session status [<id>]`: each job's own

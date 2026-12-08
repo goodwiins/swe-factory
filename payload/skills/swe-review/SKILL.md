@@ -160,12 +160,16 @@ Read each open PR with `gh pr view <n> --repo <gh_repo of the job>
 --json statusCheckRollup,mergeable,mergeStateStatus,headRefOid`, and its
 checks with `~/.claude/factory/bin/factory --read-only checks <n> --repo
 <the job's repo>`, which reads them as below. Its `next`: `continue` (green),
-`hold` (running, or none reported yet: look again next pass), `rework`
+`hold` (running, cancelled or stale, or none reported yet: look again next
+pass), `rework`
 (failed, on a `pr-open` job's PR: step 3) or `report` (failed on any other
 PR: "CI failing", below); `CHECKS: ...` and the `- failed:` lines name the
 checks. Judge a run by
 `.status` (`COMPLETED` / `IN_PROGRESS` / `QUEUED`); only a COMPLETED run with
-conclusion `FAILURE` or `TIMED_OUT` failed. For a factory PR whose job has
+conclusion `FAILURE`, `TIMED_OUT`, `STARTUP_FAILURE` or `ACTION_REQUIRED`
+failed. `CANCELLED` and `STALE` are no result (nothing for the branch to
+fix): they hold the PR as a running check does, never a rework. For a
+factory PR whose job has
 `ci_refresh` in `F show` (`F ci-refresh` closed and reopened it so its CI
 tests today's develop), judge only the newest `pull_request` run, and ignore
 a CANCELLED run: the reopen cancels the run in progress. In

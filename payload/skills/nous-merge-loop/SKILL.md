@@ -60,11 +60,10 @@ Its last line, `NEXT: {"next": ...}`, names the action (the actions: the
 swe-factory skill's `next` table, or `F --help`); act on it as below, with
 the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
 `EVIDENCE: NONE`, except `refresh_ci` for stale CI: run `F ci-refresh` as
-below. `retry_next_tick` (exit 2 or 5) holds the PR this tick; `stop_tick`
-(exit 4, Linear unreachable) ends the tick, as every factory PR waits on it.
-`F ci-refresh` ends with one too: `hold` (exit 0 or 1),
-`retry_now` (exit 2: run it again now, once), `stop_tick` (exit 4) or
-`retry_next_tick` (exit 5).
+below. `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear did not answer)
+holds the PR this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or
+1), `retry_now` (exit 2: run it again now, once), `fix_input` (exit 2 with
+`usage: ci-refresh ...`: fix the call) or `retry_next_tick` (exit 4 or 5).
 
 - `EVIDENCE: OK` (exit 0): the factory approver APPROVED, every review lens
   passed on the PR's current head, and Claude Code's review (run by the
@@ -105,7 +104,7 @@ below. `retry_next_tick` (exit 2 or 5) holds the PR this tick; `stop_tick`
   stop the loop and never hold more than this PR. `F evidence` decides.
   `F --repo <profile> checks <n>` skips them itself: read a factory PR's
   checks there (step 1). Its `next`: `continue` (green), `hold` (running,
-  or none reported yet), `rework` (failed: hold the PR and report the
+  cancelled or stale, or none reported yet), `rework` (failed: hold the PR and report the
   failing names once; the review loop sends it back), `report` (failed,
   and the job is not `pr-open`: hold it and report once).
 
@@ -187,14 +186,15 @@ Classify:
 | `isDraft == true`, all checks green, `mergeable == MERGEABLE` (factory PR: also `F evidence` OK) | `gh pr ready N --repo <gh_repo>`, then read the state again next tick (a draft reads `mergeStateStatus` DRAFT until then). |
 | `isDraft == false` + all checks green + `mergeStateStatus == CLEAN` + `mergeable == MERGEABLE` | Merge (step 2). |
 | `mergeable == CONFLICTING` or `mergeStateStatus == DIRTY` | Resolve conflicts (step 3). Factory PR: hold and report; never step 3. |
-| A **required** check concluded FAILURE / TIMED_OUT | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo <gh_repo>`), do not merge anything further, do not auto-fix unless the user asks. |
+| A **required** check concluded FAILURE / TIMED_OUT / STARTUP_FAILURE / ACTION_REQUIRED | **STOP the whole loop.** Report which check, link the run (`gh pr checks N --repo <gh_repo>`), do not merge anything further, do not auto-fix unless the user asks. |
 | `mergeStateStatus == BEHIND` | `gh api repos/<gh_repo>/pulls/N/update-branch -X PUT` (or merge `origin/<base>` in via worktree if that 422s), then wait for re-run. Factory PR: never; see Factory mode. |
 
 **Check-run quirk:** in `statusCheckRollup`, judge run state by `.status`
 (`COMPLETED`/`IN_PROGRESS`/`QUEUED`), not `.conclusion` — conclusion is an **empty
 string** while a check is running and naively reads as "not success". Only a
-COMPLETED check with conclusion FAILURE/TIMED_OUT counts as failed; SKIPPED and
-NEUTRAL are fine. `~/.claude/factory/bin/factory checks N --repo <profile>`
+COMPLETED check with conclusion FAILURE/TIMED_OUT/STARTUP_FAILURE/ACTION_REQUIRED
+counts as failed; SKIPPED and NEUTRAL are fine; CANCELLED and STALE are no
+result: wait for a new run. `~/.claude/factory/bin/factory checks N --repo <profile>`
 reads them this way (a status context by `.state`) and prints `CHECKS:
 GREEN|PENDING|FAILED|NONE`, the failing and pending names and `next`; it
 does not know which checks are required.

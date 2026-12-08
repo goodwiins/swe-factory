@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "8cefa551d48d1bc2ee226184f5a553a0645b3a160d98a0c1188e77d8fdd3d353",
+      "sha256": "710db49d292f0f16a2e4388acf3ef605b85c1017184695c9e63675bf469eda6e",
       "mode": 493
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_next.py",
       "dst": ".claude/factory/tests/test_next.py",
-      "sha256": "d02db7c7cdf4ff7d8041f81926afb447f54c4e3ca5ea17302fe1912ebbcf80ca",
+      "sha256": "2f7bc3078033ad730d8584ad0cc61d71d2d3a949c8b49e1fc0def02e875480d7",
       "mode": 420
     },
     {
@@ -1066,7 +1066,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "754ac9b531e1842b7e39f0d575e3b499be377b46106f5fee10d3664bf9fb2b52",
+      "sha256": "83906de4f047db01331aa9a15cf099e66c40bc3e215348319e499c8d99feb3ef",
       "mode": 420
     },
     {
@@ -1342,19 +1342,19 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "2dbfe11fb24b8eb1f40e5e9ed9dbfb5065ddcba798f8ea2e695efb0eaf2f2408",
+      "sha256": "0da1c77c2a7db3a803f2bd22ef3de1676294e22b4bff4a3cab2fe039ebf28926",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "069a5916a5fffda7c4a677da5adb8bdf3adb85ae70ad253f309c32f319420ff3",
+      "sha256": "9a513d835fa216b5e7e604f7c4b2b70ae860db710d33504f3b372ef5bc10c49c",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "5067649d2fc322581d3c9a2f39a583581f616163ce84c5a543fba2f201286394",
+      "sha256": "7674632294939463dae5fbfea8d903fb7f662e9f86c156e3589564f9a35edfd6",
       "mode": 420
     }
   ],
