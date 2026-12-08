@@ -84,6 +84,12 @@ def test_merge_loop_marks_ready_and_merges_factory_prs_through_the_helper():
     # the helper prints what the skill quotes
     helper = (TREE / "factory" / "bin" / "factory").read_text()
     assert 'print(f"{word}: REFUSED {why}")' in helper and "MERGED" in helper
+    # GOO-884: both end with a `next`, named for each outcome (test_next.py)
+    assert ("Both end with a `next` as well: `continue` (merged, or `F ready` found no draft: "
+            "go on to the merge), `hold` (marked ready: read the state again next tick; or a "
+            "refusal), `refresh_ci` (stale CI, as for `F evidence`), `fix_input` (exit 2 with "
+            "`usage: ...`: fix the call) or `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear "
+            "did not answer).") in factory
 
 
 def test_merge_loop_factory_mode_covers_every_profile_and_paces_itself():

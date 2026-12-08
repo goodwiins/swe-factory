@@ -286,7 +286,8 @@ Commands:
                                   closed PR or a draft, GitHub's refusal), 2
                                   usage or gh failed, 4 Linear unreachable, 5
                                   GitHub did not answer (read the PR's state
-                                  before running it again)
+                                  before running it again); `next` says what
+                                  to do
   ci-report <pr-number> [--record-timing]  report revision-bound CircleCI evidence for the PR
                                   (a profile with a CircleCI Checks App);
                                   --record-timing also logs the timing locally
@@ -897,6 +898,14 @@ NEXT_PLAN = {
     "ci-refresh": {0: "hold", 1: "hold", 4: "retry_next_tick"},
     "checks": {0: "continue", 1: "hold", 4: "retry_next_tick"},
     "who": {0: "continue", 4: "retry_next_tick"},
+    # GOO-872: merged (0) goes on; marked ready (0) waits a tick, as GitHub
+    # reads a fresh ready PR as DRAFT until then (one not a draft: continue).
+    # A refusal (1: no evidence, a moved head, a draft or closed PR, GitHub's
+    # refusal) holds the PR; the evidence's own refresh_ci and
+    # retry_next_tick stand. gh did not answer (5): run it again next tick,
+    # which reads the PR's state first and refuses a merged or closed PR.
+    "merge": {0: "continue", 1: "hold", 4: "retry_next_tick", 5: "retry_next_tick"},
+    "ready": {0: "hold", 1: "hold", 4: "retry_next_tick", 5: "retry_next_tick"},
     # The factory loop's: a Linear outage stops the pass (4, NEXT_BY_EXIT).
     "claimable": {0: "continue"},
     "init": {0: "continue", 1: "stop_tick", 5: "stop_tick"},
@@ -18659,6 +18668,7 @@ def cmd_merge_gate(action: str, argv: list[str]) -> None:
                "that the evidence covers: someone pushed; run it again")
     if action == "ready":
         if not info.get("isDraft"):
+            next_is("continue")   # nothing stops the merge: go on (GOO-872)
             print(f"READY: #{pr} is not a draft; nothing to do (head={head_sha})")
             return
         res = gh_pr("pr", "ready", pr, "--repo", GH_REPO)

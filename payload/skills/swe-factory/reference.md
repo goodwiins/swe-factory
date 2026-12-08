@@ -47,12 +47,13 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   and "the GitHub repo" are `path` and `gh_repo` of `F profile <id>`; text
   that names `develop`, `RAG_system` or NOUS tooling is NOUS's, and every
   other repo follows its profile.
-- **`next`.** `evidence`, `ci-refresh`, `checks`, `claimable`, `init`,
-  `active`, `who`, `push`, `reopen` and `gc` end their stdout with one JSON
-  object holding the key `next`: their own JSON answer (its last key), else a
-  last line `NEXT: {"next": "<action>"}`. Act on that action, not on the exit
-  code; the lines before it are unchanged and give the reason. The actions,
-  here only (`F --help` lists them too; each loop says what its flow does):
+- **`next`.** `evidence`, `ci-refresh`, `checks`, `merge`, `ready`,
+  `claimable`, `init`, `active`, `who`, `push`, `reopen` and `gc` end their
+  stdout with one JSON object holding the key `next`: their own JSON answer
+  (its last key), else a last line `NEXT: {"next": "<action>"}`. Act on that
+  action, not on the exit code; the lines before it are unchanged and give
+  the reason. The actions, here only (`F --help` lists them too; each loop
+  says what its flow does):
 
   | `next` | do |
   |---|---|

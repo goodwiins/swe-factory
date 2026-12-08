@@ -83,7 +83,11 @@ holds the PR this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or
   draft or closed, or GitHub refused): hold the PR and report the reason
   once. Exit 2, 4 or 5 (for exit 5, gh did not answer: the next tick reads
   the PR's state first): hold it and try next tick. Exit 6: as for `F
-  evidence` exit 6.
+  evidence` exit 6. Both end with a `next` as well: `continue` (merged, or
+  `F ready` found no draft: go on to the merge), `hold` (marked ready: read
+  the state again next tick; or a refusal), `refresh_ci` (stale CI, as for
+  `F evidence`), `fix_input` (exit 2 with `usage: ...`: fix the call) or
+  `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear did not answer).
 - `EVIDENCE: NONE <reason>` (exit 1): hold the PR. Don't merge it; report the
   reason once. Three reasons appear only when `F ci-stale` prints mode `on`
   (with mode `off` or `shadow`, F evidence never prints them):
