@@ -179,14 +179,56 @@
       .join(", ");
   }
 
+  // Why one failing Actions check failed (readers.failures), or null.
+  function failureOf(x) {
+    return x && x.state === "fail" && x.failure && typeof x.failure === "object" ? x.failure : null;
+  }
+
+  function cut(s, n) {
+    s = String(s);
+    return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  }
+
+  // The reason in a line of text, or null when there is none to give.
+  function whyText(x) {
+    const f = failureOf(x);
+    if (!f) return null;
+    if (f.pending) return "details pending";
+    if (f.error) return "details unavailable: " + f.error;
+    const msg = (f.messages || [])[0];
+    if (f.not_started) return "not started" + (msg ? ": " + msg : "");
+    if (f.step) return 'step "' + f.step + '"';
+    return msg || null;
+  }
+
+  // The job page's Why cell: what the reason says, as text nodes.
+  function whyCell(x) {
+    const f = failureOf(x);
+    if (!f) return dash(null);
+    if (f.pending) return h("span", { class: "v-muted" }, "details pending");
+    if (f.error) return h("span", { class: "v-muted" }, "details unavailable: " + f.error);
+    const msg = (f.messages || [])[0];
+    const note = msg ? h("div", { class: "why-msg", title: msg }, cut(msg, 300)) : null;
+    if (f.not_started) return h("div", null, h("span", { class: "badge v-inconclusive" }, "not started"), note);
+    return h("div", null, f.step ? "step: " + f.step : null, note);
+  }
+
   function ciBadge(r) {
     const c = r.checks;
     if (!c || !Object.hasOwn(CI_LOOK, c.state)) return null;
     const [cls, mark, word] = CI_LOOK[c.state];
     const n = (c.counts || {})[c.state];
-    const failing = (c.checks || []).filter((x) => x.state === "fail").map((x) => x.name);
-    const tip = "GitHub checks: " + (ciCounts(c) || word) + (failing.length ? "\nFailing: " + failing.join(", ") : "");
-    const label = mark + " " + (n == null || c.state === "pass" || c.state === "none" ? word : n + " " + word);
+    const failing = (c.checks || []).filter((x) => x.state === "fail");
+    const lines = failing.map((x) => {
+      const why = whyText(x);
+      return cut(why ? x.name + ": " + why : x.name, 200);
+    });
+    const tip = "GitHub checks: " + (ciCounts(c) || word) + (lines.length ? "\n" + lines.join("\n") : "");
+    // Every failing job never ran (a billing lock, say): say that, not a count.
+    const notStarted =
+      c.state === "fail" && failing.length > 0 && failing.length === n &&
+      failing.every((x) => (failureOf(x) || {}).not_started === true);
+    const label = mark + " " + (notStarted ? "not started" : n == null || c.state === "pass" || c.state === "none" ? word : n + " " + word);
     const url = typeof r.pr_url === "string" ? r.pr_url + "/checks" : null;
     return h("span", { class: "ci " + cls, title: tip }, extLink(url, label));
   }
@@ -205,11 +247,12 @@
       { class: "fold checks", open: c.state === "fail" },
       h("summary", null, "GitHub checks: " + ciCounts(c) + (c.head ? " (head " + c.head + ")" : "")),
       table(
-        ["State", "Workflow", "Check"],
+        ["State", "Workflow", "Check", "Why"],
         c.checks.map((x) => [
           h("span", { class: "badge " + CI_LOOK[x.state === "skipped" ? "none" : x.state][0] }, x.state),
           dash(x.workflow),
           extLink(x.url, x.name),
+          whyCell(x),
         ]),
       ),
       c.more ? h("p", { class: "note" }, "+" + c.more + " more on GitHub") : null,
@@ -772,7 +815,13 @@
       if (r.checks) {
         const failing = (r.checks.checks || []).filter((x) => x.state === "fail");
         lines.push("GitHub checks: " + (ciCounts(r.checks) || (r.checks.state === "unavailable" ? "unavailable" : "none")));
-        for (const x of failing) lines.push("  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name + (x.url ? " " + x.url : ""));
+        for (const x of failing) {
+          const why = whyText(x);
+          lines.push(
+            "  failing: " + (x.workflow ? x.workflow + " / " : "") + x.name +
+              (why ? " — " + cut(why, 300) : "") + (x.url ? " " + x.url : ""),
+          );
+        }
       }
       if (r.linear) lines.push("Linear: " + r.linear + (r.linear_url ? " " + r.linear_url : ""));
     } else if (r.group === "unreadable") {

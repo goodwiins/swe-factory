@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import stat
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
-from conftest import PR_OPEN, Factory, start
+from conftest import PKG_ROOT, PR_OPEN, Factory, start
+from dom import render
 from factory_ui import config, runner, server
 from factory_ui.readers import checks as checks_reader
 from factory_ui.readers import failures
@@ -405,3 +409,135 @@ def test_rows_sharing_a_job_both_get_its_failure_from_one_read(factory: Factory)
     app.add_failures(rows)
     assert [r["checks"]["checks"][0]["failure"] for r in rows] == [ff.answers["11"]] * 2
     assert len(ff.asked) == 1
+
+
+# ------------------------------------------------- what the page shows --
+
+EVIL = "<img src=x onerror=alert(1)>" + "y" * 900
+
+
+def _serve(factory: Factory, rollup: list[dict], answers: dict[str, dict]):  # type: ignore[no-untyped-def]
+    answer = {"status": "answer", "exit": 0, "data": {"42": checks_reader.summarize_pr(rollup)},
+              "stderr": "", "error": None, "as_of": 1.0}
+    return start(factory, checks=FakeChecks({NOUS: answer}, FakeFailures(answers)))
+
+
+def _job_page(running, tmp_path: Path) -> dict:  # type: ignore[no-untyped-def]
+    detail = running.get(f"/api/jobs/{PR_OPEN}").json()
+    return render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+
+
+def _brief(detail: dict) -> str:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    assert node is not None
+    script = (
+        "const vm = require('vm'); const fs = require('fs');"
+        "const ctx = {}; ctx.globalThis = ctx; vm.createContext(ctx);"
+        f"vm.runInContext(fs.readFileSync({json.dumps(str(PKG_ROOT / 'static' / 'app.js'))}, 'utf8'), ctx);"
+        f"console.log(JSON.stringify(ctx.FactoryUI.agentBrief({json.dumps(detail)})));"
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=False)
+    assert out.returncode == 0, out.stderr
+    brief: str = json.loads(out.stdout)
+    return brief
+
+
+NOT_STARTED = {"step": None, "messages": [BILLING], "not_started": True}
+RUN_TESTS = {"step": "Run tests", "messages": ["exit code 1"], "not_started": False}
+
+
+def test_the_badge_says_not_started_when_no_failing_job_started(factory: Factory, tmp_path: Path) -> None:
+    rollup = [_check_run("a", "FAILURE", JOB_URL.format(11)), _check_run("b", "FAILURE", JOB_URL.format(12))]
+    for running in _serve(factory, rollup, {"11": NOT_STARTED, "12": NOT_STARTED}):
+        html = render("jobs", running.get("/api/jobs").json(), tmp_path)["html"]
+        assert "✗ not started" in html
+        assert "✗ 2 failing" not in html
+        assert "a: not started: The job was not started" in html
+        assert "b: not started: The job was not started" in html
+
+
+def test_the_badge_counts_failures_when_one_job_ran(factory: Factory, tmp_path: Path) -> None:
+    rollup = [_check_run("a", "FAILURE", JOB_URL.format(11)), _check_run("b", "FAILURE", JOB_URL.format(12))]
+    for running in _serve(factory, rollup, {"11": NOT_STARTED, "12": RUN_TESTS}):
+        html = render("jobs", running.get("/api/jobs").json(), tmp_path)["html"]
+        assert "✗ 2 failing" in html
+        assert "✗ not started" not in html
+        assert "a: not started: The job was not started" in html
+        assert "b: step &quot;Run tests&quot;" in html
+
+
+def test_the_badge_tooltip_says_pending_unavailable_or_just_the_name(factory: Factory, tmp_path: Path) -> None:
+    rollup = [
+        _check_run("a", "FAILURE", JOB_URL.format(11)),
+        _check_run("b", "FAILURE", JOB_URL.format(12)),
+        _check_run("circle", "FAILURE", "https://github.com/o/r/runs/15"),
+    ]
+    for running in _serve(factory, rollup, {"12": {"error": "HTTP 403: Forbidden"}}):
+        html = render("jobs", running.get("/api/jobs").json(), tmp_path)["html"]
+        assert "✗ 3 failing" in html
+        assert "a: details pending" in html
+        assert "b: details unavailable: HTTP 403: Forbidden" in html
+        title = re.search(r'class="ci [^"]*" title="([^"]*)"', html)
+        assert title is not None
+        assert title.group(1).endswith("\ncircle")
+
+
+def test_the_job_page_has_a_why_column(factory: Factory, tmp_path: Path) -> None:
+    rollup = [
+        _check_run("a", "FAILURE", JOB_URL.format(11)),
+        _check_run("b", "FAILURE", JOB_URL.format(12)),
+        _check_run("c", "FAILURE", JOB_URL.format(13)),
+        _check_run("d", "FAILURE", JOB_URL.format(14)),
+        _check_run("e", "FAILURE", "https://github.com/o/r/runs/15"),
+        _check_run("f", "SUCCESS", JOB_URL.format(16)),
+    ]
+    answers = {"11": NOT_STARTED, "12": RUN_TESTS, "14": {"error": "HTTP 403: Forbidden"}}
+    for running in _serve(factory, rollup, answers):
+        page = _job_page(running, tmp_path)
+        html = page["html"]
+        assert "<th>State</th><th>Workflow</th><th>Check</th><th>Why</th>" in html
+        assert '<span class="badge v-inconclusive">not started</span>' in html
+        billing = BILLING.replace("&", "&amp;")
+        assert f'<div class="why-msg" title="{billing}">{billing}</div>' in html
+        assert "step: Run tests" in page["text"]
+        assert '<div class="why-msg" title="exit code 1">exit code 1</div>' in html
+        assert '<span class="v-muted">details pending</span>' in html
+        assert '<span class="v-muted">details unavailable: HTTP 403: Forbidden</span>' in html
+        # A failing check that is not an Actions job, and a passing one: no why.
+        assert ">e</a></td><td>-</td></tr>" in html
+        assert ">f</a></td><td>-</td></tr>" in html
+
+
+def test_a_failure_message_is_escaped_and_cut_on_the_page(factory: Factory, tmp_path: Path) -> None:
+    rollup = [_check_run("a", "FAILURE", JOB_URL.format(11))]
+    evil = {"step": "Build", "messages": [EVIL], "not_started": False}
+    for running in _serve(factory, rollup, {"11": evil}):
+        page = _job_page(running, tmp_path)
+        assert "&lt;img" in page["html"]
+        assert "<img" not in page["html"]
+        assert "y" * 400 not in page["text"]
+        assert "<img src=x onerror=alert(1)>" + "y" * 200 in page["text"]
+        assert "…" in page["text"]
+        esc = EVIL.replace("<", "&lt;").replace(">", "&gt;")
+        assert f'title="{esc}"' in page["html"]
+        jobs = render("jobs", running.get("/api/jobs").json(), tmp_path)["html"]
+        assert "<img" not in jobs
+        assert "y" * 400 not in jobs
+
+
+def test_the_agent_brief_says_why_each_check_failed(factory: Factory) -> None:
+    rollup = [
+        _check_run("a", "FAILURE", JOB_URL.format(11)),
+        _check_run("b", "FAILURE", JOB_URL.format(12)),
+        _check_run("c", "FAILURE", JOB_URL.format(13)),
+    ]
+    for running in _serve(factory, rollup, {"11": NOT_STARTED, "12": RUN_TESTS}):
+        brief = _brief(running.get(f"/api/jobs/{PR_OPEN}").json())
+        lines = [x for x in brief.splitlines() if x.startswith("  failing: ")]
+        assert lines == [
+            f"  failing: plugin / a — not started: {BILLING} {JOB_URL.format(11)}",
+            f"  failing: plugin / b — step \"Run tests\" {JOB_URL.format(12)}",
+            f"  failing: plugin / c — details pending {JOB_URL.format(13)}",
+        ]
