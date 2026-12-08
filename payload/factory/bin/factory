@@ -405,16 +405,28 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 HOME = Path.home()
-REPO = HOME / "development" / "RAG_system"
-GH_REPO = "goodwiins/NOUS-Research-Assistant"  # GOO-876: as GitHub returns it
-GH_OWNER = "goodwiins"  # the repository owner's login today (Goodwiinz redirects to it)
+
+
+class RepoContext:
+    """GOO-882: the repo constants of the profile the helper runs against
+    (REPO_KEYS: REPO, GH_REPO, BASE, ...), held on one object, CTX, instead
+    of module globals. The code reads them as CTX.REPO, CTX.GH_REPO, ...;
+    use_repo points CTX at a profile, and repo_ctx and in_job_repo put back
+    the values they found. F.REPO, F.GH_REPO, ... read and set CTX too (the
+    helper module's class, below dispatch)."""
+
+
+CTX = RepoContext()
+CTX.REPO = HOME / "development" / "RAG_system"
+CTX.GH_REPO = "goodwiins/NOUS-Research-Assistant"  # GOO-876: as GitHub returns it
+CTX.GH_OWNER = "goodwiins"  # the repository owner's login today (Goodwiinz redirects to it)
 # GOO-876: NOUS under the owner's old login. It stays the key of NOUS's jobs in
 # Linear (JOB_URL): every NOUS job's attachment url starts with it, and helpers
 # on other Macs look jobs up by it. Helpers before GOO-876 also recorded it in
 # a job's draft_intent; same_gh_repo accepts it for NOUS.
 GH_REPO_OLD = "Goodwiinz/NOUS-Research-Assistant"
 FACTORY = HOME / ".claude" / "factory"
-WORKTREES = REPO / ".claude" / "worktrees"
+CTX.WORKTREES = CTX.REPO / ".claude" / "worktrees"
 JOBS = FACTORY / "jobs"
 VENVS = FACTORY / "venvs"
 CANARIES = FACTORY / "canaries.jsonl"
@@ -427,7 +439,7 @@ REVIEW_DIR = FACTORY / "review"
 XREVIEW_SCHEMA = FACTORY / "xreview-schema.json"
 XMODEL_OFF = FACTORY / "xmodel.off"  # create this file to switch the cross-model lens off
 BIN = Path(__file__).resolve().parent
-BASE = "origin/develop"
+CTX.BASE = "origin/develop"
 MAX_ROUNDS = 3
 MAX_REPAIR_ROUNDS = 4
 # Owner decision 2026-11-29 (policy.md "Rules the owner delegated"): a
@@ -475,7 +487,7 @@ ALWAYS_LENSES = ["code", "security"]
 UI_LENSES = ["ui", "ux"]
 # Frontend source that renders. Tests, generated types and config alone do not
 # need a visual review.
-UI_PATH = re.compile(r"^frontend/(app|src|components|public|styles)/")
+CTX.UI_PATH = re.compile(r"^frontend/(app|src|components|public|styles)/")
 UI_EXCLUDE = re.compile(
     r"(^frontend/src/test/|/__tests__/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|"
     r"^frontend/src/types/generated/)"
@@ -560,7 +572,7 @@ PAR_MEM_TIMEOUT = 5              # seconds for the memory reads of a slot sample
 # no ref: it asks GitHub (gh api) only.
 CI_STALE_MODE_FILE = FACTORY / "ci-stale.mode"     # "off" | "shadow" | "on"; absent = off. Per Mac.
 CI_STALE_LOG = FACTORY / "ci-stale-log.jsonl"      # one row per F evidence check and per F ci-refresh
-CI_WORKFLOW = ".github/workflows/test-pipeline.yml"   # the workflow that runs develop's required Release Gate
+CTX.CI_WORKFLOW = ".github/workflows/test-pipeline.yml"   # the workflow that runs develop's required Release Gate
 CI_STALE_MARGIN = 120            # s: the run's merge ref is built when the run is created; a commit this close counts
 # A develop commit whose changed files are all in this list cannot change
 # what CI tests: the gitops image bumps (`chore(gitops): propose dev image`).
@@ -1416,7 +1428,7 @@ def git(*args: str, cwd: Path | None = None, check: bool = True, net: bool = Fal
     else:
         # errors="replace": one non-UTF-8 byte in a diff must never crash a gate.
         # env as stage-ro passed it (None outside --read-only); merge stage-final.
-        res = _git_run(args, cwd or REPO, errors="replace", env=ro_call_env(cwd))
+        res = _git_run(args, cwd or CTX.REPO, errors="replace", env=ro_call_env(cwd))
     if net and res.returncode != 0:
         die(f"git remote unreachable ({' '.join(args[:2])}: "
             f"{res.stderr.strip()[-200:]}); run again later", 5)
@@ -1431,7 +1443,7 @@ def git_net_timed(*args: str, cwd: Path | None = None) -> str:
     fetch). Mode off has no git.lock, as today; shadow and on are git()."""
     if par_mode()[0] != "off":
         return git(*args, cwd=cwd, net=True)
-    res = _git_call(list(args), cwd or REPO, {"errors": "replace"})
+    res = _git_call(list(args), cwd or CTX.REPO, {"errors": "replace"})
     if res.returncode != 0:
         die(f"git remote unreachable ({' '.join(args[:2])}: "
             f"{res.stderr.strip()[-200:]}); run again later", 5)
@@ -1775,7 +1787,7 @@ def ro_git_filters(cwd: Path | str | None = None) -> list:
     try:
         res = subprocess.run(["git", "config", "--get-regexp", "--name-only", r"^filter\."],
                              capture_output=True, text=True, errors="replace",
-                             cwd=str(cwd or REPO), timeout=10)
+                             cwd=str(cwd or CTX.REPO), timeout=10)
     except (OSError, subprocess.SubprocessError):
         return []
     out: list = []
@@ -1823,7 +1835,7 @@ def ro_call_env(cwd: Path | str | None) -> dict | None:
     if not READ_ONLY or cwd is None:
         return None
     try:
-        if Path(cwd).resolve() == Path(REPO).resolve():
+        if Path(cwd).resolve() == Path(CTX.REPO).resolve():
             return None
     except OSError:
         pass
@@ -1851,7 +1863,7 @@ def ro_ls_remote(args: list) -> subprocess.CompletedProcess:
     url = ""
     if "origin" in args:
         try:
-            got = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=str(REPO),
+            got = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=str(CTX.REPO),
                                  capture_output=True, text=True, errors="replace", timeout=10)
             url = got.stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -1891,12 +1903,12 @@ def ro_disable(store) -> None:
 # belong to this Mac (worktree, port) plus a cache of the last shared read.
 
 LOCAL_FIELDS = ("worktree", "folder", "port")
-JOB_URL = f"https://github.com/{GH_REPO_OLD}/tree/factory/"  # NOUS: the old spelling (GOO-876)
+CTX.JOB_URL = f"https://github.com/{GH_REPO_OLD}/tree/factory/"  # NOUS: the old spelling (GOO-876)
 KEY_FILE = Path(os.environ.get("FACTORY_LINEAR_KEY_FILE")
                 or HOME / ".config" / "nous-factory" / "linear.key")
 LINEAR_API = "https://api.linear.app/graphql"
-LINEAR_TEAM = "GOO"
-LINEAR_PROJECT = "NOUS"
+CTX.LINEAR_TEAM = "GOO"
+CTX.LINEAR_PROJECT = "NOUS"
 SETTLE = 2.0  # seconds between a write and its read-back (emulated CAS)
 SCHEMA = 1
 
@@ -1905,15 +1917,15 @@ SCHEMA = 1
 # Phase 2: the factory builds on any repo that has a profile in
 # factory/repos/<name>.json (next to bin/). A job records its profile's name
 # in the shared field `repo` at init; a job without one (made before
-# profiles) is a NOUS job. Every job command switches the module's repo
-# constants to its job's profile first (dispatch), so the code below keeps
-# reading REPO, GH_REPO, BASE, ... as before. NOUS stays the default and its
+# profiles) is a NOUS job. Every job command switches the repo constants
+# (CTX) to its job's profile first (dispatch), so the code below reads
+# CTX.REPO, CTX.GH_REPO, CTX.BASE, ... NOUS stays the default and its
 # constants are the built-in values above: repos/nous.json mirrors them (a
 # test keeps the two equal) and is read by the hooks, never to change NOUS.
 REPOS_DIR = BIN.parent / "repos"
 DEFAULT_REPO = "nous"
-REPO_NAME = DEFAULT_REPO
-BASE_BRANCH = BASE.split("/", 1)[1]
+CTX.REPO_NAME = DEFAULT_REPO
+CTX.BASE_BRANCH = CTX.BASE.split("/", 1)[1]
 PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 PROFILE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 PROFILE_GH_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
@@ -1922,11 +1934,11 @@ PROFILE_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")  # 
 PROFILE_LENSES = (*ALWAYS_LENSES, *UI_LENSES, "xmodel", VERIFY_LENS)  # every lens the factory runs
 PROFILE_HOST = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # a Mac, as `F host` prints its name
 PROFILE_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # a Linear id
-# The module names a profile sets; repo_ctx saves and restores exactly these.
+# The constants a profile sets (CTX's); repo_ctx saves and restores exactly these.
 REPO_KEYS = ("REPO_NAME", "REPO", "GH_REPO", "GH_OWNER", "WORKTREES", "BASE", "BASE_BRANCH",
              "JOB_URL", "LINEAR_TEAM", "LINEAR_PROJECT", "CI_WORKFLOW", "UI_PATH")
-_BUILTIN = {k: globals()[k] for k in REPO_KEYS}
-_BUILTIN_PATH = "~/" + REPO.relative_to(HOME).as_posix()   # at import: tests move HOME
+_BUILTIN = {k: getattr(CTX, k) for k in REPO_KEYS}
+_BUILTIN_PATH = "~/" + CTX.REPO.relative_to(HOME).as_posix()   # at import: tests move HOME
 # What a profile may turn off that NOUS has on: the verify lens and its
 # runners (pytest/vitest/playwright in the NOUS layout) and the CI freshness
 # check (F ci-stale / evidence / ci-refresh).
@@ -2046,10 +2058,10 @@ def job_repo(d: dict) -> str:
 def feature(name: str) -> bool:
     """A NOUS-only feature: on for NOUS, and for another repo only when its
     profile's `features` turns it on."""
-    if REPO_NAME == DEFAULT_REPO:
+    if CTX.REPO_NAME == DEFAULT_REPO:
         return NOUS_FEATURES.get(name, False)
     try:
-        return bool(read_profile(REPO_NAME).get("features", {}).get(name, False))
+        return bool(read_profile(CTX.REPO_NAME).get("features", {}).get(name, False))
     except ProfileError:
         return False
 
@@ -2103,17 +2115,17 @@ def use_repo(name: str) -> None:
     alone (tests and callers may have set its constants). NOUS always comes
     back as the built-in values. Dies on a bad profile: a job is never run
     against a repo the factory cannot name."""
-    if name == REPO_NAME:
+    if name == CTX.REPO_NAME:
         return
     if name == DEFAULT_REPO:
-        globals().update(_BUILTIN)
+        vars(CTX).update(_BUILTIN)
         return
     try:
         prof = read_profile(name)
     except ProfileError as e:
         die(f"{e}; refusing", 2)
     path = HOME / prof["path"][2:]
-    globals().update(
+    vars(CTX).update(
         REPO_NAME=name, REPO=path, GH_REPO=prof["gh_repo"],
         GH_OWNER=(prof.get("gh_owner") or prof["gh_repo"].split("/")[0]).lower(),
         WORKTREES=path / ".claude" / "worktrees",
@@ -2131,7 +2143,7 @@ def in_job_repo(fn):
 
     @functools.wraps(fn)
     def wrapper(d, *a, **k):
-        with repo_ctx(job_repo(d) if isinstance(d, dict) else REPO_NAME):
+        with repo_ctx(job_repo(d) if isinstance(d, dict) else CTX.REPO_NAME):
             return fn(d, *a, **k)
     return wrapper
 
@@ -2144,20 +2156,20 @@ class repo_ctx:
         self.name = name
 
     def __enter__(self) -> None:
-        self.saved = {k: globals()[k] for k in REPO_KEYS}
+        self.saved = {k: getattr(CTX, k) for k in REPO_KEYS}
         use_repo(self.name)
 
     def __exit__(self, *exc) -> None:
-        globals().update(self.saved)
+        vars(CTX).update(self.saved)
 
 
 def job_urls() -> list[tuple[str, str]]:
     """(profile, attachment url prefix) of every profile; the current one
     first, then NOUS. A profile that does not load is skipped with a warning:
     its jobs cannot be driven here anyway."""
-    out = [(REPO_NAME, JOB_URL)]
+    out = [(CTX.REPO_NAME, CTX.JOB_URL)]
     for name in profile_names():
-        if name == REPO_NAME:
+        if name == CTX.REPO_NAME:
             continue
         if name == DEFAULT_REPO:
             out.append((name, _BUILTIN["JOB_URL"]))
@@ -2352,10 +2364,10 @@ class LinearStore:
         """A new issue in the current repo profile's Linear team and project
         (NOUS: Goodwiinz/NOUS), in In Progress. Returns e.g. GOO-n."""
         t = self.gql("query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id "
-                     "states{nodes{id name}} projects(filter:{name:{eq:\"" + LINEAR_PROJECT +
-                     "\"}}){nodes{id}}}}}", {"k": LINEAR_TEAM})["teams"]["nodes"]
+                     "states{nodes{id name}} projects(filter:{name:{eq:\"" + CTX.LINEAR_PROJECT +
+                     "\"}}){nodes{id}}}}}", {"k": CTX.LINEAR_TEAM})["teams"]["nodes"]
         if not t:
-            raise StoreError(f"Linear team {LINEAR_TEAM} not found")
+            raise StoreError(f"Linear team {CTX.LINEAR_TEAM} not found")
         team = t[0]
         state = next((s["id"] for s in team["states"]["nodes"] if s["name"] == "In Progress"), None)
         inp = {"teamId": team["id"], "title": title[:80], "description": body}
@@ -3255,11 +3267,11 @@ def _store_run(args: list[str], net: bool = False, input: str | None = None) -> 
     env.update(GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_NAME="factory", GIT_AUTHOR_EMAIL="factory@localhost",
                GIT_COMMITTER_NAME="factory", GIT_COMMITTER_EMAIL="factory@localhost")
     try:
-        p = subprocess.Popen(["git", *args], cwd=str(REPO), env=env, text=True, errors="replace",
+        p = subprocess.Popen(["git", *args], cwd=str(CTX.REPO), env=env, text=True, errors="replace",
                              stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=net)
     except OSError as e:
-        raise LeaseStoreError(f"git {args[0]} could not run in {REPO_NAME}'s checkout: {e}") from None
+        raise LeaseStoreError(f"git {args[0]} could not run in {CTX.REPO_NAME}'s checkout: {e}") from None
     try:
         out, err = p.communicate(input=input, timeout=PAR_GIT_TIMEOUT)
     except BaseException as e:
@@ -3529,11 +3541,11 @@ def store_overlay(jobs: list[dict]) -> list[dict]:
     not know yet (F init before its save) adds a stand-in job, in no phase,
     homed on no Mac, that only counts as running. The id read is kept in
     _STORE_SNAP: the decision's write expects it. Never saved."""
-    names = {job_repo(j) for j in jobs if j.get("phase") in ACTIVE} | {REPO_NAME}
+    names = {job_repo(j) for j in jobs if j.get("phase") in ACTIVE} | {CTX.REPO_NAME}
     t = time.time()
     for name in sorted(names):
         with repo_ctx(name):
-            if not REPO.is_dir():
+            if not CTX.REPO.is_dir():
                 continue
             snap = store_read()
         _STORE_SNAP[name] = snap
@@ -3595,7 +3607,7 @@ def gc_store(jobs: list[dict], since: float, apply: bool, acts: list[str]) -> No
 
         try:
             with repo_ctx(name):
-                if not REPO.is_dir():
+                if not CTX.REPO.is_dir():
                     continue
                 _, doc = store_read()
         except LeaseStoreError as e:
@@ -3640,7 +3652,7 @@ def cmd_lease_store(argv: list[str]) -> None:
         done = {"reset": [], "kept": []}
         for name in profile_names():
             with repo_ctx(name):
-                if not REPO.is_dir():
+                if not CTX.REPO.is_dir():
                     continue
                 try:
                     store_read()
@@ -3666,7 +3678,7 @@ def cmd_lease_store(argv: list[str]) -> None:
         if argv == ["on"]:
             for name in profile_names():
                 with repo_ctx(name):
-                    if not REPO.is_dir():
+                    if not CTX.REPO.is_dir():
                         continue
                 store_change(lambda doc: doc, repo=name, what="the probe")
                 probed.append(name)
@@ -4105,14 +4117,14 @@ def cmd_init(argv: list[str]) -> None:
         die("init needs a feature request")
     # The job's repo: --repo, else the one `F --repo` chose, else NOUS. A
     # profile that does not load refuses the init (use_repo dies).
-    use_repo(repo or REPO_NAME)
-    if linear and not re.fullmatch(rf"{re.escape(LINEAR_TEAM)}-\d+", linear):
-        die(f"linear id must look like {LINEAR_TEAM}-123, got {linear!r}")
+    use_repo(repo or CTX.REPO_NAME)
+    if linear and not re.fullmatch(rf"{re.escape(CTX.LINEAR_TEAM)}-\d+", linear):
+        die(f"linear id must look like {CTX.LINEAR_TEAM}-123, got {linear!r}")
     if autonomous:
         # GOO-879: the autonomous loop never starts a job of a manual-only
         # profile, nor one for an issue in such a profile's Linear project.
-        if not autonomous_ok(REPO_NAME):
-            die(f"init --autonomous: {manual_only(REPO_NAME)}", 1)
+        if not autonomous_ok(CTX.REPO_NAME):
+            die(f"init --autonomous: {manual_only(CTX.REPO_NAME)}", 1)
         owner = manual_project_issues([linear]).get(linear) if linear else None
         if owner:
             die(f"init --autonomous: {linear} is in the Linear project of {manual_only(owner)}", 1)
@@ -4128,7 +4140,7 @@ def cmd_init(argv: list[str]) -> None:
     # for a new job replaces the one-job refusal.
     if parallel:
         print("factory: --parallel has no effect while parallel mode is on", file=sys.stderr)
-    git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
+    git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
     with par_lock():
         _init_job(request, slug, linear, parallel, slots)
 
@@ -4164,12 +4176,12 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         job, n = f"{base_id}-{n}", n + 1
 
     branch = f"factory/{job}"
-    worktree = WORKTREES / f"factory-{job}"
+    worktree = CTX.WORKTREES / f"factory-{job}"
     if on_slots is None:
-        git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
-    base_sha = git("rev-parse", BASE)
-    WORKTREES.mkdir(parents=True, exist_ok=True)
-    git("worktree", "add", "--quiet", "-b", branch, str(worktree), BASE)
+        git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
+    base_sha = git("rev-parse", CTX.BASE)
+    CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "--quiet", "-b", branch, str(worktree), CTX.BASE)
     # A new branch must not track origin/develop, or a bare `git push` would
     # target develop.
     git("branch", "--unset-upstream", branch, check=False)
@@ -4192,7 +4204,7 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             "branch": branch,
             "worktree": str(worktree),
             "folder": str(JOBS / job),
-            "base": BASE,
+            "base": CTX.BASE,
             "base_sha": base_sha,
             "port": allocate_port(job),
             "round": 0,
@@ -4204,8 +4216,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             "home": host(),
             "rev": 0,
         }
-        if REPO_NAME != DEFAULT_REPO:
-            data["repo"] = REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
+        if CTX.REPO_NAME != DEFAULT_REPO:
+            data["repo"] = CTX.REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
         take_lease(data, acquire=True)
         # Taken right before the first write: the order in which the two Macs
         # registered a job for one issue (see init_rival).
@@ -5157,7 +5169,7 @@ def _base_trees(names: list[str], base_sha: str) -> set[str]:
     if not ask:
         return out
     try:
-        res = subprocess.run(["git", "cat-file", "--batch-check"], cwd=REPO,
+        res = subprocess.run(["git", "cat-file", "--batch-check"], cwd=CTX.REPO,
                              input="".join(f"{base_sha}:{x}\n" for x in ask), capture_output=True,
                              text=True, errors="replace", timeout=PAR_GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
@@ -5258,7 +5270,7 @@ def files_exist(paths: list[str], base_sha: str) -> tuple[list[str], list[str], 
     names = sorted({x for _, s, pre in rows for x in (s, pre) if x})
     lines = [base_sha] + [f"{base_sha}:{x}" for x in names]
     try:
-        res = subprocess.run(["git", "cat-file", "--batch-check"], cwd=REPO, input="\n".join(lines) + "\n",
+        res = subprocess.run(["git", "cat-file", "--batch-check"], cwd=CTX.REPO, input="\n".join(lines) + "\n",
                              capture_output=True, text=True, errors="replace", timeout=PAR_GIT_TIMEOUT)
     except OSError as e:
         return paths, [], f"the paths could not be checked (git: {e.strerror})"
@@ -5393,7 +5405,7 @@ def _folder_files(p: str, wt: Path | str | None = None) -> list[str] | None:
     read, or it holds more than PAR_FOLDER_SCAN_MAX entries: then it may
     hold each such file.
     PAR_FOLDER_SKIP folders are not walked. Once per folder per command."""
-    roots = [str(r) for r in (wt, REPO) if r]
+    roots = [str(r) for r in (wt, CTX.REPO) if r]
     key = (p.lower(), tuple(roots))
     if key in _FOLDER_FILES:
         return _FOLDER_FILES[key]
@@ -5447,7 +5459,7 @@ def _in_class(p: str, pat: str, wt: Path | str | None = None) -> bool:
 
 
 def _is_ui(p: str) -> bool:
-    return UI_PATH is not None and any(UI_PATH.search(q) and not UI_EXCLUDE.search(q)
+    return CTX.UI_PATH is not None and any(CTX.UI_PATH.search(q) and not UI_EXCLUDE.search(q)
                                        for q in _par_probes(p))
 
 
@@ -5496,7 +5508,7 @@ def files_check(d: dict) -> dict:
     problems += [f"## Files list item {i} is not an entry: write each file as - `path`, and "
                  "prose without a list marker" for i, line in enumerate(items, 1)
                  if not FILES_ENTRY.match(line)]
-    base = d.get("base_sha") or BASE
+    base = d.get("base_sha") or CTX.BASE
     memo: dict = {}
 
     def trees(names: list[str]) -> set[str]:
@@ -5812,7 +5824,7 @@ def cmd_wake(job: str) -> None:
     mode, slots, _ = par_mode()
     d = load(job)
     _wake_check(d)
-    git_net_timed("fetch", "origin", BASE_BRANCH, "--quiet")
+    git_net_timed("fetch", "origin", CTX.BASE_BRANCH, "--quiet")
     import contextlib
     with (par_lock() if mode != "off" else contextlib.nullcontext()):
         if mode != "off":
@@ -5840,12 +5852,12 @@ def cmd_wake(job: str) -> None:
         timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
         ensure_worktree(d)
         wt = job_worktree(d)
-        ahead = git("rev-list", "--count", f"{BASE}..HEAD", cwd=wt, check=False)
+        ahead = git("rev-list", "--count", f"{CTX.BASE}..HEAD", cwd=wt, check=False)
         dirty = git("status", "--porcelain", cwd=wt, check=False)
         ff = ahead == "0" and not dirty
         old_base = d.get("base_sha")
         if ff:
-            git("merge", "--ff-only", "--quiet", BASE, cwd=wt)
+            git("merge", "--ff-only", "--quiet", CTX.BASE, cwd=wt)
             # Fix round m56 (Step 6 review 1, minor 1; spec 3.3, 4.6 step
             # 5): base_sha moves only with the fast-forward. A branch with
             # its own commit keeps its develop base, or its change would
@@ -5931,7 +5943,7 @@ def _claim(paths: list[str], source: str, stored: dict | None = None,
 def _git_ok(args: list[str]) -> str | None:
     """stdout of a read-only git call in REPO, or None when it failed."""
     try:
-        res = _git_run(args, REPO, errors="replace")
+        res = _git_run(args, CTX.REPO, errors="replace")
     except OSError:
         return None
     return res.stdout if res.returncode == 0 else None
@@ -5986,11 +5998,11 @@ def develop_base(tip: str, cwd: Path, branch: str | None = None, base_sha: str |
             return None
         rr = run("rev-parse", "--verify", "--quiet", f"{v}^{{commit}}")
         return rr.stdout.strip() if rr is not None and rr.returncode == 0 else None
-    r = run("merge-base", BASE, tip)
+    r = run("merge-base", CTX.BASE, tip)
     if r is None or r.returncode != 0:
         return None, "git merge-base failed"
     mb = r.stdout.strip()
-    dev = run("rev-parse", "--verify", "--quiet", f"{BASE}^{{commit}}")
+    dev = run("rev-parse", "--verify", "--quiet", f"{CTX.BASE}^{{commit}}")
     if dev is None or dev.returncode != 0:
         return mb, "git rev-list failed"
     dev_sha, newer = dev.stdout.strip(), []
@@ -6054,7 +6066,7 @@ def _branch_set(d: dict, cache: dict) -> list[str] | None:
         val = None
         tip = _git_ok(["rev-parse", "--verify", "--quiet", f"refs/heads/{br}^{{commit}}"])
         f = d.get("files") if isinstance(d.get("files"), dict) else {}
-        mb = develop_base(tip.strip(), REPO, br, d.get("base_sha"), f.get("actual_head"))[0] if tip else None
+        mb = develop_base(tip.strip(), CTX.REPO, br, d.get("base_sha"), f.get("actual_head"))[0] if tip else None
         out = _git_ok(["diff", "--name-only", "--no-renames", "-z", mb, tip.strip()]) if mb else None
         if out is not None:
             val = _dedupe([p for p in out.split("\0") if p])
@@ -6099,9 +6111,9 @@ def _pr_files(d: dict, cache: dict) -> list[str] | str | None:
         return None
     if cache.get("local_only"):
         return "unknown"
-    key = ("pr_files", REPO_NAME, str(n))   # PR numbers repeat across repos
+    key = ("pr_files", CTX.REPO_NAME, str(n))   # PR numbers repeat across repos
     if key not in cache:
-        res = _gh_read("pr", "view", str(n), "--repo", GH_REPO, "--json", "files", cache=cache)
+        res = _gh_read("pr", "view", str(n), "--repo", CTX.GH_REPO, "--json", "files", cache=cache)
         try:
             got = json.loads(res.stdout)["files"] if res is not None and res.returncode == 0 else None
             cache[key] = (_dedupe([f["path"] for f in got if isinstance(f.get("path"), str)])
@@ -6183,9 +6195,9 @@ def unmerged(d: dict, cache: dict | None = None) -> bool:
         return False
     if ph not in PARKED or not d.get("pr") or cache.get("local_only"):
         return True
-    key = ("pr_state", REPO_NAME, str(d["pr"]))   # PR numbers repeat across repos
+    key = ("pr_state", CTX.REPO_NAME, str(d["pr"]))   # PR numbers repeat across repos
     if key not in cache:
-        res = _gh_read("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state", cache=cache)
+        res = _gh_read("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "state", cache=cache)
         try:
             cache[key] = (json.loads(res.stdout).get("state")
                           if res is not None and res.returncode == 0 else None)
@@ -6278,7 +6290,7 @@ def relations(mine: dict, jobs: list[dict], gate: str, cache: dict | None = None
     cache = {} if cache is None else cache
     out = []
     # Jobs of another repo share no files with this one (repo profiles).
-    mine_repo = next((job_repo(j) for j in jobs if j.get("id") == mine.get("id")), REPO_NAME)
+    mine_repo = next((job_repo(j) for j in jobs if j.get("id") == mine.get("id")), CTX.REPO_NAME)
     for h in jobs:
         if h.get("id") == mine.get("id") or job_repo(h) != mine_repo:
             continue
@@ -7077,9 +7089,9 @@ def archive_decision(folder: Path, k: int) -> None:
 def ui_changed(files: list[str]) -> list[str]:
     """Rendered frontend source among the changed files (none for a repo
     whose profile has no `ui_path`: it gets no UI or UX lens)."""
-    if UI_PATH is None:
+    if CTX.UI_PATH is None:
         return []
-    return [f for f in files if UI_PATH.search(f) and not UI_EXCLUDE.search(f)]
+    return [f for f in files if CTX.UI_PATH.search(f) and not UI_EXCLUDE.search(f)]
 
 
 def lens_problems(lenses: list[str], files: list[str], rnd: str,
@@ -7572,7 +7584,7 @@ def growth(d: dict, current: str | None = None) -> dict:
     """How far the change grew since round 1, and how many of the latest
     recorded rounds only the cross-model lens asked for changes (`F growth`)."""
     wt = d.get("worktree")
-    cwd = Path(wt) if wt and Path(wt).is_dir() else REPO
+    cwd = Path(wt) if wt and Path(wt).is_dir() else CTX.REPO
     verdicts = d.get("verdicts") or {}
     first_row = next(iter((verdicts.get("1") or {}).values()), None) or {}
     first = added_lines(first_row.get("base") or "", first_row.get("head") or "", cwd)
@@ -8024,7 +8036,7 @@ def cmd_xreview(job: str, rnd: str) -> None:
     else:
         diff_source = f"run `git log --oneline {base}..HEAD` and `git diff {base}...HEAD`"
         base_check = f"check `git show {base}:<file>`"
-    prompt = XREVIEW_PROMPT.format(base=base, base_ref=d.get("base") or BASE, criteria=criteria,
+    prompt = XREVIEW_PROMPT.format(base=base, base_ref=d.get("base") or CTX.BASE, criteria=criteria,
                                    rebuttals=rebuttals, pr_note=pr_note, diff_source=diff_source,
                                    base_check=base_check)
     raw = out_dir / "xmodel-raw.json"
@@ -9113,7 +9125,7 @@ def verify_child_env(runner: str, envdir: Path, out: Path, tree: Path,
         env.update(VERIFY_PYTEST_ENV)
         env.update(PYTHONPATH=str(VERIFY_LIB), FACTORY_VERIFY_OUT=str(out),
                    FACTORY_VERIFY_TARGETS=os.pathsep.join(targets),
-                   FACTORY_VERIFY_TREE=str(tree), FACTORY_VERIFY_FOREIGN=str(WORKTREES),
+                   FACTORY_VERIFY_TREE=str(tree), FACTORY_VERIFY_FOREIGN=str(CTX.WORKTREES),
                    TIKTOKEN_CACHE_DIR=str(VERIFY_TIKTOKEN_CACHE),
                    PYTHONPYCACHEPREFIX=str(verify_private_dir(envdir) / "pycache"),
                    UPLOAD_DIR=str(envdir / "uploads"),
@@ -9526,7 +9538,7 @@ def shown_env(env: dict, envdir: Path, tree: Path) -> dict:
     the review file's Re-run block."""
     reps = [(str(verify_private_dir(envdir)), "<priv>"), (str(envdir), "<env>"), (str(tree), "<tree>"),
             (str(VERIFY_LIB), "<lib>"),
-            (str(VERIFY_TIKTOKEN_CACHE), "<tiktoken-cache>"), (str(WORKTREES), "<worktrees>"),
+            (str(VERIFY_TIKTOKEN_CACHE), "<tiktoken-cache>"), (str(CTX.WORKTREES), "<worktrees>"),
             (_real(HOME), "<home>"), (str(HOME), "<home>")]
     out = {}
     for k, v in sorted(env.items()):
@@ -9758,9 +9770,9 @@ _GIT_ATTR_SOURCE: list = []
 def git_common_dir() -> str | None:
     """The real path of the repo's common git folder (`<REPO>/.git`), from
     the repo itself, never from a worktree."""
-    key = str(REPO)
+    key = str(CTX.REPO)
     if key not in _GIT_COMMON:
-        out = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=REPO, check=False)
+        out = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=CTX.REPO, check=False)
         _GIT_COMMON[key] = _real(out) if out and os.path.isabs(out) else None
     return _GIT_COMMON[key]
 
@@ -9833,7 +9845,7 @@ def _git_filters_off(admin: str) -> list[str]:
     `.gitattributes` a run wrote can make git start one."""
     res = subprocess.run(["git", f"--git-dir={admin}", "config", "--name-only", "--get-regexp",
                           r"^filter\."], capture_output=True, text=True, errors="replace",
-                         env=_git_env(), cwd=str(REPO))
+                         env=_git_env(), cwd=str(CTX.REPO))
     out: list[str] = []
     for key in sorted(set(res.stdout.split())):
         drv = key[len("filter."):].rsplit(".", 1)[0]
@@ -10011,7 +10023,7 @@ def overlay_problems(folder: Path, shas: list[str]) -> list[str]:
             probs.append(f"{f}: not an allowed place for a reproduction file")
             continue
         for sha in shas:
-            if sha and subprocess.run(["git", "cat-file", "-e", f"{sha}:{f}"], cwd=REPO,
+            if sha and subprocess.run(["git", "cat-file", "-e", f"{sha}:{f}"], cwd=CTX.REPO,
                                       capture_output=True).returncode == 0:
                 probs.append(f"{f}: the path exists in the repo; use a new file")
                 break
@@ -11222,7 +11234,7 @@ def venv_has_extras(venv: Path) -> bool:
 
 
 def git_show(sha: str, path: str) -> str | None:
-    res = subprocess.run(["git", "show", f"{sha}:{path}"], cwd=REPO, capture_output=True,
+    res = subprocess.run(["git", "show", f"{sha}:{path}"], cwd=CTX.REPO, capture_output=True,
                          text=True, errors="replace")
     return res.stdout if res.returncode == 0 else None
 
@@ -11456,9 +11468,9 @@ def verify_worktree_add(path: Path, sha: str, timeout: float | None = None) -> b
     must end inside its call budget) the add runs in its own process group,
     which is killed at the timeout; a failed or killed add is removed and
     False comes back. Without it, a failure stops the helper as before."""
-    WORKTREES.mkdir(parents=True, exist_ok=True)
+    CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
     if timeout is None:
-        git("worktree", "add", "--quiet", "--detach", str(path), sha, cwd=REPO)
+        git("worktree", "add", "--quiet", "--detach", str(path), sha, cwd=CTX.REPO)
         return True
     if timeout < 1:
         verify_worktree_remove(path)   # as before: nothing was started
@@ -11479,7 +11491,7 @@ def verify_worktree_add(path: Path, sha: str, timeout: float | None = None) -> b
                     where="verify-add")
             return False               # the lock took the budget; nothing was started
         p = subprocess.Popen(["git", "worktree", "add", "--quiet", "--detach", str(path), sha],
-                             cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             cwd=CTX.REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         try:
             ok = p.wait(timeout=left) == 0
@@ -11511,10 +11523,10 @@ def verify_worktree_remove(path: str | Path | None) -> bool:
         return True
     try:
         if p.exists():
-            git("worktree", "remove", "--force", str(p), cwd=REPO, check=False)
+            git("worktree", "remove", "--force", str(p), cwd=CTX.REPO, check=False)
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
-        git("worktree", "prune", cwd=REPO, check=False)
+        git("worktree", "prune", cwd=CTX.REPO, check=False)
     except GitLockBusy:
         return False
     return True
@@ -11529,7 +11541,7 @@ VERIFY_ENVS = "envs"   # VERIFY_PRIV/envs/<token>/: a run's profile and pycache,
 
 
 def new_worktree_path(token: str) -> Path:
-    return WORKTREES / f"verify-{token}-{os.urandom(2).hex()}"
+    return CTX.WORKTREES / f"verify-{token}-{os.urandom(2).hex()}"
 
 
 def copy_overlay(src: Path, files: list[str], tree: Path) -> None:
@@ -11559,7 +11571,7 @@ def owner_answers(job: str) -> str:
 
 
 def change_files(base: str, head_sha: str) -> list[str]:
-    out = git("diff", "--name-only", f"{base}...{head_sha}", cwd=REPO, check=False)
+    out = git("diff", "--name-only", f"{base}...{head_sha}", cwd=CTX.REPO, check=False)
     return [f for f in out.splitlines() if f]
 
 
@@ -11576,7 +11588,7 @@ def write_change(folder: Path, base: str, head_sha: str) -> None:
         else:
             kept.append(f)
             lines.append(f)
-    diff = git("diff", f"{base}...{head_sha}", "--", *kept, cwd=REPO, check=False) if kept else ""
+    diff = git("diff", f"{base}...{head_sha}", "--", *kept, cwd=CTX.REPO, check=False) if kept else ""
     safe_write(folder, "change.diff", diff + ("\n" if diff else ""))
     safe_write(folder, "change-files.txt", "\n".join(lines) + ("\n" if lines else ""))
 
@@ -12415,7 +12427,7 @@ def verify_remove_env(job: str, key: str, keep_record: bool = True) -> None:
         shutil.rmtree(verify_private_dir(Path(rec["folder"])), ignore_errors=True)
     for p in (rec.get("confirm_env") or {}).values():
         if p:
-            if str(p).startswith(str(WORKTREES)):
+            if str(p).startswith(str(CTX.WORKTREES)):
                 verify_worktree_remove(p)
             else:
                 shutil.rmtree(p, ignore_errors=True)
@@ -12707,7 +12719,7 @@ def backtest_dir() -> Path:
 
 def resolve_commit(ref: str) -> str | None:
     """The full sha of a commit the repo has, or None."""
-    res = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=REPO,
+    res = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=CTX.REPO,
                          capture_output=True, text=True)
     out = res.stdout.strip()
     return out if res.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
@@ -12717,7 +12729,7 @@ def fetch_pr_head(pr) -> str | None:
     """`git fetch origin pull/<pr>/head` (a read; exit 5 when GitHub cannot
     be reached), into a ref of its own so no other fetch races it."""
     ref = f"refs/remotes/origin/factory-backtest/pr-{int(pr)}"
-    git("fetch", "--quiet", "--no-tags", "origin", f"+refs/pull/{int(pr)}/head:{ref}", cwd=REPO, net=True)
+    git("fetch", "--quiet", "--no-tags", "origin", f"+refs/pull/{int(pr)}/head:{ref}", cwd=CTX.REPO, net=True)
     return resolve_commit(ref)
 
 
@@ -13136,13 +13148,13 @@ def unless_over(**fields):
 def committed_tests(base: str, head_sha: str) -> list[str]:
     """Runnable tests the change adds or modifies (section 5, rule 1): a test
     file name, and the diff adds a line that starts a test."""
-    out = git("diff", "--name-only", "--diff-filter=AM", f"{base}...{head_sha}", cwd=REPO,
+    out = git("diff", "--name-only", "--diff-filter=AM", f"{base}...{head_sha}", cwd=CTX.REPO,
               check=False)
     found = []
     for f in [x for x in out.splitlines() if x]:
         if not VERIFY_COMMITTED_TEST.search(f):
             continue
-        diff = git("diff", f"{base}...{head_sha}", "--", f, cwd=REPO, check=False)
+        diff = git("diff", f"{base}...{head_sha}", "--", f, cwd=CTX.REPO, check=False)
         if any(l.startswith("+") and not l.startswith("+++") and VERIFY_TEST_START.match(l[1:])
                for l in diff.splitlines()):
             found.append(f)
@@ -13392,7 +13404,7 @@ def control_fits(wall: float, need: float) -> bool:
 
 def git_blob(sha: str, path: str) -> bytes | None:
     """The bytes of `path` at `sha` in the repo, or None when it is absent."""
-    res = subprocess.run(["git", "cat-file", "blob", f"{sha}:{path}"], cwd=REPO, capture_output=True)
+    res = subprocess.run(["git", "cat-file", "blob", f"{sha}:{path}"], cwd=CTX.REPO, capture_output=True)
     return res.stdout if res.returncode == 0 else None
 
 
@@ -13436,7 +13448,7 @@ def mutant_outcome(result: dict | None, flips: list[str]) -> str:
 def fix_only_paths(base: str, head_sha: str) -> list[str]:
     """The test-side paths the change touches (VERIFY_TEST_INFRA), renames
     split into a deletion and an addition, so both ends are set back."""
-    out = git("diff", "--name-only", "--no-renames", f"{base}...{head_sha}", cwd=REPO, check=False)
+    out = git("diff", "--name-only", "--no-renames", f"{base}...{head_sha}", cwd=CTX.REPO, check=False)
     return [f for f in out.splitlines() if f and VERIFY_TEST_INFRA.search(f)]
 
 
@@ -13447,7 +13459,7 @@ def verify_mutants(job: str, runner: str, base: str, head_sha: str) -> list[dict
     out, and so are files the runner cannot load: Python for pytest, the
     rest for the Node runners (build step 5)."""
     diff = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", f"{base}...{head_sha}",
-               cwd=REPO, check=False)
+               cwd=CTX.REPO, check=False)
     py = runner == "pytest"
     cands = [c for c in mutation_candidates(diff)
              if not VERIFY_TEST_INFRA.search(c["file"]) and not VERIFY_INSTRUCTION_FILES.search(c["file"])
@@ -14640,7 +14652,7 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
     wt = job_worktree(d)
     current = approved_head if approved_head is not None else head(d)
     fails = []
-    git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
+    git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
     base = git("rev-parse", d["base"], cwd=wt)
     if not content_only:
         if git("branch", "--show-current", cwd=wt) != d["branch"]:
@@ -14868,11 +14880,11 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     # A merge of develop (conflict rework) stages all of develop's changes:
     # the gates look only at what the merge result adds over the merged commit.
     merging = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt, check=False)
-    if merging and not merges_the_base(wt, merging, d.get("base") or BASE):
+    if merging and not merges_the_base(wt, merging, d.get("base") or CTX.BASE):
         # GOO-864: any MERGE_HEAD (a commit of the staged tree written there)
         # emptied the diff those gates look at; factory-related-tests uses
         # the same rule for its diff base.
-        refuse("COMMIT", [f"MERGE_HEAD {merging[:12]} is not a commit of {d.get('base') or BASE} "
+        refuse("COMMIT", [f"MERGE_HEAD {merging[:12]} is not a commit of {d.get('base') or CTX.BASE} "
                           "that HEAD lacks: only a merge of the job's base is committed here"])
     entries, paths, gone, seen, scratch = out.split("\0"), [], [], [], []
     i = 0
@@ -15276,7 +15288,7 @@ def cmd_push(job: str) -> None:
         destination = f"refs/heads/{branch}"
         res = _git_run(["push", "--no-follow-tags", "--recurse-submodules=no",
                         f"--force-with-lease={destination}:{remote or ''}",
-                        "origin", f"{current}:{destination}"], REPO)
+                        "origin", f"{current}:{destination}"], CTX.REPO)
         if res.returncode != 0:
             # GOO-884: GitHub refused the ref (the lease: someone moved the
             # branch; or a rule or hook): escalate, as for a moved branch
@@ -15346,10 +15358,10 @@ def same_gh_repo(name_with_owner) -> bool:
     if not isinstance(name_with_owner, str):
         return False
     owner, _, name = name_with_owner.casefold().partition("/")
-    want_owner, _, want_name = GH_REPO.casefold().partition("/")
-    if REPO_NAME == DEFAULT_REPO and f"{owner}/{name}" == GH_REPO_OLD.casefold():
+    want_owner, _, want_name = CTX.GH_REPO.casefold().partition("/")
+    if CTX.REPO_NAME == DEFAULT_REPO and f"{owner}/{name}" == GH_REPO_OLD.casefold():
         return True
-    return bool(name) and name == want_name and owner in (want_owner, GH_OWNER.casefold())
+    return bool(name) and name == want_name and owner in (want_owner, CTX.GH_OWNER.casefold())
 
 
 def pr_view_checked(d: dict, pr: str, fields: tuple[str, ...] = ()) -> dict:
@@ -15357,7 +15369,7 @@ def pr_view_checked(d: dict, pr: str, fields: tuple[str, ...] = ()) -> dict:
     anything is written to it: its head branch is the job branch, in this
     repository (not a fork's branch of the same name). Exit 5 when GitHub
     cannot be read, 1 when the PR is not the job's."""
-    res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json",
+    res = gh_pr("pr", "view", pr, "--repo", CTX.GH_REPO, "--json",
                 ",".join(("headRefName", "headRepository", *fields)))
     if res.returncode != 0:
         die(f"could not read PR #{pr} on GitHub ({' '.join((res.stderr or '').split())[-200:]}); "
@@ -15372,7 +15384,7 @@ def pr_view_checked(d: dict, pr: str, fields: tuple[str, ...] = ()) -> dict:
     repo = hr.get("nameWithOwner") if isinstance(hr, dict) else None
     if info.get("headRefName") != d.get("branch") or not same_gh_repo(repo):
         die(f"PR #{pr} is not job {d['id']}'s: its head is {repo or '?'}:{info.get('headRefName') or '?'}, "
-            f"not {GH_REPO}:{d.get('branch')}. Nothing was written; report it (the owner sets the "
+            f"not {CTX.GH_REPO}:{d.get('branch')}. Nothing was written; report it (the owner sets the "
             "job's `pr`).", 1)
     return info
 
@@ -15430,13 +15442,13 @@ def create_legacy_draft(d: dict, title: str) -> None:
     # Only a PR from the repository's own branch into develop: on a public
     # repo anyone can open a PR from a fork branch named factory/<job>.
     base = d["base"].split("/", 1)[-1]
-    found = gh_pr("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--base", base,
+    found = gh_pr("pr", "list", "--repo", CTX.GH_REPO, "--head", d["branch"], "--base", base,
                   "--state", "open", "--json", "number,url,title,headRepositoryOwner,baseRefName")
     if found.returncode != 0:
         die("gh pr list failed (GitHub unreachable?): " + found.stderr.strip()[-200:]
             + "; run again later", 5)
     prs = [p for p in json.loads(found.stdout or "[]")
-           if ((p.get("headRepositoryOwner") or {}).get("login") or "").casefold() == GH_OWNER.casefold()
+           if ((p.get("headRepositoryOwner") or {}).get("login") or "").casefold() == CTX.GH_OWNER.casefold()
            and p.get("baseRefName") == base]
     if prs:
         p = prs[0]
@@ -15448,7 +15460,7 @@ def create_legacy_draft(d: dict, title: str) -> None:
     bad += scan(title, "PR title") + secrets(title, "PR title") + ci_skip_problems(title, "PR title")
     if bad:
         refuse("PR", bad)
-    res = gh_pr("pr", "create", "--repo", GH_REPO, "--draft",
+    res = gh_pr("pr", "create", "--repo", CTX.GH_REPO, "--draft",
                 "--base", d["base"].split("/", 1)[-1], "--head", d["branch"],
                 "--title", title, "--body-file", "-", input=text)
     if res.returncode == GH_TIMED_OUT:
@@ -15465,7 +15477,7 @@ def create_legacy_draft(d: dict, title: str) -> None:
 
 
 def draft_candidates(d: dict) -> list:
-    found = gh_pr("pr", "list", "--repo", GH_REPO, "--head", d["branch"], "--state", "all",
+    found = gh_pr("pr", "list", "--repo", CTX.GH_REPO, "--head", d["branch"], "--state", "all",
                   "--limit", "100", "--json",
                   "number,url,title,headRepository,headRefName,headRefOid,baseRefName,state,isDraft,body",
                   timeout=30)
@@ -15517,7 +15529,7 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     if d.get("home") != host():
         die("reconcile draft publication on the job's home Mac", 1)
     take_lease(d)
-    target = {"repository": GH_REPO, "head_branch": d["branch"],
+    target = {"repository": CTX.GH_REPO, "head_branch": d["branch"],
               "head_sha": d.get("pushed_head"), "base": d["base"].split("/", 1)[-1]}
     if not target["head_sha"]:
         die("draft creation needs a recorded pushed head", 1)
@@ -15542,7 +15554,7 @@ def create_recoverable_draft(d: dict, title: str) -> None:
     marker = f"<!-- swe-factory-draft:{os.urandom(16).hex()} -->"
     d["draft_intent"] = {**target, "marker": marker}
     save(d)
-    res = gh_pr("pr", "create", "--repo", GH_REPO, "--draft", "--base", target["base"],
+    res = gh_pr("pr", "create", "--repo", CTX.GH_REPO, "--draft", "--base", target["base"],
                 "--head", d["branch"], "--title", title, "--body-file", "-",
                 input=f"{text.rstrip()}\n\n{marker}\n", timeout=60)
     if res.returncode:
@@ -15578,7 +15590,7 @@ def cmd_pr_edit(job: str, argv: list[str]) -> None:
     if bad:
         refuse("PR", bad)
     pr_view_checked(d, str(d["pr"]))
-    args = ["pr", "edit", str(d["pr"]), "--repo", GH_REPO,
+    args = ["pr", "edit", str(d["pr"]), "--repo", CTX.GH_REPO,
             "--body-file", "-"]
     if title:
         args += ["--title", title]
@@ -15597,10 +15609,10 @@ def cmd_pr_comment(target: str, path: str) -> None:
         pr = target.lstrip("#")
         # GOO-868: a bare number names a factory job's PR in this repo (NOUS,
         # or the one `F --repo <profile>` names), never just any PR.
-        d = next((j for j in all_jobs() if str(j.get("pr")) == pr and job_repo(j) == REPO_NAME),
+        d = next((j for j in all_jobs() if str(j.get("pr")) == pr and job_repo(j) == CTX.REPO_NAME),
                  None)
         if d is None:
-            die(f"no factory job of repo {REPO_NAME} has PR #{pr}: pr-comment writes only on "
+            die(f"no factory job of repo {CTX.REPO_NAME} has PR #{pr}: pr-comment writes only on "
                 "factory PRs (another repo's: F --repo <profile> pr-comment <pr> <file>)", 1)
     else:
         d = load(target)
@@ -15628,7 +15640,7 @@ def cmd_pr_comment(target: str, path: str) -> None:
         print(f"COMMENTED PR #{pr}: already on PR #{pr}, not posted again")
         return
     body = text + ("" if text.endswith("\n") else "\n") + f"\n{marker}\n"
-    res = gh_pr("pr", "comment", pr, "--repo", GH_REPO, "--body-file", "-", input=body)
+    res = gh_pr("pr", "comment", pr, "--repo", CTX.GH_REPO, "--body-file", "-", input=body)
     if res.returncode != 0:
         die("gh pr comment failed: " + res.stderr.strip()[-300:] + "; a rerun posts it at most once",
             5 if res.returncode == GH_TIMED_OUT else 1)
@@ -15667,7 +15679,7 @@ PHASES = ACTIVE + PARKED + DONE
 
 
 def pr_head(d: dict) -> str:
-    res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "headRefOid")
     if res.returncode != 0:
         die("gh pr view failed", 2)
     return json.loads(res.stdout)["headRefOid"]
@@ -16494,7 +16506,7 @@ def cmd_canary(job: str, force: bool) -> None:
         sys.exit(1)
     c = cands[int(hashlib.sha1(job.encode()).hexdigest(), 16) % len(cands)]
     token = hashlib.sha1(f"{job}{time.time()}".encode()).hexdigest()[:10]
-    path = WORKTREES / f"review-{token}"
+    path = CTX.WORKTREES / f"review-{token}"
     rdir = REVIEW_DIR / token
     git("worktree", "add", "--quiet", "--detach", str(path), head(d), cwd=wt)
     target = path / c["file"]
@@ -16892,7 +16904,7 @@ def _stats_git(*args: str, env: dict | None = None) -> subprocess.CompletedProce
     """One read-only git call of the pair truth in REPO, with
     PAR_STATS_GIT_TIMEOUT; None when it could not run."""
     try:
-        return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, errors="replace",
+        return subprocess.run(["git", *args], cwd=CTX.REPO, capture_output=True, text=True, errors="replace",
                               timeout=PAR_STATS_GIT_TIMEOUT, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -16910,9 +16922,9 @@ def par_pairs(jobs: list[dict]) -> dict:
     two jobs with a spec list first, newest first."""
     out = {"jobs": 0, "pairs": 0, "measured": 0, "conflicts": 0, "allowed": 0, "missed": 0,
            "missed_pairs": [], "skipped": {"develop": 0, "error": 0, "cap": 0}}
-    dev = _stats_git("rev-parse", "--verify", "--quiet", f"{BASE}^{{commit}}")
+    dev = _stats_git("rev-parse", "--verify", "--quiet", f"{CTX.BASE}^{{commit}}")
     if dev is None or dev.returncode != 0:
-        out["error"] = f"{BASE} is not on this Mac"
+        out["error"] = f"{CTX.BASE} is not on this Mac"
         return out
     dev_sha = dev.stdout.strip()
     heads = {}
@@ -17096,7 +17108,7 @@ def par_stats(jobs: list[dict]) -> dict:
     # Merge stage-final: the pair truth commits merge trees into .git
     # (merge-tree --write-tree, commit-tree), so --read-only skips it.
     # Pairs of the current repo only (`F --repo NAME stats`; default NOUS).
-    out["pairs"] = par_pairs([j for j in jobs if job_repo(j) == REPO_NAME]) if not READ_ONLY else {
+    out["pairs"] = par_pairs([j for j in jobs if job_repo(j) == CTX.REPO_NAME]) if not READ_ONLY else {
         "skipped": "read-only: the pair truth writes git objects (merge-tree, commit-tree)"}
     if mode == "on":
         out["invariant_now"] = invariant(jobs)   # spec 9.2: at every F stats in mode on
@@ -17274,7 +17286,7 @@ def venv_owner(name: str, ids: list[str]) -> str | None:
 
 def listed_worktrees() -> set[str]:
     """The paths `git worktree list` shows, resolved."""
-    out = git("worktree", "list", "--porcelain", cwd=REPO, check=False)
+    out = git("worktree", "list", "--porcelain", cwd=CTX.REPO, check=False)
     return {_real_under(l[len("worktree "):]) for l in out.splitlines() if l.startswith("worktree ")}
 
 
@@ -17395,9 +17407,9 @@ def gc_verify(by_id: dict, apply: bool) -> list[str]:
             else:
                 acts.append(f"kill the {'recorded' if dead else 'orphaned'} groups of "
                             f"{rec['job']} {rec['key']}")
-    if WORKTREES.is_dir():
+    if CTX.WORKTREES.is_dir():
         listed = listed_worktrees()
-        for wt in sorted(WORKTREES.iterdir()):
+        for wt in sorted(CTX.WORKTREES.iterdir()):
             if not VERIFY_WT_NAME.fullmatch(wt.name) or _real_under(wt) in live_paths:
                 continue
             if time.time() - wt.lstat().st_mtime > 86400:
@@ -17461,7 +17473,7 @@ def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
         acts.append(f"keep worktree {wt.name}: lock busy")
         return
     try:
-        res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=REPO,
+        res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=CTX.REPO,
                              capture_output=True, text=True)
     finally:
         _GIT_LOCK.release(took)
@@ -17471,7 +17483,7 @@ def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
 
 def _gc_throwaways(apply: bool, acts: list[str]) -> None:
     """Old canary and review worktrees of the current repo."""
-    for cw in [*WORKTREES.glob("canary-*"), *WORKTREES.glob("review-*")]:
+    for cw in [*CTX.WORKTREES.glob("canary-*"), *CTX.WORKTREES.glob("review-*")]:
         if time.time() - cw.stat().st_mtime > 86400:
             acts.append(f"remove canary worktree {cw.name}")
             if apply:
@@ -17487,7 +17499,7 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
     # Escalated and blocked jobs too: the owner may answer by merging or
     # closing the PR by hand.
     if d.get("pr") and d.get("phase") in ("pr-open", "pushed", "escalated", "blocked"):
-        res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "state")
+        res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "state")
         state = json.loads(res.stdout).get("state") if res.returncode == 0 else None
         new = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "")
         if new == "closed" and ci_refresh_pending(d):
@@ -17496,7 +17508,7 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
             # gc reopens it (--apply) and never closes the job, whatever
             # its age; a later close (by hand) is read as today.
             pr = str(d["pr"])
-            info, err = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json", "state,closedAt")
+            info, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "state,closedAt")
             if info is not None and info.get("state") != "CLOSED":
                 acts.append(f"{d['id']}: PR #{pr} is {info.get('state')} again -> kept")
                 return
@@ -17583,8 +17595,8 @@ def cmd_claimable(issues: list[str]) -> None:
     job of such a profile or one in such a profile's Linear project."""
     res: dict = {"cap_left": None, "free": [], "resume": {}, "elsewhere": {}, "held": {},
                  "taken": {}}
-    if not autonomous_ok(REPO_NAME):
-        res["taken"] = {iss: manual_only(REPO_NAME) for iss in issues}
+    if not autonomous_ok(CTX.REPO_NAME):
+        res["taken"] = {iss: manual_only(CTX.REPO_NAME) for iss in issues}
         print(json.dumps(with_next(res, "none")))
         return
     jobs = all_jobs()
@@ -17696,7 +17708,7 @@ def prs_naming(iss: str) -> list[int] | None:
     """PRs whose branch, title or body names the issue. GitHub splits a bare
     GOO-452 into GOO and 452, so search the quoted phrase and check each hit.
     None when gh fails."""
-    res = gh("pr", "list", "--repo", GH_REPO, "--state", "all", "--search", f'"{iss}"',
+    res = gh("pr", "list", "--repo", CTX.GH_REPO, "--state", "all", "--search", f'"{iss}"',
              "--json", "number,title,body,headRefName", "--limit", "50")
     if res.returncode != 0:
         return None
@@ -17912,7 +17924,7 @@ def ci_run_for_pr(run: dict, pr: str) -> bool:
     """Identify the PR whose merge result the configured workflow tested."""
     path, _, ref = str(run.get("path") or "").partition("@")
     pulls = run.get("pull_requests", [])
-    if path != CI_WORKFLOW or not isinstance(pulls, list):
+    if path != CTX.CI_WORKFLOW or not isinstance(pulls, list):
         return False
     if ref.startswith("refs/pull/"):
         if ref != f"refs/pull/{pr}/merge":
@@ -17923,7 +17935,7 @@ def ci_run_for_pr(run: dict, pr: str) -> bool:
         # A SHA can be in several PRs. A bare workflow path cannot distinguish them.
         return False
     return any(isinstance(p, dict) and str(p.get("number")) == pr
-               and isinstance(p.get("base"), dict) and p["base"].get("ref") == BASE_BRANCH
+               and isinstance(p.get("base"), dict) and p["base"].get("ref") == CTX.BASE_BRANCH
                for p in pulls)
 
 
@@ -17964,7 +17976,7 @@ def ci_freshness(pr: str, head: str) -> dict:
         if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
             out["why"] = "the PR head is not a commit sha"
             return out
-        data, err = ask("api", f"repos/{GH_REPO}/actions/runs?head_sha={head}&event=pull_request"
+        data, err = ask("api", f"repos/{CTX.GH_REPO}/actions/runs?head_sha={head}&event=pull_request"
                                "&per_page=50")
         if err:
             out["why"] = err
@@ -17974,13 +17986,13 @@ def ci_freshness(pr: str, head: str) -> dict:
                 and ci_run_for_pr(r, pr)
                 and r.get("conclusion") != "cancelled" and _iso_epoch(r.get("created_at")) is not None]
         if not runs:
-            out["why"] = f"no pull_request run of {CI_WORKFLOW} identifiable for PR #{pr} at head {head[:9]}"
+            out["why"] = f"no pull_request run of {CTX.CI_WORKFLOW} identifiable for PR #{pr} at head {head[:9]}"
             return out
         run = max(runs, key=lambda r: (_iso_epoch(r["created_at"]), _num(r.get("id"))))
         out.update(run_id=run.get("id"), run_created_at=run["created_at"], run_status=run.get("status"),
                    run_conclusion=run.get("conclusion"))
         since = dt.datetime.fromtimestamp(_iso_epoch(run["created_at"]) - CI_STALE_MARGIN, dt.timezone.utc)
-        commits, err = ask("api", f"repos/{GH_REPO}/commits?sha={BASE_BRANCH}&per_page=100&since="
+        commits, err = ask("api", f"repos/{CTX.GH_REPO}/commits?sha={CTX.BASE_BRANCH}&per_page=100&since="
                                   + since.strftime("%Y-%m-%dT%H:%M:%SZ"))
         if err or not isinstance(commits, list):
             out["why"] = err or "gh api commits: not a list"
@@ -18000,7 +18012,7 @@ def ci_freshness(pr: str, head: str) -> dict:
                 out["capped"] = True
                 counted.append(sha)
                 continue
-            c, err = ask("api", f"repos/{GH_REPO}/commits/{sha}")
+            c, err = ask("api", f"repos/{CTX.GH_REPO}/commits/{sha}")
             if err or not isinstance(c, dict):
                 out["why"] = err or "gh api commit: not an object"
                 return out
@@ -18061,7 +18073,7 @@ WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(
 
 def circleci_job(pr: str) -> dict:
     """Read shared approval state without refreshing local job caches."""
-    jobs = [job for job in STORE.list() if str(job.get("pr")) == pr and job_repo(job) == REPO_NAME]
+    jobs = [job for job in STORE.list() if str(job.get("pr")) == pr and job_repo(job) == CTX.REPO_NAME]
     if len(jobs) > 1:
         raise StoreError("more than one Factory job is attached to the PR")
     return jobs[0] if jobs else {}
@@ -18080,7 +18092,7 @@ def circleci_review_revision(job: dict, branch: str, head_sha: str, base_sha: st
 
 def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dict:
     """Report evidence separately from Factory review approvals."""
-    out = {"verdict": "unknown", "repository": GH_REPO, "pr": pr}
+    out = {"verdict": "unknown", "repository": CTX.GH_REPO, "pr": pr}
     deadline = CI_CLOCK() + CI_CHECK_BUDGET
 
     def remaining() -> float:
@@ -18090,7 +18102,7 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         return min(CI_GH_TIMEOUT, left)
 
     def github(path: str) -> dict:
-        value, error = _gh_json("api", f"repos/{GH_REPO}/{path}", timeout=remaining())
+        value, error = _gh_json("api", f"repos/{CTX.GH_REPO}/{path}", timeout=remaining())
         if error or not isinstance(value, dict):
             raise ValueError("GitHub did not confirm the requested PR evidence")
         return value
@@ -18120,9 +18132,9 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         pull = github(f"pulls/{pr}")
         src, target = pull["head"], pull["base"]
         head_sha, base_sha = src["sha"], target["sha"]
-        if (pull.get("state") != "open" or target["ref"] != BASE_BRANCH
-                or src["repo"]["full_name"].lower() != GH_REPO.lower()
-                or target["repo"]["full_name"].lower() != GH_REPO.lower()
+        if (pull.get("state") != "open" or target["ref"] != CTX.BASE_BRANCH
+                or src["repo"]["full_name"].lower() != CTX.GH_REPO.lower()
+                or target["repo"]["full_name"].lower() != CTX.GH_REPO.lower()
                 or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head_sha, base_sha))):
             raise ValueError("PR must be open from this repository into its configured base")
         out.update(head_sha=head_sha, base_sha=base_sha)
@@ -18147,8 +18159,8 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         job = next(row for row in matching if row["name"] == CIRCLECI_JOB)
         slug, number = job["project_slug"], job["job_number"]
         if not (type(number) is int and number > 0 and (
-                slug.lower() == f"gh/{GH_REPO.lower()}" or
-                slug.lower() == f"github/{GH_REPO.lower()}" or
+                slug.lower() == f"gh/{CTX.GH_REPO.lower()}" or
+                slug.lower() == f"github/{CTX.GH_REPO.lower()}" or
                 re.fullmatch(r"circleci/[a-f0-9-]{36}/[a-f0-9-]{36}", slug))):
             raise ValueError("the CircleCI job did not identify its project")
         artifacts = circle(f"{api}/project/{slug}/{number}/artifacts")
@@ -18158,9 +18170,9 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         artifact = circle(urls[0])
         artifact_base = artifact.get("base_sha")
         if (type(artifact.get("schema")) is not int or artifact["schema"] != 1
-                or artifact.get("repository", "").lower() != GH_REPO.lower()
+                or artifact.get("repository", "").lower() != CTX.GH_REPO.lower()
                 or artifact.get("workflow_id") != workflow or artifact.get("head_sha") != head_sha
-                or artifact.get("base_ref") != BASE_BRANCH or artifact.get("branch") != src["ref"]
+                or artifact.get("base_ref") != CTX.BASE_BRANCH or artifact.get("branch") != src["ref"]
                 or str(artifact.get("job_number")) != str(number)
                 or not isinstance(artifact_base, str) or not re.fullmatch(r"[0-9a-f]{40}", artifact_base)):
             raise ValueError("checkout evidence does not belong to this PR head and workflow")
@@ -18172,7 +18184,7 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         current = github(f"pulls/{pr}")
         if (current.get("state") != "open" or current["head"]["sha"] != head_sha
                 or current["head"]["ref"] != src["ref"] or current["base"]["sha"] != base_sha
-                or current["base"]["ref"] != BASE_BRANCH):
+                or current["base"]["ref"] != CTX.BASE_BRANCH):
             return {**out, "verdict": "stale", "why": "the PR target or head changed during the lookup"}
         rechecked = latest_run(head_sha)
         if any(rechecked.get(k) != latest.get(k) for k in ("id", "status", "conclusion", "details_url")):
@@ -18204,7 +18216,7 @@ def cmd_ci_report(pr: str, argv: list[str]) -> None:
         die("usage: ci-report <pr-number> [--record-timing]", 2)
     if argv and READ_ONLY:
         die("--record-timing needs permission to write the local metrics log", 2)
-    app_id = read_profile(REPO_NAME).get("circleci_checks_app_id")
+    app_id = read_profile(CTX.REPO_NAME).get("circleci_checks_app_id")
     if app_id is None:
         die("this repository profile has no CircleCI Checks App", 2)
     print(json.dumps(circleci_report(pr, app_id, record_timing=bool(argv)), indent=2))
@@ -18279,7 +18291,7 @@ def _ci_try_reopen(d: dict, pr: str, closed: bool = False) -> tuple[bool, str]:
     err = ""
     for i in range(CI_REOPEN_TRIES):
         try:
-            res = gh("pr", "reopen", pr, "--repo", GH_REPO, timeout=CI_GH_TIMEOUT)
+            res = gh("pr", "reopen", pr, "--repo", CTX.GH_REPO, timeout=CI_GH_TIMEOUT)
             if res.returncode == 0:
                 break
             err = " ".join((res.stderr or "").split())[-120:]
@@ -18287,7 +18299,7 @@ def _ci_try_reopen(d: dict, pr: str, closed: bool = False) -> tuple[bool, str]:
             err = type(e).__name__
         if i + 1 < CI_REOPEN_TRIES:
             time.sleep(CI_REOPEN_PAUSE)
-    info, e2 = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json", "state")
+    info, e2 = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "state")
     if info is None or info.get("state") != "OPEN":
         why = (err or e2 or f"the PR is {(info or {}).get('state')}")[:200]
         ci_log("refresh", job=d["id"], pr=pr, result="reopen-failed", why=why)
@@ -18392,11 +18404,11 @@ def cmd_ci_refresh(pr: str) -> None:
         die("usage: ci-refresh <pr-number>")
     jobs = all_jobs()
     # PR numbers repeat across repos: only the current repo's jobs (F --repo).
-    d = next((j for j in jobs if str(j.get("pr")) == pr and job_repo(j) == REPO_NAME), None)
+    d = next((j for j in jobs if str(j.get("pr")) == pr and job_repo(j) == CTX.REPO_NAME), None)
     if d is None:
         print(f"CI-REFRESH: REFUSED no factory job for PR #{pr}")
         sys.exit(1)
-    info, err = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json",
+    info, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO, "--json",
                          "state,headRefOid,headRefName,closedAt")
     if info is None:
         die(f"GitHub unreachable: {err}; run again later", 5)
@@ -18466,12 +18478,12 @@ def cmd_ci_refresh(pr: str) -> None:
         ci_log("refresh", job=d["id"], pr=pr, result="race", on=str(rivals[0].get("pr")))
         refuse(f"PR #{rivals[0].get('pr')} started a refresh at the same time; one refresh at a time")
     try:
-        gh("pr", "close", pr, "--repo", GH_REPO, timeout=CI_GH_TIMEOUT)
+        gh("pr", "close", pr, "--repo", CTX.GH_REPO, timeout=CI_GH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         pass
-    info, err = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json", "state")
+    info, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "state")
     if info is None:
-        info, err = _gh_json("pr", "view", pr, "--repo", GH_REPO, "--json", "state")   # once more
+        info, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "state")   # once more
     if info is None:
         # Closed or not, nobody knows: keep the state (gc's closedAt test and
         # the next call sort it out) and never reopen a PR that may be open.
@@ -18544,7 +18556,7 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     loop). The owner may waive either, for the current PR head only, with
     `set <job> screenshots=waived` or `pr_review=waived` at their terminal."""
     # PR numbers repeat across repos: only the current repo's jobs (F --repo).
-    job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == REPO_NAME),
+    job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME),
                None)
     if not job:
         print(f"EVIDENCE: NONE no factory job for PR #{pr}"); sys.exit(1)
@@ -18558,7 +18570,7 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     why = provisional_problem(job)
     if why:
         print(f"EVIDENCE: NONE {why}"); sys.exit(1)
-    res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json", "headRefOid,headRefName,files")
+    res = gh_pr("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "headRefOid,headRefName,files")
     if res.returncode != 0:
         next_is("retry_next_tick")
         die("gh pr view failed")
@@ -18673,11 +18685,11 @@ def cmd_merge_gate(action: str, argv: list[str]) -> None:
             next_is("continue")   # nothing stops the merge: go on (GOO-872)
             print(f"READY: #{pr} is not a draft; nothing to do (head={head_sha})")
             return
-        res = gh_pr("pr", "ready", pr, "--repo", GH_REPO)
+        res = gh_pr("pr", "ready", pr, "--repo", CTX.GH_REPO)
     else:
         if info.get("isDraft"):
             refuse(f"PR #{pr} is a draft: run F ready {pr} first")
-        res = gh_pr("pr", "merge", pr, "--repo", GH_REPO, "--squash",
+        res = gh_pr("pr", "merge", pr, "--repo", CTX.GH_REPO, "--squash",
                     "--match-head-commit", head_sha)
     if res.returncode == GH_TIMED_OUT:
         die(f"gh pr {action} #{pr} did not answer in time: read the PR's state (gh pr view) "
@@ -18763,7 +18775,7 @@ def cmd_checks(pr: str, argv: list[str]) -> None:
         die(CHECKS_USAGE)
     if not re.fullmatch(r"[1-9][0-9]*", pr):
         die(CHECKS_USAGE)
-    res = gh_pr("pr", "view", pr, "--repo", GH_REPO, "--json",
+    res = gh_pr("pr", "view", pr, "--repo", CTX.GH_REPO, "--json",
                 "state,headRefName,headRefOid,headRepository,statusCheckRollup")
     try:
         info = json.loads(res.stdout) if res.returncode == 0 else None
@@ -18777,7 +18789,7 @@ def cmd_checks(pr: str, argv: list[str]) -> None:
     if head_ref.startswith("factory/"):
         hr = info.get("headRepository")
         same = same_gh_repo(hr.get("nameWithOwner") if isinstance(hr, dict) else None)
-        job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == REPO_NAME
+        job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME
                     and d.get("branch") == head_ref and same), None)
     run = ((job or {}).get("ci_refresh") or {}).get("run")
     run = int(run) if isinstance(run, int) or (isinstance(run, str) and run.isdigit()) else None
@@ -18866,7 +18878,7 @@ def cmd_pr_review(job: str) -> None:
     if review is None or verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
         die("pr-review.md must start with `VERDICT: PASS|CHANGES` then `HEAD: <sha>`", 2)
     # GOO-876: with a timeout (gh_pr), so a stalled GitHub never holds the lease.
-    res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json", "headRefOid")
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "headRefOid")
     if res.returncode == GH_TIMED_OUT:
         die("gh pr view did not answer in time; nothing was recorded: run it again later", 5)
     if res.returncode != 0:
@@ -20237,7 +20249,7 @@ def cmd_answers(job: str) -> None:
     fallback = epoch(asked_s) is None
     found, pr_data = [], {}
     if d.get("pr"):
-        res = gh_pr("pr", "view", str(d["pr"]), "--repo", GH_REPO, "--json",
+        res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json",
                     "comments,createdAt" if fallback else "comments")
         if res.returncode != 0:
             die("gh pr view failed: " + res.stderr.strip()[-200:], 4)
@@ -20436,7 +20448,7 @@ def ensure_worktree(d: dict) -> None:
     top level is that folder) on the job branch, and it fast-forwards the
     same way: git run inside a plain folder acts on the primary checkout."""
     recorded = Path(d.get("worktree") or "/nonexistent")
-    wt = recorded if recorded.is_dir() else WORKTREES / f"factory-{d['id']}"
+    wt = recorded if recorded.is_dir() else CTX.WORKTREES / f"factory-{d['id']}"
     br = d["branch"]
     if wt.is_dir():  # recorded, or a rerun after a refusal finds it made already
         top = git("rev-parse", "--show-toplevel", cwd=wt, check=False)
@@ -20457,17 +20469,17 @@ def ensure_worktree(d: dict) -> None:
             return
     else:
         remote = remote_head(d)
-        WORKTREES.mkdir(parents=True, exist_ok=True)
+        CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
         if remote:
             git("fetch", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}", "--quiet",
                 net=True)
         else:
-            git("fetch", "origin", BASE_BRANCH, "--quiet", net=True)
+            git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
         local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{br}", check=False)
         # A worktree folder deleted by hand stays registered, and `worktree
         # add` then refuses its path and its branch. Pruned in the repo
         # (cwd REPO), never in a job folder.
-        git("worktree", "prune", cwd=REPO, check=False)
+        git("worktree", "prune", cwd=CTX.REPO, check=False)
         if local:
             git("worktree", "add", "--quiet", str(wt), br)
             if remote and local != remote and is_ancestor(local, remote, wt):
@@ -20513,7 +20525,7 @@ def cmd_adopt(job: str) -> None:
     if local and remote and local != remote:
         git("fetch", "origin", f"+refs/heads/{d['branch']}:refs/remotes/origin/{d['branch']}",
             "--quiet", net=True)
-        if not is_ancestor(local, remote, REPO):
+        if not is_ancestor(local, remote, CTX.REPO):
             die(f"this Mac's branch {d['branch']} holds commits that are not on GitHub "
                 f"({local[:9]}); settle it by hand before adopting", 1)
     old = d.get("home")
@@ -20628,8 +20640,8 @@ def verify_doctor() -> dict:
                    ("sandbox_check", "sandbox_check is not available: a run's left processes are not reaped")):
         if not tools[k]:
             problems.append(why)
-    wts = sorted(p.name for p in WORKTREES.iterdir()
-                 if VERIFY_WT_NAME.fullmatch(p.name)) if WORKTREES.is_dir() else []
+    wts = sorted(p.name for p in CTX.WORKTREES.iterdir()
+                 if VERIFY_WT_NAME.fullmatch(p.name)) if CTX.WORKTREES.is_dir() else []
     folders = sorted(p.name for p in VERIFY_DIR.iterdir()
                      if p.is_dir() and VERIFY_TOKEN_NAME.fullmatch(p.name)) if VERIFY_DIR.is_dir() else []
     # A killed verify-confirm leaves its env's private folder too (gc
@@ -21108,6 +21120,47 @@ def run() -> None:
         sys.exit(6)
     finally:
         store_release_pending()   # GOO-883: a take whose Linear save never landed
+
+
+# ------------------------------------------------------- the module class --
+class HelperModule(type(sys)):
+    """GOO-882: the class of this module object. The repo constants are
+    CTX's attributes, not module globals, so F.REPO, F.GH_REPO, ... (the
+    tests read and set them on the loaded helper; factory-bisect reads
+    them) go to CTX: one property per name in REPO_KEYS."""
+
+
+def this_module():
+    """This module's object: in sys.modules (run as a script, or imported),
+    else a local of a caller (a loader's exec_module(module): the tests and
+    factory-bisect load the helper so, unregistered), else a referrer of
+    this namespace."""
+    g = globals()
+    mod = sys.modules.get(g.get("__name__"))
+    if getattr(mod, "__dict__", None) is g:
+        return mod
+    f = sys._getframe(1)
+    while f is not None:
+        for v in list(f.f_locals.values()):
+            if isinstance(v, type(sys)) and v.__dict__ is g:
+                return v
+        f = f.f_back
+    import gc
+    for v in gc.get_referrers(g):
+        if isinstance(v, type(sys)) and v.__dict__ is g:
+            return v
+    raise RuntimeError("factory: the helper's module object is not reachable")
+
+
+def set_module_class() -> None:
+    for key in REPO_KEYS:
+        setattr(HelperModule, key, property(lambda self, key=key: getattr(CTX, key),
+                                            lambda self, value, key=key: setattr(CTX, key, value),
+                                            doc=f"CTX.{key}"))
+    this_module().__class__ = HelperModule
+
+
+set_module_class()
 
 
 if __name__ == "__main__":
