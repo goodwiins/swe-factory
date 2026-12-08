@@ -9,6 +9,7 @@ import stat
 import subprocess
 import threading
 import time
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -465,7 +466,7 @@ def test_the_badge_counts_failures_when_one_job_ran(factory: Factory, tmp_path: 
         assert "✗ 2 failing" in html
         assert "✗ not started" not in html
         assert "a: not started: The job was not started" in html
-        assert "b: step &quot;Run tests&quot;" in html
+        assert "b: step &quot;Run tests&quot;: exit code 1" in html
 
 
 def test_the_badge_tooltip_says_pending_unavailable_or_just_the_name(factory: Factory, tmp_path: Path) -> None:
@@ -538,6 +539,31 @@ def test_the_agent_brief_says_why_each_check_failed(factory: Factory) -> None:
         lines = [x for x in brief.splitlines() if x.startswith("  failing: ")]
         assert lines == [
             f"  failing: plugin / a — not started: {BILLING} {JOB_URL.format(11)}",
-            f"  failing: plugin / b — step \"Run tests\" {JOB_URL.format(12)}",
+            f"  failing: plugin / b — step \"Run tests\": exit code 1 {JOB_URL.format(12)}",
             f"  failing: plugin / c — details pending {JOB_URL.format(13)}",
         ]
+
+
+def test_a_cut_message_never_splits_a_surrogate_pair(factory: Factory, tmp_path: Path) -> None:
+    rollup = [_check_run("a", "FAILURE", JOB_URL.format(11))]
+    emoji = {"step": "Build", "messages": ["\U0001F600" * 400], "not_started": False}
+    for running in _serve(factory, rollup, {"11": emoji}):
+        page = _job_page(running, tmp_path)
+        page["text"].encode("utf-8")
+        shown = re.search(r'<div class="why-msg" title="[^"]*">([^<]*)</div>', page["html"])
+        assert shown is not None
+        assert len(shown.group(1)) <= 300
+        assert shown.group(1).endswith("\U0001F600…")
+        jobs = render("jobs", running.get("/api/jobs").json(), tmp_path)
+        jobs["html"].encode("utf-8")
+        title = re.search(r'class="ci [^"]*" title="([^"]*)"', jobs["html"])
+        assert title is not None
+        assert len(unescape(title.group(1)).split("\n")[-1]) <= 200
+        _brief(running.get(f"/api/jobs/{PR_OPEN}").json()).encode("utf-8")
+
+
+def test_a_failure_with_nothing_to_say_shows_the_dash(factory: Factory, tmp_path: Path) -> None:
+    rollup = [_check_run("a", "FAILURE", JOB_URL.format(11))]
+    empty = {"step": None, "messages": [], "not_started": False}
+    for running in _serve(factory, rollup, {"11": empty}):
+        assert ">a</a></td><td>-</td></tr>" in _job_page(running, tmp_path)["html"]

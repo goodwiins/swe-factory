@@ -184,9 +184,10 @@
     return x && x.state === "fail" && x.failure && typeof x.failure === "object" ? x.failure : null;
   }
 
+  // At most n characters, split by code point so an emoji is never broken.
   function cut(s, n) {
-    s = String(s);
-    return s.length > n ? s.slice(0, n - 1) + "…" : s;
+    const a = Array.from(String(s));
+    return a.length > n ? a.slice(0, n - 1).join("") + "…" : a.join("");
   }
 
   // The reason in a line of text, or null when there is none to give.
@@ -197,7 +198,7 @@
     if (f.error) return "details unavailable: " + f.error;
     const msg = (f.messages || [])[0];
     if (f.not_started) return "not started" + (msg ? ": " + msg : "");
-    if (f.step) return 'step "' + f.step + '"';
+    if (f.step) return 'step "' + f.step + '"' + (msg ? ": " + msg : "");
     return msg || null;
   }
 
@@ -208,6 +209,7 @@
     if (f.pending) return h("span", { class: "v-muted" }, "details pending");
     if (f.error) return h("span", { class: "v-muted" }, "details unavailable: " + f.error);
     const msg = (f.messages || [])[0];
+    if (!f.not_started && !f.step && !msg) return dash(null);
     const note = msg ? h("div", { class: "why-msg", title: msg }, cut(msg, 300)) : null;
     if (f.not_started) return h("div", null, h("span", { class: "badge v-inconclusive" }, "not started"), note);
     return h("div", null, f.step ? "step: " + f.step : null, note);
