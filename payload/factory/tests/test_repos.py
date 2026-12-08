@@ -494,7 +494,7 @@ def test_profile_prints_what_the_skills_read(fx, monkeypatch, capsys):
     profs = {p["name"]: p for p in json.loads(capsys.readouterr().out)}
     assert {k: profs["nous"][k] for k in ("gh_repo", "base", "path", "linear", "autonomous",
                                           "sync_host")} == {
-        "gh_repo": "Goodwiinz/NOUS-Research-Assistant", "base": "develop",
+        "gh_repo": "goodwiins/NOUS-Research-Assistant", "base": "develop",
         "path": "~/development/RAG_system", "linear": {"team": "GOO", "project": "NOUS"},
         "autonomous": True, "sync_host": "mini"}
     monkeypatch.setattr(F.sys, "argv", ["factory", "--read-only", "profile", "--repo", "swe-factory"])
