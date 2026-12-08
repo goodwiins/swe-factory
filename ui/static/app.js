@@ -580,13 +580,16 @@
     );
   }
 
-  // A card's title or id as a link to the job. A plain click that ends a
-  // text selection keeps the selection instead of opening the job.
+  // A card's title or id as a link to the job. A plain mouse click that
+  // ends a text selection inside this link keeps the selection instead of
+  // opening the job. Keyboard activation (detail 0) always opens it, and
+  // a selection elsewhere on the page does not count.
   function textLink(cls, id, text, title) {
     const a = h("a", { class: cls, href: "#/jobs/" + id, draggable: "false", title: title || null }, text);
     a.addEventListener("click", (e) => {
-      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      if (root.getSelection && String(root.getSelection())) e.preventDefault();
+      if (!e.detail || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const sel = root.getSelection ? root.getSelection() : null;
+      if (sel && !sel.isCollapsed && sel.containsNode && sel.containsNode(a, true)) e.preventDefault();
     });
     return a;
   }

@@ -1414,7 +1414,7 @@
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "72712022c9d8ff3d2c4875605df0907afcf08d067c025d9c0d7e61992ee1fe21",
+      "sha256": "26ec70dd7f4e3c5fa3cd75bc82561366499b4645fabfec0e562c566484a75fb9",
       "mode": 420
     },
     {
