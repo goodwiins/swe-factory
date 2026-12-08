@@ -14,6 +14,8 @@
   --warn: #a64b00;
   --warn-surface: #fff4e5;
   --code-surface: #f0f1f4;
+  --cyan: #0e7490;
+  --fill-hover: #eceef2;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -31,5 +33,7 @@
     --warn: #ffb066;
     --warn-surface: #33260f;
     --code-surface: #23262d;
+    --cyan: #5fd3e8;
+    --fill-hover: #262a31;
   }
 }
