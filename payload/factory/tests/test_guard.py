@@ -2548,6 +2548,26 @@ def test_old_helper_copy_by_a_relative_path(g, cmd, cwd):
     assert blocked(cmd, cwd), cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    "python3 - pr-comment 2352 n.md < ~/.claude/factory/bin/factory.pre-docs",
+    "python3 < ~/.claude/factory/bin/factory.pre-linear",
+    "/usr/bin/python3 -u - push j < $HOME/.claude/factory/tests/reference/factory.pre-ro",
+    "bash < ~/.claude/factory/bin/factory.pre-tests",
+    "env X=1 python3 - push j < ~/.claude/factory/bin/factory.pre-docs",
+])
+def test_old_helper_copy_fed_on_stdin(g, cmd):
+    """#58's stdin rule (finding 6) with finding 4: a shell or interpreter
+    that reads its program from a file on stdin runs that file, as
+    `python3 <copy>` does. Reading a copy on stdin stays allowed."""
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and "old copy of the factory helper" in why, (cmd, why)
+    for read in ("wc -l < ~/.claude/factory/bin/factory.pre-docs",
+                 "grep -c python3 < ~/.claude/factory/bin/factory.pre-docs",
+                 "python3 - < ~/.claude/factory/bin/factory",
+                 "python3 - < tools/check.py"):
+        assert not blocked(read), (read, G.verdict(read, "/repo"))
+
+
 def test_old_helper_copy_through_a_symlink(g, tmp_path):
     old = tmp_path / ".claude" / "factory" / "bin" / "factory.pre-docs"
     old.parent.mkdir(parents=True)

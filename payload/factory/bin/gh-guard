@@ -4246,6 +4246,9 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
     if src == "stdin" and stdin == "<<":
         return None
     if src == "stdin" and stdin == "<" and stdin_word is not None and OPAQUE not in stdin_word:
+        if old_helper(stdin_word, cur):  # GOO-872 (finding 4): as `python3 <copy>`
+            return deny(f"{stdin_word}: an old copy of the factory helper, run as a program "
+                        "from stdin", OLD_HELPER_HINT)
         return None  # a file (also `"$F"`): out of reach, like `bash x.sh`
     if src == "stdin" and stdin == "<<<" and stdin_word is not None \
             and not unreadable(stdin_word):
