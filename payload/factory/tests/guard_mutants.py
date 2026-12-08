@@ -241,6 +241,13 @@ def mutants() -> list[dict]:
          "            elif False:"),
     ]:
         add(mid, "deadline", [(old, new)], tests=("test_guard.py",))
+    # GOO-872 findings 6 to 14: the deny paths the guard review added
+    for mid, group, old, new in [
+        ("invisible-no-bidi", "owner-text",
+         '"\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164"',
+         '"\\u200b-\\u200f\\u2060-\\u2064\\u3164"'),
+    ]:
+        add(mid, group, [(old, new)], tests=("test_guard.py",))
     return ms
 
 

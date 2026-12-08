@@ -246,7 +246,12 @@ CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bj
                         r"mutation|graphql", re.I)
 GH_TOKEN = re.compile(r"\bgh\s+auth\s+token\b|\bGH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_ENTERPRISE_TOKEN\b")
 
-INVISIBLE = re.compile("[​-‏⁠-⁤﻿­]")
+# GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
+# and the other marks that show nothing; the same set in gh-guard,
+# linear-guard and the helper.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+                       "\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164"
+                       "\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
 
 PR_HINT = ("factory PR text goes only through the helper's privacy scan. Use "
            "~/.claude/factory/bin/factory pr-create / pr-edit / pr-comment.")
