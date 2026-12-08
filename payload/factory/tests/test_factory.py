@@ -1342,6 +1342,133 @@ def test_evidence_requires_screenshots_for_ui(jobs, monkeypatch, capsys):
     assert call(F.cmd_evidence, "7") == 1
 
 
+# ------------------------------------------- F merge / F ready (GOO-872) --
+
+class FakePRs:
+    """gh for one factory PR: `pr view` answers from `pr` (a list in
+    `heads` gives the head of each successive view), `pr merge` and `pr
+    ready` from `answer` (a CompletedProcess or an exception to raise)."""
+
+    def __init__(self, head: str, **pr):
+        self.pr = {"headRefOid": head, "headRefName": "factory/j", "files": [],
+                   "headRepository": {"nameWithOwner": F.GH_REPO}, "state": "OPEN",
+                   "isDraft": False, **pr}
+        self.heads: list = []
+        self.answer: dict = {}
+        self.calls: list = []
+
+    def __call__(self, *a, **k):
+        self.calls.append(list(a))
+        if a[:2] == ("pr", "view"):
+            if self.heads:
+                self.pr["headRefOid"] = self.heads.pop(0)
+            return subprocess.CompletedProcess(a, 0, json.dumps(self.pr), "")
+        got = self.answer.get(a[1], subprocess.CompletedProcess(a, 0, "", ""))
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+    def writes(self) -> list:
+        return [c for c in self.calls if c[:2] in (["pr", "merge"], ["pr", "ready"])]
+
+
+def approved_job(jobs, head: str, pr: int = 7) -> None:
+    """Job j, pr-open on PR `pr`, with an APPROVE and every review passed on
+    `head`: F evidence says OK while the PR's head is `head`."""
+    make_job(jobs, "j", phase="pr-open", pr=pr, round=1, lenses_round={"1": ["code", "security"]})
+    (jobs / "j" / "decision.md").write_text("APPROVE\n")
+    (jobs / "j" / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(
+            f"VERDICT: PASS\nHEAD: {head}\nBASE: {'b' * 40}\n")
+    F.save(F.load("j"))  # the home Mac publishes the verdicts and the decision
+    d = F.load("j")
+    d["pr_review"] = head
+    F.save(d)
+
+
+def test_merge_and_ready_refuse_without_evidence(jobs, monkeypatch, capsys):
+    h = "c" * 40
+    make_job(jobs, "j", phase="pr-open", pr=7, round=1, lenses_round={"1": ["code", "security"]})
+    gh = FakePRs(h)
+    monkeypatch.setattr(F, "gh", gh)
+    for action in ("merge", "ready"):
+        assert call(F.cmd_merge_gate, action, ["7"]) == 1
+        assert "EVIDENCE: NONE" in capsys.readouterr().out
+        assert call(F.cmd_merge_gate, action, ["8"]) == 1   # no factory job for #8
+        assert "EVIDENCE: NONE no factory job" in capsys.readouterr().out
+        for bad in ([], ["x7"], ["7", "--squash"], ["7", "--repo"]):
+            assert call(F.cmd_merge_gate, action, bad) == 2, bad
+    assert gh.writes() == []
+
+
+def test_merge_squashes_with_the_head_the_evidence_covers(jobs, monkeypatch, capsys):
+    h = "c" * 40
+    approved_job(jobs, h)
+    gh = FakePRs(h)
+    monkeypatch.setattr(F, "gh", gh)
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 0
+    assert gh.writes() == [["pr", "merge", "7", "--repo", F.GH_REPO, "--squash",
+                            "--match-head-commit", h]]
+    out = capsys.readouterr().out
+    assert "EVIDENCE: OK" in out and f"MERGED: #7 job=j head={h}" in out
+    # The dispatcher runs it the same way.
+    gh.calls.clear()
+    assert call(F.dispatch, ["merge", "7"]) == 0 and len(gh.writes()) == 1
+
+
+def test_merge_refuses_a_moved_head_a_draft_and_a_closed_pr(jobs, monkeypatch, capsys):
+    h, moved = "c" * 40, "d" * 40
+    approved_job(jobs, h)
+    gh = FakePRs(h)
+    monkeypatch.setattr(F, "gh", gh)
+    gh.pr["headRefOid"] = moved   # pushed after the review: no evidence
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 1
+    assert "does not PASS on PR head" in capsys.readouterr().out
+    gh.heads = [h, moved]          # pushed between the evidence read and the merge
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 1
+    assert f"MERGE: REFUSED PR #7's head is {moved[:9]}, not {h[:9]}" in capsys.readouterr().out
+    gh.pr.update(headRefOid=h, isDraft=True)
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 1
+    assert "is a draft: run F ready 7 first" in capsys.readouterr().out
+    gh.pr.update(isDraft=False, state="MERGED")
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 1
+    assert "MERGE: REFUSED PR #7 is MERGED" in capsys.readouterr().out
+    gh.pr.update(headRepository={"nameWithOwner": "someone/fork"}, state="OPEN")
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 1   # a fork's branch of the same name
+    assert gh.writes() == []
+
+
+def test_merge_reports_githubs_refusal_and_a_timeout(jobs, monkeypatch, capsys):
+    h = "c" * 40
+    approved_job(jobs, h)
+    gh = FakePRs(h)
+    monkeypatch.setattr(F, "gh", gh)
+    gh.answer["merge"] = subprocess.CompletedProcess(
+        [], 1, "", "GraphQL: Head branch was modified. Review and try the merge again.")
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 1
+    assert "MERGE: REFUSED GitHub said: GraphQL: Head branch was modified" in capsys.readouterr().out
+    gh.answer["merge"] = subprocess.TimeoutExpired(["gh"], 60)
+    assert call(F.cmd_merge_gate, "merge", ["7"]) == 5
+    assert "read the PR's state" in capsys.readouterr().err
+
+
+def test_ready_marks_only_a_draft_ready(jobs, monkeypatch, capsys):
+    h = "c" * 40
+    approved_job(jobs, h)
+    gh = FakePRs(h, isDraft=True)
+    monkeypatch.setattr(F, "gh", gh)
+    assert call(F.cmd_merge_gate, "ready", ["7"]) == 0
+    assert gh.writes() == [["pr", "ready", "7", "--repo", F.GH_REPO]]
+    assert f"READY: #7 job=j head={h}" in capsys.readouterr().out
+    gh.pr["isDraft"] = False
+    assert call(F.cmd_merge_gate, "ready", ["7"]) == 0
+    assert len(gh.writes()) == 1 and "not a draft; nothing to do" in capsys.readouterr().out
+    gh.pr["isDraft"] = True
+    gh.heads = [h, "d" * 40]
+    assert call(F.cmd_merge_gate, "ready", ["7"]) == 1 and len(gh.writes()) == 1
+
+
 def test_pr_review_records_pass_on_current_head_only(jobs, monkeypatch):
     h = "e" * 40
     make_job(jobs, "j", phase="pr-open", pr=9)

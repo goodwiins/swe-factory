@@ -359,6 +359,42 @@ def test_profile_command_prints_the_jobs_profile(fx, monkeypatch, capsys):
     assert "profile" in F.RO_COMMANDS
 
 
+def test_merge_and_ready_take_the_prs_profile(fx, monkeypatch, capsys):
+    """GOO-872 (finding 1): F merge / F ready work for a factory PR of any
+    profile: --repo NAME after the PR number or before the command."""
+    h = "c" * 40
+    put_job(fx, "swe-job", "swe-factory", phase="pr-open", pr=7, round=1,
+            lenses_round={"1": ["code", "security"]}, decision={"verdict": "APPROVE", "head": h},
+            verdicts={"1": {lens: {"verdict": "PASS", "head": h} for lens in ("code", "security")}},
+            pr_review=h)
+    calls, draft = [], {"v": False}
+
+    def gh(*a, **k):
+        calls.append(list(a))
+        if a[:2] == ("pr", "view"):
+            return subprocess.CompletedProcess(a, 0, json.dumps({
+                "headRefOid": h, "headRefName": "factory/swe-job", "files": [], "state": "OPEN",
+                "headRepository": {"nameWithOwner": "goodwiins/swe-factory"},
+                "isDraft": draft["v"]}), "")
+        return subprocess.CompletedProcess(a, 0, "", "")
+    monkeypatch.setattr(F, "gh", gh)
+    for argv in (["merge", "7", "--repo", "swe-factory"], ["--repo", "swe-factory", "merge", "7"],
+                 ["ready", "7", "--repo", "swe-factory"]):
+        F.use_repo("nous")
+        calls.clear()
+        draft["v"] = argv[0] == "ready"
+        monkeypatch.setattr(F.sys, "argv", ["factory", *argv])
+        assert call(F.main) == 0, capsys.readouterr()
+        want = (["pr", "ready", "7", "--repo", "goodwiins/swe-factory"] if argv[0] == "ready" else
+                ["pr", "merge", "7", "--repo", "goodwiins/swe-factory", "--squash",
+                 "--match-head-commit", h])
+        assert calls[-1] == want, argv
+    F.use_repo("nous")
+    capsys.readouterr()
+    assert call(F.dispatch, ["merge", "7"]) == 1   # NOUS has no job for #7
+    assert "EVIDENCE: NONE no factory job" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------- autonomous --
 # GOO-879: a profile with `"autonomous": false` is manual-only: the
 # autonomous loop never picks, starts, resumes or wakes its jobs.
