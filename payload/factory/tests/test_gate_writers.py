@@ -3,6 +3,9 @@ its own writer, as the PostToolUse hook noted it (lib/gate_integrity.py),
 once this Mac's writers mode is on. In shadow (the default) a record without
 its writer is reported and passes."""
 
+import hashlib
+
+import pytest
 from test_factory import F, call, evidence_job, jobs, make_job  # noqa: F401
 
 H = "c" * 40
@@ -165,3 +168,87 @@ def test_evidence_in_shadow_passes_and_reports(jobs, monkeypatch, capsys):
     assert call(F.cmd_evidence, "7") == 0
     out = capsys.readouterr()
     assert "EVIDENCE: OK" in out.out and "GOO-880 shadow" in out.err
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_push_checks_the_writer_of_the_decision_it_judged(jobs, monkeypatch):
+    # Review of #55, item 6: F push judged one read of decision.md and the
+    # writer check hashed the file again, so an APPROVE swapped in for that
+    # read and swapped back passed as the approver's.
+    mode(jobs, "on 2026-12-01")
+    push_job(jobs, monkeypatch, decision=f"ESCALATE\nKIND: DEFECT\nHEAD: {H}\n")
+    note_all(jobs)
+    judged = f"APPROVE\nHEAD: {H}\n"
+    probs = [p for p in F.approval_problems(F.load("j"), H, judged, sha(judged.encode()))
+             if "GOO-880" in p]
+    assert len(probs) == 1 and "decision.md is not the factory-approver's: the file changed " \
+        "after its noted write" in probs[0], probs
+
+
+def test_push_checks_the_writer_of_the_review_it_judged(jobs, monkeypatch):
+    # The same for a lens review: its header is read once, and its writer is
+    # checked on those bytes, not on a later read.
+    mode(jobs, "on 2026-12-01")
+    push_job(jobs, monkeypatch)
+    rev = jobs / "j" / "round-1" / "review-code.md"
+    noted = f"VERDICT: CHANGES\nHEAD: {H}\nBASE: {B}\n"
+    rev.write_text(noted)
+    note_all(jobs)
+    rev.write_text(f"VERDICT: PASS\nHEAD: {H}\nBASE: {B}\n")
+    real = F._review_header_lines
+
+    def read_then_swap_back(lines):
+        out = real(lines)
+        if out[0] == "VERDICT: PASS" and rev.read_text() != noted:
+            rev.write_text(noted)
+        return out
+
+    monkeypatch.setattr(F, "_review_header_lines", read_then_swap_back)
+    probs = writer_problems()
+    assert any("round-1/review-code.md is not the factory-reviewer-code's: the file changed"
+               in p for p in probs), probs
+
+
+TYPOS = ["on", "ON 2026-12-15", "on 2026-12-15 # from the 15th", "on 2026-13-45", "of"]
+
+
+@pytest.mark.parametrize("text", TYPOS)
+def test_a_mode_typo_checks_every_job_and_pins_none(jobs, monkeypatch, text):
+    # Review of #55, item 7: a typo read as "on 0000-00-00" and pinned every
+    # job, old ones included; fixing the file did not release them.
+    mode(jobs, text)
+    push_job(jobs, monkeypatch, created="2020-01-01T00:00:00")
+    probs = writer_problems()
+    assert len(probs) == 3 and all("writers.mode cannot be read" in p for p in probs), probs
+    F.save(F.load("j"))  # the home Mac projects
+    assert "writers_pin" not in F.STORE.docs["j"]
+    mode(jobs, "shadow")
+    assert writer_problems() == []
+
+
+def test_a_codex_job_is_told_why_it_cannot_push(jobs, monkeypatch):
+    # Review of #55, item 10: a Codex session writes no notes, so under `on`
+    # its jobs never push; the refusal says so.
+    mode(jobs, "on 2026-12-01")
+    push_job(jobs, monkeypatch)
+    F.STORE.docs["j"]["sessions"] = [{"session": "codex-019a", "host": "mini"}]
+    probs = writer_problems()
+    assert len(probs) == 3 and all("a Codex session writes no notes" in p for p in probs), probs
+
+
+@pytest.mark.parametrize("body", ['{"mac": "%s"}' % ("é" * 64), '{"a": ' * 5000 + "1" + "}" * 5000])
+def test_a_malformed_note_never_crashes_push_or_save(jobs, monkeypatch, capsys, body):
+    # Review of #55, item 5: a non-ASCII mac or a deeply nested note raised
+    # in F push and every save() of the job, in shadow mode too.
+    push_job(jobs, monkeypatch)
+    note_all(jobs)
+    F.gate_lib().binding_path("j", "decision.md", jobs.parent).write_text(body)
+    capsys.readouterr()
+    assert writer_problems() == []
+    assert "decision.md is not the factory-approver's" in capsys.readouterr().err
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["decision"]["writer"] is None
+    assert F.record_writer(F.load("j"), "decision.md")[0] is None

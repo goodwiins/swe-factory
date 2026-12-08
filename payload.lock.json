@@ -1042,7 +1042,7 @@
     {
       "src": "payload/factory/tests/test_gate_writers.py",
       "dst": ".claude/factory/tests/test_gate_writers.py",
-      "sha256": "899685e6af78652542b1561c85c61d73699557b25d1bfc2f84153baf8a152794",
+      "sha256": "0e0f00d3ff27ff358edf8d9d978bb33c8f83e70b1b7d4646c882bbc7d8a4e061",
       "mode": 420
     },
     {
