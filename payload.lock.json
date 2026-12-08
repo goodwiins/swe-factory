@@ -1042,7 +1042,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "15f9d553f2f220655257d261f08aae785e372b5b9b5e23d6e07dd5efd03e3cc3",
+      "sha256": "524441a3c2fbb25a122f9ec7e8ca89ff4a379263a1d7a0c64a571fcde687379a",
       "mode": 420
     },
     {
@@ -1084,7 +1084,7 @@
     {
       "src": "payload/factory/tests/test_next.py",
       "dst": ".claude/factory/tests/test_next.py",
-      "sha256": "df1e3806a2027cac782f686b7f2079e016a102299a1c7e89a483820562189cfd",
+      "sha256": "c40c4494e150f580da470f06fd3767c18b285b860a8e125dca6fd177353ce8df",
       "mode": 420
     },
     {
@@ -1096,13 +1096,13 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "2eb436f7a3b51fd3aabc58e69714623c3015fcc8d31b51dea874bfe3179a8a46",
+      "sha256": "5ecb78719d9371573a7f15d886376f763b89488ade0d77691a8852f864020d32",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "df00662244e01a241d1166d15872526051c1122e97233169b9732302aff1ddd9",
+      "sha256": "c314d58500407b63484b368cdb26403f001ced63ab762714cd449b55468775f3",
       "mode": 420
     },
     {
@@ -1126,7 +1126,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "860c2cab2aecd6a7ef95515ee94952b3ec84b36b857b238bb4e1085d5100abf1",
+      "sha256": "eadfba7e2461b00f9ece8d51cd14e9a8d776654cbaa4a35e2255bf2b3275acfc",
       "mode": 420
     },
     {
@@ -1180,7 +1180,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "ea2af55f8c8310dd4b8a1b677a841dd6bf9021670c1358a66b2f5f581b178f79",
+      "sha256": "632df0a502440b79e2c1359d6e6a9ce3d64d56b86a3049168702d8eae8bd1293",
       "mode": 420
     },
     {
