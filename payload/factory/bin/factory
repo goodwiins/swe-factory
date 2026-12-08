@@ -2495,7 +2495,8 @@ def project_local(d: dict) -> None:
                     text = _artifact_text(round_fd, f"review-{lens}.md")
                     if text is not None:
                         v, h, b = _review_header_lines(text.splitlines())
-                        row[lens] = {"verdict": v.removeprefix("VERDICT: "), "head": h, "base": b}
+                        row[lens] = {"verdict": v.removeprefix("VERDICT: "), "head": h, "base": b,
+                                     "writer": record_writer(d, f"round-{rnd}/review-{lens}.md")[0]}
             finally:
                 os.close(round_fd)
             if row:
@@ -2507,7 +2508,11 @@ def project_local(d: dict) -> None:
             lines = decision.splitlines() + ["", ""]
             m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip())
             d["decision"] = {"verdict": lines[0].strip(), "kind": m.group(1).upper() if m else None,
-                             "round": d.get("round"), "head": decision_head(lines)}
+                             "round": d.get("round"), "head": decision_head(lines),
+                             "writer": record_writer(d, "decision.md")[0]}
+        mode, since = writers_mode()
+        if mode == "on" and not d.get("writers_pin") and str(d.get("created") or "")[:10] >= since:
+            d["writers_pin"] = since  # GOO-880: a later mode change does not release the job
     finally:
         os.close(fd)
 
@@ -7272,6 +7277,7 @@ def cmd_xreview(job: str, rnd: str) -> None:
     verdict, text = render_xreview(data, head_sha, d["base_sha"], model, dropped, reviewer)
     (out_dir / "review-xmodel.md").write_text(text)
     if not canary:
+        bind_record(job, f"round-{rnd}/review-xmodel.md")
         dd = load(job)
         dd["model_xmodel"] = model
         save(dd)
@@ -14166,6 +14172,135 @@ def is_ancestor(a: str, b: str, wt: Path) -> bool:
                           capture_output=True, env=ro_call_env(wt)).returncode == 0
 
 
+# GOO-880: who wrote a gate record. The PostToolUse hook notes, signed, the
+# agent type that wrote decision.md or a review (lib/gate_integrity.py); the
+# helper notes its own (the cross-model review). A record counts as its
+# writer's while the note's signature holds, the file is unchanged since, and
+# the note's session drove the job. writers.mode is this Mac's: absent or
+# `shadow` reports a record without its writer (stderr and
+# logs/gate-writers.log) and lets it pass; `on <YYYY-MM-DD>` refuses it in
+# F push and F evidence for jobs created on or after that date, and pins the
+# job (writers_pin, set on its home Mac), so a later mode change does not
+# release it. The verify review is the helper's already (review_sha).
+APPROVER = "factory-approver"
+LENS_WRITERS = {"code": "factory-reviewer-code", "security": "factory-reviewer-security",
+                "ui": "factory-reviewer-ui", "ux": "factory-reviewer-ux", "xmodel": "helper"}
+_GATE_LIB: list = []
+
+
+def gate_lib():
+    """lib/gate_integrity.py beside this helper, loaded once; None when it
+    cannot be loaded (every record then has no writer)."""
+    if not _GATE_LIB:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:
+            mod = None
+        _GATE_LIB.append(mod)
+    return _GATE_LIB[0]
+
+
+def writers_mode() -> tuple[str, str]:
+    """("shadow", "") or ("on", since). A file that holds anything else is
+    on for every job: fail closed until the owner writes it again."""
+    try:
+        words = (JOBS.parent / "writers.mode").read_text().split()
+    except FileNotFoundError:
+        return "shadow", ""
+    except (OSError, ValueError):
+        words = ["?"]
+    if words == ["shadow"]:
+        return "shadow", ""
+    if len(words) == 2 and words[0] == "on" and valid_date(words[1]):
+        return "on", words[1]
+    return "on", "0000-00-00"
+
+
+def writers_enforced(d: dict) -> bool:
+    mode, since = writers_mode()
+    return bool(d.get("writers_pin")) or (mode == "on" and str(d.get("created") or "")[:10] >= since)
+
+
+def record_writer(d: dict, rel: str) -> tuple[str | None, str]:
+    """(the writer of the job's record `rel` as it is now, "") or (None, why
+    it has none)."""
+    lib = gate_lib()
+    if lib is None:
+        return None, "lib/gate_integrity.py cannot be loaded"
+    note, why = lib.binding(d["id"], rel, JOBS.parent)
+    if note is None:
+        return None, why
+    writer = note.get("writer")
+    sessions = {r.get("session") for r in d.get("sessions") or [] if isinstance(r, dict)}
+    if writer != "helper" and note.get("session") not in sessions:
+        return None, (f"its writer ({writer}) worked in session {str(note.get('session'))[:12]}, "
+                      "which never drove this job")
+    return writer, ""
+
+
+def bind_record(job: str, rel: str) -> None:
+    """Note the helper as the writer of a record it just wrote."""
+    lib = gate_lib()
+    if lib is None or not lib.bind(job, rel, "helper", JOBS.parent):
+        print(f"factory: could not note the helper as the writer of {rel}", file=sys.stderr)
+
+
+def writers_gate(d: dict, probs: list[str]) -> list[str]:
+    """The writer problems that refuse (the job needs its records from their
+    writers), else [] after reporting each one (shadow)."""
+    if not probs:
+        return []
+    if writers_enforced(d):
+        return [f"{p} (GOO-880: this job's gate records count only from their own writers)"
+                for p in probs]
+    log = JOBS.parent / "logs" / "gate-writers.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as fh:
+            for p in probs:
+                fh.write(f"{now()} {host()} {d.get('id')} {p}\n")
+    except OSError:
+        pass
+    for p in probs:
+        print(f"factory: GOO-880 shadow, not enforced: {p}", file=sys.stderr)
+    return []
+
+
+def writer_problems(d: dict, first: str, kind: str, lenses: list, rnd: str) -> list[str]:
+    """F push: a pushed decision (APPROVE, or ESCALATE / KIND: POLICY) from
+    the approver, each lens review from its own reviewer."""
+    want = [(f"round-{rnd}/review-{lens}.md", LENS_WRITERS[lens]) for lens in lenses
+            if lens in LENS_WRITERS]
+    if first == "APPROVE" or (first == "ESCALATE" and kind == "KIND: POLICY"):
+        want.insert(0, ("decision.md", APPROVER))
+    probs = []
+    for rel, role in want:
+        got, why = record_writer(d, rel)
+        if got != role:
+            probs.append(f"{rel} is not the {role}'s: {why or 'written by ' + str(got)}")
+    return writers_gate(d, probs)
+
+
+def writers_evidence_problem(job: dict, lenses: list, recorded: dict) -> str | None:
+    """F evidence: the same, from the writers the home Mac projected into the
+    shared state. A record projected by an older helper has none."""
+    probs = []
+    writer = (job.get("decision") or {}).get("writer")
+    if writer != APPROVER:
+        probs.append(f"the approval is not the {APPROVER}'s (its writer: {writer or 'none noted'})")
+    for lens in lenses:
+        writer = (recorded.get(lens) or {}).get("writer")
+        if lens in LENS_WRITERS and writer != LENS_WRITERS[lens]:
+            probs.append(f"the {lens} review is not the {LENS_WRITERS[lens]}'s "
+                         f"(its writer: {writer or 'none noted'})")
+    probs = writers_gate(job, probs)
+    return probs[0] if probs else None
+
+
 def approval_problems(d: dict, current: str | None = None, verdict: str | None = None) -> list[str]:
     """Why the branch may not be published yet. A push needs this round's
     approver decision (APPROVE, or ESCALATE / KIND: POLICY for a [needs
@@ -14224,7 +14359,7 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
             continue  # the recorded dissent at the cap (F cap), carried by the decision
         if v != "VERDICT: PASS" or h != current:
             probs.append(f"{lens} review is not PASS on head {current[:9]}")
-    return probs
+    return probs + writer_problems(d, first, kind, lenses, rnd)
 
 
 def cmd_push(job: str) -> None:
@@ -17601,6 +17736,10 @@ def cmd_evidence(pr: str) -> None:
         if v.get("verdict") != "PASS" or v.get("head") != head_sha:
             print(f"EVIDENCE: NONE {lens} review does not PASS on PR head {head_sha[:9]}")
             sys.exit(1)
+    why = writers_evidence_problem(job, lenses, recorded)
+    if why:
+        print(f"EVIDENCE: NONE {why}")
+        sys.exit(1)
     # The owner's waiver for this head stands over a review's CHANGES on it.
     waived = job.get("pr_review") == f"waived:{head_sha}"
     if job.get("pr_review_changes") == head_sha and not waived:
