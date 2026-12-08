@@ -226,7 +226,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "af3a97ca8c89f3571174ec96ad0c9643f4ba3ecbbfa9c9b79a255f686c9ea915",
+      "sha256": "e1ae2a0d465c2ed19f709dd7b050b73dcadc8e841635db5c1bf231017a4ae12a",
       "mode": 420
     },
     {
