@@ -966,7 +966,8 @@ def api_verdict(args: list[str], prs, branches=frozenset(), cur: str | None = No
     p = re.split(r"[?#]", p)[0].rstrip("/")
     # GOO-872 (finding 12): GitHub decodes %XX and a client may resolve dot
     # segments; the guard reads the endpoint as written, so neither passes.
-    if "%" in p or any(s in ("", ".", "..") for s in p.split("/")):
+    below = re.sub(r"(?i)^[a-z][a-z0-9+.-]*://[^/]*", "", p).lstrip("/")  # another host's URL
+    if "%" in p or any(s in ("", ".", "..") for s in below.split("/")):
         return deny(f"gh api write to {path}: percent-encoding, an empty or a dot segment in the "
                     "endpoint; write it plainly", GENERIC_HINT)
     named = re.sub(r"\{(?:owner|repo)\}|:(?:owner|repo)\b", "x", p)

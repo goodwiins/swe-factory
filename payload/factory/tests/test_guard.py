@@ -1452,6 +1452,8 @@ def test_api_percent_encoded_endpoint_denied(g, cmd):
 
 def test_api_plain_endpoints_still_pass(g):
     for cmd in ("gh api repos/o/r/contents/a%20b.md",                  # a read
+                "gh api -X POST 'https://uploads.github.com/repos/o/r/releases/1/assets?name=a.zip'"
+                " --input a.zip",
                 "gh api -X PUT repos/o/r/pulls/2316/merge",
                 "gh api -X POST repos/o/r/issues/2316/labels -f 'labels[]=bug'"):
         assert not blocked(cmd), G.verdict(cmd, "/repo")
