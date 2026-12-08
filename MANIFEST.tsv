@@ -32,6 +32,7 @@ source	repo_path	action	reason
 ~/.claude/factory/lib/helper/lease.py	factory/lib/helper/lease.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/parallel.py	factory/lib/helper/parallel.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/readonly.py	factory/lib/helper/readonly.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/helper/reviews.py	factory/lib/helper/reviews.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/store.py	factory/lib/helper/store.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/helper/verify.py	factory/lib/helper/verify.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
