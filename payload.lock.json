@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "e7b4d16a5adc4dc39b6f91fb45435c3a72ddfbaa3626007c680928f18412daac",
+      "sha256": "5aed263df936a48069de0183d380c96812d214cfde410333ee05312ba2d155ff",
       "mode": 493
     },
     {
@@ -946,7 +946,7 @@
     {
       "src": "payload/factory/tests/guard_mutants.py",
       "dst": ".claude/factory/tests/guard_mutants.py",
-      "sha256": "d82f70a4b5f6d7a64ec4d766891d9ec62228b05e13a28f2b9e73d251e511851d",
+      "sha256": "79e0f7e0a6b2a2e4b142549b1a69aa1322f9a1b25f7a10661040ee6d42d8a8a0",
       "mode": 420
     },
     {
@@ -1024,13 +1024,13 @@
     {
       "src": "payload/factory/tests/test_guard.py",
       "dst": ".claude/factory/tests/test_guard.py",
-      "sha256": "152062006aa4d3abc69e586d6cafc7308129c064c1a0e53629ab30a6121c9733",
+      "sha256": "caab168f189ba385f1ba7c5f9bab62d9fd295dd3886873a9e77afb2644a188c1",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "b7fa804accaac49750c2b41af1feebb042ed1e65cd9e1624a7b3f70e3bc84f9b",
+      "sha256": "3f1cea2808241f9c11e545269215e766869b76309616760f3ce8d6e70c564f71",
       "mode": 420
     },
     {

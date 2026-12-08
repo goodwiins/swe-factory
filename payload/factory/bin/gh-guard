@@ -74,6 +74,11 @@ through something the hook cannot read (a variable, a substitution, xargs, an
 unknown directory), it denies: name the PR literally.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
+GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
+deadline (DEADLINE, 8 s) and denies any call it has not decided by then; a
+command over MAX_COMMAND with such a shape is denied unread, and the patterns
+run in time linear in the call's length. Hook wiring turns a crash (any exit
+other than 0) into exit 2, a refusal.
 Runs under /usr/bin/python3 (3.9).
 """
 from __future__ import annotations
@@ -86,6 +91,7 @@ import os
 import pwd
 import re
 import shlex
+import signal
 import stat as _st
 import subprocess
 import sys
@@ -142,6 +148,7 @@ API_SENSITIVE = re.compile(r"/(?:pulls|issues|merges)(?:/|$)|/git/|/contents(?:/
                            r"|/commits/[^/]+/comments(?:/|$)|/comments/[^/]+"
                            r"|/statuses/|/check-runs(?:/|$)", re.I)  # odd case: deny below
 OPAQUE = "__SUBST__"
+SUBST_LEVELS = 32  # GOO-872: deeper `$(` nesting is denied (one pass per level)
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
@@ -191,13 +198,35 @@ RUNNERS = {"env": {"-u", "--unset", "-S", "--split-string", "-P", "-C", "--chdir
            "xargs": {"-I", "-n", "-L", "-P", "-d", "-E", "-s", "-J", "-R", "-S"},
            "rtk": set()}
 
-# Raw-text shapes, for a command the guard cannot parse or crashed on.
-RISKY = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|edit|review|close|reopen|merge)\b"
-                   r"|\bgh\b.*?\bapi\b.*?(?:\s-[XfF]|--method|--field|--raw-field|--input)"
-                   r"|\bgraphql\b|\bgit\b.*?\b(?:push|send-pack)\b|factory/bin/factory"
+# Raw-text shapes, for a command the guard cannot parse, crashed on or ran
+# out of time on (risky()). GOO-872: the old single pattern held
+# `gh .*? api .*? flag` and `git .*? push`, whose scans grow with the square
+# or cube of the call's length; these parts are linear, and risky() checks
+# the ordered words by position.
+RISKY = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|edit|review|close|reopen|merge|ready)\b"
+                   r"|\bgraphql\b|factory/bin/factory"
                    r"|api\.github\.com|api\.linear\.app|linear\.key"
                    r"|owner-chat|\.claude/projects/"
-                   r"|" + OWNER_ENV_RE.pattern, re.S)
+                   r"|" + OWNER_ENV_RE.pattern, re.I)
+RISKY_GH, RISKY_API = re.compile(r"(?i)\bgh\b"), re.compile(r"(?i)\bapi\b")
+RISKY_API_WRITE = re.compile(r"(?i)\s-[XfF]|--method|--field|--raw-field|--input")
+RISKY_GIT, RISKY_PUSH = re.compile(r"(?i)\bgit\b"), re.compile(r"(?i)\b(?:push|send-pack)\b")
+
+
+def risky(text: str) -> bool:
+    """Does raw text have the shape of a gh text write, a gh api write, a git
+    push, the helper, a GitHub or Linear API host, the key file, the chat
+    store or the session identity? Linear in the text's length: `gh` then
+    `api` then a write flag holds when the first `gh`, the first `api` after
+    it and a flag after that do."""
+    if RISKY.search(text):
+        return True
+    m = RISKY_GH.search(text)
+    a = m and RISKY_API.search(text, m.end())
+    if a and RISKY_API_WRITE.search(text, a.end()):
+        return True
+    m = RISKY_GIT.search(text)
+    return bool(m and RISKY_PUSH.search(text, m.end()))
 CODE_GH_TEXT = re.compile(r"\bgh\b.{0,80}?\b(?:pr|issue)\b.{0,40}?"
                           r"\b(?:comment|create|edit|review|close|reopen|merge)\b", re.S)
 CODE_GH_API = re.compile(r"\bgh\b.{0,80}?\bapi\b", re.S)
@@ -882,9 +911,20 @@ def gh_read_only(args: list[str]) -> bool:
 
 
 def text_shape(argv: list[str]) -> bool:
-    """Do the words look like a gh text write, whatever runs them?"""
+    """Do the words look like a gh text write, whatever runs them?
+    GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
+    read; the words after it hold those after any later one (linear time)."""
+    seen = set()
     for i, a in enumerate(argv):
+        if a not in ("pr", "issue", "api"):
+            continue
         nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a == "api" and not (i > 0 and (unreadable(argv[i - 1]) or "gh" in argv[i - 1])):
+            continue
+        key = (a, "" if a == "api" else nxt)
+        if key in seen:
+            continue
+        seen.add(key)
         rest = argv[i + 2:]
         if a == "pr" and (nxt in ("comment", "create") or
                           (nxt in ("edit", "review") and has_text_flag(rest)) or
@@ -1424,27 +1464,74 @@ CHAT_CLAUDE_WRAPPERS = {"script", "unbuffer", "expect", "tmux", "screen", "nohup
 # Bash call also holds an owner answer or names the factory helper: herdr's
 # agent prompt/send-keys/start and pane run/send-text/send-keys, tmux
 # send-keys (also `send`, paste-buffer), screen -X stuff, zellij write-chars.
-CHAT_INJECT = re.compile(
-    r"(?i)\bherdr\b[^;&|\n]*?\b(?:agent\s+(?:\S+\s+)*?(?:prompt|send-keys|start)|"
-    r"pane\s+(?:\S+\s+)*?(?:run|send-text|send-keys))\b|"
-    r"\btmux\b[^;&|\n]*?\b(?:send-keys|send|paste-buffer|pasteb)\b|"
-    r"\bscreen\b[^;&|\n]*?-X\s+(?:stuff|paste|exec)\b|"
-    r"\bzellij\b[^;&|\n]*?\b(?:write-chars|write|run)\b|"
-    # Fix round 4.1 (review 4.1): keystrokes through the GUI. osascript (also
-    # JXA, also a heredoc script) with keystroke, key code, iTerm's write
-    # text or Terminal's do script types into the owner's own terminal or
-    # app, or opens a new terminal window.
-    r"\bosascript\b[\s\S]*?(?:\bkeystroke\b|\bkey\s*code\b|\bwrite\s+text\b|"
-    r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\()")
-# Fix round 4.1: a GUI keystroke or new terminal window that names claude is
-# denied too (a claude typed into or opened in a terminal the owner uses).
-CHAT_GUI_INJECT = re.compile(r"(?i)\bosascript\b")
+# Each is matched by chat_inject(), in time linear in the call's length
+# (GOO-872: one regex with three nested lazy scans took seconds on a few KB
+# and passed the hook's timeout, which lets the call run). In one segment
+# (no ; & | or newline between): herdr, then `agent` and later in the call a
+# word prompt|send-keys|start, or `pane` and later run|send-text|send-keys;
+# tmux, then send-keys|send|paste-buffer|pasteb; screen, then
+# -X stuff|paste|exec; zellij, then write-chars|write|run.
+CHAT_SEGMENT = re.compile(r"[^;&|\n]+")
+CHAT_HEADS = {"herdr": re.compile(r"(?i)\bherdr\b"), "tmux": re.compile(r"(?i)\btmux\b"),
+              "screen": re.compile(r"(?i)\bscreen\b"), "zellij": re.compile(r"(?i)\bzellij\b")}
+CHAT_ANY_HEAD = re.compile(r"(?i)\b(?:herdr|tmux|screen|zellij)\b")
+CHAT_TAILS = {"tmux": re.compile(r"(?i)\b(?:send-keys|send|paste-buffer|pasteb)\b"),
+              "zellij": re.compile(r"(?i)\b(?:write-chars|write|run)\b")}
+CHAT_SCREEN_X, CHAT_SCREEN_KEY = re.compile(r"(?i)-X"), re.compile(r"(?i)\s+(?:stuff|paste|exec)\b")
+# herdr: the sub-word in the segment, its keyword anywhere after it (as the
+# old `agent\s+(?:\S+\s+)*?prompt` did).
+CHAT_HERDR = ((re.compile(r"(?i)\bagent\s"), re.compile(r"(?i)\s(?:prompt|send-keys|start)\b")),
+              (re.compile(r"(?i)\bpane\s"), re.compile(r"(?i)\s(?:run|send-text|send-keys)\b")))
+# Fix round 4.1 (review 4.1): keystrokes through the GUI. osascript (also
+# JXA, also a heredoc script) with keystroke, key code, iTerm's write
+# text or Terminal's do script, anywhere after it, types into the owner's own
+# terminal or app, or opens a new terminal window.
+CHAT_OSA = re.compile(r"(?i)\bosascript\b")
+CHAT_OSA_KEYS = re.compile(r"(?i)\bkeystroke\b|\bkey\s*code\b|\bwrite\s+text\b|"
+                           r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\(")
+
+
+def chat_inject(raw: str) -> set:
+    """The tools in the call that type text into another session or app
+    (herdr, tmux, screen, zellij, osascript); empty when none."""
+    found = set()
+    if CHAT_ANY_HEAD.search(raw):
+        last = []
+        for _, kw in CHAT_HERDR:  # the last keyword of each herdr form, once
+            pos = -1
+            for m in kw.finditer(raw):
+                pos = m.start()
+            last.append(pos)
+        for seg in CHAT_SEGMENT.finditer(raw):
+            start, end = seg.span()
+            for name, head in CHAT_HEADS.items():
+                h = name not in found and head.search(raw, start, end)
+                if not h:
+                    continue
+                if name == "herdr":  # `agent` may end the segment before a newline
+                    for (word, _), kw_at in zip(CHAT_HERDR, last):
+                        w = word.search(raw, h.end(), min(end + 1, len(raw)))
+                        if w and w.end() - 1 <= kw_at:
+                            found.add(name)
+                elif name == "screen":  # -X in the segment, the blanks after it may not be
+                    if any(CHAT_SCREEN_KEY.match(raw, x.end())
+                           for x in CHAT_SCREEN_X.finditer(raw, h.end(), end)):
+                        found.add(name)
+                elif CHAT_TAILS[name].search(raw, h.end(), end):
+                    found.add(name)
+    m = CHAT_OSA.search(raw)
+    if m and CHAT_OSA_KEYS.search(raw, m.end()):
+        found.add("osascript")
+    return found
 # Fix round 5 (review 4.3, minor): the desktop app's `claude://` deep link
 # (`claude://code/new?q=<prompt>`, also prompt=) and VS Code's
 # `vscode://anthropic.claude-code/...` open a Claude Code session with that
 # prompt in its composer: a claude launch, wherever it appears. Owner text
-# is looked for after URL-decoding.
-CHAT_DEEPLINK = re.compile(r"(?i)\bclaude:/|[a-z][a-z0-9+.-]*://anthropic\.claude")
+# is looked for after URL-decoding. GOO-872: the scheme is matched from the
+# start of its run of letters, digits and +.- only (from every letter of a
+# long word it took time quadratic in the word's length).
+CHAT_DEEPLINK = re.compile(r"(?i)\bclaude:/|(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*"
+                           r"://anthropic\.claude")
 # Fix round 4.1 (review 4.1 minor): a command substitution whose body names
 # claude stands for claude: `$(which claude)`, `$(type -p claude)`,
 # `$(whence -p claude)`, `$(command -v claude 2>/dev/null)`, backticks, and a
@@ -2251,13 +2338,12 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
     command: the call without its heredoc bodies; raw: the whole call;
     dotglob: an outer call may have turned dot globbing on (fix round 6.2)."""
     raw = command if raw is None else raw
-    inject = CHAT_INJECT.search(raw)
+    inject = chat_inject(raw)
     if inject and (CHAT_OWNER_PROMPT.search(raw) or HELPER.search(raw)):
         return deny("text typed into another session (herdr, tmux, screen, zellij, osascript "
                     "keystrokes) that holds an owner answer or the factory helper",
                     OWNER_CHAT_HINT)
-    if inject and CHAT_GUI_INJECT.search(inject.group(0)) and \
-            CHAT_CLAUDE_WORD.search(chat_resolve_claude(raw)):
+    if "osascript" in inject and CHAT_CLAUDE_WORD.search(chat_resolve_claude(raw)):
         return deny("osascript keystrokes or a new terminal window that names claude",
                     OWNER_CHAT_HINT)
     # Fix round 5 (review 4.3, minor): a deep link that opens a Claude session
@@ -2440,7 +2526,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     substitution, a heredoc a shell runs) inherits it (fix round 6.2)."""
     if depth > 4:
         return deny("a command nested too deeply for the guard to read",
-                    GENERIC_HINT) if RISKY.search(command) else None
+                    GENERIC_HINT) if risky(command) else None
     whole = command
     prs, branches = factory_targets()
     command, bodies = heredocs(command)
@@ -2462,19 +2548,26 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             return why
     command = command.replace("\\\n", "")  # line continuations join the words
     command = strip_comments(command)
-    while True:  # inner commands first, then hide them
-        m = SUBST.search(command)
-        if not m:
+    allowed: set = set()
+    for _ in range(SUBST_LEVELS + 1):  # inner commands first, then hide them
+        found = list(SUBST.finditer(command))
+        if not found:
             break
-        inner = next(g for g in m.groups() if g is not None)
-        why = verdict(inner, cwd, depth + 1, dotglob)
-        if why:
-            return why
-        command = command[:m.start()] + f" {OPAQUE} " + command[m.end():]
+        if _ == SUBST_LEVELS:  # GOO-872: each level is one pass over the call
+            return deny(f"substitutions nested more than {SUBST_LEVELS} deep", GENERIC_HINT)
+        for m in found:
+            inner = next(g for g in m.groups() if g is not None)
+            if inner in allowed:  # the same text was read and allowed
+                continue
+            why = verdict(inner, cwd, depth + 1, dotglob)
+            if why:
+                return why
+            allowed.add(inner)
+        command = SUBST.sub(f" {OPAQUE} ", command)
     try:
         segs = segments(command)
     except ValueError:
-        if RISKY.search(command):
+        if risky(command):
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
         return None
     cur: str | None = cwd or None
@@ -2498,6 +2591,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             continue
         names = [Path(a).name for a in argv]
         joined = " ".join(argv)
+        http_seen = False
         for k, a in enumerate(argv):
             n = names[k]
             if n in SHELLS:
@@ -2522,7 +2616,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                     if why:
                         return why
                 break
-            elif n in ("curl", "wget"):
+            elif n in ("curl", "wget") and not http_seen:
+                # GOO-872: the first curl/wget reads every word after it, a
+                # superset of what a later one reads; one scan per segment.
+                http_seen = True
                 why = http_verdict(argv, k, whole)
                 if why:
                     return why
@@ -2579,6 +2676,7 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
     GOO-872: this handler must not raise itself (an exception here ends the
     hook with exit 1, which lets the call run); when it cannot decide, it
     denies."""
+    why = "a command the guard could not check (internal error)"
     try:
         log(f"error: {e!r}")
         if not isinstance(raw, str):
@@ -2586,18 +2684,56 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
         # Fix round 6: the chat rules fail closed here too, on a loose
         # spelling (any case, quotes, backslashes and blanks dropped).
         loose = re.search(r"(?i)owner.{0,6}chat|projects", re.sub(r"[\s\"'\\]", "", raw))
-        risky = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
-                 else RISKY.search(raw) or loose)
-        return deny("a command the guard could not check (internal error)",
-                    GENERIC_HINT) if risky else None
+        hit = (re.search(r"(?i)owner-chat|projects|\.jsonl", raw) if file_tool
+               else risky(raw) or loose)
+        return deny(why, GENERIC_HINT) if hit else None
     except BaseException:
-        return deny("a command the guard could not check (internal error)", GENERIC_HINT)
+        return deny(why, GENERIC_HINT)
 
 
-def main() -> int:
+# GOO-872: one deadline for the whole hook. The hook's 10 s timeout lets the
+# call run, and a call can be made slow on purpose (a long command, slow gh
+# or path lookups). At DEADLINE an alarm stops the checks and the call is
+# denied: the guard could not decide. A command longer than MAX_COMMAND with
+# a risky shape (risky()) is denied without reading it.
+DEADLINE = 8.0
+MAX_COMMAND = 256 * 1024
+DEADLINE_HINT = ("split it into shorter calls and write PR numbers, branches and paths "
+                 "literally; factory PRs go through ~/.claude/factory/bin/factory.")
+
+
+class Deadline(BaseException):
+    """Raised by the alarm at DEADLINE. A BaseException, so no `except
+    Exception` inside a check can swallow it."""
+
+
+def _alarm(signum, frame):
+    raise Deadline(f"no verdict after {DEADLINE} s")
+
+
+def arm_deadline():
+    """Start the alarm. Returns the old handler, or None when no alarm can be
+    set (outside the main thread)."""
+    try:
+        old = signal.signal(signal.SIGALRM, _alarm)
+    except (ValueError, AttributeError):
+        return None
+    signal.setitimer(signal.ITIMER_REAL, DEADLINE)
+    return old
+
+
+def disarm_deadline(old) -> None:
+    if old is not None:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def check_input(seen: dict) -> Reason | None:
+    """The verdict on the hook's input. seen["raw"] and seen["file_tool"]
+    hold what an error or the deadline is judged on."""
     raw, file_tool = "", False
     try:
-        raw = sys.stdin.read()
+        raw = seen["raw"] = sys.stdin.read()
         data = json.loads(raw)
         if data.get("tool_name") in FILE_TOOLS:
             # Fix round 3: on an internal error a file edit is denied only
@@ -2606,6 +2742,7 @@ def main() -> int:
             ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
             p = ti.get("file_path") or ti.get("notebook_path")
             raw, file_tool = (p if isinstance(p, str) else json.dumps(ti)), True
+            seen.update(raw=raw, file_tool=True)
             why = file_verdict(data.get("tool_input") or {}, data.get("cwd") or "")
         else:
             ti = data.get("tool_input") or {}
@@ -2613,14 +2750,35 @@ def main() -> int:
             if not isinstance(cmd, str):
                 # GOO-872: a command that is not text reached re.sub in the
                 # error handler below and ended the hook with exit 1 (allow).
-                raw = json.dumps(cmd, default=str)
+                raw = seen["raw"] = json.dumps(cmd, default=str)
                 why = deny("a Bash call whose command is not text", GENERIC_HINT)
+            elif len(cmd) > MAX_COMMAND and risky(cmd):
+                seen["raw"] = cmd
+                why = deny(f"a command longer than {MAX_COMMAND // 1024} KB with a gh, git "
+                           "push, helper or owner-chat shape", GENERIC_HINT)
             else:
-                raw = cmd
+                raw = seen["raw"] = cmd
                 cwd = data.get("cwd") or ""
                 why = verdict(cmd, os.path.join(cwd, ti["workdir"]) if ti.get("workdir") else cwd)
     except Exception as e:  # deny only what could be a risky write
         why = error_verdict(e, raw, file_tool)
+    return why
+
+
+def main() -> int:
+    seen, old = {"raw": "", "file_tool": False}, None
+    try:
+        try:
+            old = arm_deadline()
+            why = check_input(seen)
+        finally:
+            disarm_deadline(old)
+    except Deadline as e:  # GOO-872: the checks did not finish
+        why = deny(f"a call the guard could not check within {DEADLINE:g} s", DEADLINE_HINT)
+        try:
+            log(f"deadline: {e!r} ({len(seen['raw'])} chars)")
+        except BaseException:
+            pass
     if why:
         hint = getattr(why, "hint", PR_HINT)
         print(json.dumps({"hookSpecificOutput": {

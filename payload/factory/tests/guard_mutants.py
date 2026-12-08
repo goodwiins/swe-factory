@@ -9,7 +9,8 @@ _plain_redirect, or a part of the shell -c option scan. Fix round 6.3 adds
 the reader checks (rg, sed, find, sort, uniq, a prefix assignment), the `$`
 and glob checks on words and `<` targets, the dot rule itself, the lookup
 budget, deadline and slow roots, and each nested site that carries the
-outer dot switch (from review 6.2's extra mutants). For each one the
+outer dot switch (from review 6.2's extra mutants). GOO-872 adds the
+hook's own deadline and the size limit of a risky command. For each one the
 stage tree is copied, the rule is changed in the copy's bin/gh-guard, and
 the copy's tests are run (test_owner_chat.py unless the mutant names
 others). A mutant whose tests all pass survives: no test pins that rule.
@@ -228,6 +229,18 @@ def mutants() -> list[dict]:
          'why = verdict(rcmd, "", depth + 1)'),
     ]:
         add(mid, "inherit", [(old, new)], tests=("test_owner_chat.py", "test_guard.py"))
+    # GOO-872 finding 3: the one deadline for the whole hook, and the size
+    # limit for a risky-shaped command
+    for mid, old, new in [
+        ("hook-deadline-off", "    signal.setitimer(signal.ITIMER_REAL, DEADLINE)\n    return old",
+         "    return old"),
+        ("hook-deadline-allows",
+         '        why = deny(f"a call the guard could not check within {DEADLINE:g} s", DEADLINE_HINT)',
+         "        why = None"),
+        ("max-command-off", "            elif len(cmd) > MAX_COMMAND and risky(cmd):",
+         "            elif False:"),
+    ]:
+        add(mid, "deadline", [(old, new)], tests=("test_guard.py",))
     return ms
 
 
