@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "1a9f3f5b1dcfe63de46441cbbfcfd75d709aad4b8c64936c5976091c85ec3225",
+      "sha256": "4e1efba8a15690e0e9b9586821ad2efff00ab7a803e37f3ac873ab2b3df3b9b1",
       "mode": 420
     },
     {
@@ -1354,7 +1354,7 @@
     {
       "src": "payload/skills/swe-factory/SKILL.md",
       "dst": ".claude/skills/swe-factory/SKILL.md",
-      "sha256": "624a1b39f0c2aa90e14c5ffb154bd045cfd7202be5bbccadda45babe48171640",
+      "sha256": "be66fcbe4b3dd5f4685b428ca00396ae6d51c782ce672fc3d1dad836f65ff3d0",
       "mode": 420
     },
     {

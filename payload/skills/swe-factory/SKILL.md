@@ -240,7 +240,11 @@ State the job back in one line before starting:
 
 ## Steps
 
-Run every `F` call as its own Bash call. Read its output; don't guess fields.
+Run every `F` call as its own Bash call. A helper call may not write files
+(`>`, `tee`, `cat >`, `mkdir`), pipe into an interpreter or editor
+(`python3`, `node`, `sed`, `awk`) or set shell variables; piping into `jq`,
+`grep`, `head` or `tail`, and `2>&1`, are fine (GOO-880). Read its output;
+don't guess fields.
 
 ### 1. Create the job
 
@@ -908,9 +912,12 @@ or head, or a finding count greater than at the first authorized repair.
    Linear issue, upload each sheet, one at a time:
    1. Linear `prepare_file_upload` with filename `<id>-<sheet file name>`,
       contentType `image/png` and the sheet's size.
-   2. Write the tool's JSON result to `<folder>/upload.json` and at once run
-      `F put-upload <sheet path> <folder>/upload.json` (the signed URL lives
-      60 seconds).
+   2. At once run `F put-upload <sheet path> '<the tool's JSON result>'`,
+      the JSON inline (the signed URL lives 60 seconds). Or write it to
+      `<folder>/upload.json` with the Write tool, then run
+      `F put-upload <sheet path> <folder>/upload.json` in a Bash call of its
+      own: a call that writes the file and runs the helper is refused
+      (GOO-880), and the retry can outlast the URL.
 
    These are required Linear writes (Ground rules). Only when every sheet
    has a confirmed `prepare_file_upload` result and `F put-upload` exit 0,

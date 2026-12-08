@@ -82,8 +82,10 @@ INSTALLED_MAY_BE_MISSING = ("factory/lib/gate_integrity.py",)
 MAX_BYTES = 8 << 20
 # The sibling releases looked at in the plugin cache, at most.
 MAX_SIBLINGS = 32
-# guard() decides within this; GOO-872's own deadline (8 s) starts after it,
-# inside the guard's main(), and the hook's timeout is 10 s.
+# guard() decides within this, under its own timer, which it clears before
+# the guard's main() runs. main() keeps its own limits after it
+# (LOOKUP_BUDGET, 7 s of gh lookups; LOOKUP_SECONDS, 3 s; 5 s git timeouts);
+# the hook's timeout is 10 s.
 DEADLINE = 1.0
 SHA = re.compile(r"[0-9a-f]{64}")
 # A Bash call that may run the helper or a gate script: a script in the
@@ -555,6 +557,15 @@ def segments(command: str, depth: int = 0) -> list[Seg]:
                     break
         elif base == "eval":
             out.extend(segments(" ".join(g.words[k + 1:]), depth + 1))
+        elif base == "env":  # env -S '<command line>' (command_at stops at env)
+            for j in range(k + 1, len(g.words)):
+                a = g.words[j]
+                if ENV_SPLIT.match(a):
+                    rest = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a[a.index("S") + 1:] \
+                        if not a.startswith("--") else ""
+                    body = rest or (g.words[j + 1] if j + 1 < len(g.words) else "")
+                    out.extend(segments(" ".join([body, *g.words[j + 2 - bool(rest):]]), depth + 1))
+                    break
     return out
 
 
@@ -562,6 +573,18 @@ ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
             "time"}
 DATA_HEADS = {"for", "case", "select", "in", "esac"}  # the rest of the segment is data
+# The options of a wrapper that take the next word as their value.
+WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir", "-P"},
+                  "timeout": {"-s", "--signal", "-k", "--kill-after"},
+                  "gtimeout": {"-s", "--signal", "-k", "--kill-after"},
+                  "xargs": {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"},
+                  "nice": {"-n"}, "caffeinate": {"-t", "-w"}, "stdbuf": {"-i", "-o", "-e"},
+                  "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"}}
+# env options whose value is a command line of its own.
+ENV_SPLIT = re.compile(r"-[a-zA-Z0-9]*S|--split-string(?:=|$)")
+# The variables a helper call may set besides F (FACTORY_BUDGET_LIMITS and
+# FACTORY_HOST: the owner's pacing knobs in `factory --help`).
+HELPER_VARS = re.compile(r"(?:F|FACTORY_BUDGET_LIMITS|FACTORY_HOST)=")
 WRAPPERS = {"env", "command", "builtin", "nohup", "time", "nice", "exec", "sudo", "caffeinate",
             "timeout", "gtimeout", "xargs", "stdbuf", "arch"}
 # Commands that only read, print or filter (no writes or programs run with
@@ -587,8 +610,10 @@ GIT_VALUE_OPTS = {"-C", "--git-dir", "--work-tree", "--namespace"}
 
 
 def command_at(words: list[str]) -> tuple[int, list[str]]:
-    """(index of the command word, the NAME=value words before it). The index
-    is len(words) when there is none (only assignments, or a for/case head)."""
+    """(index of the command word, the NAME=value words before it, env's
+    included). The index is len(words) when there is none (only
+    assignments, or a for/case head), and env's own when it runs a command
+    line it holds (env -S)."""
     k, assigns = 0, []
     while k < len(words):
         w = words[k]
@@ -600,11 +625,25 @@ def command_at(words: list[str]) -> tuple[int, list[str]]:
             assigns.append(w)
             k += 1
         elif os.path.basename(w) in WRAPPERS:
-            base = os.path.basename(w)
+            base, at = os.path.basename(w), k
+            values = WRAPPER_VALUES.get(base, set())
             k += 1
-            while k < len(words) and (words[k].startswith("-") or (base == "env" and ASSIGN.match(words[k]))
-                                      or re.fullmatch(r"[0-9.]+[smhd]?", words[k])):
-                k += 1
+            while k < len(words):
+                a = words[k]
+                if base == "env" and ENV_SPLIT.match(a):
+                    return at, assigns
+                if a == "--":
+                    k += 1
+                    break
+                if a in values:
+                    k += 2
+                elif a.startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", a):
+                    k += 1
+                elif base == "env" and ASSIGN.match(a):
+                    assigns.append(a)
+                    k += 1
+                else:
+                    break
         else:
             return k, assigns
     return k, assigns
@@ -641,16 +680,28 @@ def _reader(words: list[str], k: int) -> bool:
     return True
 
 
+def _holds_line(words: list[str], k: int) -> bool:
+    """env -S '<command line>': segments() reads that line as segments of
+    their own, which the rules judge; env itself only runs it."""
+    return k < len(words) and os.path.basename(words[k]) == "env"
+
+
+def _sets_f(words: list[str], k: int) -> bool:
+    """`export F=<path>`, `export F` or `unset F`: the same as `F=<path>`."""
+    return (k < len(words) and os.path.basename(words[k]) in ("export", "unset")
+            and all(re.fullmatch(r"F(?:=.*)?", a, re.S) for a in words[k + 1:]))
+
+
 def _beside_gate(words: list[str], k: int) -> bool:
     """May this command run in the same call as the helper? Readers, the
     helper itself, F=..., and git and gh reads."""
     if k >= len(words):
         return True
-    if runs_gate(words, k) or _reader(words, k):
+    if runs_gate(words, k) or _reader(words, k) or _holds_line(words, k):
         return True
     base, args = os.path.basename(words[k]), words[k + 1:]
     if base in ("export", "unset"):
-        return all(re.fullmatch(r"F(?:=.*)?", a, re.S) for a in args)
+        return _sets_f(words, k)
     if base == "set":
         return all(re.fullmatch(r"[+-][a-zA-Z]+|pipefail|errexit|nounset|xtrace", a) for a in args)
     if base == "git":
@@ -751,7 +802,7 @@ def one_call_reason(segs: list[Seg], gates: bool = True) -> str | None:
     for g in segs:
         k, assigns = command_at(g.words)
         run = runs_gate(g.words, k)
-        words = g.words[k + 1:] if run else g.words
+        words = g.words[k + 1:] if run else [] if _holds_line(g.words, k) else g.words
         base = os.path.basename(g.words[k]) if k < len(g.words) else ""
         if base in ("git", "gh"):  # a message, title or body with blanks is text
             words = [w for w in words if not re.search(r"\s", w)]
@@ -759,9 +810,10 @@ def one_call_reason(segs: list[Seg], gates: bool = True) -> str | None:
                  or (near and any(NEAR_WORD.match(w) for w in g.words[k + 1:])))
         if EXECUTORS.fullmatch(base) and any(_mentions(b) for _, b in g.bodies):
             named = True
-        reads = k >= len(g.words) or run or _reader(g.words, k)
+        reads = (k >= len(g.words) or run or _reader(g.words, k) or _sets_f(g.words, k)
+                 or _holds_line(g.words, k))
         writes = [t for op, t in g.redirs if _writes(op, t)]
-        others = [a for a in assigns if not a.startswith("F=")]
+        others = [a for a in assigns if not HELPER_VARS.match(a)]
         if (named or gated) and (not reads or writes or others):
             return ("Blocked a Bash call that names a factory gate's folder (~/.claude/factory/bin "
                     "or lib, the plugin's folder, or gate_integrity) other than in a plain read "
