@@ -210,7 +210,7 @@ CODE_LETTERS = {"python": "c", "pypy": "c", "node": "ep", "nodejs": "ep", "bun":
                 "expect": "c", "lua": "e", "tclsh": ""}
 # The options of an interpreter that take the next word (not its program).
 INTERP_VALUE_FLAGS = {"-W", "-X", "-Q", "-r", "--require", "-I", "--import", "--loader",
-                      "--experimental-loader", "-C", "--conditions", "--input-type", "-x"}
+                      "--experimental-loader", "-C", "--conditions", "--input-type"}
 STDIN_PATHS = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 # GOO-872 (finding 6): commands that run a word as a command line. STRING_FLAGS:
 # the options whose value is one; BLANK_RUNNERS: any word with a blank is one
@@ -261,6 +261,14 @@ OPAQUE = "__SUBST__"
 # other check reads it as a word it cannot read.
 TOPLEVEL = OPAQUE + "TOPLEVEL__"
 TOPLEVEL_CMD = re.compile(r"\s*git\s+rev-parse\s+--show-toplevel\s*")
+# GOO-894: the shell-setup lines `eval "$(...)"` runs: their output sets the
+# environment (PATH, a shell function, an agent socket), not a git or gh
+# command line the call names. `eval` of exactly one of them is read as a
+# no-op; any other use of the substitution stays a word the guard cannot read.
+SETUP = OPAQUE + "SETUP__"
+SETUP_CMD = re.compile(r"\s*(?:pyenv\s+init\s+(?:-|--path)|rbenv\s+init\s+-|nodenv\s+init\s+-"
+                       r"|(?:/opt/homebrew/bin/|/usr/local/bin/)?brew\s+shellenv"
+                       r"|direnv\s+export\s+(?:bash|zsh)|ssh-agent\s+-s)\s*")
 SUBST_LEVELS = 32  # GOO-872: deeper `$(` nesting is denied (one pass per level)
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -1732,9 +1740,11 @@ def interp_program(argv: list[str], k: int) -> str:
     """Where the interpreter argv[k] reads its program, as shell_program:
     "c" (a code option, python's -m), "stdin", "unreadable" or "file"."""
     interp, letters = Path(argv[k]).name, code_letters(Path(argv[k]).name)
-    # python's -I (isolated) and -x (skip a line) take no value; ruby's and
-    # perl's -I (a load path) and perl's -x do.
-    value_flags = (INTERP_VALUE_FLAGS - {"-I", "-x"} if interp.startswith("python")
+    # python's -I (isolated) takes no value; ruby's and perl's -I (a load
+    # path) do. GOO-894: -x takes no separate word anywhere (python skips a
+    # line; perl's and ruby's -x[dir] attach the folder), so the next word
+    # is the program file.
+    value_flags = (INTERP_VALUE_FLAGS - {"-I"} if interp.startswith("python")
                    else INTERP_VALUE_FLAGS)
     j = k + 1
     while j < len(argv):
@@ -2329,6 +2339,8 @@ def push_leak(cur: str | None, branches, src: str | None = None,
     or every tag) that holds any commit of a factory branch that is on no
     base branch (its tip, an earlier commit or a later one): rule 5 under
     another name."""
+    if cur:  # GOO-894: a worktree the same call added is read in its repository
+        cur = CALL_STATE.get("worktrees", {}).get(os.path.normpath(cur), cur)
     if not cur:
         return deny("git push from a folder the guard cannot read, so it cannot tell "
                     "whether the commits are a factory branch's", PUSH_HINT)
@@ -2483,6 +2495,8 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
         create = (any(c in short for c in "bBcC")
                   or any(f.split("=")[0] in ("--create", "--force-create", "--orphan")
                          for f in flags))
+        if sub == "checkout" and not create and "--" in rest:
+            return set()  # GOO-894: `git checkout [REV] -- PATHS` restores files
         return {"moved", "refs"} if create else {"moved"}
     if sub == "branch":
         if any(f in ("-d", "-D", "--delete") for f in flags):
@@ -2562,6 +2576,7 @@ GIT_VALUE_FLAGS = {
                "--merged", "--no-merged", "--points-at"},
     "tag": {"-m", "--message", "-F", "--file", "-u", "--local-user"},
     "remote": {"-t", "-m"},
+    "worktree": {"-b", "-B", "--reason"},
 }
 SEQUENCER_OPS = {"--abort", "--quit", "--continue", "--skip", "--edit-todo",
                  "--show-current-patch"}
@@ -2632,6 +2647,20 @@ def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dic
             sources = ["@{upstream}"]  # pulled refspecs are named and checked above
         elif sub == "fetch" and any(":" in x for x in pos[1:]):
             state["refs_hard"] = True  # it writes local refs
+    elif sub == "checkout" and "--" in rest and not names & {"-b", "-B", "--orphan"}:
+        pass  # GOO-894: `git checkout [REV] -- PATHS` restores files, no ref moves
+    elif sub == "worktree":
+        # GOO-894: `git worktree add -b NEW PATH [START]` makes a branch at
+        # START (HEAD); other verbs, and add without -b, move no ref here.
+        name = next((v for f, v in flags if f in ("-b", "-B") and v), None)
+        if pos[:1] == ["add"] and len(pos) > 1 and cur and not unreadable(pos[1]):
+            # the new folder shares this repository's refs: a push from it
+            # is read here (push_leak)
+            state.setdefault("worktrees", {})[os.path.normpath(
+                os.path.join(cur, os.path.expanduser(pos[1])))] = cur
+        if pos[:1] == ["add"] and name:
+            made[name] = pos[2] if len(pos) > 2 else "HEAD"
+            sources = [made[name]]
     elif sub in ("checkout", "switch"):
         new = {"-b", "-B"} if sub == "checkout" else {"-c", "-C", "--create", "--force-create"}
         name = next((v for f, v in flags if f in new and v), None)
@@ -2719,10 +2748,12 @@ def refs_verdict(sub: str, pargs: list[str], cur: str | None, branches,
                         "call runs; push in a separate call", PUSH_HINT)
         return None
     if state.get("refs_hard"):
+        where = ("with unmerged factory commits" if leaks else
+                 "whose factory branches the guard cannot read")  # GOO-894
         return deny(f"git {sub} after the same call changes a branch, tag, remote or "
-                    "push setting (git update-ref, rebase, branch -m, ...) in a repository "
-                    "with unmerged factory commits: the guard reads them before the call "
-                    "runs; push in a separate call", PUSH_HINT)
+                    f"push setting (git update-ref, rebase, branch -m, ...) in a repository "
+                    f"{where}: the guard reads them before the call runs; push in a "
+                    "separate call", PUSH_HINT)
     for where, rev in state.get("sources", ()):
         why = push_leak(where, branches, rev)
         if why:
@@ -4421,7 +4452,8 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
         else:
             where = None
         if where:
-            return deny(f"a command word the guard cannot read ({word}) {where} that holds a gh "
+            shown = word.replace(SETUP, "$(..)").replace(OPAQUE, "$(..)")
+            return deny(f"a command word the guard cannot read ({shown}) {where} that holds a gh "
                         "write, git push or API shape", SUB_HINT)
     return None
 
@@ -4478,8 +4510,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             if why:
                 return why
             allowed.add(inner)
-        command = SUBST.sub(lambda m: TOPLEVEL if TOPLEVEL_CMD.fullmatch(
-            next(g for g in m.groups() if g is not None)) else f" {OPAQUE} ", command)
+        command = SUBST.sub(lambda m: (lambda inner: TOPLEVEL if TOPLEVEL_CMD.fullmatch(inner)
+                                       else SETUP if m.group(3) is None
+                                       and SETUP_CMD.fullmatch(inner)
+                                       else f" {OPAQUE} ")(
+            next(g for g in m.groups() if g is not None)), command)
     # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
     command = CHAT_ANSI.sub(_ansi_quoted, command)
     try:
@@ -4514,6 +4549,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if argv[0] in ("cd", "pushd"):
             cur = chdir(cur, None, argv, env)
             continue
+        if argv[0] == "eval" and argv[1:] and all(a == SETUP for a in argv[1:]):
+            continue  # GOO-894: eval "$(pyenv init -)" and the like
         if argv[0] == "eval":
             why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
             if why:

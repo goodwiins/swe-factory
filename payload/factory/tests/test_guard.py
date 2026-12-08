@@ -2950,3 +2950,92 @@ def test_gh_repo_prefix_names_the_repository(two_repos):
     assert blocked(cmd, "/swe"), cmd
     assert not blocked("GH_REPO=goodwiins/swe-factory gh pr merge 2352 --squash", "/nous")
     assert blocked("GH_REPO=goodwiins/swe-factory gh pr ready 61", "/nous")
+
+
+
+
+@pytest.mark.parametrize("cmd", [
+    'eval "$(pyenv init -)" && git push origin fix/x',
+    'eval "$(brew shellenv)"; git push origin fix/x',
+    'eval "$(/opt/homebrew/bin/brew shellenv)" && git push origin fix/x',
+    'eval "$(direnv export bash)" && git push origin fix/x',
+    "eval `ssh-agent -s` && git push origin fix/x",
+    'perl -x tools/x.pl && git push origin fix/x',
+    'ruby -x tools/x.rb && git push origin fix/x',
+])
+def test_goo894_ordinary_setup_lines_then_push_allowed(g, cmd):
+    """GOO-894: eval of a shell-setup line, and perl's or ruby's -x (no
+    separate value), before a push."""
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    'eval "$(cat cmds)" && git push origin fix/x',
+    'eval "$(pyenv init -)" "$(cat cmds)" && git push origin fix/x',
+    'eval "$(brew shellenv; echo git push origin factory/j)" && git push origin fix/x',
+    'X="$(pyenv init -)"; $X && git push origin fix/x',
+])
+def test_goo894_other_substitutions_stay_unreadable(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and "__SUBST__" not in why, why
+
+
+@pytest.mark.parametrize("argv, where", [
+    (["perl", "-x", "tools/x.pl"], "file"),
+    (["ruby", "-x", "x.rb"], "file"),
+    (["perl", "-xtools", "x.pl"], "file"),
+    (["perl", "-x"], "stdin"),
+])
+def test_goo894_dash_x_takes_no_value(argv, where):
+    assert G.interp_program(argv, 0) == where
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo894_worktree_add_and_checkout_of_paths_then_push(real_git):
+    """GOO-894: a push from a worktree the same call adds is read in its
+    repository; `git checkout [REV] -- PATHS` moves no branch."""
+    repo, run = real_git
+    plain = git_repo(repo.parent / "plain")
+    plain("checkout", "-q", "-b", "fix/a")
+    add = "git worktree add ../wt{n} -b fix/wt{n} && cd ../wt{n} && git push -u origin fix/wt{n}"
+    assert G.verdict(add.format(n=1), str(repo.parent / "plain")) is None
+    run("checkout", "-q", "fix/z")
+    cwd = str(repo)
+    assert G.verdict(add.format(n=2), cwd) is None
+    for cmd in ("git checkout -- a.py && git push origin fix/z",
+                "git checkout fix/y -- a.py && git push origin fix/z"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    # still denied: the new branch starts on a factory branch's commits
+    for cmd in ("git worktree add ../wt3 -b fix/wt3 fix/y && cd ../wt3 && git push -u origin fix/wt3",
+                "git worktree add ../wt4 -b fix/wt4 factory/j && git push origin fix/wt4"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    run("checkout", "-q", "fix/y")
+    assert G.verdict(add.format(n=5), cwd) is not None
+    assert G.verdict("git checkout -b fix/q && git push origin fix/q", cwd) is not None
+
+
+@pytest.mark.skipif(not Path(SYS_PY).exists() or not shutil.which("git"),
+                    reason="no /usr/bin/python3 or git")
+def test_goo894_false_denials_through_the_hook(tmp_path):
+    """GOO-894: the ordinary commands, through the installed hook with a
+    throwaway HOME and a real repository with a github.com origin."""
+    home = write_home(tmp_path, GH_GUARD, "gh-guard")
+    repo = tmp_path / "repo"
+    run = git_repo(repo)
+    run("remote", "add", "origin", "https://github.com/o/r.git")
+    run("checkout", "-q", "-b", "fix/x")
+
+    def decision(cmd):
+        res = subprocess.run([SYS_PY, str(home / ".claude/factory/bin/gh-guard")],
+                             input=json.dumps({"tool_input": {"command": cmd}, "cwd": str(repo)}),
+                             capture_output=True, text=True,
+                             env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+        assert res.returncode == 0, res.stderr
+        out = res.stdout.strip()
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow"
+    for cmd in ("git worktree add ../wt -b fix/wt && cd ../wt && git push -u origin fix/wt",
+                'eval "$(pyenv init -)" && git push origin fix/x',
+                "git checkout -- a.py && git push origin fix/x",
+                "perl -x tools/x.pl && git push origin fix/x"):
+        assert decision(cmd) != "deny", cmd
+    assert decision("git push origin factory/j") == "deny"
