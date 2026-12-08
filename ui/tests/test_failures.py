@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import stat
+from pathlib import Path
+
 import pytest
+from factory_ui import runner
 from factory_ui.readers import failures
 
 NOUS = "goodwiins/NOUS-Research-Assistant"
@@ -87,3 +92,67 @@ def test_summary_marks_a_job_that_never_started() -> None:
     assert s == {"step": "Run tests", "messages": [], "not_started": False}
     # Annotations alone (the job read failed): not_started unknown, so False.
     assert failures.summary(["boom"], None) == {"step": None, "messages": ["boom"], "not_started": False}
+
+
+@pytest.mark.parametrize("slug", ["o", "o/r/x", "../r", "o/r;ls", "-o/r"])
+def test_api_argv_refuses_odd_slugs(slug: str) -> None:
+    with pytest.raises(ValueError):
+        runner.gh_api_argv("gh", slug, "job", "1")
+
+
+@pytest.mark.parametrize("job", ["", "1a", "-1", "1/2", "9" * 21])
+def test_api_argv_refuses_odd_job_ids(job: str) -> None:
+    with pytest.raises(ValueError):
+        runner.gh_api_argv("gh", NOUS, "job", job)
+
+
+def test_api_argv_is_fixed() -> None:
+    assert runner.gh_api_argv("/bin/gh", NOUS, "annotations", "7") == (
+        "/bin/gh", "api", f"repos/{NOUS}/check-runs/7/annotations",
+    )
+    assert runner.gh_api_argv("/bin/gh", NOUS, "job", "7") == ("/bin/gh", "api", f"repos/{NOUS}/actions/jobs/7")
+    with pytest.raises(ValueError):
+        runner.gh_api_argv("/bin/gh", NOUS, "logs", "7")
+
+
+def _fake_api(tmp_path: Path, annotations: str, job: str, code: int = 0) -> str:
+    """A gh that answers by the api path it is given and records its argv."""
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{tmp_path}/argv"\n'
+        f'env > "{tmp_path}/env"\n'
+        f'[ {code} = 0 ] || {{ echo "HTTP 403: Forbidden" >&2; exit {code}; }}\n'
+        'case "$2" in\n'
+        f"  */annotations) cat <<'EOF'\n{annotations}\nEOF\n;;\n"
+        f"  *) cat <<'EOF'\n{job}\nEOF\n;;\n"
+        "esac\n"
+    )
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    return str(gh)
+
+
+def test_run_failure_reads_both_and_summarizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_THING", "x")
+    gh = _fake_api(tmp_path, json.dumps(ANNOTATIONS), json.dumps({"steps": []}))
+    s = runner.run_failure(gh, NOUS, "145983729867", 10)
+    assert s == {"step": None, "messages": [BILLING], "not_started": True}
+    argv = (tmp_path / "argv").read_text().splitlines()
+    assert sorted(argv) == [
+        f"api repos/{NOUS}/actions/jobs/145983729867",
+        f"api repos/{NOUS}/check-runs/145983729867/annotations",
+    ]
+    assert "SECRET_THING" not in (tmp_path / "env").read_text()
+    assert "GH_PROMPT_DISABLED=1" in (tmp_path / "env").read_text()
+
+
+def test_run_failure_keeps_what_one_read_gave(tmp_path: Path) -> None:
+    gh = _fake_api(tmp_path, "not json", json.dumps({"steps": [{"name": "Run tests", "conclusion": "failure"}]}))
+    assert runner.run_failure(gh, NOUS, "1", 10) == {"step": "Run tests", "messages": [], "not_started": False}
+
+
+def test_run_failure_with_both_reads_failing_is_an_error(tmp_path: Path) -> None:
+    s = runner.run_failure(_fake_api(tmp_path, "", "", code=1), NOUS, "1", 10)
+    assert s == {"error": "HTTP 403: Forbidden"}
+    s = runner.run_failure(str(tmp_path / "missing-gh"), NOUS, "1", 10)
+    assert s["error"].startswith("could not start gh")

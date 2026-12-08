@@ -1,11 +1,13 @@
-"""The only module that starts a process: four fixed helper commands, and
-one fixed `gh pr list` read per repo for the PR checks.
+"""The only module that starts a process: four fixed helper commands, one
+fixed `gh pr list` read per repo for the PR checks, and two fixed `gh api`
+reads per failed Actions job.
 
 Each helper command runs under the helper's `--read-only` flag, which
 refuses every write (see README.md, "Allowlist"). The command name comes
 from the server's route table, never from request text, and run() refuses
-any other name before it spawns anything. The gh read takes only a repo
-slug that matched readers.profiles' owner/repo pattern.
+any other name before it spawns anything. The gh reads take only a repo
+slug that matched readers.profiles' owner/repo pattern and a job id made
+of digits.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import IO, Any
 
 from . import config
 from .cache import CommandCache
-from .readers import checks, live, loads, profiles
+from .readers import checks, failures, live, loads, profiles
 
 # The arguments after the helper's path. Every one starts with --read-only:
 # the helper then refuses any write, so a command that would change state
@@ -208,6 +210,12 @@ GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "
 GH_ENV_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
 
 
+def _gh_env() -> dict[str, str]:
+    env = {k: os.environ[k] for k in CHILD_ENV_NAMES + GH_ENV_NAMES if k in os.environ}
+    env.update(GH_ENV)
+    return env
+
+
 def gh_argv(gh: str, slug: str) -> tuple[str, ...]:
     """The fixed read of one repo's open PRs and their checks."""
     if not profiles.SLUG.fullmatch(slug):
@@ -222,8 +230,7 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
     """The checks of `slug`'s open PRs: {"status", "exit", "data", "stderr",
     "error"}; data is {pr number (str): summary} (readers.checks)."""
     argv = gh_argv(gh, slug)
-    env = {k: os.environ[k] for k in CHILD_ENV_NAMES + GH_ENV_NAMES if k in os.environ}
-    env.update(GH_ENV)
+    env = _gh_env()
     out, text = _spawn(argv, env, timeout, "gh")
     if out["status"] == "timeout" or out["exit"] is None or out["error"]:
         return out
@@ -241,6 +248,61 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
         return out
     out["status"] = "answer"
     return out
+
+
+_JOB_ID = re.compile(r"^[0-9]{1,20}$")
+_API_PATHS = {
+    "annotations": "repos/{slug}/check-runs/{job}/annotations",
+    "job": "repos/{slug}/actions/jobs/{job}",
+}
+
+
+def gh_api_argv(gh: str, slug: str, kind: str, job: str) -> tuple[str, ...]:
+    """One of the two fixed reads of a failed Actions job."""
+    if not profiles.SLUG.fullmatch(slug):
+        raise ValueError(f"repo refused: {slug!r}")
+    if not isinstance(job, str) or not _JOB_ID.fullmatch(job):
+        raise ValueError(f"job id refused: {job!r}")
+    if kind not in _API_PATHS:
+        raise ValueError(f"api read refused: {kind!r}")
+    return (gh, "api", _API_PATHS[kind].format(slug=slug, job=job))
+
+
+def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None]:
+    """(parsed answer, None) or (None, error)."""
+    out, text = _spawn(argv, _gh_env(), timeout, "gh")
+    if out["error"]:
+        return None, out["error"]
+    if out["exit"] != 0:
+        return None, (out["stderr"].strip().splitlines() or ["gh failed"])[0][:200]
+    if text is None:
+        return None, "output larger than 1 MB"
+    try:
+        return loads(text), None
+    except ValueError as e:
+        return None, str(e)[:200]
+
+
+def run_failure(gh: str, slug: str, job: str, timeout: float) -> dict[str, Any]:
+    """Why job `job` of `slug` failed (readers.failures.summary), or
+    {"error"} when neither read gave an answer."""
+    ann, ann_err = _gh_json(gh_api_argv(gh, slug, "annotations", job), timeout)
+    data, job_err = _gh_json(gh_api_argv(gh, slug, "job", job), timeout)
+    messages: list[str] | None = None
+    if ann_err is None:
+        try:
+            messages = failures.annotations(ann)
+        except ValueError as e:
+            ann_err = str(e)
+    steps: tuple[str | None, int] | None = None
+    if job_err is None:
+        try:
+            steps = failures.steps(data)
+        except ValueError as e:
+            job_err = str(e)
+    if messages is None and steps is None:
+        return {"error": ann_err or job_err or "no answer"}
+    return failures.summary(messages or [], steps)
 
 
 class _Drain(threading.Thread):
