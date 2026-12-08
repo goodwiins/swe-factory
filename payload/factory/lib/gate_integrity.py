@@ -86,11 +86,12 @@ MAX_SIBLINGS = 32
 # inside the guard's main(), and the hook's timeout is 10 s.
 DEADLINE = 1.0
 SHA = re.compile(r"[0-9a-f]{64}")
-# A Bash call that may run the helper or a gate script: the helper by path,
-# the `F` the skills call it, or `factory` as a word (gh-guard's
-# HELPER_REMOTE). Before such a call, the gate files are checked.
+# A Bash call that may run the helper or a gate script: a script in the
+# factory's bin folder by path (factory-up and factory-job-session run the
+# helper too), the `F` the skills call it, or `factory` as a word
+# (gh-guard's HELPER_REMOTE). Before such a call, the gate files are checked.
 GATE_CALL = re.compile(
-    r"factory/bin/(?:factory|factory-related-tests|factory-edit-check|factory-owner-chat)(?![\w.-])"
+    r"factory/bin/[\w.-]"
     r"|(?:^|[\s;&|(`'\"])\$?\{?F\}?(?=[\s;&|)`'\"]|$)"
     r"|(?:^|[\s;&|(`'\"/])factory(?=[\s;&|)`'\"]|$)")
 # Where the gates live: the installed folders, the plugin's folder (by its
@@ -563,8 +564,8 @@ KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 DATA_HEADS = {"for", "case", "select", "in", "esac"}  # the rest of the segment is data
 WRAPPERS = {"env", "command", "builtin", "nohup", "time", "nice", "exec", "sudo", "caffeinate",
             "timeout", "gtimeout", "xargs", "stdbuf", "arch"}
-# Commands that only read, print or filter (no writes with the options they
-# are given here: sort -o and tee are not).
+# Commands that only read, print or filter (no writes or programs run with
+# the options they are given here: sort -o, rg --pre and tee are not).
 READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "jq", "wc", "ls", "stat",
            "file", "cmp", "diff", "shasum", "sha256sum", "md5", "md5sum", "od", "hexdump",
            "strings", "readlink", "realpath", "basename", "dirname", "less", "more", "test",
@@ -579,6 +580,7 @@ EXECUTORS = re.compile(r"(?:python|pypy)[0-9.]*|node|nodejs|deno|bun|perl|ruby|p
                        r"tcsh|awk|gawk|nawk|mawk|sqlite3|eval|source|\.")
 PYTHON = re.compile(r"python[0-9.]*")
 GATE_NAMES = {"factory", "factory-related-tests", "factory-edit-check", "factory-owner-chat"}
+BIN_SCRIPT = re.compile(r"(?:\.claude/factory|\.claude/plugins/\S*?/payload/factory)/bin/[\w.-]+$")
 CLAUDE_RESUME = {"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 GIT_VALUE_OPTS = {"-C", "--git-dir", "--work-tree", "--namespace"}
@@ -609,16 +611,19 @@ def command_at(words: list[str]) -> tuple[int, list[str]]:
 
 
 def runs_gate(words: list[str], k: int) -> bool:
-    """Does the command at k run the helper or a gate script?"""
+    """Does the command at k run the helper, a gate script, or another script
+    from the factory's bin folder (which may run the helper)?"""
     if k >= len(words):
         return False
     w = words[k]
-    if w in ("F", "$F", "${F}") or os.path.basename(w) in GATE_NAMES:
+    if w in ("F", "$F", "${F}"):
         return True
-    if PYTHON.fullmatch(os.path.basename(w)):
+    if PYTHON.fullmatch(os.path.basename(w)) or os.path.basename(w) in SHELLS:
         rest = [a for a in words[k + 1:] if not a.startswith("-")]
-        return bool(rest) and os.path.basename(rest[0]) in GATE_NAMES
-    return False
+        if not rest:
+            return False
+        w = rest[0]
+    return os.path.basename(w) in GATE_NAMES or bool(BIN_SCRIPT.search(w))
 
 
 def _reader(words: list[str], k: int) -> bool:
@@ -626,8 +631,11 @@ def _reader(words: list[str], k: int) -> bool:
     if base not in READERS:
         return False
     args = words[k + 1:]
-    if base == "sort" and any(a == "-o" or a.startswith(("-o", "--output")) for a in args):
-        return False
+    if base == "sort" and any(re.match(r"-[a-zA-Z]*o|--(?:output|compress-program)", a)
+                              for a in args):
+        return False  # sort -o writes; --compress-program runs a program
+    if base == "rg" and any(a.startswith("--pre") and not a.startswith("--pre-glob") for a in args):
+        return False  # rg --pre runs a program on each file
     if base == "uniq" and len([a for a in args if not a.startswith("-")]) > 1:
         return False  # uniq in out writes out
     return True
@@ -729,7 +737,10 @@ def one_call_reason(segs: list[Seg], gates: bool = True) -> str | None:
         if k < len(g.words) and os.path.basename(g.words[k]) == "claude":
             args = g.words[k + 1:]
             agent = any(a.startswith(("--agent", "--agents")) for a in args)
-            if (agent and any("factory-" in a for a in args)) or CLAUDE_RESUME & set(args):
+            resume = any(a.split("=", 1)[0] in CLAUDE_RESUME
+                         or (re.fullmatch(r"-[A-Za-z]{2,}", a) and set(a[1:]) & {"r", "c"})
+                         for a in args)
+            if (agent and any("factory-" in a for a in args)) or resume:
                 return ("Blocked a nested Claude session started from Bash as a factory role or "
                         "in an existing session (--agent factory-*, --agents, --resume, "
                         "--continue, --session-id; GOO-880): roles run as subagents only.")
@@ -742,6 +753,8 @@ def one_call_reason(segs: list[Seg], gates: bool = True) -> str | None:
         run = runs_gate(g.words, k)
         words = g.words[k + 1:] if run else g.words
         base = os.path.basename(g.words[k]) if k < len(g.words) else ""
+        if base in ("git", "gh"):  # a message, title or body with blanks is text
+            words = [w for w in words if not re.search(r"\s", w)]
         named = (any(_mentions(w) for w in words) or any(_mentions(t) for _, t in g.redirs)
                  or (near and any(NEAR_WORD.match(w) for w in g.words[k + 1:])))
         if EXECUTORS.fullmatch(base) and any(_mentions(b) for _, b in g.bodies):

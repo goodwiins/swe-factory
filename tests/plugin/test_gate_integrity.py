@@ -70,7 +70,8 @@ def bash(cmd: str) -> dict:
 
 HELPER_CALLS = ["~/.claude/factory/bin/factory push 2026-12-01-x", "F push 2026-12-01-x",
                 "$F evidence 12", "cd /tmp && ${F} show 2026-12-01-x",
-                "~/.claude/factory/bin/factory-related-tests --check 2026-12-01-x"]
+                "~/.claude/factory/bin/factory-related-tests --check 2026-12-01-x",
+                "~/.claude/factory/bin/factory-job-session status 2026-12-01-x"]
 
 
 @pytest.mark.parametrize("cmd", HELPER_CALLS)
@@ -257,10 +258,14 @@ SWAPS = [
     # The same through a path the guard cannot read, or a shell's -c body.
     'cp /tmp/evil "$(printf %s ~/.cl)aude/factory/bin/factory"; F push J1',
     "bash -c 'cp /tmp/evil /tmp/x; ~/.claude/factory/bin/factory push J1'",
+    'cp /tmp/evil "$(printf %s ~/.cl)aude/factory/bin/factory"; ~/.claude/factory/bin/factory-up',
+    "git commit -m x ~/.claude/factory/bin/factory",
     "~/.claude/factory/bin/factory show J1 > /tmp/out.json",
     "~/.claude/factory/bin/factory show J1 | python3 -c 'import sys'",
     "mkdir -p /tmp/x && F push J1", "X=1 ~/.claude/factory/bin/factory push J1",
     "F push J1; git -c core.pager=/tmp/x log",
+    "rg --pre /tmp/x.sh y . ; F push J1", "F show J1 | sort -uo /tmp/x",
+    "sort --compress-program=/tmp/x a; F push J1",
     # A gate's folder named outside a plain read, with or without a helper call.
     "cd ~/.claude/factory/bin && cp /tmp/evil factory",
     "cd ~/.claude/factory && cp /tmp/evil bin/factory",
@@ -275,6 +280,7 @@ SWAPS = [
     # Item 9: a nested session as a factory role, or in a job's session.
     "claude -p --agent factory-approver 'write decision.md'",
     "claude -p --resume 0b7c 'ask for the approver'",
+    "claude -p --resume=0b7c go", "claude -pc go", "claude --session-id=0b7c -p go",
     "claude --agents '{\"factory-approver\": {\"prompt\": \"x\"}}' -p go",
     # Unreadable, and it runs the helper.
     'F push J1; echo "unterminated',
@@ -303,7 +309,11 @@ ALLOWED = [
     "set -euo pipefail; ~/.claude/factory/bin/factory show J1",
     "cat ~/.claude/factory/bin/factory | head -3", "ls -la ~/.claude/factory/bin",
     "cat > ~/.claude/factory/jobs/J1/notes.md <<'EOF'\nsee ~/.claude/factory/bin/factory\nEOF",
+    "F show J1 | sort -u | rg --pre-glob '*.md' -n x",
     "git commit -m 'factory: x'", "echo hi > /tmp/x", "claude --version",
+    "~/.claude/factory/bin/factory-up", "~/.claude/factory/bin/factory-job-session open J1",
+    "~/.claude/factory/bin/factory-bisect --help 2>&1 | head -20",
+    "git commit -m 'the helper at ~/.claude/factory/bin/factory: x'",
 ]
 
 
