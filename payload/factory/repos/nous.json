@@ -2,13 +2,14 @@
   "name": "nous",
   "description": "NOUS RAG_system, the default repo. The helper's built-in constants are these values (a test keeps them equal); the hooks and helpers read this file.",
   "path": "~/development/RAG_system",
-  "gh_repo": "Goodwiinz/NOUS-Research-Assistant",
+  "gh_repo": "goodwiins/NOUS-Research-Assistant",
   "gh_owner": "goodwiins",
   "base": "develop",
   "linear": {
     "team": "GOO",
     "project": "NOUS"
   },
+  "sync_host": "mini",
   "ci_workflow": ".github/workflows/test-pipeline.yml",
   "ui_path": "^frontend/(app|src|components|public|styles)/",
   "features": {

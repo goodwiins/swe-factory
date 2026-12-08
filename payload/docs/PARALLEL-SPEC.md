@@ -354,7 +354,8 @@ the lease saved, a `lock-busy` row with `where: files-shadow` and a
    `backend/openapi.json` and `frontend/src/types/generated/api.d.ts` add
    each other (P8). Expansions are stored apart, as `implied`.
 6. **Classify.** Compute the classes of section 4.2 and the UI flag
-   (`ui_changed`, factory:1062-1064, also for folder entries).
+   (`ui_changed`, factory:1062-1064, also for folder entries; a folder
+   entry's name-only classes are read from disk, see section 4.2).
 7. **Relate, then claim or park.** Under `parallel.lock`, read every job
    from Linear once and compute the relation to every holder
    (section 4.3).
@@ -552,6 +553,19 @@ unmergeable `develop`, and the fix is to regenerate, not to merge text.
 
 The exact patterns are helper constants (section 8.1). The owner changes
 them by editing the helper; a session cannot.
+
+**Folder entries.** A folder entry holds new files at any depth. It is in
+every class whose path lies under it (`frontend/src/types/` holds
+`frontend/src/types/generated/`). It is also a writer of each class that
+names a file by its name alone, in any folder: `package.json`
+(`node-deps`), `conftest.py` and `pytest.ini` (`test-infra`),
+`tsconfig*.json` and `Makefile` (`entrypoints`). This holds when such a
+file is inside the folder on disk: in the job's worktree, else in the repo
+checkout, whichever has the folder first. `.git` and `node_modules` folders
+are not looked into. A folder that is on neither disk (a new folder), is a
+symlink, has a part that cannot be read, or holds more than
+`PAR_FOLDER_SCAN_MAX` (5000) entries may hold each such file, so it is a
+writer of all of these classes (GOO-878).
 
 ### 4.3 Against which jobs, and how strong
 

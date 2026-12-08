@@ -2,7 +2,8 @@
 
 A session id is shown by its first 8 characters at most, and never more than
 half of it (short()); the full id goes only into the `budget` child's
-environment.
+environment. The windows and the reading ages come from the helper
+(`F --read-only constants`, readers.constants), never from a copy here.
 """
 
 from __future__ import annotations
@@ -12,11 +13,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .. import config, paths
+from .. import paths
 from . import loads
 
 _READING = re.compile(r"^[A-Za-z0-9_-]{1,80}\.json$")
-WINDOWS = tuple(config.LIMITS)
 ANSWER_FIELDS = (
     "go",
     "why",
@@ -39,8 +39,9 @@ def _window(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _readings(root: Path) -> list[tuple[str, dict[str, Any]]]:
-    """(session id, reading) for every readable reading, newest first."""
+def _readings(root: Path, windows: tuple[str, ...] = ()) -> list[tuple[str, dict[str, Any]]]:
+    """(session id, reading) for every readable reading, newest first, with
+    the values of `windows`."""
     folder = root / "usage"
     try:
         names = os.listdir(folder)
@@ -61,8 +62,8 @@ def _readings(root: Path) -> list[tuple[str, dict[str, Any]]]:
             continue
         if not isinstance(limits, dict):
             continue
-        windows = {w: _window(limits.get(w)) for w in WINDOWS}
-        out.append((name[: -len(".json")], {"seen_at": seen, "windows": windows}))
+        values = {w: _window(limits.get(w)) for w in windows}
+        out.append((name[: -len(".json")], {"seen_at": seen, "windows": values}))
     out.sort(key=lambda x: int(x[1]["seen_at"]), reverse=True)
     return out
 
@@ -79,18 +80,23 @@ def newest_session(root: Path) -> str | None:
     return readings[0][0] if readings else None
 
 
-def recent_readings(root: Path, now: float) -> list[dict[str, Any]]:
-    """Readings of the last 6 hours, each with its session shortened."""
+def recent_readings(root: Path, now: float, rules: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Readings the helper still trusts (younger than its usage_trust_s),
+    each with its session shortened and its budget windows; None when the
+    helper's constants (readers.constants) lack the windows or the ages."""
+    windows, trust, max_age = (rules.get(k) for k in ("budget_limits", "usage_trust_s", "usage_max_age_s"))
+    if not windows or trust is None or max_age is None:
+        return None
     out = []
-    for sid, r in _readings(root):
+    for sid, r in _readings(root, tuple(windows)):
         age = now - r["seen_at"]
-        if age > config.USAGE_TRUST:
+        if age > trust:
             continue
         out.append(
             {
                 "session": short(sid),
                 "seen_at": r["seen_at"],
-                "stale": age > config.USAGE_MAX_AGE,
+                "stale": age > max_age,
                 "windows": r["windows"],
             }
         )
@@ -110,13 +116,16 @@ def scrub(value: Any, sid: str | None) -> Any:
     return _PATH.sub("<path>", value)
 
 
-def answer(data: dict[str, Any] | None, sid: str | None) -> dict[str, Any] | None:
+def answer(
+    data: dict[str, Any] | None, sid: str | None, windows: dict[str, Any] | None
+) -> dict[str, Any] | None:
     """The `F budget` answer, field by field. `sid`: the session id the run
-    used, removed from every text field."""
+    used, removed from every text field. `windows`: the helper's budget
+    windows; without them the answer carries no usage values."""
     if data is None:
         return None
     out = {k: scrub(data[k], sid) for k in ANSWER_FIELDS if k in data}
     usage = data.get("usage")
-    if isinstance(usage, dict):
-        out["usage"] = {w: _window(usage.get(w)) for w in WINDOWS}
+    if isinstance(usage, dict) and windows:
+        out["usage"] = {w: _window(usage.get(w)) for w in windows}
     return out

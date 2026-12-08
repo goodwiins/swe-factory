@@ -77,8 +77,9 @@ yourself: give the owner the exact lines.
   test gate twice.
 - **Host name**: `~/.claude/factory/bin/factory --read-only host` prints
   the name the helper and the loops use for this Mac. On the Mac mini it
-  must print `mini` (the review loop's Linear sync runs only there): if it
-  does not, the owner writes `mini` into `~/.config/nous-factory/host`.
+  must print `mini`, the profiles' `sync_host` (the review loop's Linear sync
+  runs only there; `F --read-only profile --list`): if it does not, the owner
+  writes `mini` into `~/.config/nous-factory/host`.
 - **Linear key**: the helper reads its Linear API key from the file it
   names (`F doctor` reports `key_file` and a mode check, never the key).
   Never open or print that file.

@@ -6,8 +6,9 @@ Usage:
                  [--max-steps N] [--timeout SECS] [--max-total SECS] [--confirm-runs N]
                  [--force]
 
-It makes one throwaway detached worktree <WORKTREES>/bisect-<8 hex> (never the
-primary checkout), checks that the test FAILS at <bad> and PASSES at <good>,
+It makes one throwaway detached worktree,
+<FACTORY>/bisect/worktrees/bisect-<8 hex> (outside every checkout, see
+below), checks that the test FAILS at <bad> and PASSES at <good>,
 then runs `git bisect start --first-parent <bad> <good>` and `git bisect run`
 with only the given test. develop is squash merges, so each first-parent
 commit is one PR.
@@ -36,6 +37,14 @@ git bisect names a culprit, the test runs again --confirm-runs times
 each time at the culprit, good each time at the parent) is a culprit;
 otherwise exit 1 "culprit not confirmed" (an attempt, so a rerun is allowed;
 "unconfirmed" names the suspect).
+
+The worktrees live outside every checkout: Node and Vite look for packages
+in the node_modules of every folder above a file, so a worktree inside the
+repo could load the main checkout's node_modules instead of the commit's
+own. No environment variable turns that lookup off, so the run checks it:
+when the worktrees folder or any folder above it (on its path and on its
+real path) holds a node_modules, it exits 1, "node_modules above the bisect
+worktrees: <paths>", before it builds anything (an attempt, never stored).
 
 The test, installs and `git bisect run` never get the caller's PYTHONPATH,
 PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE, PYTHONWARNINGS, NODE_PATH or any
@@ -96,7 +105,8 @@ conftest.py never count.
 Exit codes: 0 culprit found and confirmed. 1 no culprit (reasons: not
 reproducible at bad, already failing at good, new test since good, config
 error at good, no single culprit, culprit not confirmed, requirements churn,
-max steps reached, time limit reached, already bisected, uv missing).
+max steps reached, time limit reached, already bisected, uv missing,
+node_modules above the bisect worktrees).
 2 usage (bad arguments, unknown commit, good not an ancestor of bad, test
 program not found, pytest exit 4 or 5 at bad). 3 another factory-bisect is
 running on this Mac (run later). 5 transient: git fetch failed (run later).
@@ -111,9 +121,10 @@ exit code or the printed result. At start it sweeps only its own leftovers:
 for each `run-<8 hex>` record a killed run left behind, it first stops that
 run's recorded process groups (`git bisect run` from bisect.pgid, the test or
 install from child.pgid) when they are still alive, then removes its worktree
-and venvs. A group is stopped only when it is provably the recorded one: its
-leader has the recorded start time, or the leader is gone while the group
-lives on (a pid is not reused while its group exists).
+(in <FACTORY>/bisect/worktrees, or in <repo>/.claude/worktrees, where earlier
+versions put it) and venvs. A group is stopped only when it is provably the
+recorded one: its leader has the recorded start time, or the leader is gone
+while the group lives on (a pid is not reused while its group exists).
 
 SIGKILL gap: SIGKILL cannot be caught. After a SIGKILL of factory-bisect, the
 running test or install keeps going until its own timeout or until the next
@@ -123,10 +134,11 @@ run folder stay until that next start.
 It reads GitHub only through `git fetch origin develop` (when a SHA is not
 local) and never writes Linear or GitHub.
 
-Test-only environment overrides: FACTORY_BISECT_REPO (repository; worktrees
-go to <repo>/.claude/worktrees), FACTORY_BISECT_FACTORY (venvs/, bisect/ and
-bisect-history.jsonl under it), FACTORY_BISECT_NODE_BIN (prepended to PATH on
-the frontend side; empty prepends nothing).
+Test-only environment overrides: FACTORY_BISECT_REPO (repository; the sweep
+also looks in its .claude/worktrees), FACTORY_BISECT_FACTORY (venvs/, bisect/
+with bisect/worktrees/, and bisect-history.jsonl under it),
+FACTORY_BISECT_NODE_BIN (prepended to PATH on the frontend side; empty
+prepends nothing).
 """
 from __future__ import annotations
 
@@ -1002,6 +1014,22 @@ def _quietly(fn, *a, **kw) -> None:
         pass
 
 
+def node_modules_above(folder: Path) -> list[Path]:
+    """Every node_modules folder that Node or Vite could reach from a
+    worktree in `folder`: in `folder` itself or in any folder above it, on
+    its path as given and on its real path (Node resolves symlinks before it
+    looks upward). Each folder is listed once, in the first form found."""
+    seen: set[str] = set()
+    out: list[Path] = []
+    for start in (Path(os.path.abspath(folder)), Path(os.path.realpath(folder))):
+        for d in (start, *start.parents):
+            nm = d / "node_modules"
+            if nm.is_dir() and os.path.realpath(nm) not in seen:
+                seen.add(os.path.realpath(nm))
+                out.append(nm)
+    return out
+
+
 def remove_worktree(repo: Path, wt: Path) -> None:
     if wt.exists():
         git("worktree", "remove", "--force", str(wt), cwd=repo, check=False)
@@ -1019,11 +1047,13 @@ def remove_venvs(venv_root: Path, token: str, listed) -> None:
         shutil.rmtree(v, ignore_errors=True)
 
 
-def sweep_stale(worktrees: Path, venv_root: Path, state_home: Path, repo: Path) -> None:
+def sweep_stale(folders: tuple, venv_root: Path, state_home: Path, repo: Path) -> None:
     """Leftovers of a run that was SIGKILLed: for each run-<8 hex> record,
     first its process groups still alive (`git bisect run` from bisect.pgid,
     then the test or install from child.pgid; see reap_recorded), then
-    exactly its worktree bisect-<token> and its venvs bisect-<token>-<n>.
+    exactly its worktree bisect-<token> in each of `folders` (today's
+    worktrees folder, and the repo's .claude/worktrees where earlier versions
+    put it) and its venvs bisect-<token>-<n>.
     Any other bisect-* folder (a person's or another tool's) is never
     touched. Safe: the caller holds the lock, so the recorded run's parent
     is dead and no other factory-bisect is running on this Mac. Never
@@ -1041,7 +1071,8 @@ def sweep_stale(worktrees: Path, venv_root: Path, state_home: Path, repo: Path) 
         # own test group is read afterwards (a dying step may have stopped it)
         for name in ("bisect.pgid", "child.pgid"):
             reap_recorded(d / name)
-        _quietly(remove_worktree, repo, worktrees / f"bisect-{token}")
+        for wts in folders:
+            _quietly(remove_worktree, repo, wts / f"bisect-{token}")
         _quietly(remove_venvs, venv_root, token, created)
         _quietly(shutil.rmtree, d, ignore_errors=True)
     for f in state_home.glob("*.log"):
@@ -1212,6 +1243,12 @@ def bisect(args: dict, c: dict, result: dict) -> int:
     uv = shutil.which("uv") or ""
     if args["side"] == "backend" and not uv:
         raise Fail(1, "uv not found on PATH; the backend venv cannot be built")
+    above = node_modules_above(wt.parent)
+    if above:
+        raise Fail(1, f"node_modules above the bisect worktrees: {', '.join(map(str, above))}; "
+                      "Node and Vite look for packages in every folder above a worktree, so "
+                      "the test could load these instead of the commit's own. Move or remove "
+                      "them, then run again")
     prev, attempts = history_find(c["history"], bad, good, test_s)
     result["previous_attempts"] = attempts
     if prev is not None and not args["force"]:
@@ -1375,12 +1412,16 @@ def main(argv: list[str]) -> int:
     global BASE_BRANCH
     BASE_BRANCH = getattr(F, "BASE_BRANCH", BASE_BRANCH)
     repo = Path(os.environ.get("FACTORY_BISECT_REPO") or F.REPO)
-    worktrees = (repo / ".claude" / "worktrees") if os.environ.get("FACTORY_BISECT_REPO") \
+    # Where earlier versions put the worktrees (the helper's WORKTREES): only
+    # swept now (GOO-875).
+    in_repo = (repo / ".claude" / "worktrees") if os.environ.get("FACTORY_BISECT_REPO") \
         else F.WORKTREES
     fac = os.environ.get("FACTORY_BISECT_FACTORY")
     factory_home = Path(fac) if fac else F.FACTORY
     venv_root = factory_home / "venvs" if fac else F.VENVS
     state_home = factory_home / "bisect"
+    # Outside every checkout, so no node_modules of the repo is above them.
+    worktrees = state_home / "worktrees"
     node_bin = os.environ.get("FACTORY_BISECT_NODE_BIN", NODE24_BIN)
     node_bin = node_bin if node_bin and Path(node_bin).is_dir() else ""
     state_home.mkdir(parents=True, exist_ok=True)
@@ -1391,7 +1432,7 @@ def main(argv: list[str]) -> int:
     except BlockingIOError:
         lock.close()
         raise Fail(3, "another factory-bisect is running on this Mac; run again later") from None
-    sweep_stale(worktrees, venv_root, state_home, repo)
+    sweep_stale((worktrees, in_repo), venv_root, state_home, repo)
 
     token = secrets.token_hex(4)
     log_path = state_home / f"{token}.log"

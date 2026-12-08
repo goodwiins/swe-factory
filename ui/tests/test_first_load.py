@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from conftest import ACTIVE, DOCTOR_OK, LIST_TEXT, PR_OPEN, Factory, start
+from conftest import ACTIVE, DOCTOR_OK, LIST_JSON, PR_OPEN, Factory, start
 from dom import render
 from factory_ui import config, runner
 from factory_ui.cache import CommandCache
@@ -66,7 +66,7 @@ def test_cache_answers_loading_while_a_first_run_outlasts_the_wait() -> None:
 def test_first_jobs_load_answers_from_the_cache_while_list_runs(
     factory: Factory, tmp_path: Path
 ) -> None:
-    factory.set_control("list", raw=LIST_TEXT, sleep=SLOW)
+    factory.set_control("list", out=LIST_JSON, sleep=SLOW)
     for running in start(factory):
         data, took = _timed(lambda: running.get("/api/jobs").json())
         assert took < SLOW - 0.5
@@ -75,7 +75,7 @@ def test_first_jobs_load_answers_from_the_cache_while_list_runs(
         assert {ACTIVE, PR_OPEN} <= {r["id"] for r in data["rows"]}
         text = render("jobs", data, tmp_path)["text"]
         assert "fills in" in text
-        assert "F --read-only list: loading" not in text
+        assert "F --read-only list --json: loading" not in text
         live = _until(lambda: running.get("/api/jobs").json(), lambda d: d["source"] == "live")
         assert live["source"] == "live"
     assert sum(1 for c in factory.calls() if c["name"] == "list") == 1

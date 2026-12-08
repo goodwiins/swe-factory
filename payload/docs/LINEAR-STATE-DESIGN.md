@@ -86,8 +86,10 @@ a home directory. A reader on the other Mac sees
 
 ### Chosen option: one attachment per job
 
-- `url` is `https://github.com/goodwiins/NOUS-Research-Assistant/tree/factory/<job-id>`.
+- `url` is `https://github.com/Goodwiinz/NOUS-Research-Assistant/tree/factory/<job-id>`.
   It is unique per job, public and harmless, and it is useful to click.
+  `Goodwiinz` is the owner's old login, which GitHub redirects. It stays in
+  the url because the url is the key of every NOUS job (GOO-876).
 - `title` is `Factory job <id>`.
 - `subtitle` is a one-line human summary, rewritten on each write. Example:
   `pr-open · round 2 · PR #2359 · review ✔ 8478ffb4`.
