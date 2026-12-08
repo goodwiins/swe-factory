@@ -92,6 +92,17 @@ def test_merge_loop_marks_ready_and_merges_factory_prs_through_the_helper():
             "did not answer).") in factory
 
 
+def test_merge_loop_points_at_the_next_table_where_it_is():
+    """GOO-881 split the swe-factory skill: the `next` table is in
+    reference.md, not SKILL.md. The merge loop names that file."""
+    ml = flat(skill("nous-merge-loop"))
+    assert ("names the action (the actions: the `next` table in the swe-factory skill's "
+            "`~/.claude/skills/swe-factory/reference.md`, or `F --help`)") in ml
+    table = "| `next` | do |"
+    assert table in sf_file("reference.md") and table not in sf_file("SKILL.md")
+    assert "the swe-factory skill's `next` table" not in ml
+
+
 def test_merge_loop_factory_mode_covers_every_profile_and_paces_itself():
     ml = skill("nous-merge-loop")
     factory = part(ml, "## Factory mode", "## Ground rules")

@@ -1114,7 +1114,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "d76ffc809eb479a95b63b238b3122066165d747444ad87f55419b9d7eb8bba57",
+      "sha256": "860c2cab2aecd6a7ef95515ee94952b3ec84b36b857b238bb4e1085d5100abf1",
       "mode": 420
     },
     {
@@ -1360,7 +1360,7 @@
     {
       "src": "payload/skills/nous-merge-loop/SKILL.md",
       "dst": ".claude/skills/nous-merge-loop/SKILL.md",
-      "sha256": "75489c90d6325ec97d3c9a69e9a6f2a72a83027649bafb8ca6eef260c3c67785",
+      "sha256": "881beb6f9964cb042e237655bec24098dc533c07a9a106428e11f2d352c30aa9",
       "mode": 420
     },
     {

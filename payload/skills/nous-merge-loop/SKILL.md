@@ -57,8 +57,9 @@ every tick, never remembered from an earlier tick:
 `gh_repo` you listed it from (`nous` for goodwiins/NOUS-Research-Assistant).
 
 Its last line, `NEXT: {"next": ...}`, names the action (the actions: the
-swe-factory skill's `next` table, or `F --help`); act on it as below, with
-the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
+`next` table in the swe-factory skill's
+`~/.claude/skills/swe-factory/reference.md`, or `F --help`); act on it as
+below, with the exit code as the fallback. `merge` is `EVIDENCE: OK`. `hold` is
 `EVIDENCE: NONE`, except `refresh_ci` for stale CI: run `F ci-refresh` as
 below. `retry_next_tick` (exit 2, 4 or 5: GitHub or Linear did not answer)
 holds the PR this tick. `F ci-refresh` ends with one too: `hold` (exit 0 or
