@@ -1,5 +1,5 @@
 {
-  "version": "0.2.37",
+  "version": "0.2.38",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -64,13 +64,13 @@
     {
       "src": "payload/docs/PARALLEL-PLAN.md",
       "dst": ".claude/factory/PARALLEL-PLAN.md",
-      "sha256": "c2987a33cf69009f622586e9ab6dc6efa2b691b017704428f1fd6cf06c1d64c5",
+      "sha256": "14d1a9bdfc25e120620cc58c5d22c470c83db265857bc567cb5bbf3f819288a3",
       "mode": 420
     },
     {
       "src": "payload/docs/PARALLEL-SPEC.md",
       "dst": ".claude/factory/PARALLEL-SPEC.md",
-      "sha256": "25ad8b3ca4ca8d0b5e3b09e779c0dea6088798cbbe7218de7afc9c3ee6c4b2c7",
+      "sha256": "d6e459f5388bd42a6555fe55263b890532542753863ca35c822f8e84c8e5732f",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "4307d25ba40067d17b865f3c63d38f96b234b9e48bb6aed5267a609752bacf49",
+      "sha256": "4d52601dd62dcf03cf7edb0c8448df9c195acf01dd02948a39435b1bdfa160b7",
       "mode": 493
     },
     {
@@ -1048,7 +1048,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "f5b1d1faf7be6264f386d4f978f3eb9df3b77c26c6b162977480dc12093d020f",
+      "sha256": "a579fcd87a869400e18b0f54a766a64e134ab45febbe0d7ea12d60d318d28684",
       "mode": 420
     },
     {
@@ -2122,6 +2122,7 @@
     ".claude/factory/ui/README.md": [
       "0fc3a9695838a02179a3da97484b424451a22d244657f21bcae37955a21b1d89",
       "198b9e91a19f5b8b88dbe84cdc7326906b3cce1bc3b1c659cb5dbcc2e5fc7073",
+      "20bfbdf26800c06e24063a958713a9e8b7c1f100038c8816dab3f3235e65fe56",
       "3031a0e83d50b215ad85b79b5a393cdbdf8c846f4788b9cced522eac50f7f03c",
       "a3ce273b07fcbf116d2d00854172c98ef2212e7ae5aadffeafb8cd9ce91027d1",
       "b7a09d8c826f22b2da40443f49d5b7f7d445f0a058ce87141b449e3fddc296d6"
@@ -2133,10 +2134,12 @@
       "47736d11c0d8fa22cb3381ebeef67381f028667129cdab8d896dde05f581522e"
     ],
     ".claude/factory/ui/factory_ui/cache.py": [
-      "414d11efe4749851296c1b9162c81a39189ff3f6d2911307f590d0628a2e85dd"
+      "414d11efe4749851296c1b9162c81a39189ff3f6d2911307f590d0628a2e85dd",
+      "ce94e38c51c40c453d4f5ea633746731e6befde14e0a545224221a794dce8c8a"
     ],
     ".claude/factory/ui/factory_ui/config.py": [
       "0297e5c5ed28083526131dae4b18ce4ef340a0421b0dc66a6531df41e1eb31de",
+      "0aa122ee179b295bc72c44f8fd02a16434e7c3fc2d942d089c46b7d9ba82545e",
       "1ae786bb978fdefcd01c995e66236604fac6de80d2c444c12614c6815075093f",
       "c525503e52a6c71165dd9937255140208080c83c5f521b3a1f17a4fb7cc85d0b"
     ],
@@ -2157,6 +2160,7 @@
       "ce5a39ba083f612e3ac38f223ce3916dae673b96b2c7d87c22c3b2a3c1d5c964"
     ],
     ".claude/factory/ui/factory_ui/readers/health.py": [
+      "22643115f757a4d08ccd2897949cd92643f8226ac924212c52d8a3405b156626",
       "e163b11ef9448dd745537dcdb804ae41f8a0fbfb91c6b84dbe32313bfe83b9ac"
     ],
     ".claude/factory/ui/factory_ui/readers/jobs.py": [
@@ -2198,7 +2202,8 @@
       "0d9ef87812849995b8e1e47138d4460576c4c1152abd577791b007a353840f84",
       "4f69a8c4862dcad03347cfe97fb87487bf3fa13df5eea23031b95e8df0fa4d5b",
       "762cc945227f8816982813840b40032605567ab5d3ab254407bcfef280afd242",
-      "ba63987d1bf2944efc144d404399049445c45885e0c77ee66f5a108bcfc9a100"
+      "ba63987d1bf2944efc144d404399049445c45885e0c77ee66f5a108bcfc9a100",
+      "cd16cf72311a0e7a07fdfb21539d99eff67fc2feeaf3d5bed1ec0720f07c1a2b"
     ],
     ".claude/factory/ui/factory_ui/sources.py": [
       "30b85e0cf7d1566fa93d3e064262c660fe22148167826d1aefe3f2c15bb4aecb",
@@ -2218,6 +2223,7 @@
     ".claude/factory/ui/static/app.js": [
       "1879368c7655030a2c443c907ee91180cd7e34d3c7dada7cfab3ec65cbf07051",
       "44a55bd7faa8d75745481e055faa60b6eca2088cc3aa3b071bdc10c15e98feec",
+      "4727075c15f7ed2a80cc3a3728cddbbc4beb61f986bf314531211cf452493f96",
       "4efd20eb19468858664902875171f8353db655dde967fa8e0fc2509baff7d821",
       "66947f59d4e2d9d611bc599d45fdfbf1d67a8d168f9cb9b99f3cdc6c1abcb462",
       "6ecda8161612850cc6878b09ea84e4ef9754d3ee17561fc2a166ab5b8e9e891e",
@@ -2234,6 +2240,7 @@
       "578004dea2bf4c8f60c0c76293c1605cbd00446edc9cf1e30ef26a831192d96e"
     ],
     ".claude/factory/ui/static/render.js": [
+      "51f026daeb47792c493fefae6abb2bb53f36e82aec821e361554de6700c27708",
       "9e7659e090bdaa7763d76a780137215b89e56e2067f7eb868ef7a898b7f10fce"
     ],
     ".claude/factory/ui/static/tokens.css": [
