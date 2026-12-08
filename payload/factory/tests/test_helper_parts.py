@@ -1,21 +1,24 @@
-"""GOO-882: the helper's code is split into parts (lib/helper/<part>.py),
+"""GOO-882: the helper's code is split into parts (bin/helper/<part>.py),
 which bin/factory runs in its own namespace. One namespace: a patch of F.x
 is what every part reads, and the helper's own names (__doc__, __file__)
 are the ones every part sees."""
 from __future__ import annotations
 
 import ast
+import importlib.machinery
 import inspect
+import re
 import subprocess
 import sys
 import traceback
 import types
+from pathlib import Path
 
 import pytest
 
 from test_factory import BIN, F, call
 
-PARTS = BIN.parent / "lib" / "helper"
+PARTS = BIN / "helper"
 pytestmark = pytest.mark.skipif(not hasattr(F, "HELPER_PARTS"), reason="a helper from before GOO-882")
 
 
@@ -91,3 +94,65 @@ def test_the_helper_runs_as_a_script_with_its_parts():
     res = subprocess.run([sys.executable, "-I", str(BIN / "factory"), "constants"],
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0 and '"job_ports"' in res.stdout, res.stderr[-2000:]
+
+
+def part_files() -> list:
+    """The files the helper ran as its parts, wherever they are: the file of
+    each of its own functions, but bin/factory."""
+    files = {inspect.unwrap(v).__code__.co_filename for v in vars(F).values()
+             if isinstance(v, types.FunctionType)}
+    out = sorted(Path(f) for f in files if f != F.__file__ and Path(f).is_relative_to(BIN.parent))
+    assert sorted(p.stem for p in out) == sorted(F.HELPER_PARTS), out
+    return out
+
+
+def sandbox_reads(prof: str, path: str) -> bool:
+    """Whether a sandbox profile lets a run read the file at `path`: of its
+    `file-read*` rules the last that matches decides, as in SBPL. A rule
+    with no filter matches every path."""
+    allowed = True   # (allow default)
+    for line in prof.splitlines():
+        m = re.match(r"\((allow|deny) file-read\*(?: file-write\*)?(?=[ )])", line)
+        if not m:
+            continue
+        subs = re.findall(r'\(subpath "([^"]*)"\)', line)
+        lits = re.findall(r'\(literal "([^"]*)"\)', line)
+        regs = re.findall(r'\(regex #"([^"]*)"\)', line)
+        if (not (subs or lits or regs) or path in lits or any(re.search(r, path) for r in regs)
+                or any(path == s or path.startswith(s.rstrip("/") + "/") for s in subs)):
+            allowed = m.group(1) == "allow"
+    return allowed
+
+
+def test_a_verify_run_cannot_read_a_part(tmp_path, monkeypatch):
+    """Review of #60, R2: a verify run reads nothing of the helper, as on
+    main: no part is under VERIFY_LIB (FACTORY/lib), which the sandbox lets
+    a run read. Each part's place in an install is denied, as bin/factory's
+    is, while the files of VERIFY_LIB and the run's own tree stay readable."""
+    monkeypatch.setattr(F, "VERIFY_DIR", tmp_path / "v")
+    monkeypatch.setattr(F, "VERIFY_PRIV", tmp_path / "vp")
+    tree = tmp_path / "a" / "wt"
+    tree.mkdir(parents=True)
+    envdir = F.VERIFY_DIR / "abcdef0123"
+    out = envdir / "out-1"
+    out.mkdir(parents=True)
+    installed = [F.FACTORY / p.relative_to(BIN.parent) for p in part_files()]
+    for runner in ("pytest", "vitest", "playwright"):
+        prof = F.verify_profile(tree, envdir, None, [4700, 4701], runner, out=out)
+        assert sandbox_reads(prof, F._real(F.VERIFY_LIB / "verify_imports.py")), runner
+        assert sandbox_reads(prof, F._real(tree / "test_x.py")), runner
+        assert not sandbox_reads(prof, F._real(F.FACTORY / "bin" / "factory")), runner
+        for p in installed:
+            assert not sandbox_reads(prof, F._real(p)), (runner, p)
+
+
+def test_a_verify_run_cannot_import_the_helper(tmp_path):
+    """Review of #60, R2: a pytest verify run has VERIFY_LIB (lib/) on its
+    PYTHONPATH. `import helper` there fails as on main: lib/ has no folder
+    named helper, which Python would import as a namespace package."""
+    lib = BIN.parent / "lib"
+    assert importlib.machinery.PathFinder.find_spec("helper", [str(lib)]) is None
+    res = subprocess.run([sys.executable, "-S", "-s", "-c", "import helper"], capture_output=True, text=True,
+                         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(lib), "PYTHONDONTWRITEBYTECODE": "1"},
+                         cwd=str(tmp_path), timeout=60)
+    assert res.returncode == 1 and "ModuleNotFoundError: No module named 'helper'" in res.stderr, res.stderr

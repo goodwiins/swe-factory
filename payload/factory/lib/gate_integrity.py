@@ -8,7 +8,7 @@ This module raises the bar and makes tampering visible. It does not make
 tampering impossible: see "Limits".
 
 1. Gate files. GATES are the helper (bin/factory, where `F push` and
-   `F evidence` live, and its parts in lib/helper/), the hook gates and
+   `F evidence` live, and its parts in bin/helper/), the hook gates and
    this module. When the plugin's gh-guard runs a Bash call that may run
    the helper or a gate script, guard() checks each gate, as installed
    under ~/.claude/factory and as shipped in the plugin, against
@@ -71,7 +71,7 @@ import time
 from pathlib import Path
 
 # GOO-882: the helper's parts, which bin/factory runs as its own code.
-HELPER_PARTS = tuple("factory/lib/helper/" + n + ".py" for n in (
+HELPER_PARTS = tuple("factory/bin/helper/" + n + ".py" for n in (
     "readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews", "sandbox", "repro",
     "publish", "chat"))
 # Relative to ~/.claude, and to payload/ in the plugin.

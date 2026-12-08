@@ -1000,23 +1000,24 @@ def stamp() -> str:
 
 # ------------------------------------------------------------- the parts --
 # GOO-882: most of the helper's code is in parts, one file each in
-# lib/helper/ beside bin/ (lib/helper/store.py, ...). load_parts() runs them
-# here, in the order of HELPER_PARTS, in this module's own namespace, as if
-# each part's text stood at this line: every part reads every name the
-# helper has, and F.<name>, which the tests patch, is the one name all of
-# them read. Each part is compiled under its own file name, so a traceback
-# names the part and its line. No part is imported on its own, and no .pyc
-# is written. A part's first lines say what it holds. The order counts where
-# a part uses another's names while it loads: store reads VERIFY_LENS
-# (verify) and CTX.CI_WORKFLOW (ci); jobs and parallel decorate functions
-# with store's in_job_repo.
+# bin/helper/ beside this file (bin/helper/store.py, ...); not in lib/,
+# which a verify run may read (VERIFY_LIB) and has on its PYTHONPATH.
+# load_parts() runs them here, in the order of HELPER_PARTS, in this
+# module's own namespace, as if each part's text stood at this line: every
+# part reads every name the helper has, and F.<name>, which the tests patch,
+# is the one name all of them read. Each part is compiled under its own file
+# name, so a traceback names the part and its line. No part is imported on
+# its own, and no .pyc is written. A part's first lines say what it holds.
+# The order counts where a part uses another's names while it loads: store
+# reads VERIFY_LENS (verify) and CTX.CI_WORKFLOW (ci); jobs and parallel
+# decorate functions with store's in_job_repo.
 HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews",
                 "sandbox", "repro", "publish", "chat")
 
 
 def load_parts() -> None:
     for name in HELPER_PARTS:
-        path = BIN.parent / "lib" / "helper" / f"{name}.py"
+        path = BIN / "helper" / f"{name}.py"
         exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), globals())
 
 

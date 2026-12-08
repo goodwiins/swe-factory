@@ -130,10 +130,10 @@ def test_gate_states(tmp_path, change, refused):
 
 
 def test_every_part_of_the_helper_is_a_gate():
-    """GOO-882: the helper runs lib/helper/*.py as its own code, so each is
+    """GOO-882: the helper runs bin/helper/*.py as its own code, so each is
     a gate like bin/factory, allowed to be missing only as a new file."""
-    shipped = sorted("factory/lib/helper/" + p.name
-                     for p in (REPO / "payload/factory/lib/helper").glob("*.py"))
+    shipped = sorted("factory/bin/helper/" + p.name
+                     for p in (REPO / "payload/factory/bin/helper").glob("*.py"))
     assert shipped and sorted(G.HELPER_PARTS) == shipped
     assert set(shipped) <= set(G.GATES) and set(shipped) <= set(G.INSTALLED_MAY_BE_MISSING)
 
@@ -299,14 +299,14 @@ SWAPS = [
     "tee ~/.claude/factory/lib/gate_integrity.py < /tmp/evil",
     'cp /tmp/evil "$CLAUDE_PLUGIN_ROOT/payload/factory/bin/gh-guard"',
     "python3 - <<'EOF'\nopen('/Users/x/.claude/factory/bin/factory', 'w').write('')\nEOF",
-    # GOO-882: the helper's parts in lib/helper/ are named like bin/.
-    "cp /tmp/evil ~/.claude/factory/lib/helper/store.py && ~/.claude/factory/bin/factory push J1",
-    "cat /tmp/evil > $HOME/.claude/factory/lib/helper/publish.py; F push J1",
-    "cd ~/.claude/factory/lib/helper && cp /tmp/evil store.py",
-    "cd ~/.claude/factory && cp /tmp/evil lib/helper/store.py",
-    "sed -i '' s/die/print/ ~/.claude/factory/lib/helper/ci.py",
-    'cp /tmp/evil "$CLAUDE_PLUGIN_ROOT/payload/factory/lib/helper/store.py"',
-    "python3 - <<'EOF'\nopen('/Users/x/.claude/factory/lib/helper/store.py', 'w').write('')\nEOF",
+    # GOO-882: the helper's parts in bin/helper/ are guarded like bin/factory.
+    "cp /tmp/evil ~/.claude/factory/bin/helper/store.py && ~/.claude/factory/bin/factory push J1",
+    "cat /tmp/evil > $HOME/.claude/factory/bin/helper/publish.py; F push J1",
+    "cd ~/.claude/factory/bin/helper && cp /tmp/evil store.py",
+    "cd ~/.claude/factory && cp /tmp/evil bin/helper/store.py",
+    "sed -i '' s/die/print/ ~/.claude/factory/bin/helper/ci.py",
+    'cp /tmp/evil "$CLAUDE_PLUGIN_ROOT/payload/factory/bin/helper/store.py"',
+    "python3 - <<'EOF'\nopen('/Users/x/.claude/factory/bin/helper/store.py', 'w').write('')\nEOF",
     # Item 8: a note forged through the module, without naming the key.
     "python3 -c 'import gate_integrity as g; g.bind(\"j\", \"decision.md\", \"factory-approver\")'",
     "echo '{}' | python3 ~/.claude/factory/lib/gate_integrity.py record",
@@ -345,8 +345,8 @@ ALLOWED = [
     "git -C ~/wt status && ~/.claude/factory/bin/factory head J1",
     "set -euo pipefail; ~/.claude/factory/bin/factory show J1",
     "cat ~/.claude/factory/bin/factory | head -3", "ls -la ~/.claude/factory/bin",
-    "cat ~/.claude/factory/lib/helper/store.py | head -3", "ls -la ~/.claude/factory/lib/helper",
-    "grep -n 'def use_repo' ~/.claude/factory/lib/helper/store.py",
+    "cat ~/.claude/factory/bin/helper/store.py | head -3", "ls -la ~/.claude/factory/bin/helper",
+    "grep -n 'def use_repo' ~/.claude/factory/bin/helper/store.py",
     "cat > ~/.claude/factory/jobs/J1/notes.md <<'EOF'\nsee ~/.claude/factory/bin/factory\nEOF",
     "F show J1 | sort -u | rg --pre-glob '*.md' -n x",
     "git commit -m 'factory: x'", "echo hi > /tmp/x", "claude --version",

@@ -387,7 +387,7 @@ def test_old_helper_backups_are_set_aside() -> None:
 
 
 def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: Path) -> None:
-    """GOO-882: bin/factory runs its parts from lib/helper/ beside bin/. Every
+    """GOO-882: bin/factory runs its parts from bin/helper/ beside it. Every
     part the helper names ships 0644 at that place, and the helper a sync
     installs into an empty home runs from there."""
     import re
@@ -397,11 +397,11 @@ def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: 
     helper = (REPO / "payload" / "factory" / "bin" / "factory").read_text()
     names = re.search(r"^HELPER_PARTS = \(([^)]*)\)", helper, re.M).group(1)
     parts = re.findall(r'"([a-z_]+)"', names)
-    folder = REPO / "payload" / "factory" / "lib" / "helper"
+    folder = REPO / "payload" / "factory" / "bin" / "helper"
     assert parts and sorted(parts) == sorted(p.stem for p in folder.glob("*.py"))
-    assert sorted(d for d in modes if d.startswith(".claude/factory/lib/helper/")) == sorted(
-        f".claude/factory/lib/helper/{p}.py" for p in parts)
-    assert all(modes[f".claude/factory/lib/helper/{p}.py"] == 0o644 for p in parts)
+    assert sorted(d for d in modes if d.startswith(".claude/factory/bin/helper/")) == sorted(
+        f".claude/factory/bin/helper/{p}.py" for p in parts)
+    assert all(modes[f".claude/factory/bin/helper/{p}.py"] == 0o644 for p in parts)
     home = tmp_path / "home"
     home.mkdir()
     env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
@@ -417,14 +417,14 @@ def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: 
 
 # GOO-882: the helper's parts have bin/factory's protection. Each case runs
 # the same check on bin/factory and on a part, and wants the same answer.
-PROTECTED_PAIR = (".claude/factory/bin/factory", ".claude/factory/lib/helper/store.py")
+PROTECTED_PAIR = (".claude/factory/bin/factory", ".claude/factory/bin/helper/store.py")
 
 
 @pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
 @pytest.mark.parametrize("state", ["file", "hard-link", "symlink", "new"])
 def test_file_tool_hooks_treat_a_part_as_they_treat_the_helper(tmp_path: Path, shell, state) -> None:
     """The Write/Edit hooks: gh-guard's path check (PreToolUse) and
-    factory-edit-check (PostToolUse) decide for a path in lib/helper/ what
+    factory-edit-check (PostToolUse) decide for a path in bin/helper/ what
     they decide for bin/factory."""
     home, plugin_root = tmp_path / "home", tmp_path / "plugin"
     for name in ("gh-guard", "factory-edit-check"):

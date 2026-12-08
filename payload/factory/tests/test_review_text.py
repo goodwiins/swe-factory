@@ -22,7 +22,7 @@ def helper_code() -> str:
     """GOO-882: the helper's code as one text, bin/factory and its parts."""
     factory = TREE / "factory"
     return "\n".join(p.read_text() for p in [factory / "bin" / "factory",
-                                               *sorted((factory / "lib" / "helper").glob("*.py"))])
+                                               *sorted((factory / "bin" / "helper").glob("*.py"))])
 
 
 def flat(text: str) -> str:

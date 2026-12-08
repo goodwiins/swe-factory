@@ -26,12 +26,12 @@ def doc_path(name: str) -> Path:
 
 def helper_sources() -> list:
     """GOO-882: the text of bin/factory and of each part it runs
-    (lib/helper/<part>.py, in HELPER_PARTS order), one string per file."""
+    (bin/helper/<part>.py, in HELPER_PARTS order), one string per file."""
     import re
     text = (BIN / "factory").read_text()
     m = re.search(r"^HELPER_PARTS = \(([^)]*)\)", text, re.M)
     names = re.findall(r'"(\w+)"', m.group(1)) if m else []
-    return [text] + [(BIN.parent / "lib" / "helper" / f"{n}.py").read_text() for n in names]
+    return [text] + [(BIN / "helper" / f"{n}.py").read_text() for n in names]
 
 
 def helper_text() -> str:
