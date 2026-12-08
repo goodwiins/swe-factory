@@ -56,7 +56,7 @@ def put_lease(wt: Path, job: str, session: str, host: str = "mini", age: int = 0
     ttl = F.LEASE_STALE if ttl is None else ttl
 
     def change(doc):
-        doc["leases"][job] = {"session": F._store_hash(session), "host": F._store_hash(host),
+        doc["leases"][job] = {"session": F._store_who(session, host),
                               "since": t, "beat": t, "expires": t + ttl, **extra}
         return doc
     with F.repo_ctx(F.DEFAULT_REPO):
@@ -179,7 +179,7 @@ def test_two_sessions_taking_one_free_lease_exactly_one_holds_it(store, jobs, mo
     assert sorted(out.values()) == [0, 3], out
     winner = next(s for s, c in out.items() if c == 0)
     lease = read_doc(store)["leases"]["j"]
-    assert lease["session"] == F._store_hash(winner)
+    assert lease["session"] == F._store_who(winner)
     assert held[winner]["store"]["expires"] == lease["expires"]
     loser = next(s for s in out if s != winner)
     assert loser not in held
@@ -203,11 +203,11 @@ def test_takeover_that_loses_to_a_renewal_exits_3(store, jobs, monkeypatch):
         return real_push(expect, doc)
     monkeypatch.setattr(F, "_store_push", push)
     assert call(F.take_lease, d) == 3
-    assert read_doc(store)["leases"]["j"]["session"] == F._store_hash("A")
+    assert read_doc(store)["leases"]["j"]["session"] == F._store_who("A")
     monkeypatch.setattr(F, "_store_push", real_push)
     put_lease(store, "j", "A", age=F.LEASE_STALE + 60)   # lapsed again: B takes it over
     assert call(F.take_lease, d) == 0
-    assert read_doc(store)["leases"]["j"]["session"] == F._store_hash("B")
+    assert read_doc(store)["leases"]["j"]["session"] == F._store_who("B")
 
 
 def test_a_live_store_lease_refuses_even_when_linear_shows_none(store, jobs):
@@ -282,7 +282,7 @@ def put_raw(wt: Path, leases=None, claims=None) -> None:
 
 def live(**kw) -> dict:
     t = int(time.time())
-    return {"session": F._store_hash("B"), "host": F._store_hash("mini"), "since": t, "beat": t,
+    return {"session": F._store_who("B"), "since": t, "beat": t,
             "expires": t + 3600, **kw}
 
 
@@ -376,7 +376,7 @@ def test_release_is_a_compare_and_swap_and_keeps_another_sessions_lease(store, j
     make_job(jobs, "j")
     put_lease(store, "j", "B")             # B holds it in the store; Linear shows none
     assert call(F.dispatch, ["release", "j"]) == 3
-    assert read_doc(store)["leases"]["j"]["session"] == F._store_hash("B")
+    assert read_doc(store)["leases"]["j"]["session"] == F._store_who("B")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
     assert call(F.dispatch, ["release", "j"]) == 0
     assert "j" not in read_doc(store)["leases"]
@@ -395,21 +395,31 @@ def test_handoff_goes_through_the_store_to_the_next_claim(store, jobs, monkeypat
     assert call(F.dispatch, ["claim", "j"]) == 0
     assert call(F.dispatch, ["handoff", "j"]) == 0
     lease = read_doc(store)["leases"]["j"]
-    assert lease["handoff"] is True and lease["session"] is None
+    assert lease["handoff"] == F._store_token("j") and lease["session"] is None
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "C")
     assert call(F.dispatch, ["claim", "j"]) == 0
-    assert read_doc(store)["leases"]["j"]["session"] == F._store_hash("C")
+    assert read_doc(store)["leases"]["j"]["session"] == F._store_who("C")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "D")
     assert call(F.dispatch, ["claim", "j"]) == 3
 
 
-def test_the_store_holds_hashes_not_session_ids_or_host_names(store, jobs):
+def test_the_store_holds_keyed_hashes_not_session_ids_or_host_names(store, jobs, tmp_path):
+    import hashlib
     d = make_job(jobs, "j")
     F.take_lease(d)
     with F.repo_ctx(F.DEFAULT_REPO):
         oid = F.store_read()[0]
     raw = sh("git", "cat-file", "blob", f"{oid}:store.json", cwd=store)
-    assert '"A"' not in raw and "mini" not in raw and F._store_hash("A") in raw
+    entry = json.loads(raw)["leases"]["j"]
+    assert set(entry) == {"session", "since", "beat", "expires"}       # no host
+    assert '"A"' not in raw and "mini" not in raw and entry["session"] == F._store_who("A")
+    # A plain hash of the session or the host does not give it: the key is
+    # this Mac's secret, made on first use, readable by its owner only.
+    for guess in ("A", "mini", "session\0mini\0A", "factory-lease\0A"):
+        assert hashlib.sha256(guess.encode()).hexdigest()[:24] != entry["session"]
+    key = tmp_path / "lease-store.key"
+    assert key.stat().st_mode & 0o077 == 0 and len(key.read_text().strip()) == 64
+    assert F._store_who("A") != F._store_who("A", "mbp")
 
 
 # ------------------------------------------- decisions: claims, admission --
@@ -461,7 +471,7 @@ def test_an_admission_on_a_moved_store_exits_5(store, jobs, tmp_path, monkeypatc
     assert "j" not in read_doc(store)["leases"] and d["lease"] is None
     F.all_jobs(store=True)                       # a fresh decision
     assert call(F.take_lease, d, True) == 0
-    assert read_doc(store)["leases"]["j"]["session"] == F._store_hash("A")
+    assert read_doc(store)["leases"]["j"]["session"] == F._store_who("A")
 
 
 def test_a_store_lease_counts_as_running_for_admission(store, jobs):
@@ -472,7 +482,7 @@ def test_a_store_lease_counts_as_running_for_admission(store, jobs):
     plain = {d["id"]: d for d in F.all_jobs()}
     over = {d["id"]: d for d in F.all_jobs(store=True)}
     assert plain["k"]["lease"] is None
-    assert over["k"]["lease"]["session"] == "store:" + F._store_hash("B")
+    assert over["k"]["lease"]["session"] == "store:" + F._store_who("B", "mbp")
     assert F.is_running(over["k"])
 
 
@@ -504,7 +514,7 @@ def test_gc_prunes_store_entries_no_job_needs(store, jobs, capsys):
     make_job(jobs, "parked", phase="pr-open")
     make_job(jobs, "done", phase="merged")
     put_lease(store, "live", "A")
-    put_lease(store, "parked", "B")
+    put_lease(store, "parked", "B", age=700)
     put_lease(store, "lapsed", "C", age=F.LEASE_STALE + 60)
 
     def claims(doc):
@@ -578,3 +588,318 @@ def test_gh_guard_denies_agent_pushes_to_the_lease_store(tmp_path, monkeypatch, 
     assert (why is not None) == denied, why
     if denied:
         assert "lease store" in str(why)
+
+
+# ------------------------------------------------- review fixes (#54) --
+
+def linear_down(monkeypatch) -> None:
+    """Linear refuses every write from now on (reads still work)."""
+    def fail(doc):
+        raise F.StoreError("Linear unreachable: test")
+    monkeypatch.setattr(F.STORE, "write", fail)
+
+
+@pytest.mark.parametrize("then", ["handoff", "release", "renew"])
+def test_a_handoff_whose_linear_save_failed_locks_nobody_out(store, jobs, monkeypatch, then):
+    """F handoff wrote the store's hand-off, then Linear refused (exit 4):
+    Linear still shows this session's lease. Its retry, its release and its
+    renewal all go through; the hand-off token is this Mac's, no host name."""
+    make_job(jobs, "j")
+    assert call(F.dispatch, ["claim", "j"]) == 0
+    real = F.STORE.write
+    linear_down(monkeypatch)
+    assert call(F.dispatch, ["handoff", "j"]) == 4
+    assert read_doc(store)["leases"]["j"] == {**read_doc(store)["leases"]["j"], "session": None,
+                                              "handoff": F._store_token("j")}
+    assert F.STORE.docs["j"]["lease"]["session"] == "A"
+    monkeypatch.setattr(F.STORE, "write", real)
+    if then == "handoff":
+        assert call(F.dispatch, ["handoff", "j"]) == 0
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "C")
+        assert call(F.dispatch, ["claim", "j"]) == 0           # the job's own session takes it
+        assert read_doc(store)["leases"]["j"]["session"] == F._store_who("C")
+    elif then == "release":
+        assert call(F.dispatch, ["release", "j"]) == 0
+        assert "j" not in read_doc(store)["leases"]
+    else:
+        d = F.load("j")
+        d["lease"]["store"]["at"] -= F.STORE_RENEW_S            # due for a store write
+        assert call(F.take_lease, d) == 0
+        assert read_doc(store)["leases"]["j"]["session"] == F._store_who("A")
+
+
+def test_another_macs_handoff_is_not_taken_by_a_session_here(store, jobs, monkeypatch):
+    """The token is per Mac: a hand-off written on another Mac is another
+    session's live lease here, whatever Linear says."""
+    make_job(jobs, "j")
+    with F.repo_ctx(F.DEFAULT_REPO):
+        F._store_push(None, {"v": 1, "claims": {}, "leases": {"j": {
+            "session": None, "since": int(time.time()), "beat": int(time.time()),
+            "expires": int(time.time()) + 600, "handoff": "0" * 24}}})
+    assert call(F.dispatch, ["claim", "j"]) == 3
+
+
+def test_a_take_whose_linear_save_fails_is_dropped_from_the_store(store, jobs, monkeypatch, capsys):
+    """F claim wrote the store lease, then Linear refused the save (exit 4):
+    as the process ends, run() drops that lease, so the store does not hold
+    a job Linear shows free until it lapses."""
+    make_job(jobs, "j")
+    linear_down(monkeypatch)
+    seen = []
+    real = F.store_release_pending
+
+    def spy():
+        seen.append(dict(read_doc(store)["leases"]))
+        real()
+    monkeypatch.setattr(F, "store_release_pending", spy)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "claim", "j"])
+    assert call(F.run) == 4
+    assert seen and seen[0]["j"]["session"] == F._store_who("A")   # written before Linear
+    assert "j" not in read_doc(store)["leases"]                    # and dropped at the end
+    assert "never reached Linear" in capsys.readouterr().err
+    assert F._STORE_PENDING == {}
+
+
+def test_a_take_that_reached_linear_and_a_renewal_are_never_dropped(store, jobs, monkeypatch):
+    make_job(jobs, "j")
+    monkeypatch.setattr(F.sys, "argv", ["factory", "claim", "j"])
+    assert call(F.run) == 0
+    assert read_doc(store)["leases"]["j"]["session"] == F._store_who("A")
+    d = F.load("j")
+    d["lease"]["store"]["at"] -= F.STORE_RENEW_S
+    F.take_lease(d)                         # a renewal written to the store, then Linear fails
+    assert F._STORE_PENDING == {}           # Linear still shows the lease: the store keeps it
+    F.store_release_pending()
+    assert "j" in read_doc(store)["leases"]
+
+
+def test_store_leases_linear_shows_not_active_or_not_at_all_count_as_running(store, jobs, monkeypatch):
+    """F wake writes the store while Linear still shows the job blocked; F
+    init writes it before Linear knows the job. Another Mac's admission
+    counts both against PAR_GLOBAL_MAX; neither is driven or homed here."""
+    make_job(jobs, "w", phase="blocked", waits_on=["x"], home="mbp")
+    make_job(jobs, "h", phase="build", lease={"session": "Z", "host": "mini", "since": int(time.time()),
+                                             "beat": int(time.time()), "expires": int(time.time()) + 3600})
+    put_lease(store, "w", "B", host="mbp")
+    put_lease(store, "new-job", "B", host="mbp")
+    plain = F.all_jobs()
+    assert [d["id"] for d in F.running_all(plain)] == ["h"]
+    jobs_ = F.all_jobs(store=True)
+    assert sorted(d["id"] for d in F.running_all(jobs_)) == ["h", "new-job", "w"]
+    assert [d["id"] for d in F.running_here(jobs_)] == ["h"]
+    stand_in = next(d for d in jobs_ if d["id"] == "new-job")
+    assert stand_in["phase"] is None and F.claim_of(stand_in) is None
+    monkeypatch.setattr(F, "PAR_GLOBAL_MAX", 3)
+    monkeypatch.setattr(F, "free_gb", lambda: 500.0)
+    ok, why = F.admit(None, jobs_, True, 2, "A")
+    assert not ok and why.startswith("global: 4 jobs")
+    assert F.admit(None, plain, True, 2, "A")[1].startswith("global") is False
+
+
+def test_gc_keeps_a_fresh_lease_of_a_job_linear_shows_parked_or_does_not_know(store, jobs, capsys):
+    """A wake or an init between its store write and its Linear save: gc
+    leaves the lease for 10 minutes after its last beat."""
+    make_job(jobs, "waking", phase="blocked", waits_on=["x"])
+    put_lease(store, "waking", "B")
+    put_lease(store, "starting", "B")
+    put_lease(store, "old", "B", age=700)
+    assert call(F.cmd_gc, True) == 0
+    assert set(read_doc(store)["leases"]) == {"waking", "starting"}
+
+
+def test_a_lost_race_is_read_from_the_ref_not_from_gits_wording(store, jobs, monkeypatch):
+    """A push refused in words no test has seen: the ref moved, so another
+    write landed first; the change reads again and lands."""
+    real = F._store_run
+    raced = []
+
+    def run(args, *a, **k):
+        if args[0] == "push" and not raced:
+            raced.append(1)
+            monkeypatch.setattr(F, "_store_run", real)
+            put_lease(store, "k", "B")                  # the other writer
+            monkeypatch.setattr(F, "_store_run", run)
+            new = args[-1].split(":")[0]
+            return subprocess.CompletedProcess(args, 1, f"!\t{new}:{REF}\t[remote rejected] (some new words)\n", "")
+        return real(args, *a, **k)
+    monkeypatch.setattr(F, "_store_run", run)
+    d = make_job(jobs, "j")
+    assert call(F.take_lease, d) == 0
+    assert raced and set(read_doc(store)["leases"]) == {"j", "k"}
+
+
+def test_a_refused_push_on_an_unmoved_ref_is_exit_5_whatever_its_words(store, jobs, monkeypatch, capsys):
+    """A push refused with words that read like a lost race (stale info)
+    while the ref did not move: not a race, the store is unwritable."""
+    put_lease(store, "k", "B")
+    real = F._store_run
+
+    def run(args, *a, **k):
+        if args[0] == "push":
+            new = args[-1].split(":")[0]
+            return subprocess.CompletedProcess(args, 1, f"!\t{new}:{REF}\t[rejected] (stale info)\n", "")
+        return real(args, *a, **k)
+    monkeypatch.setattr(F, "_store_run", run)
+    d = make_job(jobs, "j")
+    pushes = count_git(monkeypatch)
+    assert call(F.take_lease, d) == 5
+    assert "lease store unreachable" in capsys.readouterr().err
+    assert sum(c[0] == "push" for c in pushes) == 1     # read once, never retried as a race
+
+
+def mode_on(tmp_path: Path, monkeypatch, text: str = ON) -> None:
+    (tmp_path / "parallel.mode").write_text(text + "\n")
+    monkeypatch.setattr(F, "PAR_ON_READY", True)
+    monkeypatch.setattr(F, "free_gb", lambda: 50.0)
+    monkeypatch.setattr(F, "par_mem", lambda: {"free_pct": 40, "swap_used_mb": 0, "swap_total_mb": 0})
+
+
+def lease_of(sid: str) -> dict:
+    t = int(time.time())
+    return {"session": sid, "host": "mini", "since": t, "beat": t, "expires": t + 3600}
+
+
+SPEC = "# T\n\n## Acceptance criteria\n1. It works.\n\n## Files\n- `README`\n"
+
+
+def spec_job(jobs: Path, wt: Path, jid: str = "j") -> None:
+    make_job(jobs, jid, phase="spec", base_sha=sh("git", "rev-parse", "develop", cwd=wt), lease=lease_of("A"))
+    (jobs / jid / "spec.md").write_text(SPEC)
+
+
+def holder_k(jobs: Path, wt: Path, store_paths: list[str]) -> None:
+    """Job k runs (Linear lease of Z); Linear has its old claim on other.py,
+    the store a newer one."""
+    files = {"spec_sha": "s" * 40, "predicted": ["other.py"], "implied": [], "single": [], "wide": [],
+             "ui": False, "exclusive": False, "claimed_at": 1_700_000_000}
+    make_job(jobs, "k", phase="build", files=files, lease=lease_of("Z"))
+    with F.repo_ctx(F.DEFAULT_REPO):
+        F.store_update(lambda doc: {**doc, "claims": {"k": {**files, "predicted": store_paths,
+                                                            "claimed_at": int(time.time())}}})
+
+
+def test_files_in_mode_on_reads_the_store_and_parks_on_a_claim_only_the_store_has(
+        store, jobs, tmp_path, monkeypatch, capsys):
+    """The real F files (_files_on): k's newer claim on README lives only in
+    the store. F files relates j to it (hard), parks j, and leaves neither a
+    claim nor a lease of j in the store."""
+    mode_on(tmp_path, monkeypatch)
+    spec_job(jobs, store)
+    holder_k(jobs, store, ["README"])
+    assert call(F.cmd_files, "j") == 1                       # parked
+    out = json.loads(capsys.readouterr().out)
+    assert out["relations"] == [{"job": "k", "strength": "hard", "kind": "file", "paths": ["README"]}]
+    assert F.STORE.docs["j"]["phase"] == "blocked"
+    doc = read_doc(store)
+    assert "j" not in doc["claims"] and "j" not in doc["leases"]
+
+
+def test_files_in_mode_on_writes_the_claim_to_the_store_then_linear(store, jobs, tmp_path, monkeypatch, capsys):
+    mode_on(tmp_path, monkeypatch)
+    spec_job(jobs, store)
+    holder_k(jobs, store, ["elsewhere.py"])
+    assert call(F.cmd_files, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    sc = read_doc(store)["claims"]["j"]
+    assert sc["predicted"] == ["README"] and sc["claimed_at"] == out["claimed_at"]
+    assert F.STORE.docs["j"]["files"]["claimed_at"] == out["claimed_at"]
+
+
+def test_files_in_shadow_writes_its_claim_whatever_moved_in_the_store(store, jobs, tmp_path, monkeypatch, capsys):
+    """The real shadow path (_files_claim_locked) decides nothing: another
+    write between its read and its claim is no exit 5, and the claim lands
+    in the store and in Linear."""
+    mode_on(tmp_path, monkeypatch, "shadow")
+    spec_job(jobs, store)
+    real = F.par_fit
+
+    def fit(d):
+        put_lease(store, "x", "B")       # another Mac's take, after the decision's read
+        return real(d)
+    monkeypatch.setattr(F, "par_fit", fit)
+    assert call(F.cmd_files, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "shadow"
+    assert read_doc(store)["claims"]["j"]["claimed_at"] == out["claimed_at"]
+    assert F.STORE.docs["j"]["files"]["claimed_at"] == out["claimed_at"]
+
+
+def decide(name: str, jobs: Path, wt: Path):
+    """Set up job j for decision `name`; returns the call that decides."""
+    if name == "claim":
+        make_job(jobs, "j", phase="build")
+        return lambda: F.dispatch(["claim", "j"])
+    if name == "active":
+        make_job(jobs, "j", phase="build", files={"spec_sha": "s" * 40, "predicted": ["a.py"], "implied": [],
+                                                  "claimed_at": 1_700_000_000})
+        return lambda: F.dispatch(["active"])
+    if name == "wake":
+        make_job(jobs, "j", phase="blocked", worktree=str(wt), branch="factory/j",
+                 base_sha=sh("git", "rev-parse", "develop", cwd=wt),
+                 waits_on=[{"job": "h", "kind": "file", "paths": ["a.py"]}], waiting_since=int(time.time()) - 60)
+        return lambda: F.cmd_wake("j")
+    return lambda: F._init_job("a request", "req", "GOO-77", False, 2)
+
+
+@pytest.mark.parametrize("name", ["claim", "active", "wake", "init"])
+def test_each_admission_reads_the_store_and_its_take_expects_that_read(
+        store, jobs, tmp_path, monkeypatch, capsys, name):
+    """F claim, F active, F wake and F init in mode on decide on
+    all_jobs(store=True); another Mac's take landing between that read and
+    the take is exit 5, and nothing of this command is in the store."""
+    mode_on(tmp_path, monkeypatch)
+    run = decide(name, jobs, store)
+    reads = []
+    real = F.all_jobs
+
+    def spy(store=False):
+        out = real(store=store)
+        reads.append(store)
+        if store and reads.count(True) == 1:
+            put_lease(F.REPO, "k", "B")
+        return out
+    monkeypatch.setattr(F, "all_jobs", spy)
+    assert call(run) == 5, capsys.readouterr().err
+    assert True in reads
+    assert "changed" in capsys.readouterr().err
+    assert set(read_doc(store)["leases"]) == {"k"}
+
+
+def test_wake_takes_the_lease_before_it_touches_the_worktree(store, jobs, tmp_path, monkeypatch, capsys):
+    """A take the store refuses (another session's live store lease): exit
+    3, no worktree work, the job still waiting in Linear."""
+    mode_on(tmp_path, monkeypatch)
+    run = decide("wake", jobs, store)
+    put_lease(store, "j", "B", host="mbp")
+    touched = []
+    monkeypatch.setattr(F, "ensure_worktree", lambda d: touched.append(d["id"]))
+    assert call(run) == 3
+    assert "leased by another session in the lease store" in capsys.readouterr().err
+    assert touched == [] and F.STORE.docs["j"]["phase"] == "blocked"
+
+
+@pytest.fixture
+def store_off(jobs, tmp_path, monkeypatch):
+    """A repo with an origin, the lease store off (no lease-store file)."""
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    monkeypatch.setattr(F, "profile_names", lambda: [F.DEFAULT_REPO])
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "A")
+    return count_git(monkeypatch)
+
+
+def test_store_off_release_handoff_and_gc_run_no_git_and_behave_as_before(store_off, jobs, monkeypatch, capsys):
+    make_job(jobs, "j")
+    assert call(F.dispatch, ["claim", "j"]) == 0
+    assert call(F.dispatch, ["handoff", "j"]) == 0
+    lease = F.STORE.docs["j"]["lease"]
+    assert lease["session"] == "handoff" and lease["handoff"] is True and "store" not in lease
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "C")
+    assert call(F.dispatch, ["claim", "j"]) == 0
+    assert call(F.dispatch, ["release", "j"]) == 0
+    assert F.STORE.docs["j"]["lease"] is None
+    capsys.readouterr()
+    assert call(F.cmd_gc, True) == 0
+    assert "lease store" not in capsys.readouterr().out
+    assert store_off == []                                   # no store git call at all
+    assert not (Path(F.FACTORY) / "lease-store.key").exists()

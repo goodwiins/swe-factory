@@ -222,6 +222,7 @@ source	repo_path	action	reason
 ~/.claude/factory/parallel-stage0/	-	exclude	spike scripts and raw output (state)
 ~/.claude/factory/parallel.mode	-	exclude	state file
 ~/.claude/factory/lease-store	-	exclude	state file (GOO-883: lease store on or off)
+~/.claude/factory/lease-store.key	-	exclude	secret state file (GOO-883: this Mac's key for the lease store's hashes; never copied)
 ~/.claude/factory/xmodel.off	-	exclude	state file
 ~/.claude/factory/factory-targets.json.tmp	-	exclude	state file
 ~/.claude/factory/bin/factory-owner-chat	factory/bin/factory-owner-chat	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
