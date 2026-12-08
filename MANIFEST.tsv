@@ -26,6 +26,7 @@ source	repo_path	action	reason
 ~/.claude/factory/bin/sheets.py	factory/bin/sheets.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/bin/statusline-tap	factory/bin/statusline-tap	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/factory_verify_plugin.py	factory/lib/factory_verify_plugin.py	copy	code; clean (no home paths, emails, secrets)
+~/.claude/factory/lib/gate_integrity.py	factory/lib/gate_integrity.py	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/MANIFEST.json	factory/lib/verify-templates/MANIFEST.json	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/_verify.ts	factory/lib/verify-templates/_verify.ts	copy	code; clean (no home paths, emails, secrets)
 ~/.claude/factory/lib/verify-templates/playwright.verify.config.ts	factory/lib/verify-templates/playwright.verify.config.ts	copy	code; clean (no home paths, emails, secrets)
