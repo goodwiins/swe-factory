@@ -257,3 +257,4 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/test_job_session.py	factory/tests/test_job_session.py	copy	code; added 2026-12-01 (synthetic test values only)
 ~/.claude/factory/job-sessions.json	-	exclude	factory-job-session runtime state
 ~/.claude/factory/.job-sessions.lock	-	exclude	state file
+~/.claude/factory/tests/test_next.py	factory/tests/test_next.py	copy	code; added 2026-12-08 (GOO-884: the next field and F checks; synthetic test values only)

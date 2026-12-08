@@ -396,7 +396,8 @@ def run_claimable(monkeypatch, capsys, *argv):
     monkeypatch.setattr(F.sys, "argv", ["factory", *argv])
     code = call(F.main)
     out = capsys.readouterr().out
-    return code, (json.loads(out) if out.strip() else None), calls
+    # GOO-884: an exit with no JSON answer prints only its `NEXT:` line.
+    return code, (json.loads(out) if out.startswith("{") else out or None), calls
 
 
 def test_claimable_takes_every_issue_of_a_manual_only_profile(fx, monkeypatch, capsys):
@@ -429,7 +430,7 @@ def test_claimable_skips_issues_of_a_manual_only_profile(fx, monkeypatch, capsys
     assert "Linear project of repo profile 'swe-factory'" in out["taken"]["GOO-4"]
     # Linear failing: never free on a guess.
     F.STORE.failing.add("issue_projects")
-    assert run_claimable(monkeypatch, capsys, "claimable", "GOO-6")[0] == 4
+    assert run_claimable(monkeypatch, capsys, "claimable", "GOO-6")[:2] == (4, 'NEXT: {"next": "stop_tick"}\n')
     # The same repo made autonomous: its job resumes, its issues are free,
     # and no project is read.
     with_profiles(fx, monkeypatch, autonomous=True)
@@ -464,7 +465,7 @@ def test_active_never_hands_out_a_manual_only_job(fx, monkeypatch, capsys):
     assert out["id"] == "b-nous" and out["manual"] == ["a-swe"] and "a-swe" not in out["others"]
     del F.STORE.docs["b-nous"]
     assert call(F.cmd_active, []) == 1
-    assert json.loads(capsys.readouterr().out) == {"manual": ["a-swe"]}
+    assert json.loads(capsys.readouterr().out) == {"manual": ["a-swe"], "next": "none"}
     # One the owner drives in another session still holds this Mac.
     F.STORE.docs["a-swe"]["lease"] = {"session": "owner-session", "host": "mini",
                                       "beat": time.time(), "expires": time.time() + 3600}
