@@ -791,7 +791,10 @@ def hook_command(event: str, needle: str) -> dict:
 
 def test_settings_register_guards_and_builder_hooks():
     assert hook_command("PreToolUse", "gh-guard")["matcher"] == "Bash"
-    assert hook_command("PreToolUse", "linear-guard")["matcher"].startswith("mcp__claude_ai_Linear__")
+    # GOO-872: the Linear matcher covers every server's tools, not one name
+    matcher = hook_command("PreToolUse", "linear-guard")["matcher"]
+    assert re.search(matcher, "mcp__claude_ai_Linear__save_comment")
+    assert re.search(matcher, "mcp__linear-server__merge_diff")
     e = hook_command("PostToolUse", "factory-edit-check")
     assert e["matcher"] == "Edit|Write|MultiEdit" and e["timeout"] >= 125
     s = hook_command("SubagentStop", "factory-related-tests")
