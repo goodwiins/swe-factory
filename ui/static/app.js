@@ -361,10 +361,12 @@
   ];
   const DONE_PHASES = ["merged", "closed", "abandoned"];
 
+  // The board's columns use these buckets too, so a chip and a column
+  // never disagree about where a job is.
   function bucketOf(r) {
     if (DONE_PHASES.includes(r.phase)) return "done";
-    if (r.phase === "escalated" || r.hold) return "needs";
-    if (r.phase === "pr-open") return "pr";
+    if (r.phase === "escalated" || r.phase === "blocked" || r.hold) return "needs";
+    if (r.phase === "pr-open" || r.phase === "pushed") return "pr";
     return "flight";
   }
 
@@ -490,6 +492,8 @@
   const FOLDED_COLUMNS = ["merged", "closed"];
 
   function columnOf(r) {
+    // A job on hold needs you whatever its phase, as in the chips.
+    if (bucketOf(r) === "needs") return "needs";
     const c = COLUMNS.find(([, , phases]) => phases.includes(r.phase));
     return c ? c[0] : "other";
   }
@@ -501,9 +505,9 @@
       .filter(Boolean)
       .join(" · ");
     const sessions = (r.sessions || []).filter((s) => typeof s.url === "string" && s.url.startsWith("https://"));
-    return h(
+    const card = h(
       "article",
-      { class: "card" + (r.hold || r.phase === "escalated" ? " card-alert" : "") + (onDisk ? " card-linked" : ""), "aria-label": title },
+      { class: "card" + (bucketOf(r) === "needs" ? " card-alert" : "") + (onDisk ? " card-linked" : ""), "aria-label": title },
       // The whole card opens the job; the links inside sit above this one.
       onDisk ? h("a", { class: "card-link", href: "#/jobs/" + r.id, "aria-label": "Open " + title }) : null,
       h("div", { class: "card-meta" }, meta || "\u00a0"),
@@ -526,6 +530,16 @@
         r.linear ? linearLink(r) : null,
       ),
     );
+    // The title and id sit above the card link so their text can be
+    // selected; a plain click on them still opens the job.
+    if (onDisk) {
+      card.addEventListener("click", (e) => {
+        const sel = root.getSelection ? String(root.getSelection()) : "";
+        if (sel || (e.target.closest && e.target.closest("a"))) return;
+        root.location.hash = "#/jobs/" + r.id;
+      });
+    }
+    return card;
   }
 
   // SVG needs its own namespace; h() makes HTML elements only.
@@ -582,6 +596,9 @@
             class: "col-head",
             "aria-expanded": folded ? "false" : "true",
             title: folded ? "Show " + label : "Fold " + label,
+            // A folded strip shows its count only as a number the reader
+            // skips, so the button names it.
+            "aria-label": folded ? label + ", " + list.length + (list.length === 1 ? " job" : " jobs") : null,
             disabled: !list.length,
           },
           folded ? h("span", { class: "count", "aria-hidden": "true" }, String(list.length)) : h("span", { class: "phase-dot", "aria-hidden": "true" }),
@@ -1404,12 +1421,24 @@
     const old = doc.querySelector ? doc.querySelector(".board") : null;
     const scroll = old ? [old.scrollLeft, old.scrollTop] : null;
     mount(views.jobs({ ...state.jobs, ui: { ...state.jobsUi }, actions: jobsActions() }));
-    const board = scroll && doc.querySelector(".board");
-    if (board) {
+    const board = doc.querySelector ? doc.querySelector(".board") : null;
+    if (board && scroll) {
       board.scrollLeft = scroll[0];
       board.scrollTop = scroll[1];
     }
+    fitBoard(board);
     setTitle(state.jobs);
+  }
+
+  // The board fills the window below whatever sits above it (a banner, a
+  // wrapped toolbar), so the page itself does not scroll as well.
+  function fitBoard(board) {
+    if (!board || !board.getBoundingClientRect) return;
+    const top = board.getBoundingClientRect().top + (root.scrollY || 0);
+    board.style.setProperty("--board-top", Math.round(top) + "px");
+  }
+  if (root.addEventListener) {
+    root.addEventListener("resize", () => fitBoard(root.document.querySelector(".board")));
   }
 
   function jobActions() {

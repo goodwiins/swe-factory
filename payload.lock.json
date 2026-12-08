@@ -1,5 +1,5 @@
 {
-  "version": "0.2.51",
+  "version": "0.2.52",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1324,13 +1324,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "0bac805d9de6d349bcdb740d96097761affeef965c4304e55cc2591256a83804",
+      "sha256": "cbde17424bc4082e8659ae258b6614b917667009f0cb46320e91da7c2242bb5a",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "76a9b6798560f37e897cccdc4b197f046b453e735e66b66b4b01a260cdfbfd71",
+      "sha256": "e222e30861a8a38e69a2afbca282d42ae563c8f907b7a383d28a9af51b582977",
       "mode": 420
     },
     {
@@ -2496,7 +2496,8 @@
       "59369a7db34271a5d88b6168f169bd454eb55c6d32c2dfcd4823973addc9c00a",
       "76194f006d8972831b4748ce1c079c7af7d810c94afce439eaa681e3b0dca6e8",
       "807bb3ad1efd4e08fd6dfd4b41edf954a718238c62ad6612616fcff80ed79925",
-      "8764369a020b778642a25a4a23c698e0856d948b8d6879b355f8162477f3f2f3"
+      "8764369a020b778642a25a4a23c698e0856d948b8d6879b355f8162477f3f2f3",
+      "cbde17424bc4082e8659ae258b6614b917667009f0cb46320e91da7c2242bb5a"
     ],
     ".claude/factory/ui/static/app.js": [
       "1879368c7655030a2c443c907ee91180cd7e34d3c7dada7cfab3ec65cbf07051",
@@ -2516,6 +2517,7 @@
       "b18ccd80b6d50b7e5ff3dbecf25f6ae631f749d7631ad91d0856d2f6fd4f11d8",
       "cdfac5e8128c6ff0ee274ffb7f7644a03b64177c0052a0291a436e7b8168d122",
       "dcf39e30697444cba44cd09592740174d4a1385095c828900e452e4c77cc8cc9",
+      "e222e30861a8a38e69a2afbca282d42ae563c8f907b7a383d28a9af51b582977",
       "ef90adf54958f44efdbba7b36526cf0521f8d52f21c375c694d6c5976bee99f9"
     ],
     ".claude/factory/ui/static/index.html": [
