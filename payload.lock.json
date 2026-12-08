@@ -58,7 +58,7 @@
     {
       "src": "payload/docs/LINEAR-STATE-DESIGN.md",
       "dst": ".claude/factory/LINEAR-STATE-DESIGN.md",
-      "sha256": "235c338c3e155ea479f7a612a62a9c6c43235490b033c19bdca33ccdcc4e10e9",
+      "sha256": "f8faf06d4b448bbe5f4479650ee5651aaab56773e0c6809674ed8e46c688e6c4",
       "mode": 420
     },
     {
@@ -106,7 +106,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "df1b87d3ede21f79e0c9cf0dbead488333a388e237ac9e24d24f841b2da37946",
+      "sha256": "6df4128d5a989831ce86f3c86a787fc49ab9d8afaf5cf0478d6602381063262c",
       "mode": 493
     },
     {
@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/test_lease_store.py",
       "dst": ".claude/factory/tests/test_lease_store.py",
-      "sha256": "34ec10ae82c1c4666dd1ad4a01fa1764fd84366f8913bdb9659388cc3b85c184",
+      "sha256": "1211ffd054815a684fb15a702ddb7f7f002c309b39c033de93b35aaef9930271",
       "mode": 420
     },
     {

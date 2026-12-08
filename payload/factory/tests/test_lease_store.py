@@ -395,6 +395,16 @@ def test_a_store_lease_counts_as_running_for_admission(store, jobs):
     assert F.is_running(over["k"])
 
 
+def test_the_callers_own_store_lease_is_not_laid_over(store, jobs):
+    """A take of A's whose Linear write failed: A's decisions do not see the
+    job as held by someone, and A's next take finds the lease its own."""
+    make_job(jobs, "k", phase="build")
+    put_lease(store, "k", "A")
+    assert {d["id"]: d for d in F.all_jobs(store=True)}["k"]["lease"] is None
+    d = F.load("k")
+    assert call(F.take_lease, d) == 0 and d["lease"]["session"] == "A"
+
+
 def test_files_on_parks_and_drops_the_claim(store, jobs, monkeypatch):
     """store_unclaim: a park at F files leaves no spec claim in the store."""
     t = int(time.time())

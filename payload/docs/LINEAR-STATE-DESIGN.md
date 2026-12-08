@@ -201,6 +201,41 @@ factory on either Mac can pick up the rework.
 **Humans (no session id).** As today, a human is never refused by a lease.
 Their writes still go through CAS.
 
+### 3a. The lease store (GOO-883)
+
+The settle delay narrows the race; it does not close it. Two writers can
+still both pass the checks. With the lease store on (`F lease-store on`, the
+owner, per Mac; off by default), leases and parallel claims also live where
+a real conditional write exists:
+
+- One git ref per repo profile, on the repo's `origin`:
+  `refs/factory-state/store`. It points at a commit with no parent whose tree
+  holds `store.json`: `{"v": 1, "leases": {job: lease}, "claims": {job:
+  claim}, "at", "nonce"}`. Session ids and host names are hashed (a public
+  repo's refs are public). The nonce makes every write a new commit.
+- Every change reads the ref (`git ls-remote`, then `git fetch` of the
+  commit when this Mac lacks it) and pushes the new commit with
+  `--force-with-lease=refs/factory-state/store:<id read>`. The server
+  compares the id under the ref lock. A lost race reads again and re-checks,
+  up to 3 times.
+- take, renew, takeover, hand-off and release of a lease are such writes. A
+  held lease is written to the store again only after 15 minutes; every call
+  still renews it in Linear.
+- A decision across jobs (admission in parallel mode on, the claim of
+  `F files`) reads the store with the jobs (`all_jobs(store=True)`), and its
+  write expects the id it read. Another write in between is accepted only
+  when it changed nothing the decision read (another job's renewal);
+  otherwise exit 5, run again.
+- Linear keeps its copy of every lease and claim. A lease written with the
+  store carries `store: {at, expires}`. A take checks Linear first, as
+  before, so a helper without the store and a helper with it never both hold
+  one lease; only the narrow settle-delay window between such a pair
+  remains.
+- The store unreachable is exit 5 (no lease, no work). A failed release
+  warns: the lease lapses. `F gc --apply` drops the entries no job needs.
+- `gh-guard` denies `git push` to `refs/factory-state/`; the helper's own
+  pushes run inside its process.
+
 ## 4. Reads, cache and offline behaviour
 
 `job.json` keeps three things:

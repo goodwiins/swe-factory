@@ -3244,12 +3244,15 @@ def store_overlay(jobs: list[dict]) -> list[dict]:
 
 
 def _store_overlay_one(d: dict, doc: dict, t: float) -> None:
+    # The caller's own store lease is left out: its take goes through
+    # take_lease, which finds it in the store (a Linear write that failed
+    # after the store write must not turn the job into one it cannot take).
     sl = doc["leases"].get(d.get("id"))
     lin = d.get("lease") if isinstance(d.get("lease"), dict) else {}
-    if _store_live(sl, t) and (not lin.get("session") or t >= lease_expiry(d)):
+    if (_store_live(sl, t) and not _store_mine(sl)
+            and (not lin.get("session") or t >= lease_expiry(d))):
         here = sl.get("host") == _store_hash(host())
-        holder = ("handoff" if sl.get("handoff") else session_id() if _store_mine(sl)
-                  else f"store:{sl.get('session')}")
+        holder = "handoff" if sl.get("handoff") else f"store:{sl.get('session')}"
         d["lease"] = {"session": holder, "host": host() if here else "another Mac",
                       "since": sl.get("since"), "beat": sl.get("beat"), "expires": sl.get("expires"),
                       **({"handoff": True} if sl.get("handoff") else {})}
