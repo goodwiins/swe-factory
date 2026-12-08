@@ -3034,8 +3034,8 @@ def store_read() -> tuple[str | None, dict]:
             raise LeaseStoreError(f"git ls-remote named no commit for {STORE_REF}")
         have = _store_run(["cat-file", "-e", f"{oid}^{{commit}}"]).returncode == 0
         if not have:
-            f = _store_run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", STORE_REF],
-                           net=True)
+            f = _store_run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                            "origin", STORE_REF], net=True)
             if f.returncode != 0:
                 raise LeaseStoreError(f"git fetch: {f.stderr.strip()[-200:] or 'failed'}")
             have = _store_run(["cat-file", "-e", f"{oid}^{{commit}}"]).returncode == 0
@@ -3065,7 +3065,7 @@ def _store_push(expect: str | None, doc: dict) -> str | None:
     blob = _store_run(["hash-object", "-w", "--stdin"], input=body)
     tree = (_store_run(["mktree"], input=f"100644 blob {blob.stdout.strip()}\t{STORE_FILE}\n")
             if blob.returncode == 0 else blob)
-    commit = (_store_run(["commit-tree", tree.stdout.strip(), "-m", "factory lease store"])
+    commit = (_store_run(["commit-tree", "--no-gpg-sign", tree.stdout.strip(), "-m", "factory lease store"])
               if tree.returncode == 0 else tree)
     new = commit.stdout.strip()
     if commit.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", new):

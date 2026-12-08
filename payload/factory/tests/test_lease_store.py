@@ -99,6 +99,18 @@ def test_push_is_a_compare_and_swap_on_the_ref(store):
         assert oid == b and doc["claims"] == {} and doc["v"] == 1 and doc["nonce"]
 
 
+def test_the_store_ignores_the_owners_signing_and_push_hooks(store):
+    """commit.gpgSign and a pre-push hook in the checkout must not break or
+    slow a store write."""
+    sh("git", "config", "commit.gpgsign", "true", cwd=store)
+    sh("git", "config", "gpg.program", "/nonexistent/gpg", cwd=store)
+    hook = store / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    with F.repo_ctx(F.DEFAULT_REPO):
+        assert F._store_push(None, {"leases": {}, "claims": {}})
+
+
 def test_two_writers_on_the_same_expected_value_exactly_one_wins(store, tmp_path):
     """The race the issue names: the server checks the expected value under
     the ref lock, so of four concurrent pushes from one state, one lands."""
