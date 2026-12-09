@@ -1619,23 +1619,30 @@ def test_broad_folder_or_too_many_entries_is_exclusive(jobs, monkeypatch, tmp_pa
     assert out["exclusive"] is True and out["problems"] == [] and len(out["predicted"]) == 40
 
 
+NODE_FILES = ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
+
+
 def test_expansion_adds_the_lockfile_and_the_contract_pair():
-    """8: any package.json brings pnpm-lock.yaml; the contract files bring
-    each other; a file an entry already covers is not added."""
-    assert F.files_expand(["frontend/package.json"]) == ["pnpm-lock.yaml"]
-    assert F.files_expand(["frontend/Package.JSON", "pnpm-lock.yaml"]) == []
+    """8: any package.json brings pnpm-lock.yaml (GOO-900: and the other
+    root files of node-deps, pnpm-workspace.yaml and .npmrc); the contract
+    files bring each other; a file an entry already covers is not added."""
+    assert F.files_expand(["frontend/package.json"]) == NODE_FILES
+    assert F.files_expand(["frontend/Package.JSON", "pnpm-lock.yaml"]) == ["pnpm-workspace.yaml", ".npmrc"]
+    assert F.files_expand(["frontend/package.json", *NODE_FILES]) == []
     assert F.files_expand(["backend/openapi.json"]) == ["frontend/src/types/generated/api.d.ts"]
     assert F.files_expand(["frontend/src/types/generated/api.d.ts"]) == ["backend/openapi.json"]
     # A new folder may hold a package.json (GOO-890), so it brings the lockfile.
-    assert F.files_expand(["frontend/src/types/generated/"]) == ["pnpm-lock.yaml", "backend/openapi.json"]
-    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/", "pnpm-lock.yaml"]) == []
-    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["frontend/src/types/generated/"]) == [*NODE_FILES, "backend/openapi.json"]
+    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/", *NODE_FILES]) == []
+    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == NODE_FILES
 
 
 def test_a_folder_entry_holding_a_package_json_brings_the_lockfile(tmp_path, monkeypatch):
     """GOO-890: a folder entry brings pnpm-lock.yaml when the job's worktree
     holds a package.json under it, or the folder is new; a folder known to
-    hold none does not."""
+    hold none does not. GOO-900: with maybe=False a new folder brings
+    nothing, and a folder that is there but too big to read whole still
+    brings it."""
     wt = tmp_path / "wt"
     (wt / "apps" / "web").mkdir(parents=True)
     (wt / "apps" / "web" / "package.json").write_text("{}")
@@ -1643,10 +1650,18 @@ def test_a_folder_entry_holding_a_package_json_brings_the_lockfile(tmp_path, mon
     (wt / "docs" / "a.md").write_text("x")
     monkeypatch.setattr(F.CTX, "REPO", tmp_path / "none")
     F._FOLDER_FILES.clear()
-    assert F.files_expand(["apps/"], wt) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["apps/"], wt) == NODE_FILES
     assert F.files_expand(["docs/"], wt) == []
-    assert F.files_expand(["brand-new/"], wt) == ["pnpm-lock.yaml"]
-    assert F.files_expand(["apps/", "pnpm-lock.yaml"], wt) == []
+    assert F.files_expand(["brand-new/"], wt) == NODE_FILES
+    assert F.files_expand(["apps/", *NODE_FILES], wt) == []
+    for maybe in (True, False):
+        assert F.files_expand(["apps/"], wt, maybe=maybe) == NODE_FILES
+        assert F.files_expand(["docs/"], wt, maybe=maybe) == []
+    assert F.files_expand(["brand-new/"], wt, maybe=False) == []
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 0)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    assert F.files_expand(["docs/"], wt, maybe=False) == NODE_FILES
+    assert F.files_expand(["brand-new/"], wt, maybe=False) == []
 
 
 CLASS_CASES = [
@@ -1747,9 +1762,10 @@ def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_shar
     web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
     assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
     assert (ui["single"], ui["wide"]) == (["node-deps"], [])
-    # GOO-890: each folder holds a package.json, so each claim brings the lockfile.
-    assert F.claim_overlaps(web, ui, True) == [("file", ["pnpm-lock.yaml"]),
-                                               ("node-deps", ["frontend/apps/web/", "pnpm-lock.yaml"])]
+    # GOO-890: each folder holds a package.json, so each claim brings the lockfile
+    # (GOO-900: and the other root files of node-deps).
+    assert F.claim_overlaps(web, ui, True) == [("file", NODE_FILES),
+                                               ("node-deps", ["frontend/apps/web/", *NODE_FILES])]
     r = F.relation(web, holder("running"), ui, "claim", T)
     # GOO-890: both now name the lockfile, a file they share.
     assert (r["strength"], r["kind"]) == ("hard", "file")
@@ -1855,10 +1871,11 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
     want = {"id": "j", "spec_sha": F.files_parse(FILES_SPEC)[1],
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
-            "implied": ["pnpm-lock.yaml", "frontend/src/types/generated/api.d.ts"],
+            "implied": [*NODE_FILES, "frontend/src/types/generated/api.d.ts"],
             # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
             # it may hold a package.json, a conftest.py, a Makefile, ...
-            # GOO-890: so it brings pnpm-lock.yaml too.
+            # GOO-890: so it brings pnpm-lock.yaml too (GOO-900: and
+            # pnpm-workspace.yaml and .npmrc).
             "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
             "exclusive": False, "problems": []}
     set_par_mode(ON)
@@ -6715,34 +6732,49 @@ def test_wake_respec_reads_the_full_spec_list_not_the_cut_stored_one(jobs, tmp_p
     assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
 
 
-def test_wake_respec_ignores_the_lockfile_that_only_a_new_folder_implies(jobs, tmp_path, monkeypatch):
+def test_wake_respec_ignores_the_node_files_that_only_a_new_folder_implies(jobs, tmp_path, monkeypatch):
     """GOO-900: a new folder entry may hold a package.json, so the parked
-    claim stores pnpm-lock.yaml among its implied files (GOO-890). A
-    lockfile bump on the base (dependabot) is no reason to run the spec
-    writer again for that job. A job that lists the lockfile, or a folder
-    or file with a real package.json, still re-specs."""
-    wt = git_repo(tmp_path)
-    monkeypatch.setattr(F, "REPO", wt)
-    monkeypatch.setattr(F, "_FOLDER_FILES", {})
-    _write(wt, "pnpm-lock.yaml", "apps/web/package.json", "backend/tests/test_a.py")
-    sh("git", "add", "-A", cwd=wt)
-    sh("git", "commit", "-qm", "base", cwd=wt)
-    old = sh("git", "rev-parse", "HEAD", cwd=wt)
-    new = commit_file(wt, "pnpm-lock.yaml", "bumped\n", "bump the lockfile")
+    claim stores the node-deps files (pnpm-lock.yaml, pnpm-workspace.yaml,
+    .npmrc) among its implied files (GOO-890). A change to one on the base
+    (a dependabot bump) is no reason to run the spec writer again for that
+    job. A job that lists the file, or has a package.json that is there,
+    still re-specs: also when no folder can be read whole, when the folder
+    is named without the `/` after 40 other entries (the stored list is cut
+    there), and when the package.json is only in the job's worktree."""
+    repo = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", repo)
+    _write(repo, *F.PAR_NODE_FILES, "apps/web/package.json", "apps/web/index.ts", "apps/api/index.ts",
+           "backend/tests/test_a.py")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "base", cwd=repo)
+    old = sh("git", "rev-parse", "HEAD", cwd=repo)
+    moves = {}
+    for x in F.PAR_NODE_FILES:
+        sh("git", "checkout", "-q", "--detach", old, cwd=repo)
+        moves[x] = commit_file(repo, x, "bumped\n", f"bump {x}")
+    wt = tmp_path / "wt-j"                     # the job's worktree: apps/api/ has a package.json here only
+    sh("git", "worktree", "add", "-q", "--detach", str(wt), old, cwd=repo)
+    _write(wt, "apps/api/package.json")
     make_job(jobs, "j", phase="blocked")
-    bumped = "base moved under the spec: pnpm-lock.yaml"
-    cases = [(["backend/tests/x/"], (False, "")), (["backend/tests/x/", "README"], (False, "")),
-             (["pnpm-lock.yaml"], (True, bumped)), (["apps/web/"], (True, bumped)),
-             (["apps/web"], (True, bumped)), (["apps/web/package.json"], (True, bumped))]
-    for entries, want in cases:
-        claim_spec(jobs, "j", *entries)
-        # The claim as F files stored it at the park, on the old base.
-        res = F.files_check({"id": "j", "base_sha": old, "worktree": str(wt)})
-        assert res["problems"] == [] and "check_error" not in res, entries
-        if entries[0] == "backend/tests/x/":
-            assert res["implied"] == ["pnpm-lock.yaml"] and "node-deps" in res["single"]
-        files = {k: res[k] for k in ("spec_sha", "predicted", "implied", "single", "wide", "ui", "exclusive")}
-        assert F.wake_respec({"id": "j", "files": files}, old, new, wt) == want, entries
+    every = set(F.PAR_NODE_FILES)
+    many = [f"backend/tests/f{i}.py" for i in range(F.PAR_MAX_PATHS)]
+    cases = [(["backend/tests/x/"], set()), (["backend/tests/x/", "README"], set()),
+             (["apps/web/"], every), (["apps/web"], every), (["apps/web/package.json"], every),
+             ([*many, "apps/web"], every), (["apps/api/"], every), *[([x], {x}) for x in F.PAR_NODE_FILES]]
+    for scan_max in (F.PAR_FOLDER_SCAN_MAX, 1):      # 1: no folder on disk can be read whole
+        monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", scan_max)
+        for entries, respec in cases:
+            monkeypatch.setattr(F, "_FOLDER_FILES", {})
+            claim_spec(jobs, "j", *entries)
+            # The claim as F files stored it at the park, on the old base.
+            res = F.files_check({"id": "j", "base_sha": old, "worktree": str(wt)})
+            assert res["problems"] == [] and "check_error" not in res, entries
+            if entries[0] == "backend/tests/x/":
+                assert res["implied"] == list(F.PAR_NODE_FILES) and "node-deps" in res["single"]
+            files = {k: res[k] for k in ("spec_sha", "predicted", "implied", "single", "wide", "ui", "exclusive")}
+            for x, new in moves.items():
+                want = (True, f"base moved under the spec: {x}") if x in respec else (False, "")
+                assert F.wake_respec({"id": "j", "files": files}, old, new, wt) == want, (entries[-2:], x, scan_max)
 
 
 def test_wake_judges_a_revised_spec_not_the_stale_stored_list(jobs, tmp_path, monkeypatch, capsys):
