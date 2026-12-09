@@ -1,5 +1,5 @@
 {
-  "version": "0.2.62",
+  "version": "0.2.63",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/parallel.py",
       "dst": ".claude/factory/bin/helper/parallel.py",
-      "sha256": "086bceab93269edc18d8f4decae962ed59c68d32058a475f1cbe7d4dc88e3db5",
+      "sha256": "d4f29aa15efb534f3d3e812b0072e181d2e1c6242539c4810f359130e290fd16",
       "mode": 420
     },
     {
@@ -1162,7 +1162,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "9c9813bf618699a6471e1e5bee44fd636e2e60648170c99e62fe1943bd534e66",
+      "sha256": "60d45131c0ceb8a04b55aa317d7ca12644f08644a0d28f885f51093936efe63d",
       "mode": 420
     },
     {
