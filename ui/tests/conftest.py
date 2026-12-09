@@ -593,6 +593,11 @@ def build_factory(tmp_path: Path) -> Factory:
         json.dumps({"id": LINKED, "cache": {"id": LINKED, "phase": OUTSIDE_BYTES}})
     )
     root.mkdir()
+    # GOO-891: PR links come only from the profiles, NOUS's too.
+    (root / "repos").mkdir()
+    (root / "repos" / "nous.json").write_text(
+        json.dumps({"name": "nous", "gh_repo": "goodwiins/NOUS-Research-Assistant"})
+    )
     build_jobs(root, outside, now)
     build_verifier(root)
     build_usage(root, now)

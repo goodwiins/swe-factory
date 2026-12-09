@@ -225,15 +225,30 @@ def room(job: str):
     if mode == "on":
         return True, 0, ""
     mode = mode if mode in ("off", "shadow") else "off"
-    rc, out = helper("--read-only", "list")
-    if rc != 0:
-        return False, 4, f"factory list {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
-    for line in out.splitlines():
-        w = line.split()
-        if len(w) >= 2 and w[0] != job and w[1] in ACTIVE and "lease=other" in w[2:]:
-            return False, 3, (f"job {w[0]} is driven by another session and parallel mode is "
+    rows = list_rows()
+    if isinstance(rows, str):
+        return False, 4, rows
+    for r in rows:
+        if r["id"] != job and r["phase"] in ACTIVE and r["lease"] == "other":
+            return False, 3, (f"job {r['id']} is driven by another session and parallel mode is "
                               f"{mode}: one job at a time")
     return True, 0, ""
+
+
+def list_rows():
+    """GOO-891: the jobs of one `factory --read-only list --json`, each with
+    its id, phase and lease, or why there are none (a string): a failed
+    helper, its offline cache (exit 4), or a shape this file does not know."""
+    rc, out = helper("--read-only", "list", "--json")
+    if rc != 0:
+        return f"factory list {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
+    try:
+        doc = json.loads(out)
+        rows = [{"id": r["id"], "phase": r["phase"], "lease": r.get("lease")}
+                for r in doc["jobs"] if isinstance(r["id"], str) and isinstance(r["phase"], str)]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return "factory list --json: output this file cannot read"
+    return rows
 
 
 def job_cwd(job: str) -> Path:
@@ -392,17 +407,12 @@ def cmd_status(job: str | None) -> None:
 
 
 def phases() -> dict | None:
-    """Every job's phase, from one `factory --read-only list`; None when
+    """Every job's phase, from one `factory --read-only list --json`; None when
     the helper failed or printed its offline cache (exit 4)."""
-    rc, out = helper("--read-only", "list")
-    if rc != 0:
+    rows = list_rows()
+    if isinstance(rows, str):
         return None
-    got = {}
-    for line in out.splitlines():
-        w = line.split()
-        if len(w) >= 2 and w[1] in ACTIVE + PARKED + DONE:
-            got[w[0]] = w[1]
-    return got
+    return {r["id"]: r["phase"] for r in rows if r["phase"] in ACTIVE + PARKED + DONE}
 
 
 def cmd_close_finished(dry: bool) -> None:
