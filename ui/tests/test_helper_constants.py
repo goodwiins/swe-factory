@@ -12,13 +12,15 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from conftest import ACTIVE, PKG_ROOT
 from factory_ui import config, runner
-from factory_ui.readers import constants, live, loads
+from factory_ui.readers import constants, live, loads, profiles
 
 REPO_HELPER = PKG_ROOT.parent / "payload" / "factory" / "bin" / "factory"
 UI_PY = sorted((PKG_ROOT / "factory_ui").rglob("*.py"))
@@ -108,3 +110,25 @@ def test_the_real_helpers_list_json_reads_as_rows(real_factory: Path) -> None:
         ],
         "skipped": 0,
     }
+
+
+def test_the_builtin_nous_repo_is_the_helpers(tmp_path: Path) -> None:
+    """GOO-899: the UI's DEFAULT_GH_REPO, NOUS's repo when there is no
+    nous.json, is the `gh_repo` of the helper's built-in NOUS profile: the
+    real helper, copied with its parts into a folder with no repos/, prints
+    it (`--read-only profile --repo nous`)."""
+    if not REPO_HELPER.is_file():
+        pytest.skip("the helper's source is not beside the UI")
+    home = tmp_path / "home"
+    bin_ = home / ".claude" / "factory" / "bin"
+    bin_.mkdir(parents=True)
+    shutil.copy2(REPO_HELPER, bin_ / "factory")
+    shutil.copytree(REPO_HELPER.parent / "helper", bin_ / "helper")
+    assert not (bin_.parent / "repos").exists()
+    out = subprocess.run(
+        [sys.executable, "-I", str(bin_ / "factory"), "--read-only", "profile", "--repo", "nous"],
+        capture_output=True, text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        timeout=60, check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert loads(out.stdout)["gh_repo"] == profiles.DEFAULT_GH_REPO
