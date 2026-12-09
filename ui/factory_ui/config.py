@@ -14,8 +14,8 @@ FACTORY_ROOT = Path.home() / ".claude" / "factory"
 HOST = "127.0.0.1"
 DEFAULT_PORT = 9417
 
-# Link bases for a job's PR (the helper's GH_REPO) and its Linear issue.
-PR_URL = "https://github.com/goodwiins/NOUS-Research-Assistant/pull/"
+# Link base for a job's Linear issue. GOO-891: a job's PR link comes from
+# its repo profile (readers.profiles), NOUS's too; there is no built-in repo.
 LINEAR_ISSUE_URL = "https://linear.app/goodwiinz/issue/"
 
 

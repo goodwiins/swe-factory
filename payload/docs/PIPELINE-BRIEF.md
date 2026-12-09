@@ -1,5 +1,7 @@
 # SWE factory pipeline: handoff brief
 
+> Historical: written when the factory served only NOUS. Where it names `develop`, `RAG_system` or the Goodwiinz team, read the job's repo profile instead (`F profile <id>`: `base`, `path`, `linear`). No skill runs commands from this file.
+
 Written 2026-11-23 by the merge-loop-cq session for a new, dedicated session.
 
 ## Goal
