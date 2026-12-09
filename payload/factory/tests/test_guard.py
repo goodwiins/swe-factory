@@ -3817,6 +3817,9 @@ def test_goo897_conflict_value_is_not_the_target_denied(real_git, cmd):
     "git reset -q --hard fix/y; echo $(git push -f origin fix/z)",
     "git tag -f v2 FJ; echo $(git push origin v2)",
     "git reset -q --hard fix/y; bash <<EOF\ngit push -f origin fix/z\nEOF",
+    "for i in 1 2; do echo $(git push origin HEAD:refs/heads/fix/q); cd ../ywt; done",
+    "for i in 1 2; do bash <<EOF\ngit push origin HEAD:refs/heads/fix/q\nEOF\ncd ../ywt; done",
+    "bash -c 'git reset -q --hard fix/y; echo $(git push -f origin fix/z)'",
 ])
 def test_goo897_push_that_may_run_after_a_change_denied(real_git, cmd):
     """Review round 2 (A6 class): a push in a function body or after a call
@@ -3845,7 +3848,7 @@ def test_goo897_push_that_may_run_after_a_change_denied(real_git, cmd):
     "f() { echo \"$1\"; }; f hi; git push origin fix/z:refs/heads/fix/q",
     "trap 'git push origin fix/z:refs/heads/fix/q' EXIT; echo hi",
     "git checkout -q -b fix/a && git push -u origin fix/a 2>&1 | tail -3",
-    "git checkout -q -b fix/a && out=$(git status --short) && git push -u origin fix/a",
+    "git checkout -q -b fix/a && echo \"$(git status --short)\" && git push -u origin fix/a",
 ])
 def test_goo897_push_that_may_run_after_a_change_allowed(real_git, cmd):
     """Review round 2: a trap, loop or function without a push, and a push

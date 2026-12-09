@@ -2233,9 +2233,9 @@ def heads_verdict(branches) -> Reason | None:
 
 
 # GOO-897 review: what a call may change that a push reads (CALL_STATE keys):
-# refs, HEAD, a remote or push setting, the folder.
+# refs, HEAD, a remote or push setting. The folder: "folders".
 LATE_MOVES = ("moved", "refs", "refs_hard", "heads", "heads_hard", "made", "takes", "repo",
-              "urls", "upstream", "dest_hard", "folders")
+              "urls", "upstream", "dest_hard")
 
 
 def late_verdict(call_text: str) -> Reason | None:
@@ -2245,15 +2245,18 @@ def late_verdict(call_text: str) -> Reason | None:
     substitution or a heredoc body a shell runs (pre_push) is read before
     the rest of the call, but runs after what comes before it. The guard
     reads each push in one place only, so it denies one of those in a call
-    that also changes refs, HEAD, a remote or the folder anywhere (a cd, a
-    worktree, a variable that a git -C or cd names and the call assigns)."""
+    that also changes refs, HEAD or a remote anywhere, and a late one in a
+    call that changes the folder (a cd, a worktree, a variable that a git
+    -C or cd names and the call assigns). A substitution or heredoc body is
+    read again in the folder it runs in (read_again)."""
     st = CALL_STATE
     if not (st.get("late_push") or st.get("pre_push")):
         return None
     named = set(re.findall(r"(?:-C|--git-dir|--work-tree|\bcd|\bpushd)(?:\s+|=)[\"']?\$\{?(\w+)",
                            call_text))
     assigned = set(re.findall(r"(?:^|[\s;&|(){}])(\w+)\+?=", call_text))
-    if not (any(st.get(k) for k in LATE_MOVES) or named & assigned):
+    folders = st.get("folders") or named & assigned
+    if not (any(st.get(k) for k in LATE_MOVES) or (st.get("late_push") and folders)):
         return None
     return deny("a git push in a function, loop, trap, background job or substitution, in a "
                 "call that also moves refs or folders: the push may run after them; run the "
@@ -4844,8 +4847,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         RISKY_SEEN.clear()
         RUNS_ALLOWED.clear()
         CALL_STATE.clear()
-        CALL_STATE["pre"] = True  # GOO-897 review: heredoc bodies and substitutions first
         GIT_CACHE.clear()
+    outer_pre = CALL_STATE.get("pre", False)
+    CALL_STATE["pre"] = True  # GOO-897 review: heredoc bodies and substitutions are read first
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
@@ -4892,8 +4896,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                                        and SETUP_CMD.fullmatch(inner)
                                        else mark(inner))(
             next(g for g in m.groups() if g is not None)), command)
-    if depth == 0:
-        CALL_STATE["pre"] = False
+    CALL_STATE["pre"] = outer_pre
     # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
     command = CHAT_ANSI.sub(_ansi_quoted, command)
     try:
@@ -4921,7 +4924,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         def elsewhere(where: str | None) -> bool:  # repo/sub/.. is repo
             return os.path.normpath(where or ".") != os.path.normpath(cwd or ".")
         texts = []
-        if elsewhere(cur) and marks:  # this segment's substitutions, and those inside them
+        late = CALL_STATE.get("late")  # GOO-897 review: read in a late segment, for late_verdict
+        if (elsewhere(cur) or late) and marks:  # this segment's substitutions, and inside them
             keys = [k for w in [*argv, getattr(argv, "stdin_word", None) or "",
                                 *getattr(argv, "subst", ())] for k in SUBST_MARK.findall(w)]
             found: dict = {}
@@ -4934,7 +4938,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if getattr(argv, "stdin", None) == "<<" and bodies:
             where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
             name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
-            if elsewhere(where):
+            if elsewhere(where) or late:
                 texts += [(k, r, b, where) for k, r, b, d in bodies
                           if k != "ssh" and (d == name or not name or unreadable(name))]
         for kind, runner, body, where in texts:
@@ -4942,8 +4946,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             if (kind, body, where) in rechecked:
                 continue
             if len(rechecked) >= RECHECKS:
-                return deny("more substitutions and heredocs after a cd than the guard "
-                            "reads in one call", GENERIC_HINT)
+                return deny("more substitutions and heredocs after a cd (or in a loop, "
+                            "function, trap or & job) than the guard reads in one call",
+                            GENERIC_HINT)
             rechecked.add((kind, body, where))
             why = (code_verdict(body, runner, where) if kind == "code"
                    else verdict(body, where or "", depth + 1, dotglob))
