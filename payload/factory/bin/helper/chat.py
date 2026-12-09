@@ -57,6 +57,15 @@ CHAT_RECORD_WINDOW = 60.0
 # gives it); the stamp after it ends the match.
 CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z(?:, q=[0-9a-f]{12})?"
                           r"(?:, ref ([0-9a-f]{12}))?\)$")
+# GOO-898: the same trailer anywhere in the body, its host part across lines
+# (helpers before GOO-898 wrote host() as it was, line breaks included).
+# Review of #73: only where a line starts with it, so a written answer that
+# quotes a chat answer (`> (from chat, ...)`, or inline) stays written.
+CHAT_TRAILER_ANY = re.compile(r"^[ \t]*" + CHAT_TRAILER.pattern[1:-1], re.S | re.M)
+# GOO-898: Markdown backslash escapes Linear may add on save (`\(`, `\)`,
+# `\_`, `\*`, `\[`, ...): any run of backslashes before ASCII punctuation.
+# Removed only to read the trailer, which only ever makes an answer chat-tier.
+MD_ESCAPE = re.compile(r"\\+(?=[!-/:-@\[-`{-~])")
 
 
 def owner_chat_dir() -> Path:
@@ -1160,12 +1169,24 @@ def cmd_waiting() -> None:
 def chat_trailer(body: str):
     """GOO-889: the chat trailer `answers` posted, on the body's last line
     or, when Linear moved it on save, on any line from the end up; None
-    when there is none."""
+    when there is none. GOO-898: also read with Linear's Markdown escapes
+    removed (`\\(from chat, ...\\)`), and anywhere in the body, across
+    lines. Each reading only adds trailers, never removes one the plain
+    line has: a trailer makes an answer chat-tier (weaker), never stronger."""
     for line in reversed(body.strip().splitlines()):
-        m = CHAT_TRAILER.match(line.strip())
+        line = line.strip()
+        m = CHAT_TRAILER.match(line) or CHAT_TRAILER.match(MD_ESCAPE.sub("", line).strip())
         if m:
             return m
-    return None
+    return CHAT_TRAILER_ANY.search(body) or CHAT_TRAILER_ANY.search(MD_ESCAPE.sub("", body))
+
+
+def trailer_host() -> str:
+    """GOO-898: host() as the trailer carries it: letters, digits, `.`, `_`
+    and `-` only (any other character becomes `-`), at most 40 characters,
+    `mac` when nothing is left. A line break in FACTORY_HOST split the
+    trailer over two lines, and the answer did not read as chat-tier."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", host())[:40].strip("-") or "mac"
 
 
 def chat_ref(body: str) -> str | None:
@@ -1225,7 +1246,7 @@ def chat_post(d: dict, chat: dict) -> dict:
         question = chat_question(d)
         qh = chat_qhash(question)
         marker = chat_marker(a["key"])
-        body = (f"Owner: {chat_text(a['rec'], question)}\n\n(from chat, {host()}, {at}"
+        body = (f"Owner: {chat_text(a['rec'], question)}\n\n(from chat, {trailer_host()}, {at}"
                 + (f", q={qh}" if qh else "") + f", {marker})")
         # The post may be on Linear already (fix round 3: a run died between
         # the post and its mark). GOO-876: looked up before every post, not
@@ -1249,7 +1270,7 @@ def chat_post(d: dict, chat: dict) -> dict:
         chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
                                "label": "posting", "posting_at": stamp()})
         try:
-            cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]))
+            cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]), marker=marker)
         except StoreError as e:
             store_fail(e)
         try:

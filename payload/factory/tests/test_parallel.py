@@ -5022,6 +5022,8 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
     ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
     ("rerun queued during lookup", "pending"), ("profile names an old login", "fresh"),
+    ("CircleCI names the old login", "fresh"), ("CircleCI names another owner", "unknown"),
+    ("CircleCI names a look-alike login", "unknown"),
     ("payload missing", "unknown"), ("payload skipped", "unknown"), ("payload failed", "unknown"),
     ("payload duplicated", "unknown"),
 ])
@@ -5035,6 +5037,19 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
                 else F.GH_REPO)
     if scenario == "profile names an old login":
         monkeypatch.setattr(F, "GH_REPO", "OldLogin/" + F.GH_REPO.split("/")[1])
+
+    # GOO-898: CircleCI names the project (its slug, CIRCLE_PROJECT_USERNAME)
+    # by the login it knows, not by the profile: GitHub's login today, or an
+    # OAuth project's old login (NOUS: GH_REPO_OLD).
+    def circleci_name():
+        if scenario == "CircleCI names the old login":
+            return F.GH_REPO_OLD
+        if scenario == "CircleCI names another owner":
+            return "someone-else/" + F.GH_REPO.split("/")[1]
+        if scenario == "CircleCI names a look-alike login":   # `ſ` (U+017F) casefolds to `s`
+            owner, name = F.GH_REPO.split("/")
+            return owner.replace("s", "\u017f") + "/" + name
+        return github_name()
     workflow = "1b1de939-d219-41bc-b164-5e93750315d6"
     url = f"https://app.circleci.com/workflow/{workflow}"
     download = "https://dl.circleci.com/private/output/checkout-evidence.json"
@@ -5085,7 +5100,8 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
         if url.endswith(f"/workflow/{workflow}/job"):
             items = [
                 {"name": "packaging-python39", "status": "success"},
-                {"name": F.CIRCLECI_JOB, "status": "success", "job_number": 12, "project_slug": f"gh/{F.GH_REPO}"},
+                {"name": F.CIRCLECI_JOB, "status": "success", "job_number": 12,
+                 "project_slug": f"gh/{circleci_name()}"},
             ]
             status = {"payload skipped": "not_run", "payload failed": "failed"}.get(scenario, "success")
             if scenario != "payload missing":
@@ -5097,7 +5113,7 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
             return {"items": [{"path": "checkout-evidence.json", "url": download}]}
         assert url == download
         return {
-            "schema": 1, "repository": F.GH_REPO, "head_sha": head, "tree_sha": tree,
+            "schema": 1, "repository": circleci_name(), "head_sha": head, "tree_sha": tree,
             "base_sha": ("d" * 40 if scenario == "base moved" else base),
             "base_ref": ("develop" if scenario == "wrong base ref" else "main"),
             "workflow_id": ("wrong" if scenario == "wrong workflow" else workflow),

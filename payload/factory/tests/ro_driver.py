@@ -58,7 +58,7 @@ class RecLinear(T.FakeLinear):
         self._check()
         return list(self.tags.get(linear, []))
 
-    def post_comment(self, linear, body, cid=None):
+    def post_comment(self, linear, body, cid=None, marker=None):
         self._check()
         self.calls.append(["post_comment", linear, body])
         self.notes.setdefault(linear, []).append({"body": body, "createdAt": "2099-01-01T00:00:00Z"})
