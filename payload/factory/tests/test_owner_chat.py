@@ -16,6 +16,8 @@ import subprocess
 from io import StringIO
 from pathlib import Path
 
+import re
+
 import pytest
 
 from test_factory import F, LINEAR_ME, FakeLinear, call, jobs, load_module, make_job  # noqa: F401
@@ -234,6 +236,7 @@ class ChatLinear(FakeLinear):
         super().__init__()
         self.notes, self.tags, self.posted, self.removed = {}, {}, [], []
         self.fail_post = False
+        self.cids = []   # GOO-889: the id each post asked Linear to use
 
     def comments(self, linear):
         self._check()
@@ -243,8 +246,9 @@ class ChatLinear(FakeLinear):
         self._check()
         return list(self.tags.get(linear, []))
 
-    def post_comment(self, linear, body):
+    def post_comment(self, linear, body, cid=None):
         self._check()
+        self.cids.append(cid)
         if self.fail_post:
             raise F.StoreError("Linear unreachable: test")
         self.posted.append((linear, body))
@@ -1432,11 +1436,11 @@ def test_answers_holds_a_lock_so_two_runs_post_once(chat, monkeypatch, capsys):
     real_post = s.post_comment
     order = []
 
-    def slow_post(linear, body):
+    def slow_post(linear, body, cid=None):
         order.append("post")
         inside.set()
         release.wait(10)
-        return real_post(linear, body)
+        return real_post(linear, body, cid)
     s.post_comment = slow_post
     results = []
 
@@ -1986,7 +1990,9 @@ def test_a_rerun_finds_the_post_when_linear_moved_its_trailer(chat, monkeypatch,
     s = _crash_after_the_post(chat, monkeypatch, capsys)
     note = s.notes["GOO-1"][0]
     note["body"] = rewrite(note["body"])
-    assert F.chat_ref(note["body"]) is None  # the last-line reading misses it
+    # GOO-889: a line after the trailer no longer hides it from chat_ref;
+    # escaped parentheses still do, and the marker search finds the post.
+    assert (F.chat_ref(note["body"]) is None) == ("\\(from chat" in note["body"])
     _reruns_post_nothing_new(s, capsys)
 
 
@@ -3984,3 +3990,80 @@ def test_r62_shell_c_body_after_options_is_read(g6, cmd, denied):
 ])
 def test_r62_shell_c_body_index(argv, want):
     assert G.shell_c_body(argv.split(), 0) == want, argv
+
+
+# ====================================================== GOO-889
+
+def test_chat_post_asks_for_one_id_per_record():
+    """GOO-889: each chat answer is posted under an id derived from its
+    record, the same on a rerun and on the other Mac, in UUID v4 shape."""
+    a, b = F.comment_uuid("ab" * 32), F.comment_uuid("cd" * 32)
+    assert a == F.comment_uuid("ab" * 32) and a != b
+    assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", a)
+
+
+class GqlLinear(F.LinearStore):
+    """LinearStore with gql answered from memory: comments by id, a create
+    with a taken id refused as Linear refuses it."""
+    def __init__(self, takes_id=True):
+        super().__init__()
+        self.comments_by_id, self.creates, self.takes_id = {}, [], takes_id
+
+    def gql(self, query, variables=None):
+        v = variables or {}
+        if query.startswith("query($i:String!){issue(id:$i){id}}"):
+            return {"issue": {"id": "uuid-" + v["i"]}}
+        if query.startswith("query($c:String!){comment(id:$c)"):
+            c = self.comments_by_id.get(v["c"])
+            return {"comment": {"id": v["c"]} if c else None}
+        inp = v["in"]
+        self.creates.append(dict(inp))
+        if "id" in inp and not self.takes_id:
+            raise F.StoreError('Linear HTTP 400: {"errors":[{"message":"Field \\"id\\" is not defined by type \\"CommentCreateInput\\"."}]}')
+        cid = inp.get("id") or f"gen-{len(self.creates)}"
+        if cid in self.comments_by_id:
+            raise F.StoreError("Linear HTTP 400: entity already exists")
+        self.comments_by_id[cid] = inp["body"]
+        return {"commentCreate": {"success": True, "comment": {"id": cid}}}
+
+
+def test_a_rerun_that_cannot_see_the_post_yet_posts_nothing_twice():
+    """GOO-889: Linear accepted the first post but does not list it yet
+    (read lag): the rerun's create under the same id is refused, and the
+    comment found under that id is the first post, not a second one."""
+    st = GqlLinear()
+    cid = F.comment_uuid("ef" * 32)
+    assert st.post_comment("GOO-1", "Owner: yes", cid) == cid
+    assert st.post_comment("GOO-1", "Owner: yes", cid) == cid
+    assert list(st.comments_by_id) == [cid]
+    st.comments_by_id.clear()
+    st.comments_by_id["other"] = "x"
+    st.creates.clear()
+    # A create refused for another reason, with no comment under the id, fails.
+    orig = st.gql
+    st.gql = lambda q, v=None: (_ for _ in ()).throw(F.StoreError("Linear unreachable: test")) \
+        if q.startswith("mutation") else orig(q, v)
+    with pytest.raises(F.StoreError):
+        st.post_comment("GOO-1", "Owner: yes", cid)
+
+
+def test_a_linear_without_caller_ids_gets_the_plain_create():
+    st = GqlLinear(takes_id=False)
+    got = st.post_comment("GOO-1", "Owner: yes", F.comment_uuid("01" * 32))
+    assert got.startswith("gen-") and [("id" in c) for c in st.creates] == [True, False]
+
+
+@pytest.mark.parametrize("body", [
+    "Owner: yes\n\n(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab)",
+    "Owner: yes\n\n(from chat, mini (2), lab, 2026-12-08T10:00:00Z, q=aaaaaaaaaaaa, ref 0123456789ab)",
+    "Owner: yes\n\n(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab)\n\nedited below",
+])
+def test_chat_tier_reads_a_moved_trailer_and_any_host(body):
+    """GOO-889: the trailer is found when Linear moved it off the last line,
+    and when the host name holds `,`, `(` or `)`."""
+    assert F.chat_tier(body) and F.chat_ref(body) == "0123456789ab"
+
+
+def test_a_plain_answer_is_not_chat_tier():
+    assert not F.chat_tier("Owner: yes, ship it")
+    assert not F.chat_tier("Owner: yes\n(from chat, mini, yesterday)")

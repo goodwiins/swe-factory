@@ -291,7 +291,7 @@ def circleci_json(url: str, token: str, timeout: float) -> dict:
 
 
 CIRCLECI_JOB = "packaging-and-dashboard-python312"
-CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB}
+CIRCLECI_JOBS = {"packaging-python39", CIRCLECI_JOB, "factory-payload-linux"}
 WORKFLOW_URL = re.compile(r"https://app\.circleci\.com/workflow/([0-9a-f-]{36})(?:\?[^#]*)?")
 
 
@@ -357,8 +357,8 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         src, target = pull["head"], pull["base"]
         head_sha, base_sha = src["sha"], target["sha"]
         if (pull.get("state") != "open" or target["ref"] != CTX.BASE_BRANCH
-                or src["repo"]["full_name"].lower() != CTX.GH_REPO.lower()
-                or target["repo"]["full_name"].lower() != CTX.GH_REPO.lower()
+                or not same_gh_repo(src["repo"]["full_name"])   # GOO-889: an old login too
+                or not same_gh_repo(target["repo"]["full_name"])
                 or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head_sha, base_sha))):
             raise ValueError("PR must be open from this repository into its configured base")
         out.update(head_sha=head_sha, base_sha=base_sha)
@@ -379,7 +379,7 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         if (jobs.get("next_page_token") or len(matching) != len(CIRCLECI_JOBS)
                 or {row["name"] for row in matching} != CIRCLECI_JOBS
                 or any(row.get("status") != "success" for row in matching)):
-            raise ValueError("the workflow did not confirm both expected jobs")
+            raise ValueError("the workflow did not confirm success for every required Linux job")
         job = next(row for row in matching if row["name"] == CIRCLECI_JOB)
         slug, number = job["project_slug"], job["job_number"]
         if not (type(number) is int and number > 0 and (

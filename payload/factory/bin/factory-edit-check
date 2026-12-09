@@ -243,6 +243,7 @@ SYSTEM_READS = ("/System", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", 
                 "/opt/homebrew/etc/ca-certificates", "/usr/local/Cellar", "/usr/local/opt",
                 "/usr/local/bin", "/usr/local/lib", "/private/var/db/timezone", "/private/var/select")
 SYSTEM_FILES = ("/", "/etc", "/tmp", "/var", "/private/etc/localtime", "/private/etc/hosts",
+                "/opt/homebrew/etc/openssl@4/openssl.cnf",
                 "/private/etc/paths", "/private/etc/passwd", "/private/etc/group",
                 "/private/var/db/xcode_select_link", "/dev/null", "/dev/zero",
                 "/dev/random", "/dev/urandom")

@@ -777,6 +777,16 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     for b in new:
         b["docs"] = b["docs"].replace(', "writer": null', "")
     for a, b in zip(old, new):
+        if a["argv"].startswith("init ") and a["code"] == 0:
+            # Init now passes its recorded base SHA to worktree add. Compare
+            # every other argument and call against the original trace.
+            job = json.loads(a["out"])
+            for i, entry in enumerate(a["git"]):
+                trace = json.loads(entry)
+                if trace[1][:3] == ["git", "worktree", "add"]:
+                    assert trace[1][-1] == job["base"]
+                    trace[1][-1] = job["base_sha"]
+                    a["git"][i] = json.dumps(trace)
         if a["argv"].startswith("push "):
             # The publication guard deliberately changed the git calls. Keep
             # the parity check for the rest of the push's visible behavior.
@@ -1616,9 +1626,27 @@ def test_expansion_adds_the_lockfile_and_the_contract_pair():
     assert F.files_expand(["frontend/Package.JSON", "pnpm-lock.yaml"]) == []
     assert F.files_expand(["backend/openapi.json"]) == ["frontend/src/types/generated/api.d.ts"]
     assert F.files_expand(["frontend/src/types/generated/api.d.ts"]) == ["backend/openapi.json"]
-    assert F.files_expand(["frontend/src/types/generated/"]) == ["backend/openapi.json"]
-    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/"]) == []
-    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == []
+    # A new folder may hold a package.json (GOO-890), so it brings the lockfile.
+    assert F.files_expand(["frontend/src/types/generated/"]) == ["pnpm-lock.yaml", "backend/openapi.json"]
+    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/", "pnpm-lock.yaml"]) == []
+    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == ["pnpm-lock.yaml"]
+
+
+def test_a_folder_entry_holding_a_package_json_brings_the_lockfile(tmp_path, monkeypatch):
+    """GOO-890: a folder entry brings pnpm-lock.yaml when the job's worktree
+    holds a package.json under it, or the folder is new; a folder known to
+    hold none does not."""
+    wt = tmp_path / "wt"
+    (wt / "apps" / "web").mkdir(parents=True)
+    (wt / "apps" / "web" / "package.json").write_text("{}")
+    (wt / "docs").mkdir()
+    (wt / "docs" / "a.md").write_text("x")
+    monkeypatch.setattr(F.CTX, "REPO", tmp_path / "none")
+    F._FOLDER_FILES.clear()
+    assert F.files_expand(["apps/"], wt) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["docs/"], wt) == []
+    assert F.files_expand(["brand-new/"], wt) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["apps/", "pnpm-lock.yaml"], wt) == []
 
 
 CLASS_CASES = [
@@ -1719,9 +1747,12 @@ def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_shar
     web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
     assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
     assert (ui["single"], ui["wide"]) == (["node-deps"], [])
-    assert F.claim_overlaps(web, ui, True) == [("node-deps", ["frontend/apps/web/"])]
+    # GOO-890: each folder holds a package.json, so each claim brings the lockfile.
+    assert F.claim_overlaps(web, ui, True) == [("file", ["pnpm-lock.yaml"]),
+                                               ("node-deps", ["frontend/apps/web/", "pnpm-lock.yaml"])]
     r = F.relation(web, holder("running"), ui, "claim", T)
-    assert (r["strength"], r["kind"]) == ("hard", "node-deps")
+    # GOO-890: both now name the lockfile, a file they share.
+    assert (r["strength"], r["kind"]) == ("hard", "file")
     # what is under node_modules/ or .git/ is not the job's: never walked
     on_disk(monkeypatch, tmp_path / "repo", ["frontend/apps/x/node_modules/a/package.json",
                                              "frontend/apps/x/.git/Makefile", "frontend/apps/x/i.ts"])
@@ -1824,9 +1855,10 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
     want = {"id": "j", "spec_sha": F.files_parse(FILES_SPEC)[1],
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
-            "implied": ["frontend/src/types/generated/api.d.ts"],
+            "implied": ["pnpm-lock.yaml", "frontend/src/types/generated/api.d.ts"],
             # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
             # it may hold a package.json, a conftest.py, a Makefile, ...
+            # GOO-890: so it brings pnpm-lock.yaml too.
             "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
             "exclusive": False, "problems": []}
     set_par_mode(ON)
@@ -4989,10 +5021,20 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     ("missing token", "unknown"), ("wrong base ref", "unknown"), ("moved during lookup", "stale"),
     ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
     ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
-    ("rerun queued during lookup", "pending"),
+    ("rerun queued during lookup", "pending"), ("profile names an old login", "fresh"),
+    ("payload missing", "unknown"), ("payload skipped", "unknown"), ("payload failed", "unknown"),
+    ("payload duplicated", "unknown"),
 ])
 def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypatch, scenario, verdict):
     head, base, tree = "a" * 40, "b" * 40, "c" * 40
+
+    # GOO-889: GitHub answers under the owner's login today; a profile may
+    # still name the old login, which redirects.
+    def github_name():
+        return (f"{F.GH_OWNER}/{F.GH_REPO.split('/')[1]}" if scenario == "profile names an old login"
+                else F.GH_REPO)
+    if scenario == "profile names an old login":
+        monkeypatch.setattr(F, "GH_REPO", "OldLogin/" + F.GH_REPO.split("/")[1])
     workflow = "1b1de939-d219-41bc-b164-5e93750315d6"
     url = f"https://app.circleci.com/workflow/{workflow}"
     download = "https://dl.circleci.com/private/output/checkout-evidence.json"
@@ -5026,8 +5068,8 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
             current_base = "d" * 40 if scenario == "moved during lookup" and len(pr_reads) > 1 else base
             return {
                 "state": "open",
-                "head": {"repo": {"full_name": F.GH_REPO}, "sha": head, "ref": "topic"},
-                "base": {"repo": {"full_name": F.GH_REPO}, "sha": current_base, "ref": "main"},
+                "head": {"repo": {"full_name": github_name()}, "sha": head, "ref": "topic"},
+                "base": {"repo": {"full_name": github_name()}, "sha": current_base, "ref": "main"},
             }, None
         if path.startswith(f"commits/{head}/check-runs?"):
             check_reads.append(path)
@@ -5041,10 +5083,16 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
     def circle(url, token, timeout):
         assert token == "fixture" and timeout > 0
         if url.endswith(f"/workflow/{workflow}/job"):
-            return {"items": [
+            items = [
                 {"name": "packaging-python39", "status": "success"},
                 {"name": F.CIRCLECI_JOB, "status": "success", "job_number": 12, "project_slug": f"gh/{F.GH_REPO}"},
-            ]}
+            ]
+            status = {"payload skipped": "not_run", "payload failed": "failed"}.get(scenario, "success")
+            if scenario != "payload missing":
+                items.append({"name": "factory-payload-linux", "status": status})
+            if scenario == "payload duplicated":
+                items.append({"name": "factory-payload-linux", "status": "success"})
+            return {"items": items}
         if url.endswith("/12/artifacts"):
             return {"items": [{"path": "checkout-evidence.json", "url": download}]}
         assert url == download

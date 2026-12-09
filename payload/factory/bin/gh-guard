@@ -4879,25 +4879,76 @@ def hook_checks(gated: bool = False) -> str:
 
 def child_checks(w: int, gated: bool = False) -> None:
     """In the child: run the checks, write the output to w, exit 0. Its own
-    process group, so a kill also ends the gh and git it started."""
+    process group, so a kill also ends the gh and git it started.
+    GOO-893: fd 1 and fd 2 point at /dev/null, so nothing a check prints
+    reaches the hook's stdout ahead of the parent's JSON, and a child the
+    hook's killer orphans holds neither of the hook's streams open; an
+    error that ends the checks is logged with its cause before the child
+    exits 1."""
     code = 1
     try:
         try:
             os.setpgid(0, 0)
         except OSError:
             pass
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            os.close(null)
+            sys.stdout = sys.stderr = open(os.devnull, "w")
+        except OSError:
+            pass
         data = hook_checks(gated).encode()
         while data:
             data = data[os.write(w, data):]
         code = 0
+    except BaseException as e:
+        try:
+            import traceback
+            log("child: the checks ended with "
+                + "".join(traceback.format_exception_only(type(e), e)).strip()
+                + " at " + " < ".join(f"{f.name}:{f.lineno}"
+                                      for f in reversed(traceback.extract_tb(e.__traceback__)[-4:])))
+        except BaseException:
+            pass
     finally:
         os._exit(code)
+
+
+class Stopped(BaseException):
+    """GOO-893: the hook was told to stop (SIGTERM, SIGHUP, SIGINT) while
+    its child ran: wait_child kills the child's group on the way out, so no
+    check outlives the hook holding its stdout open."""
+
+
+def _stopped(signum, frame):
+    raise Stopped(signal.Signals(signum).name)
+
+
+REAP_WAIT = 0.5   # GOO-893: s the parent waits for a killed child to be reaped
+
+
+def reap(pid: int, until: float) -> int | None:
+    """The child's wait status, or None when it is not reaped by `until`
+    (time.monotonic()): a killed child stuck in uninterruptible I/O never
+    holds the hook past its deadline."""
+    while True:
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return None
+        if done:
+            return status
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.01)
 
 
 def wait_child(r: int, pid: int) -> str | None:
     """The child's output, or None when it did not finish cleanly by START
     + DEADLINE + GRACE (it is killed then)."""
-    chunks, done = [], False
+    chunks, done, status = [], False, None
     try:
         while time_left(GRACE) > 0:
             if not select.select([r], [], [], max(time_left(GRACE), 0))[0]:
@@ -4914,7 +4965,12 @@ def wait_child(r: int, pid: int) -> str | None:
                     kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
-        status = os.waitpid(pid, 0)[1]
+        status = reap(pid, max(time.monotonic(), START + DEADLINE + GRACE) + REAP_WAIT)
+    if done and status != 0:
+        try:
+            log(f"child: exit status {status} after its output closed")
+        except BaseException:
+            pass
     return b"".join(chunks).decode() if done and status == 0 else None
 
 
@@ -4936,11 +4992,22 @@ def main(gated: bool = False) -> int:
             os.close(r)
             child_checks(w, gated)
         os.close(w)
+        olds = {}
         try:
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                try:
+                    olds[sig] = signal.signal(sig, _stopped)
+                except (ValueError, OSError):
+                    pass
             out = wait_child(r, pid)
         except BaseException:
             out = None
         finally:
+            for sig, old in olds.items():
+                try:
+                    signal.signal(sig, old)
+                except (ValueError, OSError):
+                    pass
             os.close(r)
     if out is None:
         reason = f"a call the guard could not check within {DEADLINE + GRACE:g} s"
