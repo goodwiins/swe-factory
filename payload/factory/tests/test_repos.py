@@ -284,7 +284,7 @@ def test_init_without_repo_is_todays_nous_job(fx, monkeypatch, capsys):
     assert "repo" not in d and "repo" not in F.STORE.docs[d["id"]]   # NOUS: today's document
     assert d["base"] == "origin/develop" and d["worktree"].startswith(str(fx / "wts"))
     assert (("fetch", "origin", "develop", "--quiet"), F.REPO) in calls
-    assert any(a[:2] == ("worktree", "add") and a[-1] == "origin/develop" for a, _ in calls)
+    assert any(a[:2] == ("worktree", "add") and a[-1] == d["base_sha"] for a, _ in calls)
 
 
 @pytest.mark.parametrize("argv", [
@@ -301,13 +301,39 @@ def test_init_with_repo_builds_on_that_repo(fx, monkeypatch, capsys, argv):
     assert d["worktree"] == str(swe / ".claude" / "worktrees" / f"factory-{d['id']}")
     assert (("fetch", "origin", "main", "--quiet"), swe) in calls
     assert not any(x in ("develop", "origin/develop") for a, _ in calls for x in a)
-    assert any(a[:2] == ("worktree", "add") and a[-1] == "origin/main" for a, _ in calls)
+    assert any(a[:2] == ("worktree", "add") and a[-1] == d["base_sha"] for a, _ in calls)
 
 
 def test_init_creates_the_issue_in_the_profiles_linear_project(fx, monkeypatch, capsys):
     stub_git(monkeypatch)
     assert call(F.cmd_init, ["plugin", "thing", "--repo", "swe-factory"]) == 0
     assert F.STORE.issues == [("plugin thing", "GOO", "SWE Factory")]
+
+
+def test_init_worktree_uses_recorded_base_when_another_fetch_advances_it(fx, monkeypatch, capsys):
+    origin = fx / "origin"
+    sh("git", "init", "-q", "-b", "main", origin)
+    sh("git", "config", "user.name", "Factory Test", cwd=origin)
+    sh("git", "config", "user.email", "factory@example.invalid", cwd=origin)
+    sh("git", "commit", "-q", "--allow-empty", "-m", "initial", cwd=origin)
+    pinned = sh("git", "rev-parse", "HEAD", cwd=origin)
+    repo = fx / "home" / "development" / "swe-factory"
+    repo.parent.mkdir(parents=True)
+    sh("git", "clone", "-q", origin, repo)
+    real_git = F.git
+
+    def git(*args, **kwargs):
+        if args[:2] == ("worktree", "add"):
+            sh("git", "commit", "-q", "--allow-empty", "-m", "advance main", cwd=origin)
+            sh("git", "fetch", "-q", "origin", cwd=repo)
+        return real_git(*args, **kwargs)
+
+    monkeypatch.setattr(F, "git", git)
+    F.cmd_init(["fix", "it", "--repo", "swe-factory", "--linear", "GOO-6"])
+    job = json.loads(capsys.readouterr().out)
+    assert sh("git", "rev-parse", "origin/main", cwd=repo) != pinned
+    assert F.STORE.get(job["id"])["base_sha"] == pinned
+    assert sh("git", "rev-parse", "HEAD", cwd=job["worktree"]) == pinned
 
 
 def test_global_repo_flag_passes_init_its_repo(fx, monkeypatch, capsys):

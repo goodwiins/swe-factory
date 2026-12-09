@@ -142,7 +142,7 @@ def test_run_checks_reports_gh_failures(tmp_path: Path) -> None:
 
 class FakeChecks(runner.Checks):
     def __init__(self, answers: dict[str, dict]) -> None:
-        super().__init__("gh")
+        super().__init__("gh", failures=runner.Failures(None))
         self.answers = answers
         self.asked: list[list[str]] = []
 
