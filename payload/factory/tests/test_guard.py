@@ -1274,7 +1274,8 @@ def test_time_left_counts_from_the_hook_start(monkeypatch):
     main() (or anywhere in it) reads what is left with time_left()."""
     monkeypatch.setattr(G, "START", time.monotonic() - 2.5)
     assert G.DEADLINE - 2.6 < G.time_left() < G.DEADLINE - 2.5
-    assert G.time_left(G.GRACE) - G.time_left() == pytest.approx(G.GRACE)
+    # Two clock reads: the difference is GRACE give or take the time between them.
+    assert G.time_left(G.GRACE) - G.time_left() == pytest.approx(G.GRACE, abs=1e-3)
     assert G.DEADLINE + G.GRACE <= 8.0  # 2 s of the hook's 10 for start and exit
 
 
