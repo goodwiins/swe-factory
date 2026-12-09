@@ -526,6 +526,11 @@ class Procs:
         executable = cmd[3] if cmd[0] == SANDBOX_EXEC else cmd[0]
         name = os.path.basename(str(executable))
         with self.lock:
+            if self.cancelled:
+                # GOO-902: a cancel ended while this thread waited for the
+                # lock. Its groups are already killed, so a command started
+                # now would outlive the hook, perhaps with no record.
+                self.cancel()
             if is_main:
                 self.main_spawning = True
             try:
@@ -535,6 +540,8 @@ class Procs:
                                      stdin=subprocess.DEVNULL, text=True, errors="replace",
                                      start_new_session=True)
             except OSError as e:
+                if self.cancelled:
+                    self.cancel()  # GOO-902: a signal during the failed start must not be lost
                 return None, "", f"cannot start {executable}: {e}"
             finally:
                 if is_main:
