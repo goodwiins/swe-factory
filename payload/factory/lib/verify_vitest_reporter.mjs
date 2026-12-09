@@ -132,9 +132,30 @@ export default class FactoryVerifyVitestReporter {
     return (this.ctx && this.ctx.state && this.ctx.state.getFiles()) || [];
   }
 
+  // GOO-888: every pool vitest resolved for this run, the root config's and
+  // each project's, with the pools poolMatchGlobs names. The helper runs
+  // vitest with --pool=forks and voids a run that reports any other pool: in
+  // threads or vmThreads the test shares this process, its pipe and this
+  // reporter's memory. `null` when they cannot be read, which the helper
+  // also voids.
+  pools() {
+    try {
+      const configs = [this.ctx.config, ...((this.ctx.projects || []).map((p) => p && p.config))];
+      const out = new Set();
+      for (const c of configs) {
+        if (!c) continue;
+        out.add(String(c.pool));
+        for (const g of c.poolMatchGlobs || []) out.add(String(g && g[1]));
+      }
+      return [...out].sort();
+    } catch {
+      return null;
+    }
+  }
+
   finish(files) {
     if (sent) return;
     send({ reporter: 'factory-verify-vitest', version: (this.ctx && this.ctx.version) || null,
-           testResults: files.map(fileResult) });
+           pools: this.pools(), testResults: files.map(fileResult) });
   }
 }
