@@ -105,10 +105,11 @@ file and run later (`cat > x.py <<EOF ... EOF; python3 x.py`, `bash x.sh`, a
 Makefile target) is out of its reach; so are names built at run time from
 pieces it cannot see. GOO-903: a call that writes a file and runs it (a
 script, a makefile, a git hook) is denied when it pushes: a git push the
-guard reads, or `git` and a push word in one command of a line, the written
-text included; a file written in one call and run in a later one stays out
-of reach. The privacy scan in `F push` and the owner check in the
-helper stay the real gates; for chat answers, `F answers`' own store and
+guard reads, or in the text (the written text included) `git` and a push
+word in one command of a line, or `git` and a push word that is no method
+call; a file written in one call and run in a later one stays out of reach.
+The privacy scan in `F push` and the owner check in the helper stay the
+real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
 
 It reads gh wherever it sits in a command: after `cd`, wrappers (`rtk
@@ -1859,16 +1860,11 @@ def git_runs(args: list[str]) -> list[str]:
     also `bisect run CMD`, `git config KEY CMD` for a command key (an
     editor the same call's commit may start), and `--config-env KEY=VAR`
     (read as `$VAR`)."""
-    out, i = [], 0
+    out = [v for k, v in git_settings(args) if GIT_COMMAND_KEYS.match(k + "=")]
+    i = 0
     while i < len(args) and args[i].startswith("-"):
-        a = args[i]
-        if a == "-c" and i + 1 < len(args) and GIT_COMMAND_KEYS.match(args[i + 1]):
-            out.append(args[i + 1].split("=", 1)[1])
-        env = args[i + 1] if a == "--config-env" and i + 1 < len(args) else a[13:]
-        if a.startswith("--config-env") and GIT_COMMAND_KEYS.match(env):
-            out.append("$" + env.split("=", 1)[1])  # GOO-903
-        i += 2 if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
-                        "--config-env", "--super-prefix") else 1
+        i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                              "--exec-path", "--config-env", "--super-prefix") else 1
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
     if sub == "submodule" and "foreach" in rest:
         words = rest[rest.index("foreach") + 1:]
@@ -1878,8 +1874,28 @@ def git_runs(args: list[str]) -> list[str]:
             out.append(" ".join([words[0], *(shlex.quote(w) for w in words[1:])]))
     if sub == "bisect" and rest[:1] == ["run"] and len(rest) > 1:  # GOO-903
         out.append(" ".join(shlex.quote(w) for w in rest[1:]))
-    if sub == "config":  # GOO-903: git config core.editor CMD; git commit
-        pos, j = [], 0
+    for flag in GIT_RUN_FLAGS.get(sub, ()):
+        out += [v for v, _ in flag_strings([sub, *rest], 0, {flag})]
+    return [v[1:] if v.startswith("!") else v for v in out]
+
+
+def git_settings(args: list[str]) -> list[tuple[str, str]]:
+    """GOO-903: the (key, value) config settings a git command line makes:
+    `-c KEY=VALUE`, `--config-env KEY=VAR` (the value `$VAR`), and `git
+    config [set] KEY VALUE` (CONFIG_VALUE_FLAGS values skipped)."""
+    out, i = [], 0
+    while i < len(args) and args[i].startswith("-"):
+        a, nxt = args[i], args[i + 1] if i + 1 < len(args) else ""
+        if a == "-c" and "=" in nxt:
+            out.append(tuple(nxt.split("=", 1)))
+        env = nxt if a == "--config-env" else a[13:]
+        if a.startswith("--config-env") and "=" in env:
+            key, var = env.split("=", 1)
+            out.append((key, "$" + var))
+        i += 2 if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+                        "--config-env", "--super-prefix") else 1
+    if args[i:i + 1] == ["config"]:
+        rest, pos, j = args[i + 1:], [], 0
         while j < len(rest):
             if rest[j] in CONFIG_VALUE_FLAGS:
                 j += 2
@@ -1888,11 +1904,9 @@ def git_runs(args: list[str]) -> list[str]:
                 pos.append(rest[j])
             j += 1
         pos = pos[1:] if pos[:1] == ["set"] else pos
-        if len(pos) > 1 and GIT_COMMAND_KEYS.match(pos[0] + "="):
-            out.append(pos[1])
-    for flag in GIT_RUN_FLAGS.get(sub, ()):
-        out += [v for v, _ in flag_strings([sub, *rest], 0, {flag})]
-    return [v[1:] if v.startswith("!") else v for v in out]
+        if len(pos) > 1:
+            out.append((pos[0], pos[1]))
+    return out
 
 
 def runs_helper(text: str, depth: int = 0) -> bool:
@@ -5099,14 +5113,17 @@ TARGET_DIR = {"cp", "mv", "install", "ln", "gcp", "gmv", "ginstall"}  # they tak
 IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
             "gsed": re.compile(r"-[nEsrzu]*i|--in-place"),
             "perl": re.compile(r"-[acnpsStTuUwWXl]*i")}
-# git runs the hooks it finds there (and in core.hooksPath: hook_file())
-HOOK_PATH = re.compile(r"(?:^|/)\.git/hooks/|(?:^|/)\.husky/")
+# git runs the hooks it finds there (and in core.hooksPath: hook_file()),
+# a folder named as a copy's destination included
+HOOK_PATH = re.compile(r"(?:^|/)\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
 
 
-def written_files(command: str) -> set[str]:
+def written_files(command: str, cwd: str | None = None) -> set[str]:
     """GOO-903: the files a text writes: output redirection targets, tee's
-    words, the destination of cp, mv, install, ln and rsync (the last word,
-    or the -t folder), dd's of= and sed -i's or perl -i's words."""
+    words, dd's of=, sed -i's or perl -i's words, and the destination of
+    cp, mv, install, ln and rsync: the last word, or FOLDER/NAME for each
+    source when it is a folder (-t FOLDER, a trailing `/`, more than one
+    source, or a folder cwd holds). /dev/* is no file."""
     out: set[str] = set()
     for words, _, redirs in shell_commands(command) or ():
         out |= {t for op, t in redirs if ">" in op or op == "<>"}
@@ -5117,31 +5134,56 @@ def written_files(command: str) -> set[str]:
         if name == "tee" or name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
             out |= set(args)
         elif name in FILE_WRITERS:
-            target = None
+            target, skip = None, set()
             for k, a in enumerate(opts):
                 if name in TARGET_DIR and (a == "--target-directory" or re.fullmatch(
                         r"-[a-zA-Z]*t", a)):
                     target = opts[k + 1] if k + 1 < len(opts) else None
+                    skip.add(k + 1)
                 elif a.startswith("--target-directory="):
                     target = a.split("=", 1)[1]
-            out |= {target} if target else set(args[-1:]) if len(args) > 1 else set()
+            srcs = [a for k, a in enumerate(opts) if not a.startswith("-") and k not in skip]
+            if target is None:
+                if len(srcs) < 2:
+                    continue
+                target, srcs = srcs[-1], srcs[:-1]
+                folder = target.endswith("/") or len(srcs) > 1 or bool(cwd) and os.path.isdir(
+                    os.path.join(cwd, os.path.expanduser(target)))
+            else:
+                folder = True
+            out |= {os.path.join(target, Path(s).name) for s in srcs} if folder else {target}
         elif name == "dd":
             out |= {a[3:] for a in args if a.startswith("of=")}
-    return out
+    return {w for w in out if not w.startswith("/dev/")}
 
 
-def hook_file(path: str, cwd: str) -> bool:
-    """GOO-903: is path a git hook: under .git/hooks/ or .husky/, or under
-    the folder core.hooksPath names in cwd's repository? Every file is one
-    in a call that names core.hooksPath (it may set it)."""
-    if HOOK_PATH.search(path) or re.search(r"(?i)\bcore\.hookspath\b", CALL_WHOLE[0]):
+def file_key(path: str, cwd: str | None) -> tuple[str | None, str]:
+    """GOO-903: (the absolute path, or None when the guard cannot tell it,
+    and the file name) of a file a segment in cwd names."""
+    name = Path(path).name
+    if unreadable(path) or not (cwd or os.path.isabs(os.path.expanduser(path))):
+        return None, name
+    return os.path.normpath(os.path.join(cwd or "", os.path.expanduser(path))), name
+
+
+def hook_file(key: tuple[str | None, str], cwd: str | None, path: str) -> bool:
+    """GOO-903: is the written file a git hook: under .git/hooks or .husky,
+    under a core.hooksPath the call sets (git config, -c), or under the one
+    cwd's repository has (read once per folder)?"""
+    if HOOK_PATH.search(path):
         return True
-    hooks = cwd and _git_out(cwd, "config", "--get", "core.hooksPath")
-    if not hooks:
-        return False
-    hooks = os.path.normpath(os.path.join(cwd, os.path.expanduser(hooks)))
-    return os.path.normpath(os.path.join(cwd, path)).startswith(hooks + os.sep)
-
+    dirs = set(CALL_STATE.get("hooks_dirs") or ())
+    if None in dirs:  # a core.hooksPath the guard cannot read
+        return True
+    if cwd:
+        if ("hooksPath", cwd) not in GIT_CACHE:
+            GIT_CACHE[("hooksPath", cwd)] = _git_out(cwd, "config", "--get", "core.hooksPath")
+        hooks = GIT_CACHE[("hooksPath", cwd)]
+        if hooks:
+            dirs.add(os.path.normpath(os.path.join(cwd, os.path.expanduser(hooks))))
+    full = key[0]
+    return bool(full) and any(full == d or full.startswith(d.rstrip(os.sep) + os.sep)
+                              for d in dirs)
 
 def run_files(argv: list[str]) -> list[str]:
     """GOO-903: the files a segment runs: its program word (past runners and
@@ -5166,21 +5208,43 @@ def run_files(argv: list[str]) -> list[str]:
 
 def written_verdict() -> Reason | None:
     """GOO-903: the call runs a file it also writes (a script, a makefile, a
-    git hook), and pushes: a git push the guard read, or `git` and a push
-    word on one line of the text (`a.push(1)` is not one), the written
-    text included. The guard cannot read what a file runs. A script the
-    repository already has stays allowed (`./run-tests.sh && git push`)."""
-    both = sorted((CALL_STATE.get("ran") or set()) & (CALL_STATE.get("written") or set()))
-    if both and (CALL_STATE.get("pushes") or any(PUSH_LINE.search(t) for t in (
-            CALL_WHOLE[0], ESCAPE.sub(lambda m: _ansi_c(m.group(0)), CALL_WHOLE[0])))):
+    git hook), and pushes: a git push the guard read, or in the text (the
+    written text included, line continuations joined) `git` and a push
+    word in one command of a line, or `git` anywhere and a push word that
+    is no method call (`$g push`; `a.push(1)` is not one). The guard cannot
+    read what a file runs. A script the repository already has stays
+    allowed (`./run-tests.sh && git push`). Files are the same when their
+    paths are; by name alone where a path is unknown or the call changes
+    folders."""
+    written = CALL_STATE.get("written") or set()
+    if not written or not (CALL_STATE.get("pushes") or any(
+            PUSH_LINE.search(t) or RISKY_GIT.search(t) and BARE_PUSH.search(t)
+            for t in written_texts(CALL_WHOLE[0]))):
+        return None
+    wrote = {(cwd, path): file_key(path, cwd) for cwd, path in written}
+    ran = [file_key(path, cwd) for cwd, path in CALL_STATE.get("ran") or ()]
+    ran += [key for (cwd, path), key in wrote.items() if hook_file(key, cwd, path)]
+    loose = CALL_STATE.get("folders")
+    both = sorted({w[1] for w in wrote.values() for r in ran
+                   if (w[0] == r[0] if w[0] and r[0] and not loose else w[1] == r[1])})
+    if both:
         return deny(f"a call that writes {both[0]} and runs it, with a git push in it: the "
                     "guard cannot read what a file runs; write the file, run it and push in "
                     "separate calls", GENERIC_HINT)
     return None
 
 
+def written_texts(text: str) -> list[str]:
+    """The call's text with its line continuations joined, also with its
+    escapes decoded (printf 'git\\x20push')."""
+    text = text.replace("\\\n", "")
+    return [text, ESCAPE.sub(lambda m: _ansi_c(m.group(0)), text)]
+
+
 # GOO-903: `git` and a push word in one command of a line (no ; & | between)
 PUSH_LINE = re.compile(r"(?i)\bgit\b[^\n;&|]*\b(?:push|send-pack)\b")
+# GOO-903 review: a push word that is no method call (`$g push`, not `a.push(`)
+BARE_PUSH = re.compile(r"(?i)(?<![.\w])(?:push|send-pack)\b(?!\s*\()")
 
 
 # PR #58 review: what makes a command word the guard cannot read take its
@@ -5412,10 +5476,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         CALL_STATE["crooked"] = True
     if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
         CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
-    written = written_files(command)  # GOO-903: for written_verdict
-    CALL_STATE.setdefault("written", set()).update(Path(w).name for w in written)
-    CALL_STATE.setdefault("ran", set()).update(
-        Path(w).name for w in written if hook_file(w, cwd))
+    CALL_STATE.setdefault("written", set()).update(  # GOO-903: for written_verdict
+        (cwd or None, w) for w in written_files(command, cwd or None))
     try:
         segs = segments(command)
     except ValueError:
@@ -5542,7 +5604,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
-        CALL_STATE.setdefault("ran", set()).update(Path(f).name for f in run_files(argv))
+        CALL_STATE.setdefault("ran", set()).update((here, f) for f in run_files(argv))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)
             if why:
@@ -5648,6 +5710,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             # PR #58 review: d=/abs; git -C "$d" ...: the folder the call gave
             gargs = [(env_value(a, env) or a) if k and gargs[k - 1] == "-C" else a
                      for k, a in enumerate(gargs)]
+            for key, value in git_settings(gargs):  # GOO-903: a hooks folder it sets
+                if key.lower() == "core.hookspath":
+                    CALL_STATE.setdefault("hooks_dirs", set()).add(
+                        None if here is None or unreadable(value) else os.path.normpath(
+                            os.path.join(here, os.path.expanduser(value))))
             for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
                 # GOO-903: git runs it during the command, after what the
                 # command moves: a push in it counts as read early

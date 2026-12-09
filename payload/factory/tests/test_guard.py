@@ -4373,3 +4373,51 @@ def test_goo903_review_common_flows_allowed(order_git_origin, cmd):
     heredoc substitutions that ran before a cd are not read again after it."""
     repo, _, _ = order_git_origin
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "cat > t.sh <<'EOF'\ng=git\n$g push origin fix/y:refs/heads/fix/q\nEOF\nsh t.sh",
+    "printf 'g=git; $g push origin fix/y:refs/heads/fix/q\\n' > t.sh; sh t.sh",
+    "cat > t.sh <<'EOF'\ngit \\\npush origin fix/y:refs/heads/fix/q\nEOF\nsh t.sh",
+])
+def test_goo903_written_push_through_a_variable_or_continuation_denied(order_git, cmd):
+    """Re-review of #84: a written script whose push word follows `$g`
+    (g=git) or a line continuation, in a call with `git`, still counts."""
+    repo, _, _ = order_git
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git config core.hooks''Path .githooks; "
+    "printf 'git push origin fix/y:refs/heads/fix/q\\n' > .githooks/pre-commit; git commit -qm x",
+    "cp -t sub /tmp/existing.sh && sh sub/existing.sh && git push",
+    "cp /tmp/existing.sh sub/ && sh sub/existing.sh && git push",
+    "cp /tmp/existing.sh sub && sh sub/existing.sh && git push",
+    "printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > /tmp/pre-commit; "
+    "cp -t .git/hooks /tmp/pre-commit; git commit -q --allow-empty -m x",
+    "printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > /tmp/pre-commit; "
+    "cp /tmp/pre-commit .git/hooks; git commit -q --allow-empty -m x",
+])
+def test_goo903_file_written_into_a_folder_denied(order_git_origin, cmd):
+    """Re-review of #84: a core.hooksPath set by a parsed git config (the
+    key quoted in pieces), and a copy into a folder (-t, a trailing `/`, a
+    folder that exists, .git/hooks), write FOLDER/NAME, which the call runs."""
+    repo, _, _ = order_git_origin
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "npm test > /dev/null 2>&1 && git commit -qam 'docs: core.hooksPath' && git push",
+    "git config --get core.hooksPath > /dev/null; git push",
+    "git commit -qF - <<'EOF'\nfix: honour core.hooksPath\nEOF\nnpm test > /tmp/t.log && git push",
+])
+def test_goo903_hooks_path_mention_allowed(order_git_origin, cmd):
+    """Re-review of #84: naming core.hooksPath (a message, a read) sets no
+    hooks folder, and /dev/null is no file."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
