@@ -208,3 +208,31 @@ def test_a_verify_run_cannot_import_the_helper(tmp_path):
                          env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(lib), "PYTHONDONTWRITEBYTECODE": "1"},
                          cwd=str(tmp_path), timeout=60)
     assert res.returncode == 1 and "ModuleNotFoundError: No module named 'helper'" in res.stderr, res.stderr
+
+
+def test_deleting_a_repo_key_resets_it_to_the_active_profile():
+    """GOO-895: the repo keys are properties of the helper's module class.
+    `del F.REPO` resets the key to the active profile's value, so
+    unittest.mock.patch.object (which deletes on exit, as the name is not
+    in the module's __dict__) works and leaves the profile's value."""
+    from unittest import mock
+    assert F.REPO_NAME == F.DEFAULT_REPO
+    want = {k: getattr(F, k) for k in F.REPO_KEYS}
+    try:
+        for key in F.REPO_KEYS:
+            if key == "REPO_NAME":
+                continue
+            setattr(F, key, "changed")
+            delattr(F, key)
+            assert getattr(F, key) == F._BUILTIN[key], key
+        with mock.patch.object(F, "REPO", Path("/elsewhere")):
+            assert F.REPO == Path("/elsewhere") and F.CTX.REPO == Path("/elsewhere")
+        assert F.REPO == F._BUILTIN["REPO"]
+        with mock.patch.object(F, "GH_REPO", "o/r"):
+            assert F.GH_REPO == "o/r"
+        assert F.GH_REPO == F._BUILTIN["GH_REPO"]
+        del F.REPO_NAME   # stays: it names the active profile
+        assert F.REPO_NAME == F.DEFAULT_REPO
+    finally:
+        for k, v in want.items():
+            setattr(F, k, v)

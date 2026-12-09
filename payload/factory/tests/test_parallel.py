@@ -5021,12 +5021,20 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     ("missing token", "unknown"), ("wrong base ref", "unknown"), ("moved during lookup", "stale"),
     ("older late start", "failed"), ("approved same revision", "fresh"), ("approved stale base", "fresh"),
     ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
-    ("rerun queued during lookup", "pending"),
+    ("rerun queued during lookup", "pending"), ("profile names an old login", "fresh"),
     ("payload missing", "unknown"), ("payload skipped", "unknown"), ("payload failed", "unknown"),
     ("payload duplicated", "unknown"),
 ])
 def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypatch, scenario, verdict):
     head, base, tree = "a" * 40, "b" * 40, "c" * 40
+
+    # GOO-889: GitHub answers under the owner's login today; a profile may
+    # still name the old login, which redirects.
+    def github_name():
+        return (f"{F.GH_OWNER}/{F.GH_REPO.split('/')[1]}" if scenario == "profile names an old login"
+                else F.GH_REPO)
+    if scenario == "profile names an old login":
+        monkeypatch.setattr(F, "GH_REPO", "OldLogin/" + F.GH_REPO.split("/")[1])
     workflow = "1b1de939-d219-41bc-b164-5e93750315d6"
     url = f"https://app.circleci.com/workflow/{workflow}"
     download = "https://dl.circleci.com/private/output/checkout-evidence.json"
@@ -5060,8 +5068,8 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
             current_base = "d" * 40 if scenario == "moved during lookup" and len(pr_reads) > 1 else base
             return {
                 "state": "open",
-                "head": {"repo": {"full_name": F.GH_REPO}, "sha": head, "ref": "topic"},
-                "base": {"repo": {"full_name": F.GH_REPO}, "sha": current_base, "ref": "main"},
+                "head": {"repo": {"full_name": github_name()}, "sha": head, "ref": "topic"},
+                "base": {"repo": {"full_name": github_name()}, "sha": current_base, "ref": "main"},
             }, None
         if path.startswith(f"commits/{head}/check-runs?"):
             check_reads.append(path)
