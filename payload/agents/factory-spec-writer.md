@@ -169,7 +169,10 @@ repo's own paths. Another repo follows its profile (`F profile <job>`).
   Python dependency changes; never a pattern;
   `frontend/quality-baseline.json` when lint warnings will change.
 - No wildcards in `## Files`, and one path per line. A folder entry ends in
-  `/` and is for new files only. Every list item in `## Files` is an entry
+  `/` and is for new files only. Prefer file entries: write a folder entry
+  only for files whose names you cannot know yet. A folder entry claims every
+  file under it, and a file added there later is caught only at commit.
+  Every list item in `## Files` is an entry
   (- `path`); write prose there without a list marker.
 - When the job cannot be scoped to a list (a repo-wide rename), write the
   top folders. The job then runs alone.
