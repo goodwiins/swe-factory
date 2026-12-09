@@ -107,9 +107,9 @@ pieces it cannot see. GOO-903: a call that writes a file and runs it (a
 script, a makefile, a git hook) is denied when it pushes: a git push the
 guard reads, or in the text (the written text included) `git` and a push
 word in one command of a line, or `git` and a push word that is no method
-call. A written and a run file are the same when their names are, unless
-the guard proves their paths differ. A file written in one call and run in
-a later one stays out of reach.
+call. A written and a run file are the same when their names are (case
+folded), wherever they are. A file written in one call and run in a later
+one stays out of reach.
 The privacy scan in `F push` and the owner check in the helper stay the
 real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
@@ -840,12 +840,14 @@ class Seg(list):
     review): its input may come from a pipe (`... | cmd`, also inside a
     `( )` or `{ }` group a pipe feeds). subst (GOO-897): the redirection
     targets that hold a substitution (`> "$(...)"`). brace (GOO-903): an
-    unquoted `}` after its words ends it."""
+    unquoted `}` after its words ends it. outs (GOO-903): its output
+    redirections' files."""
     stdin: str | None = None
     stdin_word: str | None = None
     pipe_in: bool = False
     subst: tuple = ()
     brace: bool = False
+    outs: tuple = ()
 
 
 # GOO-903: zsh closes a `{ }` group at an unquoted `}` anywhere in a command
@@ -899,6 +901,9 @@ def segments(command: str) -> list[list[str]]:
                 cur.stdin, cur.stdin_word = redir, t
             if OPAQUE in t:  # GOO-897
                 cur.subst = (*cur.subst, t)
+            if (">" in redir or redir == "<>") and not (
+                    "&" in redir and re.fullmatch(r"\d*-?", t)):
+                cur.outs = (*cur.outs, t)  # GOO-903: an output redirection's file
             redir = None
             continue
         if not cur:
@@ -5109,7 +5114,6 @@ def cd_folder(cur: str | None, argv: list[str], env: dict, stack: list,
 
 
 FILE_WRITERS = {"cp", "mv", "install", "ln", "rsync", "ditto", "gcp", "gmv", "ginstall"}
-TARGET_DIR = {"cp", "mv", "install", "ln", "gcp", "gmv", "ginstall"}  # they take -t DIR
 # GOO-903: -i after option letters that take no value (perl's -Ilib is a
 # load path, not -i)
 IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
@@ -5118,67 +5122,65 @@ IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
 # git runs the hooks it finds there (and in core.hooksPath: hook_file()),
 # a folder named as a copy's destination included
 HOOK_PATH = re.compile(r"(?:^|/)\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
+# GOO-903: the hooks git runs (githooks(5)), and p4-*
+HOOK_NAMES = {"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
+              "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+              "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+              "proc-receive", "post-receive", "post-update", "reference-transaction",
+              "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate",
+              "fsmonitor-watchman", "post-index-change", "p4-changelist", "p4-prepare-changelist",
+              "p4-post-changelist", "p4-pre-submit"}
 
 
-def written_files(command: str, cwd: str | None = None) -> set[str]:
-    """GOO-903: the files a text writes: output redirection targets, tee's
-    words, dd's of=, sed -i's or perl -i's words, and the destination of
-    cp, mv, install, ln and rsync: the last word, or FOLDER/NAME for each
-    source when it is a folder (-t FOLDER, a trailing `/`, more than one
-    source, or a folder cwd holds). /dev/* is no file."""
+def writer_words(words: list[str]) -> list[str]:
+    """GOO-903: the words of a command that may name a file it writes: tee's,
+    sed -i's and perl -i's, dd's of=, and every word of cp, mv, install, ln
+    and rsync that is no option, plus destination/name for each other such
+    word (the destination is the last word or -t's): a superset of the
+    files it writes (an option's value, like install's `-m 755`, is a word
+    too, so it hides nothing)."""
+    c = command_word(words)
+    name = Path(words[c]).name if c < len(words) else ""
+    opts = words[c + 1:]
+    args = [a for a in opts if not a.startswith("-")]
+    args += [o.split("=", 1)[1] for o in opts if o.startswith("--target-directory=")]
+    if name in FILE_WRITERS:
+        dests = {*args[-1:], *(v for o, v in zip(opts, opts[1:]) if o == "-t"),
+                 *(o.split("=", 1)[1] for o in opts if o.startswith("--target-directory="))}
+        return args + [f"{d.rstrip('/')}/{Path(a.rstrip('/')).name}"
+                       for d in dests for a in args if a != d]
+    if name == "tee" or name in IN_PLACE and any(
+            IN_PLACE[name].match(a) for a in opts):
+        return args
+    if name == "dd":
+        return [a[3:] for a in args if a.startswith("of=")]
+    return []
+
+
+def written_files(command: str) -> set[str]:
+    """GOO-903: the files a text writes: output redirection targets and
+    writer_words(); /dev/* is no file, nor `>&2`'s descriptor."""
     out: set[str] = set()
     for words, _, redirs in shell_commands(command) or ():
-        out |= {t for op, t in redirs if ">" in op or op == "<>"}
-        c = command_word(words)
-        name = Path(words[c]).name if c < len(words) else ""
-        opts = words[c + 1:]
-        args = [a for a in opts if not a.startswith("-")]
-        if name == "tee" or name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
-            out |= set(args)
-        elif name in FILE_WRITERS:
-            if name == "ln":  # GOO-903: a link the call makes changes what paths name
-                CALL_STATE["links"] = True
-            target, skip = None, set()
-            for k, a in enumerate(opts):
-                if name in TARGET_DIR and (a == "--target-directory" or re.fullmatch(
-                        r"-[a-zA-Z]*t", a)):
-                    target = opts[k + 1] if k + 1 < len(opts) else None
-                    skip.add(k + 1)
-                elif a.startswith("--target-directory="):
-                    target = a.split("=", 1)[1]
-            srcs = [a for k, a in enumerate(opts) if not a.startswith("-") and k not in skip]
-            if target is None:
-                if len(srcs) < 2:
-                    continue
-                target, srcs = srcs[-1], srcs[:-1]
-                folder = target.endswith("/") or len(srcs) > 1 or bool(cwd) and os.path.isdir(
-                    os.path.join(cwd, os.path.expanduser(target)))
-            else:
-                folder = True
-            out |= {os.path.join(target, Path(s).name) for s in srcs} if folder else {target}
-        elif name == "dd":
-            out |= {a[3:] for a in args if a.startswith("of=")}
-    return {w for w in out if not w.startswith("/dev/")}
+        out |= {t for op, t in redirs if (">" in op or op == "<>")
+                and not ("&" in op and re.fullmatch(r"\d*-?", t))}
+        out |= set(writer_words(words))
+    return {w for w in out if w and not w.startswith("/dev/")}
 
 
-def real_path(path: str, cwd: str | None) -> str | None:
-    """GOO-903: the path a file has on disk (links resolved, as realpath):
-    the file's own when it exists, else its existing parent folder's and its
-    name; None when the guard cannot tell (a word it cannot read, no cwd for
-    a relative path, a parent folder the call may create)."""
-    if unreadable(path) or path.rstrip("/") in ("", ".", ".."):
+def resolved(path: str, folder: str | None) -> str | None:
+    """GOO-903: path's real path (links in its existing part resolved) from
+    folder; None when the guard cannot tell (a word it cannot read, no
+    folder, a NUL)."""
+    if unreadable(path):
         return None
-    p = os.path.expanduser(path)
-    if not os.path.isabs(p):
-        if not cwd:
-            return None
-        p = os.path.join(cwd, p)
-    p = p.rstrip("/")
-    if os.path.lexists(p):
-        return os.path.realpath(p)
-    parent = os.path.dirname(p)
-    return os.path.join(os.path.realpath(parent), os.path.basename(p)) if os.path.isdir(
-        parent) else None
+    path = os.path.expanduser(path)
+    if not (folder or os.path.isabs(path)):
+        return None
+    try:
+        return os.path.realpath(os.path.join(folder or "", path))
+    except (ValueError, OSError):
+        return None
 
 
 def git_top(folder: str | None) -> str | None:
@@ -5193,12 +5195,32 @@ def git_top(folder: str | None) -> str | None:
 
 def hooks_folder(value: str, folder: str | None) -> str | None:
     """GOO-903: the folder a core.hooksPath value names, from a command run
-    in folder; None when the guard cannot tell."""
-    if unreadable(value):
-        return None
+    in folder; None when the guard cannot tell (an unreadable value, a NUL,
+    no work tree)."""
     value = os.path.expanduser(value)
-    top = value if os.path.isabs(value) else git_top(folder)
-    return os.path.realpath(os.path.join(top, value)) if top else None
+    return resolved(value, None if os.path.isabs(value) else git_top(folder))
+
+
+def hook_file(folder: str | None, word: str, dirs: set) -> bool:
+    """GOO-903: is a written word a git hook? Under .git/hooks or .husky;
+    and, where a hooks folder is set in the call or configured (dirs): a
+    hook's name (case folded), a name the guard cannot read (a glob counts
+    when it may match one), any file when that folder is unknown, or a
+    path under it, read from the folder of the segment that writes it."""
+    if HOOK_PATH.search(word):
+        return True
+    if not dirs:
+        return False
+    name = Path(word.rstrip("/")).name.casefold()
+    if unreadable(name):
+        if re.search(r"[$`(){}]", name) or OPAQUE in name:
+            return True
+        return any(fnmatch.fnmatchcase(h, name) for h in [*HOOK_NAMES, "p4-x"])
+    if name in HOOK_NAMES or name.startswith("p4-") or None in dirs:
+        return True
+    full = resolved(word, folder)
+    return bool(full) and any(full == d or full.startswith(d.rstrip(os.sep) + os.sep)
+                              for d in dirs)
 
 
 def written_verdict() -> Reason | None:
@@ -5208,58 +5230,32 @@ def written_verdict() -> Reason | None:
     word in one command of a line, or `git` anywhere and a push word that
     is no method call (`$g push`; `a.push(1)` is not one). The guard cannot
     read what a file runs. A script the repository already has stays
-    allowed (`./run-tests.sh && git push`).
-
-    A written file and a run file are the same when their names are (case
-    folded: macOS file systems ignore case), unless the guard can prove
-    they differ: the call changes no folder and creates no link, both
-    paths resolve (real_path), the run word has a `/` (no PATH lookup) and
-    its runner reads it in the segment's own folder (not make, not -C),
-    and the resolved paths differ. Files with other names are the same
-    when both resolve to one path."""
+    allowed (`./run-tests.sh && git push`). A written and a run file are
+    the same when their names are (case folded: macOS file systems ignore
+    case; a written glob matches the names it may expand to), wherever
+    they are: links, PATH and runners that change folder decide where a
+    path leads, and the guard does not read them."""
     written = CALL_STATE.get("written") or set()
     if not written or not (CALL_STATE.get("pushes") or any(
             PUSH_LINE.search(t) or RISKY_GIT.search(t) and BARE_PUSH.search(t)
             for t in written_texts(CALL_WHOLE[0]))):
         return None
-    loose = CALL_STATE.get("folders") or CALL_STATE.get("links")
-
-    def key(cwd: str | None, path: str) -> tuple[str | None, str]:
-        full = None if loose or cwd is None else real_path(path, cwd)
-        return (full.casefold() if full else None), Path(path.rstrip("/")).name.casefold()
-
-    wrote = [key(cwd, path) for cwd, path in written]
-    ran = [key(cwd, path) for cwd, path in CALL_STATE.get("ran") or ()]
-    ran += [w for w, (cwd, path) in zip(wrote, written) if hook_file(w, cwd, path, loose)]
-    for w in wrote:
-        for r in ran:
-            if w[1] == r[1] and not (w[0] and r[0]) or w[0] and w[0] == r[0]:
-                return deny(f"a call that writes {w[1]} and runs it, with a git push in it: "
-                            "the guard cannot read what a file runs; write the file, run it and "
-                            "push in separate calls", GENERIC_HINT)
-    return None
-
-
-def hook_file(key: tuple[str | None, str], cwd: str | None, path: str, loose) -> bool:
-    """GOO-903: is the written file a git hook: under .git/hooks or .husky,
-    or under a core.hooksPath the call sets (git config, -c) or cwd's
-    repository has? Every written file is one where a hooks folder is set
-    and the guard cannot place the file or the folder (a folder change in
-    the call, a path it cannot resolve)."""
-    if HOOK_PATH.search(path):
-        return True
+    ran = {Path(f.rstrip("/")).name.casefold() for f in CALL_STATE.get("ran") or ()}
     dirs = set(CALL_STATE.get("hooks_dirs") or ())
-    if cwd:
-        if ("hooksPath", cwd) not in GIT_CACHE:
-            GIT_CACHE[("hooksPath", cwd)] = _git_out(cwd, "config", "--get", "core.hooksPath")
-        if GIT_CACHE[("hooksPath", cwd)]:
-            dirs.add(hooks_folder(GIT_CACHE[("hooksPath", cwd)], cwd))
-    if not dirs:
-        return False
-    if loose or None in dirs or key[0] is None:
-        return True
-    return any(key[0] == d.casefold() or key[0].startswith(d.casefold().rstrip(os.sep) + os.sep)
-               for d in dirs)
+    for folder in {CALL_STATE.get("start"), *(f for f, _ in written)} - {None}:
+        if ("hooksPath", folder) not in GIT_CACHE:
+            GIT_CACHE[("hooksPath", folder)] = _git_out(folder, "config", "--get",
+                                                        "core.hooksPath")
+        if GIT_CACHE[("hooksPath", folder)]:
+            dirs.add(hooks_folder(GIT_CACHE[("hooksPath", folder)], folder))
+    for folder, word in sorted(written, key=lambda w: (w[0] or "", w[1])):
+        name = Path(word.rstrip("/")).name.casefold()
+        if name in ran or any(c in name for c in "*?[") and any(
+                fnmatch.fnmatchcase(r, name) for r in ran) or hook_file(folder, word, dirs):
+            return deny(f"a call that writes {name} and runs it, with a git push in it: the "
+                        "guard cannot read what a file runs; write the file, run it and push "
+                        "in separate calls", GENERIC_HINT)
+    return None
 
 
 def run_files(argv: list[str]) -> list[str]:
@@ -5466,6 +5462,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         RUNS_ALLOWED.clear()
         CALL_STATE.clear()
         GIT_CACHE.clear()
+        CALL_STATE["start"] = cwd or None  # GOO-903: for written_verdict
     outer_pre = CALL_STATE.get("pre", False)
     CALL_STATE["pre"] = True  # GOO-897 review: heredoc bodies and substitutions are read first
     if GIT_DIR_VARS.search(command):  # GOO-897 review round 3: what folder git uses
@@ -5526,7 +5523,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
         CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
     CALL_STATE.setdefault("written", set()).update(  # GOO-903: for written_verdict
-        (cwd or None, w) for w in written_files(command, cwd or None))
+        (None, w) for w in written_files(command))
     try:
         segs = segments(command)
     except ValueError:
@@ -5590,6 +5587,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         pipe_in = getattr(argv, "pipe_in", False)
         brace = getattr(argv, "brace", False)  # GOO-903: `{ cd ../x }`
+        # GOO-903: the shell opens an output redirection in its own folder
+        CALL_STATE.setdefault("written", set()).update(
+            (cur, t) for t in getattr(argv, "outs", ()) if not t.startswith("/dev/"))
         why = read_again(argv, cur)
         if why:
             return why
@@ -5653,13 +5653,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
-        # GOO-903: a run file has a path the guard can check only when it holds
-        # a `/` (no PATH lookup) and runs in the shell's folder (not make, -C)
-        pw = program_word(argv)
-        placed = here if here == cur and not (
-            pw < len(argv) and Path(argv[pw]).name in MAKES) else None
-        CALL_STATE.setdefault("ran", set()).update(
-            (placed if "/" in f else None, f) for f in run_files(argv))
+        # GOO-903: the files it runs, and those it writes, in its folder unless
+        # a runner moves it (env -C, sudo -D: a folder the guard leaves unread)
+        CALL_STATE.setdefault("ran", set()).update(run_files(argv))
+        CALL_STATE.setdefault("written", set()).update(
+            (here if here == cur else None, w) for w in writer_words(argv))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)
             if why:

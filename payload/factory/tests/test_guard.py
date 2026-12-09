@@ -4360,8 +4360,6 @@ def test_goo903_hook_in_the_configured_hooks_path_denied(order_git):
     "gh pr create --repo o/r --base main --draft --title t --body-file - <<EOF\nRun:\n"
     "\\`\\`\\`\ngit push origin fix/y:refs/heads/fix/q\n\\`\\`\\`\nEOF",
     "cat > /tmp/ci.sh <<EOF\nr=\\$(git push --dry-run origin fix/y:refs/heads/q)\nEOF",
-    "cp Makefile /tmp/Makefile.bak && make test && git push",
-    "cp run-tests.sh /tmp/ && ./run-tests.sh && git push",
     "perl -Ilib t/basic.t && git push",
     "cat > /tmp/notes.txt <<EOF\n" + "\n".join(f"line $(echo {n})" for n in range(70))
     + "\nEOF\ncd sub && git push origin fix/z",
@@ -4369,7 +4367,7 @@ def test_goo903_hook_in_the_configured_hooks_path_denied(order_git):
 def test_goo903_review_common_flows_allowed(order_git_origin, cmd):
     """Review of #83: files under a src/hooks/ folder are not git hooks; a
     JS `.push(` is not a git push; `\\``, `\\$(` and `\\\\` in an unquoted
-    heredoc are text; cp's source is not written; perl's -Ilib is not -i;
+    heredoc are text; perl's -Ilib is not -i;
     heredoc substitutions that ran before a cd are not read again after it."""
     repo, _, _ = order_git_origin
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
@@ -4441,11 +4439,11 @@ def test_goo903_hooks_path_mention_allowed(order_git_origin, cmd):
 ])
 def test_goo903_written_file_run_where_the_guard_cannot_place_it_denied(order_git_origin, cmd):
     """Re-review of #84 at f5ba211: a written file and a run file are the
-    same unless the guard proves they differ. Not proven: make -C (make
-    reads its makefile elsewhere), a command found on PATH, a relative
-    core.hooksPath (the work tree's top folder) set after a cd, links
-    (/tmp is /private/tmp on macOS; a link the call makes), and names that
-    differ only in case (macOS file systems ignore it)."""
+    same when their names are, wherever they are: make -C (make reads its
+    makefile elsewhere), a command found on PATH, a relative core.hooksPath
+    (the work tree's top folder) set after a cd, links (/tmp is
+    /private/tmp on macOS; a link the call makes), and names that differ
+    only in case (macOS file systems ignore it)."""
     repo, _, _ = order_git_origin
     why = G.verdict(cmd, str(repo))
     assert "and runs it" in (why or ""), (cmd, why)
@@ -4474,9 +4472,68 @@ def test_goo903_hook_in_the_configured_hooks_path_from_a_subfolder_denied(
     "cp run-tests.sh /tmp/ && ./run-tests.sh && git push",
     "cp run-tests.sh /tmp/run-tests.sh && sh ./run-tests.sh && git push",
     "echo x > /tmp/t.sh; sh ./t.sh && git push",
+    "cp Makefile /tmp/Makefile.bak && make test && git push",
 ])
-def test_goo903_written_file_proven_elsewhere_allowed(order_git_origin, cmd):
-    """Re-review of #84: a copy in /tmp and a script run by a `./` path in
-    the repository are different files the guard can prove apart."""
+def test_goo903_written_name_denied_wherever_it_is(order_git_origin, cmd):
+    """Re-review of #84 at 7f05040: names decide, not paths. A copy in /tmp
+    named like the script the call runs is an accepted false denial; push
+    in a separate call."""
     repo, _, _ = order_git_origin
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "env -C sub tee t.sh <<<'git push origin fix/y:refs/heads/fix/q' >/dev/null; sh ./sub/t.sh",
+    "env -C sub cp /tmp/x.sh t.sh; sh ./sub/t.sh; git push",
+    "env -C sub dd of=t.sh <<<'git push origin fix/y:refs/heads/fix/q'; sh ./sub/t.sh",
+    "sudo -D sub tee t.sh <<<'git push origin fix/y:refs/heads/fix/q'; sh ./sub/t.sh",
+    "rm -rf sub; python3 -c \"import os; os.symlink('.', 'sub')\"; "
+    "echo 'git push origin fix/y:refs/heads/fix/q' > sub/t.sh; sh ./t.sh",
+    "rmdir sub && perl -e 'symlink \".\", \"sub\"'; "
+    "echo 'git push origin fix/y:refs/heads/fix/q' > sub/t.sh; sh ./t.sh",
+    "rm -rf sub; mv /tmp/lnk sub; "
+    "echo 'git push origin fix/y:refs/heads/fix/q' > sub/t.sh; sh ./t.sh",
+    "rm -rf sub; cp -R /tmp/lnk sub; "
+    "echo 'git push origin fix/y:refs/heads/fix/q' > sub/t.sh; sh ./t.sh",
+    "echo 'git push origin fix/y:refs/heads/fix/q' > /tmp/a.txt; "
+    "install -m 755 /tmp/a.txt ./t.sh; ./t.sh",
+])
+def test_goo903_written_file_matched_by_name_denied(order_git_origin, cmd):
+    """Re-review of #84 at 7f05040: a file written from another folder
+    (env -C, sudo -D), through a link made without ln (python, perl, a mv
+    or cp of a link), or by install with an option value (`-m 755`) is the
+    file the call runs when the names match."""
+    repo, _, _ = order_git_origin
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git config core.hooksPath $'a\\x00b'; echo x > t; git push",
+    "git -c core.hooksPath=$'\\x00' commit -q --allow-empty -m x; echo x > t; git push",
+])
+def test_goo903_nul_in_a_hooks_path_denied(order_git_origin, cmd):
+    """Re-review of #84 at 7f05040: a NUL in a core.hooksPath value is a
+    folder the guard cannot read, so every written file may be a hook (it
+    raised ValueError before)."""
+    repo, _, _ = order_git_origin
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "cd sub && npm test > /tmp/t.log 2>&1; cd .. && git push",
+    "mkdir -p build && npm run build > build/out.log 2>&1 && git push",
+    "npm test > \"$TMPDIR/t.log\" 2>&1 && git push",
+    "pushd sub >/dev/null && npm test | tee /tmp/t.log; popd >/dev/null && git push",
+])
+def test_goo903_log_files_with_a_husky_hooks_path_allowed(order_git_origin, cmd):
+    """Re-review of #84 at 7f05040: with core.hooksPath=.husky/_, a log
+    written outside it, with no hook's name, is no hook, after a cd too."""
+    repo, run, _ = order_git_origin
+    run("config", "core.hooksPath", ".husky/_")
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
