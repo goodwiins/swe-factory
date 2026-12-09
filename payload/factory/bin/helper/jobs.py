@@ -153,7 +153,7 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
     base_sha = git("rev-parse", CTX.BASE)
     CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
-    git("worktree", "add", "--quiet", "-b", branch, str(worktree), CTX.BASE)
+    git("worktree", "add", "--quiet", "-b", branch, str(worktree), base_sha)
     # A new branch must not track origin/develop, or a bare `git push` would
     # target develop.
     git("branch", "--unset-upstream", branch, check=False)

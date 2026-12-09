@@ -13,6 +13,11 @@ shows:
   (`#/jobs?layout=board`): one column per phase (Spec, Build, Review,
   PR open, Needs you, Merged, Closed), empty and finished columns folded,
   and each card a link to its job with its PR, Linear and session links.
+  For each failing GitHub Actions check on a job's PR, the page says why it
+  failed: the badge tooltip gives the reason, and the job page's checks
+  table has a Why column with the failed step and the first failure
+  annotation. When every failing job never started (billing, startup or a
+  runner), the badge reads `✗ not started`.
 - **Verifier**: `verify.mode`, the rows of `verify-backtest.jsonl`, the
   backtests block and the verify runs per round, including those a re-spec
   archived.
@@ -107,6 +112,23 @@ environment below plus `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR` or
 `GH_NO_UPDATE_NOTIFIER`, `NO_COLOR`. `readers.checks` keeps check names,
 closed states and `https://github.com/` links only. Without gh on the
 `PATH` the checks are off; when gh fails, the page says so per repo.
+
+For each failing GitHub Actions check it also runs two fixed reads, to say
+why the job failed (`runner.gh_api_argv`, `readers.failures`):
+
+    gh api repos/<owner/repo>/check-runs/<job>/annotations?per_page=100
+    gh api repos/<owner/repo>/actions/jobs/<job>
+
+The repo is the same checked slug; the job id comes from the check's
+`https://github.com/` link and must be digits only. They run in the
+background with the same environment, sandbox and 1 MB output limit as
+`gh pr list`. A finished job does not change, so each answer is read once
+and kept. An error is kept for 5 minutes, then read again. So is an answer
+where one of the two reads failed; it is shown meanwhile. At most 10 jobs
+per repo are read at a time, and at most 500 answers are kept
+(`config.FAILURES_*`). Only the failed step's name, up to 3 failure
+annotations and a short error when a read fails, cut and stripped of
+control characters, reach the page.
 
 The child gets an environment built from scratch (`HOME`, `PATH`, `LANG`,
 `LC_ALL`, `TMPDIR`, `USER`, `LOGNAME`, `PYTHONDONTWRITEBYTECODE=1`; for
