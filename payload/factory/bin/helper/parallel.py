@@ -1964,7 +1964,7 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
         # Q7: the dispatcher drives a queued job homed here before anything new.
         for q in others:
             if (q.get("phase") in ACTIVE and _here(q) and not is_running(q, t) and not q.get("hold")
-                    and not folder_skip(q)   # GOO-899: never driven here
+                    and not loop_skip(q)   # GOO-899, GOO-904: F active never hands it out
                     and admit(q, jobs, False, slots, sid, t, cache)[0]):
                 return False, f"drive {q['id']} first: /swe-factory resume {q['id']}"
     if d is not None and steps >= 3:

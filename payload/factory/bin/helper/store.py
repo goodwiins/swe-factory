@@ -243,6 +243,19 @@ def folder_skip(d: dict) -> str | None:
     return repo_folder_missing(job_repo(d))
 
 
+def loop_skip(d: dict) -> str | None:
+    """GOO-904: why the autonomous loop never hands out job `d` on this
+    Mac in parallel mode on, or None: its profile is manual-only (GOO-879,
+    whoever holds it) or its repo folder is not here (folder_skip). The
+    one test `_active_on` and admit's `drive <job> first` share: a queued
+    job the loop never hands out holds back no new job, or new work would
+    wait on it for good. A job a session drives runs (is_running), so it
+    fills its slot whatever this says. Mode off keeps folder_skip alone:
+    there a manual-only job still occupies this Mac."""
+    name = job_repo(d)
+    return manual_only(name) if not autonomous_ok(name) else folder_skip(d)
+
+
 def manual_project_issues(issues: list[str]) -> dict[str, str]:
     """GOO-879: {issue: profile} for the issues that sit in the Linear
     project of a manual-only profile, matched by the project's id
