@@ -273,6 +273,10 @@ SETUP_CMD = re.compile(r"\s*(?:pyenv\s+init\s+(?:-|--path)|rbenv\s+init\s+-|node
                        r"|(?:/opt/homebrew/bin/|/usr/local/bin/)?brew\s+shellenv"
                        r"|ssh-agent\s+-s)\s*")
 SUBST_LEVELS = 32  # GOO-872: deeper `$(` nesting is denied (one pass per level)
+RECHECKS = 64  # GOO-897: substitutions and heredoc bodies read again in another folder
+# GOO-897: a substitution's placeholder: OPAQUE and its number in the call, so
+# the segment that runs it reads it again after a cd.
+SUBST_MARK = re.compile(re.escape(OPAQUE) + r"\d+__")
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
@@ -775,6 +779,10 @@ def strip_comments(s: str) -> str:
 # such characters and put the characters back in each word.
 QUOTED_OP = {c: chr(0xE010 + i) for i, c in enumerate(OPERATOR_CHARS)}
 UNQUOTED_OP = {ord(v): k for k, v in QUOTED_OP.items()}
+# GOO-897 review round 4: the operators in a token of operator characters,
+# longest first as bash reads them: `&<` is `&` and `<`, `;<` is `;` and
+# `<`, `&>`, `>&` and `>|` are one redirection, `&&>` is `&&` and `>`.
+OP_PARTS = re.compile(r";;&?|;&|&&|\|\||\|&|&>>?|<<<|<<|<>|<&|>>&?|>&|>\||>>|[;&|()<>\n]")
 
 
 def mark_quoted(command: str, marks: dict) -> str:
@@ -816,10 +824,12 @@ class Seg(list):
     redirection ("<" a file, "<<" a heredoc, "<<<" a here-string; None for
     none, a pipe included) and stdin_word the word after it. pipe_in (PR #58
     review): its input may come from a pipe (`... | cmd`, also inside a
-    `( )` or `{ }` group a pipe feeds)."""
+    `( )` or `{ }` group a pipe feeds). subst (GOO-897): the redirection
+    targets that hold a substitution (`> "$(...)"`)."""
     stdin: str | None = None
     stdin_word: str | None = None
     pipe_in: bool = False
+    subst: tuple = ()
 
 
 def segments(command: str) -> list[list[str]]:
@@ -838,23 +848,28 @@ def segments(command: str) -> list[list[str]]:
     pipe, groups = False, []  # PR #58 review: what a pipe feeds, by group
     for t in lex:
         if redir is None and t and all(c in OPERATOR_CHARS for c in t):
-            if "<" in t or ">" in t:
-                redir = t
-                continue
-            if cur:
-                segs.append(cur)
-            cur = Seg()
-            for op in re.findall(r"\|\||\|&|[()|;&]", t):  # a newline keeps a pipe
-                if op == "(":
-                    groups.append(pipe or bool(groups and groups[-1]))
-                elif op == ")":
-                    groups = groups[:-1]
-                pipe = op in ("|", "|&")
+            # GOO-897 review round 4: `&<`, `|<` and `;<` end the command too
+            parts = OP_PARTS.findall(t)
+            ctl = "".join(p for p in parts if "<" not in p and ">" not in p)
+            if ctl:
+                if cur:
+                    segs.append(cur)
+                cur = Seg()
+                for op in re.findall(r"\|\||\|&|[()|;&]", ctl):  # a newline keeps a pipe
+                    if op == "(":
+                        groups.append(pipe or bool(groups and groups[-1]))
+                    elif op == ")":
+                        groups = groups[:-1]
+                    pipe = op in ("|", "|&")
+            if len(ctl) < len(t):
+                redir = [p for p in parts if "<" in p or ">" in p][-1]
             continue
         t = t.translate(UNQUOTED_OP)
         if redir is not None:  # the redirection's target
             if redir in ("<", "<<", "<<<"):
                 cur.stdin, cur.stdin_word = redir, t
+            if OPAQUE in t:  # GOO-897
+                cur.subst = (*cur.subst, t)
             redir = None
             continue
         if not cur:
@@ -1493,6 +1508,7 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
                              bool(state.get("moved")))
             if sub == "checkout":  # GOO-872: it switches the branch for later segments
                 state["moved"] = state["refs"] = True
+                state["heads_hard"] = True  # GOO-897: to a commit the guard does not read
                 state.setdefault("takes", "gh pr checkout")
             return why
         return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
@@ -1992,7 +2008,7 @@ def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | Non
     for m in CODE_GIT_MOVE.finditer(code):  # PR #58 review: python3 -c "...git reset..."
         if in_comment(code, m.start(), interp):
             continue
-        CALL_STATE.update(moved=True, refs=True, refs_hard=True)
+        CALL_STATE.update(moved=True, refs=True, refs_hard=True, heads_hard=True)  # GOO-897
         if m.group(1) in ("fetch", "pull", "clone"):
             CALL_STATE.setdefault("takes", f"a git {m.group(1)} in {interp} code")
         break
@@ -2101,6 +2117,381 @@ def http_verdict(argv: list[str], k: int, whole: str) -> Reason | None:
     return None
 
 
+# GOO-897: a revision git reads from HEAD (HEAD~1, @^, @{u}, HEAD@{1}; on a
+# case-insensitive disk git also reads `head` as HEAD; main-worktree/HEAD and
+# worktrees/<name>/HEAD are a worktree's HEAD). Where the call moves HEAD, the
+# guard reads it at every place the call moves it to (heads_verdict).
+# HEAD_ANCESTOR: HEAD or an ancestor of it (HEAD~2, @^); REFLOG: where HEAD
+# or a branch was before (HEAD@{1}, @{-1}), which a move in the call changes.
+HEAD_REV = re.compile(r"(?i)^(?:(?:main-worktree|worktrees/[^/]+)/head|head|@)(?:[~^@{].*)?$")
+HEAD_ANCESTOR = re.compile(r"(?i)^(?:head|@)(?:[~^]\d*)*$")
+REFLOG = re.compile(r"(?i)@\{(?!(?:u|upstream|push)\})")
+UPSTREAM = re.compile(r"(?i)@\{(?:u|upstream|push)\}")
+# GOO-897: refs git rewrites as it runs (a merge, reset, fetch, rebase, stash
+# or bisect writes them), so the guard would read an older commit than the
+# call uses: never a push source or a branch or tag start.
+PSEUDO_REF = re.compile(r"(?i)^(?:(?:main-worktree|worktrees/[^/]+)/)?(?:refs/)?"
+                        r"(?:(?:ORIG|FETCH|MERGE|CHERRY_PICK|REVERT|REBASE|BISECT)_HEAD"
+                        r"|AUTO_MERGE|MERGE_AUTOSTASH|stash)(?:[~^@{].*)?$")
+
+
+def head_rebase(rev: str, head: str) -> str:
+    """GOO-897: a HEAD_REV read with HEAD at `head`: HEAD~1 at fix/y is
+    fix/y~1, @{u} is fix/y@{u}."""
+    if rev.startswith("@{"):
+        return head + rev
+    m = re.match(r"(?i)(?:(?:main-worktree|worktrees/[^/]+)/head|head|@)", rev)
+    return head + rev[m.end():] if m else rev
+
+
+def head_leak(cur: str | None, branches, rev: str, state: dict | None) -> Reason | None:
+    """push_leak of a push source or a branch or tag start. GOO-897: one
+    read from HEAD is also kept (state "pending"), to be read at every HEAD
+    the call moves to once the whole call is read (heads_verdict)."""
+    if state is not None and HEAD_REV.match(rev):
+        state.setdefault("pending", []).append((cur, rev))
+    return push_leak(cur, branches, rev)
+
+
+def heads_verdict(branches) -> Reason | None:
+    """GOO-897: text order is not run order. A function runs where it is
+    called, a trap at a signal or at exit, a loop's body again after its
+    end, an & job alongside what follows. So, once the whole call is read,
+    each push source or start read from HEAD (pending) is read at every
+    revision the call moves HEAD to (heads), wherever the move is; a move
+    the guard cannot read (heads_hard) denies it in a repository with
+    unmerged factory commits (or whose factory branches it cannot read).
+    A pushed branch or tag the call moves: pushed_verdict; the rest of the
+    order: order_verdict."""
+    pending = list(dict.fromkeys(CALL_STATE.get("pending") or ()))
+    heads = CALL_STATE.get("heads") or []
+    hard = CALL_STATE.get("heads_hard")
+    if not pending or not (heads or hard):
+        return None
+    named = [h for h in heads if not HEAD_REV.match(h)]
+    # @{upstream} follows the branch HEAD is on: one a checkout or switch names
+    ons = [h for h in CALL_STATE.get("branch_heads") or [] if not HEAD_REV.match(h)]
+    tops = list(dict.fromkeys([*named, *(h if base is None else head_rebase(h, base)
+                                         for h in heads if HEAD_REV.match(h)
+                                         for base in [None, *(ons if UPSTREAM.search(h)
+                                                              else named)])]))
+    for where, rev in pending:
+        if hard or REFLOG.search(rev):
+            if where and factory_leaks(where, branches) == {}:
+                continue
+            return deny(f"git push of {rev} in a call that moves HEAD where the guard cannot "
+                        "read (git checkout -, a reflog entry, FETCH_HEAD, bisect, ...): it "
+                        "reads HEAD before the call runs; push in a separate call", PUSH_HINT)
+        for top in (ons if UPSTREAM.search(rev) else tops):
+            why = push_leak(where, branches, head_rebase(rev, top))
+            if why:
+                return deny(f"git push of {rev} with HEAD at {top}, where the call moves it "
+                            f"(a function, trap, loop or & job may run it first): {why}",
+                            PUSH_HINT)
+    return None
+
+
+# GOO-897 review: what a call may change that a push reads (CALL_STATE keys):
+# refs, HEAD, a remote or push setting. The folder: "folders".
+ORDER_MOVES = ("moved", "refs", "refs_hard", "heads", "heads_hard", "made", "takes", "repo",
+               "urls", "upstream", "dest_hard")
+# GOO-897 review round 3: what a straight-line text (straight_line) may not
+# hold. Reserved words and groups as a command's first word (if, then, elif,
+# else and fi run in order, so they may), runners that run code again or
+# later, and the commands a pipe may feed (they run no code).
+RESERVED_FIRST = {"for", "while", "until", "select", "repeat", "do", "done", "case", "esac",
+                  "function", "coproc", "time", "{", "}", "[[", "]]", "!", "foreach", "end"}
+IF_WORDS = {"if", "then", "elif", "else", "fi"}
+OUT_OF_ORDER = {"xargs", "parallel", "watch", "trap", "repeat", "coproc", "entr", "tmux",
+                "screen", "at", "batch", "setsid", "systemd-run", "alias", "foreach"}
+EXEC_WORDS = {"-exec", "-execdir", "-ok", "-okdir", "--exec", "--exec-batch"}
+PIPE_FILTERS = {"head", "tail", "cat", "grep", "egrep", "fgrep", "wc", "cut", "tr", "tee",
+                "nl", "uniq", "jq", "sort"}
+# GOO-897 review round 4: any GIT_ variable but these may change the
+# repository, folder or config a git command uses (GIT_EDITOR: GOO-903).
+GIT_DIR_VARS = re.compile(r"\bGIT_(?!(?:TERMINAL_PROMPT|PAGER|EDITOR)\b|TRACE)\w+")
+DIR_VAR = re.compile(r"(?:-C|--git-dir|--work-tree|\bcd|\bpushd)(?:\s+|=)[\"']?\$\{?(\w+)")
+ASSIGNED = re.compile(r"(?:^|[\s;&|(){}])(\w+)\+?=")
+
+
+def shell_commands(command: str) -> list[tuple[list[str], str, list[tuple[str, str]]]] | None:
+    """GOO-897 review round 4: the simple commands of a text, each as (its
+    words, the operator before it, its redirections as (operator, target)).
+    An operator token is split as bash splits it (OP_PARTS): `&<` is an &
+    job and a redirection, `;<` ends a command, `&>` and `>&` are one
+    redirection. None for a text it cannot lex, a redirection with no target,
+    and `<(` or `>(`."""
+    text = mark_quoted(command, QUOTED_OP)
+    text = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", text)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATOR_CHARS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out: list = []
+    words: list[str] = []
+    redirs: list[tuple[str, str]] = []
+    before, redir = "", None
+    try:
+        for t in lex:
+            if t and all(c in OPERATOR_CHARS for c in t):
+                parts = OP_PARTS.findall(t)
+                if redir is not None:
+                    return None
+                for k, op in enumerate(parts):
+                    if "<" in op or ">" in op:
+                        if k != len(parts) - 1:
+                            return None
+                        redir = op
+                    else:
+                        out.append((words, before, redirs))
+                        words, redirs, before = [], [], op
+                continue
+            t = t.translate(UNQUOTED_OP)
+            if redir is not None:
+                redirs.append((redir, t))
+                redir = None
+                continue
+            words.append(t)
+    except ValueError:
+        return None
+    if redir is not None:
+        return None
+    out.append((words, before, redirs))
+    return out
+
+
+# GOO-897 review round 4: a path in a git dir: a .git folder or file, or
+# $GIT_DIR or $GIT_COMMON_DIR (GIT_PATH); refs/, packed-refs or a HEAD file
+# under a folder the guard cannot name, such as after a cd into .git
+# (REF_PATH). Commands that only read their arguments (GIT_READERS); git's
+# own words are read by git_verdict.
+GIT_PATH = re.compile(r"(?<![\w.-])\.git(?:/|$|(?=[\s'\",;)\]]))|\$\{?GIT_(?:DIR|COMMON_DIR)\b")
+REF_PATH = re.compile(r"(?:^|/)(?:refs/|packed-refs$|(?:[A-Z]+_)?HEAD$)")
+GIT_READERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ls",
+               "stat", "wc", "file", "diff", "cmp", "readlink", "realpath", "test", "[", "[[",
+               "du", "md5sum", "sha1sum", "sha256sum", "shasum", "od", "xxd", "hexdump",
+               "strings", "echo", "printf", "cd", "pushd", "git"}
+REF_WRITERS = {"tee", "cp", "mv", "ln", "install", "rsync", "dd", "truncate", "sort", "sed"}
+
+
+def git_dir_writes(command: str) -> bool:
+    """GOO-897 review round 4: may the text write a file in a git dir (a ref,
+    HEAD, packed-refs, config)? A GIT_PATH as an output redirection's target,
+    in an assignment, or as a word of a command other than a GIT_READERS one;
+    a REF_PATH as an output redirection's target or a word of a REF_WRITERS
+    command. A text it cannot read may."""
+    cmds = shell_commands(command)
+    if cmds is None:
+        return bool(GIT_PATH.search(command) or REF_PATH.search(command))
+    for words, _, redirs in cmds:
+        for op, target in redirs:
+            if (">" in op or op == "<>") and (GIT_PATH.search(target) or REF_PATH.search(target)):
+                return True
+        k = 0
+        while k < len(words) and re.match(r"\w+\+?=", words[k]):
+            if GIT_PATH.search(words[k]):
+                return True
+            k += 1
+        name = Path(words[k]).name if k < len(words) else ""
+        args = words[k + 1:]
+        if name not in GIT_READERS and any(GIT_PATH.search(w) for w in args):
+            return True
+        if name in REF_WRITERS and any(REF_PATH.search(w) for w in args):
+            return True
+    return False
+
+
+def straight_line(command: str) -> bool:
+    """GOO-897 review round 3: does the text run in the order it is written?
+    Commands joined only by ;, &&, || and newlines (a pipe only into a
+    PIPE_FILTERS command), no & job, no ( ) group, no function, no reserved
+    word or group as a command's first word, quoted or not (RESERVED_FIRST),
+    and no runner that runs code again or later (OUT_OF_ORDER, EXEC_WORDS,
+    git rebase -x, git bisect run, fd -x). A text it cannot lex is not.
+    Round 4: operators are split as bash splits them (shell_commands), so
+    `&<`, `|<` and `;<` are an & job, a pipe and a command break, and a
+    reserved word after leading redirections is the command's first word."""
+
+    def ok(words: list[str], piped: bool) -> bool:
+        rest, after_if = list(words), False
+        while rest and (rest[0] in IF_WORDS or (rest[0] == "!" and after_if)):
+            after_if = rest[0] in ("if", "elif")
+            rest = rest[1:]
+        if not rest:
+            return not piped
+        names = {Path(w).name for w in rest}
+        return not (rest[0] in RESERVED_FIRST or names & OUT_OF_ORDER or set(rest) & EXEC_WORDS
+                    or ("rebase" in rest and any(re.match(r"-[a-zA-Z]*x|--ex", w) for w in rest))
+                    or ("bisect" in rest and "run" in rest)
+                    or (names & {"fd", "fdfind"} and any(re.match(r"-[a-zA-Z]*[xX]", w)
+                                                         for w in rest))
+                    or (piped and Path(rest[0]).name not in PIPE_FILTERS))
+    cmds = shell_commands(command)
+    if cmds is None:
+        return False
+    return all(before not in ("&", "(", ")", ";;", ";;&", ";&")
+               and ok(words, before in ("|", "|&")) for words, before, _ in cmds)
+
+
+def order_verdict(branches) -> Reason | None:
+    """GOO-897 review round 3: the guard reads a call in text order. When the
+    call both pushes (anywhere it reads code) and changes refs, HEAD, a
+    remote or the folder (a cd, a worktree, GIT_DIR and the like, a variable
+    a git -C or cd names and the call assigns), it allows only a call whose
+    every text runs in that order (straight_line). A push in a substitution
+    or a heredoc body is read before the rest of its text, so with a change
+    of refs, HEAD or a remote it is denied too (a folder change: read_again).
+    Then pushed_verdict."""
+    st = CALL_STATE
+    if not st.get("pushes"):
+        return None
+    moves = any(st.get(k) for k in ORDER_MOVES)
+    folders = st.get("folders") or (st.get("dir_vars") or set()) & (st.get("assigned") or set())
+    if st.get("crooked") and (moves or folders):
+        return deny("a git push in a call that also moves refs or folders, with loops, "
+                    "functions, traps, pipes or background jobs: the order is not certain; "
+                    "run the push in its own call", PUSH_HINT)
+    if st.get("pre_push") and (moves or folders):  # GOO-897 review round 4: folders too
+        return deny("a git push in a substitution or heredoc body, in a call that also moves "
+                    "refs or folders: the guard reads it before the rest of the call; run the "
+                    "push in its own call", PUSH_HINT)
+    return pushed_verdict(branches)
+
+
+def hard_names(sub: str, rest: list[str]) -> set[str]:
+    """GOO-897 review round 3 (F1): the branches and tags `git <sub> <rest>`
+    moves to a commit the guard does not read: update-ref's ref ("*" for
+    --stdin), a fetch refspec's destination, the names of branch -m/-M/-c/-C
+    and the branch of worktree add -b/-B."""
+    pos = [a for a in rest if not a.startswith("-")]
+    out: list[str] = []
+    if sub == "update-ref":
+        out = ["*"] if "--stdin" in rest else pos[:1]
+    elif sub == "fetch":
+        out = [x.lstrip("+").split(":", 1)[1] for x in pos[1:] if ":" in x]
+    elif sub == "branch" and any(re.fullmatch(r"-[a-zA-Z]*[mMcC][a-zA-Z]*", a)
+                                 or a in ("--move", "--copy") for a in rest):
+        out = pos
+    elif sub == "worktree" and pos[:1] == ["add"]:
+        out = [rest[k + 1] for k, a in enumerate(rest[:-1]) if a in ("-b", "-B")]
+    return {re.sub(r"^refs/(?:heads|tags)/", "", n) for n in out if n}
+
+
+def pushed_verdict(branches) -> Reason | None:
+    """GOO-897 (review round 3, F1): a pushed branch or tag the call moves,
+    wherever the move is in the text. One it gives a start (branch -f, tag
+    -f, checkout -B: made) is read at that start too; one it moves to a
+    commit the guard does not read (hard_names) denies the push in a
+    repository with unmerged factory commits (or whose factory branches it
+    cannot read)."""
+    made = CALL_STATE.get("made") or {}
+    hard = CALL_STATE.get("hard_names") or set()
+    for where, name, rev in CALL_STATE.get("pushed") or ():
+        if (name in hard or "*" in hard) and not (where and factory_leaks(where, branches) == {}):
+            return deny(f"git push of {name}, which the same call also moves to a commit the "
+                        "guard does not read (update-ref, fetch into it, branch -M, worktree "
+                        "add -B); push in a separate call", PUSH_HINT)
+        start = made.get(name, rev)  # a move later in the text than the push
+        why = head_leak(where, branches, start, CALL_STATE) if start != rev else None
+        if why:
+            return deny(f"git push of {name}, which the same call also moves to {start}: {why}; "
+                        "push in a separate call", PUSH_HINT)
+    return None
+
+
+def head_moves(sub: str, rest: list[str], state: dict, piped: bool = False) -> None:
+    """GOO-897: where `git <sub> <rest>` may leave HEAD, for heads_verdict:
+    the revision it names (state "heads"), or "heads_hard" for one the
+    guard cannot read (`-`, a reflog entry, a pseudo-ref, a word it cannot
+    read) or a move it does not follow (bisect, update-ref, stash branch).
+    piped: its words may come from elsewhere (xargs, parallel, a command
+    word the guard cannot read), so any move is one it cannot read."""
+    rest = long_values(sub, rest)
+    flags, pos = git_split(rest, GIT_VALUE_FLAGS.get(sub, set()), sub in DASHDASH_ENDS_OPTIONS)
+    names = {f for f, _ in flags}
+    ons: list[str] = []  # the branch HEAD goes onto
+    if sub in ("checkout", "switch"):
+        if (sub == "checkout" and checkout_restores(rest)) or "--orphan" in names:
+            return
+        revs = pos  # GOO-897 review: every word that may name it
+        if not names & {"-b", "-B", "-c", "-C", "--create", "--force-create", "--detach"}:
+            ons = revs[:1]
+    elif sub in ("merge", "cherry-pick", "revert", "reset", "rebase"):
+        revs = move_sources(sub, flags, pos)
+        ons = pos[1:2] if sub == "rebase" else []  # git rebase UPSTREAM BRANCH
+    elif sub == "pull":
+        revs = move_sources(sub, flags, pos)
+        for spec in pos[1:]:  # the fetched branch, read as its remote-tracking one
+            remote, src = pos[0], spec.lstrip("+").split(":", 1)[0]
+            ok = re.fullmatch(r"[\w-]+", remote) and src and not unreadable(src)
+            revs.append(f"{remote}/{re.sub(r'^refs/heads/', '', src)}" if ok else "-")
+    elif sub != "branch" and "moved" in git_moves(sub, rest):
+        revs = ["-"]  # bisect, symbolic-ref, update-ref, stash branch, filter-branch
+    else:
+        return
+    if piped:  # GOO-897 review: `echo fix/y | xargs git checkout --detach`
+        revs = ["-"]
+    for rev in revs:
+        if HEAD_ANCESTOR.match(rev) or rev in (".", "..") or rev.startswith(("./", "../", "/")):
+            continue  # HEAD stays, goes back to commits it holds, or a path (git checkout .)
+        if (rev == "-" or PSEUDO_REF.match(rev) or REFLOG.search(rev)
+                or unreadable(UPSTREAM.sub("", rev))):
+            state["heads_hard"] = True
+        else:
+            state.setdefault("heads", []).append(rev)
+            if rev in ons:
+                state.setdefault("branch_heads", []).append(rev)
+
+
+# GOO-897: git push's long options (git 2.5x) and those that take the next
+# word as their value. git takes any prefix that names one option (`--mirr`,
+# `--exe=CMD`, `--al`), so a word is read as every option it starts; a prefix
+# of several is one git rejects.
+PUSH_OPTIONS = ("all", "atomic", "branches", "delete", "dry-run", "exec", "follow-tags", "force",
+                "force-if-includes", "force-with-lease", "ipv4", "ipv6", "mirror", "no-verify",
+                "porcelain", "progress", "prune", "push-option", "quiet", "receive-pack",
+                "recurse-submodules", "repo", "set-upstream", "signed", "tags", "thin", "verbose",
+                "verify")
+PUSH_VALUE_OPTIONS = {"exec", "push-option", "receive-pack", "recurse-submodules", "repo"}
+
+
+def long_options(word: str, options) -> list[str]:
+    """GOO-897: the options a `--name[=value]` word names: the one it
+    spells, or every one it is a prefix of (git reads a unique prefix)."""
+    name = word[2:].split("=", 1)[0]
+    return [o for o in options if o == name] or [o for o in options if o.startswith(name)]
+
+
+def push_args(args: list[str]) -> tuple[set[str], list[str], bool]:
+    """GOO-897: (the long options, the positional words, a deletion) of
+    `git push <args>`, as git reads them: an option's value skipped (`-o X`,
+    `-oX`, `--push-option X`, `--push-o=X`), and -d only as a flag of its
+    own (in `-od`, d is -o's value)."""
+    opts, pos, delete, j = set(), [], False, 0
+    while j < len(args):
+        a = args[j]
+        j += 1
+        if a == "--":
+            pos += args[j:]
+            break
+        if a.startswith("--"):
+            hit = long_options(a, PUSH_OPTIONS)
+            opts.update(hit)
+            delete = delete or a == "--delete"
+            if "=" not in a and set(hit) & PUSH_VALUE_OPTIONS:
+                j += 1
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:]):
+                if ch == "o":  # its value: the rest of the word, or the next word
+                    opts.add("push-option")
+                    j += k == len(a) - 2
+                    break
+                delete = delete or ch == "d"
+        else:
+            pos.append(a)
+    return opts, pos, delete
+
+
 def alias_hides(value: str) -> bool:
     """Does a git alias value push, run a shell (!cmd) or hide its words?
     `()` is plain text in a value such as --pretty=format:'%C(yellow)%h'."""
@@ -2115,20 +2506,13 @@ def push_verdict(args: list[str], cur: str | None, branches,
     state: what earlier segments did (ref_effects): a branch or tag they
     make is read as its start, a remote they add as its URL."""
     made, urls = (state or {}).get("made", {}), (state or {}).get("urls", {})
-    pos, skip = [], False
-    for a in args:
-        if skip:
-            skip = False
-            continue
-        if a in ("--all", "--mirror", "--branches"):
-            return deny(f"git push {a}: it pushes every branch, factory ones too", PUSH_HINT)
-        if a == "--repo" or a.startswith("--repo="):
-            # The remote it names would escape the base-branch check below.
-            return deny("git push --repo: name the remote as the first argument", PUSH_HINT)
-        if a in ("-o", "--push-option", "--receive-pack", "--exec"):
-            skip = True
-        elif not a.startswith("-"):
-            pos.append(a)
+    opts, pos, delete = push_args(args)
+    for o in ("all", "mirror", "branches"):
+        if o in opts:
+            return deny(f"git push --{o}: it pushes every branch, factory ones too", PUSH_HINT)
+    if "repo" in opts:
+        # The remote it names would escape the base-branch check below.
+        return deny("git push --repo: name the remote as the first argument", PUSH_HINT)
     here = None  # the current branch, read once
     slugs: dict = {}
 
@@ -2169,7 +2553,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
                         "the worktree, or name the source branch", PUSH_HINT)
         return None  # its name was checked above
 
-    if "--tags" in args:  # GOO-872 (finding 8): a tag that holds factory commits
+    if "tags" in opts:  # GOO-872 (finding 8): a tag that holds factory commits
         why = push_leak(cur, branches, tags=True)
         if why:
             return why
@@ -2181,7 +2565,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
             # No refspec: the current branch goes to its push target (@{push});
             # both names are checked, and an unknown target is the remote's
             # branch of the same name. `--tags` alone pushes no branch.
-            if "--tags" in args:
+            if "tags" in opts:
                 continue
             remote, target = push_target(cur)
             if pos:
@@ -2194,7 +2578,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
             why, specs = push_config(cur, remote)
             if specs and not why:  # remote.<name>.push: what a bare push sends
                 why = push_verdict([remote, *specs], cur, branches, moved, state)
-            why = why or push_leak(cur, branches, "HEAD")
+            why = why or head_leak(cur, branches, "HEAD", state)
             if why:
                 return why
             continue
@@ -2214,6 +2598,10 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 return why
         if src not in ("HEAD", "@", "") and factory_ref(src):
             return deny(f"git push from factory branch {src}", PUSH_HINT)
+        if PSEUDO_REF.match(src):  # GOO-897
+            return deny(f"git push of {src}: git rewrites it as it runs (a fetch, merge, reset, "
+                        "stash), so the guard cannot read what it holds; push a branch",
+                        PUSH_HINT)
         # A profiled repo's base branch, a deletion (`:develop`) included.
         to = dst if dst not in ("HEAD", "@", "") else (
             src if src not in ("HEAD", "@", "") else current())
@@ -2223,11 +2611,12 @@ def push_verdict(args: list[str], cur: str | None, branches,
                 return why
         # GOO-872 (finding 8): a factory branch's commits under another name.
         # A deletion (--delete, -d, `:dst`) sends no commits (PR #58 review).
-        if src and not any(a == "--delete" or re.fullmatch(r"-[a-zA-Z0-9]*d[a-zA-Z0-9]*", a)
-                           for a in args):
+        if src and not delete:
             src = "HEAD" if src == "@" else src
-            why = push_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),
-                                                    src))
+            name = re.sub(r"^refs/(?:heads|tags)/", "", src)
+            if state is not None:  # GOO-897: for a branch or tag the call moves (pushed_verdict)
+                state.setdefault("pushed", []).append((cur, name, made.get(name, src)))
+            why = head_leak(cur, branches, made.get(name, src), state)
             if why:
                 return why
         if dst in ("HEAD", "@", ""):
@@ -2268,7 +2657,22 @@ GIT_PUSHES = {"push", "send-pack", "http-push"}
 # program a push uses (GOO-872, finding 8): a push under one is denied.
 GIT_PUSH_ENV = re.compile(r"^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|NAMESPACE|CONFIG\w*|EXEC_PATH|"
                           r"OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|REPLACE_REF_BASE|"
-                          r"CEILING_DIRECTORIES)|HOME|XDG_CONFIG_HOME)$")
+                          r"CEILING_DIRECTORIES|SSH|SSH_COMMAND|PROXY_COMMAND|ASKPASS|"
+                          r"ALLOW_PROTOCOL)|SSH_ASKPASS|HOME|XDG_CONFIG_HOME)$")
+# GOO-897: git commands that talk to a remote, and the config keys (`git -c`,
+# `--config-env`) and variables that make one run a command (ssh, a proxy, a
+# credential or askpass helper, a pack program, the ext:: transport) or send
+# it elsewhere (another URL, remote or config file): the guard reads neither
+# that command nor where it goes. Keys are matched without regard to case, as
+# git does.
+GIT_REMOTES = GIT_PUSHES | {"fetch", "fetch-pack", "pull", "ls-remote", "clone"}
+REMOTE_CONFIG_KEY = re.compile(r"(?i)^(?:core\.(?:sshcommand|gitproxy|askpass)"
+                               r"|credential\.(?:.+\.)?helper|remote\..+|url\..+"
+                               r"|protocol\.(?:.+\.)?allow|include\.path|includeif\..+"
+                               r"|uploadpack\.packobjectshook)$")
+REMOTE_ENV = re.compile(r"^(?:GIT_(?:SSH|SSH_COMMAND|PROXY_COMMAND|ASKPASS|ALLOW_PROTOCOL|"
+                        r"EXEC_PATH|CONFIG(?!_NOSYSTEM$)\w*)|SSH_ASKPASS|HOME|XDG_CONFIG_HOME)$")
+REMOTE_RUN_FLAGS = {"--receive-pack", "--upload-pack", "--exec"}  # and clone's -u
 ALIAS_LOOKUPS = 16  # alias lookups per hook call; past it an unknown subcommand is denied
 GIT_CACHE: dict = {}  # per hook call (cleared at depth 0): refs and aliases by folder
 
@@ -2408,6 +2812,46 @@ def push_config(cur: str | None, remote: str | None) -> tuple[Reason | None, lis
     return None, specs
 
 
+def remote_runs(sub: str, rest: list[str], key: str | None, envvars) -> Reason | None:
+    """GOO-897: `git <sub>` that talks to a remote with a REMOTE_CONFIG_KEY
+    set for it (key), a REMOTE_ENV variable, or an option that names the
+    pack program it runs (--receive-pack, --upload-pack, --exec)."""
+    if key:
+        return deny(f"git {sub} with {key}: it runs a command or goes to a place the guard "
+                    "cannot read; leave the remote settings as they are", PUSH_HINT)
+    for k, a in enumerate(rest):
+        if a == "--":
+            break
+        nxt = rest[k + 1] if k + 1 < len(rest) else ""
+        # GOO-897: any prefix git reads as the option (--upload-pa, --exe=CMD)
+        if a.startswith("--") and long_options(a, [f[2:] for f in REMOTE_RUN_FLAGS]):
+            return deny(f"git {sub} {a}: it runs a pack program the guard cannot read",
+                        PUSH_HINT)
+        if sub != "clone":
+            continue
+        # clone -u PROGRAM (-qu, -uPROGRAM), and -c / --config KEY=VALUE, which
+        # it sets before it fetches
+        val = None
+        if a.startswith("--") and "config" in long_options(a, ("config", "checkout")):
+            val = a.split("=", 1)[1] if "=" in a else nxt
+        elif re.match(r"-[^-]", a):
+            for i, ch in enumerate(a[1:], 2):
+                if ch == "u":
+                    return deny(f"git clone {a}: it runs a pack program the guard cannot read",
+                                PUSH_HINT)
+                if ch in "cjob":
+                    val = (a[i:] or nxt) if ch == "c" else None
+                    break
+        if val is not None and REMOTE_CONFIG_KEY.match(val.split("=", 1)[0]):
+            return deny(f"git clone with {val}: it runs a command or goes to a place the guard "
+                        "cannot read; leave the remote settings as they are", PUSH_HINT)
+    names = [n for n in envvars if REMOTE_ENV.match(n)]
+    if names:
+        return deny(f"git {sub} with {names[0]} set: it runs a command or reads a config "
+                    "the guard cannot read", PUSH_HINT)
+    return None
+
+
 def git_alias(cur: str | None, sub: str) -> str | None:
     """The value of alias.<sub> where git runs; None when there is none."""
     key = ("alias", cur, sub.lower())
@@ -2533,7 +2977,7 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
             return set()  # a read
         return {"moved", "refs"}
     if sub == "rebase":  # PR #58 review: `git rebase UPSTREAM BRANCH` checks BRANCH out
-        rpos = git_split(rest, GIT_VALUE_FLAGS["rebase"])[1]
+        rpos = git_split(rest, GIT_VALUE_FLAGS["rebase"], True)[1]
         return {"moved", "refs"} if len(rpos) > 1 else {"refs"}
     if sub in ("bisect", "filter-branch", "filter-repo"):
         return {"moved", "refs"}
@@ -2587,25 +3031,53 @@ GIT_VALUE_FLAGS = {
              "--negotiation-tip", "-o", "--server-option"},
     "fetch": {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs",
               "--upload-pack", "--negotiation-tip", "-o", "--server-option", "--refmap"},
-    "checkout": {"-b", "-B", "--orphan"},
-    "switch": {"-c", "-C", "--create", "--force-create", "--orphan"},
+    "checkout": {"-b", "-B", "--orphan", "--conflict", "--pathspec-from-file"},  # GOO-897
+    "switch": {"-c", "-C", "--create", "--force-create", "--orphan", "--conflict"},
     "branch": {"-u", "--set-upstream-to", "--format", "--sort", "--contains", "--no-contains",
                "--merged", "--no-merged", "--points-at"},
     "tag": {"-m", "--message", "-F", "--file", "-u", "--local-user"},
     "remote": {"-t", "-m"},
 }
+# GOO-897 review: checkout's and switch's long options that take the next
+# word, by full name. git takes any prefix of one (`--conf merge` is
+# `--conflict merge`), and a full name first (`--force` is not --force-create).
+MOVE_VALUE_LONG = {"checkout": ("--orphan", "--conflict", "--pathspec-from-file"),
+                   "switch": ("--create", "--force-create", "--orphan", "--conflict")}
+
+
+def long_values(sub: str, rest: list[str]) -> list[str]:
+    """rest with each prefix of a MOVE_VALUE_LONG option written in full."""
+    full, out = MOVE_VALUE_LONG.get(sub), []
+    for a in rest:
+        if not full or a == "--":
+            return out + rest[len(out):]
+        hits = ([] if a == "--force" or "=" in a or not a.startswith("--")
+                else [f for f in full if f.startswith(a)])
+        out.append(hits[0] if len(hits) == 1 else a)
+    return out
+
+
 SEQUENCER_OPS = {"--abort", "--quit", "--continue", "--skip", "--edit-todo",
                  "--show-current-patch"}
+# GOO-897: subcommands where `--` only ends the options: `git switch -c b -- START`,
+# `git branch b -- START`, `git merge -- REV` read the words after it as
+# revisions. For checkout and reset they are paths (GOO-894).
+DASHDASH_ENDS_OPTIONS = {"switch", "branch", "worktree", "tag", "merge", "rebase",
+                         "cherry-pick", "revert", "pull", "fetch"}
 
 
-def git_split(rest: list[str], values: set[str]) -> tuple[list[tuple[str, str]], list[str]]:
+def git_split(rest: list[str], values: set[str],
+              ends_options: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
     """([(option, value or "")], positionals) of a git subcommand's words;
     `--opt=v` and the value after an option of `values` included, and
-    every word after `--` dropped (paths)."""
+    every word after `--` dropped (paths), or with ends_options kept as
+    positionals (GOO-897)."""
     flags, pos, j = [], [], 0
     while j < len(rest):
         a = rest[j]
         if a == "--":
+            if ends_options:
+                pos += rest[j + 1:]
             break
         if a in values:
             flags.append((a, rest[j + 1] if j + 1 < len(rest) else ""))
@@ -2629,6 +3101,28 @@ def factory_named(rev: str, branches) -> bool:
     return short in branches or short.split("/", 1)[-1] in branches
 
 
+def move_sources(sub: str, flags: list[tuple[str, str]], pos: list[str]) -> list[str]:
+    """The revisions merge, cherry-pick, revert, reset, rebase or pull (with
+    no refspec: its upstream) bring into the current branch."""
+    names = {f for f, _ in flags}
+    if sub in ("merge", "cherry-pick", "revert", "rebase") and names & SEQUENCER_OPS:
+        return []
+    if sub in ("merge", "cherry-pick", "revert"):
+        if sub == "merge" and not pos:
+            return ["@{upstream}"]
+        return [p for x in pos for p in re.split(r"\.\.\.?", x) if p]
+    if sub == "reset":
+        return pos[:1]
+    if sub == "rebase":
+        sources = pos + [v for f, v in flags if f == "--onto" and v]
+        if not pos and "--root" not in names:
+            sources.append("@{upstream}")
+        return sources
+    if sub == "pull" and len(pos) < 2:
+        return ["@{upstream}"]  # pulled refspecs are named and checked in ref_effects
+    return []
+
+
 def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dict) -> None:
     """Record in state what `git <sub> <rest>` means for a later push:
     "takes" (a factory or unreadable source), "sources" ((folder, rev)
@@ -2636,31 +3130,22 @@ def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dic
     "urls" (remote add/set-url), "upstream" (a bare push goes elsewhere),
     "fetched", "refs_hard" (a move the guard does not follow) and
     "dest_hard" (a remote or push setting changed)."""
-    flags, pos = git_split(rest, GIT_VALUE_FLAGS.get(sub, set()))
+    rest = long_values(sub, rest)  # GOO-897 review
+    flags, pos = git_split(rest, GIT_VALUE_FLAGS.get(sub, set()), sub in DASHDASH_ENDS_OPTIONS)
     names = {f for f, _ in flags}
     sources: list[str] = []
     made: dict = {}
     upstream = None
-    if sub in ("merge", "cherry-pick", "revert"):
-        if not names & SEQUENCER_OPS:
-            sources = [p for x in pos for p in re.split(r"\.\.\.?", x) if p]
-            if sub == "merge" and not pos:
-                sources = ["@{upstream}"]
-    elif sub == "reset":
-        sources = pos[:1]
-    elif sub == "rebase":
-        if not names & SEQUENCER_OPS:
-            sources = pos + [v for f, v in flags if f == "--onto" and v]
-            if not pos and "--root" not in names:
-                sources.append("@{upstream}")
+    if sub in ("merge", "cherry-pick", "revert", "reset", "rebase"):
+        sources = move_sources(sub, flags, pos)
     elif sub in ("pull", "fetch"):
         state["fetched"] = True
         for spec in pos[1:]:
             if unreadable(spec) or "*" in spec or any(
                     factory_named(side, branches) for side in spec.lstrip("+").split(":")):
                 state.setdefault("takes", f"git {sub} {pos[0]} {spec}")
-        if sub == "pull" and len(pos) < 2:
-            sources = ["@{upstream}"]  # pulled refspecs are named and checked above
+        if sub == "pull":
+            sources = move_sources(sub, flags, pos)
         elif sub == "fetch" and any(":" in x for x in pos[1:]):
             state["refs_hard"] = True  # it writes local refs
     elif sub == "checkout" and checkout_restores(rest):
@@ -2708,6 +3193,11 @@ def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dic
     for rev in sources + ([upstream] if upstream else []):
         if (unreadable(rev) and rev != "@{upstream}") or factory_named(rev, branches):
             state.setdefault("takes", rev)
+        elif PSEUDO_REF.match(rev):  # GOO-897: FETCH_HEAD, ORIG_HEAD, refs/stash, ...
+            if rev in made.values():
+                state.setdefault("takes", rev)  # never a branch or tag start
+            else:
+                state["refs_hard"] = True  # a merge or reset to one
     state.setdefault("sources", []).extend((cur, rev) for rev in sources)
     state.setdefault("made", {}).update(made)
     if upstream is not None:
@@ -2729,14 +3219,7 @@ def refs_verdict(sub: str, pargs: list[str], cur: str | None, branches,
         return deny(f"git {sub} after the same call changes a remote or push setting (git "
                     "config, git remote rename): the guard reads them before the call runs; "
                     "push in a separate call", PUSH_HINT)
-    words, skip = [], False
-    for a in pargs:
-        if skip:
-            skip = False
-        elif a in ("-o", "--push-option", "--receive-pack", "--exec"):
-            skip = True
-        elif not a.startswith("-"):
-            words.append(a)
+    words = push_args(pargs)[1]  # GOO-897: as git reads them
     if state.get("upstream") and len(words) < 2:
         return deny(f"git {sub} with no refspec after the same call sets the branch's "
                     "upstream: the guard reads where a bare push goes before the call runs; "
@@ -2759,7 +3242,7 @@ def refs_verdict(sub: str, pargs: list[str], cur: str | None, branches,
                     f"{where}: the guard reads them before the call runs; push in a "
                     "separate call", PUSH_HINT)
     for where, rev in state.get("sources", ()):
-        why = push_leak(where, branches, rev)
+        why = head_leak(where, branches, rev, state)
         if why:
             return why
     return None
@@ -2811,7 +3294,7 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     runs: git is the word the segment runs. envvars: GIT_PUSH_ENV names set
     for it. depth: alias expansions so far."""
     state = {} if state is None else state
-    cur0, i, redirect = cur, 0, None
+    cur0, i, redirect, remote_key = cur, 0, None, None
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
         nxt = args[i + 1] if i + 1 < len(args) else ""
@@ -2821,6 +3304,14 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
             continue
         if a == "-c" and re.match(r"(?i)(?:push|remote|branch|url)\.", nxt):
             redirect = nxt  # push.default=upstream, remote.origin.push=...: where push goes
+        if a == "-c" and REMOTE_CONFIG_KEY.match(nxt.split("=", 1)[0]):
+            remote_key = remote_key or nxt  # GOO-897: core.sshCommand=..., url.X.insteadOf=...
+        if a == "--config-env" or a.startswith("--config-env="):
+            val = nxt if a == "--config-env" else a.split("=", 1)[1]
+            if REMOTE_CONFIG_KEY.match(val.split("=", 1)[0]):
+                remote_key = remote_key or f"--config-env {val}"  # GOO-897
+        if a.startswith("--exec-path="):
+            remote_key = remote_key or a  # GOO-897: git's own programs from another folder
         if a == "-c":
             if nxt.lower().startswith("alias.") and "=" in nxt and alias_hides(
                     nxt.split("=", 1)[1]):
@@ -2850,8 +3341,17 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     moves = git_moves(sub, args[i + 1:])
     for k in moves:  # GOO-872: what this changes for later segments
         state[k] = True
+    head_moves(sub, args[i + 1:], state, piped)  # GOO-897: wherever it is in the call
+    if sub == "worktree" and [a for a in args[i + 1:] if not a.startswith("-")][:1] == ["add"]:
+        state["folders"] = True  # GOO-897 review: a folder a later cd may run a push in
+    if sub in GIT_PUSHES:  # GOO-897 review round 3: for order_verdict
+        state["pushes"] = True
+        if state.get("pre"):
+            state["pre_push"] = True
     if "refs" in moves or sub in ("fetch", "pull", "remote"):
         ref_effects(sub, args[i + 1:], cur, branches, state)  # PR #58 review
+    if "refs" in moves:
+        state.setdefault("hard_names", set()).update(hard_names(sub, args[i + 1:]))
     if sub in GIT_PUSHES:
         if piped:
             return deny(f"git {sub} under xargs: the refspec comes from stdin; name it "
@@ -2859,6 +3359,11 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
         if redirect:
             return deny(f"git -c {redirect} {sub}: it changes where the push goes",
                         PUSH_HINT)
+    if sub in GIT_REMOTES:  # GOO-897
+        why = remote_runs(sub, args[i + 1:], remote_key, envvars)
+        if why:
+            return why
+    if sub in GIT_PUSHES:
         if envvars:  # GOO-872 (finding 8)
             return deny(f"git {sub} with {envvars[0]} set: it changes which repository, "
                         "config or git program the push uses", PUSH_HINT)
@@ -2979,14 +3484,16 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
     return out, found
 
 
-def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
+def heredocs(command: str) -> tuple[str, list[tuple[str, str, str, str]]]:
     """The command without its heredoc bodies, and the bodies something runs:
-    (kind, runner, body) with kind `sh` (`bash <<EOF`), `ssh` or `code`
-    (`python3 <<EOF`); a body a command word the guard cannot read takes is
-    read both ways. Other bodies are data (`cat > f <<EOF`), not commands."""
+    (kind, runner, body, delimiter) with kind `sh` (`bash <<EOF`), `ssh` or
+    `code` (`python3 <<EOF`); a body a command word the guard cannot read
+    takes is read both ways. Other bodies are data (`cat > f <<EOF`), not
+    commands."""
     out, found = _heredoc_split(command)
     run = []
     for line, m, text in found:
+        start = len(run)
         words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
         while words and words[0] in LEADING:
             words = words[1:]
@@ -3007,6 +3514,7 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str]]]:
             run.append(("code", word, text))
         elif c < len(words) and unreadable(words[c]):  # PR #58 review: "$SH" <<EOF
             run += [("sh", "sh", text), ("code", words[c], text)]
+        run[start:] = [(*r, m.group(2)) for r in run[start:]]  # GOO-897: its delimiter
     return "\n".join(out), run
 
 
@@ -4380,11 +4888,15 @@ def runner_moves(argv: list[str], c: int, cur: str | None) -> None:
         return
     if rest[i:i + 2] == ["pr", "checkout"]:
         CALL_STATE.setdefault("takes", "gh pr checkout")
+        CALL_STATE["heads_hard"] = True  # GOO-897
     moves = git_moves(rest[i], rest[i + 1:])
     for k in moves:
         CALL_STATE[k] = True
+    head_moves(rest[i], rest[i + 1:], CALL_STATE, True)  # GOO-897: its words may be elsewhere
     if "refs" in moves or rest[i] in ("fetch", "pull", "remote"):
         ref_effects(rest[i], rest[i + 1:], cur, TARGETS["targets"][1], CALL_STATE)
+    if "refs" in moves:  # GOO-897 review round 3 (F1)
+        CALL_STATE.setdefault("hard_names", set()).update(hard_names(rest[i], rest[i + 1:]))
 
 
 def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, depth: int,
@@ -4456,7 +4968,7 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
         else:
             where = None
         if where:
-            shown = word.replace(SETUP, "$(..)").replace(OPAQUE, "$(..)")
+            shown = SUBST_MARK.sub("$(..)", word.replace(SETUP, "$(..)")).replace(OPAQUE, "$(..)")
             return deny(f"a command word the guard cannot read ({shown}) {where} that holds a gh "
                         "write, git push or API shape", SUB_HINT)
     return None
@@ -4480,6 +4992,12 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         RUNS_ALLOWED.clear()
         CALL_STATE.clear()
         GIT_CACHE.clear()
+    outer_pre = CALL_STATE.get("pre", False)
+    CALL_STATE["pre"] = True  # GOO-897 review: heredoc bodies and substitutions are read first
+    if GIT_DIR_VARS.search(command):  # GOO-897 review round 3: what folder git uses
+        CALL_STATE["folders"] = True
+    CALL_STATE.setdefault("dir_vars", set()).update(DIR_VAR.findall(command))
+    CALL_STATE.setdefault("assigned", set()).update(ASSIGNED.findall(command))
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
@@ -4487,10 +5005,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         return why
     # heredoc data written to a file is text, not a command: check what runs
     if LINEAR_KEY.search(command) or any(
-            k == "code" and LINEAR_KEY.search(b) for k, _, b in bodies):
+            k == "code" and LINEAR_KEY.search(b) for k, _, b, _ in bodies):
         return deny("a command that names the Linear key file "
                     "(~/.config/nous-factory/linear.key)", LINEAR_HINT)
-    for kind, runner, body in bodies:
+    for kind, runner, body, _ in bodies:
         if kind == "ssh" and runs_helper(body):
             return deny("ssh that runs the factory helper", OWNER_HINT)
         why = (code_verdict(body, runner, cwd) if kind == "code"
@@ -4500,6 +5018,12 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     command = command.replace("\\\n", "")  # line continuations join the words
     command = strip_comments(command)
     allowed: set = set()
+    substs: list = []  # GOO-897: each substitution's text, to read again after a cd
+    marks: dict = {}  # GOO-897: each substitution's placeholder (SUBST_MARK) and its text
+
+    def mark(inner: str) -> str:
+        marks[f"{OPAQUE}{len(marks)}__"] = inner
+        return f" {OPAQUE}{len(marks) - 1}__ "
     for _ in range(SUBST_LEVELS + 1):  # inner commands first, then hide them
         found = list(SUBST.finditer(command))
         if not found:
@@ -4514,28 +5038,80 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             if why:
                 return why
             allowed.add(inner)
+            substs.append(inner)
         command = SUBST.sub(lambda m: (lambda inner: TOPLEVEL if TOPLEVEL_CMD.fullmatch(inner)
                                        else SETUP if m.group(3) is None
                                        and SETUP_CMD.fullmatch(inner)
-                                       else f" {OPAQUE} ")(
+                                       else mark(inner))(
             next(g for g in m.groups() if g is not None)), command)
+    CALL_STATE["pre"] = outer_pre
     # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
     command = CHAT_ANSI.sub(_ansi_quoted, command)
+    if not straight_line(command):  # GOO-897 review round 3: order_verdict
+        CALL_STATE["crooked"] = True
+    if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
+        CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
     try:
         segs = segments(command)
     except ValueError:
         # GOO-872 (finding 13): also the shape with quotes and backslashes
         # dropped (g"h" p'r' comment ...)
-        if risky(command) or risky(re.sub(r"[\"'\\]", "", command)):
+        if risky(command) or risky(re.sub(r"[\"'\\]", "", command)) or any(
+                risky(t) for t in [*substs, *(b for _, _, b, _ in bodies)]):
+            # GOO-897: nor which folder a substitution or heredoc body runs in
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
-        return None
+        return None if depth else order_verdict(branches) or heads_verdict(branches)
     cur: str | None = cwd or None
     git_state = CALL_STATE
     env: dict[str, list[str]] = {}
+    rechecked: set = set()
+    traps: list = []  # GOO-897: trap actions, read again after each cd
+
+    def read_again(argv: Seg, cur: str | None) -> Reason | None:
+        """GOO-897: a substitution runs in the shell's folder when its command
+        runs, and a heredoc body in the folder of the command that reads it.
+        Both were read above in the call's first folder; one that runs in
+        another (after a cd, or under env -C) is read there too, and in no
+        folder (every push denied) where the guard cannot tell which."""
+        def elsewhere(where: str | None) -> bool:  # repo/sub/.. is repo
+            return os.path.normpath(where or ".") != os.path.normpath(cwd or ".")
+        texts = []
+        if elsewhere(cur) and marks:  # this segment's substitutions, and those inside them
+            keys = [k for w in [*argv, getattr(argv, "stdin_word", None) or "",
+                                *getattr(argv, "subst", ())] for k in SUBST_MARK.findall(w)]
+            found: dict = {}
+            while keys:
+                k = keys.pop()
+                if k in marks and k not in found:
+                    found[k] = marks[k]
+                    keys += SUBST_MARK.findall(marks[k])
+            texts += [("sh", "sh", t, cur) for t in dict.fromkeys(found.values())]
+        if getattr(argv, "stdin", None) == "<<" and bodies:
+            where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
+            name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
+            if elsewhere(where):
+                texts += [(k, r, b, where) for k, r, b, d in bodies
+                          if k != "ssh" and (d == name or not name or unreadable(name))]
+        for kind, runner, body, where in texts:
+            where = os.path.normpath(where) if where else where
+            if (kind, body, where) in rechecked:
+                continue
+            if len(rechecked) >= RECHECKS:
+                return deny("more substitutions and heredocs after a cd than the guard "
+                            "reads in one call", GENERIC_HINT)
+            rechecked.add((kind, body, where))
+            why = (code_verdict(body, runner, where) if kind == "code"
+                   else verdict(body, where or "", depth + 1, dotglob))
+            if why:
+                return why
+        return None
     setup = depth == 0  # GOO-894 review: the call's first commands (SETUP)
     for argv in segs:
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         pipe_in = getattr(argv, "pipe_in", False)
+        why = read_again(argv, cur)
+        if why:
+            return why
         setup = setup and argv[:1] == ["eval"] and len(argv) > 1 and all(
             a == SETUP for a in argv[1:])
         while argv and argv[0] in LEADING:
@@ -4553,8 +5129,14 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                             (stdin, stdin_word, pipe_in))
         if why:
             return why
+        if argv[0] in ("cd", "pushd", "popd"):
+            CALL_STATE["folders"] = True  # GOO-897 review: for order_verdict
         if argv[0] in ("cd", "pushd"):
             cur = chdir(cur, None, argv, env)
+            for act in traps:  # GOO-897: a trap runs in the folder the shell is in then
+                why = reread(act, cur, depth, dotglob)
+                if why:
+                    return why
             continue
         if setup:
             continue  # GOO-894: eval "$(pyenv init -)" and the like
@@ -4565,6 +5147,15 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             body = expand_vars(" ".join(argv[1:]), env)  # GOO-872: eval "$C"
             if body is not None:
                 why = reread(body, cur, depth, dotglob)
+                if why:
+                    return why
+            continue
+        if argv[0] == "trap":  # GOO-897: its action runs later, at a signal or at exit
+            acts = [a for a in argv[1:] if not re.fullmatch(r"-[lp]+|--", a)][:1]
+            body = expand_vars(acts[0], env) if acts else None  # trap "$C" EXIT
+            for act in [*acts, *([body] if body is not None else [])]:
+                traps.append(act)
+                why = reread(act, cur, depth, dotglob)
                 if why:
                     return why
             continue
@@ -4684,7 +5275,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         elif text_shape(argv):
             return deny(f"a gh-like text write run through {argv[0].strip()!r}, which the guard "
                         "cannot identify", GENERIC_HINT)
-    return None
+    # GOO-897: the whole call is read
+    return None if depth else order_verdict(branches) or heads_verdict(branches)
 
 
 def log(msg: str) -> None:
@@ -4922,11 +5514,18 @@ class Stopped(BaseException):
     check outlives the hook holding its stdout open."""
 
 
+_STOPPING = [False]  # GOO-897: Stopped was raised in this main()
+
+
 def _stopped(signum, frame):
+    if _STOPPING[0]:  # GOO-897: a second stop signal must not end the cleanup
+        return
+    _STOPPING[0] = True
     raise Stopped(signal.Signals(signum).name)
 
 
 REAP_WAIT = 0.5   # GOO-893: s the parent waits for a killed child to be reaped
+STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)  # what stops the hook (GOO-893)
 
 
 def reap(pid: int, until: float) -> int | None:
@@ -4945,11 +5544,15 @@ def reap(pid: int, until: float) -> int | None:
         time.sleep(0.01)
 
 
-def wait_child(r: int, pid: int) -> str | None:
+def wait_child(r: int, pid: int, mask=None) -> str | None:
     """The child's output, or None when it did not finish cleanly by START
-    + DEADLINE + GRACE (it is killed then)."""
+    + DEADLINE + GRACE (it is killed then). mask (GOO-897): the signal mask
+    to restore first; a stop signal held since the fork raises Stopped here,
+    and the child is killed on the way out."""
     chunks, done, status = [], False, None
     try:
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         while time_left(GRACE) > 0:
             if not select.select([r], [], [], max(time_left(GRACE), 0))[0]:
                 continue
@@ -4959,6 +5562,10 @@ def wait_child(r: int, pid: int) -> str | None:
                 break
             chunks.append(b)
     finally:
+        try:  # GOO-897: a second stop signal must not skip the kill (main drops it)
+            signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        except BaseException:  # pthread_sigmask runs a pending handler: Stopped
+            pass
         if not done:
             for kill in (os.killpg, os.kill):
                 try:
@@ -4982,33 +5589,63 @@ def main(gated: bool = False) -> int:
     global START
     if __name__ != "__main__":  # imported by a test: the call starts now
         START = time.monotonic()
+    # GOO-897: the stop handlers go in before the fork, and the stop signals
+    # are held until the parent knows the child's pid: a SIGTERM between the
+    # fork and the handlers ended the hook and left the child running. The
+    # child takes back the handlers (SIG_DFL for SIGTERM) and mask the hook had.
+    olds, mask, out, no_fork = {}, None, None, False
+    _STOPPING[0] = False
     try:
-        r, w = os.pipe()
-        pid = os.fork()
-    except (AttributeError, OSError):  # no child: the alarms alone
-        out = hook_checks(gated)
-    else:
-        if pid == 0:
-            os.close(r)
-            child_checks(w, gated)
-        os.close(w)
-        olds = {}
         try:
-            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        except (AttributeError, ValueError, OSError):
+            mask = None
+        for sig in STOPS:
+            try:
+                olds[sig] = signal.signal(sig, _stopped)
+            except (ValueError, OSError):
+                pass
+        try:
+            r, w = os.pipe()
+            pid = os.fork()
+        except (AttributeError, OSError):  # no child: the alarms alone (below)
+            no_fork = True
+        else:
+            if pid == 0:
                 try:
-                    olds[sig] = signal.signal(sig, _stopped)
-                except (ValueError, OSError):
-                    pass
-            out = wait_child(r, pid)
-        except BaseException:
-            out = None
-        finally:
-            for sig, old in olds.items():
-                try:
-                    signal.signal(sig, old)
-                except (ValueError, OSError):
-                    pass
-            os.close(r)
+                    for sig, old in olds.items():
+                        signal.signal(sig, signal.SIG_DFL if old is None else old)
+                    if mask is not None:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                    os.close(r)
+                except BaseException:
+                    os._exit(1)
+                child_checks(w, gated)
+            os.close(w)
+            try:
+                out = wait_child(r, pid, mask)
+            finally:
+                os.close(r)
+    except BaseException:  # stopped, before the fork or while waiting
+        out = None
+    finally:
+        for sig in olds:  # GOO-897: a stop signal held since wait_child is dropped
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (ValueError, OSError):
+                pass
+        if mask is not None:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            except (ValueError, OSError):
+                pass
+        for sig, old in olds.items():
+            try:
+                signal.signal(sig, signal.SIG_DFL if old is None else old)
+            except (ValueError, OSError):
+                pass
+    if no_fork:
+        out = hook_checks(gated)
     if out is None:
         reason = f"a call the guard could not check within {DEADLINE + GRACE:g} s"
         try:
