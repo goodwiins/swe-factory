@@ -2990,26 +2990,24 @@ def test_goo894_dash_x_takes_no_value(argv, where):
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
-def test_goo894_worktree_add_and_checkout_of_paths_then_push(real_git):
-    """GOO-894: a push from a worktree the same call adds is read in its
-    repository; `git checkout [REV] -- PATHS` moves no branch."""
+def test_goo894_checkout_of_paths_then_push(real_git):
+    """GOO-894: `git checkout [REV] -- PATHS` moves no branch. A push after
+    `git worktree add -b` in the same call stays denied in a repository with
+    unmerged factory commits (re-review: the folder the push runs in cannot
+    be tied to the add before the call runs); push in a separate call."""
     repo, run = real_git
-    plain = git_repo(repo.parent / "plain")
-    plain("checkout", "-q", "-b", "fix/a")
-    add = "git worktree add ../wt{n} -b fix/wt{n} && cd ../wt{n} && git push -u origin fix/wt{n}"
-    assert G.verdict(add.format(n=1), str(repo.parent / "plain")) is None
     run("checkout", "-q", "fix/z")
     cwd = str(repo)
-    assert G.verdict(add.format(n=2), cwd) is None
     for cmd in ("git checkout -- a.py && git push origin fix/z",
                 "git checkout fix/y -- a.py && git push origin fix/z"):
         assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
-    # still denied: the new branch starts on a factory branch's commits
-    for cmd in ("git worktree add ../wt3 -b fix/wt3 fix/y && cd ../wt3 && git push -u origin fix/wt3",
-                "git worktree add ../wt4 -b fix/wt4 factory/j && git push origin fix/wt4"):
+    for cmd in ("git worktree add ../wt2 -b fix/wt2 && cd ../wt2 && git push -u origin fix/wt2",
+                "git worktree add ../wt3 -b fix/wt3 fix/y && cd ../wt3 && git push -u origin fix/wt3",
+                "git worktree add ../wt4 -b fix/wt4 factory/j && git push origin fix/wt4",
+                "git worktree add ../wt7 -b fix/wt7 main && cd ../wt7 && "
+                "git push origin HEAD~0:refs/heads/fix/wt7"):
         assert G.verdict(cmd, cwd) is not None, cmd
     run("checkout", "-q", "fix/y")
-    assert G.verdict(add.format(n=5), cwd) is not None
     assert G.verdict("git checkout -b fix/q && git push origin fix/q", cwd) is not None
 
 
@@ -3032,8 +3030,7 @@ def test_goo894_false_denials_through_the_hook(tmp_path):
         assert res.returncode == 0, res.stderr
         out = res.stdout.strip()
         return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow"
-    for cmd in ("git worktree add ../wt -b fix/wt && cd ../wt && git push -u origin fix/wt",
-                'eval "$(pyenv init -)" && git push origin fix/x',
+    for cmd in ('eval "$(pyenv init -)" && git push origin fix/x',
                 "git checkout -- a.py && git push origin fix/x",
                 "perl -x tools/x.pl && git push origin fix/x"):
         assert decision(cmd) != "deny", cmd
@@ -3107,15 +3104,38 @@ def test_goo894_push_from_a_worktree_the_call_may_not_add_denied(real_git, cmd, 
     assert G.verdict(cmd, str(repo.parent / where)) is not None, cmd
 
 
+# GOO-894 re-review: each of these reached a factory commit through a
+# worktree the same call added, while the guard mapped that folder to the
+# repository and START that added it. With no mapping they are denied.
+# ../ywt: an earlier call's worktree on fix/y (factory/j's commit).
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
-def test_goo894_new_worktree_head_is_its_start(real_git):
-    """GOO-894 review: the HEAD of a worktree `add -b NEW PATH START` made is
-    START, not the HEAD of the repository that added it."""
+@pytest.mark.parametrize("cmd", [
+    "git worktree add -bfix/q ../p fix/y && cd ../p && git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add -Bfix/q ../p factory/j && cd ../p && git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add -qbfix/q ../p fix/y && cd ../p && git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add -b fix/q -- ../p fix/y && git push origin fix/q:refs/heads/fix/leak",
+    "git worktree add -b fix/q -- ../p fix/y; git push origin fix/q:refs/heads/fix/leak",
+    "git checkout -q --detach fix/y; git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "git checkout -q factory/j; git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "GIT_DIR={repo}/.git/worktrees/ywt git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add --detach ../p fix/y; { ! git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak; }",
+    "git worktree add --detach ../p fix/y; if ! git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak; then :; fi",
+    "CDPATH={tmp}:.; git worktree add ywt -b fix/q && cd ywt && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "CDPATH={tmp}:.; git worktree add ywt -b fix/q && pushd ywt && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "mkdir ../ywt/d ../ywt/p; ln -s ../ywt/d L; git worktree add p -b fix/q && "
+    "git -C L/../p push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add repo -b fix/q && cd repo ywt && git push origin HEAD~0:refs/heads/fix/leak",
+])
+def test_goo894_push_after_worktree_add_in_the_same_call_denied(real_git, cmd):
     repo, run = real_git
-    run("checkout", "-q", "factory/j")
-    cmd = ("git worktree add ../wt7 -b fix/wt7 main && cd ../wt7 && "
-           "git push origin HEAD~0:refs/heads/fix/wt7")
-    assert G.verdict(cmd, str(repo)) is None, G.verdict(cmd, str(repo))
-    leak = ("git worktree add ../wt8 -b fix/wt8 fix/y && cd ../wt8 && "
-            "git push origin HEAD~0:refs/heads/fix/wt8")
-    assert G.verdict(leak, str(repo)) is not None
+    run("checkout", "-q", "fix/z")
+    run("worktree", "add", "../ywt", "fix/y")
+    cmd = cmd.replace("{repo}", str(repo)).replace("{tmp}", str(repo.parent))
+    assert G.verdict(cmd, str(repo)) is not None, cmd
