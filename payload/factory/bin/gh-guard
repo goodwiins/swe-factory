@@ -5256,7 +5256,13 @@ class Stopped(BaseException):
     check outlives the hook holding its stdout open."""
 
 
+_STOPPING = [False]  # GOO-897: Stopped was raised in this main()
+
+
 def _stopped(signum, frame):
+    if _STOPPING[0]:  # GOO-897: a second stop signal must not end the cleanup
+        return
+    _STOPPING[0] = True
     raise Stopped(signal.Signals(signum).name)
 
 
@@ -5300,7 +5306,7 @@ def wait_child(r: int, pid: int, mask=None) -> str | None:
     finally:
         try:  # GOO-897: a second stop signal must not skip the kill (main drops it)
             signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
-        except (AttributeError, ValueError, OSError):
+        except BaseException:  # pthread_sigmask runs a pending handler: Stopped
             pass
         if not done:
             for kill in (os.killpg, os.kill):
@@ -5330,6 +5336,7 @@ def main(gated: bool = False) -> int:
     # fork and the handlers ended the hook and left the child running. The
     # child takes back the handlers (SIG_DFL for SIGTERM) and mask the hook had.
     olds, mask, out, no_fork = {}, None, None, False
+    _STOPPING[0] = False
     try:
         try:
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)

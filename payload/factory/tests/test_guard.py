@@ -1280,6 +1280,55 @@ def test_goo897_second_stop_signal_still_kills_the_child(g, monkeypatch, capsys)
                 pass
 
 
+@pytest.mark.parametrize("sigs", [(signal.SIGHUP, signal.SIGTERM),
+                                  (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)])
+def test_goo897_stop_signals_held_together_still_kill_the_child(g, monkeypatch, capsys, sigs):
+    """GOO-897 review: two stop signals that come together while the hook
+    waits. The first handler raises Stopped; the second still pending ran
+    in wait_child's cleanup (pthread_sigmask runs it) and raised Stopped
+    before the kill, so the child outlived the hook. Here both are held,
+    sent, then let through at once, inside the wait."""
+    import threading
+    monkeypatch.setattr(G, "DEADLINE", 30.0)
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(60))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    real_fork, real_select, kids, sent = os.fork, G.select.select, [], []
+
+    def fork():
+        pid = real_fork()
+        if pid:
+            kids.append(pid)
+        return pid
+
+    def select(*a):
+        if not sent:
+            sent.append(1)
+            signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+            for sig in sigs:
+                signal.pthread_kill(threading.main_thread().ident, sig)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)
+        return real_select(*a)
+    monkeypatch.setattr(G.os, "fork", fork)
+    monkeypatch.setattr(G, "select", type("S", (), {"select": staticmethod(select)}))
+    befores = {sig: signal.getsignal(sig) for sig in sigs}
+    try:
+        assert G.main() == 2
+        assert "could not check" in capsys.readouterr().err
+        assert sent and len(kids) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(kids[0], 0)
+        assert {sig: signal.getsignal(sig) for sig in sigs} == befores
+    finally:
+        for sig, old in befores.items():
+            signal.signal(sig, old)
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+
+
 def test_reap_is_bounded():
     """GOO-893: a child that does not exit (as one stuck in uninterruptible
     I/O after SIGKILL would) is given up after `until`, not waited for."""
