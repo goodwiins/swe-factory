@@ -2150,10 +2150,18 @@ def heads_verdict(branches) -> Reason | None:
     """GOO-897: text order is not run order. A function runs where it is
     called, a trap at a signal or at exit, a loop's body again after its
     end, an & job alongside what follows. So, once the whole call is read,
-    each push source or start read from HEAD (pending) is read again at
-    every revision the call moves HEAD to (heads), wherever the move is; a
-    move the guard cannot read (heads_hard) denies it in a repository with
+    a pushed branch or tag the call makes anywhere is read at its start
+    (made), and each push source or start read from HEAD (pending) at every
+    revision the call moves HEAD to (heads), wherever the move is; a move
+    the guard cannot read (heads_hard) denies it in a repository with
     unmerged factory commits (or whose factory branches it cannot read)."""
+    made = CALL_STATE.get("made") or {}
+    for where, name, rev in CALL_STATE.get("pushed") or ():
+        start = made.get(name, rev)  # a loop or function may push it after the move
+        why = head_leak(where, branches, start, CALL_STATE) if start != rev else None
+        if why:
+            return deny(f"git push of {name}, which the call moves to {start} (a function "
+                        f"or loop may run the push after): {why}", PUSH_HINT)
     pending = list(dict.fromkeys(CALL_STATE.get("pending") or ()))
     heads = CALL_STATE.get("heads") or []
     hard = CALL_STATE.get("heads_hard")
@@ -2391,8 +2399,10 @@ def push_verdict(args: list[str], cur: str | None, branches,
         # A deletion (--delete, -d, `:dst`) sends no commits (PR #58 review).
         if src and not delete:
             src = "HEAD" if src == "@" else src
-            why = head_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),
-                                                    src), state)
+            name = re.sub(r"^refs/(?:heads|tags)/", "", src)
+            if state is not None:  # GOO-897: for a branch or tag made later in the text
+                state.setdefault("pushed", []).append((cur, name, made.get(name, src)))
+            why = head_leak(cur, branches, made.get(name, src), state)
             if why:
                 return why
         if dst in ("HEAD", "@", ""):

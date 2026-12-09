@@ -3563,12 +3563,15 @@ def test_goo897_moves_to_a_branch_without_factory_commits_allowed(real_git, cmd)
     "for i in 1 2; do git push origin HEAD:refs/heads/fix/q; git merge -q --no-edit fix/y; done",
     "for i in 1 2; do git branch -f fix/q; git push origin fix/q; git switch -q fix/y; done",
     "git push origin HEAD~0:refs/heads/fix/q; git checkout -q -",
+    "for i in 1 2; do git push origin fix/z; git branch -f fix/z fix/y; done",
+    "p() { git push origin v2; }; git tag -f v2 fix/y; p",
 ])
 def test_goo897_head_moved_later_in_the_text_denied(real_git, cmd):
     """Review A6: a function, a trap, a loop or an & job runs a push after a
     checkout that comes later in the text. A push source or start read from
     HEAD is read at every HEAD the call moves to (fix/y holds factory/j's
-    commit), and `-` is a move the guard cannot read."""
+    commit), and `-` is a move the guard cannot read. So is a pushed branch
+    or tag the call moves later in the text."""
     repo, _ = real_git
     assert G.verdict(cmd, str(repo)) is not None, cmd
 
