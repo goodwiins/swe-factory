@@ -509,12 +509,13 @@ def covers(a: str, b: str) -> bool:
     return la == lb or (la.endswith("/") and lb.startswith(la))
 
 
-def files_expand(paths: list[str], wt: Path | str | None = None) -> list[str]:
+def files_expand(paths: list[str], wt: Path | str | None = None, maybe: bool = True) -> list[str]:
     """Spec 3.2 step 5, the implied files: any `package.json` brings
     `pnpm-lock.yaml`; the two files of the API contract bring each other.
     A file that an entry already covers is not added. GOO-890: a folder
     entry that holds a `package.json` on disk (the job's worktree `wt`, else
-    REPO), or may hold one (new or unreadable), brings it too."""
+    REPO), or may hold one (new or unreadable), brings it too. GOO-900:
+    with `maybe` False, only a `package.json` that is there counts."""
     implied: list[str] = []
 
     def held(x: str) -> bool:
@@ -524,7 +525,9 @@ def files_expand(paths: list[str], wt: Path | str | None = None) -> list[str]:
         if not p.endswith("/"):
             return p.lower().rsplit("/", 1)[-1] == "package.json"
         inside = _folder_files(p, wt)
-        return inside is None or any(q.rsplit("/", 1)[-1] == "package.json" for q in inside)
+        if inside is None:
+            return maybe
+        return any(q.rsplit("/", 1)[-1] == "package.json" for q in inside)
     if any(has_package(p) for p in paths):
         if not held("pnpm-lock.yaml"):
             implied.append("pnpm-lock.yaml")
@@ -977,7 +980,9 @@ def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -
     """After a wake: must the spec writer run again? No when spec.md's
     `## Files` section still hashes to the parked files.spec_sha and the
     base move (old_base..new_base) touches none of the job's listed or
-    implied paths. Any doubt (no sha, no spec, a git error) says yes."""
+    implied paths. Any doubt (no sha, no spec, a git error) says yes.
+    GOO-900: the lockfile that a new or unreadable folder entry implies
+    (it may hold a package.json) is not such a path."""
     f = d.get("files") if isinstance(d.get("files"), dict) else {}
     try:
         text = (JOBS / d["id"] / "spec.md").read_text(encoding="utf-8", errors="replace")
@@ -993,7 +998,14 @@ def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -
         # The full list from spec.md (same Files text as at the park): the
         # stored predicted list is cut at PAR_MAX_PATHS and may be dropped.
         paths = files_normalize(files_parse(text)[0])[0]
-        listed = _dedupe(paths + files_expand(paths, wt) + _str_list(f.get("implied")))
+        # GOO-900: else a lockfile bump on the base (dependabot) re-specs
+        # every parked job with a new folder. The lockfile counts when the
+        # job lists it or a package.json that is there implies it. The
+        # stored predicted list adds the `x/` of a folder that spec.md names
+        # without the `/` (files_exist).
+        real = files_expand(_dedupe(paths + _str_list(f.get("predicted"))), wt, maybe=False)
+        stored = [x for x in _str_list(f.get("implied")) if x.lower() != "pnpm-lock.yaml"]
+        listed = _dedupe(paths + real + stored)
         hit = [p for p in moved if any(covers(a, p) or covers(p, a) for a in listed)]
         if hit:
             return True, f"base moved under the spec: {', '.join(hit[:3])}"

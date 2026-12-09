@@ -3523,6 +3523,44 @@ def test_pair_truth_never_allows_an_exclusive_spec_list(jobs, tmp_path, monkeypa
     assert (out["measured"], out["conflicts"], out["allowed"], out["missed"]) == (1, 1, 0, 0)
 
 
+def test_pair_truth_reads_a_folder_entry_in_the_job_worktree(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-900 (GOO-890's pair truth): job a listed apps/web/ui/ while it held
+    no package.json, so its claim stored no node-deps class. Its builder
+    then added one in a's worktree. The main checkout still has none. The
+    pair truth reads a's folder in a's worktree, as claim_of does: a and b
+    (which lists a package.json) share node-deps, so the pair is not
+    allowed."""
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    _write(wt, "apps/web/ui/index.ts")
+    sh("git", "add", "-A", cwd=wt)
+    sh("git", "commit", "-qm", "base web", cwd=wt)
+    sh("git", "push", "-q", "origin", "develop", cwd=wt)
+    stats_branch(wt, "factory/a", {"apps/web/ui/package.json": "{}\n"})
+    stats_branch(wt, "factory/b", {"package.json": "{}\n"})
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    awt = tmp_path / "wt-a"
+    sh("git", "worktree", "add", "-q", str(awt), "factory/a", cwd=wt)
+    make_job(jobs, "a", phase="pr-open", branch="factory/a", worktree=str(awt),
+             files={**CLAIMED, "predicted": ["apps/web/ui/"]})
+    make_job(jobs, "b", phase="pr-open", branch="factory/b",
+             files={**CLAIMED, "predicted": ["package.json"], "implied": ["pnpm-lock.yaml"], "single": ["node-deps"]})
+    kinds = []
+    real = F.claim_overlaps
+
+    def spy(mine, theirs, same_mac):
+        got = real(mine, theirs, same_mac)
+        kinds.append([k for k, _ in got])
+        return got
+    monkeypatch.setattr(F, "claim_overlaps", spy)
+    set_par_mode("shadow")
+    pairs = _stats(capsys)["pairs"]
+    assert (pairs["measured"], pairs["conflicts"], pairs["allowed"], pairs["missed"]) == (1, 0, 0, 0)
+    assert kinds == [["node-deps"]]
+
+
 def test_late_overlap_against_a_queued_holder(jobs, tmp_path, monkeypatch, capsys):
     """t1 (spec 4.5): a holder queued here (in build, no lease) holds its
     files too: the drift onto one is a late overlap."""
@@ -6675,6 +6713,36 @@ def test_wake_respec_reads_the_full_spec_list_not_the_cut_stored_one(jobs, tmp_p
     assert call(F.cmd_wake, "j") == 0
     out = json.loads(capsys.readouterr().out)
     assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
+
+
+def test_wake_respec_ignores_the_lockfile_that_only_a_new_folder_implies(jobs, tmp_path, monkeypatch):
+    """GOO-900: a new folder entry may hold a package.json, so the parked
+    claim stores pnpm-lock.yaml among its implied files (GOO-890). A
+    lockfile bump on the base (dependabot) is no reason to run the spec
+    writer again for that job. A job that lists the lockfile, or a folder
+    or file with a real package.json, still re-specs."""
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    _write(wt, "pnpm-lock.yaml", "apps/web/package.json", "backend/tests/test_a.py")
+    sh("git", "add", "-A", cwd=wt)
+    sh("git", "commit", "-qm", "base", cwd=wt)
+    old = sh("git", "rev-parse", "HEAD", cwd=wt)
+    new = commit_file(wt, "pnpm-lock.yaml", "bumped\n", "bump the lockfile")
+    make_job(jobs, "j", phase="blocked")
+    bumped = "base moved under the spec: pnpm-lock.yaml"
+    cases = [(["backend/tests/x/"], (False, "")), (["backend/tests/x/", "README"], (False, "")),
+             (["pnpm-lock.yaml"], (True, bumped)), (["apps/web/"], (True, bumped)),
+             (["apps/web"], (True, bumped)), (["apps/web/package.json"], (True, bumped))]
+    for entries, want in cases:
+        claim_spec(jobs, "j", *entries)
+        # The claim as F files stored it at the park, on the old base.
+        res = F.files_check({"id": "j", "base_sha": old, "worktree": str(wt)})
+        assert res["problems"] == [] and "check_error" not in res, entries
+        if entries[0] == "backend/tests/x/":
+            assert res["implied"] == ["pnpm-lock.yaml"] and "node-deps" in res["single"]
+        files = {k: res[k] for k in ("spec_sha", "predicted", "implied", "single", "wide", "ui", "exclusive")}
+        assert F.wake_respec({"id": "j", "files": files}, old, new, wt) == want, entries
 
 
 def test_wake_judges_a_revised_spec_not_the_stale_stored_list(jobs, tmp_path, monkeypatch, capsys):
