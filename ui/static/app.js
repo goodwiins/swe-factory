@@ -550,14 +550,17 @@
       .filter(Boolean)
       .join(" · ");
     const sessions = (r.sessions || []).filter((s) => typeof s.url === "string" && s.url.startsWith("https://"));
-    const card = h(
+    return h(
       "article",
       { class: "card" + (bucketOf(r) === "needs" ? " card-alert" : "") + (onDisk ? " card-linked" : ""), "aria-label": title },
       // The whole card opens the job; the links inside sit above this one.
       onDisk ? h("a", { class: "card-link", href: "#/jobs/" + r.id, "aria-label": "Open " + title }) : null,
       h("div", { class: "card-meta" }, meta || "\u00a0"),
-      h("div", { class: "card-title", title: title }, title),
-      h("div", { class: "card-id mono" }, r.id),
+      // On a linked card the title and id are links of their own above the
+      // card link: their text can be selected (draggable off), and a
+      // modified, middle or right click acts as on any link.
+      onDisk ? textLink("card-title", r.id, title, title) : h("div", { class: "card-title", title: title }, title),
+      onDisk ? textLink("card-id mono", r.id, r.id) : h("div", { class: "card-id mono" }, r.id),
       r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
       h(
         "div",
@@ -575,16 +578,20 @@
         r.linear ? linearLink(r) : null,
       ),
     );
-    // The title and id sit above the card link so their text can be
-    // selected; a plain click on them still opens the job.
-    if (onDisk) {
-      card.addEventListener("click", (e) => {
-        const sel = root.getSelection ? String(root.getSelection()) : "";
-        if (sel || (e.target.closest && e.target.closest("a"))) return;
-        root.location.hash = "#/jobs/" + r.id;
-      });
-    }
-    return card;
+  }
+
+  // A card's title or id as a link to the job. A plain mouse click that
+  // ends a text selection inside this link keeps the selection instead of
+  // opening the job. Keyboard activation (detail 0) always opens it, and
+  // a selection elsewhere on the page does not count.
+  function textLink(cls, id, text, title) {
+    const a = h("a", { class: cls, href: "#/jobs/" + id, draggable: "false", title: title || null }, text);
+    a.addEventListener("click", (e) => {
+      if (!e.detail || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const sel = root.getSelection ? root.getSelection() : null;
+      if (sel && !sel.isCollapsed && sel.containsNode && sel.containsNode(a, true)) e.preventDefault();
+    });
+    return a;
   }
 
   // SVG needs its own namespace; h() makes HTML elements only.
@@ -1473,11 +1480,13 @@
     const scroll = old ? [old.scrollLeft, old.scrollTop] : null;
     mount(views.jobs({ ...state.jobs, ui: { ...state.jobsUi }, actions: jobsActions() }));
     const board = doc.querySelector ? doc.querySelector(".board") : null;
+    // Fit first: restoring the scroll into the taller fallback height would
+    // clamp it, and the board would jump up on every refresh.
+    fitBoard(board);
     if (board && scroll) {
       board.scrollLeft = scroll[0];
       board.scrollTop = scroll[1];
     }
-    fitBoard(board);
     setTitle(state.jobs);
   }
 

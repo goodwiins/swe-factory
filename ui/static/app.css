@@ -596,10 +596,15 @@ main:has(.board) {
   z-index: 1;
 }
 
-.card-linked .card-title,
-.card-linked .card-id {
-  cursor: pointer;
+a.card-title,
+a.card-id {
+  display: block;
+  text-decoration: none;
   user-select: text;
+}
+
+a.card-title {
+  color: inherit;
 }
 
 .card-meta,
