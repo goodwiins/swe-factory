@@ -84,7 +84,9 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
         per stuck spell) send a push notification with the same line.
       - exit 4 (the terminal host is not reachable, or the helper could not
         answer): print `Factory paused: <why>` and wake in 1800 seconds.
-      - exit 1 or 2 (a step was refused, or the id is not a job id): print
+      - exit 1 or 2 (a step was refused, the id is not a job id, or the
+        job's repo profile does not load or names no folder on this Mac, so
+        no session opens; `why` names the job and the reason): print
         `Factory stopped: <why>` and wake in 1800 seconds; the next pass
         tries again.
 

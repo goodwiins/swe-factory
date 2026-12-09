@@ -845,6 +845,8 @@ def test_skill_dispatches_instead_of_driving():
     assert "never build a `herdr` command yourself" in d
     for row in ("exit 0", "exit 3", "exit 4", "exit 1 or 2"):
         assert row in d, row
+    # GOO-899: no session for a job whose profile does not load
+    assert "the job's repo profile does not load or names no folder on this Mac" in d
     assert "exit 0 → dispatch the printed job (Dispatch, below)" in auto
     assert auto.count("(Dispatch, step 1)") >= 3    # wake, reopen, a new job
     assert "A job was dispatched → wake in 300 seconds." in auto
