@@ -1978,7 +1978,10 @@ def invariant(jobs: list[dict], t: float | None = None) -> list[dict]:
 def _off_wake(jobs: list[dict]) -> list[str]:
     """Mode off (spec 8.2 step 1, goal 3 row g): the oldest waiting job
     homed here and not on hold, when no active job is homed here."""
-    if any(d.get("phase") in ACTIVE and _here(d) for d in jobs):
+    # GOO-899: a job whose repo folder is not on this Mac is never driven
+    # here, so it holds back no wake.
+    if any(d.get("phase") in ACTIVE and _here(d) and not repo_folder_missing(job_repo(d))
+           for d in jobs):
         return []
     w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))  # GOO-879: the loop never wakes them

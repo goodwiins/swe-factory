@@ -653,6 +653,11 @@ def test_slot_never_wakes_nor_waits_for_a_job_whose_repo_folder_is_missing(fx, m
                    waits_on=[{"job": "x"}], waiting_since=2)
     assert F._off_wake([swe, nous]) == ["b-nous"] and F._off_wake([swe]) == []
     assert F._folder_skips([swe, nous]) == [{"id": "a-swe", "why": why}]
+    # An active job of the repo is never driven here: it holds back no wake.
+    stuck = put_job(fx, "d-swe", "swe-factory", linear="GOO-4", phase="build")
+    assert F._off_wake([stuck, nous]) == ["b-nous"]
+    del F.STORE.docs["d-swe"]
+    shutil.rmtree(fx / "jobs" / "d-swe")
     # Mode off: the answer lists it.
     assert call(F.cmd_slot, []) == 0
     out = json.loads(capsys.readouterr().out)
