@@ -154,7 +154,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "e17c92903ed610408a4456e198ec07ec94d075dcc73838ce23f4c6db4552c2cb",
+      "sha256": "1f4e81d67977dc85f91f04fcc8c42061909abc2122746ec2def97da206a5b19a",
       "mode": 420
     },
     {
@@ -1156,7 +1156,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "19c9a78406f9f131a0d68f3e22ff37867ab41426b94cce1c2167b871724a21db",
+      "sha256": "d2e4ca52ba9a62526d1ad381a4d8b81eb2019322a2d0f607816a279339864315",
       "mode": 420
     },
     {
@@ -1783,6 +1783,7 @@
       "09b081c0e6fc6e4353d1644a296a922db4e85fbd23d166f5437d5ea7f5c794c4",
       "09effcc3aa6b35c3a2ca99898257f471bf502edcae3c5d78b6bb058ca2766d06",
       "278613ed1dfc0b2ee656f6aaf039336276948eca4dbdd317cf36676868f82b8e",
+      "4427daa090877c9ed78e8df1ca0dcb6c0627d03c9fdc62a8c25e79d753331a66",
       "7827f72a2144ad8dae2037a431dbdc8465ec4b28b4529565238aa50075c98588",
       "ae5b259246254e5ad4a651b336ef00ce7111646c16c7f829cf003a8e632f168e",
       "d1a4d5d65f1db61dd04d3787c158b0c38fd090c0de25b7916369497cfacb5aa4",
