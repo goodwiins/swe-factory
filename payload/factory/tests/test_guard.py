@@ -977,9 +977,11 @@ OLD_CHAT_INJECT = re.compile(
 def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
     """A harmless call built from each tool name of the chat-inject rule
     takes time linear in its length: 4x the text costs well under the 16x a
-    quadratic scan would, and 64 KB stays far inside the hook's deadline.
-    (A fixed 1 s bound failed on CircleCI's slower Linux box at 1.015 s for
-    a call this Mac answers in 0.3 s.)"""
+    quadratic scan would, and 64 KB uses under half the guard's DEADLINE.
+    (Fixed 1 s and 2 s bounds failed on CircleCI's slower Linux box, at
+    1.015 s and 2.13 s, for a call this Mac answers in 0.3 s. The bound is
+    the guard's own budget, not a guess at the machine's speed; the ratio
+    is what catches a quadratic scan.)"""
     piece = unit.format(n=name)
 
     def cost(size: int) -> float:
@@ -989,7 +991,7 @@ def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
         return time.monotonic() - start
 
     small, large = cost(16384), cost(65536)
-    assert large < 2.0, large
+    assert large < G.DEADLINE / 2, large
     assert large < 8 * max(small, 0.02), (small, large)
 
 
