@@ -924,7 +924,7 @@ def record_plan_problems(job: str, probs: list[str], spec_sha) -> None:
 
 
 def cmd_verify_mode(argv: list[str]) -> None:
-    """Print this Mac's verify mode, or (the owner, at their own terminal)
+    """Print this Mac's verify mode, or (the freshly authenticated owner)
     set it: off, shadow, or gate with today's date or `--since <date>` as the
     gate date. The mode is per Mac: set the second Mac with the first Mac's
     date."""
@@ -941,8 +941,8 @@ def cmd_verify_mode(argv: list[str]) -> None:
         since = since or dt.date.today().isoformat()
         if not valid_date(since):
             die(f"--since needs a date as YYYY-MM-DD, got {since!r}")
-    if not is_owner():
-        die("only the owner sets the verify mode, from their own terminal", 1)
+    if not is_owner(["verify-mode", *argv]):
+        die("only the freshly authenticated owner sets the verify mode", 1)
     VERIFY_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = VERIFY_MODE_FILE.with_name(VERIFY_MODE_FILE.name + ".tmp")
     tmp.write_text((f"gate {since}" if mode == "gate" else mode) + "\n")

@@ -95,7 +95,7 @@ def test_a_session_gets_the_existing_refusal(jobs, monkeypatch, capsys, who):
         monkeypatch.setattr(F.sys, "stdin", type("T", (), {"isatty": lambda self: True})())
     else:
         not_a_tty(monkeypatch)
-    assert not F.is_owner()
+    assert not F.is_owner(["test-owner"])
     rev = F.STORE.docs[J]["rev"]
     assert call(F.cmd_set, J, ["phase=abandoned"]) == 3
     assert f"job {J} lives on mbp; drive it there. Only the owner moves a job between Macs" \
@@ -157,7 +157,7 @@ def test_the_home_mac_comes_back_and_cleans_its_own_files(jobs, tmp_path, monkey
     # The mbp is back; its old session runs its next commands.
     as_host(monkeypatch, tmp_path, "mbp")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "S-mbp")
-    assert not F.is_owner()
+    assert not F.is_owner(["test-owner"])
     capsys.readouterr()
     assert call(F.cmd_active) == 1 and json.loads(capsys.readouterr().out) == {"next": "none"}
     assert call(F.cmd_claim, J) == 1

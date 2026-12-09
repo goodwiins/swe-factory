@@ -4,6 +4,7 @@ Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -
 """
 import importlib.machinery
 import importlib.util
+import hashlib
 import json
 import os
 import shutil
@@ -219,9 +220,10 @@ class TTY:
 
 
 def as_owner(monkeypatch):
-    """The owner at their own terminal: no session id, a terminal on stdin."""
+    """The owner at their terminal, with the OS-authenticator's approval."""
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setattr(F.sys, "stdin", TTY())
+    monkeypatch.setattr(F, "_owner_authenticate", lambda capability: True)
 
 
 # ------------------------------------------------------------ privacy --
@@ -382,7 +384,7 @@ def test_external_keeps_an_outside_review_in_the_job_folder(jobs, tmp_path, caps
 def test_human_at_terminal_is_never_refused(jobs, monkeypatch):
     d = make_job(jobs, "j", lease={"session": "A", "beat": int(time.time())})
     as_owner(monkeypatch)  # the owner at their terminal; without one see test_owner_*
-    assert call(F.take_lease, d) == 0
+    F.take_lease(d, owner=F.is_owner(["set", "j", "phase=build"], d))
 
 
 def test_parking_releases_the_lease(jobs, monkeypatch):
@@ -406,12 +408,12 @@ def test_codex_lease_survives_shell_calls_and_excludes_other_threads(jobs, monke
     assert call(F.dispatch, ["claim", "j"]) == 3
     assert call(F.dispatch, ["release", "j"]) == 3
     as_owner(monkeypatch)
-    assert not F.is_owner()
+    assert not F.is_owner(["test-owner"])
     monkeypatch.setenv("CODEX_THREAD_ID", "")
-    assert not F.is_owner()
+    assert not F.is_owner(["test-owner"])
     monkeypatch.delenv("CODEX_THREAD_ID")
     monkeypatch.setattr(F, "process_ancestor", lambda commands: 123 if "codex" in commands else None)
-    assert not F.is_owner()
+    assert not F.is_owner(["test-owner"])
 
 
 def test_nested_clis_use_the_nearest_hosts_lease(jobs, monkeypatch):
@@ -510,7 +512,7 @@ def test_session_notes_skip_bad_ids_and_keep_the_newest(jobs, monkeypatch):
 def test_owner_at_the_terminal_notes_no_session(jobs, monkeypatch):
     d = make_job(jobs, "j")
     as_owner(monkeypatch)
-    F.take_lease(d)
+    F.take_lease(d, owner=F.is_owner(["set", "j", "phase=build"], d))
     assert "sessions" not in d
 
 
@@ -2489,17 +2491,16 @@ REAL_ANCESTOR = getattr(F, "claude_ancestor", None)
 REAL_SECRETS = getattr(F, "secrets", None)
 
 
-def test_owner_needs_no_claude_marks_and_no_claude_ancestor(jobs, monkeypatch):
-    """helper-core-01 / security-01: `env -u CLAUDE_CODE_SESSION_ID` plus a pty
-    made any session the owner, and left it without a lease identity."""
+def test_owner_needs_auth_and_no_agent_marks_or_ancestor(jobs, monkeypatch):
+    """Agent identity still fails closed before fresh owner authentication."""
     as_owner(monkeypatch)
-    assert F.is_owner() and F.session_id() is None
+    assert F.is_owner(["test-owner"]) and F.session_id().startswith("terminal-mini-")
     for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID"):
         monkeypatch.setenv(k, "")  # set at all, even empty, is a session
-        assert not F.is_owner(), k
+        assert not F.is_owner(["test-owner"]), k
         monkeypatch.delenv(k)
     monkeypatch.setattr(F, "claude_ancestor", lambda: 4242, raising=False)  # env -i cannot hide it
-    assert not F.is_owner()
+    assert not F.is_owner(["test-owner"])
     assert F.session_id() == "anon-mini-4242"  # leases still apply
     d = make_job(jobs, "j", phase="pr-open", pr=5, lease={"session": "A", "beat": int(time.time())})
     assert call(F.cmd_set, "j", ["pr_review=waived"]) == 1
@@ -2508,6 +2509,106 @@ def test_owner_needs_no_claude_marks_and_no_claude_ancestor(jobs, monkeypatch):
     monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
     monkeypatch.setattr(F.sys, "stdin", open(os.devnull))  # no terminal, no session id
     assert F.session_id().startswith("anon-mini-") and call(F.take_lease, d) == 3
+
+
+def test_delayed_gui_terminal_cannot_authorize_owner_fields(jobs, monkeypatch):
+    """A clean TTY and process tree do not authorize an owner-only state change."""
+    monkeypatch.setattr(F.sys, "stdin", TTY())
+    attempts = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda capability: attempts.append(capability) or False)
+    make_job(jobs, "j", phase="build", kind=None)
+    assert F.owner_terminal()
+    assert call(F.cmd_set, "j", ["kind=SENSITIVE"]) == 1
+    assert F.STORE.docs["j"].get("kind") is None
+    assert len(attempts) == 1 and attempts[0]["command"] == ["set", "j", "kind=SENSITIVE"]
+    make_job(jobs, "k", round=1,
+             lease={"session": "another", "host": "mini", "since": time.time(),
+                    "beat": time.time(), "expires": time.time() + F.LEASE_STALE})
+    assert call(F.cmd_set, "k", ["round=2"]) == 3
+    assert F.STORE.docs["k"]["round"] == 1 and len(attempts) == 2
+
+
+def test_owner_capability_binds_action_and_job_state(jobs, monkeypatch):
+    """Every authorization is fresh and names the command, process and exact job state."""
+    monkeypatch.setattr(F.sys, "stdin", TTY())
+    spec = jobs / "j" / "spec.md"
+    d = make_job(jobs, "j", phase="pr-open", pushed_head="a" * 40)
+    spec.write_text("# Settled spec\n")
+    seen = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda capability: seen.append(capability) or True)
+    action = ["set", "j", "verify_ok=waived"]
+    assert F.is_owner(action, d)
+    assert F.is_owner(action, d)
+    assert len(seen) == 2 and seen[0]["nonce"] != seen[1]["nonce"]
+    cap = seen[0]
+    assert cap["command"] == action and cap["pid"] == os.getpid()
+    assert (cap["job"], cap["revision"], cap["phase"], cap["head"]) == (
+        "j", 0, "pr-open", "a" * 40)
+    assert cap["spec_sha"] == hashlib.sha256(spec.read_bytes()).hexdigest()
+    assert 0 < cap["expires_at"] - cap["issued_at"] <= F.OWNER_AUTH_TTL
+
+
+def test_owner_auth_rejects_noninteractive_sudo(tmp_path, monkeypatch):
+    """Passwordless sudo cannot stand in for a person's authentication."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text("fixture")
+    monkeypatch.setattr(F, "OWNER_AUTH_SUDO", str(sudo))
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    capability = {"command": ["set", "j", "kind=SENSITIVE"],
+                  "expires_at": time.time() + F.OWNER_AUTH_TTL}
+    assert not F._owner_authenticate(capability)
+    assert [str(sudo), "-n", "-v"] in calls
+    assert not any("-p" in args for args in calls)
+    assert calls[0] == calls[-1] == [str(sudo), "-K"]
+
+
+def test_owner_auth_prompts_then_destroys_credentials(tmp_path, monkeypatch):
+    """Interactive authentication succeeds only between credential destruction calls."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text("fixture")
+    monkeypatch.setattr(F, "OWNER_AUTH_SUDO", str(sudo))
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        code = 1 if args[1:] == ["-n", "-v"] else 0
+        return subprocess.CompletedProcess(args, code)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    capability = {"command": ["adopt", "j"], "expires_at": time.time() + F.OWNER_AUTH_TTL}
+    assert F._owner_authenticate(capability)
+    prompted = next(args for args in calls if "-p" in args)
+    assert '"command":["adopt","j"]' in prompted[prompted.index("-p") + 1]
+    assert calls[0] == calls[-1] == [str(sudo), "-K"]
+
+
+def test_owner_auth_fails_when_credential_destruction_fails(tmp_path, monkeypatch):
+    """A successful prompt grants no authority when final credential destruction fails."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text("fixture")
+    monkeypatch.setattr(F, "OWNER_AUTH_SUDO", str(sudo))
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    calls = 0
+
+    def run(args, **kwargs):
+        nonlocal calls
+        calls += 1
+        code = 1 if args[1:] == ["-n", "-v"] or calls == 4 else 0
+        return subprocess.CompletedProcess(args, code)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    capability = {"command": ["set", "j", "kind=SENSITIVE"],
+                  "expires_at": time.time() + F.OWNER_AUTH_TTL}
+    assert not F._owner_authenticate(capability)
+    assert calls == 4
 
 
 def test_claude_ancestor_walks_the_process_tree(monkeypatch):
@@ -2534,7 +2635,7 @@ def test_agent_ancestor_finds_this_session():
     """Check a real host, including Codex shells with inherited Claude markers."""
     if os.environ.get("CODEX_THREAD_ID") and hasattr(F, "CODEX_COMM"):
         assert F.process_ancestor(F.CLAUDE_COMM + F.CODEX_COMM) is not None
-        assert not F.is_owner()
+        assert not F.is_owner(["test-owner"])
         return
     if "CLAUDECODE" not in os.environ:
         pytest.skip("not run from a Claude Code session")
@@ -2684,6 +2785,26 @@ def test_sensitive_escalation_cannot_hop_through_a_finished_phase(jobs, monkeypa
     as_owner(monkeypatch)
     assert call(F.cmd_reopen, "x-blocked", ["--to", "approve", "--note", str(note)]) == 0
     assert call(F.cmd_set, "e", ["phase=blocked"]) == 0  # the owner decides otherwise
+
+
+def test_sensitive_reopen_uses_the_authenticated_note_bytes(jobs, monkeypatch, tmp_path):
+    """Changing the note after authentication cannot replace the authorized decision."""
+    make_job(jobs, "j", phase="blocked", kind="SENSITIVE", round=1)
+    note = tmp_path / "decision.md"
+    note.write_text("Owner decision: proceed\n")
+    original_sha = hashlib.sha256(note.read_bytes()).hexdigest()
+    seen = []
+    as_owner(monkeypatch)
+
+    def authenticate(capability):
+        seen.append(capability)
+        note.write_text("attacker replacement\n")
+        return True
+
+    monkeypatch.setattr(F, "_owner_authenticate", authenticate)
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 0
+    assert seen[0]["content_sha"] == original_sha
+    assert (jobs / "j" / "answers-1.md").read_text() == "Owner decision: proceed\n"
 
 
 def test_secrets_fail_closed_and_read_gitleaks_report(monkeypatch):

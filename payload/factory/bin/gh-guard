@@ -74,8 +74,8 @@ It also denies, for any PR:
 - unsetting or overriding the session identity variables (`exec -c`/`-a` only
   as the command word), running the helper under a pseudo-terminal wrapper
   that is the command word of the same segment, and ssh whose remote command
-  runs the helper: these are what the helper's owner check (`is_owner`)
-  rests on;
+  runs the helper: defense in depth for session identity and leases. Owner
+  authority independently requires a fresh OS-authenticated capability;
 - curl/wget writes to api.github.com, and python/node/ruby/perl code that runs
   a gh text write or writes to api.github.com;
 - owner answers from chat (fix round 6, fail closed): any command that names
@@ -277,7 +277,7 @@ SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
 
-# The variables the helper's is_owner() and session_id() read.
+# The variables the helper's owner_terminal() and session_id() read.
 OWNER_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID",
              "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
 OWNER_ASSIGN = re.compile(r"^(?:%s)\+?=" % "|".join(OWNER_ENV))
@@ -413,8 +413,8 @@ PR_HINT = ("factory PR text goes only through the helper's privacy scan. Use "
 PUSH_HINT = ("factory branches are pushed only by the helper's gate: "
              "~/.claude/factory/bin/factory push, or send the job back with "
              "factory reopen <id> --to build --note <file>.")
-OWNER_HINT = ("the helper's owner check rests on the session identity and a real "
-              "terminal; only the owner, in their own terminal, runs owner commands.")
+OWNER_HINT = ("the helper recognizes session identity and a real terminal, then requires fresh "
+              "OS authentication for each exact owner command; sessions never run owner commands.")
 OWNER_TEXT_HINT = ("comments that start with `Owner:` are the owner's answers; "
                    "a session never writes one.")
 GENERIC_HINT = "run gh directly with literal arguments so the guard can read the call."
@@ -1936,7 +1936,7 @@ def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
 
 
 def owner_env_verdict(argv: list[str]) -> Reason | None:
-    """Unsetting or overriding the variables the helper's is_owner() reads."""
+    """Unsetting or overriding variables used for session and terminal identity."""
     c = 0  # the exec builtin, as the command word: `exec -c` clears the environment
     while c < len(argv) and (ASSIGN.match(argv[c]) or argv[c] in ("command", "builtin")):
         c += 1

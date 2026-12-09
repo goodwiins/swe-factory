@@ -538,7 +538,7 @@ head; then run the approver again on the current head, once. Read
 - Anything else → re-run once, then step 7 (reference.md).
 
 **Owner-authorized review repair.** The owner can grant one allowance of
-1–4 extra rounds from their own terminal on the job's home Mac after the
+1–4 extra rounds after fresh OS authentication on the job's home Mac after the
 spec is agreed. An already parked DEFECT still resumes through step 7 (reference.md) or
 the autonomous loop's normal reopen. The grant is separate from owner answers.
 A build or review DEFECT on the same spec keeps the unused allowance.
@@ -817,7 +817,7 @@ in an attended session they started directly; `/swe-factory answers` walks the q
 then for each POLICY or DEFECT job waiting on the owner (escalated, or a
 `[needs decision]` PR; `F show <id>` must have `"here": true`), oldest first,
 ask its questions as in 1 above, then 2 to 4. A SENSITIVE job is never asked
-in chat: it needs the owner's own `F reopen` from their terminal.
+in chat: it needs the owner's freshly authenticated `F reopen`.
 
 A chat answer is chat-tier: `F answers` posts it with the last line
 `(from chat, ...)` and its answers.md heading says `(from chat)`. It never
@@ -843,7 +843,7 @@ Keep the step even when an earlier pass's answers were rejected: a later
 answer may pass. `F chat-pending` exit 1: nothing waits. Exit 4:
 Linear is failing; the next pass retries.
 
-Only the owner reopens a SENSITIVE escalation, from their own terminal, with
+Only the freshly authenticated owner reopens a SENSITIVE escalation, with
 their decision in a file: `F reopen <id> --to approve --note <file>` after
 reviewing it, or `--to build --note <file>`. With `--to build`, the decision
 goes under a `## The owner answered` heading in that file: `F reopen` then

@@ -126,11 +126,11 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   no activity; parking a job (PR open, escalated, blocked) releases it. An
   active job lives on the Mac that holds its worktree (`home` in `F show`).
   On the other Mac `F` exits 3 even after the lease lapses. Only the owner
-  moves a job, from their own terminal, with `F adopt <id>`; it refuses any
+  moves a job, after fresh OS authentication, with `F adopt <id>`; it refuses any
   Claude session, and refuses when this Mac's local job branch holds commits
   GitHub lacks. Never call `adopt`: on that exit 3, report the job and leave
   it. When the home Mac is off, the owner closes the job from the other Mac
-  with `F set <id> phase=abandoned` from their own terminal (refused while a
+  with `F set <id> phase=abandoned` after fresh OS authentication (refused while a
   live lease holds it there); commits never pushed stay on that Mac's branch
   `factory/<id>`, and its `F gc --apply` cleans the rest when it is back.
   In parallel mode `on` only `F init`, `F active`, `F claim` and
@@ -354,7 +354,7 @@ a dispatched job session, which is where a job's steps now run):
 - `F growth <id>`: added lines at the round-1 head and now, their ratio, the
   run of xmodel-only rounds, and `rebuild`. Run before every rework round
   (step 4); `rebuild: true` escalates POLICY with "Rebuild narrow" first. Read-only.
-- `F authorize-rework <id> <rounds>`: the owner's terminal grants one bounded
+- `F authorize-rework <id> <rounds>`: fresh owner authentication grants one bounded
   review repair allowance on this job's current spec (step 5).
 - `F stats`: per lens, how many reviews passed or asked for changes, how many
   canaries each lens caught, and how often the cross-model lens was skipped.

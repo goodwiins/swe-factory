@@ -194,7 +194,10 @@ What `F answers` does not reject:
   (osascript also when it names claude). It does not deny a prompt read from
   a file written in an earlier call or built at run time. Since 2026-11-30
   herdr started from a Terminal, iTerm2 or Ghostty window counts as the same
-  host, so this holds for that layout too.
+  host, so this holds for that layout too. This residual applies to chat
+  answers, not owner-only `F` commands: those require fresh sudo/PAM
+  authentication bound to the exact command, job revision, phase, spec and
+  head, and keep no token that another process can replay.
 - The desktop app's session server (the owner's decision of 2026-11-30): a
   session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
   session, matched by path only, because the server is ad hoc signed. A
@@ -388,7 +391,7 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   is or rework (one round past the cap, once per job). Anything else
   escalates DEFECT as before.
 - **Job-specific review repairs.** After the spec is agreed, the owner may
-  grant one allowance of one to four rounds from their own terminal with
+  grant one allowance of one to four rounds after fresh OS authentication with
   `F authorize-rework <job> <rounds>`. At the cap the approver marks
   `REWORK: REVIEW` only when confirmed code or cross-model findings are the
   sole blockers and their repairs fit the approved spec and named files. The helper
@@ -397,7 +400,7 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   finding count above the first authorized repair, or an exhausted allowance
   goes to the owner. A build or review DEFECT on the same spec preserves
   unused rounds for the normal owner-authorized reopen. Other escalations
-  and reopening the spec end the grant. Only the owner on the home terminal
+  and reopening the spec end the grant. Only the authenticated owner on the home terminal
   can renew an invalidated grant on the same spec. The requested total
   includes all spent rounds and the helper retains every rejected head and
   finding. The owner answer and publication gates still apply.

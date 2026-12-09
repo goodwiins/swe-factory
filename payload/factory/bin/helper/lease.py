@@ -63,11 +63,14 @@ def claude_ancestor() -> int | None:
     return process_ancestor(CLAUDE_COMM)
 
 
-def session_id() -> str | None:
-    """The calling Factory session. None means the owner at their own
-    terminal: the owner is never refused by a lease. A caller that is not the
-    owner but carries no session id (it removed it, or launchd) gets a
-    synthetic id, so leases and the home-Mac check still apply to it."""
+def session_id() -> str:
+    """The calling Factory session, including a synthetic terminal identity.
+
+    Terminal appearance grants no lease authority. A caller without an agent
+    id gets a synthetic id, so leases and the home-Mac check apply until an
+    exact command obtains fresh owner authentication and explicitly bypasses
+    its lease check.
+    """
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     thread = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID") or ""
     valid_thread = re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", thread)
@@ -83,23 +86,117 @@ def session_id() -> str | None:
         return "codex-" + thread.lower()
     if sid:
         return sid
-    if is_owner():
-        return None
+    if owner_terminal():
+        return f"terminal-{host()}-{os.getppid()}"
     return f"anon-{host()}-{claude_ancestor() or os.getppid()}"
 
 
-def is_owner() -> bool:
-    """The owner at their own terminal, for the owner-only steps (reopening a
-    SENSITIVE escalation, waivers, escalation fields): no agent session
-    marker in the environment, even an empty one, no Claude or Codex process
-    among the ancestors, and a terminal on stdin. Background processes
-    have no terminal. Over ssh, use `ssh -t`. Never under --read-only (fix
-    round 4, design review D-g): a read-only run takes no owner step."""
+def owner_terminal() -> bool:
+    """Whether this looks like the owner's terminal, for lease identity only.
+
+    This is deliberately not authority: a delayed GUI terminal launch can
+    have a TTY without an agent environment or ancestor. Owner-only actions
+    additionally call is_owner(), which requires fresh OS authentication.
+    """
     if READ_ONLY:
         return False
     if any(k in os.environ for k in CLAUDE_ENV + CODEX_ENV) or not sys.stdin.isatty():
         return False
     return claude_ancestor() is None and process_ancestor(CODEX_COMM) is None
+
+
+OWNER_AUTH_SUDO = "/usr/bin/sudo"
+OWNER_AUTH_TTL = 60
+OWNER_AUTH_TIMEOUT = 55
+
+
+def _owner_spec_sha(d: dict) -> str | None:
+    """The exact local spec the owner action is being authorized against."""
+    try:
+        raw = (JOBS / d["id"] / "spec.md").read_bytes()
+    except (KeyError, OSError):
+        return (d.get("verify_pin") or {}).get("spec_sha")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _owner_capability(action: list[str], d: dict | None = None, *,
+                      head: str | None = None, spec_sha: str | None = None,
+                      content_sha: str | None = None) -> dict:
+    """A one-use authorization request bound to the action and state.
+
+    It is never accepted from an argument, environment variable or file.
+    The helper makes it immediately before authentication and consumes the
+    result in this process, so another process cannot replay it.
+    """
+    issued = time.time()
+    return {
+        "version": 1,
+        "nonce": os.urandom(16).hex(),
+        "pid": os.getpid(),
+        "issued_at": issued,
+        "expires_at": issued + OWNER_AUTH_TTL,
+        "command": [str(x) for x in action],
+        "job": d.get("id") if d else None,
+        "revision": d.get("rev") if d else None,
+        "phase": d.get("phase") if d else None,
+        "spec_sha": spec_sha if spec_sha is not None else (_owner_spec_sha(d) if d else None),
+        "head": head if head is not None else (d.get("pushed_head") if d else None),
+        "content_sha": content_sha,
+    }
+
+
+def _owner_authenticate(capability: dict) -> bool:
+    """Require a fresh sudo/PAM conversation for one owner capability.
+
+    Cached and passwordless sudo are rejected: success must follow an
+    interactive OS authentication. Both before and after the conversation,
+    sudo credentials are destroyed so this check cannot borrow or leave a
+    reusable credential for another process.
+    """
+    sudo = Path(OWNER_AUTH_SUDO)
+    if not sudo.is_file() or getattr(os, "geteuid", lambda: 0)() == 0:
+        return False
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+             "stderr": subprocess.DEVNULL, "timeout": 5}
+    authorized = False
+    try:
+        cleared = subprocess.run([str(sudo), "-K"], **quiet)
+        if cleared.returncode == 0:
+            # Immediately after -K, success here means sudoers can authorize
+            # the caller without a person (for example NOPASSWD); that is not
+            # owner authentication and must fail closed.
+            probe = subprocess.run([str(sudo), "-n", "-v"], **quiet)
+            if probe.returncode != 0:
+                request = json.dumps(capability, sort_keys=True, separators=(",", ":"))
+                # sudo expands percent escapes in its prompt. Doubling keeps
+                # the exact JSON, including a literal percent in input.
+                prompt = ("\nSWE Factory owner authorization (one action)\n" + request
+                          + "\nPassword or Touch ID: ").replace("%", "%%")
+                auth = subprocess.run([str(sudo), "-k", "-p", prompt, "-v"],
+                                      stdout=subprocess.DEVNULL, timeout=OWNER_AUTH_TIMEOUT)
+                authorized = auth.returncode == 0
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        authorized = False
+    try:
+        revoked = subprocess.run([str(sudo), "-K"], **quiet).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        revoked = False
+    return authorized and revoked and time.time() <= capability["expires_at"]
+
+
+def is_owner(action: list[str], d: dict | None = None, *, head: str | None = None,
+             spec_sha: str | None = None, content_sha: str | None = None) -> bool:
+    """Authenticate one exact owner-only action, never terminal appearance.
+
+    The action and current job phase/spec/head are included in a short-lived,
+    process-bound request. No capability is persisted or accepted as input.
+    Never authenticate under --read-only (design review D-g).
+    """
+    if not owner_terminal():
+        return False
+    capability = _owner_capability(action, d, head=head, spec_sha=spec_sha,
+                                   content_sha=content_sha)
+    return _owner_authenticate(capability)
 
 
 def last_activity(d: dict) -> float:
@@ -719,8 +816,8 @@ def cmd_lease_store(argv: list[str]) -> None:
         die(LEASE_STORE_USAGE)
     path = FACTORY / "lease-store"
     if argv == ["reset"]:
-        if not is_owner():
-            die("only the owner resets the lease store, from their own terminal", 1)
+        if not is_owner(["lease-store", "reset"]):
+            die("only the freshly authenticated owner resets the lease store", 1)
         done = {"reset": [], "kept": []}
         for name in profile_names():
             with repo_ctx(name):
@@ -744,8 +841,8 @@ def cmd_lease_store(argv: list[str]) -> None:
         print(json.dumps({"lease_store_reset": done["reset"], "kept": done["kept"], "ref": STORE_REF}))
         return
     if argv:
-        if not is_owner():
-            die("only the owner turns the lease store on or off, from their own terminal", 1)
+        if not is_owner(["lease-store", argv[0]]):
+            die("only the freshly authenticated owner turns the lease store on or off", 1)
         probed = []
         if argv == ["on"]:
             for name in profile_names():
@@ -765,7 +862,8 @@ def cmd_lease_store(argv: list[str]) -> None:
                       "host": host()}))
 
 
-def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
+def take_lease(d: dict, acquire: bool = False, handoff: bool = False,
+               *, owner: bool = False) -> None:
     """Claim or refresh this session's lease. Exit 3 when another live session
     holds it, or when the job lives on another Mac: one job, one driver.
     `handoff` (F claim only): a lease handed over on this Mac (F handoff) is
@@ -774,10 +872,11 @@ def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
     Parallel mode on (build step 6, spec 5.1): only F init, F active,
     F claim and F wake acquire a lease (`acquire`, after admit under
     parallel.lock); any other caller that finds it free or stale exits 3.
-    The owner (no session id) holds none and is never refused."""
-    sid = session_id()
-    if not sid:
+    A caller passes owner=True only after this exact command obtained fresh
+    owner authentication; that owner holds no lease and is never refused."""
+    if owner:
         return
+    sid = session_id()
     st = lease_state(d)
     if st in ("free", "stale") and not acquire and par_mode()[0] == "on":
         die(f"job {d['id']} has no live lease: F claim {d['id']} takes it when there is room", 3)
@@ -791,7 +890,7 @@ def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
             f"it; the lease lapses after {LEASE_STALE // 3600}h without activity.", 3)
     if st == "remote":
         die(f"job {d['id']} lives on {d.get('home')}; drive it there. Only the owner moves a "
-            "job between Macs, from their own terminal.", 3)
+            "job between Macs, after fresh authentication.", 3)
     if st == "stale":
         print(f"factory: taking over the stale lease on {d['id']}", file=sys.stderr)
     since = (d.get("lease") or {}).get("since") if st == "mine" else None
@@ -865,8 +964,9 @@ def cmd_claim(job: str) -> None:
     d = load(job)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; only active jobs take a lease", 1)
+    owner = is_owner(["claim", job], d)
     mode, slots, _ = par_mode()
-    if mode == "on" and session_id() and lease_state(d) in ("free", "stale"):
+    if mode == "on" and not owner and lease_state(d) in ("free", "stale"):
         with par_lock():
             d = load(job)
             if d.get("phase") not in ACTIVE:
@@ -880,7 +980,7 @@ def cmd_claim(job: str) -> None:
             save(d)
         print(json.dumps({"id": job, "lease": lease_state(d)}))
         return
-    take_lease(d, handoff=True)
+    take_lease(d, handoff=True, owner=owner)
     save(d)
     print(json.dumps({"id": job, "lease": lease_state(d)}))
 
@@ -893,9 +993,9 @@ def cmd_handoff(job: str) -> None:
     admission. Unclaimed, it lapses and F active hands the job out again.
     Exit 3 when the caller does not hold the lease; 1 when the job is not
     active; 2 for the owner, who holds no lease."""
-    sid = session_id()
-    if not sid:
+    if owner_terminal():
         die("only a session hands a job over: the owner holds no lease", 2)
+    sid = session_id()
     d = load(job)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; only an active job is handed over", 1)
@@ -926,16 +1026,20 @@ def cmd_handoff(job: str) -> None:
 
 def cmd_release(job: str) -> None:
     d = load(job)
+    sid = session_id()
     st, holder = lease_state(d), (d.get("lease") or {}).get("session")
-    if st == "other" and session_id():
+    owner = False
+    if st == "other" or (st == "remote" and holder and holder != sid):
+        owner = is_owner(["release", job], d)
+    if st == "other" and not owner:
         die("the lease belongs to another live session", 3)
-    if st == "remote" and holder and holder != session_id() and session_id():
+    if st == "remote" and holder and holder != sid and not owner:
         # This Mac sees only `expires`; on the job's home Mac its holder's
         # file activity may still keep the lease live. The owner may clear it.
         die(f"the lease belongs to a session on {d.get('home')}, where the job lives: "
             "release it there", 3)
     if lease_store_on():
-        store_release(d, force=not session_id(), best_effort=False)   # GOO-883
+        store_release(d, force=owner, best_effort=False)   # GOO-883
     d["lease"] = None
     save(d)
     print(json.dumps({"id": job, "lease": "free"}))
@@ -985,7 +1089,8 @@ def cmd_active(argv: list[str] | None = None) -> None:
         # argument is ignored, as today.
         i = argv.index("--slot")
         k = _slot_k(argv[i:i + 2], ACTIVE_USAGE)
-    if par_mode()[0] == "on" and session_id():
+    terminal = owner_terminal()
+    if par_mode()[0] == "on" and not terminal:
         _active_on(k)
         return
     if k >= 2:
@@ -1014,14 +1119,21 @@ def cmd_active(argv: list[str] | None = None) -> None:
     rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
     rows.sort(key=lambda r: (rank[r["lease"]], r["id"]))
     top = rows[0]
+    owner = False
+    if terminal:
+        d = load(top["id"])
+        owner = is_owner(["active", *(argv or [])], d)
+        if not owner and par_mode()[0] == "on":
+            _active_on(k)
+            return
     held = [r for r in rows if r["lease"] == "other"]
-    if top["lease"] in ("free", "stale") and held and session_id():
+    if top["lease"] in ("free", "stale") and held and not owner:
         # One job at a time per Mac outside parallel mode on: while another
         # session drives a job here, no second one is handed out (each job
         # runs in its own session, so the loop would only take and drop it).
         top = held[0]
         rows = [top] + [r for r in rows if r is not top]
-    if top["lease"] != "other" and session_id():
+    if top["lease"] != "other" and not owner:
         d = load(top["id"])
         take_lease(d)  # exits 3 if another session took it meanwhile
         save(d)

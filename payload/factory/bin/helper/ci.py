@@ -82,14 +82,14 @@ def ci_stale_mode() -> str:
 
 def cmd_ci_stale(argv: list[str]) -> None:
     """`F ci-stale [off | shadow | on]`: print this Mac's ci-stale mode, or
-    (the owner, at their own terminal) set it. No Linear and no GitHub call."""
+    let the freshly authenticated owner set it. No Linear and no GitHub call."""
     if not argv:
         print(json.dumps({"mode": ci_stale_mode(), "host": host()}))
         return
     if len(argv) != 1 or argv[0] not in ("off", "shadow", "on"):
         die(CI_STALE_USAGE)
-    if not is_owner():
-        die("only the owner sets the ci-stale mode, from their own terminal", 1)
+    if not is_owner(["ci-stale", argv[0]]):
+        die("only the freshly authenticated owner sets the ci-stale mode", 1)
     CI_STALE_MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = CI_STALE_MODE_FILE.with_name(f"{CI_STALE_MODE_FILE.name}.{os.getpid()}.tmp")
     tmp.write_text(argv[0] + "\n")

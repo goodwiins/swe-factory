@@ -104,12 +104,12 @@ Commands:
                                   verify plan (verify is listed when needed)
   verify-mode [off | shadow | gate [--since YYYY-MM-DD]]
                                   print this Mac's verify mode; with an argument
-                                  the owner sets it from their own terminal (gate
-                                  records today, or --since, as the gate date)
+                                  the owner sets it after fresh OS authentication
+                                  (gate records today, or --since, as the gate date)
   parallel [off | shadow | on [--slots N]]
                                   print this Mac's parallel mode (mode, slots,
                                   since, host, version); with an argument the
-                                  owner sets it from their own terminal (on: N
+                                  owner sets it after fresh OS authentication (on: N
                                   is 0 to 2, default 2, and today is stored as
                                   the date unless the mode is on already).
                                   Makes no Linear call. Modes shadow and on:
@@ -167,7 +167,7 @@ Commands:
   cap <job> <round> --repair      use one authorized round for a confirmed review
                                   DEFECT; exit 1 if ineligible
   authorize-rework <job> <rounds> grant up to four such repair rounds for this
-                                  job's current spec, once, from the owner's terminal
+                                  job's current spec, once, after fresh OS authentication
   findings <job> <round>          the round's CHANGES findings as one list,
                                   deduplicated across lenses, each marked new or
                                   with the round that first named its file
@@ -212,7 +212,7 @@ Commands:
                                   verify_shots=<count>, hold (a session
                                   clears only its own) and model_<role>; every
                                   other key and every `waived` value is the
-                                  owner's, from their own terminal (the owner
+                                  owner's, after fresh OS authentication (the owner
                                   may also clear pr_review_changes=null; the
                                   owner's verify_ok=waived, verify_reproducible=no,
                                   verify_review=real|false-alarm|unclear)
@@ -294,8 +294,8 @@ Commands:
                                   (a profile with a CircleCI Checks App);
                                   --record-timing also logs the timing locally
   ci-stale [off | shadow | on]    print this Mac's ci-stale mode; with an
-                                  argument the owner sets it from their own
-                                  terminal
+                                  argument the owner sets it after fresh OS
+                                  authentication
   ci-refresh <pr-number>          ci-stale mode on: close and reopen a factory
                                   PR so its CI tests today's develop (once per
                                   develop tip, one PR at a time, 3 per head);
@@ -344,7 +344,7 @@ Commands:
                                   question's). Exit 2: no question here. Writes
                                   nothing
   adopt <job>                     the owner moves an active job to this Mac
-                                  (pushed branch only; owner terminal only)
+                                  (pushed branch only; fresh OS authentication)
   migrate [--dry-run] [--skip-done]
                                   copy pre-Linear job.json files into Linear
   --read-only <cmd> ...           run a read command without writing anything (no
@@ -1113,13 +1113,13 @@ def codex_plugin_state() -> str:
 def plugin_disabled() -> str | None:
     """The host whose settings positively disable the plugin for this
     session (Codex when its session variables are set, else Claude Code), or
-    None. The owner at their own terminal is never refused: no hook guards
-    a terminal anyway."""
+    None. A plain terminal is never refused by plugin settings: owner-only
+    actions still require their separate fresh OS authentication."""
     if any(k in os.environ for k in CODEX_ENV):
         host_name, state = "Codex", codex_plugin_state()
     else:
         host_name, state = "Claude Code", claude_plugin_state()
-    if state != "disabled" or is_owner():
+    if state != "disabled" or owner_terminal():
         return None
     return host_name
 

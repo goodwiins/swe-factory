@@ -1190,10 +1190,11 @@ def decided_title(d: dict, title: str) -> str:
 
 def cmd_pr_create(job: str, argv: list[str]) -> None:
     if argv == ["--confirm-absent"]:
-        if not is_owner() or session_id():
-            die("only the owner at their own terminal can clear an unresolved draft", 1)
         with job_writer_lock(job):
-            confirm_draft_absent(load(job))
+            d = load(job)
+            if not is_owner(["pr-create", job, "--confirm-absent"], d):
+                die("only the freshly authenticated owner can clear an unresolved draft", 1)
+            confirm_draft_absent(d)
         return
     title = flag(argv, "--title")
     if not title:
@@ -1401,9 +1402,12 @@ def cmd_pr_comment(target: str, path: str) -> None:
     except (OSError, UnicodeError):
         refuse("COMMENT", ["comment must be readable UTF-8"])
     bad = scan(text, "comment") + secrets(text, "comment")
-    if not is_owner() and any(owner_prefixed(line) for line in text.splitlines()):
-        bad.append("only the owner writes a line that starts with `Owner:`: the loops read it "
-                   "as their answer")
+    owner_text = any(owner_prefixed(line) for line in text.splitlines())
+    if owner_text:
+        content_sha = hashlib.sha256(text.encode()).hexdigest()
+        if not is_owner(["pr-comment", target, path], d, content_sha=content_sha):
+            bad.append("only the freshly authenticated owner writes a line that starts with "
+                       "`Owner:`: the loops read it as their answer")
     if bad:
         refuse("COMMENT", bad)
     # GOO-868: a rerun (a cut call, an exit the caller could not read) posts

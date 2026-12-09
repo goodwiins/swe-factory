@@ -200,7 +200,7 @@ def par_status() -> dict:
 
 
 def cmd_parallel(argv: list[str]) -> None:
-    """Print this Mac's parallel mode, or (the owner, at their own terminal)
+    """Print this Mac's parallel mode, or (the freshly authenticated owner)
     set it (PARALLEL-SPEC.md 8.2): off, shadow, or on with 0 to
     PAR_SLOTS_MAX slots (default 2). `on` stores today's date; on a Mac
     that is on already only the slots change and the date stays (plan Q3).
@@ -221,8 +221,8 @@ def cmd_parallel(argv: list[str]) -> None:
         slots = int(rest[1])
         if slots > PAR_SLOTS_MAX:
             die(f"{PAR_USAGE}\n--slots takes 0 to {PAR_SLOTS_MAX}, got {rest[1]}")
-    if not is_owner():
-        die("only the owner sets the parallel mode, from their own terminal", 1)
+    if not is_owner(["parallel", *argv]):
+        die("only the freshly authenticated owner sets the parallel mode", 1)
     if mode == "on" and not PAR_ON_READY:
         die("parallel mode on is not in this build: it comes with build step 6 (this build wires "
             "shadow only); set shadow until then", 2)
@@ -788,7 +788,7 @@ def files_current(d: dict) -> bool:
 CLAIM_PHASES = ("build", "review", "approve", "pushed")
 
 
-def claim_problem(d: dict, before, after) -> str | None:
+def claim_problem(d: dict, before, after, *, owner: bool = False) -> str | None:
     """Mode on (spec 3.2, 4.4): the claim gate on every way into the build,
     review, approve and pushed phases (F set and F reopen). None when the
     move may go on: another mode, no move into those phases, or a current
@@ -812,7 +812,7 @@ def claim_problem(d: dict, before, after) -> str | None:
         created = str(d.get("created") or "")[:10]
         rnd = str(d.get("round") or 0)
         built = rnd.isascii() and rnd.isdigit() and int(rnd) >= 1
-        if is_owner() or (built and valid_date(created) and created < str(since)):
+        if owner or (built and valid_date(created) and created < str(since)):
             return None
     jid, ph = d["id"], d.get("phase")
     why = f"job {jid} has no current claim: run F files {jid}"
@@ -821,7 +821,7 @@ def claim_problem(d: dict, before, after) -> str | None:
         return f"{why} in the spec stage (F set {jid} phase=spec first)"
     if ph in PARKED and d.get("pr"):
         return (f"{why} in the spec stage, which a job with a PR does not go back to: only the "
-                "owner reopens it, from their own terminal")
+                "freshly authenticated owner reopens it")
     if ph in PARKED:
         return f"{why} in the spec stage (F reopen {jid} --to spec first)"
     return why
