@@ -83,11 +83,13 @@ GATES = ("factory/bin/factory", "factory/bin/gh-guard", "factory/bin/linear-guar
 # running job, it is not installed yet. Present, it must match. So are the
 # helper's parts (GOO-882): the helper installed before them needs none.
 # GOO-895: a part may be missing only while the installed helper is one that
-# loads no parts (helper_needs_parts).
+# does not load it (helper_parts_loaded).
 INSTALLED_MAY_BE_MISSING = ("factory/lib/gate_integrity.py", *HELPER_PARTS)
 # GOO-895: what every helper that loads its parts holds (bin/factory's
 # load_parts, from the release that split it into parts on).
 PARTS_LOADER = b"\ndef load_parts("
+# GOO-895: and the tuple of the parts it loads, as bin/factory names them.
+PARTS_NAMED = re.compile(rb"^HELPER_PARTS = \(([^)]*)\)", re.M)
 # A gate or lock larger than this is not hashed (the check must stay fast:
 # the hook's timeout lets the call run). The helper is about 1 MB.
 MAX_BYTES = 8 << 20
@@ -236,7 +238,7 @@ def _problems(home: Path, root: Path) -> list[str]:
     # makes it.
     fac = home / ".claude" / "factory"
     installed = os.path.lexists(fac / "bin" / "factory") or os.path.lexists(fac / ".plugin-sync.json")
-    newer, needs_parts = None, None
+    newer, loaded = None, None
     for gate in GATES:
         dst = ".claude/" + gate
         e = files.get(dst)
@@ -255,9 +257,9 @@ def _problems(home: Path, root: Path) -> list[str]:
         if got == "missing" and gate in INSTALLED_MAY_BE_MISSING:
             if gate not in HELPER_PARTS:
                 continue
-            if needs_parts is None:
-                needs_parts = helper_needs_parts(home / ".claude" / "factory" / "bin" / "factory")
-            if not needs_parts:
+            if loaded is None:
+                loaded = helper_parts_loaded(home / ".claude" / "factory" / "bin" / "factory")
+            if gate not in loaded:
                 continue
             out.append(f"~/{dst} (missing, and the installed helper loads it)")
             continue
@@ -271,23 +273,33 @@ def _problems(home: Path, root: Path) -> list[str]:
     return out
 
 
-def helper_needs_parts(p: Path) -> bool:
-    """GOO-895: whether the installed helper at p loads bin/helper/*.py.
-    One from before the split loads none, so its parts may be missing while
-    an upgrade waits for a running job. A helper that cannot be read counts
-    as one that loads them (fail closed); the gate check reports a helper
-    no release shipped on its own."""
+def helper_parts_loaded(p: Path) -> tuple[str, ...]:
+    """GOO-895: the parts (as in HELPER_PARTS) the installed helper at p
+    loads: the ones its HELPER_PARTS names. One from before the split loads
+    none, and one from an older release does not load a part new in this
+    one, so those may be missing while an upgrade waits for a running job.
+    A helper that cannot be read, or loads parts but names none that can be
+    read, counts as one that loads them all (fail closed); the gate check
+    reports a helper no release shipped on its own."""
     try:
         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        return True
+        return HELPER_PARTS
     try:
         data = os.read(fd, MAX_BYTES + 1)
     except OSError:
-        return True
+        return HELPER_PARTS
     finally:
         os.close(fd)
-    return len(data) > MAX_BYTES or PARTS_LOADER in data
+    if len(data) > MAX_BYTES:
+        return HELPER_PARTS
+    if PARTS_LOADER not in data:
+        return ()
+    m = PARTS_NAMED.search(data)
+    names = re.findall(rb'"([a-z_]+)"', m.group(1)) if m else []
+    if not names:
+        return HELPER_PARTS
+    return tuple("factory/bin/helper/" + n.decode() + ".py" for n in names)
 
 
 def _newer_releases(root: Path, version) -> list[tuple[Path, dict]]:
