@@ -847,7 +847,7 @@ class Seg(list):
 # GOO-903: zsh closes a `{ }` group at an unquoted `}` anywhere in a command
 # (`{ cd ../x } always { ... }`); bash reads it as a word. A quoted `}` is
 # marked so that segments() can tell the two apart.
-BRACE_MARK = ""
+BRACE_MARK = chr(0xE030)
 SEG_MARKS = {**QUOTED_OP, "}": BRACE_MARK}
 SEG_UNMARK = {**UNQUOTED_OP, ord(BRACE_MARK): "}"}
 
