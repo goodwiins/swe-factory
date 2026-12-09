@@ -4421,3 +4421,62 @@ def test_goo903_hooks_path_mention_allowed(order_git_origin, cmd):
     hooks folder, and /dev/null is no file."""
     repo, _, _ = order_git_origin
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "printf 'all:\\n\\tgit push origin fix/y:refs/heads/fix/q\\n' > sub/Makefile; make -C sub",
+    "printf 'all:\\n\\tgit push origin fix/y:refs/heads/fix/q\\n' > sub/Makefile; "
+    "make --directory=sub",
+    "printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > ~/.local/bin/gpx; "
+    "chmod +x ~/.local/bin/gpx; gpx",
+    "printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > ~/bin/gpx; "
+    "chmod +x ~/bin/gpx; gpx",
+    "cd sub && git config core.hooksPath hk && "
+    "printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > ../hk/pre-commit && "
+    "git commit -q --allow-empty -m x",
+    "echo 'git push origin fix/y:refs/heads/fix/q' > /tmp/rv.sh; sh /private/tmp/rv.sh",
+    "ln -s . lnk; echo 'git push origin fix/y:refs/heads/fix/q' > lnk/t.sh; sh t.sh",
+    "echo 'git push origin fix/y:refs/heads/fix/q' > T.sh; sh t.sh",
+])
+def test_goo903_written_file_run_where_the_guard_cannot_place_it_denied(order_git_origin, cmd):
+    """Re-review of #84 at f5ba211: a written file and a run file are the
+    same unless the guard proves they differ. Not proven: make -C (make
+    reads its makefile elsewhere), a command found on PATH, a relative
+    core.hooksPath (the work tree's top folder) set after a cd, links
+    (/tmp is /private/tmp on macOS; a link the call makes), and names that
+    differ only in case (macOS file systems ignore it)."""
+    repo, _, _ = order_git_origin
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd,start", [
+    ("cd sub && printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > "
+     "../.githooks/pre-commit && git commit -q --allow-empty -m x", ""),
+    ("printf '#!/bin/sh\\ngit push origin fix/y:refs/heads/fix/q\\n' > ../.githooks/pre-commit "
+     "&& git commit -q --allow-empty -m x", "sub"),
+])
+def test_goo903_hook_in_the_configured_hooks_path_from_a_subfolder_denied(
+        order_git_origin, cmd, start):
+    """Re-review of #84: git reads a relative core.hooksPath from the work
+    tree's top folder, wherever the call writes the hook from."""
+    repo, run, _ = order_git_origin
+    run("config", "core.hooksPath", ".githooks")
+    (repo / ".githooks").mkdir()
+    why = G.verdict(cmd, str(repo / start) if start else str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "cp run-tests.sh /tmp/ && ./run-tests.sh && git push",
+    "cp run-tests.sh /tmp/run-tests.sh && sh ./run-tests.sh && git push",
+    "echo x > /tmp/t.sh; sh ./t.sh && git push",
+])
+def test_goo903_written_file_proven_elsewhere_allowed(order_git_origin, cmd):
+    """Re-review of #84: a copy in /tmp and a script run by a `./` path in
+    the repository are different files the guard can prove apart."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))

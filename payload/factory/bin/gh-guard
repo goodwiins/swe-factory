@@ -107,7 +107,9 @@ pieces it cannot see. GOO-903: a call that writes a file and runs it (a
 script, a makefile, a git hook) is denied when it pushes: a git push the
 guard reads, or in the text (the written text included) `git` and a push
 word in one command of a line, or `git` and a push word that is no method
-call; a file written in one call and run in a later one stays out of reach.
+call. A written and a run file are the same when their names are, unless
+the guard proves their paths differ. A file written in one call and run in
+a later one stays out of reach.
 The privacy scan in `F push` and the owner check in the helper stay the
 real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
@@ -5134,6 +5136,8 @@ def written_files(command: str, cwd: str | None = None) -> set[str]:
         if name == "tee" or name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
             out |= set(args)
         elif name in FILE_WRITERS:
+            if name == "ln":  # GOO-903: a link the call makes changes what paths name
+                CALL_STATE["links"] = True
             target, skip = None, set()
             for k, a in enumerate(opts):
                 if name in TARGET_DIR and (a == "--target-directory" or re.fullmatch(
@@ -5157,33 +5161,106 @@ def written_files(command: str, cwd: str | None = None) -> set[str]:
     return {w for w in out if not w.startswith("/dev/")}
 
 
-def file_key(path: str, cwd: str | None) -> tuple[str | None, str]:
-    """GOO-903: (the absolute path, or None when the guard cannot tell it,
-    and the file name) of a file a segment in cwd names."""
-    name = Path(path).name
-    if unreadable(path) or not (cwd or os.path.isabs(os.path.expanduser(path))):
-        return None, name
-    return os.path.normpath(os.path.join(cwd or "", os.path.expanduser(path))), name
+def real_path(path: str, cwd: str | None) -> str | None:
+    """GOO-903: the path a file has on disk (links resolved, as realpath):
+    the file's own when it exists, else its existing parent folder's and its
+    name; None when the guard cannot tell (a word it cannot read, no cwd for
+    a relative path, a parent folder the call may create)."""
+    if unreadable(path) or path.rstrip("/") in ("", ".", ".."):
+        return None
+    p = os.path.expanduser(path)
+    if not os.path.isabs(p):
+        if not cwd:
+            return None
+        p = os.path.join(cwd, p)
+    p = p.rstrip("/")
+    if os.path.lexists(p):
+        return os.path.realpath(p)
+    parent = os.path.dirname(p)
+    return os.path.join(os.path.realpath(parent), os.path.basename(p)) if os.path.isdir(
+        parent) else None
 
 
-def hook_file(key: tuple[str | None, str], cwd: str | None, path: str) -> bool:
+def git_top(folder: str | None) -> str | None:
+    """GOO-903: the work tree's top folder (git resolves a relative
+    core.hooksPath there), once per folder in a hook call."""
+    if not folder:
+        return None
+    if ("top", folder) not in GIT_CACHE:
+        GIT_CACHE[("top", folder)] = _git_out(folder, "rev-parse", "--show-toplevel")
+    return GIT_CACHE[("top", folder)]
+
+
+def hooks_folder(value: str, folder: str | None) -> str | None:
+    """GOO-903: the folder a core.hooksPath value names, from a command run
+    in folder; None when the guard cannot tell."""
+    if unreadable(value):
+        return None
+    value = os.path.expanduser(value)
+    top = value if os.path.isabs(value) else git_top(folder)
+    return os.path.realpath(os.path.join(top, value)) if top else None
+
+
+def written_verdict() -> Reason | None:
+    """GOO-903: the call runs a file it also writes (a script, a makefile, a
+    git hook), and pushes: a git push the guard read, or in the text (the
+    written text included, line continuations joined) `git` and a push
+    word in one command of a line, or `git` anywhere and a push word that
+    is no method call (`$g push`; `a.push(1)` is not one). The guard cannot
+    read what a file runs. A script the repository already has stays
+    allowed (`./run-tests.sh && git push`).
+
+    A written file and a run file are the same when their names are (case
+    folded: macOS file systems ignore case), unless the guard can prove
+    they differ: the call changes no folder and creates no link, both
+    paths resolve (real_path), the run word has a `/` (no PATH lookup) and
+    its runner reads it in the segment's own folder (not make, not -C),
+    and the resolved paths differ. Files with other names are the same
+    when both resolve to one path."""
+    written = CALL_STATE.get("written") or set()
+    if not written or not (CALL_STATE.get("pushes") or any(
+            PUSH_LINE.search(t) or RISKY_GIT.search(t) and BARE_PUSH.search(t)
+            for t in written_texts(CALL_WHOLE[0]))):
+        return None
+    loose = CALL_STATE.get("folders") or CALL_STATE.get("links")
+
+    def key(cwd: str | None, path: str) -> tuple[str | None, str]:
+        full = None if loose or cwd is None else real_path(path, cwd)
+        return (full.casefold() if full else None), Path(path.rstrip("/")).name.casefold()
+
+    wrote = [key(cwd, path) for cwd, path in written]
+    ran = [key(cwd, path) for cwd, path in CALL_STATE.get("ran") or ()]
+    ran += [w for w, (cwd, path) in zip(wrote, written) if hook_file(w, cwd, path, loose)]
+    for w in wrote:
+        for r in ran:
+            if w[1] == r[1] and not (w[0] and r[0]) or w[0] and w[0] == r[0]:
+                return deny(f"a call that writes {w[1]} and runs it, with a git push in it: "
+                            "the guard cannot read what a file runs; write the file, run it and "
+                            "push in separate calls", GENERIC_HINT)
+    return None
+
+
+def hook_file(key: tuple[str | None, str], cwd: str | None, path: str, loose) -> bool:
     """GOO-903: is the written file a git hook: under .git/hooks or .husky,
-    under a core.hooksPath the call sets (git config, -c), or under the one
-    cwd's repository has (read once per folder)?"""
+    or under a core.hooksPath the call sets (git config, -c) or cwd's
+    repository has? Every written file is one where a hooks folder is set
+    and the guard cannot place the file or the folder (a folder change in
+    the call, a path it cannot resolve)."""
     if HOOK_PATH.search(path):
         return True
     dirs = set(CALL_STATE.get("hooks_dirs") or ())
-    if None in dirs:  # a core.hooksPath the guard cannot read
-        return True
     if cwd:
         if ("hooksPath", cwd) not in GIT_CACHE:
             GIT_CACHE[("hooksPath", cwd)] = _git_out(cwd, "config", "--get", "core.hooksPath")
-        hooks = GIT_CACHE[("hooksPath", cwd)]
-        if hooks:
-            dirs.add(os.path.normpath(os.path.join(cwd, os.path.expanduser(hooks))))
-    full = key[0]
-    return bool(full) and any(full == d or full.startswith(d.rstrip(os.sep) + os.sep)
-                              for d in dirs)
+        if GIT_CACHE[("hooksPath", cwd)]:
+            dirs.add(hooks_folder(GIT_CACHE[("hooksPath", cwd)], cwd))
+    if not dirs:
+        return False
+    if loose or None in dirs or key[0] is None:
+        return True
+    return any(key[0] == d.casefold() or key[0].startswith(d.casefold().rstrip(os.sep) + os.sep)
+               for d in dirs)
+
 
 def run_files(argv: list[str]) -> list[str]:
     """GOO-903: the files a segment runs: its program word (past runners and
@@ -5204,34 +5281,6 @@ def run_files(argv: list[str]) -> list[str]:
     else:
         return [word]
     return [word, *([argv[j]] if kind == "file" and j < len(argv) else [])]
-
-
-def written_verdict() -> Reason | None:
-    """GOO-903: the call runs a file it also writes (a script, a makefile, a
-    git hook), and pushes: a git push the guard read, or in the text (the
-    written text included, line continuations joined) `git` and a push
-    word in one command of a line, or `git` anywhere and a push word that
-    is no method call (`$g push`; `a.push(1)` is not one). The guard cannot
-    read what a file runs. A script the repository already has stays
-    allowed (`./run-tests.sh && git push`). Files are the same when their
-    paths are; by name alone where a path is unknown or the call changes
-    folders."""
-    written = CALL_STATE.get("written") or set()
-    if not written or not (CALL_STATE.get("pushes") or any(
-            PUSH_LINE.search(t) or RISKY_GIT.search(t) and BARE_PUSH.search(t)
-            for t in written_texts(CALL_WHOLE[0]))):
-        return None
-    wrote = {(cwd, path): file_key(path, cwd) for cwd, path in written}
-    ran = [file_key(path, cwd) for cwd, path in CALL_STATE.get("ran") or ()]
-    ran += [key for (cwd, path), key in wrote.items() if hook_file(key, cwd, path)]
-    loose = CALL_STATE.get("folders")
-    both = sorted({w[1] for w in wrote.values() for r in ran
-                   if (w[0] == r[0] if w[0] and r[0] and not loose else w[1] == r[1])})
-    if both:
-        return deny(f"a call that writes {both[0]} and runs it, with a git push in it: the "
-                    "guard cannot read what a file runs; write the file, run it and push in "
-                    "separate calls", GENERIC_HINT)
-    return None
 
 
 def written_texts(text: str) -> list[str]:
@@ -5604,7 +5653,13 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
-        CALL_STATE.setdefault("ran", set()).update((here, f) for f in run_files(argv))
+        # GOO-903: a run file has a path the guard can check only when it holds
+        # a `/` (no PATH lookup) and runs in the shell's folder (not make, -C)
+        pw = program_word(argv)
+        placed = here if here == cur and not (
+            pw < len(argv) and Path(argv[pw]).name in MAKES) else None
+        CALL_STATE.setdefault("ran", set()).update(
+            (placed if "/" in f else None, f) for f in run_files(argv))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)
             if why:
@@ -5712,9 +5767,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                      for k, a in enumerate(gargs)]
             for key, value in git_settings(gargs):  # GOO-903: a hooks folder it sets
                 if key.lower() == "core.hookspath":
-                    CALL_STATE.setdefault("hooks_dirs", set()).add(
-                        None if here is None or unreadable(value) else os.path.normpath(
-                            os.path.join(here, os.path.expanduser(value))))
+                    CALL_STATE.setdefault("hooks_dirs", set()).add(hooks_folder(value, here))
             for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
                 # GOO-903: git runs it during the command, after what the
                 # command moves: a push in it counts as read early
