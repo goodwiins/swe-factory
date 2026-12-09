@@ -35,6 +35,7 @@ JOB2 = "2026-12-01-add-export-button"
 PROMPT = f"/swe-factory resume {JOB} --unattended"
 _n = [0]
 CLOCK = [1_000_000.0]   # the script's time.time(); tests move it
+NOUS_PATH = "~/development/RAG_system"   # the NOUS profile's `path`; World's default
 
 
 class World:
@@ -46,7 +47,7 @@ class World:
     that fail (their first two words, joined by a space)."""
 
     def __init__(self, agents=None, workspaces=None, down=False, mode="off", jobs=None,
-                 list_rc=0, fail=(), exits=True, handoff_rc=0, profile=None):
+                 list_rc=0, fail=(), exits=True, handoff_rc=0, profile=NOUS_PATH):
         self.agents = {k: dict(v) for k, v in (agents or {}).items()}
         self.workspaces = [dict(w) for w in (workspaces or [])]
         self.down, self.mode, self.list_rc = down, mode, list_rc
@@ -56,6 +57,8 @@ class World:
         self.exits = exits            # does `/exit` make the agent leave?
         self.handoff_rc = handoff_rc  # `factory handoff`'s exit
         self.profile = profile        # `factory profile <job>`'s `path`, or None: exit 2
+        self.profile_rc = 2           # `factory profile <job>`'s exit when `profile` is None
+        self.profile_err = "factory: no repo profile 'gone' (/x/repos/gone.json)"
         self.calls: list[list[str]] = []
         self.n = 0
 
@@ -86,7 +89,7 @@ class World:
             return subprocess.CompletedProcess(argv, 0, "{}", "")
         if argv[2:4] == ["--read-only", "profile"] and len(argv) == 5:
             if self.profile is None:
-                return subprocess.CompletedProcess(argv, 2, "", "no repo profile")
+                return subprocess.CompletedProcess(argv, self.profile_rc, "", self.profile_err + "\n")
             return subprocess.CompletedProcess(argv, 0, json.dumps({"path": self.profile}), "")
         if argv[2:] == ["--read-only", "list", "--json"]:
             # GOO-891: the JSON form, as cmd_list prints it.
@@ -167,13 +170,17 @@ def _off_live(p: Path) -> bool:
 
 
 @pytest.fixture
-def js(tmp_path, monkeypatch):
+def js(tmp_path, tmp_path_factory, monkeypatch):
     """The script as a module, its record and lock in tmp, no real sleep."""
     _n[0] += 1
     mod = load_module(f"factory_job_session_{_n[0]}", JS_PATH)
     monkeypatch.setattr(mod, "STATE", tmp_path / "job-sessions.json")
     monkeypatch.setattr(mod, "LOCK", tmp_path / ".job-sessions.lock")
-    monkeypatch.setattr(mod, "REPO", tmp_path / "repo")
+    # HOME in its own tmp folder, with the NOUS checkout the default profile
+    # names (GOO-899).
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setattr(mod, "HOME", home)
+    (home / "development" / "RAG_system").mkdir(parents=True)
     monkeypatch.setattr(mod, "time", types.SimpleNamespace(sleep=lambda s: None, time=lambda: CLOCK[0]))
     assert _off_live(mod.STATE) and _off_live(mod.LOCK)
     return mod
@@ -190,6 +197,11 @@ def run(mod, world, monkeypatch, capsys, *argv):
     except SystemExit as e:
         code = e.code or 0
     return code, capsys.readouterr().out
+
+
+def nous_dir(mod) -> str:
+    """The folder a NOUS job's new session opens in: its profile's `path`."""
+    return str(mod.HOME / "development" / "RAG_system")
 
 
 def opened(mod, world, monkeypatch, capsys, job=JOB, *more):
@@ -222,7 +234,7 @@ def test_open_starts_a_new_agent_in_its_own_workspace(js, monkeypatch, capsys):
     name = name_of(js)
     assert code == 0 and got == {"job": JOB, "agent": name, "action": "started", "prompt": PROMPT}
     assert w.acts() == [
-        ["workspace", "create", "--label", name, "--cwd", str(js.REPO), "--no-focus"],
+        ["workspace", "create", "--label", name, "--cwd", nous_dir(js), "--no-focus"],
         ["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000"],
         ["agent", "prompt", name, PROMPT]]
     assert record(js)[JOB]["agent"] == name and record(js)[JOB]["workspace_id"] == "w1"
@@ -332,20 +344,64 @@ def test_a_failed_prompt_takes_the_lease_back(js, monkeypatch, capsys):
     assert code == 1 and w.helper_calls()[-2:] == [["handoff", JOB], ["claim", JOB]]
 
 
-def test_a_new_session_opens_in_the_jobs_repo(js, monkeypatch, capsys, tmp_path):
-    """The workspace's folder is the job's repo (its profile's `path`); a
-    profile that can't be read, or names no folder here, falls back to REPO."""
-    monkeypatch.setattr(js, "HOME", tmp_path)
-    (tmp_path / "development" / "swe-factory").mkdir(parents=True)
+def test_a_new_session_opens_in_the_jobs_repo(js, monkeypatch, capsys):
+    """The workspace's folder is the job's repo (its profile's `path`): a
+    swe-factory job's in its checkout, a NOUS job's in NOUS's."""
+    (js.HOME / "development" / "swe-factory").mkdir(parents=True)
     w = World(profile="~/development/swe-factory")
     opened(js, w, monkeypatch, capsys)
     assert w.acts()[0][:6] == ["workspace", "create", "--label", name_of(js), "--cwd",
-                               str(tmp_path / "development" / "swe-factory")]
-    for profile in ("~/development/gone", "/abs/path", "~/development/../x", None):
+                               str(js.HOME / "development" / "swe-factory")]
+    w = World()
+    code, got = opened(js, w, monkeypatch, capsys, JOB2)
+    assert code == 0 and w.acts()[0][5] == nous_dir(js) == str(js.HOME / "development" / "RAG_system")
+
+
+@pytest.mark.parametrize("profile, why", [
+    (None, "its repo profile does not load (no repo profile 'gone' (/x/repos/gone.json))"),
+    ("~/development/gone", "its repo folder ~/development/gone is not on this Mac"),
+    ("/abs/path", "its repo profile names no folder (`path` '/abs/path')"),
+    ("~/development/../x", "its repo profile names no folder (`path` '~/development/../x')"),
+])
+def test_a_job_whose_profile_does_not_load_gets_no_session(js, monkeypatch, capsys, profile, why):
+    """GOO-899: a job whose profile does not load (a swe-factory job, a lanes
+    profile with no `unit_lane`), or whose `path` names no folder here, gets
+    no session, never one in the NOUS checkout: exit 2, one line that names
+    the job and the reason, and nothing made, recorded or handed over. Also
+    for a dry run."""
+    for dry in ((), ("--dry-run",)):
         w = World(profile=profile)
-        opened(js, w, monkeypatch, capsys, JOB2)
-        assert w.acts()[0][5] == str(js.REPO), profile
-        js.STATE.unlink()
+        code, got = opened(js, w, monkeypatch, capsys, JOB, *dry)
+        assert code == 2 and got == {"job": JOB, "agent": name_of(js), "action": "none",
+                                     "why": f"job {JOB}: {why}"}, dry
+        assert w.acts() == [] and not js.STATE.exists()
+        assert ["handoff", JOB] not in w.helper_calls()
+        assert ["workspace", "create"] not in [c[:2] for c in w.herdr_calls()]
+
+
+@pytest.mark.parametrize("rc", [4, 5])
+def test_a_profile_the_helper_cannot_answer_is_exit_4(js, monkeypatch, capsys, rc):
+    """Linear down (the helper's exit 4) is not a profile that does not
+    load: exit 4, the caller waits; still no session."""
+    w = World(profile=None)
+    w.profile_rc, w.profile_err = rc, "factory: Linear unreachable; refusing (Linear is the job state)"
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 4 and got["action"] == "none" and got["why"] == f"factory profile exit {rc}"
+    assert w.acts() == [] and not js.STATE.exists()
+
+
+def test_an_existing_workspace_needs_no_profile(js, monkeypatch, capsys):
+    """A job whose workspace is still there starts its agent in it, without
+    reading the profile: the check guards only a new workspace's folder."""
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    del w.agents[name]
+    for p in w.workspaces[0]["panes"]:
+        p["agent"] = None
+    w.profile = None
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started"
+    assert ["--read-only", "profile", JOB] not in w.helper_calls()
 
 
 def test_open_never_makes_a_second_agent_for_a_job(js, monkeypatch, capsys):
