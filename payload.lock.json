@@ -1,5 +1,5 @@
 {
-  "version": "0.2.54",
+  "version": "0.2.55",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -118,7 +118,7 @@
     {
       "src": "payload/factory/bin/factory-edit-check",
       "dst": ".claude/factory/bin/factory-edit-check",
-      "sha256": "283840a5c967dd93e2777cd30aa2d134b3f51c3c394d8011a52d32aa02d9c0e3",
+      "sha256": "7afdf55357092314491d8ef26fdceedf86474d36ad1ae2d67200ddb130625857",
       "mode": 493
     },
     {
@@ -1132,7 +1132,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "3f1cea2808241f9c11e545269215e766869b76309616760f3ce8d6e70c564f71",
+      "sha256": "7b6078babd90f836c9476cb55e423d619753795084ad2a4eeaec054aa1c7fc44",
       "mode": 420
     },
     {
@@ -1654,6 +1654,8 @@
       "283840a5c967dd93e2777cd30aa2d134b3f51c3c394d8011a52d32aa02d9c0e3",
       "315f7a42e8d2395f5f098430d9207cb25c8113d302dd4ebbe36fa4accc18a159",
       "3719251b39f9cd7d71408e74b45444e46e44564a7410f5db81ee001e6f0259ce",
+      "59b40eea637000768b1e01b917c5b06c23ff111b4d027660a79514d808ad2ddd",
+      "7afdf55357092314491d8ef26fdceedf86474d36ad1ae2d67200ddb130625857",
       "8f674276b43c042c51f27ddf953cbbd3390ca8ee6419e4b48f9f54df17a7914d",
       "a8f30e3993c26882ecb71dbc8eef9cd689d5ade4b3a09d1343338b6a25ab3e77"
     ],
@@ -2336,7 +2338,9 @@
       "272aa4c59a5e4f06d130ea7097c6c6232497eb0f898e886807d548b0adc146e4",
       "3c6e20fee0dd4b59e419f37e87c88b3c8da8edbb7e610171ec6a77c5c38e5de2",
       "3f1cea2808241f9c11e545269215e766869b76309616760f3ce8d6e70c564f71",
+      "40810d0bbf42518bcd8a9a5aa0ad056d4a28ae7bdefed5585b708773ff989385",
       "5e40d6754f7a254db94b429015bb580d901998eb733bc2f93eae63eb207e6056",
+      "7b6078babd90f836c9476cb55e423d619753795084ad2a4eeaec054aa1c7fc44",
       "ad33d8b001b6a9de86fbefdf5b27c103c033a4771a7d351fcfcf0425a2c96112",
       "b7fa804accaac49750c2b41af1feebb042ed1e65cd9e1624a7b3f70e3bc84f9b",
       "d5e22573fe3267ca0a144b3f3c684e6cf5e0a0e4e8d543c1a76edca970719d66"
