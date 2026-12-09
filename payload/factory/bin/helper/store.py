@@ -248,15 +248,20 @@ def use_repo(name: str) -> None:
     against a repo the factory cannot name."""
     if name == CTX.REPO_NAME:
         return
+    vars(CTX).update(profile_values(name))
+
+
+def profile_values(name: str) -> dict:
+    """The REPO_KEYS values of profile `name`: the built-in ones for NOUS.
+    Dies on a bad profile."""
     if name == DEFAULT_REPO:
-        vars(CTX).update(_BUILTIN)
-        return
+        return dict(_BUILTIN)
     try:
         prof = read_profile(name)
     except ProfileError as e:
         die(f"{e}; refusing", 2)
     path = HOME / prof["path"][2:]
-    vars(CTX).update(
+    return dict(
         REPO_NAME=name, REPO=path, GH_REPO=prof["gh_repo"],
         GH_OWNER=(prof.get("gh_owner") or prof["gh_repo"].split("/")[0]).lower(),
         WORKTREES=path / ".claude" / "worktrees",
@@ -265,6 +270,18 @@ def use_repo(name: str) -> None:
         LINEAR_TEAM=prof["linear"]["team"], LINEAR_PROJECT=prof["linear"]["project"],
         CI_WORKFLOW=prof.get("ci_workflow") or "",
         UI_PATH=re.compile(prof["ui_path"]) if prof.get("ui_path") else None)
+
+
+def reset_repo_key(key: str) -> None:
+    """GOO-895: `del F.<key>` puts the key back to its value in the active
+    profile (CTX.REPO_NAME's; REPO_NAME itself stays). So
+    unittest.mock.patch.object(F, "REPO", x), which deletes on exit
+    because the name is not in the module's __dict__, ends with the
+    profile's value, not the patched one; to get back a value set by hand
+    before the patch, use monkeypatch."""
+    if key == "REPO_NAME":
+        return
+    setattr(CTX, key, profile_values(CTX.REPO_NAME)[key])
 
 
 def in_job_repo(fn):
