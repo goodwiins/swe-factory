@@ -1768,6 +1768,7 @@
     ".claude/factory/bin/helper/parallel.py": [
       "086bceab93269edc18d8f4decae962ed59c68d32058a475f1cbe7d4dc88e3db5",
       "8320a83545d200f349809606c9e897930bf00cccac0598d315b5ea676adfc3c5",
+      "efe62ba9f5bc3ebeefe950470830f50e99ecf35bf3aaba53807a64279e73cd00",
       "f84122b08786ad5d6160dd710db9f3524ae942b37eb7ce76784eed58ee4f9a64"
     ],
     ".claude/factory/bin/helper/publish.py": [
@@ -2510,6 +2511,7 @@
       "1fc4c6397e35765513cd343db9aaa34b674b6fda08ff4d9c625febd3b3a182b9",
       "22dc7237913e3f970b5882bacaf1fdec1caab3192ad35735bea0ceb075fff7a5",
       "336483d624938d744bdfceda6ded227aa8fbd6265bad36b0d38d410bbef224ae",
+      "37f13664efedeff177fa5e4d00165cf8c9514c118836b5b9fd637515027e7452",
       "4202d63e90daf34a6215ff9631bb752db3de104f2fd90a1ec5edf35708bd0121",
       "4741dc3f4a7e6ebd577e99040a5c5756ebb4fb1ed96fd2ce6a443001e4bd39ad",
       "499e294a6dfaff436aa11eab7711790a3f42d706df556365ba2f2895ab605b4e",
