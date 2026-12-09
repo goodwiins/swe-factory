@@ -1162,24 +1162,171 @@ def test_hook_stopped_kills_its_child(g, monkeypatch, capsys, tmp_path):
     group and denies with exit 2 at once, so no check outlives the hook
     holding its stdout open."""
     import threading
-    monkeypatch.setattr(G, "DEADLINE", 5.0)
+    monkeypatch.setattr(G, "DEADLINE", 30.0)
     pidf = tmp_path / "child.pid"
 
     def held(*a, **k):
-        pidf.write_text(str(os.getpid()))
-        time.sleep(10)
+        (tmp_path / "child.tmp").write_text(str(os.getpid()))
+        os.replace(tmp_path / "child.tmp", pidf)
+        time.sleep(60)
     monkeypatch.setattr(G, "verdict", held)
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
     before = signal.getsignal(signal.SIGTERM)
-    t = threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM))
-    start = time.monotonic()
+    sent = []
+
+    def stop():  # GOO-897: once the child runs its checks, not after a fixed 0.5 s
+        until = time.monotonic() + 20
+        while not pidf.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        sent.append(time.monotonic())
+        os.kill(os.getpid(), signal.SIGTERM)
+    t = threading.Thread(target=stop, daemon=True)
     t.start()
     assert G.main() == 2
-    assert time.monotonic() - start < 2.0
+    assert time.monotonic() - sent[0] < 2.0
     assert "could not check" in capsys.readouterr().err
+    assert pidf.exists(), "the child never ran its checks"
     with pytest.raises(ProcessLookupError):
         os.kill(int(pidf.read_text()), 0)
     assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_goo897_stop_signal_right_after_the_fork_kills_the_child(g, monkeypatch, capsys):
+    """GOO-897: the hook installed its stop handlers after the fork, so a
+    SIGTERM in between ended the hook and left the child running. Here it
+    comes as fork returns, before main() could install them (a handler that
+    raises stands for the old default, which would end the test run)."""
+    import threading
+    monkeypatch.setattr(G, "DEADLINE", 30.0)
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(60))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    real_fork, kids = os.fork, []
+
+    def fork():
+        pid = real_fork()
+        if pid:
+            kids.append(pid)
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+        return pid
+    monkeypatch.setattr(G.os, "fork", fork)
+
+    class Early(Exception):
+        pass
+
+    def early(signum, frame):
+        raise Early("SIGTERM reached the hook before its handlers")
+    before = signal.signal(signal.SIGTERM, early)
+    try:
+        start = time.monotonic()
+        assert G.main() == 2
+        assert time.monotonic() - start < 2.0
+        assert "could not check" in capsys.readouterr().err
+        assert len(kids) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(kids[0], 0)
+        assert signal.getsignal(signal.SIGTERM) is early
+    finally:
+        signal.signal(signal.SIGTERM, before)
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+
+
+def test_goo897_second_stop_signal_still_kills_the_child(g, monkeypatch, capsys):
+    """GOO-897: a second SIGTERM while wait_child's cleanup ran raised
+    Stopped before the kill, so the child outlived the hook. Here the first
+    comes as fork returns and the second just before the kill; the second is
+    held and dropped, and the hook's handler never sees it."""
+    import threading
+    monkeypatch.setattr(G, "DEADLINE", 30.0)
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(60))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    real_fork, real_killpg, kids = os.fork, os.killpg, []
+
+    def stop():
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+
+    def fork():
+        pid = real_fork()
+        if pid:
+            kids.append(pid)
+            stop()
+        return pid
+
+    def killpg(pid, sig):
+        stop()  # the second signal, as the cleanup starts
+        return real_killpg(pid, sig)
+    monkeypatch.setattr(G.os, "fork", fork)
+    monkeypatch.setattr(G.os, "killpg", killpg)
+    seen = []
+    before = signal.signal(signal.SIGTERM, lambda signum, frame: seen.append(signum))
+    try:
+        assert G.main() == 2
+        assert "could not check" in capsys.readouterr().err
+        assert len(kids) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(kids[0], 0)
+        assert seen == []
+    finally:
+        signal.signal(signal.SIGTERM, before)
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+
+
+@pytest.mark.parametrize("sigs", [(signal.SIGHUP, signal.SIGTERM),
+                                  (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)])
+def test_goo897_stop_signals_held_together_still_kill_the_child(g, monkeypatch, capsys, sigs):
+    """GOO-897 review: two stop signals that come together while the hook
+    waits. The first handler raises Stopped; the second still pending ran
+    in wait_child's cleanup (pthread_sigmask runs it) and raised Stopped
+    before the kill, so the child outlived the hook. Here both are held,
+    sent, then let through at once, inside the wait."""
+    import threading
+    monkeypatch.setattr(G, "DEADLINE", 30.0)
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(60))
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    real_fork, real_select, kids, sent = os.fork, G.select.select, [], []
+
+    def fork():
+        pid = real_fork()
+        if pid:
+            kids.append(pid)
+        return pid
+
+    def select(*a):
+        if not sent:
+            sent.append(1)
+            signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+            for sig in sigs:
+                signal.pthread_kill(threading.main_thread().ident, sig)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)
+        return real_select(*a)
+    monkeypatch.setattr(G.os, "fork", fork)
+    monkeypatch.setattr(G, "select", type("S", (), {"select": staticmethod(select)}))
+    befores = {sig: signal.getsignal(sig) for sig in sigs}
+    try:
+        assert G.main() == 2
+        assert "could not check" in capsys.readouterr().err
+        assert sent and len(kids) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(kids[0], 0)
+        assert {sig: signal.getsignal(sig) for sig in sigs} == befores
+    finally:
+        for sig, old in befores.items():
+            signal.signal(sig, old)
+        for pid in kids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
 
 
 def test_reap_is_bounded():
@@ -2101,7 +2248,7 @@ def test_git_env_prefix_push_denied(g, cmd):
 
 @pytest.mark.parametrize("cmd", [
     "GIT_TERMINAL_PROMPT=0 git push origin fix/x",
-    "GIT_SSH_COMMAND='ssh -i k' git push origin fix/x",
+    # GOO-897: not GIT_SSH_COMMAND: git runs its value (test_goo897_remote_command_config)
     "GIT_DIR=/wt/.git git log -1",
     "GIT_TRACE=1 git push origin fix/x",
 ])
@@ -3214,3 +3361,729 @@ def test_goo894_push_after_worktree_add_in_the_same_call_denied(real_git, cmd):
     run("worktree", "add", "../ywt", "fix/y")
     cmd = cmd.replace("{repo}", str(repo)).replace("{tmp}", str(repo.parent))
     assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+# -------- GOO-897: guard bypasses after a detach, a `--` start, a cd, and git config --
+# real_git: fix/z is checked out; fix/y holds factory/j's commit; ../ywt (where
+# a test adds it) is an earlier call's worktree on fix/y.
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout --detach fix/y && git push origin HEAD~0:refs/heads/fix/leak",
+    "git switch --detach fix/y && git push origin @~0:refs/heads/fix/leak",
+    "git checkout fix/y -- && git push origin HEAD~0:refs/heads/fix/leak",
+    "git checkout -q fix/y; git push origin HEAD^0:refs/heads/fix/leak",
+    "git checkout -q fix/y; git push origin @^0:refs/heads/fix/leak",
+    "git checkout -q fix/y; git push origin head~0:refs/heads/fix/leak",
+    "git switch -q fix/y && git push origin HEAD~0",
+])
+def test_goo897_head_relative_push_after_a_move_denied(real_git, cmd):
+    """Item 1: after the call moved HEAD, HEAD~0 or @^0 was read from the
+    HEAD before the move (fix/z), so fix/y's factory commit left."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git push origin HEAD~0:refs/heads/fix/q",
+    "git status && git push origin HEAD^0:refs/heads/fix/q",
+    "git commit -q --allow-empty -m x && git push origin HEAD~0:refs/heads/fix/q",
+    "git checkout -q fix/y; git push origin fix/z~0:refs/heads/fix/q",
+])
+def test_goo897_head_relative_push_with_no_move_allowed(real_git, cmd):
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git switch -c fix/q -- fix/y && git push origin fix/q:refs/heads/fix/leak",
+    "git branch fix/q -- fix/y && git push origin fix/q:refs/heads/fix/leak",
+    "git tag t9 -- fix/y && git push origin t9",
+    "git cherry-pick -- fix/y && git push origin fix/z",
+    "git revert -- fix/y && git push origin fix/z",
+    "git fetch -- . factory/j && git push origin fix/z",
+    "git merge -- fix/y && git push origin fix/z",
+    "git rebase -- fix/y && git push origin fix/z",
+])
+def test_goo897_start_after_dashdash_denied(real_git, cmd):
+    """Item 2: for these, `--` only ends the options; the word after it is
+    the start or the revision (for checkout and reset it is a path). The
+    guard dropped it and read START as HEAD (fix/z)."""
+    repo, run = real_git
+    run("config", "branch.fix/z.remote", ".")  # merge and rebase with no word: main
+    run("config", "branch.fix/z.merge", "refs/heads/main")
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git switch -c fix/q -- main && git push origin fix/q:refs/heads/fix/q",
+    "git branch fix/q -- main && git push origin fix/q",
+    "git tag t9 -- main && git push origin t9",
+    "git checkout main -- a.txt && git push origin fix/z",
+])
+def test_goo897_start_after_dashdash_allowed(real_git, cmd):
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "cd ../ywt && bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/leak\nEOF",
+    "cd ../ywt && bash <<'EOF'\ngit push origin HEAD~0:refs/heads/fix/leak\nEOF",
+    "cd ../ywt; sh <<-EOF\n\tgit push origin HEAD~0:refs/heads/fix/leak\n\tEOF",
+    "cd ../ywt && python3 - <<'PY'\nimport os\nos.system('git push origin HEAD~0:refs/heads/fix/leak')\nPY",
+    "env -C ../ywt bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/leak\nEOF",
+    "cd \"$NOWHERE\" && bash <<EOF\ngit push origin fix/z\nEOF",
+    "cd ../ywt && echo \"$(git push origin HEAD~0:refs/heads/fix/leak)\"",
+    "cd ../ywt && cat a.txt > \"$(git push origin HEAD~0:refs/heads/fix/leak)\"",
+    "cd ../ywt && echo \"$(git push origin HEAD~0:refs/heads/fix/leak)\"\necho '",
+])
+def test_goo897_body_read_in_the_folder_it_runs_in(real_git, cmd):
+    """Item 3: a heredoc body (and a substitution) was read in the folder
+    the call starts in (fix/z), not the folder after the cd (fix/y). A
+    folder the guard cannot tell denies the push."""
+    repo, run = real_git
+    run("worktree", "add", "../ywt", "fix/y")
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF",
+    # GOO-897 review round 4: a push in a body with a cd is denied
+    # (test_goo897_order_not_certain_accepted_denials)
+    "cd ../ywt && x=\"$(git rev-parse HEAD)\" && echo \"$x\"",
+    "cd ../ywt && cat > notes.txt <<'EOF'\ngit push origin HEAD~0:refs/heads/fix/leak\nEOF",
+    "cd ../ywt && bash -c 'git status' && echo \"$(date)\"",
+])
+def test_goo897_body_read_in_the_folder_it_runs_in_allowed(real_git, cmd):
+    repo, run = real_git
+    run("worktree", "add", "../ywt", "fix/y")
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q fix/y; git branch fix/q && git push origin fix/q:refs/heads/fix/leak",
+    "git checkout -q fix/y; git switch -c fix/q && git push origin fix/q:refs/heads/fix/leak",
+    "git checkout -q fix/y; git checkout -b fix/q && git push origin fix/q:refs/heads/fix/leak",
+    "git checkout -q fix/y; git branch fix/q HEAD~0 && git push origin fix/q:refs/heads/fix/leak",
+    "git checkout -q fix/y; git tag t9 && git push origin t9",
+    "git checkout -q fix/y; git branch -f fix/z HEAD && git push origin fix/z",
+])
+def test_goo897_start_from_head_after_a_move_denied(real_git, cmd):
+    """Item 4: a branch or tag made from HEAD (no START, or HEAD~n) after
+    the call moved HEAD starts at fix/y, while the guard read the HEAD from
+    before the move (fix/z)."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q --detach fix/y; git worktree add ../p -b fix/q && "
+    "git push origin fix/q:refs/heads/fix/leak",
+    "git worktree add -b fix/q ../p -- fix/y && git push origin fix/q:refs/heads/fix/leak",
+])
+def test_goo897_worktree_branches_stay_denied(real_git, cmd):
+    """Items 2 and 4 for worktree: denied on main already (a new branch from
+    `worktree add -b` is a ref move the guard does not follow)."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo897_start_from_head_after_a_move_without_factory_commits(real_git):
+    """In a repository with no unmerged factory commit, nothing can leak."""
+    repo, _ = real_git
+    plain = git_repo(repo.parent / "plain")
+    plain("branch", "fix/a")
+    cwd = str(repo.parent / "plain")
+    for cmd in ("git checkout -q fix/a; git checkout -b fix/new && git push -u origin fix/new",
+                "git checkout -q fix/a; git branch fix/q && git push origin fix/q"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    cmd = "git checkout -q fix/z; git branch fix/q main && git push origin fix/q"
+    assert G.verdict(cmd, str(repo)) is None, G.verdict(cmd, str(repo))
+
+
+@pytest.mark.parametrize("cmd", [
+    "git -c core.sshCommand='ssh -p 22' push origin fix/x",
+    "git -c Core.SshCommand=x push origin fix/x",
+    "git -c core.gitProxy=x push origin fix/x",
+    "git -c core.askPass=x push origin fix/x",
+    "git -c credential.helper=x push origin fix/x",
+    "git -c credential.https://github.com.helper=x push origin fix/x",
+    "git -c protocol.ext.allow=always push origin fix/x",
+    "git -c protocol.allow=always push origin fix/x",
+    "git -c include.path=/tmp/c push origin fix/x",
+    "git -c includeIf.onbranch:fix/x.path=/tmp/c push origin fix/x",
+    "git --config-env=core.sshCommand=V push origin fix/x",
+    "git --config-env core.sshCommand=V push origin fix/x",
+    "git --exec-path=/tmp/x push origin fix/x",
+    "git push --receive-pack=x origin fix/x",
+    "git push --exec=x origin fix/x",
+    "git send-pack --receive-pack=x origin fix/x",
+    "GIT_SSH_COMMAND='ssh -i k' git push origin fix/x",
+    "GIT_SSH=x git push origin fix/x",
+    "GIT_PROXY_COMMAND=x git push origin fix/x",
+    "GIT_ASKPASS=x git push origin fix/x",
+    "export SSH_ASKPASS=x; git push origin fix/x",
+    "git -c core.sshCommand=x fetch origin",
+    "git -c CORE.SSHCOMMAND=x pull",
+    "git -c remote.origin.uploadpack=x fetch origin",
+    "git -c url.x.insteadOf=y pull",
+    "git -c credential.helper=x ls-remote origin",
+    "git -c protocol.ext.allow=always clone ext::x /tmp/c",
+    "git fetch --upload-pack=x origin",
+    "git clone -u x /tmp/a /tmp/b",
+    "git ls-remote --upload-pack=x origin",
+    "GIT_SSH_COMMAND=x git fetch origin",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sshCommand GIT_CONFIG_VALUE_0=x git fetch",
+    "HOME=/tmp/h git pull",
+])
+def test_goo897_remote_command_config_denied(g, cmd):
+    """Item 5: a key or variable that makes git run a command when it talks
+    to a remote (ssh, a proxy, a credential helper, a pack program, ext::)
+    or that sends it elsewhere; git reads keys in any case."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git -c remote.origin.receivepack=x push origin fix/x",
+    "git -c Remote.Origin.ReceivePack=x push origin fix/x",
+    "git -c url.x.insteadOf=origin push origin fix/x",
+    "git -c url.x.pushInsteadOf=origin push origin fix/x",
+    "GIT_CONFIG_COUNT=1 git push origin fix/x",
+])
+def test_goo897_remote_config_on_push_stays_denied(g, cmd):
+    """Item 5: these were denied on main already (remote.* and url.* keys and
+    GIT_CONFIG_* variables on a push)."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git push origin fix/x",
+    "git push -u origin fix/x",
+    "git -c http.postBuffer=524288000 push origin fix/x",
+    "git -c protocol.version=2 fetch origin",
+    "git -c core.pager=cat log -1",
+    "git -c user.name=t commit -qm x && git push origin fix/x",
+    "git -c remote.origin.url=x status",
+    "GIT_TERMINAL_PROMPT=0 git fetch origin",
+    "GIT_CONFIG_NOSYSTEM=1 git fetch origin",
+    "git fetch -u origin",
+    "git clone https://github.com/o/r /tmp/r",
+])
+def test_goo897_remote_command_config_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+# -------- GOO-897 review: HEAD wherever the call moves it, pseudo-refs, option prefixes --
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q main && git checkout -q -b fix/a && git commit -q --allow-empty -m x"
+    " && git push -u origin fix/a",
+    "git switch -q main && git switch -q -c fix/a && git push -u origin fix/a",
+    "git checkout -q main && git tag v9 && git push origin v9",
+    "git checkout -q main; git push origin HEAD~0:refs/heads/fix/q",
+    "git push origin HEAD:refs/heads/fix/q && git checkout -q main",
+])
+def test_goo897_moves_to_a_branch_without_factory_commits_allowed(real_git, cmd):
+    """Review C11: a branch or tag made, or HEAD~n pushed, after a checkout
+    of a branch with no factory commit is read at that branch, not denied
+    for the move alone."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() { git push origin HEAD~0:refs/heads/fix/q; }; git checkout -q --detach fix/y; p",
+    "trap 'git push origin HEAD:refs/heads/fix/q' EXIT; git checkout -q --detach fix/y",
+    "for i in 1 2; do git push -f origin HEAD:refs/heads/fix/q; "
+    "git checkout -q --detach fix/y; done",
+    "while true; do git push -f origin HEAD:refs/heads/fix/q; "
+    "git checkout -q --detach fix/y; done",
+    "(sleep 1; git push origin HEAD:refs/heads/fix/q) & git checkout -q --detach fix/y; wait",
+    "for i in 1 2; do git push origin HEAD:refs/heads/fix/q; git merge -q --no-edit fix/y; done",
+    "for i in 1 2; do git branch -f fix/q; git push origin fix/q; git switch -q fix/y; done",
+    "git push origin HEAD~0:refs/heads/fix/q; git checkout -q -",
+    "for i in 1 2; do git push origin fix/z; git branch -f fix/z fix/y; done",
+    "p() { git push origin v2; }; git tag -f v2 fix/y; p",
+])
+def test_goo897_head_moved_later_in_the_text_denied(real_git, cmd):
+    """Review A6: a function, a trap, a loop or an & job runs a push after a
+    checkout that comes later in the text. A push source or start read from
+    HEAD is read at every HEAD the call moves to (fix/y holds factory/j's
+    commit), and `-` is a move the guard cannot read. So is a pushed branch
+    or tag the call moves later in the text."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q --detach fix/y; git push origin main-worktree/HEAD:refs/heads/fix/q",
+    "git checkout -q --detach fix/y; git branch nb main-worktree/HEAD; git push origin nb",
+    "git checkout -q --detach fix/y; git branch -f fix/z main-worktree/HEAD; "
+    "git push origin fix/z",
+    "git checkout -q --detach fix/y; git tag -f v2 main-worktree/HEAD; git push origin v2",
+    "git checkout -q --detach fix/y; git checkout -B fix/z main-worktree/HEAD; "
+    "git push origin fix/z",
+])
+def test_goo897_worktree_head_after_a_move_denied(real_git, cmd):
+    """Review A1: main-worktree/HEAD (and worktrees/<name>/HEAD) is a
+    worktree's HEAD, which the checkout moved to fix/y."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q --detach fix/y; git reset -q --hard; "
+    "git push origin ORIG_HEAD:refs/heads/fix/q",
+    "git checkout -q --detach fix/y; echo y > g; git add g; git stash -q; "
+    "git push origin refs/stash:refs/heads/fix/q",
+    "git fetch -q . fix/y; git push origin FETCH_HEAD:refs/heads/fix/q",
+    "git fetch -q . fix/y; git merge -q --no-edit FETCH_HEAD; git push origin fix/z",
+    "git fetch -q . fix/y; git branch nb FETCH_HEAD; git push origin nb",
+    "git fetch -q . fix/y; git checkout -q --detach FETCH_HEAD; "
+    "git push origin HEAD~0:refs/heads/fix/q",
+])
+def test_goo897_pseudo_refs_denied(real_git, cmd):
+    """Review A2: git rewrites ORIG_HEAD, FETCH_HEAD, refs/stash and the
+    like as the call runs, so the value the guard read before (here: main
+    and fix/z, from an earlier call) is not the one pushed."""
+    repo, run = real_git
+    (repo / "s").write_text("s")
+    run("add", "s")
+    run("stash", "-q")
+    run("fetch", "-q", ".", "main")
+    run("reset", "-q", "--hard")
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git push --receive='x' origin fix/x:refs/heads/fix/zz",
+    "git push --exe='x' origin fix/x",
+    "git push --exe x origin fix/x",
+    "git fetch --upload-pa='x' origin",
+    "git ls-remote --upload='x' origin",
+    "git clone --upload-p x /tmp/a /tmp/b",
+    "git clone -qu x /tmp/a /tmp/b",
+    "git clone -c core.sshCommand=x /tmp/a /tmp/b",
+    "git clone --config=core.sshCommand=x /tmp/a /tmp/b",
+    "git push --al origin",
+    "git push --mirr origin",
+    "git push --m origin",
+    "git push --branch origin",
+    "git push --rep=origin fix/x",
+])
+def test_goo897_option_prefixes_denied(g, cmd):
+    """Review A5: git reads any prefix that names one option (and a clone
+    sets -c keys before it fetches)."""
+    assert blocked(cmd, "/fix"), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git push -odummy origin fix/y:refs/heads/fix/q",
+    "git push -o -d origin fix/y:refs/heads/fix/q",
+    "git push -fod origin fix/y:refs/heads/fix/q",
+    "git push --push-option -d origin fix/y:refs/heads/fix/q",
+    "git push --push-o -d origin fix/y:refs/heads/fix/q",
+    "git push --tag origin",
+])
+def test_goo897_option_values_are_not_flags_denied(real_git, cmd):
+    """Review A9 and A5: -o and --push-option take the next word (or the
+    rest of the word), so `d` there is not --delete and fix/y's factory
+    commit leaves; --tag is --tags."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git push -d origin fix/y",
+    "git push -fd origin fix/y",
+    "git push --delete origin fix/y",
+    "git push -o ci.skip -d origin fix/y",
+    "git push --push-option=ci.skip origin fix/z",
+    "git push --follow-tags origin fix/z",
+])
+def test_goo897_push_options_allowed(real_git, cmd):
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.parametrize("cmd, cwd", [
+    ("trap 'git push origin factory/j' EXIT", "/repo"),
+    ('trap -- "git push origin factory/j" INT TERM', "/repo"),
+    ("trap 'git push origin fix/x' EXIT; cd /wt", "/fix"),
+])
+def test_goo897_trap_action_denied(g, cmd, cwd):
+    """A trap's action runs at a signal or at exit, in the folder the shell
+    is in then (here /wt, a factory worktree)."""
+    assert blocked(cmd, cwd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "trap 'rm -f /tmp/x' EXIT; git push origin fix/x",
+    "trap - EXIT",
+    "trap -p",
+])
+def test_goo897_trap_action_allowed(g, cmd):
+    assert not blocked(cmd, "/fix"), (cmd, G.verdict(cmd, "/fix"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "\n".join(f"A=$(echo {i})" for i in range(65)) + '\ncd sub && echo "$(pwd)"',
+    "; ".join(f"A{i}=$(echo {i})" for i in range(40))
+    + '; cd sub && echo "$(pwd)"; cd .. && echo "$(pwd)"',
+    "cd sub && echo " + " ".join(f"$(echo {i})" for i in range(64)),
+])
+def test_goo897_rechecks_count_the_segments_substitutions(g, cmd):
+    """Review C12: after a cd only the segment's own substitutions are read
+    again, and repo/sub/.. is the folder the call started in."""
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+def test_goo897_rechecks_limit(g):
+    """Past RECHECKS substitutions read again after a cd, the call is denied."""
+    cmd = "cd sub && echo " + " ".join(f"$(echo {i})" for i in range(65))
+    assert "more substitutions" in (G.verdict(cmd, "/repo") or "")
+
+
+# -------- GOO-897 review round 2: moves under xargs, --conflict, text order ---------------
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "echo fix/y | xargs git checkout -q --detach; git push origin HEAD~0:refs/heads/fix/q",
+    "echo fix/y | xargs git checkout -q --detach; git branch nb; git push origin nb",
+    "echo fix/y | xargs git switch -q --detach; git tag t9; "
+    "git push origin t9:refs/heads/fix/q",
+    "xargs git checkout -q --detach <<< fix/y; git push origin @~0:refs/heads/fix/q",
+    "echo --hard fix/y | xargs git reset -q; git push origin HEAD~0:refs/heads/fix/q",
+])
+def test_goo897_moves_under_xargs_denied(real_git, cmd):
+    """Review round 2: under xargs the move's words come from stdin, so it
+    names no revision on the line; it is a move the guard cannot read (fix/y
+    holds factory/j's commit)."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q --conflict merge --detach fix/y; git push origin HEAD~0:refs/heads/fix/q",
+    "git switch -q --conflict merge --detach fix/y; git branch nb; git push origin nb",
+    "git checkout -q --conf diff3 --detach fix/y; git push origin HEAD~0:refs/heads/fix/q",
+    "git checkout -q --conflict merge -b nb fix/y; git push origin nb",
+])
+def test_goo897_conflict_value_is_not_the_target_denied(real_git, cmd):
+    """Review round 2: --conflict (or a prefix of it) takes the next word;
+    with clean branches named merge and diff3, the guard read them as where
+    HEAD goes instead of fix/y."""
+    repo, run = real_git
+    run("branch", "merge", "main")
+    run("branch", "diff3", "main")
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+# -------- GOO-897 review round 3: a fail-closed order rule ---------------------------------
+
+@pytest.fixture
+def order_git(real_git):
+    """real_git plus clean2 (a clean branch at main) and ../ywt, a worktree
+    on fix/y; Y is fix/y's commit, which holds factory/j's."""
+    repo, run = real_git
+    run("branch", "clean2", "main")
+    run("worktree", "add", "-q", str(repo.parent / "ywt"), "fix/y")
+    return repo, run, run("rev-parse", "fix/y")
+
+
+@pytest.fixture
+def order_git_origin(order_git):
+    """order_git with an origin remote that fix/z tracks, and a sub folder."""
+    repo, run, y = order_git
+    run("clone", "-q", "--bare", ".", "../origin.git")
+    run("remote", "add", "origin", "../origin.git")
+    run("fetch", "-q", "origin")
+    run("branch", "-q", "-u", "origin/fix/z", "fix/z")
+    (repo / "sub").mkdir()
+    return repo, run, y
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() { { :; }; git push origin clean2; }; git branch -f clean2 {Y}; p",
+    "p() { { :; }; git push origin v2:refs/heads/fix/q; }; git tag -f v2 {Y} >/dev/null; p",
+    "p ( ) { git push origin clean2; }; git branch -f clean2 {Y}; p",
+    "p() if true; then git push origin clean2; fi; git checkout -q -B clean2 {Y}; p",
+    "for i in 1 2; do 'done' 2>/dev/null; git push -f origin clean2; "
+    "git branch -f clean2 {Y}; done",
+    "seq 2 | xargs -n1 sh -c 'git push -f origin clean2; git branch -f clean2 fix/y'",
+    "{ sleep 1; git push origin clean2; } | git branch -f clean2 {Y}",
+    "git push origin clean2; git branch -f clean2 {Y}",
+    "git push origin clean2; git update-ref refs/heads/clean2 {Y}",
+    "git push origin v2:refs/heads/fix/q; git tag -f v2 {Y}",
+])
+def test_goo897_pushed_ref_the_call_moves_denied(order_git, cmd):
+    """Review round 3 (F1): a push of a branch or tag that the same call moves
+    to factory/j's commit (branch -f, tag -f, checkout -B, update-ref), in
+    any order in the text; clean2 and v2 are clean when the guard runs."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() if true; then git push -f origin fix/z; fi; git reset -q --hard {Y}; p",
+    "p() if true; then git push origin HEAD:refs/heads/fix/q; fi; cd ../ywt; p",
+    "p ( ) { git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+    "p() { { :; }; git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+    "p() { { :; } 2>/dev/null; git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+    "p() { { :; }; git push origin HEAD:refs/heads/fix/q; }; cd ../ywt; p",
+    "for i in 1 2; do 'done' 2>/dev/null; git push -f origin fix/z; "
+    "git reset -q --hard {Y}; done",
+    "for i in 1 2; do \\done 2>/dev/null; git push -f origin fix/z; "
+    "git reset -q --hard {Y}; done",
+    "for i in 1 2; do \"done\" 2>/dev/null; git push -f origin HEAD:refs/heads/fix/q; "
+    "cd ../ywt; done",
+    "seq 2 | xargs -n1 sh -c 'git push -f origin fix/z; git reset -q --hard fix/y'",
+    "seq 2 | xargs -I{} sh -c 'git push -f origin fix/z; git reset -q --hard fix/y'",
+    "repeat 2 { git push -f origin fix/z; git reset -q --hard {Y} }",
+    "repeat 2 { git push -f origin HEAD:refs/heads/fix/q; cd ../ywt }",
+    "{ sleep 1; git push -f origin fix/z; } | git reset -q --hard {Y}",
+    "p() { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
+    "p() { git push -f origin fix/z; }; git merge -q --ff-only fix/y; p",
+    "function p { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
+    "for i in 1 2; do git push -f origin fix/z; git reset -q --hard fix/y; done",
+    "trap 'git push -f origin fix/z' EXIT; git reset -q --hard fix/y",
+    "( sleep 1; git push -f origin fix/z ) & git reset -q --hard fix/y",
+    "p() { git push origin clean2; }; git update-ref refs/heads/clean2 {Y}; p",
+    "p() { git push origin clean2; }; git fetch -q . fix/y:clean2; p",
+    "p() { git push origin clean2; }; git branch -M fix/y clean2; p",
+    "p() { git push origin clean2; }; git worktree add -q -B clean2 ../cwt fix/y; p",
+    "p() { git push origin v2; }; git update-ref refs/tags/v2 {Y}; p",
+    "p() { git push origin HEAD~0:refs/heads/fix/q; }; git tag -f v2 {Y}; "
+    "git checkout -q --detach v2; p",
+    "f() { git push origin HEAD:refs/heads/fix/q; }; cd ../ywt; f",
+    "for i in 1 2; do git push -f origin HEAD:refs/heads/fix/q; cd ../ywt; done",
+    "D=.; p() { git -C $D push origin HEAD:refs/heads/fix/q; }; D=../ywt; p",
+    "for i in 1 2; do git push origin HEAD; git checkout -q main; done",
+    "for i in 1 2; do git push origin fix/z; git update-ref refs/heads/fix/z fix/y; done",
+    "for i in 1 2; do echo $(git push origin HEAD:refs/heads/fix/q); cd ../ywt; done",
+    "for i in 1 2; do bash <<EOF\ngit push origin HEAD:refs/heads/fix/q\nEOF\ncd ../ywt; done",
+    "bash -c 'p() { git push -f origin fix/z; }; git reset -q --hard fix/y; p'",
+])
+def test_goo897_order_not_certain_denied(order_git, cmd):
+    """Review round 3 (H1-H6): with a push and a ref, HEAD, remote or folder
+    change in one call, the guard allows only a straight line of commands
+    (fix/z is checked out; fix/y and ../ywt hold factory/j's commit). A
+    function, loop, trap, pipe, & job, repeat, xargs or a GIT_DIR change
+    there is denied, in any spelling."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() { git push origin HEAD:refs/heads/fix/q; }; export GIT_DIR=.git/worktrees/ywt; p",
+    "trap 'git push origin HEAD:refs/heads/fix/q' EXIT; export GIT_DIR=.git/worktrees/ywt",
+    "for i in 1 2; do git push origin HEAD:refs/heads/fix/q; "
+    "export GIT_DIR=.git/worktrees/ywt; done",
+    "p() { git push origin HEAD:refs/heads/fix/q; }; "
+    "export GIT_WORK_TREE=. GIT_DIR=.git/worktrees/ywt; p",
+])
+def test_goo897_git_dir_change_with_a_late_push_denied(order_git, cmd):
+    """Review round 3 (H6): GIT_DIR names ../ywt's git dir (factory/j's
+    commit) after a push the function, trap or loop runs later. The order
+    rule denies it; since round 4 the .git path in an assignment (a write
+    the guard does not read) denies it first."""
+    repo, _, _ = order_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git reset -q --hard fix/y; echo $(git push -f origin fix/z)",
+    "git tag -f v2 {Y}; echo $(git push origin v2)",
+    "git reset -q --hard fix/y; bash <<EOF\ngit push -f origin fix/z\nEOF",
+    "bash -c 'git reset -q --hard fix/y; echo $(git push -f origin fix/z)'",
+])
+def test_goo897_push_read_before_the_call_denied(order_git, cmd):
+    """Review round 2: a push in a substitution or heredoc body is read before
+    the rest of the call, so it is denied in a call that moves refs."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q -b fix/a && git commit -q --allow-empty -m x && git push -u origin fix/a",
+    "git checkout -q main && git tag v9 && git push origin v9",
+    "git pull --rebase && git push",
+    "git rebase origin/main && git push -f origin HEAD",
+    "git stash && git pull && git stash pop && git push",
+    "git merge origin/main && git push",
+    "cd sub && git push",
+    "git push origin fix/z && gh pr create --title t --body b",
+    "if git push origin fix/z; then :; else git pull --rebase && git push; fi",
+    "for f in *.py; do black \"$f\"; done",
+    "trap 'rm -rf \"$T\"' EXIT; T=$(mktemp -d); git -C \"$T\" init -q",
+    "until git push origin fix/z; do sleep 2; done",
+    "npm run build & wait; git push origin fix/z",
+    "git checkout -q -b fix/a && git push -u origin fix/a 2>&1 | tail -3",
+    "git checkout -q main && git switch -q -c fix/a && git commit -q --allow-empty -m x "
+    "&& git push -u origin fix/a",
+    "git push origin HEAD:refs/heads/fix/q && git checkout -q main",
+    "git checkout -q -b fix/a && echo \"$(git status --short)\" && git push -u origin fix/a",
+    "if ! git diff --quiet; then git commit -qam x; fi; "
+    "git checkout -q -b fix/a && git push -u origin fix/a",
+    "git checkout -q -b fix/a && git commit -q --allow-empty -m x && "
+    "git push -u origin fix/a 2>&1 | sort",
+    "git checkout -q -b fix/a && git push -u origin fix/a &>/dev/null",
+    "git checkout -q -b fix/a && git push -u origin fix/a >/dev/null 2>&1",
+    "git checkout -q -b fix/a && git push -u origin fix/a &>>/tmp/x.log </dev/null",
+    "cat .git/HEAD; git checkout -q -b fix/a && git push -u origin fix/a",
+    "for i in 1 2; do git push origin fix/z:refs/heads/fix/q; done",
+    "while ! git push origin fix/z:refs/heads/fix/q; do sleep 1; done",
+    "for r in a b; do git commit -q --allow-empty -m $r; "
+    "git push origin HEAD:refs/heads/fix/q; done",
+    "git push origin fix/z:refs/heads/fix/q & wait",
+    "f() { echo \"$1\"; }; f hi; git push origin fix/z:refs/heads/fix/q",
+    "trap 'git push origin fix/z:refs/heads/fix/q' EXIT; echo hi",
+])
+def test_goo897_order_certain_allowed(order_git_origin, cmd):
+    """Review round 3: a straight line of commands (if, && and ||, and a pipe
+    into a filter such as tail included), and a loop, function, trap or &
+    job in a call that changes no ref, HEAD, remote or folder."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "for i in 1 2 3; do git push origin fix/z && break; git pull -q --rebase origin fix/z; done",
+    "log() { echo \"$*\"; }; log start; git checkout -q -b fix/a; "
+    "git commit -q --allow-empty -m x; git push -u origin fix/a",
+    "die() { echo \"$*\" >&2; exit 1; }; cd sub || die nosub; git push origin fix/z",
+    "sleep 1 & git checkout -q -b fix/a && git push -u origin fix/a; wait",
+    "(cd sub && npm test) & wait; git push origin fix/z",
+    "trap 'rm -f /tmp/x.lock' EXIT; git checkout -q -b fix/a; "
+    "git commit -q --allow-empty -m x; git push -u origin fix/a",
+    "for f in a b; do echo $f; done; git checkout -q -b fix/a; git push -u origin fix/a",
+    "f() { echo hi; }; git checkout -q -b fix/a; git push -u origin fix/a",
+    "(cd ../ywt && git status) && git push origin fix/z",
+    "git checkout -q -b fix/a && bash -c 'for i in 1 2; do echo $i; done' "
+    "&& git push -u origin fix/a",
+    "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF\ncd ../ywt && ls",
+    "cd ../ywt && cd ../repo && bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF",
+])
+def test_goo897_order_not_certain_accepted_denials(order_git_origin, cmd):
+    """Review round 3: false denials the order rule accepts. Each is safe, but
+    it has a loop, function, trap, & job or subshell in a call that also
+    pushes and changes a ref, HEAD or folder; run the push in its own call.
+    Round 4: a push in a heredoc body (read before the rest of the call) in
+    a call that changes folder too."""
+    repo, _, _ = order_git_origin
+    assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+# -------- GOO-897 review round 4: operators before a redirection, quoted pushes, .git writes -
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "sh -c 'sleep 1; git push -f origin fix/z' &</dev/null git reset -q --hard {Y}; sleep 2",
+    "sh -c 'sleep 1; git push -f origin fix/z' &</dev/null; git reset -q --hard {Y}; sleep 2",
+    "sh -c 'sleep 1; git push -f origin fix/z' |</dev/null git reset -q --hard {Y}",
+    "true;</dev/null function p { git push origin HEAD:refs/heads/fix/q }; cd ../ywt; p",
+    "true;</dev/null function p { git push -f origin fix/z }; git reset -q --hard {Y}; p",
+    "p() { git push origin; }; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push "
+    "GIT_CONFIG_VALUE_0=refs/heads/fix/y:refs/heads/fix/q; p",
+])
+def test_goo897_operator_before_a_redirection_denied(order_git, cmd):
+    """Review round 4 (B1): a token such as `&<`, `|<` or `;<` was read as one
+    redirection, which hid the & job, the pipe or the command break (and,
+    in segments, the git reset after it). GIT_CONFIG_* is a change of what
+    a later push sends, as GIT_DIR is."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "</dev/null for i in 1 2; do git push -f origin fix/z; git reset -q --hard {Y}; done",
+    "</dev/null { git push -f origin fix/z; git reset -q --hard {Y}; }",
+    "</dev/null p() { git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+])
+def test_goo897_reserved_word_after_a_redirection_stays_denied(order_git, cmd):
+    """Review round 4: zsh runs a loop, group or function after leading
+    redirections; the reserved word is still the command's first word."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "X='$(git push -qf origin HEAD:refs/heads/fix/q)'; cd ../ywt; eval \"echo $X\"",
+    "X='`git push -qf origin HEAD:refs/heads/fix/q`'; cd ../ywt; eval \"echo $X\"",
+    "X='$(git push -qf origin HEAD:refs/heads/fix/q)'; cd ../ywt; eval \": $X\"",
+    "PS4='$(git push -qf origin HEAD:refs/heads/fix/q)'; cd ../ywt; set -x; :",
+    "X='$(git push -qf origin HEAD:refs/heads/fix/q)'; export GIT_DIR=.git/worktrees/ywt; "
+    "eval \"echo $X\"",
+])
+def test_goo897_quoted_push_with_a_folder_change_denied(order_git, cmd):
+    """Review round 4 (B2): a substitution in single quotes is read before the
+    rest of the call but runs later (eval, PS4), after a cd to ../ywt
+    (factory/j's commit) or a GIT_DIR change."""
+    repo, _, _ = order_git
+    assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "echo {Y} > .git/refs/heads/fix/z; git push -f origin fix/z",
+    "echo {Y} | tee .git/refs/heads/fix/z; git push -f origin fix/z",
+    "cp .git/refs/heads/fix/y .git/refs/heads/fix/z; git push -f origin fix/z",
+    "echo 'ref: refs/heads/fix/y' > .git/HEAD; git push origin HEAD:refs/heads/fix/q",
+    "for i in 1 2; do git push -f origin fix/z; echo {Y} > .git/refs/heads/fix/z; done",
+    "sh -c 'echo {Y}; sleep 1; git push -f origin fix/z >&2' | tee .git/refs/heads/fix/z",
+    "cd .git && echo {Y} > refs/heads/fix/z && cd .. && git push -f origin fix/z",
+    "R=.git/refs/heads; echo {Y} > $R/fix/z; git push -f origin fix/z",
+    "echo {Y} > \"$(git rev-parse --git-dir)/refs/heads/fix/z\"; git push -f origin fix/z",
+    "python3 -c \"open('.git/refs/heads/fix/z','w').write('{Y}')\"; git push -f origin fix/z",
+    "dd of=.git/refs/heads/fix/z <<< {Y}; git push -f origin fix/z",
+    "echo {Y} | sort -o .git/refs/heads/fix/z; git push -f origin fix/z",
+    "sed -i s/x/{Y}/ .git/refs/heads/fix/z; git push -f origin fix/z",
+])
+def test_goo897_write_in_a_git_dir_denied(order_git, cmd):
+    """Review round 4 (B3): a write into the git dir (a ref, HEAD) moves a
+    branch as git update-ref does, so a push in the same call is denied in
+    a repository with unmerged factory commits (fix/y holds factory/j's)."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo897_write_in_a_git_dir_without_factory_commits_allowed(tmp_path, monkeypatch):
+    """Review round 4: with no factory commit to leak, a ref write and a push
+    in one call stay allowed, as git update-ref does."""
+    monkeypatch.setattr(G, "FACTORY", tmp_path / "factory")
+    repo = tmp_path / "repo"
+    run = git_repo(repo)
+    run("checkout", "-q", "-b", "fix/b")
+    tip = run("rev-parse", "HEAD")
+    cmd = f"echo {tip} > .git/refs/heads/fix/c; git push origin fix/c"
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
