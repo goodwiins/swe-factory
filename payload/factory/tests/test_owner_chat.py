@@ -246,7 +246,7 @@ class ChatLinear(FakeLinear):
         self._check()
         return list(self.tags.get(linear, []))
 
-    def post_comment(self, linear, body, cid=None):
+    def post_comment(self, linear, body, cid=None, marker=None):
         self._check()
         self.cids.append(cid)
         if self.fail_post:
@@ -1436,11 +1436,11 @@ def test_answers_holds_a_lock_so_two_runs_post_once(chat, monkeypatch, capsys):
     real_post = s.post_comment
     order = []
 
-    def slow_post(linear, body, cid=None):
+    def slow_post(linear, body, cid=None, marker=None):
         order.append("post")
         inside.set()
         release.wait(10)
-        return real_post(linear, body, cid)
+        return real_post(linear, body, cid, marker)
     s.post_comment = slow_post
     results = []
 
@@ -1990,9 +1990,10 @@ def test_a_rerun_finds_the_post_when_linear_moved_its_trailer(chat, monkeypatch,
     s = _crash_after_the_post(chat, monkeypatch, capsys)
     note = s.notes["GOO-1"][0]
     note["body"] = rewrite(note["body"])
-    # GOO-889: a line after the trailer no longer hides it from chat_ref;
-    # escaped parentheses still do, and the marker search finds the post.
-    assert (F.chat_ref(note["body"]) is None) == ("\\(from chat" in note["body"])
+    # GOO-889: a line after the trailer no longer hides it from chat_ref.
+    # GOO-898: nor do escaped parentheses: the answer stays chat-tier.
+    assert F.chat_ref(note["body"]) == F.chat_records(JOB)[0]["key"][:12]
+    assert F.chat_tier(note["body"])
     _reruns_post_nothing_new(s, capsys)
 
 
@@ -2046,6 +2047,28 @@ def test_a_sensitive_reopen_refuses_a_chat_only_note(chat, monkeypatch, capsys, 
     note.write_text("## The owner answered\n### My decision\nShip it, I checked S1 myself.\n")
     code = call(F.cmd_reopen, JOB, ["--to", "approve", "--note", str(note)])
     assert "holds only answers given in chat" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("trailer", [
+    "\\(from chat, mini, 2026-11-24T11:00:00Z, ref 0123456789ab\\)",
+    "\\\\\\(from chat, mac\\_mini \\*2\\*, 2026-11-24T11:00:00Z, q=aaaaaaaaaaaa, ref 0123456789ab\\\\\\)",
+])
+def test_a_chat_answer_linear_stored_escaped_stays_chat_only(chat, monkeypatch, capsys, trailer):
+    """GOO-898: Linear stored the chat trailer with Markdown escapes
+    (`\\(from chat, ...\\)`). It did not read as a trailer, so the chat answer
+    counted as the owner's written Linear answer and decided a SENSITIVE
+    reopen."""
+    s = chat["store"]
+    s.docs[JOB]["kind"] = "SENSITIVE"
+    s.notes["GOO-1"] = [{"body": "Owner: ship it\n\n" + trailer, "createdAt": LATER, "user": LINEAR_ME}]
+    code, out = answers(capsys)
+    assert code == 0 and [a["source"] for a in out["answers"]] == ["Linear GOO-1 (from chat)"], out
+    note = chat["jobs"] / JOB / "answers.md"
+    assert F.chat_only(note.read_text())
+    monkeypatch.setattr(F, "is_owner", lambda: True)
+    code = call(F.cmd_reopen, JOB, ["--to", "approve", "--note", str(note)])
+    err = capsys.readouterr().err
+    assert code == 1 and "holds only answers given in chat" in err, err
 
 
 def test_doctor_reads_the_transcript_shape(chat):
@@ -4009,13 +4032,20 @@ class GqlLinear(F.LinearStore):
         super().__init__()
         self.comments_by_id, self.creates, self.takes_id = {}, [], takes_id
 
+    @staticmethod
+    def comment(cid, linear, body, user="user-me"):
+        # GOO-898: what the lookup after a refused create reads.
+        return {"id": cid, "body": body, "issue": {"id": "uuid-" + linear},
+                "user": {"id": user}, "botActor": None}
+
     def gql(self, query, variables=None):
         v = variables or {}
+        if query.startswith("query{viewer{id}}"):
+            return {"viewer": {"id": "user-me"}}
         if query.startswith("query($i:String!){issue(id:$i){id}}"):
             return {"issue": {"id": "uuid-" + v["i"]}}
         if query.startswith("query($c:String!){comment(id:$c)"):
-            c = self.comments_by_id.get(v["c"])
-            return {"comment": {"id": v["c"]} if c else None}
+            return {"comment": self.comments_by_id.get(v["c"])}
         inp = v["in"]
         self.creates.append(dict(inp))
         if "id" in inp and not self.takes_id:
@@ -4023,7 +4053,7 @@ class GqlLinear(F.LinearStore):
         cid = inp.get("id") or f"gen-{len(self.creates)}"
         if cid in self.comments_by_id:
             raise F.StoreError("Linear HTTP 400: entity already exists")
-        self.comments_by_id[cid] = inp["body"]
+        self.comments_by_id[cid] = {**self.comment(cid, "x", inp["body"]), "issue": {"id": inp["issueId"]}}
         return {"commentCreate": {"success": True, "comment": {"id": cid}}}
 
 
@@ -4053,17 +4083,109 @@ def test_a_linear_without_caller_ids_gets_the_plain_create():
     assert got.startswith("gen-") and [("id" in c) for c in st.creates] == [True, False]
 
 
+def _chat_body(key):
+    return f"Owner: yes\n\n(from chat, mini, 2026-12-08T10:00:00Z, {F.chat_marker(key)})"
+
+
+@pytest.mark.parametrize("taken", [
+    {"issue": {"id": "uuid-GOO-2"}},                    # on another issue
+    {"user": {"id": "user-someone-else"}},              # by another workspace member
+    {"user": None, "botActor": {"id": "bot-1"}},        # by an integration
+    {"body": _chat_body("cd" * 32)},                    # another record's marker
+    {"body": "Owner: yes"},                             # no marker at all
+])
+def test_a_taken_id_counts_as_the_post_only_when_it_is_the_post(taken):
+    """GOO-898: after Linear refused the create because the id was taken,
+    the comment under that id was taken as the first post without a look at
+    it. It must be on this issue, by the key's own user, with the record's
+    marker; anything else fails the post (exit 4 in `F answers`), so the
+    answer is not recorded as posted."""
+    st, key = GqlLinear(), "ab" * 32
+    cid, marker, body = F.comment_uuid(key), F.chat_marker(key), _chat_body(key)
+    st.comments_by_id[cid] = {**GqlLinear.comment(cid, "GOO-1", body), **taken}
+    with pytest.raises(F.StoreError, match="not this post") as e:
+        st.post_comment("GOO-1", body, cid, marker=marker)
+    assert cid in str(e.value) and "GOO-1" in str(e.value)
+    # The first post itself, even with the body Linear rewrote, counts.
+    st.comments_by_id[cid] = GqlLinear.comment(cid, "GOO-1", "edited\n" + body.replace("(", "\\("))
+    assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
+    # With no marker, only the same body counts.
+    with pytest.raises(F.StoreError, match="not this post"):
+        st.post_comment("GOO-1", "Owner: no", cid)
+
+
+def test_answers_posts_with_the_records_marker(chat, monkeypatch, capsys):
+    """GOO-898: chat_post hands the record's marker to post_comment, which
+    checks a comment found under the record's id against it."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    seen, real = [], s.post_comment
+
+    def spy(linear, body, cid=None, marker=None):
+        seen.append(marker)
+        return real(linear, body, cid, marker)
+    s.post_comment = spy
+    code, out = answers(capsys)
+    assert code == 0 and seen == [F.chat_marker(F.chat_records(JOB)[0]["key"])], out
+    assert F.chat_marked(s.posted[0][1], seen[0])
+
+
+def test_a_long_answer_refused_for_its_id_field_gets_the_plain_create(monkeypatch):
+    """GOO-898: Linear's 400 repeats the input (the whole answer) before
+    `Field "id" is not defined`. gql cut the body to 300 characters, so with
+    a long answer the reason was lost and the plain create never ran."""
+    import io
+    import urllib.error
+    import urllib.request
+    answer = "Owner: " + "a long answer. " * 100
+    sent = []
+
+    def urlopen(req, timeout=None):
+        q = json.loads(req.data)
+        sent.append(q["variables"].get("in"))
+        if q["query"].startswith("query($i:String!){issue(id:$i){id}}"):
+            return io.BytesIO(json.dumps({"data": {"issue": {"id": "uuid-GOO-1"}}}).encode())
+        if q["query"].startswith("query($c:String!){comment(id:$c)"):
+            return io.BytesIO(json.dumps({"data": {"comment": None}}).encode())
+        inp = q["variables"]["in"]
+        if "id" in inp:
+            msg = (f'Variable "$in" got invalid value {json.dumps(inp)}; Field "id" is not defined '
+                   'by type "CommentCreateInput".')
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {},
+                                         io.BytesIO(json.dumps({"errors": [{"message": msg}]}).encode()))
+        return io.BytesIO(json.dumps({"data": {"commentCreate": {"success": True,
+                                                                 "comment": {"id": "gen-1"}}}}).encode())
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    st = F.LinearStore()
+    st._key = "test-key"
+    got = st.post_comment("GOO-1", answer, F.comment_uuid("01" * 32))
+    assert got == "gen-1" and [("id" in i) for i in sent[1:]] == [True, False]
+    # The message stays cut for display.
+    with pytest.raises(F.StoreError) as e:
+        st.gql("mutation($in:CommentCreateInput!){commentCreate(input:$in){success}}",
+               {"in": {"issueId": "x", "body": answer, "id": "y"}})
+    assert len(str(e.value)) < 400 and 'Field \\"id\\" is not defined' in e.value.detail
+
+
 @pytest.mark.parametrize("body", [
     "Owner: yes\n\n(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab)",
     "Owner: yes\n\n(from chat, mini (2), lab, 2026-12-08T10:00:00Z, q=aaaaaaaaaaaa, ref 0123456789ab)",
     "Owner: yes\n\n(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab)\n\nedited below",
+    # GOO-898: Markdown escapes Linear may add on save.
+    "Owner: yes\n\n\\(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab\\)",
+    "Owner: yes\n\n\\(from chat, mac\\_mini \\[lab\\], 2026-12-08T10:00:00Z, q=aaaaaaaaaaaa, "
+    "ref 0123456789ab\\)  ",
+    "Owner: yes\n\n\\\\\\(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab\\\\\\)\n\nedited below",
 ])
 def test_chat_tier_reads_a_moved_trailer_and_any_host(body):
     """GOO-889: the trailer is found when Linear moved it off the last line,
-    and when the host name holds `,`, `(` or `)`."""
+    and when the host name holds `,`, `(` or `)`. GOO-898: and when Linear
+    escaped its punctuation."""
     assert F.chat_tier(body) and F.chat_ref(body) == "0123456789ab"
 
 
 def test_a_plain_answer_is_not_chat_tier():
     assert not F.chat_tier("Owner: yes, ship it")
     assert not F.chat_tier("Owner: yes\n(from chat, mini, yesterday)")
+    assert not F.chat_tier("Owner: yes\n\\(from chat, mini, yesterday\\)")

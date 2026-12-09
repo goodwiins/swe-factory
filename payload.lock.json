@@ -1,5 +1,5 @@
 {
-  "version": "0.2.62",
+  "version": "0.2.63",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -154,13 +154,13 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "3924a5a6d335698aaf5ecedfd2e8fbb58ef92990b7140f10930f6e7c30f0d434",
+      "sha256": "21a5461dee32926708b9615dd74c7f9c9c65805568be9209ca915ec46e5e5a67",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "363cd0645231f0c080452407372bb236d968d362d15f768e2523a0f190663cc4",
+      "sha256": "d2235f46cec3226455ab14fe79ff6116528ca146b259865ee0bf858f16622454",
       "mode": 420
     },
     {
@@ -214,7 +214,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "7827f72a2144ad8dae2037a431dbdc8465ec4b28b4529565238aa50075c98588",
+      "sha256": "4427daa090877c9ed78e8df1ca0dcb6c0627d03c9fdc62a8c25e79d753331a66",
       "mode": 420
     },
     {
@@ -1072,7 +1072,7 @@
     {
       "src": "payload/factory/tests/ro_driver.py",
       "dst": ".claude/factory/tests/ro_driver.py",
-      "sha256": "26e24889db274658997b2f821e338453794f9c82005a77eeec3ebd52b34acb65",
+      "sha256": "8d68fcabc7a500d70ba4d2b86918670c18b51e1b607a5bbb61ab227bc49ae835",
       "mode": 420
     },
     {
@@ -1156,13 +1156,13 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "b3f332e4e47a126c31e4c1dbd5c3b1d12a4159a13af448e340aff8c5d9018e91",
+      "sha256": "10b4497e76196deb0d44730443e1117aa19c741f7ac8cf0dac2e3540df6ab5e8",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "9c9813bf618699a6471e1e5bee44fd636e2e60648170c99e62fe1943bd534e66",
+      "sha256": "a8108a4d741ef9cfc24471f45aff177e8de469555f34a60fb4e5d076a35f1c92",
       "mode": 420
     },
     {

@@ -382,9 +382,11 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
             raise ValueError("the workflow did not confirm success for every required Linux job")
         job = next(row for row in matching if row["name"] == CIRCLECI_JOB)
         slug, number = job["project_slug"], job["job_number"]
+        # GOO-898: an OAuth project's slug may name the owner's other login
+        # (the account was renamed): owner/name as same_gh_repo reads it.
+        gh_slug = re.fullmatch(r"(?:gh|github)/([^/]+/[^/]+)", slug, re.I)
         if not (type(number) is int and number > 0 and (
-                slug.lower() == f"gh/{CTX.GH_REPO.lower()}" or
-                slug.lower() == f"github/{CTX.GH_REPO.lower()}" or
+                (gh_slug and same_gh_repo(gh_slug[1])) or
                 re.fullmatch(r"circleci/[a-f0-9-]{36}/[a-f0-9-]{36}", slug))):
             raise ValueError("the CircleCI job did not identify its project")
         artifacts = circle(f"{api}/project/{slug}/{number}/artifacts")
@@ -394,7 +396,7 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         artifact = circle(urls[0])
         artifact_base = artifact.get("base_sha")
         if (type(artifact.get("schema")) is not int or artifact["schema"] != 1
-                or artifact.get("repository", "").lower() != CTX.GH_REPO.lower()
+                or not same_gh_repo(artifact.get("repository"))   # GOO-898: either login
                 or artifact.get("workflow_id") != workflow or artifact.get("head_sha") != head_sha
                 or artifact.get("base_ref") != CTX.BASE_BRANCH or artifact.get("branch") != src["ref"]
                 or str(artifact.get("job_number")) != str(number)

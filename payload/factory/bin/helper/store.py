@@ -447,7 +447,12 @@ class LinearStore:
             with urllib.request.urlopen(req, timeout=20) as r:
                 out = json.loads(r.read())
         except urllib.error.HTTPError as e:
-            raise StoreError(f"Linear HTTP {e.code}: {e.read()[:300].decode(errors='replace')}") from None
+            # GOO-898: the message is cut for display; `detail` keeps the whole
+            # body (Linear repeats the input before the reason it refused it).
+            raw = e.read()
+            err = StoreError(f"Linear HTTP {e.code}: {raw[:300].decode(errors='replace')}")
+            err.detail = raw.decode(errors="replace")
+            raise err from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise StoreError(f"Linear unreachable: {getattr(e, 'reason', e)}") from None
         except (ValueError, http.client.HTTPException) as e:
@@ -456,7 +461,10 @@ class LinearStore:
         if not isinstance(out, dict) or not isinstance(out.get("data"), dict) and not out.get("errors"):
             raise StoreError("Linear sent a response without data")
         if out.get("errors"):
-            raise StoreError("Linear: " + "; ".join(str(x.get("message")) for x in out["errors"])[:300])
+            text = "; ".join(str(x.get("message")) for x in out["errors"])
+            err = StoreError("Linear: " + text[:300])
+            err.detail = text
+            raise err
         return out["data"]
 
     @staticmethod
@@ -592,14 +600,19 @@ class LinearStore:
                     out[n["identifier"].upper()] = {"id": p.get("id"), "name": p.get("name")}
         return out
 
-    def post_comment(self, linear: str, body: str, cid: str | None = None) -> str:
+    def post_comment(self, linear: str, body: str, cid: str | None = None,
+                     marker: str | None = None) -> str:
         """A comment on the issue (owner answers from chat, cmd_answers).
         Returns the comment id. GOO-889: with `cid` (a UUID v4 the caller
         derives from what it posts) Linear creates the comment under that
         id, so a rerun that does not yet see the first post (Linear's read
         lag) cannot post it twice: the second create fails, and a comment
         found under `cid` is the first post. A Linear that does not take a
-        caller's id (the field refused by name) gets the plain create."""
+        caller's id (the field refused by name) gets the plain create.
+        GOO-898: the comment found under `cid` counts as the first post only
+        when it is on this issue, by the key's own user, and carries `marker`
+        (chat_marked; with no marker: the same body). Any other comment there
+        fails the post (StoreError), so nothing is recorded as posted."""
         iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": linear}).get("issue")
         if not iss:
             raise StoreError(f"Linear issue {linear} not found")
@@ -610,16 +623,30 @@ class LinearStore:
         except StoreError as e:
             if not cid:
                 raise
-            if re.search(r'[Ff]ield \\?"id\\?" is not defined|[Uu]nknown (?:field|argument)\W{0,4}id\b', str(e)):
+            # GOO-898: matched on Linear's whole answer, not the display cut:
+            # a 400 repeats the input (the answer) before the reason.
+            if re.search(r'[Ff]ield \\?"id\\?" is not defined|[Uu]nknown (?:field|argument)\W{0,4}id\b',
+                         getattr(e, "detail", None) or str(e)):
                 r = self.gql(q, {"in": inp})
             else:
                 try:
-                    got = self.gql("query($c:String!){comment(id:$c){id}}", {"c": cid}).get("comment")
+                    got = self.gql("query($c:String!){comment(id:$c){id body issue{id} user{id} "
+                                   "botActor{id}}}", {"c": cid}).get("comment")
                 except StoreError:
                     got = None
-                if got and got.get("id") == cid:
-                    return cid
-                raise
+                if not got or got.get("id") != cid:
+                    raise
+                text = got.get("body") or ""
+                if ((got.get("issue") or {}).get("id") != iss["id"]
+                        or (got.get("user") or {}).get("id") != self.viewer_id()
+                        or got.get("botActor") is not None
+                        or not (chat_marked(text, marker) if marker else text.strip() == body.strip())):
+                    raise StoreError(
+                        f"Linear refused the comment on {linear}: its id {cid} is taken by a comment "
+                        "that is not this post (another issue, another author, or no "
+                        f"{marker or 'matching body'}); not recorded as posted, check that "
+                        "comment on Linear") from None
+                return cid
         res = r.get("commentCreate") or {}
         if not res.get("success"):
             raise StoreError(f"Linear did not create the comment on {linear}")

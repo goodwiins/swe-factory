@@ -57,6 +57,10 @@ CHAT_RECORD_WINDOW = 60.0
 # gives it); the stamp after it ends the match.
 CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z(?:, q=[0-9a-f]{12})?"
                           r"(?:, ref ([0-9a-f]{12}))?\)$")
+# GOO-898: Markdown backslash escapes Linear may add on save (`\(`, `\)`,
+# `\_`, `\*`, `\[`, ...): any run of backslashes before ASCII punctuation.
+# Removed only to read the trailer, which only ever makes an answer chat-tier.
+MD_ESCAPE = re.compile(r"\\+(?=[!-/:-@\[-`{-~])")
 
 
 def owner_chat_dir() -> Path:
@@ -1160,9 +1164,11 @@ def cmd_waiting() -> None:
 def chat_trailer(body: str):
     """GOO-889: the chat trailer `answers` posted, on the body's last line
     or, when Linear moved it on save, on any line from the end up; None
-    when there is none."""
+    when there is none. GOO-898: read with Linear's Markdown escapes
+    removed, so `\\(from chat, ...\\)` is a trailer too. Safe in one direction
+    only: a trailer makes an answer chat-tier (weaker), never stronger."""
     for line in reversed(body.strip().splitlines()):
-        m = CHAT_TRAILER.match(line.strip())
+        m = CHAT_TRAILER.match(MD_ESCAPE.sub("", line).strip())
         if m:
             return m
     return None
@@ -1249,7 +1255,7 @@ def chat_post(d: dict, chat: dict) -> dict:
         chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
                                "label": "posting", "posting_at": stamp()})
         try:
-            cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]))
+            cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]), marker=marker)
         except StoreError as e:
             store_fail(e)
         try:
