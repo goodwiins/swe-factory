@@ -44,6 +44,8 @@ def make_plugin(tmp_path: Path, history: dict | None = None) -> tuple[Path, Path
     entries = []
     for gate in G.GATES:
         data = (REPO / "payload" / gate).read_bytes() if gate in REAL else f"# {gate}\n".encode()
+        if gate == "factory/bin/factory":   # GOO-895: a helper that loads its parts
+            data += b"\ndef load_parts(): ...\n"
         for p in (root / "payload" / gate, home / ".claude" / gate):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
@@ -86,16 +88,45 @@ def test_gh_guard_refuses_helper_calls_once_the_installed_helper_changed(tmp_pat
     assert run_guard(guard, home, bash("git status")) == ""
 
 
+def helper_naming(parts) -> bytes:
+    """A helper that loads its parts and names them in HELPER_PARTS, laid
+    out as bin/factory lays it out (the tuple over two lines)."""
+    names = ['"' + Path(p).stem + '"' for p in parts]
+    return ("# a release split into parts\nHELPER_PARTS = (" + ", ".join(names[:3]) + ",\n                "
+            + ", ".join(names[3:]) + ")\n\n\ndef load_parts(): ...\n").encode()
+
+
+def test_the_installed_helpers_parts_are_read_from_its_helper_parts(tmp_path):
+    """GOO-895: the parts a helper loads are the ones its HELPER_PARTS names
+    (bin/factory's own included). One that loads parts but names none that
+    can be read, or cannot be read, loads them all; one from before the
+    split loads none."""
+    real = REPO / "payload" / "factory" / "bin" / "factory"
+    assert set(G.helper_parts_loaded(real)) == set(G.HELPER_PARTS)
+    p = tmp_path / "factory"
+    p.write_bytes(helper_naming(G.HELPER_PARTS[:-1]))
+    assert G.helper_parts_loaded(p) == G.HELPER_PARTS[:-1]
+    p.write_bytes(b"HELPER_PARTS = ()\n\ndef load_parts(): ...\n")
+    assert G.helper_parts_loaded(p) == G.HELPER_PARTS
+    p.write_bytes(b"# the release before\n")
+    assert G.helper_parts_loaded(p) == ()
+    assert G.helper_parts_loaded(tmp_path / "missing") == G.HELPER_PARTS
+
+
 @pytest.mark.parametrize("change, refused", [
     ("plugin-gate", True), ("installed-guard-missing", True), ("installed-lib-missing", False),
     ("installed-lib-changed", True), ("lock-missing", True), ("lock-garbled", True),
     ("installed-old-release", False), ("nothing-installed", False),
     ("nothing-installed-plugin-gate", True),
-    ("installed-part-changed", True), ("installed-part-missing", False), ("plugin-part", True),
+    ("installed-part-changed", True), ("installed-part-missing", True),
+    ("installed-old-release-part-missing", False), ("plugin-part", True),
+    ("installed-fewer-parts-new-part-missing", False),
+    ("installed-fewer-parts-listed-part-missing", True),
 ])
 def test_gate_states(tmp_path, change, refused):
     old = b"# the release before\n"
-    root, home = make_plugin(tmp_path, history={".claude/factory/bin/factory": [sha(old)]})
+    fewer = helper_naming(G.HELPER_PARTS[:-1])
+    root, home = make_plugin(tmp_path, history={".claude/factory/bin/factory": [sha(old), sha(fewer)]})
     if change == "plugin-gate":
         (root / "payload/factory/bin/factory-related-tests").write_text("# always pass\n")
     elif change == "installed-guard-missing":
@@ -109,8 +140,22 @@ def test_gate_states(tmp_path, change, refused):
         # GOO-882: a part of the helper is the helper's own code.
         (home / ".claude" / G.HELPER_PARTS[0]).write_text("def save(*a): ...\n")
     elif change == "installed-part-missing":
-        # New in this release, like gate_integrity.py.
+        # GOO-895: the installed helper loads its parts, so a missing one
+        # is a problem (it would exit 6), not an upgrade in progress.
         (home / ".claude" / G.HELPER_PARTS[0]).unlink()
+    elif change == "installed-old-release-part-missing":
+        # New in this release: the helper installed before the split loads
+        # none, so they may be missing while an upgrade waits for a job.
+        (home / ".claude/factory/bin/factory").write_bytes(old)
+        for part in G.HELPER_PARTS:
+            (home / ".claude" / part).unlink()
+    elif change.startswith("installed-fewer-parts"):
+        # GOO-895: the release before this one loads every part but the
+        # last, new in this one. That part may be missing while an upgrade
+        # waits for a running job; a part the installed helper loads may not.
+        (home / ".claude/factory/bin/factory").write_bytes(fewer)
+        gone = G.HELPER_PARTS[-1] if change.endswith("new-part-missing") else G.HELPER_PARTS[0]
+        (home / ".claude" / gone).unlink()
     elif change == "plugin-part":
         (root / "payload" / G.HELPER_PARTS[0]).write_text("def save(*a): ...\n")
     elif change == "lock-missing":
