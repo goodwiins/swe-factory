@@ -4204,6 +4204,17 @@ def test_a_plain_answer_is_not_chat_tier():
     assert not F.chat_tier("Owner: yes\n\\(from chat, mini, yesterday\\)")
 
 
+@pytest.mark.parametrize("body", [
+    "Owner: no, overruling this:\n\n> Owner: yes\n>\n> (from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab)",
+    "Owner: no, overruling\n> \\(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab\\)\nthat one",
+    "Owner: no. The chat answer (from chat, mini, 2026-12-08T10:00:00Z) was wrong.",
+])
+def test_a_written_answer_that_quotes_a_chat_trailer_stays_written(body):
+    """Review of #73: the whole-body search finds a trailer only where a line
+    starts with it, so the owner can quote a chat answer to overrule it."""
+    assert not F.chat_tier(body)
+
+
 @pytest.mark.parametrize(("name", "want"), [
     ("mini", "mini"), ("mbp_lab.local", "mbp_lab.local"), ("mini\nx", "mini-x"),
     ("mac (2), lab", "mac--2---lab"), ("\\", "mac"), ("", "mac"), ("x" * 60, "x" * 40),

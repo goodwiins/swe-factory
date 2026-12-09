@@ -59,7 +59,9 @@ CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]
                           r"(?:, ref ([0-9a-f]{12}))?\)$")
 # GOO-898: the same trailer anywhere in the body, its host part across lines
 # (helpers before GOO-898 wrote host() as it was, line breaks included).
-CHAT_TRAILER_ANY = re.compile(CHAT_TRAILER.pattern[1:-1], re.S)
+# Review of #73: only where a line starts with it, so a written answer that
+# quotes a chat answer (`> (from chat, ...)`, or inline) stays written.
+CHAT_TRAILER_ANY = re.compile(r"^[ \t]*" + CHAT_TRAILER.pattern[1:-1], re.S | re.M)
 # GOO-898: Markdown backslash escapes Linear may add on save (`\(`, `\)`,
 # `\_`, `\*`, `\[`, ...): any run of backslashes before ASCII punctuation.
 # Removed only to read the trailer, which only ever makes an answer chat-tier.
