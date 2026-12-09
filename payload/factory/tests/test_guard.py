@@ -1124,6 +1124,80 @@ def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):
     assert "could not check" in capsys.readouterr().err
 
 
+def test_hook_stdout_holds_only_the_verdict(g, monkeypatch, capfd):
+    """GOO-893: a check that writes to fd 1 in the child (a stray print, a
+    tool's output) never puts text ahead of the deny JSON."""
+    def noisy(*a, **k):
+        os.write(1, b"noise from a check\n")
+        print("more noise", flush=True)
+        return G.deny("a test write", G.GENERIC_HINT)
+    monkeypatch.setattr(G, "verdict", noisy)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    assert G.main() == 0
+    out = capfd.readouterr().out
+    d = json.loads(out)["hookSpecificOutput"]
+    assert d["permissionDecision"] == "deny" and "a test write" in d["permissionDecisionReason"]
+
+
+def test_hook_logs_why_the_checks_died(g, monkeypatch, capsys, tmp_path):
+    """GOO-893: a child that crashes (here a gate lib whose guard() lacks the
+    deadline argument, the version skew that denied every Bash call) is
+    still a deny with exit 2, and the log names the cause."""
+    monkeypatch.setattr(G, "LOG", tmp_path / "guard.log")
+
+    class OldGate:
+        @staticmethod
+        def guard(fn, name):
+            return fn()
+    monkeypatch.setattr(G, "load_gate", lambda: OldGate)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    assert G.main(gated=True) == 2
+    assert "could not check" in capsys.readouterr().err
+    text = (tmp_path / "guard.log").read_text()
+    assert "child: the checks ended with TypeError" in text and "hook_checks" in text, text
+
+
+def test_hook_stopped_kills_its_child(g, monkeypatch, capsys, tmp_path):
+    """GOO-893: a SIGTERM to the hook while its child runs kills the child's
+    group and denies with exit 2 at once, so no check outlives the hook
+    holding its stdout open."""
+    import threading
+    monkeypatch.setattr(G, "DEADLINE", 5.0)
+    pidf = tmp_path / "child.pid"
+
+    def held(*a, **k):
+        pidf.write_text(str(os.getpid()))
+        time.sleep(10)
+    monkeypatch.setattr(G, "verdict", held)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    before = signal.getsignal(signal.SIGTERM)
+    t = threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    start = time.monotonic()
+    t.start()
+    assert G.main() == 2
+    assert time.monotonic() - start < 2.0
+    assert "could not check" in capsys.readouterr().err
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pidf.read_text()), 0)
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_reap_is_bounded():
+    """GOO-893: a child that does not exit (as one stuck in uninterruptible
+    I/O after SIGKILL would) is given up after `until`, not waited for."""
+    pid = os.fork()
+    if pid == 0:
+        time.sleep(5)
+        os._exit(0)
+    try:
+        start = time.monotonic()
+        assert G.reap(pid, start + 0.2) is None
+        assert time.monotonic() - start < 0.6
+    finally:
+        os.kill(pid, signal.SIGKILL)
+    assert G.reap(pid, time.monotonic() + 2) is not None
+
+
 def slowed_gate(monkeypatch, reason):
     """The plugin's gate check (lib/gate_integrity.py) with bash_reason
     replaced, for main(gated=True), as the hook runs it."""
@@ -1200,7 +1274,8 @@ def test_time_left_counts_from_the_hook_start(monkeypatch):
     main() (or anywhere in it) reads what is left with time_left()."""
     monkeypatch.setattr(G, "START", time.monotonic() - 2.5)
     assert G.DEADLINE - 2.6 < G.time_left() < G.DEADLINE - 2.5
-    assert G.time_left(G.GRACE) - G.time_left() == pytest.approx(G.GRACE)
+    # Two clock reads: the difference is GRACE give or take the time between them.
+    assert G.time_left(G.GRACE) - G.time_left() == pytest.approx(G.GRACE, abs=1e-3)
     assert G.DEADLINE + G.GRACE <= 8.0  # 2 s of the hook's 10 for start and exit
 
 
