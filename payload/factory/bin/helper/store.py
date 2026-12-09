@@ -379,6 +379,17 @@ class StoreError(Exception):
     """Linear unreachable, key missing, or an API error. Never holds the key."""
 
 
+def comment_uuid(key: str) -> str:
+    """GOO-889: a UUID v4-shaped id derived from a record key (hex), the
+    same on every Mac and every rerun."""
+    import hashlib
+    h = bytearray(hashlib.sha256(("factory-comment:" + key).encode()).digest()[:16])
+    h[6] = (h[6] & 0x0F) | 0x40
+    h[8] = (h[8] & 0x3F) | 0x80
+    x = h.hex()
+    return f"{x[:8]}-{x[8:12]}-{x[12:16]}-{x[16:20]}-{x[20:]}"
+
+
 class LinearStore:
     def __init__(self) -> None:
         self._key: str | None = None
@@ -554,18 +565,39 @@ class LinearStore:
                     out[n["identifier"].upper()] = {"id": p.get("id"), "name": p.get("name")}
         return out
 
-    def post_comment(self, linear: str, body: str) -> str:
+    def post_comment(self, linear: str, body: str, cid: str | None = None) -> str:
         """A comment on the issue (owner answers from chat, cmd_answers).
-        Returns the comment id."""
+        Returns the comment id. GOO-889: with `cid` (a UUID v4 the caller
+        derives from what it posts) Linear creates the comment under that
+        id, so a rerun that does not yet see the first post (Linear's read
+        lag) cannot post it twice: the second create fails, and a comment
+        found under `cid` is the first post. A Linear that does not take a
+        caller's id (the field refused by name) gets the plain create."""
         iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": linear}).get("issue")
         if not iss:
             raise StoreError(f"Linear issue {linear} not found")
-        r = self.gql("mutation($in:CommentCreateInput!){commentCreate(input:$in)"
-                     "{success comment{id}}}", {"in": {"issueId": iss["id"], "body": body}})
+        q = "mutation($in:CommentCreateInput!){commentCreate(input:$in){success comment{id}}}"
+        inp = {"issueId": iss["id"], "body": body}
+        try:
+            r = self.gql(q, {"in": {**inp, "id": cid} if cid else inp})
+        except StoreError as e:
+            if not cid:
+                raise
+            if re.search(r'[Ff]ield \\?"id\\?" is not defined|[Uu]nknown (?:field|argument)\W{0,4}id\b', str(e)):
+                r = self.gql(q, {"in": inp})
+            else:
+                try:
+                    got = self.gql("query($c:String!){comment(id:$c){id}}", {"c": cid}).get("comment")
+                except StoreError:
+                    got = None
+                if got and got.get("id") == cid:
+                    return cid
+                raise
         res = r.get("commentCreate") or {}
         if not res.get("success"):
             raise StoreError(f"Linear did not create the comment on {linear}")
         return (res.get("comment") or {}).get("id") or ""
+
 
     def remove_label(self, linear: str, name: str) -> bool:
         """Remove the label `name` from the issue; False when it had none."""
