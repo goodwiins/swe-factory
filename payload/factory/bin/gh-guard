@@ -2125,7 +2125,7 @@ UPSTREAM = re.compile(r"(?i)@\{(?:u|upstream|push)\}")
 # call uses: never a push source or a branch or tag start.
 PSEUDO_REF = re.compile(r"(?i)^(?:(?:main-worktree|worktrees/[^/]+)/)?(?:refs/)?"
                         r"(?:(?:ORIG|FETCH|MERGE|CHERRY_PICK|REVERT|REBASE|BISECT)_HEAD"
-                        r"|AUTO_MERGE|stash)(?:[~^@{].*)?$")
+                        r"|AUTO_MERGE|MERGE_AUTOSTASH|stash)(?:[~^@{].*)?$")
 
 
 def head_rebase(rev: str, head: str) -> str:
