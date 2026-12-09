@@ -5107,16 +5107,17 @@ def main(gated: bool = False) -> int:
     # fork and the handlers ended the hook and left the child running. The
     # child takes back the handlers (SIG_DFL for SIGTERM) and mask the hook had.
     olds, mask, out, no_fork = {}, None, None, False
+    stops = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
     try:
-        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        try:
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+        except (AttributeError, ValueError, OSError):
+            mask = None
+        for sig in stops:
             try:
                 olds[sig] = signal.signal(sig, _stopped)
             except (ValueError, OSError):
                 pass
-        try:
-            mask = signal.pthread_sigmask(signal.SIG_BLOCK, list(olds))
-        except (AttributeError, ValueError, OSError):
-            mask = None
         try:
             r, w = os.pipe()
             pid = os.fork()

@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "5080b4df825bad880b5ddd4c3fd4c61358b380f29c3faf3f3a388e21355caed6",
+      "sha256": "4bb4d29b7c50b2ab925584c8ab605e039f88e79dbf2b9b28be0ba22a2539f211",
       "mode": 493
     },
     {
