@@ -3453,8 +3453,8 @@ def test_goo897_body_read_in_the_folder_it_runs_in(real_git, cmd):
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
 @pytest.mark.parametrize("cmd", [
     "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF",
-    "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF\ncd ../ywt && ls",
-    "cd ../ywt && cd ../repo && bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF",
+    # GOO-897 review round 4: a push in a body with a cd is denied
+    # (test_goo897_order_not_certain_accepted_denials)
     "cd ../ywt && x=\"$(git rev-parse HEAD)\" && echo \"$x\"",
     "cd ../ywt && cat > notes.txt <<'EOF'\ngit push origin HEAD~0:refs/heads/fix/leak\nEOF",
     "cd ../ywt && bash -c 'git status' && echo \"$(date)\"",
@@ -3859,12 +3859,6 @@ def test_goo897_pushed_ref_the_call_moves_denied(order_git, cmd):
     "seq 2 | xargs -I{} sh -c 'git push -f origin fix/z; git reset -q --hard fix/y'",
     "repeat 2 { git push -f origin fix/z; git reset -q --hard {Y} }",
     "repeat 2 { git push -f origin HEAD:refs/heads/fix/q; cd ../ywt }",
-    "p() { git push origin HEAD:refs/heads/fix/q; }; export GIT_DIR=.git/worktrees/ywt; p",
-    "trap 'git push origin HEAD:refs/heads/fix/q' EXIT; export GIT_DIR=.git/worktrees/ywt",
-    "for i in 1 2; do git push origin HEAD:refs/heads/fix/q; "
-    "export GIT_DIR=.git/worktrees/ywt; done",
-    "p() { git push origin HEAD:refs/heads/fix/q; }; "
-    "export GIT_WORK_TREE=. GIT_DIR=.git/worktrees/ywt; p",
     "{ sleep 1; git push -f origin fix/z; } | git reset -q --hard {Y}",
     "p() { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
     "p() { git push -f origin fix/z; }; git merge -q --ff-only fix/y; p",
@@ -3897,6 +3891,24 @@ def test_goo897_order_not_certain_denied(order_git, cmd):
     repo, _, y = order_git
     cmd = cmd.replace("{Y}", y)
     assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() { git push origin HEAD:refs/heads/fix/q; }; export GIT_DIR=.git/worktrees/ywt; p",
+    "trap 'git push origin HEAD:refs/heads/fix/q' EXIT; export GIT_DIR=.git/worktrees/ywt",
+    "for i in 1 2; do git push origin HEAD:refs/heads/fix/q; "
+    "export GIT_DIR=.git/worktrees/ywt; done",
+    "p() { git push origin HEAD:refs/heads/fix/q; }; "
+    "export GIT_WORK_TREE=. GIT_DIR=.git/worktrees/ywt; p",
+])
+def test_goo897_git_dir_change_with_a_late_push_denied(order_git, cmd):
+    """Review round 3 (H6): GIT_DIR names ../ywt's git dir (factory/j's
+    commit) after a push the function, trap or loop runs later. The order
+    rule denies it; since round 4 the .git path in an assignment (a write
+    the guard does not read) denies it first."""
+    repo, _, _ = order_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
@@ -3936,7 +3948,12 @@ def test_goo897_push_read_before_the_call_denied(order_git, cmd):
     "git checkout -q -b fix/a && echo \"$(git status --short)\" && git push -u origin fix/a",
     "if ! git diff --quiet; then git commit -qam x; fi; "
     "git checkout -q -b fix/a && git push -u origin fix/a",
-    "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF\ncd ../ywt && ls",
+    "git checkout -q -b fix/a && git commit -q --allow-empty -m x && "
+    "git push -u origin fix/a 2>&1 | sort",
+    "git checkout -q -b fix/a && git push -u origin fix/a &>/dev/null",
+    "git checkout -q -b fix/a && git push -u origin fix/a >/dev/null 2>&1",
+    "git checkout -q -b fix/a && git push -u origin fix/a &>>/tmp/x.log </dev/null",
+    "cat .git/HEAD; git checkout -q -b fix/a && git push -u origin fix/a",
     "for i in 1 2; do git push origin fix/z:refs/heads/fix/q; done",
     "while ! git push origin fix/z:refs/heads/fix/q; do sleep 1; done",
     "for r in a b; do git commit -q --allow-empty -m $r; "
@@ -3968,10 +3985,105 @@ def test_goo897_order_certain_allowed(order_git_origin, cmd):
     "(cd ../ywt && git status) && git push origin fix/z",
     "git checkout -q -b fix/a && bash -c 'for i in 1 2; do echo $i; done' "
     "&& git push -u origin fix/a",
+    "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF\ncd ../ywt && ls",
+    "cd ../ywt && cd ../repo && bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF",
 ])
 def test_goo897_order_not_certain_accepted_denials(order_git_origin, cmd):
     """Review round 3: false denials the order rule accepts. Each is safe, but
     it has a loop, function, trap, & job or subshell in a call that also
-    pushes and changes a ref, HEAD or folder; run the push in its own call."""
+    pushes and changes a ref, HEAD or folder; run the push in its own call.
+    Round 4: a push in a heredoc body (read before the rest of the call) in
+    a call that changes folder too."""
     repo, _, _ = order_git_origin
+    assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+# -------- GOO-897 review round 4: operators before a redirection, quoted pushes, .git writes -
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "sh -c 'sleep 1; git push -f origin fix/z' &</dev/null git reset -q --hard {Y}; sleep 2",
+    "sh -c 'sleep 1; git push -f origin fix/z' &</dev/null; git reset -q --hard {Y}; sleep 2",
+    "sh -c 'sleep 1; git push -f origin fix/z' |</dev/null git reset -q --hard {Y}",
+    "true;</dev/null function p { git push origin HEAD:refs/heads/fix/q }; cd ../ywt; p",
+    "true;</dev/null function p { git push -f origin fix/z }; git reset -q --hard {Y}; p",
+    "p() { git push origin; }; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push "
+    "GIT_CONFIG_VALUE_0=refs/heads/fix/y:refs/heads/fix/q; p",
+])
+def test_goo897_operator_before_a_redirection_denied(order_git, cmd):
+    """Review round 4 (B1): a token such as `&<`, `|<` or `;<` was read as one
+    redirection, which hid the & job, the pipe or the command break (and,
+    in segments, the git reset after it). GIT_CONFIG_* is a change of what
+    a later push sends, as GIT_DIR is."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
     assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "</dev/null for i in 1 2; do git push -f origin fix/z; git reset -q --hard {Y}; done",
+    "</dev/null { git push -f origin fix/z; git reset -q --hard {Y}; }",
+    "</dev/null p() { git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+])
+def test_goo897_reserved_word_after_a_redirection_stays_denied(order_git, cmd):
+    """Review round 4: zsh runs a loop, group or function after leading
+    redirections; the reserved word is still the command's first word."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "X='$(git push -qf origin HEAD:refs/heads/fix/q)'; cd ../ywt; eval \"echo $X\"",
+    "X='`git push -qf origin HEAD:refs/heads/fix/q`'; cd ../ywt; eval \"echo $X\"",
+    "X='$(git push -qf origin HEAD:refs/heads/fix/q)'; cd ../ywt; eval \": $X\"",
+    "PS4='$(git push -qf origin HEAD:refs/heads/fix/q)'; cd ../ywt; set -x; :",
+    "X='$(git push -qf origin HEAD:refs/heads/fix/q)'; export GIT_DIR=.git/worktrees/ywt; "
+    "eval \"echo $X\"",
+])
+def test_goo897_quoted_push_with_a_folder_change_denied(order_git, cmd):
+    """Review round 4 (B2): a substitution in single quotes is read before the
+    rest of the call but runs later (eval, PS4), after a cd to ../ywt
+    (factory/j's commit) or a GIT_DIR change."""
+    repo, _, _ = order_git
+    assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "echo {Y} > .git/refs/heads/fix/z; git push -f origin fix/z",
+    "echo {Y} | tee .git/refs/heads/fix/z; git push -f origin fix/z",
+    "cp .git/refs/heads/fix/y .git/refs/heads/fix/z; git push -f origin fix/z",
+    "echo 'ref: refs/heads/fix/y' > .git/HEAD; git push origin HEAD:refs/heads/fix/q",
+    "for i in 1 2; do git push -f origin fix/z; echo {Y} > .git/refs/heads/fix/z; done",
+    "sh -c 'echo {Y}; sleep 1; git push -f origin fix/z >&2' | tee .git/refs/heads/fix/z",
+    "cd .git && echo {Y} > refs/heads/fix/z && cd .. && git push -f origin fix/z",
+    "R=.git/refs/heads; echo {Y} > $R/fix/z; git push -f origin fix/z",
+    "echo {Y} > \"$(git rev-parse --git-dir)/refs/heads/fix/z\"; git push -f origin fix/z",
+    "python3 -c \"open('.git/refs/heads/fix/z','w').write('{Y}')\"; git push -f origin fix/z",
+    "dd of=.git/refs/heads/fix/z <<< {Y}; git push -f origin fix/z",
+    "echo {Y} | sort -o .git/refs/heads/fix/z; git push -f origin fix/z",
+    "sed -i s/x/{Y}/ .git/refs/heads/fix/z; git push -f origin fix/z",
+])
+def test_goo897_write_in_a_git_dir_denied(order_git, cmd):
+    """Review round 4 (B3): a write into the git dir (a ref, HEAD) moves a
+    branch as git update-ref does, so a push in the same call is denied in
+    a repository with unmerged factory commits (fix/y holds factory/j's)."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo897_write_in_a_git_dir_without_factory_commits_allowed(tmp_path, monkeypatch):
+    """Review round 4: with no factory commit to leak, a ref write and a push
+    in one call stay allowed, as git update-ref does."""
+    monkeypatch.setattr(G, "FACTORY", tmp_path / "factory")
+    repo = tmp_path / "repo"
+    run = git_repo(repo)
+    run("checkout", "-q", "-b", "fix/b")
+    tip = run("rev-parse", "HEAD")
+    cmd = f"echo {tip} > .git/refs/heads/fix/c; git push origin fix/c"
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))

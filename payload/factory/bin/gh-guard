@@ -779,6 +779,10 @@ def strip_comments(s: str) -> str:
 # such characters and put the characters back in each word.
 QUOTED_OP = {c: chr(0xE010 + i) for i, c in enumerate(OPERATOR_CHARS)}
 UNQUOTED_OP = {ord(v): k for k, v in QUOTED_OP.items()}
+# GOO-897 review round 4: the operators in a token of operator characters,
+# longest first as bash reads them: `&<` is `&` and `<`, `;<` is `;` and
+# `<`, `&>`, `>&` and `>|` are one redirection, `&&>` is `&&` and `>`.
+OP_PARTS = re.compile(r";;&?|;&|&&|\|\||\|&|&>>?|<<<|<<|<>|<&|>>&?|>&|>\||>>|[;&|()<>\n]")
 
 
 def mark_quoted(command: str, marks: dict) -> str:
@@ -844,18 +848,21 @@ def segments(command: str) -> list[list[str]]:
     pipe, groups = False, []  # PR #58 review: what a pipe feeds, by group
     for t in lex:
         if redir is None and t and all(c in OPERATOR_CHARS for c in t):
-            if "<" in t or ">" in t:
-                redir = t
-                continue
-            if cur:
-                segs.append(cur)
-            cur = Seg()
-            for op in re.findall(r"\|\||\|&|[()|;&]", t):  # a newline keeps a pipe
-                if op == "(":
-                    groups.append(pipe or bool(groups and groups[-1]))
-                elif op == ")":
-                    groups = groups[:-1]
-                pipe = op in ("|", "|&")
+            # GOO-897 review round 4: `&<`, `|<` and `;<` end the command too
+            parts = OP_PARTS.findall(t)
+            ctl = "".join(p for p in parts if "<" not in p and ">" not in p)
+            if ctl:
+                if cur:
+                    segs.append(cur)
+                cur = Seg()
+                for op in re.findall(r"\|\||\|&|[()|;&]", ctl):  # a newline keeps a pipe
+                    if op == "(":
+                        groups.append(pipe or bool(groups and groups[-1]))
+                    elif op == ")":
+                        groups = groups[:-1]
+                    pipe = op in ("|", "|&")
+            if len(ctl) < len(t):
+                redir = [p for p in parts if "<" in p or ">" in p][-1]
             continue
         t = t.translate(UNQUOTED_OP)
         if redir is not None:  # the redirection's target
@@ -2199,10 +2206,99 @@ OUT_OF_ORDER = {"xargs", "parallel", "watch", "trap", "repeat", "coproc", "entr"
                 "screen", "at", "batch", "setsid", "systemd-run", "alias", "foreach"}
 EXEC_WORDS = {"-exec", "-execdir", "-ok", "-okdir", "--exec", "--exec-batch"}
 PIPE_FILTERS = {"head", "tail", "cat", "grep", "egrep", "fgrep", "wc", "cut", "tr", "tee",
-                "nl", "uniq", "jq"}
-GIT_DIR_VARS = re.compile(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)\b")
+                "nl", "uniq", "jq", "sort"}
+# GOO-897 review round 4: any GIT_ variable but these may change the
+# repository, folder or config a git command uses (GIT_EDITOR: GOO-903).
+GIT_DIR_VARS = re.compile(r"\bGIT_(?!(?:TERMINAL_PROMPT|PAGER|EDITOR)\b|TRACE)\w+")
 DIR_VAR = re.compile(r"(?:-C|--git-dir|--work-tree|\bcd|\bpushd)(?:\s+|=)[\"']?\$\{?(\w+)")
 ASSIGNED = re.compile(r"(?:^|[\s;&|(){}])(\w+)\+?=")
+
+
+def shell_commands(command: str) -> list[tuple[list[str], str, list[tuple[str, str]]]] | None:
+    """GOO-897 review round 4: the simple commands of a text, each as (its
+    words, the operator before it, its redirections as (operator, target)).
+    An operator token is split as bash splits it (OP_PARTS): `&<` is an &
+    job and a redirection, `;<` ends a command, `&>` and `>&` are one
+    redirection. None for a text it cannot lex, a redirection with no target,
+    and `<(` or `>(`."""
+    text = mark_quoted(command, QUOTED_OP)
+    text = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", text)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATOR_CHARS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out: list = []
+    words: list[str] = []
+    redirs: list[tuple[str, str]] = []
+    before, redir = "", None
+    try:
+        for t in lex:
+            if t and all(c in OPERATOR_CHARS for c in t):
+                parts = OP_PARTS.findall(t)
+                if redir is not None:
+                    return None
+                for k, op in enumerate(parts):
+                    if "<" in op or ">" in op:
+                        if k != len(parts) - 1:
+                            return None
+                        redir = op
+                    else:
+                        out.append((words, before, redirs))
+                        words, redirs, before = [], [], op
+                continue
+            t = t.translate(UNQUOTED_OP)
+            if redir is not None:
+                redirs.append((redir, t))
+                redir = None
+                continue
+            words.append(t)
+    except ValueError:
+        return None
+    if redir is not None:
+        return None
+    out.append((words, before, redirs))
+    return out
+
+
+# GOO-897 review round 4: a path in a git dir: a .git folder or file, or
+# $GIT_DIR or $GIT_COMMON_DIR (GIT_PATH); refs/, packed-refs or a HEAD file
+# under a folder the guard cannot name, such as after a cd into .git
+# (REF_PATH). Commands that only read their arguments (GIT_READERS); git's
+# own words are read by git_verdict.
+GIT_PATH = re.compile(r"(?<![\w.-])\.git(?:/|$|(?=[\s'\",;)\]]))|\$\{?GIT_(?:DIR|COMMON_DIR)\b")
+REF_PATH = re.compile(r"(?:^|/)(?:refs/|packed-refs$|(?:[A-Z]+_)?HEAD$)")
+GIT_READERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ls",
+               "stat", "wc", "file", "diff", "cmp", "readlink", "realpath", "test", "[", "[[",
+               "du", "md5sum", "sha1sum", "sha256sum", "shasum", "od", "xxd", "hexdump",
+               "strings", "echo", "printf", "cd", "pushd", "git"}
+REF_WRITERS = {"tee", "cp", "mv", "ln", "install", "rsync", "dd", "truncate", "sort", "sed"}
+
+
+def git_dir_writes(command: str) -> bool:
+    """GOO-897 review round 4: may the text write a file in a git dir (a ref,
+    HEAD, packed-refs, config)? A GIT_PATH as an output redirection's target,
+    in an assignment, or as a word of a command other than a GIT_READERS one;
+    a REF_PATH as an output redirection's target or a word of a REF_WRITERS
+    command. A text it cannot read may."""
+    cmds = shell_commands(command)
+    if cmds is None:
+        return bool(GIT_PATH.search(command) or REF_PATH.search(command))
+    for words, _, redirs in cmds:
+        for op, target in redirs:
+            if (">" in op or op == "<>") and (GIT_PATH.search(target) or REF_PATH.search(target)):
+                return True
+        k = 0
+        while k < len(words) and re.match(r"\w+\+?=", words[k]):
+            if GIT_PATH.search(words[k]):
+                return True
+            k += 1
+        name = Path(words[k]).name if k < len(words) else ""
+        args = words[k + 1:]
+        if name not in GIT_READERS and any(GIT_PATH.search(w) for w in args):
+            return True
+        if name in REF_WRITERS and any(REF_PATH.search(w) for w in args):
+            return True
+    return False
 
 
 def straight_line(command: str) -> bool:
@@ -2211,13 +2307,10 @@ def straight_line(command: str) -> bool:
     PIPE_FILTERS command), no & job, no ( ) group, no function, no reserved
     word or group as a command's first word, quoted or not (RESERVED_FIRST),
     and no runner that runs code again or later (OUT_OF_ORDER, EXEC_WORDS,
-    git rebase -x, git bisect run, fd -x). A text it cannot lex is not."""
-    text = mark_quoted(command, QUOTED_OP)
-    text = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", text)
-    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATOR_CHARS)
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    lex.commenters = ""
+    git rebase -x, git bisect run, fd -x). A text it cannot lex is not.
+    Round 4: operators are split as bash splits them (shell_commands), so
+    `&<`, `|<` and `;<` are an & job, a pipe and a command break, and a
+    reserved word after leading redirections is the command's first word."""
 
     def ok(words: list[str], piped: bool) -> bool:
         rest, after_if = list(words), False
@@ -2233,30 +2326,11 @@ def straight_line(command: str) -> bool:
                     or (names & {"fd", "fdfind"} and any(re.match(r"-[a-zA-Z]*[xX]", w)
                                                          for w in rest))
                     or (piped and Path(rest[0]).name not in PIPE_FILTERS))
-    words: list[str] = []
-    piped, redir = False, False
-    try:
-        for t in lex:
-            if not redir and t and all(c in OPERATOR_CHARS for c in t):
-                if "<" in t or ">" in t:
-                    if "(" in t or ")" in t:  # <( ) and >( ): a process alongside
-                        return False
-                    redir = True
-                    continue
-                if not ok(words, piped):
-                    return False
-                ops = re.findall(r"\|\||&&|\|&|;;|[;&|()\n]", t)
-                if any(op in ("&", "(", ")", ";;") for op in ops):
-                    return False
-                piped, words = any(op in ("|", "|&") for op in ops), []
-                continue
-            if redir:
-                redir = False
-                continue
-            words.append(t.translate(UNQUOTED_OP))
-    except ValueError:
+    cmds = shell_commands(command)
+    if cmds is None:
         return False
-    return ok(words, piped)
+    return all(before not in ("&", "(", ")", ";;", ";;&", ";&")
+               and ok(words, before in ("|", "|&")) for words, before, _ in cmds)
 
 
 def order_verdict(branches) -> Reason | None:
@@ -2277,10 +2351,10 @@ def order_verdict(branches) -> Reason | None:
         return deny("a git push in a call that also moves refs or folders, with loops, "
                     "functions, traps, pipes or background jobs: the order is not certain; "
                     "run the push in its own call", PUSH_HINT)
-    if st.get("pre_push") and moves:
+    if st.get("pre_push") and (moves or folders):  # GOO-897 review round 4: folders too
         return deny("a git push in a substitution or heredoc body, in a call that also moves "
-                    "refs: the guard reads it before the rest of the call; run the push in its "
-                    "own call", PUSH_HINT)
+                    "refs or folders: the guard reads it before the rest of the call; run the "
+                    "push in its own call", PUSH_HINT)
     return pushed_verdict(branches)
 
 
@@ -4975,6 +5049,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     command = CHAT_ANSI.sub(_ansi_quoted, command)
     if not straight_line(command):  # GOO-897 review round 3: order_verdict
         CALL_STATE["crooked"] = True
+    if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
+        CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
     try:
         segs = segments(command)
     except ValueError:
