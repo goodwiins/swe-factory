@@ -821,14 +821,11 @@ class Seg(list):
     none, a pipe included) and stdin_word the word after it. pipe_in (PR #58
     review): its input may come from a pipe (`... | cmd`, also inside a
     `( )` or `{ }` group a pipe feeds). subst (GOO-897): the redirection
-    targets that hold a substitution (`> "$(...)"`). late (GOO-897 review):
-    it may run after what the text puts later (late_verdict): in a loop, a
-    function body or after a call to one, a trap, a call with an & job."""
+    targets that hold a substitution (`> "$(...)"`)."""
     stdin: str | None = None
     stdin_word: str | None = None
     pipe_in: bool = False
     subst: tuple = ()
-    late: bool = False
 
 
 def segments(command: str) -> list[list[str]]:
@@ -845,49 +842,13 @@ def segments(command: str) -> list[list[str]]:
     lex.commenters = ""
     segs, cur, redir = [], Seg(), None
     pipe, groups = False, []  # PR #58 review: what a pipe feeds, by group
-    # GOO-897 review: loops open, function names, the brace levels of open
-    # function bodies, a body to open next, a call to a function seen, & seen
-    order = {"loops": 0, "fns": set(), "bodies": [], "braces": 0, "open": False,
-             "after": False, "bg": False}
-
-    def close(seg: Seg) -> None:
-        words = list(seg)
-        while words and words[0] in LEADING and words[0] not in ("while", "until"):
-            words = words[1:]
-        head = words[0] if words else ""
-        if head in ("for", "select", "while", "until"):
-            order["loops"] += 1
-        elif head == "done":
-            order["loops"] = max(order["loops"] - 1, 0)
-        elif head == "function" and len(words) > 1:  # function p { ...; }
-            order["fns"].add(words[1].split("(")[0])
-            if "{" in words:
-                order["braces"] += 1
-                order["bodies"].append(order["braces"])
-            else:
-                order["open"] = True
-        elif head in order["fns"]:
-            order["after"] = True  # a function call: what it runs and all after it
-        seg.late = bool(order["loops"] or order["bodies"] or order["after"]
-                        or head in ("for", "select", "while", "until", "trap", "function"))
-        segs.append(seg)
     for t in lex:
         if redir is None and t and all(c in OPERATOR_CHARS for c in t):
             if "<" in t or ">" in t:
                 redir = t
                 continue
             if cur:
-                close(cur)
-            if "()" in t and segs and len(segs[-1]) == 1:  # p() { ...; }
-                order["fns"].add(segs[-1][0])
-                order["open"] = True
-                t2 = t.replace("()", "", 1)
-            else:
-                t2 = t
-            if order["open"] and "(" in t2:  # p() ( ... ): a subshell body
-                order["after"] = True
-            if re.search(r"(?<![&|;])&(?!&)", t):
-                order["bg"] = True
+                segs.append(cur)
             cur = Seg()
             for op in re.findall(r"\|\||\|&|[()|;&]", t):  # a newline keeps a pipe
                 if op == "(":
@@ -907,22 +868,12 @@ def segments(command: str) -> list[list[str]]:
         if not cur:
             if t == "{":
                 groups.append(pipe or bool(groups and groups[-1]))
-                order["braces"] += 1
-                if order["open"]:
-                    order["bodies"].append(order["braces"])
             elif t == "}":
                 groups = groups[:-1]
-                if order["bodies"] and order["bodies"][-1] == order["braces"]:
-                    order["bodies"].pop()
-                order["braces"] -= 1
-            order["open"] = False
             cur.pipe_in, pipe = pipe or bool(groups and groups[-1]), False
         cur.append(t)
     if cur:
-        close(cur)
-    if order["bg"]:  # an & job runs alongside what the text puts after it
-        for seg in segs:
-            seg.late = True
+        segs.append(cur)
     return segs
 
 
@@ -2203,7 +2154,8 @@ def heads_verdict(branches) -> Reason | None:
     revision the call moves HEAD to (heads), wherever the move is; a move
     the guard cannot read (heads_hard) denies it in a repository with
     unmerged factory commits (or whose factory branches it cannot read).
-    Other refs and the folder a push may run after: late_verdict."""
+    A pushed branch or tag the call moves: pushed_verdict; the rest of the
+    order: order_verdict."""
     pending = list(dict.fromkeys(CALL_STATE.get("pending") or ()))
     heads = CALL_STATE.get("heads") or []
     hard = CALL_STATE.get("heads_hard")
@@ -2234,33 +2186,143 @@ def heads_verdict(branches) -> Reason | None:
 
 # GOO-897 review: what a call may change that a push reads (CALL_STATE keys):
 # refs, HEAD, a remote or push setting. The folder: "folders".
-LATE_MOVES = ("moved", "refs", "refs_hard", "heads", "heads_hard", "made", "takes", "repo",
-              "urls", "upstream", "dest_hard")
+ORDER_MOVES = ("moved", "refs", "refs_hard", "heads", "heads_hard", "made", "takes", "repo",
+               "urls", "upstream", "dest_hard")
+# GOO-897 review round 3: what a straight-line text (straight_line) may not
+# hold. Reserved words and groups as a command's first word (if, then, elif,
+# else and fi run in order, so they may), runners that run code again or
+# later, and the commands a pipe may feed (they run no code).
+RESERVED_FIRST = {"for", "while", "until", "select", "repeat", "do", "done", "case", "esac",
+                  "function", "coproc", "time", "{", "}", "[[", "]]", "!", "foreach", "end"}
+IF_WORDS = {"if", "then", "elif", "else", "fi"}
+OUT_OF_ORDER = {"xargs", "parallel", "watch", "trap", "repeat", "coproc", "entr", "tmux",
+                "screen", "at", "batch", "setsid", "systemd-run", "alias", "foreach"}
+EXEC_WORDS = {"-exec", "-execdir", "-ok", "-okdir", "--exec", "--exec-batch"}
+PIPE_FILTERS = {"head", "tail", "cat", "grep", "egrep", "fgrep", "wc", "cut", "tr", "tee",
+                "nl", "uniq", "jq"}
+GIT_DIR_VARS = re.compile(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)\b")
+DIR_VAR = re.compile(r"(?:-C|--git-dir|--work-tree|\bcd|\bpushd)(?:\s+|=)[\"']?\$\{?(\w+)")
+ASSIGNED = re.compile(r"(?:^|[\s;&|(){}])(\w+)\+?=")
 
 
-def late_verdict(call_text: str) -> Reason | None:
-    """GOO-897 review: text order is not run order. A push in a function body
-    or after a call to one, in a trap's action, in a loop, or in a call with
-    an & job (late_push) may run after what the text puts later; one in a
-    substitution or a heredoc body a shell runs (pre_push) is read before
-    the rest of the call, but runs after what comes before it. The guard
-    reads each push in one place only, so it denies one of those in a call
-    that also changes refs, HEAD or a remote anywhere, and a late one in a
-    call that changes the folder (a cd, a worktree, a variable that a git
-    -C or cd names and the call assigns). A substitution or heredoc body is
-    read again in the folder it runs in (read_again)."""
+def straight_line(command: str) -> bool:
+    """GOO-897 review round 3: does the text run in the order it is written?
+    Commands joined only by ;, &&, || and newlines (a pipe only into a
+    PIPE_FILTERS command), no & job, no ( ) group, no function, no reserved
+    word or group as a command's first word, quoted or not (RESERVED_FIRST),
+    and no runner that runs code again or later (OUT_OF_ORDER, EXEC_WORDS,
+    git rebase -x, git bisect run, fd -x). A text it cannot lex is not."""
+    text = mark_quoted(command, QUOTED_OP)
+    text = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", text)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATOR_CHARS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+
+    def ok(words: list[str], piped: bool) -> bool:
+        rest, after_if = list(words), False
+        while rest and (rest[0] in IF_WORDS or (rest[0] == "!" and after_if)):
+            after_if = rest[0] in ("if", "elif")
+            rest = rest[1:]
+        if not rest:
+            return not piped
+        names = {Path(w).name for w in rest}
+        return not (rest[0] in RESERVED_FIRST or names & OUT_OF_ORDER or set(rest) & EXEC_WORDS
+                    or ("rebase" in rest and any(re.match(r"-[a-zA-Z]*x|--ex", w) for w in rest))
+                    or ("bisect" in rest and "run" in rest)
+                    or (names & {"fd", "fdfind"} and any(re.match(r"-[a-zA-Z]*[xX]", w)
+                                                         for w in rest))
+                    or (piped and Path(rest[0]).name not in PIPE_FILTERS))
+    words: list[str] = []
+    piped, redir = False, False
+    try:
+        for t in lex:
+            if not redir and t and all(c in OPERATOR_CHARS for c in t):
+                if "<" in t or ">" in t:
+                    if "(" in t or ")" in t:  # <( ) and >( ): a process alongside
+                        return False
+                    redir = True
+                    continue
+                if not ok(words, piped):
+                    return False
+                ops = re.findall(r"\|\||&&|\|&|;;|[;&|()\n]", t)
+                if any(op in ("&", "(", ")", ";;") for op in ops):
+                    return False
+                piped, words = any(op in ("|", "|&") for op in ops), []
+                continue
+            if redir:
+                redir = False
+                continue
+            words.append(t.translate(UNQUOTED_OP))
+    except ValueError:
+        return False
+    return ok(words, piped)
+
+
+def order_verdict(branches) -> Reason | None:
+    """GOO-897 review round 3: the guard reads a call in text order. When the
+    call both pushes (anywhere it reads code) and changes refs, HEAD, a
+    remote or the folder (a cd, a worktree, GIT_DIR and the like, a variable
+    a git -C or cd names and the call assigns), it allows only a call whose
+    every text runs in that order (straight_line). A push in a substitution
+    or a heredoc body is read before the rest of its text, so with a change
+    of refs, HEAD or a remote it is denied too (a folder change: read_again).
+    Then pushed_verdict."""
     st = CALL_STATE
-    if not (st.get("late_push") or st.get("pre_push")):
+    if not st.get("pushes"):
         return None
-    named = set(re.findall(r"(?:-C|--git-dir|--work-tree|\bcd|\bpushd)(?:\s+|=)[\"']?\$\{?(\w+)",
-                           call_text))
-    assigned = set(re.findall(r"(?:^|[\s;&|(){}])(\w+)\+?=", call_text))
-    folders = st.get("folders") or named & assigned
-    if not (any(st.get(k) for k in LATE_MOVES) or (st.get("late_push") and folders)):
-        return None
-    return deny("a git push in a function, loop, trap, background job or substitution, in a "
-                "call that also moves refs or folders: the push may run after them; run the "
-                "push in its own call", PUSH_HINT)
+    moves = any(st.get(k) for k in ORDER_MOVES)
+    folders = st.get("folders") or (st.get("dir_vars") or set()) & (st.get("assigned") or set())
+    if st.get("crooked") and (moves or folders):
+        return deny("a git push in a call that also moves refs or folders, with loops, "
+                    "functions, traps, pipes or background jobs: the order is not certain; "
+                    "run the push in its own call", PUSH_HINT)
+    if st.get("pre_push") and moves:
+        return deny("a git push in a substitution or heredoc body, in a call that also moves "
+                    "refs: the guard reads it before the rest of the call; run the push in its "
+                    "own call", PUSH_HINT)
+    return pushed_verdict(branches)
+
+
+def hard_names(sub: str, rest: list[str]) -> set[str]:
+    """GOO-897 review round 3 (F1): the branches and tags `git <sub> <rest>`
+    moves to a commit the guard does not read: update-ref's ref ("*" for
+    --stdin), a fetch refspec's destination, the names of branch -m/-M/-c/-C
+    and the branch of worktree add -b/-B."""
+    pos = [a for a in rest if not a.startswith("-")]
+    out: list[str] = []
+    if sub == "update-ref":
+        out = ["*"] if "--stdin" in rest else pos[:1]
+    elif sub == "fetch":
+        out = [x.lstrip("+").split(":", 1)[1] for x in pos[1:] if ":" in x]
+    elif sub == "branch" and any(re.fullmatch(r"-[a-zA-Z]*[mMcC][a-zA-Z]*", a)
+                                 or a in ("--move", "--copy") for a in rest):
+        out = pos
+    elif sub == "worktree" and pos[:1] == ["add"]:
+        out = [rest[k + 1] for k, a in enumerate(rest[:-1]) if a in ("-b", "-B")]
+    return {re.sub(r"^refs/(?:heads|tags)/", "", n) for n in out if n}
+
+
+def pushed_verdict(branches) -> Reason | None:
+    """GOO-897 (review round 3, F1): a pushed branch or tag the call moves,
+    wherever the move is in the text. One it gives a start (branch -f, tag
+    -f, checkout -B: made) is read at that start too; one it moves to a
+    commit the guard does not read (hard_names) denies the push in a
+    repository with unmerged factory commits (or whose factory branches it
+    cannot read)."""
+    made = CALL_STATE.get("made") or {}
+    hard = CALL_STATE.get("hard_names") or set()
+    for where, name, rev in CALL_STATE.get("pushed") or ():
+        if (name in hard or "*" in hard) and not (where and factory_leaks(where, branches) == {}):
+            return deny(f"git push of {name}, which the same call also moves to a commit the "
+                        "guard does not read (update-ref, fetch into it, branch -M, worktree "
+                        "add -B); push in a separate call", PUSH_HINT)
+        start = made.get(name, rev)  # a move later in the text than the push
+        why = head_leak(where, branches, start, CALL_STATE) if start != rev else None
+        if why:
+            return deny(f"git push of {name}, which the same call also moves to {start}: {why}; "
+                        "push in a separate call", PUSH_HINT)
+    return None
 
 
 def head_moves(sub: str, rest: list[str], state: dict, piped: bool = False) -> None:
@@ -2478,6 +2540,8 @@ def push_verdict(args: list[str], cur: str | None, branches,
         if src and not delete:
             src = "HEAD" if src == "@" else src
             name = re.sub(r"^refs/(?:heads|tags)/", "", src)
+            if state is not None:  # GOO-897: for a branch or tag the call moves (pushed_verdict)
+                state.setdefault("pushed", []).append((cur, name, made.get(name, src)))
             why = head_leak(cur, branches, made.get(name, src), state)
             if why:
                 return why
@@ -3206,10 +3270,14 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     head_moves(sub, args[i + 1:], state, piped)  # GOO-897: wherever it is in the call
     if sub == "worktree" and [a for a in args[i + 1:] if not a.startswith("-")][:1] == ["add"]:
         state["folders"] = True  # GOO-897 review: a folder a later cd may run a push in
-    if sub in GIT_PUSHES and (state.get("late") or state.get("pre")):
-        state["late_push" if state.get("late") else "pre_push"] = True  # late_verdict
+    if sub in GIT_PUSHES:  # GOO-897 review round 3: for order_verdict
+        state["pushes"] = True
+        if state.get("pre"):
+            state["pre_push"] = True
     if "refs" in moves or sub in ("fetch", "pull", "remote"):
         ref_effects(sub, args[i + 1:], cur, branches, state)  # PR #58 review
+    if "refs" in moves:
+        state.setdefault("hard_names", set()).update(hard_names(sub, args[i + 1:]))
     if sub in GIT_PUSHES:
         if piped:
             return deny(f"git {sub} under xargs: the refspec comes from stdin; name it "
@@ -4753,6 +4821,8 @@ def runner_moves(argv: list[str], c: int, cur: str | None) -> None:
     head_moves(rest[i], rest[i + 1:], CALL_STATE, True)  # GOO-897: its words may be elsewhere
     if "refs" in moves or rest[i] in ("fetch", "pull", "remote"):
         ref_effects(rest[i], rest[i + 1:], cur, TARGETS["targets"][1], CALL_STATE)
+    if "refs" in moves:  # GOO-897 review round 3 (F1)
+        CALL_STATE.setdefault("hard_names", set()).update(hard_names(rest[i], rest[i + 1:]))
 
 
 def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, depth: int,
@@ -4850,6 +4920,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         GIT_CACHE.clear()
     outer_pre = CALL_STATE.get("pre", False)
     CALL_STATE["pre"] = True  # GOO-897 review: heredoc bodies and substitutions are read first
+    if GIT_DIR_VARS.search(command):  # GOO-897 review round 3: what folder git uses
+        CALL_STATE["folders"] = True
+    CALL_STATE.setdefault("dir_vars", set()).update(DIR_VAR.findall(command))
+    CALL_STATE.setdefault("assigned", set()).update(ASSIGNED.findall(command))
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(command, cwd, bodies, whole, dotglob)
@@ -4899,6 +4973,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     CALL_STATE["pre"] = outer_pre
     # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
     command = CHAT_ANSI.sub(_ansi_quoted, command)
+    if not straight_line(command):  # GOO-897 review round 3: order_verdict
+        CALL_STATE["crooked"] = True
     try:
         segs = segments(command)
     except ValueError:
@@ -4908,7 +4984,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 risky(t) for t in [*substs, *(b for _, _, b, _ in bodies)]):
             # GOO-897: nor which folder a substitution or heredoc body runs in
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
-        return None if depth else late_verdict(call_text) or heads_verdict(branches)
+        return None if depth else order_verdict(branches) or heads_verdict(branches)
     cur: str | None = cwd or None
     git_state = CALL_STATE
     env: dict[str, list[str]] = {}
@@ -4924,8 +5000,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         def elsewhere(where: str | None) -> bool:  # repo/sub/.. is repo
             return os.path.normpath(where or ".") != os.path.normpath(cwd or ".")
         texts = []
-        late = CALL_STATE.get("late")  # GOO-897 review: read in a late segment, for late_verdict
-        if (elsewhere(cur) or late) and marks:  # this segment's substitutions, and inside them
+        if elsewhere(cur) and marks:  # this segment's substitutions, and those inside them
             keys = [k for w in [*argv, getattr(argv, "stdin_word", None) or "",
                                 *getattr(argv, "subst", ())] for k in SUBST_MARK.findall(w)]
             found: dict = {}
@@ -4938,7 +5013,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if getattr(argv, "stdin", None) == "<<" and bodies:
             where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
             name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
-            if elsewhere(where) or late:
+            if elsewhere(where):
                 texts += [(k, r, b, where) for k, r, b, d in bodies
                           if k != "ssh" and (d == name or not name or unreadable(name))]
         for kind, runner, body, where in texts:
@@ -4946,9 +5021,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             if (kind, body, where) in rechecked:
                 continue
             if len(rechecked) >= RECHECKS:
-                return deny("more substitutions and heredocs after a cd (or in a loop, "
-                            "function, trap or & job) than the guard reads in one call",
-                            GENERIC_HINT)
+                return deny("more substitutions and heredocs after a cd than the guard "
+                            "reads in one call", GENERIC_HINT)
             rechecked.add((kind, body, where))
             why = (code_verdict(body, runner, where) if kind == "code"
                    else verdict(body, where or "", depth + 1, dotglob))
@@ -4956,9 +5030,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 return why
         return None
     setup = depth == 0  # GOO-894 review: the call's first commands (SETUP)
-    outer_late = CALL_STATE.get("late", False)  # GOO-897 review: an outer late segment
     for argv in segs:
-        CALL_STATE["late"] = outer_late or getattr(argv, "late", False)
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         pipe_in = getattr(argv, "pipe_in", False)
         why = read_again(argv, cur)
@@ -4982,7 +5054,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if why:
             return why
         if argv[0] in ("cd", "pushd", "popd"):
-            CALL_STATE["folders"] = True  # GOO-897 review: for late_verdict
+            CALL_STATE["folders"] = True  # GOO-897 review: for order_verdict
         if argv[0] in ("cd", "pushd"):
             cur = chdir(cur, None, argv, env)
             for act in traps:  # GOO-897: a trap runs in the folder the shell is in then
@@ -5127,9 +5199,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         elif text_shape(argv):
             return deny(f"a gh-like text write run through {argv[0].strip()!r}, which the guard "
                         "cannot identify", GENERIC_HINT)
-    CALL_STATE["late"] = outer_late
     # GOO-897: the whole call is read
-    return None if depth else late_verdict(call_text) or heads_verdict(branches)
+    return None if depth else order_verdict(branches) or heads_verdict(branches)
 
 
 def log(msg: str) -> None:

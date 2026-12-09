@@ -3794,52 +3794,149 @@ def test_goo897_conflict_value_is_not_the_target_denied(real_git, cmd):
     assert G.verdict(cmd, str(repo)) is not None, cmd
 
 
+# -------- GOO-897 review round 3: a fail-closed order rule ---------------------------------
+
+@pytest.fixture
+def order_git(real_git):
+    """real_git plus clean2 (a clean branch at main) and ../ywt, a worktree
+    on fix/y; Y is fix/y's commit, which holds factory/j's."""
+    repo, run = real_git
+    run("branch", "clean2", "main")
+    run("worktree", "add", "-q", str(repo.parent / "ywt"), "fix/y")
+    return repo, run, run("rev-parse", "fix/y")
+
+
+@pytest.fixture
+def order_git_origin(order_git):
+    """order_git with an origin remote that fix/z tracks, and a sub folder."""
+    repo, run, y = order_git
+    run("clone", "-q", "--bare", ".", "../origin.git")
+    run("remote", "add", "origin", "../origin.git")
+    run("fetch", "-q", "origin")
+    run("branch", "-q", "-u", "origin/fix/z", "fix/z")
+    (repo / "sub").mkdir()
+    return repo, run, y
+
+
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
 @pytest.mark.parametrize("cmd", [
+    "p() { { :; }; git push origin clean2; }; git branch -f clean2 {Y}; p",
+    "p() { { :; }; git push origin v2:refs/heads/fix/q; }; git tag -f v2 {Y} >/dev/null; p",
+    "p ( ) { git push origin clean2; }; git branch -f clean2 {Y}; p",
+    "p() if true; then git push origin clean2; fi; git checkout -q -B clean2 {Y}; p",
+    "for i in 1 2; do 'done' 2>/dev/null; git push -f origin clean2; "
+    "git branch -f clean2 {Y}; done",
+    "seq 2 | xargs -n1 sh -c 'git push -f origin clean2; git branch -f clean2 fix/y'",
+    "{ sleep 1; git push origin clean2; } | git branch -f clean2 {Y}",
+    "git push origin clean2; git branch -f clean2 {Y}",
+    "git push origin clean2; git update-ref refs/heads/clean2 {Y}",
+    "git push origin v2:refs/heads/fix/q; git tag -f v2 {Y}",
+])
+def test_goo897_pushed_ref_the_call_moves_denied(order_git, cmd):
+    """Review round 3 (F1): a push of a branch or tag that the same call moves
+    to factory/j's commit (branch -f, tag -f, checkout -B, update-ref), in
+    any order in the text; clean2 and v2 are clean when the guard runs."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() if true; then git push -f origin fix/z; fi; git reset -q --hard {Y}; p",
+    "p() if true; then git push origin HEAD:refs/heads/fix/q; fi; cd ../ywt; p",
+    "p ( ) { git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+    "p() { { :; }; git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+    "p() { { :; } 2>/dev/null; git push -f origin fix/z; }; git reset -q --hard {Y}; p",
+    "p() { { :; }; git push origin HEAD:refs/heads/fix/q; }; cd ../ywt; p",
+    "for i in 1 2; do 'done' 2>/dev/null; git push -f origin fix/z; "
+    "git reset -q --hard {Y}; done",
+    "for i in 1 2; do \\done 2>/dev/null; git push -f origin fix/z; "
+    "git reset -q --hard {Y}; done",
+    "for i in 1 2; do \"done\" 2>/dev/null; git push -f origin HEAD:refs/heads/fix/q; "
+    "cd ../ywt; done",
+    "seq 2 | xargs -n1 sh -c 'git push -f origin fix/z; git reset -q --hard fix/y'",
+    "seq 2 | xargs -I{} sh -c 'git push -f origin fix/z; git reset -q --hard fix/y'",
+    "repeat 2 { git push -f origin fix/z; git reset -q --hard {Y} }",
+    "repeat 2 { git push -f origin HEAD:refs/heads/fix/q; cd ../ywt }",
+    "p() { git push origin HEAD:refs/heads/fix/q; }; export GIT_DIR=.git/worktrees/ywt; p",
+    "trap 'git push origin HEAD:refs/heads/fix/q' EXIT; export GIT_DIR=.git/worktrees/ywt",
+    "for i in 1 2; do git push origin HEAD:refs/heads/fix/q; "
+    "export GIT_DIR=.git/worktrees/ywt; done",
+    "p() { git push origin HEAD:refs/heads/fix/q; }; "
+    "export GIT_WORK_TREE=. GIT_DIR=.git/worktrees/ywt; p",
+    "{ sleep 1; git push -f origin fix/z; } | git reset -q --hard {Y}",
     "p() { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
     "p() { git push -f origin fix/z; }; git merge -q --ff-only fix/y; p",
     "function p { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
     "for i in 1 2; do git push -f origin fix/z; git reset -q --hard fix/y; done",
     "trap 'git push -f origin fix/z' EXIT; git reset -q --hard fix/y",
     "( sleep 1; git push -f origin fix/z ) & git reset -q --hard fix/y",
-    "p() { git push origin clean2; }; git update-ref refs/heads/clean2 FJ; p",
+    "p() { git push origin clean2; }; git update-ref refs/heads/clean2 {Y}; p",
     "p() { git push origin clean2; }; git fetch -q . fix/y:clean2; p",
     "p() { git push origin clean2; }; git branch -M fix/y clean2; p",
     "p() { git push origin clean2; }; git worktree add -q -B clean2 ../cwt fix/y; p",
-    "p() { git push origin v2; }; git update-ref refs/tags/v2 FJ; p",
-    "p() { git push origin HEAD~0:refs/heads/fix/q; }; git tag -f v2 FJ; "
+    "p() { git push origin v2; }; git update-ref refs/tags/v2 {Y}; p",
+    "p() { git push origin HEAD~0:refs/heads/fix/q; }; git tag -f v2 {Y}; "
     "git checkout -q --detach v2; p",
     "f() { git push origin HEAD:refs/heads/fix/q; }; cd ../ywt; f",
     "for i in 1 2; do git push -f origin HEAD:refs/heads/fix/q; cd ../ywt; done",
     "D=.; p() { git -C $D push origin HEAD:refs/heads/fix/q; }; D=../ywt; p",
     "for i in 1 2; do git push origin HEAD; git checkout -q main; done",
     "for i in 1 2; do git push origin fix/z; git update-ref refs/heads/fix/z fix/y; done",
-    "git reset -q --hard fix/y; echo $(git push -f origin fix/z)",
-    "git tag -f v2 FJ; echo $(git push origin v2)",
-    "git reset -q --hard fix/y; bash <<EOF\ngit push -f origin fix/z\nEOF",
     "for i in 1 2; do echo $(git push origin HEAD:refs/heads/fix/q); cd ../ywt; done",
     "for i in 1 2; do bash <<EOF\ngit push origin HEAD:refs/heads/fix/q\nEOF\ncd ../ywt; done",
+    "bash -c 'p() { git push -f origin fix/z; }; git reset -q --hard fix/y; p'",
+])
+def test_goo897_order_not_certain_denied(order_git, cmd):
+    """Review round 3 (H1-H6): with a push and a ref, HEAD, remote or folder
+    change in one call, the guard allows only a straight line of commands
+    (fix/z is checked out; fix/y and ../ywt hold factory/j's commit). A
+    function, loop, trap, pipe, & job, repeat, xargs or a GIT_DIR change
+    there is denied, in any spelling."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
+    assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git reset -q --hard fix/y; echo $(git push -f origin fix/z)",
+    "git tag -f v2 {Y}; echo $(git push origin v2)",
+    "git reset -q --hard fix/y; bash <<EOF\ngit push -f origin fix/z\nEOF",
     "bash -c 'git reset -q --hard fix/y; echo $(git push -f origin fix/z)'",
 ])
-def test_goo897_push_that_may_run_after_a_change_denied(real_git, cmd):
-    """Review round 2 (A6 class): a push in a function body or after a call
-    to one, a trap, a loop, an & job, or a substitution or heredoc body may
-    run after a ref, HEAD or folder change the text puts later (fix/z is
-    checked out; fix/y and ../ywt hold factory/j's commit; clean2 is clean).
-    One rule denies a push there in a call that changes any of them."""
-    repo, run = real_git
-    run("branch", "clean2", "main")
-    run("worktree", "add", "-q", str(repo.parent / "ywt"), "fix/y")
-    cmd = cmd.replace("FJ", run("rev-parse", "factory/j"))
+def test_goo897_push_read_before_the_call_denied(order_git, cmd):
+    """Review round 2: a push in a substitution or heredoc body is read before
+    the rest of the call, so it is denied in a call that moves refs."""
+    repo, _, y = order_git
+    cmd = cmd.replace("{Y}", y)
     assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
 @pytest.mark.parametrize("cmd", [
-    "trap 'rm -f /tmp/x.lock' EXIT; git checkout -q -b fix/a; "
-    "git commit -q --allow-empty -m x; git push -u origin fix/a",
-    "for f in a b; do echo $f; done; git checkout -q -b fix/a; git push -u origin fix/a",
-    "f() { echo hi; }; git checkout -q -b fix/a; git push -u origin fix/a",
+    "git checkout -q -b fix/a && git commit -q --allow-empty -m x && git push -u origin fix/a",
+    "git checkout -q main && git tag v9 && git push origin v9",
+    "git pull --rebase && git push",
+    "git rebase origin/main && git push -f origin HEAD",
+    "git stash && git pull && git stash pop && git push",
+    "git merge origin/main && git push",
+    "cd sub && git push",
+    "git push origin fix/z && gh pr create --title t --body b",
+    "if git push origin fix/z; then :; else git pull --rebase && git push; fi",
+    "for f in *.py; do black \"$f\"; done",
+    "trap 'rm -rf \"$T\"' EXIT; T=$(mktemp -d); git -C \"$T\" init -q",
+    "until git push origin fix/z; do sleep 2; done",
+    "npm run build & wait; git push origin fix/z",
+    "git checkout -q -b fix/a && git push -u origin fix/a 2>&1 | tail -3",
+    "git checkout -q main && git switch -q -c fix/a && git commit -q --allow-empty -m x "
+    "&& git push -u origin fix/a",
+    "git push origin HEAD:refs/heads/fix/q && git checkout -q main",
+    "git checkout -q -b fix/a && echo \"$(git status --short)\" && git push -u origin fix/a",
+    "if ! git diff --quiet; then git commit -qam x; fi; "
+    "git checkout -q -b fix/a && git push -u origin fix/a",
+    "bash <<EOF\ngit push origin HEAD~0:refs/heads/fix/q\nEOF\ncd ../ywt && ls",
     "for i in 1 2; do git push origin fix/z:refs/heads/fix/q; done",
     "while ! git push origin fix/z:refs/heads/fix/q; do sleep 1; done",
     "for r in a b; do git commit -q --allow-empty -m $r; "
@@ -3847,11 +3944,34 @@ def test_goo897_push_that_may_run_after_a_change_denied(real_git, cmd):
     "git push origin fix/z:refs/heads/fix/q & wait",
     "f() { echo \"$1\"; }; f hi; git push origin fix/z:refs/heads/fix/q",
     "trap 'git push origin fix/z:refs/heads/fix/q' EXIT; echo hi",
-    "git checkout -q -b fix/a && git push -u origin fix/a 2>&1 | tail -3",
-    "git checkout -q -b fix/a && echo \"$(git status --short)\" && git push -u origin fix/a",
 ])
-def test_goo897_push_that_may_run_after_a_change_allowed(real_git, cmd):
-    """Review round 2: a trap, loop or function without a push, and a push
-    in one in a call that changes no ref, HEAD or folder."""
-    repo, _ = real_git
+def test_goo897_order_certain_allowed(order_git_origin, cmd):
+    """Review round 3: a straight line of commands (if, && and ||, and a pipe
+    into a filter such as tail included), and a loop, function, trap or &
+    job in a call that changes no ref, HEAD, remote or folder."""
+    repo, _, _ = order_git_origin
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "for i in 1 2 3; do git push origin fix/z && break; git pull -q --rebase origin fix/z; done",
+    "log() { echo \"$*\"; }; log start; git checkout -q -b fix/a; "
+    "git commit -q --allow-empty -m x; git push -u origin fix/a",
+    "die() { echo \"$*\" >&2; exit 1; }; cd sub || die nosub; git push origin fix/z",
+    "sleep 1 & git checkout -q -b fix/a && git push -u origin fix/a; wait",
+    "(cd sub && npm test) & wait; git push origin fix/z",
+    "trap 'rm -f /tmp/x.lock' EXIT; git checkout -q -b fix/a; "
+    "git commit -q --allow-empty -m x; git push -u origin fix/a",
+    "for f in a b; do echo $f; done; git checkout -q -b fix/a; git push -u origin fix/a",
+    "f() { echo hi; }; git checkout -q -b fix/a; git push -u origin fix/a",
+    "(cd ../ywt && git status) && git push origin fix/z",
+    "git checkout -q -b fix/a && bash -c 'for i in 1 2; do echo $i; done' "
+    "&& git push -u origin fix/a",
+])
+def test_goo897_order_not_certain_accepted_denials(order_git_origin, cmd):
+    """Review round 3: false denials the order rule accepts. Each is safe, but
+    it has a loop, function, trap, & job or subshell in a call that also
+    pushes and changes a ref, HEAD or folder; run the push in its own call."""
+    repo, _, _ = order_git_origin
+    assert "the order is not certain" in (G.verdict(cmd, str(repo)) or ""), cmd
