@@ -454,7 +454,7 @@ def test_the_check_stops_at_its_own_deadline(monkeypatch, capsys):
 @pytest.mark.parametrize("agent, record", [
     ("factory-approver", "decision.md"), ("factory-reviewer-code", "review-code.md"),
     ("factory-reviewer-security", "review-security.md"), ("factory-reviewer-ui", "review-ui.md"),
-    ("factory-reviewer-ux", "review-ux.md")])
+    ("factory-reviewer-ux", "review-ux.md"), ("factory-pr-reviewer", "pr-review.md")])
 def test_each_role_is_told_to_write_its_record_with_the_write_tool(agent, record):
     # Review of #55, item 11: a record written from Bash has no writer.
     text = " ".join((REPO / "payload/agents" / f"{agent}.md").read_text().split())

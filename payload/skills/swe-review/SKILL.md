@@ -505,7 +505,7 @@ through the factory like any other issue.
    failed; `pr_review_doc_matches` is `false`): step 3 reviews that head
    again, and `F pr-review` records it and publishes the document.
 3. Pick the open factory PRs whose job is `pr-open` and whose PR head (`gh pr
-   view <n> --repo <gh_repo of the job> --json headRefOid`) is
+   view <n> --repo <gh_repo of the job> --json headRefOid,baseRefOid`) is
    neither its `pr_review`, nor `waived:<that head>` (the owner waived the
    review on it), nor its `pr_review_changes` (`F show <id>`): each head is
    reviewed once. The one exception is a head that step 2 found without
@@ -514,15 +514,28 @@ through the factory like any other issue.
    `[needs decision]` PRs count too: the owner reads the review before
    answering. Jobs homed on the other Mac count: the review runs from any
    Mac. At most two per pass, oldest first.
-4. For each, `cd` into the job's worktree (it holds the PR head, so the review
-   reads the right files; on a Mac without one, `F show` has no `worktree`:
-   use a throwaway `git -C <path from F profile <id>> worktree add --detach` of the PR
-   head under `.claude/worktrees/` and remove it after), then run Claude Code's built-in
-   review: the Skill `code-review` with args `medium <pr number>`. Never pass
-   `--comment` or `--fix`: NOUS is public, PR text goes only through
-   `F pr-comment`, and this loop never edits code. The review runs in the
-   background; wait for its result.
-5. Write `<job folder>/pr-review.md`:
+4. For each, use the job's worktree (it holds the PR head, so the review reads
+   the right files; on a Mac without one, `F show` has no `worktree`: use a
+   throwaway `git -C <path from F profile <id>> worktree add --detach` of the
+   PR head under `.claude/worktrees/` and remove it after). Spawn
+   `factory-pr-reviewer` with this prompt and wait for it to finish:
+
+   ```text
+   Job folder: <job folder>
+   Job id: <id>
+   Worktree: <worktree or throwaway worktree>
+   Pull request: <number>
+   Repository: <gh_repo from F show>
+   Base SHA: <baseRefOid from the PR read in step 3>
+   Head: <the current PR head>
+   ```
+
+   The reviewer independently inspects the change and writes
+   `<job folder>/pr-review.md` with the required signed writer provenance.
+   Never write or rewrite that file in the review-loop session: `F pr-review`
+   refuses a PASS from any other writer or any bytes edited after the reviewer
+   whenever writer provenance is enforced (the fail-closed default).
+5. Read `<job folder>/pr-review.md` and require this shape:
 
    ```markdown
    VERDICT: PASS | CHANGES
@@ -536,7 +549,9 @@ through the factory like any other issue.
    <pre-existing bugs and nits, verbatim; or None.>
    ```
 
-   CHANGES if and only if Findings is not None.
+   CHANGES if and only if Findings is not None. If the reviewer did not leave a
+   well-formed file for the current head, report the incomplete review and do
+   not manufacture one in this session.
 6. `F pr-review <id>` (it also publishes the review to the Linear document
    `Factory <id> · pr-review`):
    - exit 0: PASS recorded. `F evidence` also needs the factory's own

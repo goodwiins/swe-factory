@@ -1,9 +1,12 @@
-"""GOO-880: F push and F evidence take an approval or a lens review only from
-its own writer, as the PostToolUse hook noted it (lib/gate_integrity.py),
-once this Mac's writers mode is on. In shadow (the default) a record without
-its writer is reported and passes."""
+"""GOO-880: F push and F evidence take an approval or a review only from its
+own writer, as the PostToolUse hook noted it (lib/gate_integrity.py). Missing
+writers.mode is fail closed; explicit shadow reports a missing writer and
+passes writer mismatches only when that compatibility mode is deliberately
+selected."""
 
 import hashlib
+import json
+import subprocess
 
 import pytest
 from test_factory import F, call, evidence_job, jobs, make_job  # noqa: F401
@@ -49,6 +52,7 @@ def note_all(jobs):
 
 
 def test_shadow_reports_a_record_without_its_writer_and_lets_it_pass(jobs, monkeypatch, capsys):
+    mode(jobs, "shadow")
     push_job(jobs, monkeypatch)
     capsys.readouterr()
     assert writer_problems() == []
@@ -57,6 +61,14 @@ def test_shadow_reports_a_record_without_its_writer_and_lets_it_pass(jobs, monke
     assert "round-1/review-code.md is not the factory-reviewer-code's" in err
     log = (jobs.parent / "logs" / "gate-writers.log").read_text()
     assert "mini j decision.md is not the factory-approver's" in log
+
+
+def test_missing_mode_checks_every_job_and_pins_the_default(jobs, monkeypatch):
+    (jobs.parent / "writers.mode").unlink()
+    push_job(jobs, monkeypatch, created="")
+    assert len(writer_problems()) == 3
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == "default"
 
 
 def test_on_takes_each_record_only_from_its_writer(jobs, monkeypatch):
@@ -161,6 +173,7 @@ def test_evidence_needs_the_writers_the_home_mac_projected(jobs, monkeypatch, ca
 
 
 def test_evidence_in_shadow_passes_and_reports(jobs, monkeypatch, capsys):
+    mode(jobs, "shadow")
     evidence_job(jobs, monkeypatch, H)
     F.STORE.docs["j"]["pr_review"] = H
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
@@ -168,6 +181,34 @@ def test_evidence_in_shadow_passes_and_reports(jobs, monkeypatch, capsys):
     assert call(F.cmd_evidence, "7") == 0
     out = capsys.readouterr()
     assert "EVIDENCE: OK" in out.out and "GOO-880 shadow" in out.err
+
+
+def test_pr_review_pass_needs_the_independent_writer_and_exact_bytes(jobs, monkeypatch):
+    (jobs.parent / "writers.mode").unlink()
+    make_job(jobs, "j", phase="pr-open", pr=9)
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"headRefOid": H}), ""))
+    review = jobs / "j" / "pr-review.md"
+    review.write_text(f"VERDICT: PASS\nHEAD: {H}\n\n## Findings\nNone.\n")
+    assert call(F.cmd_pr_review, "j") == 2
+    note(jobs, "pr-review.md", None, session="builder-session")
+    assert call(F.cmd_pr_review, "j") == 2
+    note(jobs, "pr-review.md", "factory-pr-reviewer", session="review-loop")
+    review.write_text(review.read_text() + "\n")
+    assert call(F.cmd_pr_review, "j") == 2
+    note(jobs, "pr-review.md", "swe-factory:factory-pr-reviewer", session="review-loop")
+    assert call(F.cmd_pr_review, "j") == 0
+    assert F.load("j")["pr_review"] == H
+
+
+def test_pr_review_changes_still_records_legacy_findings(jobs, monkeypatch):
+    make_job(jobs, "j", phase="pr-open", pr=9)
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"headRefOid": H}), ""))
+    (jobs / "j" / "pr-review.md").write_text(
+        f"VERDICT: CHANGES\nHEAD: {H}\n\n## Findings\n1. a.py:1 bug\n")
+    assert call(F.cmd_pr_review, "j") == 1
+    assert F.load("j")["pr_review_changes"] == H
 
 
 def sha(data: bytes) -> str:
@@ -243,6 +284,7 @@ def test_a_codex_job_is_told_why_it_cannot_push(jobs, monkeypatch):
 def test_a_malformed_note_never_crashes_push_or_save(jobs, monkeypatch, capsys, body):
     # Review of #55, item 5: a non-ASCII mac or a deeply nested note raised
     # in F push and every save() of the job, in shadow mode too.
+    mode(jobs, "shadow")
     push_job(jobs, monkeypatch)
     note_all(jobs)
     F.gate_lib().binding_path("j", "decision.md", jobs.parent).write_text(body)

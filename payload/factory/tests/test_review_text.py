@@ -178,6 +178,9 @@ def test_review_commands_name_the_jobs_repo_and_path():
             "and `<base branch>` that without `origin/`") in s3
     s5 = part(sr, "## 5. Claude Code review of factory PRs", "## 6. Owner answers and screenshots")
     assert "`git -C <path from F profile <id>> worktree add --detach`" in s5
+    assert "spawn `factory-pr-reviewer`" in s5
+    assert "--json headRefOid,baseRefOid" in s5
+    assert "Never write or rewrite that file in the review-loop session" in s5
 
 
 def test_review_comment_template_tells_findings_from_rounds():

@@ -197,6 +197,10 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
     (tmp_path / "jobs").mkdir()
+    # Most helper tests predate writer provenance and exercise another gate.
+    # Select the explicit compatibility mode; test_gate_writers removes or
+    # replaces this file when it checks fail-closed behavior.
+    (tmp_path / "writers.mode").write_text("shadow\n")
     return tmp_path / "jobs"
 
 

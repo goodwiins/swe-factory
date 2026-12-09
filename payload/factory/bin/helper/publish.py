@@ -108,8 +108,11 @@ def project_local(d: dict) -> None:
                              "writer": record_writer(
                                  d, "decision.md", hashlib.sha256(raw).hexdigest())[0]}
         mode, since = writers_mode()
-        if mode == "on" and not d.get("writers_pin") and str(d.get("created") or "")[:10] >= since:
-            d["writers_pin"] = since  # GOO-880: a later mode change does not release the job
+        if (mode == "default" or (mode == "on" and str(d.get("created") or "")[:10] >= since)) \
+                and not d.get("writers_pin"):
+            # GOO-880: a later mode change does not release a job that was
+            # created under the fail-closed default or an explicit on date.
+            d["writers_pin"] = since or "default"
     finally:
         os.close(fd)
 
@@ -782,16 +785,18 @@ def is_ancestor(a: str, b: str, wt: Path) -> bool:
 # agent type that wrote decision.md or a review (lib/gate_integrity.py); the
 # helper notes its own (the cross-model review). A record counts as its
 # writer's while the note's signature holds, the file is unchanged since, and
-# the note's session drove the job. writers.mode is this Mac's: absent or
-# `shadow` reports a record without its writer (stderr and
-# logs/gate-writers.log) and lets it pass; `on <YYYY-MM-DD>` refuses it in
-# F push and F evidence for jobs created on or after that date, and pins the
-# job (writers_pin, set on its home Mac), so a later mode change does not
-# release it. Anything else in the file refuses it for every job, without
-# pinning any: fixing the file releases them. The verify review is the
-# helper's already (review_sha). A Codex session writes no notes (its roles
-# have no agent type, and apply_patch has no recorder).
+# the note's session drove the job. writers.mode is this Mac's: absent
+# refuses a record without its writer for every job and pins the job;
+# `shadow` explicitly reports a record without its writer (stderr and
+# logs/gate-writers.log) and lets it pass; `on <YYYY-MM-DD>` refuses it in F
+# push and F evidence for jobs created on or after that date, and pins the job
+# (writers_pin, set on its home Mac), so a later mode change does not release
+# it. Anything else in the file refuses it for every job, without pinning any:
+# fixing the file releases them. The verify review is the helper's already
+# (review_sha). A Codex session writes no notes (its roles have no agent type,
+# and apply_patch has no recorder).
 APPROVER = "factory-approver"
+PR_REVIEWER = "factory-pr-reviewer"
 LENS_WRITERS = {"code": "factory-reviewer-code", "security": "factory-reviewer-security",
                 "ui": "factory-reviewer-ui", "ux": "factory-reviewer-ux", "xmodel": "helper"}
 _GATE_LIB: list = []
@@ -814,13 +819,14 @@ def gate_lib():
 
 
 def writers_mode() -> tuple[str, str]:
-    """("shadow", ""), ("on", since), or ("unreadable", "0000-00-00") for a
-    file that holds anything else: enforced for every job (fail closed) but
-    never pinned, so fixing the file releases them."""
+    """("default", ""), ("shadow", ""), ("on", since), or
+    ("unreadable", "0000-00-00"). Missing is the fail-closed default for
+    every job; an unreadable file is also enforced but never pinned, so fixing
+    it releases jobs that predate an explicit `on` date."""
     try:
         words = (JOBS.parent / "writers.mode").read_text().split()
     except FileNotFoundError:
-        return "shadow", ""
+        return "default", ""
     except (OSError, ValueError):
         words = ["?"]
     if words == ["shadow"]:
@@ -832,20 +838,25 @@ def writers_mode() -> tuple[str, str]:
 
 def writers_enforced(d: dict) -> bool:
     mode, since = writers_mode()
-    return bool(d.get("writers_pin")) or (mode != "shadow" and str(d.get("created") or "")[:10] >= since)
+    return bool(d.get("writers_pin")) or mode in ("default", "unreadable") or (
+        mode == "on" and str(d.get("created") or "")[:10] >= since)
 
 
-def record_writer(d: dict, rel: str, sha: str | None = None) -> tuple[str | None, str]:
+def record_writer(d: dict, rel: str, sha: str | None = None, *,
+                  require_job_session: bool = True) -> tuple[str | None, str]:
     """(the writer of the job's record `rel`, "") or (None, why it has none).
     `sha`: the sha256 of the bytes the caller judged (else the file now).
-    Never raises: a note that cannot be read is no writer."""
+    A factory PR reviewer may run from another Mac's independent review loop,
+    so its caller opts out of the job-session check while still requiring its
+    exact signed role. Never raises: a note that cannot be read is no writer."""
     try:
-        return _record_writer(d, rel, sha)
+        return _record_writer(d, rel, sha, require_job_session=require_job_session)
     except Exception as e:
         return None, f"its writer note cannot be read ({type(e).__name__})"
 
 
-def _record_writer(d: dict, rel: str, sha: str | None) -> tuple[str | None, str]:
+def _record_writer(d: dict, rel: str, sha: str | None, *,
+                   require_job_session: bool) -> tuple[str | None, str]:
     lib = gate_lib()
     if lib is None:
         return None, "lib/gate_integrity.py cannot be loaded"
@@ -854,7 +865,7 @@ def _record_writer(d: dict, rel: str, sha: str | None) -> tuple[str | None, str]
         return None, why
     writer = note.get("writer")
     sessions = {r.get("session") for r in d.get("sessions") or [] if isinstance(r, dict)}
-    if writer != "helper" and note.get("session") not in sessions:
+    if require_job_session and writer != "helper" and note.get("session") not in sessions:
         return None, (f"its writer ({writer}) worked in session {str(note.get('session'))[:12]}, "
                       "which never drove this job")
     return writer, ""
@@ -892,6 +903,18 @@ def writers_gate(d: dict, probs: list[str]) -> list[str]:
     for p in probs:
         print(f"factory: GOO-880 shadow, not enforced: {p}", file=sys.stderr)
     return []
+
+
+def pr_review_writer_problem(d: dict, sha: str) -> str | None:
+    """Why a PR-review PASS is not the independent reviewer's exact file.
+    It follows the same explicit rollout mode as the other writer gates; the
+    fail-closed default therefore never lets the session merge its own review."""
+    got, why = record_writer(d, "pr-review.md", sha, require_job_session=False)
+    if got == PR_REVIEWER:
+        return None
+    probs = writers_gate(d, [
+        f"pr-review.md is not the {PR_REVIEWER}'s: {why or 'written by ' + str(got)}"])
+    return probs[0] if probs else None
 
 
 def writer_problems(d: dict, first: str, kind: str, lenses: list, rnd: str,
