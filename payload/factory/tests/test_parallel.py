@@ -6302,6 +6302,104 @@ def test_mode_off_wake_takes_the_wake_slot_proposes_past_a_skipped_job(jobs, tmp
     assert F.STORE.docs["j"]["lease"]["session"] == SID
 
 
+def hand_profile(jobs: Path, monkeypatch, autonomous: bool = False) -> None:
+    """GOO-904: the shipped profiles plus `hand`, a profile whose repo
+    folder is on this Mac, manual-only (`autonomous: false`) unless
+    `autonomous`. HOME is a temp folder that holds NOUS's folder too."""
+    home = jobs.parent / "home"
+    for repo in ("RAG_system", "hand-goo-904"):
+        (home / "development" / repo).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(F, "HOME", home)
+    repos = jobs.parent / "repos"
+    repos.mkdir(exist_ok=True)
+    for f in (BIN.parent / "repos").glob("*.json"):
+        (repos / f.name).write_text(f.read_text())
+    prof = json.loads((repos / "swe-factory.json").read_text())
+    (repos / "hand.json").write_text(json.dumps(
+        {**prof, "name": "hand", "path": "~/development/hand-goo-904", "autonomous": autonomous}))
+    monkeypatch.setattr(F, "REPOS_DIR", repos)
+    assert F.repo_folder_missing("hand") is None and F.autonomous_ok("hand") is autonomous
+    assert F.repo_folder_missing("nous") is None and F.autonomous_ok("nous")
+
+
+def test_mode_on_a_queued_manual_only_job_holds_back_no_new_job(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-904: `F active` never hands out a queued job of a manual-only
+    profile, so admit's `drive <job> first` must not wait on it either:
+    else F slot answers `drive m first` and F init refuses on every pass,
+    and new work stops on this Mac. F slot admits a new job and F init
+    starts it. The same job in an autonomous profile is still driven first."""
+    init_env(monkeypatch, tmp_path)
+    on_env(monkeypatch)
+    hand_profile(jobs, monkeypatch)
+    queued_job(jobs, "m", ["m.py"], repo="hand")
+    assert call(F.cmd_active) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert "id" not in out and out["running"] == [] and out["deferred"] == []
+    assert F.STORE.docs["m"]["lease"] is None
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["new"] is True and out["why"] == "" and out["running"] == []
+    # An autonomous profile: F active hands the job out, so it comes first.
+    hand_profile(jobs, monkeypatch, autonomous=True)
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["new"] is False and out["why"] == "drive m first: /swe-factory resume m"
+    assert call(F.cmd_init, ["fix", "it"]) == 1
+    assert capsys.readouterr().out == "INIT: REFUSED drive m first: /swe-factory resume m\n"
+    hand_profile(jobs, monkeypatch)
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+    assert json.loads(capsys.readouterr().out)["lease"]["session"] == SID
+    assert F.STORE.docs["m"]["lease"] is None
+
+
+def test_mode_on_a_manual_only_job_another_session_drives_still_fills_its_slot(jobs, monkeypatch, capsys):
+    """GOO-904: no change for a manual-only job that another live session
+    drives (lease `other`): it runs, so it fills its slot. With one slot,
+    F slot admits nothing and F active hands out nothing (exit 3); with
+    two, F active hands out the next job and lists it as running."""
+    on_env(monkeypatch, slots=1)
+    hand_profile(jobs, monkeypatch)
+    queued_job(jobs, "m", ["m.py"], repo="hand", lease=live("s-m"))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("m")) == "other"
+    assert call(F.cmd_slot, []) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["new"] is False and out["resume"] is False and out["running"] == ["m"]
+    assert out["why"] == "slot: 1 job(s) run on this Mac (m); the cap is 1"
+    assert call(F.cmd_active) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["m"] and [x["id"] for x in out["deferred"]] == ["b"]
+    assert F.STORE.docs["b"]["lease"] is None
+    set_par_mode(ON)
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["running"] == ["m"] and out["others"] == []
+    assert F.STORE.docs["m"]["lease"]["session"] == "s-m"
+
+
+def test_mode_off_a_queued_manual_only_job_still_occupies_this_mac(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-904: mode off is unchanged. A queued job of a manual-only
+    profile occupies this Mac there, and F active, F slot, F wake and
+    F init agree: F active hands it to no session, F slot proposes no
+    wake, F wake refuses (exit 3) and F init refuses a new job."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    s5_env(monkeypatch)
+    set_par_mode(None)
+    hand_profile(jobs, monkeypatch)
+    make_job(jobs, "m", repo="hand", phase="build")
+    for x in ("j", "m"):
+        F.load(x)  # this Mac's caches: F slot reads them in mode off
+    assert call(F.cmd_active, []) == 1
+    assert json.loads(capsys.readouterr().out) == {"manual": ["m"], "next": "none"}
+    assert call(F.cmd_slot, []) == 0
+    assert json.loads(capsys.readouterr().out) == {"mode": "off", "go": True, "new": True, "resume": True}
+    assert call(F.cmd_wake, "j") == 3
+    assert "no room to drive j now: m is active on this Mac" in capsys.readouterr().err
+    assert call(F.cmd_init, ["x"]) == 1
+    assert "unfinished job(s): m (build, lease free)" in capsys.readouterr().err
+    assert F.STORE.docs["m"]["lease"] is None and F.STORE.docs["j"]["phase"] == "blocked"
+
+
 def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
     """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
     F active refreshed it with no admission while is_running already counted

@@ -1081,15 +1081,15 @@ def _active_on(k: int) -> None:
             if not _here(d):
                 elsewhere.append(f"{d['id']} ({d.get('home')})")
                 continue
-            if not autonomous_ok(job_repo(d)):
-                continue  # GOO-879: never handed out; running, it still fills a slot
-            missing = folder_skip(d)  # not one another session drives
+            missing = loop_skip(d)  # GOO-904: admit's `drive <job> first` uses it too
             if missing:
-                # GOO-899: its session cannot open here: never handed out,
-                # and this session's own lease on it is let go.
-                let_go(d)
-                skipped.append({"id": d["id"], "why": missing})
-                continue
+                if autonomous_ok(job_repo(d)):
+                    # GOO-899 (folder_skip, not one another session drives):
+                    # its session cannot open here: never handed out, and
+                    # this session's own lease on it is let go.
+                    let_go(d)
+                    skipped.append({"id": d["id"], "why": missing})
+                continue  # GOO-879: never handed out; running, it still fills a slot
             rows.append(d)
         rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
         rows.sort(key=lambda d: (rank[lease_state(d)], d["id"]))
