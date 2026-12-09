@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory-bisect",
       "dst": ".claude/factory/bin/factory-bisect",
-      "sha256": "d3a4282a40a07e54d9bd678654af82b41036aacb69b7dedcf10d54b359fdbc29",
+      "sha256": "badf5921955af069e1482a1efb6e0465704bf0270e59fd72ee8ecb6561c8a647",
       "mode": 493
     },
     {
@@ -1090,7 +1090,7 @@
     {
       "src": "payload/factory/tests/test_bisect.py",
       "dst": ".claude/factory/tests/test_bisect.py",
-      "sha256": "afe232c171f5c28da9db009f16ecf8aaf1ce3d620f89baf412a20a7d5e9f19c0",
+      "sha256": "ae0829a51ec727dce5eec473d6841338ce3a870d4941a8d04e903c32b927e88e",
       "mode": 420
     },
     {
@@ -1468,7 +1468,7 @@
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "7674632294939463dae5fbfea8d903fb7f662e9f86c156e3589564f9a35edfd6",
+      "sha256": "40db084fe04b87cab034e8659cfd601b9bb67d99c06e1db48814f15333c7216f",
       "mode": 420
     }
   ],

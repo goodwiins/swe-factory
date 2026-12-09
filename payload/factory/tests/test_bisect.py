@@ -1485,7 +1485,7 @@ def test_refuses_when_node_modules_is_above_the_worktrees(repo, where):
     rc, out, err = repo.run(shas[0], shas[3], "python t.py")
     assert rc == 1, err
     assert out["culprit"] is None and out["remembered"] is False
-    assert out["reason"].startswith("node_modules above the bisect worktrees: ")
+    assert out["reason"].startswith("Node package files above the bisect worktrees: ")
     assert str(base / "node_modules") in out["reason"]
     assert not (repo.fac / "bisect-history.jsonl").exists()  # a machine outcome: not stored
     assert repo.fake_calls("uv") == []  # nothing built
@@ -1519,3 +1519,30 @@ def test_node_files_above_the_worktrees_are_found(tmp_path, name):
     assert B.node_modules_above(wts) == []
     (tmp_path / "home" / name).write_text("{}\n")
     assert B.node_modules_above(wts) == [tmp_path / "home" / name]
+
+
+def test_the_users_own_npmrc_in_home_is_not_refused(repo):
+    """npm and pnpm read the user's ~/.npmrc from every folder, so the one in
+    HOME, above the worktrees, changes nothing a bisect could avoid: no
+    refusal. Elsewhere above the worktrees it is refused (next test)."""
+    shas = history(repo, broken_from(2, 4))
+    (repo.root / ".npmrc").write_text("fund=false\n")
+    assert B.node_modules_above(repo.wts) == [repo.root / ".npmrc"]
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py", HOME=repo.root)
+    assert rc == 0, (err, out and out.get("reason"))
+    assert out["culprit"] == shas[2]
+    repo.assert_clean()
+
+
+def test_an_npmrc_between_home_and_the_worktrees_is_refused(repo):
+    shas = history(repo, broken_from(2, 4))
+    (repo.root / ".npmrc").write_text("fund=false\n")
+    (repo.fac / ".npmrc").parent.mkdir(parents=True, exist_ok=True)
+    (repo.fac / ".npmrc").write_text("registry=https://registry.example.invalid/\n")
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py", HOME=repo.root)
+    assert rc == 1, err
+    head = "Node package files above the bisect worktrees: "
+    assert out["reason"].startswith(head), out["reason"]
+    assert out["reason"][len(head):].split("; ")[0].split(", ") == [str(repo.fac / ".npmrc")]
+    assert repo.fake_calls("uv") == []  # nothing built
+    repo.assert_clean()
