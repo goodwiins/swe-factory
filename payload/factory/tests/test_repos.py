@@ -94,6 +94,10 @@ def fx(tmp_path, monkeypatch):
     for k in F.REPO_KEYS:
         monkeypatch.setattr(F, k, getattr(F, k))   # undone after the test
     monkeypatch.setattr(F, "HOME", tmp_path / "home")
+    # GOO-899: the loop skips a job whose repo folder is not on this Mac;
+    # here both shipped profiles' folders are (a test removes one).
+    for repo in ("RAG_system", "swe-factory"):
+        (tmp_path / "home" / "development" / repo).mkdir(parents=True)
     monkeypatch.setattr(F, "_PENDING_JOB", [None])
     monkeypatch.setattr(F, "FACTORY", tmp_path)
     monkeypatch.setattr(F, "JOBS", tmp_path / "jobs")
@@ -318,8 +322,8 @@ def test_init_worktree_uses_recorded_base_when_another_fetch_advances_it(fx, mon
     sh("git", "commit", "-q", "--allow-empty", "-m", "initial", cwd=origin)
     pinned = sh("git", "rev-parse", "HEAD", cwd=origin)
     repo = fx / "home" / "development" / "swe-factory"
-    repo.parent.mkdir(parents=True)
-    sh("git", "clone", "-q", origin, repo)
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    sh("git", "clone", "-q", origin, repo)   # into fx's empty folder
     real_git = F.git
 
     def git(*args, **kwargs):
@@ -573,6 +577,166 @@ def test_the_loop_never_wakes_a_manual_only_job(fx, monkeypatch):
     monkeypatch.setattr(F, "_spec_list", lambda d: None)
     monkeypatch.setattr(F, "par_usage", lambda sid: {})
     assert F.slot_answer([swe, nous], 2)["wake"] == ["b-nous"]
+
+
+# GOO-899: factory-job-session opens a job's session in its profile's repo
+# folder and refuses a job whose folder is not on this Mac. The loop skips
+# such a job in active, slot and claimable, as a manual-only one, with the
+# reason listed; otherwise `F active` would hand it out (and the loop keep
+# its lease) on every pass, and no other job would ever start.
+
+def without_folder(fx, repo="swe-factory") -> str:
+    shutil.rmtree(fx / "home" / "development" / repo)
+    return f"repo folder not on this Mac: ~/development/{repo}"
+
+
+def own_lease(sid: str) -> dict:
+    t = time.time()
+    return {"session": sid, "host": "mini", "since": t, "beat": t, "expires": t + 3600}
+
+
+def test_repo_folder_missing_names_the_profiles_folder(fx, monkeypatch):
+    with_profiles(fx, monkeypatch, autonomous=True)
+    assert F.repo_folder_missing("nous") is None and F.repo_folder_missing("swe-factory") is None
+    why = without_folder(fx)
+    assert F.repo_folder_missing("swe-factory") == why
+    (fx / "home" / "development" / "swe-factory").write_text("")   # a file is not a folder
+    assert F.repo_folder_missing("swe-factory") == why
+    assert F.repo_folder_missing("nope") is None   # does not load: autonomous_ok says no
+    assert F.autonomous_ok("swe-factory")          # still autonomous; skipped for the folder
+
+
+def test_active_skips_a_job_whose_repo_folder_is_missing(fx, monkeypatch, capsys):
+    """The job the loop took last pass (factory-job-session refused it, the
+    lease stayed with the loop) does not rank first again: its lease is let
+    go, and the next ready job is handed out."""
+    with_profiles(fx, monkeypatch, autonomous=True)
+    why = without_folder(fx)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="build", lease=own_lease("loop-session"))
+    put_job(fx, "b-nous", linear="GOO-2", phase="build")
+    assert F.lease_state(F.load("a-swe")) == "mine"
+    assert call(F.cmd_active, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b-nous" and out["lease"] == "mine"
+    assert out["skipped"] == [{"id": "a-swe", "why": why}] and "a-swe" not in out["others"]
+    assert F.STORE.docs["a-swe"]["lease"] is None              # let go
+    assert F.STORE.docs["b-nous"]["lease"]["session"] == "loop-session"
+    # Nothing else to drive: exit 1, the job listed with its reason.
+    del F.STORE.docs["b-nous"]
+    assert call(F.cmd_active, []) == 1
+    assert json.loads(capsys.readouterr().out) == {"skipped": [{"id": "a-swe", "why": why}],
+                                                   "next": "none"}
+    # Its folder back: handed out again.
+    (fx / "home" / "development" / "swe-factory").mkdir()
+    assert call(F.cmd_active, []) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "a-swe"
+
+
+def test_active_slot_2_lets_go_of_a_job_whose_repo_folder_is_missing(fx, monkeypatch, capsys):
+    with_profiles(fx, monkeypatch, autonomous=True)
+    why = without_folder(fx)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "slot-2")
+    put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="build", lease=own_lease("slot-2"))
+    assert call(F.cmd_active, ["--slot", "2"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped"] == [{"id": "a-swe", "why": why}] and "id" not in out
+    assert F.STORE.docs["a-swe"]["lease"] is None
+
+
+def test_slot_never_wakes_nor_waits_for_a_job_whose_repo_folder_is_missing(fx, monkeypatch, capsys):
+    with_profiles(fx, monkeypatch, autonomous=True)
+    why = without_folder(fx)
+    swe = put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="blocked",
+                  waits_on=[{"job": "x"}], waiting_since=1)
+    nous = put_job(fx, "b-nous", linear="GOO-2", phase="blocked",
+                   waits_on=[{"job": "x"}], waiting_since=2)
+    assert F._off_wake([swe, nous]) == ["b-nous"] and F._off_wake([swe]) == []
+    assert F._folder_skips([swe, nous]) == [{"id": "a-swe", "why": why}]
+    # An active job of the repo is never driven here: it holds back no wake
+    # (F wake agrees: test_mode_off_wake_takes_the_wake_slot_proposes_past_a_skipped_job).
+    stuck = put_job(fx, "d-swe", "swe-factory", linear="GOO-4", phase="build")
+    assert F._off_wake([stuck, nous]) == ["b-nous"]
+    # Unless another session drives it: then it occupies this Mac as any
+    # job does, and is not listed as skipped.
+    held = {**stuck, "lease": own_lease("another-session")}
+    assert F.lease_state(held) == "other"
+    assert F._off_wake([held, nous]) == [] and F._folder_skips([held, swe]) == [
+        {"id": "a-swe", "why": why}]
+    # Mode off: the answer proposes the wake past it and lists both.
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["wake"] == ["b-nous"]
+    assert out["skipped"] == [{"id": "a-swe", "why": why}, {"id": "d-swe", "why": why}]
+    # Mode on: not woken, and a queued job of the repo does not hold back a
+    # new one (`drive <job> first`).
+    monkeypatch.setattr(F, "_spec_list", lambda d: None)
+    monkeypatch.setattr(F, "par_usage", lambda sid: {"ok": True})
+    monkeypatch.setattr(F, "free_gb", lambda: 100.0)
+    ans = F.slot_answer([swe, nous], 2)
+    assert ans["wake"] == ["b-nous"] and ans["skipped"] == [{"id": "a-swe", "why": why}]
+    queued = put_job(fx, "c-swe", "swe-factory", linear="GOO-3", phase="build")
+    assert F.admit(None, [queued], True, 2) == (True, "room")
+    (fx / "home" / "development" / "swe-factory").mkdir()
+    assert F.admit(None, [queued], True, 2)[1].startswith("drive c-swe first")
+
+
+def test_init_starts_new_work_past_a_job_whose_repo_folder_is_missing(fx, monkeypatch, capsys):
+    """Mode off: `F active` skips the job, so the loop goes on to `F init`,
+    which does not count it as unfinished work on this Mac either. One
+    that another session drives still holds this Mac."""
+    with_profiles(fx, monkeypatch, autonomous=True)
+    without_folder(fx)
+    stub_git(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="build",
+            lease=own_lease("another-session"))
+    argv = ["x", "--autonomous", "--linear", "GOO-5"]
+    assert call(F.cmd_init, argv) == 1
+    assert "unfinished job(s): a-swe (build, lease other)" in capsys.readouterr().err
+    F.STORE.docs["a-swe"]["lease"] = None
+    assert call(F.cmd_active, []) == 1
+    assert json.loads(capsys.readouterr().out)["skipped"][0]["id"] == "a-swe"
+    assert call(F.cmd_init, argv) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert F.STORE.docs[d["id"]]["linear"] == "GOO-5" and "repo" not in d
+
+
+def test_claimable_takes_the_issues_of_a_repo_whose_folder_is_missing(fx, monkeypatch, capsys):
+    """Under the profile every issue is taken (no git, gh or Linear call);
+    under NOUS an issue whose job is of that profile is taken, not resumed."""
+    with_profiles(fx, monkeypatch, autonomous=True)
+    why = without_folder(fx)
+    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY")
+    put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY")
+    code, out, calls = run_claimable(monkeypatch, capsys, "--repo", "swe-factory", "claimable",
+                                     "GOO-1", "GOO-7")
+    assert code == 0 and calls == [] and out["free"] == [] and out["resume"] == {}
+    assert out["taken"] == {iss: f"repo profile 'swe-factory': {why}" for iss in ("GOO-1", "GOO-7")}
+    F.use_repo("nous")
+    code, out, _ = run_claimable(monkeypatch, capsys, "claimable", "GOO-1", "GOO-2", "GOO-7")
+    assert code == 0 and out["resume"] == {"GOO-2": "nous-esc"} and out["free"] == ["GOO-7"]
+    assert out["taken"] == {"GOO-1": f"factory job swe-esc: {why}"}
+
+
+def test_claimable_counts_the_folder_only_for_an_unfinished_job_homed_here(fx, monkeypatch, capsys):
+    """A finished job needs no folder, and a job homed on another Mac has
+    its folder there: neither takes its issue for the folder here. The rest
+    of the check speaks for them, as for any job."""
+    with_profiles(fx, monkeypatch, autonomous=True)
+    why = without_folder(fx)
+    put_job(fx, "a-swe", "swe-factory", linear="GOO-1", phase="merged")
+    put_job(fx, "b-swe", "swe-factory", linear="GOO-2", phase="abandoned", abandoned_by="init")
+    put_job(fx, "c-swe", "swe-factory", linear="GOO-3", phase="escalated", kind="POLICY", home="mbp")
+    put_job(fx, "d-swe", "swe-factory", linear="GOO-4", phase="build", home="mbp")
+    put_job(fx, "e-swe", "swe-factory", linear="GOO-5", phase="build")
+    issues = ["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5"]
+    code, out, _ = run_claimable(monkeypatch, capsys, "claimable", *issues)
+    assert code == 0 and out["free"] == ["GOO-2"] and out["resume"] == {}
+    assert out["elsewhere"] == {"GOO-3": "c-swe escalated on mbp: resume it there"}
+    assert out["taken"] == {"GOO-1": "factory job a-swe is merged",
+                            "GOO-4": "factory job d-swe is build",
+                            "GOO-5": f"factory job e-swe: {why}"}
 
 
 def test_profile_prints_what_the_skills_read(fx, monkeypatch, capsys):

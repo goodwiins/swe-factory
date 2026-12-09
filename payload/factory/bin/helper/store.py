@@ -211,6 +211,51 @@ def manual_only(name: str) -> str:
     return f"repo profile {name!r} is manual-only (autonomous: false): the owner drives its jobs"
 
 
+def repo_folder_missing(name: str) -> str | None:
+    """GOO-899: why the autonomous loop skips the jobs of profile `name` on
+    this Mac although the profile lets it drive them: its repo folder (the
+    profile's `path`, under HOME) is not a folder here. factory-job-session
+    opens a job's session there and refuses a job without it, so `active`,
+    `slot` and `claimable` skip such a job, as a manual-only one, instead
+    of handing it out on every pass. None when the folder is there, or when
+    the profile does not load (autonomous_ok already says no)."""
+    try:
+        path = read_profile(name)["path"]
+    except ProfileError:
+        return None
+    try:
+        if (HOME / path[2:]).is_dir():
+            return None
+    except OSError:
+        pass
+    return f"repo folder not on this Mac: {path}"
+
+
+def folder_skip(d: dict) -> str | None:
+    """GOO-899: why the loop skips job `d` on this Mac (its profile's repo
+    folder is not here), or None. The one test for "occupies this Mac":
+    a skipped job does not, so `F active`, `F slot`, `F wake` and `F init`
+    all pass it by and none waits on it. A job another live session holds
+    (lease_state "other") is never skipped: that session drives it, so it
+    occupies this Mac as any job does."""
+    if lease_state(d) == "other":
+        return None
+    return repo_folder_missing(job_repo(d))
+
+
+def loop_skip(d: dict) -> str | None:
+    """GOO-904: why the autonomous loop never hands out job `d` on this
+    Mac in parallel mode on, or None: its profile is manual-only (GOO-879,
+    whoever holds it) or its repo folder is not here (folder_skip). The
+    one test `_active_on` and admit's `drive <job> first` share: a queued
+    job the loop never hands out holds back no new job, or new work would
+    wait on it for good. A job a session drives runs (is_running), so it
+    fills its slot whatever this says. Mode off keeps folder_skip alone:
+    there a manual-only job still occupies this Mac."""
+    name = job_repo(d)
+    return manual_only(name) if not autonomous_ok(name) else folder_skip(d)
+
+
 def manual_project_issues(issues: list[str]) -> dict[str, str]:
     """GOO-879: {issue: profile} for the issues that sit in the Linear
     project of a manual-only profile, matched by the project's id
@@ -417,6 +462,24 @@ def comment_uuid(key: str) -> str:
     return f"{x[:8]}-{x[8:12]}-{x[12:16]}-{x[16:20]}-{x[20:]}"
 
 
+# GOO-898: Linear refused CommentCreateInput's `id` field by name (a Linear
+# that takes no caller's id), read after LINEAR_ECHO cut out the input Linear
+# repeats before the reason (`got invalid value {...};`): it holds the answer.
+ID_FIELD_REFUSED = re.compile(r'[Ff]ield \\?"id\\?" is not defined by type \\?"CommentCreateInput\\?"'
+                              r'|[Uu]nknown (?:field|argument)\W{0,4}id\b[^;]{0,40}?\bCommentCreateInput\b')
+LINEAR_ECHO = re.compile(r"got invalid value .*;", re.S)
+
+
+def linear_messages(text: str) -> list[str]:
+    """GOO-898: each error message of a Linear error body, whole; the body
+    itself when it holds none."""
+    try:
+        msgs = [str(x.get("message")) for x in json.loads(text).get("errors") or []]
+    except (ValueError, AttributeError, TypeError):
+        msgs = []
+    return msgs or [text]
+
+
 class LinearStore:
     def __init__(self) -> None:
         self._key: str | None = None
@@ -447,7 +510,12 @@ class LinearStore:
             with urllib.request.urlopen(req, timeout=20) as r:
                 out = json.loads(r.read())
         except urllib.error.HTTPError as e:
-            raise StoreError(f"Linear HTTP {e.code}: {e.read()[:300].decode(errors='replace')}") from None
+            # GOO-898: the message is cut for display; `messages` keeps each
+            # whole (Linear repeats the input before the reason it refused it).
+            raw = e.read()
+            err = StoreError(f"Linear HTTP {e.code}: {raw[:300].decode(errors='replace')}")
+            err.messages = linear_messages(raw.decode(errors="replace"))
+            raise err from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise StoreError(f"Linear unreachable: {getattr(e, 'reason', e)}") from None
         except (ValueError, http.client.HTTPException) as e:
@@ -456,7 +524,10 @@ class LinearStore:
         if not isinstance(out, dict) or not isinstance(out.get("data"), dict) and not out.get("errors"):
             raise StoreError("Linear sent a response without data")
         if out.get("errors"):
-            raise StoreError("Linear: " + "; ".join(str(x.get("message")) for x in out["errors"])[:300])
+            msgs = [str(x.get("message")) for x in out["errors"]]
+            err = StoreError("Linear: " + "; ".join(msgs)[:300])
+            err.messages = msgs
+            raise err
         return out["data"]
 
     @staticmethod
@@ -592,14 +663,20 @@ class LinearStore:
                     out[n["identifier"].upper()] = {"id": p.get("id"), "name": p.get("name")}
         return out
 
-    def post_comment(self, linear: str, body: str, cid: str | None = None) -> str:
+    def post_comment(self, linear: str, body: str, cid: str | None = None,
+                     marker: str | None = None) -> str:
         """A comment on the issue (owner answers from chat, cmd_answers).
         Returns the comment id. GOO-889: with `cid` (a UUID v4 the caller
         derives from what it posts) Linear creates the comment under that
         id, so a rerun that does not yet see the first post (Linear's read
         lag) cannot post it twice: the second create fails, and a comment
         found under `cid` is the first post. A Linear that does not take a
-        caller's id (the field refused by name) gets the plain create."""
+        caller's id (the field refused by name) gets the plain create.
+        GOO-898: the comment found under `cid` counts as the first post only
+        when it is on this issue, by the key's own user, still an `Owner:`
+        answer, and carries `marker` (chat_marked; with no marker: the same
+        body). Any other comment there
+        fails the post (StoreError), so nothing is recorded as posted."""
         iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": linear}).get("issue")
         if not iss:
             raise StoreError(f"Linear issue {linear} not found")
@@ -610,16 +687,32 @@ class LinearStore:
         except StoreError as e:
             if not cid:
                 raise
-            if re.search(r'[Ff]ield \\?"id\\?" is not defined|[Uu]nknown (?:field|argument)\W{0,4}id\b', str(e)):
+            # GOO-898: matched on each whole message, not the display cut,
+            # with the input Linear repeats (the answer) cut out.
+            if any(ID_FIELD_REFUSED.search(LINEAR_ECHO.sub("", m))
+                   for m in getattr(e, "messages", None) or [str(e)]):
                 r = self.gql(q, {"in": inp})
             else:
                 try:
-                    got = self.gql("query($c:String!){comment(id:$c){id}}", {"c": cid}).get("comment")
+                    got = self.gql("query($c:String!){comment(id:$c){id body issue{id} user{id} "
+                                   "botActor{id}}}", {"c": cid}).get("comment")
                 except StoreError:
                     got = None
-                if got and got.get("id") == cid:
-                    return cid
-                raise
+                if not got or got.get("id") != cid:
+                    raise
+                text = got.get("body") or ""
+                if ((got.get("issue") or {}).get("id") != iss["id"]
+                        or (got.get("user") or {}).get("id") != self.viewer_id()
+                        or got.get("botActor") is not None
+                        or not owner_prefixed(text)   # the owner edited it away from an answer
+                        or not (chat_marked(text, marker) if marker else text.strip() == body.strip())):
+                    want = f"the marker `{marker}`" if marker else "the same body"
+                    raise StoreError(
+                        f"Linear refused the comment on {linear}: its id {cid} is taken by a comment "
+                        f"that is not this post (another issue, another author, no `Owner:` answer, "
+                        f"or without {want}); "
+                        "the answer is not recorded as posted: check that comment on Linear") from None
+                return cid
         res = r.get("commentCreate") or {}
         if not res.get("success"):
             raise StoreError(f"Linear did not create the comment on {linear}")

@@ -1546,3 +1546,145 @@ def test_an_npmrc_between_home_and_the_worktrees_is_refused(repo):
     assert out["reason"][len(head):].split("; ")[0].split(", ") == [str(repo.fac / ".npmrc")]
     assert repo.fake_calls("uv") == []  # nothing built
     repo.assert_clean()
+
+
+# ========================================================== GOO-899 ====
+# Node also loads packages from its global folders (~/.node_modules,
+# ~/.node_libraries, $PREFIX/lib/node). One that holds packages is refused,
+# like a node_modules above the worktrees; a missing or empty one, and npm's
+# global folder $PREFIX/lib/node_modules (which Node does not search), are not.
+
+def fake_node(prefix: Path) -> Path:
+    """An executable `node` in <prefix>/bin: the bin folder."""
+    (prefix / "bin").mkdir(parents=True)
+    node = prefix / "bin" / "node"
+    node.write_text("#!/bin/sh\nexit 0\n")
+    node.chmod(0o755)
+    return prefix / "bin"
+
+
+def test_node_global_folders_are_listed_only_when_they_hold_packages(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    cellar = tmp_path / "Cellar" / "node" / "24.0.0"
+    fake_node(cellar)
+    # Homebrew's form: <opt>/bin/node is a link into the Cellar; Node's
+    # PREFIX is the real one.
+    (tmp_path / "opt" / "bin").mkdir(parents=True)
+    (tmp_path / "opt" / "bin" / "node").symlink_to(cellar / "bin" / "node")
+    node = str(tmp_path / "opt" / "bin" / "node")
+    assert B.node_global_folders(node) == []
+    for f in (home / ".node_modules", home / ".node_libraries", cellar / "lib" / "node"):
+        f.mkdir(parents=True)
+    (home / ".node_libraries" / ".DS_Store").write_text("")
+    (cellar / "lib" / "node_modules" / "npm").mkdir(parents=True)   # npm's global folder
+    (tmp_path / "opt" / "lib" / "node" / "pkg").mkdir(parents=True)  # not the real PREFIX
+    assert B.node_global_folders(node) == []
+    (home / ".node_modules" / "left-pad").mkdir()
+    (home / ".node_libraries" / "x.js").write_text("module.exports = 1;\n")
+    (cellar / "lib" / "node" / "@scope").mkdir()
+    assert B.node_global_folders(node) == [str(home / ".node_modules"), str(home / ".node_libraries"),
+                                           str(cellar / "lib" / "node")]
+    assert B.node_global_folders(None) == [str(home / ".node_modules"), str(home / ".node_libraries")]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists any folder")
+def test_a_node_global_folder_that_cannot_be_listed_counts_as_holding_packages(tmp_path, monkeypatch):
+    """chmod 111: Node still loads a package from the folder (it needs only
+    to reach `<folder>/<name>`), so the check must not read it as empty. A
+    folder that cannot even be reached (its parent is closed) is not
+    listed: Node cannot reach it either."""
+    home = tmp_path / "home"
+    (home / ".node_modules" / "left-pad").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    try:
+        (home / ".node_modules").chmod(0o111)
+        assert B.node_global_folders(None) == [f"{home / '.node_modules'} (cannot be listed)"]
+        (home / ".node_modules").chmod(0o755)
+        home.chmod(0o000)
+        assert B.node_global_folders(None) == []
+    finally:
+        home.chmod(0o755)
+        (home / ".node_modules").chmod(0o755)
+
+
+@pytest.mark.parametrize("where", [".node_modules", ".node_libraries", "lib/node"])
+def test_a_node_global_folder_that_holds_packages_is_refused(repo, where):
+    """GOO-899: Node loads a package from its global folders when no
+    node_modules has it, so the test could load code from outside the
+    worktree: the run stops before anything is built, and the reason names
+    the folder."""
+    shas = history(repo, broken_from(2, 4))
+    home = repo.root / "home"
+    home.mkdir()
+    node_bin = fake_node(repo.root / "node-prefix")
+    folder = (repo.root / "node-prefix" / where) if where == "lib/node" else home / where
+    (folder / "some-package").mkdir(parents=True)
+    rc, out, err = repo.run(shas[0], shas[3], "node t.js", "frontend", HOME=home,
+                            FACTORY_BISECT_NODE_BIN=node_bin)
+    assert rc == 1, err
+    head = "Node's global folders hold packages: "
+    assert out["reason"].startswith(head), out["reason"]
+    # $PREFIX is on the node binary's real path, as Node's own
+    named = os.path.realpath(folder) if where == "lib/node" else str(folder)
+    assert out["reason"][len(head):].split("; ")[0].split(", ") == [named]
+    assert out["culprit"] is None and out["remembered"] is False
+    assert not (repo.fac / "bisect-history.jsonl").exists()  # a machine outcome: not stored
+    assert repo.fake_calls("corepack") == [] and repo.fake_calls("uv") == []  # nothing built
+    repo.assert_clean()
+
+
+def test_empty_node_global_folders_and_npms_global_folder_are_not_refused(repo):
+    """Only a global folder that holds packages stops a run: an empty one
+    does not, and npm's global folder ($PREFIX/lib/node_modules, where
+    Homebrew's `npm install -g` puts packages) is not one Node searches."""
+    shas = history(repo, broken_from(2, 4))
+    home = repo.root / "home"
+    (home / ".node_modules").mkdir(parents=True)
+    (home / ".node_libraries").mkdir()
+    node_bin = fake_node(repo.root / "node-prefix")
+    (repo.root / "node-prefix" / "lib" / "node").mkdir(parents=True)
+    (repo.root / "node-prefix" / "lib" / "node_modules" / "npm").mkdir(parents=True)
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py", HOME=home,
+                            PATH=f"{node_bin}{os.pathsep}{repo.env()['PATH']}")
+    assert rc == 0, (err, out and out.get("reason"))
+    assert out["culprit"] == shas[2]
+    repo.assert_clean()
+
+
+def test_the_backend_side_checks_paths_node_not_the_frontends(repo):
+    """The backend's test runs with PATH as given: FACTORY_BISECT_NODE_BIN
+    (the frontend's node) is not the node whose PREFIX is checked there."""
+    shas = history(repo, broken_from(2, 4))
+    home = repo.root / "home"
+    home.mkdir()
+    node_bin = fake_node(repo.root / "frontend-node")
+    (repo.root / "frontend-node" / "lib" / "node" / "some-package").mkdir(parents=True)
+    path_bin = fake_node(repo.root / "path-node")
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py", HOME=home,
+                            FACTORY_BISECT_NODE_BIN=node_bin,
+                            PATH=f"{path_bin}{os.pathsep}{repo.env()['PATH']}")
+    assert rc == 0, (err, out and out.get("reason"))
+    assert out["culprit"] == shas[2]
+    repo.assert_clean()
+
+
+def test_a_frontend_run_without_node_bin_checks_paths_node(repo):
+    """No frontend node folder (FACTORY_BISECT_NODE_BIN empty): the run
+    uses the node on PATH, so that node's PREFIX is the one checked."""
+    shas = history(repo, broken_from(2, 4))
+    home = repo.root / "home"
+    home.mkdir()
+    path_bin = fake_node(repo.root / "path-node")
+    folder = repo.root / "path-node" / "lib" / "node"
+    (folder / "some-package").mkdir(parents=True)
+    rc, out, err = repo.run(shas[0], shas[3], "node t.js", "frontend", HOME=home,
+                            FACTORY_BISECT_NODE_BIN="",
+                            PATH=f"{path_bin}{os.pathsep}{repo.env()['PATH']}")
+    assert rc == 1, err
+    head = "Node's global folders hold packages: "
+    assert out["reason"].startswith(head), out["reason"]
+    assert out["reason"][len(head):].split("; ")[0].split(", ") == [os.path.realpath(folder)]
+    assert repo.fake_calls("corepack") == []
+    repo.assert_clean()

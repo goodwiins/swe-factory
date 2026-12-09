@@ -9,6 +9,7 @@ import pytest
 from conftest import ACTIVE, MERGED, PR_OPEN, Factory, Running, start
 from dom import render
 from factory_ui import config, links
+from factory_ui.readers import profiles
 
 PR = "https://github.com/goodwiins/NOUS-Research-Assistant/pull/"
 ISSUE = "https://linear.app/goodwiinz/issue/"
@@ -25,7 +26,8 @@ def test_bases_are_fixed() -> None:
 
 def test_the_default_profile_links_only_from_its_profile() -> None:
     """GOO-891: a NOUS job links to the repo its profile names, and gets no
-    PR link when that profile is missing."""
+    PR link when profiles.read has no entry for it (a nous.json that does
+    not read; a missing one is the built-in repo, GOO-899)."""
     other = {"nous": "someone/fork"}
     assert links.add({"id": ACTIVE, "pr": 7}, other)["pr_url"] == "https://github.com/someone/fork/pull/7"
     assert links.add({"id": ACTIVE, "pr": 7}, {})["pr_url"] is None
@@ -188,3 +190,38 @@ def test_a_job_only_linear_knows_has_an_unknown_repo() -> None:
     row = links.add({"id": ACTIVE, "repo": None, "pr": 5, "linear": "GOO-5"})
     assert row["repo_url"] is None and row["pr_url"] is None
     assert row["linear_url"] == ISSUE + "GOO-5"
+
+
+def test_with_no_nous_json_nous_is_the_builtin_repo(tmp_path: Path) -> None:
+    """GOO-899: as the helper's read_profile: no repos/nous.json (or no
+    repos folder) is NOUS's built-in profile; a nous.json that does not read
+    or names another repo wins over it."""
+    root = tmp_path / "factory"
+    root.mkdir()
+    builtin = {"nous": profiles.DEFAULT_GH_REPO}
+    assert profiles.read(root) == builtin
+    _profile(root, "swe-factory", "goodwiins/swe-factory")
+    assert profiles.read(root) == {**builtin, "swe-factory": "goodwiins/swe-factory"}
+    _profile(root, "nous", "someone/fork")
+    assert profiles.read(root)["nous"] == "someone/fork"
+    for bad in ("{not json", json.dumps({"name": "nous", "gh_repo": "https://evil.example/x"}),
+                json.dumps({"name": "other", "gh_repo": "goodwiins/swe-factory"})):
+        (root / "repos" / "nous.json").write_text(bad)
+        assert "nous" not in profiles.read(root), bad
+    assert profiles.SLUG.fullmatch(profiles.DEFAULT_GH_REPO)
+
+
+def test_a_nous_job_links_its_pr_without_nous_json(factory: Factory) -> None:
+    """GOO-899: the helper builds a NOUS job on its built-in profile when
+    repos/nous.json is missing; the UI links that job's PR there too. A
+    nous.json that does not read still gives no link."""
+    (factory.root / "repos" / "nous.json").unlink()
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        assert rows[PR_OPEN]["pr_url"] == PR + "42"
+        assert rows[MERGED]["pr_url"] == PR + "41"
+        assert running.get(f"/api/jobs/{PR_OPEN}").json()["row"]["pr_url"] == PR + "42"
+    (factory.root / "repos" / "nous.json").write_text("{not json")
+    for running in start(factory):
+        rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
+        assert rows[PR_OPEN]["pr_url"] is None

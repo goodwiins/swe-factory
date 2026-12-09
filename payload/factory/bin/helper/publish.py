@@ -1130,8 +1130,9 @@ def same_gh_repo(name_with_owner) -> bool:
     (GH_REPO)? In any case, and under the owner's login today (GH_OWNER):
     GH_REPO may name an old login that redirects. GOO-876: NOUS's GH_REPO is
     spelled as GitHub returns it; its old spelling (GH_REPO_OLD, the login
-    Goodwiinz) is still NOUS, as an older helper's draft_intent names it."""
-    if not isinstance(name_with_owner, str):
+    Goodwiinz) is still NOUS, as an older helper's draft_intent names it.
+    GOO-898: ASCII only: casefold() reads look-alikes (`ſ`, U+017F) as `s`."""
+    if not isinstance(name_with_owner, str) or not name_with_owner.isascii():
         return False
     owner, _, name = name_with_owner.casefold().partition("/")
     want_owner, _, want_name = CTX.GH_REPO.casefold().partition("/")

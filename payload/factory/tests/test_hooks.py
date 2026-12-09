@@ -1103,6 +1103,113 @@ def test_related_cancel_kills_test_groups_and_writes_nothing(job, fake_home, how
             p.kill()
 
 
+# Runs the hook in this process and delivers the signal to a worker thread.
+# The kernel may run a process signal's handler on any thread; Python then
+# runs the hook's own handler only when the main thread next runs bytecode.
+WORKER_SIGNAL_DRIVER = r'''
+import os, runpy, signal, sys, threading, time
+hook, pidfile, signame = sys.argv[1:4]
+
+def inject():
+    while not (os.path.exists(pidfile) and open(pidfile).read().strip()):
+        time.sleep(0.02)
+    time.sleep(0.5)  # the main thread now waits for the lanes
+    skip = (threading.main_thread().ident, threading.get_ident())
+    workers = [t for t in threading.enumerate() if t.ident not in skip]
+    signal.pthread_kill(workers[0].ident, getattr(signal, signame))
+
+threading.Thread(target=inject, daemon=True).start()
+sys.argv = [hook]
+runpy.run_path(hook, run_name="__main__")
+'''
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT"])
+def test_related_cancel_when_a_worker_thread_takes_the_signal(job, signame):
+    """Regression (GOO-901): the hook's main thread waited for its lanes in a
+    lock. A signal whose handler ran on a worker thread did not wake it, so
+    the hook kept running until the tests ended."""
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    driver = job["root"] / "driver.py"
+    driver.write_text(WORKER_SIGNAL_DRIVER)
+    env = dict(os.environ, **job["env"], FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile), FAKE_PYTEST_RC="1")
+    inp = job["root"] / "payload.json"
+    inp.write_text(json.dumps(stop_payload(job)))
+    p = subprocess.Popen([PY39, "-I", str(driver), str(RELATED), str(pidfile), signame], stdin=open(inp),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        out, err = p.communicate(timeout=10)
+        assert p.returncode == 0 and out == b"", err
+        assert gone(pids[0]) and gone(pids[1])
+        assert not (job["folder"] / "related-tests.md").exists()
+        assert records(job["folder"]) == []
+        assert not (job["folder"] / "related-tests.running").exists()
+    finally:
+        cleanup(*pids)
+        if p.poll() is None:
+            p.kill()
+
+
+# Procs.cancel() ends the process with os._exit, so these run in a child.
+# argv: factory-edit-check, a file that records each Popen call, the case.
+PROCS_CANCEL_DRIVER = r'''
+import importlib.machinery, importlib.util, os, subprocess, sys, threading, time
+path, spawned, case = sys.argv[1:4]
+loader = importlib.machinery.SourceFileLoader("factory_edit_check", path)
+lib = importlib.util.module_from_spec(importlib.util.spec_from_loader("factory_edit_check", loader))
+loader.exec_module(lib)
+procs = lib.Procs(None, "t")
+procs.exit_code = 7
+real = subprocess.Popen
+
+def popen(*a, **kw):
+    open(spawned, "a").write("x")
+    if case == "oserror":
+        procs.cancelled = True  # as the signal handler does while the main thread spawns
+        raise OSError("no such command")
+    return real(*a, **kw)
+
+subprocess.Popen = popen
+if case == "oserror":
+    procs.run(["/bin/sleep", "30"], "/", 30)
+else:
+    procs.lock.acquire()  # a cancel on this thread holds the lock while it kills the groups
+    t = threading.Thread(target=procs.run, args=(["/bin/sleep", "30"], "/", 30))
+    t.start()
+    time.sleep(0.5)  # the worker passed the first check and waits for the lock
+    procs.cancelled = True
+    procs.lock.release()
+    t.join(10)
+os._exit(3)  # run() came back, or the worker never cancelled
+'''
+
+
+def run_procs_cancel(root: Path, case: str):
+    driver, spawned = root / "procs-driver.py", root / "spawned"
+    driver.write_text(PROCS_CANCEL_DRIVER)
+    r = subprocess.run([PY39, "-I", str(driver), str(EDIT), str(spawned), case], capture_output=True,
+                       text=True, timeout=60)
+    return r, spawned
+
+
+def test_procs_run_starts_nothing_after_a_cancel_released_the_lock(root):
+    """Regression (GOO-902): a worker that waited for Procs.lock during a
+    cancel started one more command after the cancel had killed the groups."""
+    r, spawned = run_procs_cancel(root, "worker")
+    assert r.returncode == 7, r.stderr
+    assert not spawned.exists()
+
+
+def test_procs_run_cancels_when_the_command_cannot_start(root):
+    """Regression (GOO-902): the `cannot start` return skipped the cancelled check."""
+    r, spawned = run_procs_cancel(root, "oserror")
+    assert r.returncode == 7, r.stderr
+    assert spawned.read_text() == "x"
+
+
 def watchdogs(hook_pid: int) -> list:
     out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
     return [int(ln.split(None, 1)[0]) for ln in out.splitlines()

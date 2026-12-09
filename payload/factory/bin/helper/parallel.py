@@ -255,6 +255,8 @@ FILES_WILD = re.compile(r"[*?\[]")
 FILES_MAX_LEN = 200
 # The generated API contract: either file brings the other (spec 3.2 step 5, P8).
 PAR_CONTRACT = ("backend/openapi.json", "frontend/src/types/generated/api.d.ts")
+# GOO-900: the root files of the node-deps class; any package.json brings them.
+PAR_NODE_FILES = ("pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc")
 
 
 def _files_body(text: str) -> str | None:
@@ -509,12 +511,17 @@ def covers(a: str, b: str) -> bool:
     return la == lb or (la.endswith("/") and lb.startswith(la))
 
 
-def files_expand(paths: list[str], wt: Path | str | None = None) -> list[str]:
-    """Spec 3.2 step 5, the implied files: any `package.json` brings
-    `pnpm-lock.yaml`; the two files of the API contract bring each other.
-    A file that an entry already covers is not added. GOO-890: a folder
-    entry that holds a `package.json` on disk (the job's worktree `wt`, else
-    REPO), or may hold one (new or unreadable), brings it too."""
+def files_expand(paths: list[str], wt: Path | str | None = None, maybe: bool = True,
+                 base: str | None = None) -> list[str]:
+    """Spec 3.2 step 5, the implied files: any `package.json` brings the
+    root files of node-deps (PAR_NODE_FILES: `pnpm-lock.yaml`, and since
+    GOO-900 `pnpm-workspace.yaml` and `.npmrc`); the two files of the API
+    contract bring each other. A file that an entry already covers is not
+    added. GOO-890: a folder entry that holds a `package.json` on disk (the
+    job's worktree `wt`, else REPO), or may hold one (new or unreadable),
+    brings them too. GOO-900: with `maybe` False, a new folder
+    (_folder_new, at commit `base`) brings nothing; a folder that is there
+    but could not be read whole still does."""
     implied: list[str] = []
 
     def held(x: str) -> bool:
@@ -524,10 +531,11 @@ def files_expand(paths: list[str], wt: Path | str | None = None) -> list[str]:
         if not p.endswith("/"):
             return p.lower().rsplit("/", 1)[-1] == "package.json"
         inside = _folder_files(p, wt)
-        return inside is None or any(q.rsplit("/", 1)[-1] == "package.json" for q in inside)
+        if inside is None:
+            return maybe or not _folder_new(p, wt, base)
+        return any(q.rsplit("/", 1)[-1] == "package.json" for q in inside)
     if any(has_package(p) for p in paths):
-        if not held("pnpm-lock.yaml"):
-            implied.append("pnpm-lock.yaml")
+        implied += [x for x in PAR_NODE_FILES if not held(x)]
     a, b = PAR_CONTRACT
     if any(covers(p, a) for p in paths) and not held(b):
         implied.append(b)
@@ -637,6 +645,18 @@ def _folder_files(p: str, wt: Path | str | None = None) -> list[str] | None:
         break
     _FOLDER_FILES[key] = found
     return found
+
+
+def _folder_new(p: str, wt: Path | str | None = None, base: str | None = None) -> bool:
+    """GOO-900: folder entry `p` is new: nothing by its name in the job's
+    worktree `wt` or in REPO, and no folder by its name at commit `base`
+    (when given). A path outside the repo is never new."""
+    if p.startswith(("/", "~")) or ".." in p.split("/"):
+        return False
+    name = p.rstrip("/")
+    if any(os.path.lexists(os.path.join(str(r), name)) for r in (wt, CTX.REPO) if r):
+        return False
+    return not base or name not in _base_trees([name], base)
 
 
 def _in_class(p: str, pat: str, wt: Path | str | None = None) -> bool:
@@ -977,7 +997,9 @@ def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -
     """After a wake: must the spec writer run again? No when spec.md's
     `## Files` section still hashes to the parked files.spec_sha and the
     base move (old_base..new_base) touches none of the job's listed or
-    implied paths. Any doubt (no sha, no spec, a git error) says yes."""
+    implied paths. Any doubt (no sha, no spec, a git error) says yes.
+    GOO-900: the node-deps files that only a new folder entry implies (it
+    may hold a package.json) are not such paths."""
     f = d.get("files") if isinstance(d.get("files"), dict) else {}
     try:
         text = (JOBS / d["id"] / "spec.md").read_text(encoding="utf-8", errors="replace")
@@ -993,7 +1015,17 @@ def wake_respec(d: dict, old_base: str | None, new_base: str | None, wt: Path) -
         # The full list from spec.md (same Files text as at the park): the
         # stored predicted list is cut at PAR_MAX_PATHS and may be dropped.
         paths = files_normalize(files_parse(text)[0])[0]
-        listed = _dedupe(paths + files_expand(paths, wt) + _str_list(f.get("implied")))
+        # GOO-900: an entry that names a folder of the base without the `/`
+        # is that folder `x/`, as at the park (files_exist, on the whole list).
+        paths, _, error = files_exist(paths, old_base)
+        if error:
+            return True, error
+        # GOO-900: else a lockfile bump on the base (dependabot) re-specs
+        # every parked job with a new folder. A node-deps file counts when
+        # the job lists it, or a package.json that is there (or a folder too
+        # big or unreadable to rule one out) implies it.
+        stored = [x for x in _str_list(f.get("implied")) if x.lower() not in PAR_NODE_FILES]
+        listed = _dedupe(paths + files_expand(paths, wt, maybe=False, base=old_base) + stored)
         hit = [p for p in moved if any(covers(a, p) or covers(p, a) for a in listed)]
         if hit:
             return True, f"base moved under the spec: {', '.join(hit[:3])}"
@@ -1046,7 +1078,10 @@ def cmd_wake(job: str) -> None:
                 die(f"job {job} still waits on {still[0]['job']} ({still[0]['kind']}): {still[0]['unblock']}", 7)
             ok, why = admit(d, jobs, False, slots, session_id(), steps=2)
         else:
-            busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job]
+            # GOO-899: a job skipped for its repo folder (folder_skip) does
+            # not occupy this Mac: F slot proposes this wake past it.
+            busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job
+                    and not folder_skip(j)]
             ok, why = not busy, (f"{busy[0]['id']} is active on this Mac" if busy else "")
         if not ok:
             die(f"no room to drive {job} now: {why}", 3)
@@ -1929,6 +1964,7 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
         # Q7: the dispatcher drives a queued job homed here before anything new.
         for q in others:
             if (q.get("phase") in ACTIVE and _here(q) and not is_running(q, t) and not q.get("hold")
+                    and not loop_skip(q)   # GOO-899, GOO-904: F active never hands it out
                     and admit(q, jobs, False, slots, sid, t, cache)[0]):
                 return False, f"drive {q['id']} first: /swe-factory resume {q['id']}"
     if d is not None and steps >= 3:
@@ -1977,12 +2013,29 @@ def invariant(jobs: list[dict], t: float | None = None) -> list[dict]:
 def _off_wake(jobs: list[dict]) -> list[str]:
     """Mode off (spec 8.2 step 1, goal 3 row g): the oldest waiting job
     homed here and not on hold, when no active job is homed here."""
-    if any(d.get("phase") in ACTIVE and _here(d) for d in jobs):
+    # GOO-899: a job whose repo folder is not on this Mac is never driven
+    # here (folder_skip), so it holds back no wake.
+    if any(d.get("phase") in ACTIVE and _here(d) and not folder_skip(d) for d in jobs):
         return []
     w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
-                and autonomous_ok(job_repo(d))),  # GOO-879: the loop never wakes them
+                and autonomous_ok(job_repo(d))  # GOO-879: the loop never wakes them
+                and not folder_skip(d)),  # GOO-899: nor these
                key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     return [w[0]["id"]] if w else []
+
+
+def _folder_skips(jobs: list[dict]) -> list[dict]:
+    """GOO-899: the unfinished jobs homed here (waiting or active) that the
+    loop would wake or drive but for their repo folder, which is not on
+    this Mac ({id, why}); folder_skip, so never one another session drives."""
+    out = []
+    for d in jobs:
+        if ((is_waiting(d) or d.get("phase") in ACTIVE) and _here(d) and not d.get("hold")
+                and autonomous_ok(job_repo(d))):
+            why = folder_skip(d)
+            if why:
+                out.append({"id": d["id"], "why": why})
+    return out
 
 
 def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float | None = None) -> dict:
@@ -1996,6 +2049,8 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
     wake = []
     for w in waiting:
         if w.get("hold") or not autonomous_ok(job_repo(w)):  # GOO-879: never woken by the loop
+            continue
+        if folder_skip(w):  # GOO-899: its session cannot open here
             continue
         mine = _spec_list(w)
         if mine is not None:
@@ -2021,7 +2076,7 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
             "waiting": [{"id": d["id"], "on": [w.get("job") for w in d.get("waits_on") or []
                                                if isinstance(w, dict)], "since": d.get("waiting_since")}
                         for d in waiting],
-            "wake": wake, "free_gb": free_gb(),
+            "wake": wake, "skipped": _folder_skips(jobs), "free_gb": free_gb(),
             "usage": {k: u.get(k) for k in ("fresh", "five_hour", "seven_day", "ok", "why", "limits")},
             "warnings": warnings, "retry_s": retry if not go else None,
             "wake_at": u.get("wake_at") if not go else None, "_invariant": inv, "_usage": u}
@@ -2096,9 +2151,13 @@ def cmd_slot(argv: list[str]) -> None:
         # The printed answer comes from this Mac's caches in both modes, so
         # shadow exits as off does (fix round 1: a Linear failure in the
         # measurement is logged, never an exit).
-        wake = _off_wake(cached_jobs()) if k == 1 else []
+        cached = cached_jobs() if k == 1 else []
+        wake = _off_wake(cached) if k == 1 else []
         if wake:
             out["wake"] = wake
+        skipped = _folder_skips(cached)
+        if skipped:
+            out["skipped"] = skipped
         if mode == "shadow":
             _slot_shadow_measure(k)
         print(json.dumps(out))
@@ -2120,7 +2179,7 @@ def cmd_slot(argv: list[str]) -> None:
     par_sample("slot", answer=ans, k=k)
     out = {"mode": mode, "slots": slots, **{x: ans[x] for x in (
         "go", "new", "resume", "why", "running", "waiting", "wake", "free_gb", "usage", "warnings",
-        "retry_s", "wake_at")}}
+        "retry_s", "wake_at")}, **({"skipped": ans["skipped"]} if ans["skipped"] else {})}
     print(json.dumps(out))
     if not out["go"]:
         sys.exit(1)
