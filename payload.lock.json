@@ -1,5 +1,5 @@
 {
-  "version": "0.2.59",
+  "version": "0.2.60",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1408,13 +1408,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "78b9be6f07e123120c1bbef93b402c20899dd8027c8212bdee00af76c691254b",
+      "sha256": "a1a85f36b794e983d6c4425fd5d851df6230e2ce91a97c6da8288840c575e8e5",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "150b7e6150507b4783467701d4d5ae605c6f684025641ebae2b87ff37e482ce4",
+      "sha256": "cd4c34b610387958565da830c5150bb94aaceac28c6c0b9b23a990f98088d72c",
       "mode": 420
     },
     {
@@ -1775,6 +1775,7 @@
       "09b081c0e6fc6e4353d1644a296a922db4e85fbd23d166f5437d5ea7f5c794c4",
       "09effcc3aa6b35c3a2ca99898257f471bf502edcae3c5d78b6bb058ca2766d06",
       "278613ed1dfc0b2ee656f6aaf039336276948eca4dbdd317cf36676868f82b8e",
+      "7827f72a2144ad8dae2037a431dbdc8465ec4b28b4529565238aa50075c98588",
       "ae5b259246254e5ad4a651b336ef00ce7111646c16c7f829cf003a8e632f168e",
       "f8a480532cdf2fdd0cbcf2b88bdb3cbe7358da6476ce62a22c821b9bae109961"
     ],
@@ -2492,7 +2493,8 @@
       "9fe3bc18e6f205066a7a37c3fb488d58d681c9f0bf474ca34a5c0872c2368a80",
       "b210581b0c72681e27cdc0050cbd09e68b6845d9ab80d18c1ae3c908ae505dec",
       "c3fd319715ce34cb2c3070fad17f7f641ccdb66f4e132be62b609f6766d8ce58",
-      "f31e29a6161c2fb3890f1da9eaffae8aaac273693d12ad31cb2754e0793f6332"
+      "f31e29a6161c2fb3890f1da9eaffae8aaac273693d12ad31cb2754e0793f6332",
+      "f6a00c98f87e33408e0d65547e64424bd5463da310c1422cf5e48404b148750c"
     ],
     ".claude/factory/tests/test_review_text.py": [
       "041f01092181247cf126347fb1339704a977ebb1e398aa095c0feac573e0bdee",
@@ -2591,6 +2593,7 @@
       "7bf0b2b73f2831fdcb7cffa0727786fd24fb83840058bfb397c588e08251d84c",
       "b64ea7b042a6bba2348b91f97c07ad1471029f98bfa94a37a1b37ffdddc1a4c8",
       "c525503e52a6c71165dd9937255140208080c83c5f521b3a1f17a4fb7cc85d0b",
+      "f1eba2b2fb3a6091732a0c4bb154608c7b445af0a7f05b4e9fd8b9c1bb4625eb",
       "ff6c2d161e123de3f74b7a70e198d0cb0ab0158bd3c8b8fd87b72d2640579359"
     ],
     ".claude/factory/ui/factory_ui/links.py": [
