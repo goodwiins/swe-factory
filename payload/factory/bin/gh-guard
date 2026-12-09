@@ -239,7 +239,9 @@ GIT_COMMAND_KEYS = re.compile(r"(?i)^(?:core\.(?:sshcommand|pager|editor|askpass
                               r"|(?:diff|merge|filter)\..+\.(?:textconv|command|driver|clean|"
                               r"smudge|process)|uploadpack\.packobjectshook)=")
 PIPED = {"xargs", "parallel"}
-LEADING = {"(", "{", "!", "do", "then", "else", "elif", "if", "while", "until", "time"}
+# GOO-903: and zsh's `} always {`, after segments() cut at the `}`
+LEADING = {"(", "{", "!", "do", "then", "else", "elif", "if", "while", "until", "time", "}",
+           "always"}
 OPERATOR_CHARS = ";&|()<>\n"
 # A PR's text, comments, reviews: no-text endpoints a loop may write, and the
 # field names each one takes.
@@ -278,7 +280,12 @@ RECHECKS = 64  # GOO-897: substitutions and heredoc bodies read again in another
 # the segment that runs it reads it again after a cd.
 SUBST_MARK = re.compile(re.escape(OPAQUE) + r"\d+__")
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
-HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# GOO-903: the delimiter word as the shell reads it, up to a blank or an
+# operator, with quotes and backslashes anywhere in it (`E"OF"`, `\EOF`,
+# `END-X`): it starts with a letter, `_`, a quote or a backslash, so
+# `$((1<<2))` holds no heredoc. Any quoted part makes the body plain text.
+HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*((?:[A-Za-z_]|'[^'\n]*'|\"[^\"\n]*\"|\\.)"
+                     r"(?:[^\s;&|()<>'\"\\]|'[^'\n]*'|\"[^\"\n]*\"|\\.)*)")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
 
 # The variables the helper's is_owner() and session_id() read.
@@ -825,19 +832,30 @@ class Seg(list):
     none, a pipe included) and stdin_word the word after it. pipe_in (PR #58
     review): its input may come from a pipe (`... | cmd`, also inside a
     `( )` or `{ }` group a pipe feeds). subst (GOO-897): the redirection
-    targets that hold a substitution (`> "$(...)"`)."""
+    targets that hold a substitution (`> "$(...)"`). brace (GOO-903): an
+    unquoted `}` after its words ends it."""
     stdin: str | None = None
     stdin_word: str | None = None
     pipe_in: bool = False
     subst: tuple = ()
+    brace: bool = False
+
+
+# GOO-903: zsh closes a `{ }` group at an unquoted `}` anywhere in a command
+# (`{ cd ../x } always { ... }`); bash reads it as a word. A quoted `}` is
+# marked so that segments() can tell the two apart.
+BRACE_MARK = ""
+SEG_MARKS = {**QUOTED_OP, "}": BRACE_MARK}
+SEG_UNMARK = {**UNQUOTED_OP, ord(BRACE_MARK): "}"}
 
 
 def segments(command: str) -> list[list[str]]:
     """The command's simple commands as token lists, cut on operator tokens from
     one shlex lex, so quoted text is never a separator. Redirections and their
-    targets are dropped (an input one is kept on the Seg). Raises ValueError
-    on unbalanced quotes."""
-    command = mark_quoted(command, QUOTED_OP)
+    targets are dropped (an input one is kept on the Seg). GOO-903: an
+    unquoted `}` after a command's first word ends the command too, as in
+    zsh, and starts the next one. Raises ValueError on unbalanced quotes."""
+    command = mark_quoted(command, SEG_MARKS)
     # A file-descriptor number glued to a redirection (2>&1) is not an argument.
     command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
@@ -864,7 +882,11 @@ def segments(command: str) -> list[list[str]]:
             if len(ctl) < len(t):
                 redir = [p for p in parts if "<" in p or ">" in p][-1]
             continue
-        t = t.translate(UNQUOTED_OP)
+        if redir is None and t == "}" and cur:  # GOO-903: zsh's `{ cd ../x }`
+            cur.brace = True
+            segs.append(cur)
+            cur = Seg()
+        t = t.translate(SEG_UNMARK)
         if redir is not None:  # the redirection's target
             if redir in ("<", "<<", "<<<"):
                 cur.stdin, cur.stdin_word = redir, t
@@ -1600,9 +1622,20 @@ def chdir(cur: str | None, dest: str | None, argv: list[str] | None = None,
     if unreadable(dest) or dest.startswith("~") and dest != "~" and not dest.startswith("~/"):
         return None
     dest = str(Path(dest).expanduser())
-    if Path(dest).is_absolute():
-        return dest
-    return str(Path(cur) / dest) if cur else None
+    if not Path(dest).is_absolute():
+        dest = str(Path(cur) / dest) if cur else None
+    return None if dest is None or new_worktree(dest) else dest
+
+
+def new_worktree(folder: str) -> bool:
+    """GOO-903: is folder in a worktree the call adds (git worktree add
+    PATH, with or without -b)? The guard reads such a folder at hook time,
+    before it holds the worktree, so it is one it cannot read."""
+    if CALL_STATE.get("worktree_unknown"):
+        return True
+    folder = os.path.normpath(folder)
+    return any(folder == w or folder.startswith(w.rstrip(os.sep) + os.sep)
+               for w in CALL_STATE.get("worktrees") or ())
 
 
 # PR #58 review: runners that run their command in another folder. env and
@@ -1707,6 +1740,11 @@ def shell_program(argv: list[str], k: int) -> str:
     """GOO-872 (finding 6): where the shell argv[k] reads its program: "c"
     (-c), "stdin" (no operand, -s, -, /dev/stdin), "unreadable" (a
     substitution: `<(...)`) or "file" (also `"$S"`: a variable names a file)."""
+    return shell_operand(argv, k)[0]
+
+
+def shell_operand(argv: list[str], k: int) -> tuple[str, int]:
+    """shell_program(), and the index of the shell's operand (its file)."""
     j, has_c, has_s = k + 1, False, False
     while j < len(argv):  # the options, as shell_c_body reads them
         a = argv[j]
@@ -1724,11 +1762,11 @@ def shell_program(argv: list[str], k: int) -> str:
             continue
         break
     if has_c:
-        return "c"
+        return "c", j
     if has_s or j >= len(argv) or argv[j] in STDIN_PATHS:
-        return "stdin"
+        return "stdin", j
     # a variable or glob names a file; a substitution (`<(...)`) may be text
-    return "unreadable" if OPAQUE in argv[j] else "file"
+    return ("unreadable" if OPAQUE in argv[j] else "file"), j
 
 
 def code_letters(interp: str) -> str:
@@ -1758,6 +1796,11 @@ def code_texts(argv: list[str], j: int, interp: str) -> list[str]:
 def interp_program(argv: list[str], k: int) -> str:
     """Where the interpreter argv[k] reads its program, as shell_program:
     "c" (a code option, python's -m), "stdin", "unreadable" or "file"."""
+    return interp_operand(argv, k)[0]
+
+
+def interp_operand(argv: list[str], k: int) -> tuple[str, int]:
+    """interp_program(), and the index of the interpreter's program file."""
     interp, letters = Path(argv[k]).name, code_letters(Path(argv[k]).name)
     # python's -I (isolated) takes no value; ruby's and perl's -I (a load
     # path) do. GOO-894: -x takes no separate word anywhere (python skips a
@@ -1777,11 +1820,11 @@ def interp_program(argv: list[str], k: int) -> str:
                 or (letters and re.fullmatch(r"-(?:[A-Za-z]*[%s]|[%s].+)" % (
                     re.escape(letters), re.escape(letters)), a, re.S))
                 or (interp.startswith("python") and a.startswith("-m"))):
-            return "c"
+            return "c", j
         j += 2 if a in value_flags else 1
     if j >= len(argv) or argv[j] in STDIN_PATHS:
-        return "stdin"
-    return "unreadable" if OPAQUE in argv[j] else "file"
+        return "stdin", j
+    return ("unreadable" if OPAQUE in argv[j] else "file"), j
 
 
 def flag_strings(argv: list[str], k: int, flags: set[str]) -> list[tuple[str, int]]:
@@ -1808,12 +1851,18 @@ def git_runs(args: list[str]) -> list[str]:
     """GOO-872 (finding 6): the command lines git runs through the shell
     from its own words: `-c core.sshCommand=CMD`, `rebase -x CMD`,
     `submodule foreach CMD`, `filter-branch --msg-filter CMD`,
-    `difftool -x CMD`. A `!` at the start of a value is dropped."""
+    `difftool -x CMD`. A `!` at the start of a value is dropped. GOO-903:
+    also `bisect run CMD`, `git config KEY CMD` for a command key (an
+    editor the same call's commit may start), and `--config-env KEY=VAR`
+    (read as `$VAR`)."""
     out, i = [], 0
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
         if a == "-c" and i + 1 < len(args) and GIT_COMMAND_KEYS.match(args[i + 1]):
             out.append(args[i + 1].split("=", 1)[1])
+        env = args[i + 1] if a == "--config-env" and i + 1 < len(args) else a[13:]
+        if a.startswith("--config-env") and GIT_COMMAND_KEYS.match(env):
+            out.append("$" + env.split("=", 1)[1])  # GOO-903
         i += 2 if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
                         "--config-env", "--super-prefix") else 1
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
@@ -1823,6 +1872,20 @@ def git_runs(args: list[str]) -> list[str]:
             words = words[1:]
         if words:
             out.append(" ".join([words[0], *(shlex.quote(w) for w in words[1:])]))
+    if sub == "bisect" and rest[:1] == ["run"] and len(rest) > 1:  # GOO-903
+        out.append(" ".join(shlex.quote(w) for w in rest[1:]))
+    if sub == "config":  # GOO-903: git config core.editor CMD; git commit
+        pos, j = [], 0
+        while j < len(rest):
+            if rest[j] in CONFIG_VALUE_FLAGS:
+                j += 2
+                continue
+            if not rest[j].startswith("-"):
+                pos.append(rest[j])
+            j += 1
+        pos = pos[1:] if pos[:1] == ["set"] else pos
+        if len(pos) > 1 and GIT_COMMAND_KEYS.match(pos[0] + "="):
+            out.append(pos[1])
     for flag in GIT_RUN_FLAGS.get(sub, ()):
         out += [v for v, _ in flag_strings([sub, *rest], 0, {flag})]
     return [v[1:] if v.startswith("!") else v for v in out]
@@ -2200,7 +2263,8 @@ ORDER_MOVES = ("moved", "refs", "refs_hard", "heads", "heads_hard", "made", "tak
 # else and fi run in order, so they may), runners that run code again or
 # later, and the commands a pipe may feed (they run no code).
 RESERVED_FIRST = {"for", "while", "until", "select", "repeat", "do", "done", "case", "esac",
-                  "function", "coproc", "time", "{", "}", "[[", "]]", "!", "foreach", "end"}
+                  "function", "coproc", "time", "{", "}", "[[", "]]", "!", "foreach", "end",
+                  "always"}  # GOO-903: zsh's `{ ... } always { ... }`
 IF_WORDS = {"if", "then", "elif", "else", "fi"}
 OUT_OF_ORDER = {"xargs", "parallel", "watch", "trap", "repeat", "coproc", "entr", "tmux",
                 "screen", "at", "batch", "setsid", "systemd-run", "alias", "foreach"}
@@ -2352,9 +2416,10 @@ def order_verdict(branches) -> Reason | None:
                     "functions, traps, pipes or background jobs: the order is not certain; "
                     "run the push in its own call", PUSH_HINT)
     if st.get("pre_push") and (moves or folders):  # GOO-897 review round 4: folders too
-        return deny("a git push in a substitution or heredoc body, in a call that also moves "
-                    "refs or folders: the guard reads it before the rest of the call; run the "
-                    "push in its own call", PUSH_HINT)
+        return deny("a git push in a substitution, a heredoc body or a command git runs (an "
+                    "editor, bisect run), in a call that also moves refs or folders: the guard "
+                    "reads it before the rest of the call; run the push in its own call",
+                    PUSH_HINT)
     return pushed_verdict(branches)
 
 
@@ -2673,6 +2738,13 @@ REMOTE_CONFIG_KEY = re.compile(r"(?i)^(?:core\.(?:sshcommand|gitproxy|askpass)"
 REMOTE_ENV = re.compile(r"^(?:GIT_(?:SSH|SSH_COMMAND|PROXY_COMMAND|ASKPASS|ALLOW_PROTOCOL|"
                         r"EXEC_PATH|CONFIG(?!_NOSYSTEM$)\w*)|SSH_ASKPASS|HOME|XDG_CONFIG_HOME)$")
 REMOTE_RUN_FLAGS = {"--receive-pack", "--upload-pack", "--exec"}  # and clone's -u
+# GOO-903: the other git commands that fetch: `remote update` and `submodule
+# update` and `add`. The same keys and variables count for them, except
+# protocol.file.allow, which tests and local submodules need and which lets
+# git read a local repository, not run a command (the ext:: transport,
+# protocol.ext.allow and protocol.allow stay denied).
+REMOTE_VERBS = {("remote", "update"), ("submodule", "update"), ("submodule", "add")}
+PROTOCOL_FILE = re.compile(r"(?i)^protocol\.file\.allow=")
 ALIAS_LOOKUPS = 16  # alias lookups per hook call; past it an unknown subcommand is denied
 GIT_CACHE: dict = {}  # per hook call (cleared at depth 0): refs and aliases by folder
 
@@ -3144,6 +3216,11 @@ def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dic
             if unreadable(spec) or "*" in spec or any(
                     factory_named(side, branches) for side in spec.lstrip("+").split(":")):
                 state.setdefault("takes", f"git {sub} {pos[0]} {spec}")
+        here = local_repo(pos[0], cur, state) if pos else False
+        if here is not False:  # GOO-903: commits from another local repository
+            specs = pos[1:] or (["HEAD"] if sub == "pull" else [])
+            state.setdefault("pulled", []).extend(
+                (here, spec.lstrip("+").split(":", 1)[0] or "HEAD") for spec in specs)
         if sub == "pull":
             sources = move_sources(sub, flags, pos)
         elif sub == "fetch" and any(":" in x for x in pos[1:]):
@@ -3204,6 +3281,30 @@ def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dic
         state["upstream"] = True
 
 
+def local_repo(remote: str, cur: str | None, state: dict) -> str | bool | None:
+    """GOO-903: the folder of the repository `git pull REMOTE` (or fetch)
+    takes commits from when it is a local one: `.`, a path, a file:// URL,
+    or a remote whose URL is one (set earlier in the call or in the
+    config). False for a network URL; None for a folder the guard cannot
+    tell."""
+    if remote == ".":
+        return cur
+    url = (state.get("urls") or {}).get(remote)
+    if url is None and cur and re.fullmatch(r"[\w.-]+", remote):
+        url = _git_out(cur, "config", "--get", f"remote.{remote}.url")
+    url = url or remote
+    if unreadable(url):
+        return None
+    if url.startswith("file://"):
+        url = url[len("file://"):]
+    elif re.match(r"[\w+.-]+://|[^/]*:", url):  # https://..., git@host:o/r
+        return False
+    url = os.path.expanduser(url)
+    if not cur and not os.path.isabs(url):
+        return None
+    return os.path.normpath(os.path.join(cur or "", url))
+
+
 FETCHED_REV = re.compile(r"(?i)^(?:FETCH_HEAD|[0-9a-f]{7,40})(?:[~^].*)?$")
 
 
@@ -3219,6 +3320,11 @@ def refs_verdict(sub: str, pargs: list[str], cur: str | None, branches,
         return deny(f"git {sub} after the same call changes a remote or push setting (git "
                     "config, git remote rename): the guard reads them before the call runs; "
                     "push in a separate call", PUSH_HINT)
+    for where, rev in state.get("pulled", ()):  # GOO-903: in any repository
+        why = push_leak(where, branches, rev)
+        if why:
+            return deny(f"git {sub} after the same call pulls {rev} from the local repository "
+                        f"{where or '(a folder the guard cannot read)'}: {why}", PUSH_HINT)
     words = push_args(pargs)[1]  # GOO-897: as git reads them
     if state.get("upstream") and len(words) < 2:
         return deny(f"git {sub} with no refspec after the same call sets the branch's "
@@ -3294,7 +3400,7 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     runs: git is the word the segment runs. envvars: GIT_PUSH_ENV names set
     for it. depth: alias expansions so far."""
     state = {} if state is None else state
-    cur0, i, redirect, remote_key = cur, 0, None, None
+    cur0, i, redirect, remote_keys = cur, 0, None, []
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
         nxt = args[i + 1] if i + 1 < len(args) else ""
@@ -3305,13 +3411,13 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
         if a == "-c" and re.match(r"(?i)(?:push|remote|branch|url)\.", nxt):
             redirect = nxt  # push.default=upstream, remote.origin.push=...: where push goes
         if a == "-c" and REMOTE_CONFIG_KEY.match(nxt.split("=", 1)[0]):
-            remote_key = remote_key or nxt  # GOO-897: core.sshCommand=..., url.X.insteadOf=...
+            remote_keys.append(nxt)  # GOO-897: core.sshCommand=..., url.X.insteadOf=...
         if a == "--config-env" or a.startswith("--config-env="):
             val = nxt if a == "--config-env" else a.split("=", 1)[1]
             if REMOTE_CONFIG_KEY.match(val.split("=", 1)[0]):
-                remote_key = remote_key or f"--config-env {val}"  # GOO-897
+                remote_keys.append(f"--config-env {val}")  # GOO-897
         if a.startswith("--exec-path="):
-            remote_key = remote_key or a  # GOO-897: git's own programs from another folder
+            remote_keys.append(a)  # GOO-897: git's own programs from another folder
         if a == "-c":
             if nxt.lower().startswith("alias.") and "=" in nxt and alias_hides(
                     nxt.split("=", 1)[1]):
@@ -3342,8 +3448,15 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
     for k in moves:  # GOO-872: what this changes for later segments
         state[k] = True
     head_moves(sub, args[i + 1:], state, piped)  # GOO-897: wherever it is in the call
-    if sub == "worktree" and [a for a in args[i + 1:] if not a.startswith("-")][:1] == ["add"]:
+    wpos = [a for a in args[i + 1:] if not a.startswith("-")]
+    if sub == "worktree" and wpos[:1] == ["add"]:
         state["folders"] = True  # GOO-897 review: a folder a later cd may run a push in
+        for w in wpos[1:]:  # GOO-903: PATH (and, to be safe, every other word after add)
+            if cur is None or unreadable(w):
+                state["worktree_unknown"] = True
+            else:
+                state.setdefault("worktrees", set()).add(
+                    os.path.normpath(os.path.join(cur, os.path.expanduser(w))))
     if sub in GIT_PUSHES:  # GOO-897 review round 3: for order_verdict
         state["pushes"] = True
         if state.get("pre"):
@@ -3360,7 +3473,12 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
             return deny(f"git -c {redirect} {sub}: it changes where the push goes",
                         PUSH_HINT)
     if sub in GIT_REMOTES:  # GOO-897
-        why = remote_runs(sub, args[i + 1:], remote_key, envvars)
+        why = remote_runs(sub, args[i + 1:], (remote_keys or [None])[0], envvars)
+        if why:
+            return why
+    if (sub, (wpos or [""])[0]) in REMOTE_VERBS:  # GOO-903: but `-c protocol.file.allow=always`
+        keys = [k for k in remote_keys if not PROTOCOL_FILE.match(k)]
+        why = remote_runs(f"{sub} {wpos[0]}", [], (keys or [None])[0], envvars)
         if why:
             return why
     if sub in GIT_PUSHES:
@@ -3467,21 +3585,41 @@ def ssh_remote(argv: list[str], k: int) -> tuple[bool, list[str]]:
 
 
 def _heredoc_split(command: str) -> tuple[list[str], list]:
-    """The lines outside heredoc bodies, and (line, HEREDOC match, body) for
-    each heredoc. Shared by heredocs() and _heredoc_bodies()."""
+    """The lines outside heredoc bodies, and (line, HEREDOC match, body,
+    delimiter, quoted, closed) for each heredoc. GOO-903: quoted: a quote or
+    backslash in the delimiter word, so the shell expands nothing in the
+    body; closed: a delimiter line ends the body. Shared by heredocs() and
+    _heredoc_bodies()."""
     lines, out, found, i = command.split("\n"), [], [], 0
     while i < len(lines):
         line = lines[i]
         out.append(line)
         i += 1
         for m in HEREDOC.finditer(line):
+            word = m.group(1)
+            delim = re.sub(r"\\(.)|['\"]", lambda q: q.group(1) or "", word)
             body = []
-            while i < len(lines) and lines[i].strip() != m.group(2):
+            while i < len(lines) and lines[i].strip() != delim:
                 body.append(lines[i])
                 i += 1
+            closed = i < len(lines)
             i += 1  # the delimiter line
-            found.append((line, m, "\n".join(body)))
+            found.append((line, m, "\n".join(body), delim, delim != word, closed))
     return out, found
+
+
+def body_substs(body: str) -> list[str]:
+    """GOO-903: the command texts of the substitutions in a heredoc body the
+    shell expands (an unquoted delimiter), inner ones first, as verdict()
+    reads a call's. Past SUBST_LEVELS the rest is read as it is."""
+    out: list[str] = []
+    for _ in range(SUBST_LEVELS):
+        found = [next(g for g in m.groups() if g is not None) for m in SUBST.finditer(body)]
+        if not found:
+            return out
+        out += found
+        body = SUBST.sub(f" {OPAQUE} ", body)
+    return out + [body]
 
 
 def heredocs(command: str) -> tuple[str, list[tuple[str, str, str, str]]]:
@@ -3489,10 +3627,14 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str, str]]]:
     (kind, runner, body, delimiter) with kind `sh` (`bash <<EOF`), `ssh` or
     `code` (`python3 <<EOF`); a body a command word the guard cannot read
     takes is read both ways. Other bodies are data (`cat > f <<EOF`), not
-    commands."""
+    commands. GOO-903: with an unquoted delimiter the shell runs the body's
+    substitutions (`$(...)`, backticks) itself, whoever reads the body:
+    each is kind `subst`, read in the folder the shell is in then; and a
+    body with no delimiter line (`<<` that is no heredoc) is read as
+    commands too."""
     out, found = _heredoc_split(command)
     run = []
-    for line, m, text in found:
+    for line, m, text, delim, quoted, closed in found:
         start = len(run)
         words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
         while words and words[0] in LEADING:
@@ -3514,7 +3656,11 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str, str]]]:
             run.append(("code", word, text))
         elif c < len(words) and unreadable(words[c]):  # PR #58 review: "$SH" <<EOF
             run += [("sh", "sh", text), ("code", words[c], text)]
-        run[start:] = [(*r, m.group(2)) for r in run[start:]]  # GOO-897: its delimiter
+        elif not closed:  # GOO-903: `<<` that is no heredoc (a shift in `(( ))`)
+            run.append(("sh", "sh", text))  # took the rest of the call as its body
+        if not quoted:  # GOO-903: the shell runs these before the command reads the body
+            run += [("subst", "sh", t) for t in body_substs(text)]
+        run[start:] = [(*r, delim) for r in run[start:]]  # GOO-897: its delimiter
     return "\n".join(out), run
 
 
@@ -4067,7 +4213,7 @@ def chat_word(word: str, cwds: list, prot: Protected,
 
 def _heredoc_bodies(command: str) -> list[str]:
     """Every heredoc body (data or code)."""
-    return [body for _, _, body in _heredoc_split(command)[1]]
+    return [body for _, _, body, *_ in _heredoc_split(command)[1]]
 
 
 # ------------------------------------------------------- plain readers --
@@ -4656,6 +4802,7 @@ def file_path_verdict(p: str, cwd: str, prot: Protected) -> Reason | None:
 
 
 CALL_TEXT = [""]  # the hook's whole command (no heredoc data), for nested reads
+CALL_WHOLE = [""]  # GOO-903: the hook's whole command, heredoc data included
 # Per hook call (cleared at depth 0), so each text is read once: whether a
 # call text has a risky shape, and the re-read texts that were allowed.
 RISKY_SEEN: dict = {}
@@ -4733,19 +4880,19 @@ def awk_program(argv: list[str], k: int) -> str | None:
     return argv[j] if j < len(argv) else None
 
 
-def make_program(argv: list[str], c: int) -> tuple[str, list[str]]:
+def make_program(argv: list[str], c: int) -> tuple[str, list[str], list[str]]:
     """Where the make (or crontab) at argv[c] reads its program, as
-    shell_program ("stdin", "unreadable", "file" or "c": none), and make's
-    --eval texts."""
+    shell_program ("stdin", "unreadable", "file" or "c": none), make's
+    --eval texts, and (GOO-903) the makefiles it names."""
     rest = argv[c + 1:]
     if Path(argv[c]).name == "crontab":
         if any(a in ("-l", "-e", "-r", "-i") for a in rest):
-            return "c", []
+            return "c", [], []
         pos = [a for k, a in enumerate(rest) if not a.startswith("-") or a == "-"
                if not (k and rest[k - 1] == "-u")]
         src = pos[0] if pos else "-"
         return ("stdin" if src in STDIN_PATHS else "unreadable" if OPAQUE in src
-                else "file"), []
+                else "file"), [], []
     files, evals = [], []
     for k, a in enumerate(rest):
         nxt = rest[k + 1] if k + 1 < len(rest) else ""
@@ -4761,7 +4908,7 @@ def make_program(argv: list[str], c: int) -> tuple[str, list[str]]:
             evals.append(a.split("=", 1)[1])
     src = ("stdin" if any(f in STDIN_PATHS for f in files) else
            "unreadable" if any(OPAQUE in f for f in files) else "file")
-    return src, evals
+    return src, evals, files
 
 
 def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
@@ -4783,7 +4930,7 @@ def stdin_verdict(argv: list[str], c: int, word: str, stdin: str | None,
     elif word in STDIN_RUNNERS:
         src = "file" if any(a.startswith("-f") for a in argv[c + 1:]) else "stdin"
     elif word in MAKES or word == "crontab":  # PR #58 review
-        src, evals = make_program(argv, c)
+        src, evals, _ = make_program(argv, c)
         for text in evals:  # make --eval='all: ; CMD'
             why = reread(text, cur, depth, dotglob)
             if why:
@@ -4822,6 +4969,164 @@ def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | No
     if why is None:
         RUNS_ALLOWED.add(key)
     return why
+
+
+def reread_later(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | None:
+    """GOO-903: reread() of a command line the call runs at another point
+    than the guard reads it (an editor git starts, `git bisect run`, an
+    exported function). A push in it counts as read early (pre_push), as
+    in a substitution: order_verdict denies it in a call that also moves
+    refs or folders."""
+    outer = CALL_STATE.get("pre", False)
+    CALL_STATE["pre"] = True
+    try:
+        return reread(text, cur, depth, dotglob)
+    finally:
+        CALL_STATE["pre"] = outer
+
+
+# GOO-903: variables whose value a program runs as a command line: git's
+# editors (and EDITOR and VISUAL, which git falls back on), its external
+# diff and pager; and a bash function exported through the environment.
+RUN_VARS = re.compile(r"^(?:GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GIT_EXTERNAL_DIFF"
+                      r"|GIT_PAGER|PAGER)=")
+BASH_FUNC = re.compile(r"^BASH_FUNC_[^=]*=")
+CD_WORDS = {"cd", "pushd", "popd", "chdir"}  # GOO-903: chdir is zsh's cd
+CD_WORD = re.compile(r"(?<![\w.$/-])(?:cd|pushd|popd|chdir)(?![\w.-])")
+POSIX_SH = {"sh", "dash", "ash", "posh"}  # GOO-903: dash reads `cmd &>f` as `cmd &` and `>f`
+
+
+def later_commands(argv: list[str]) -> list[str]:
+    """GOO-903: the command lines a segment hands a program in a variable:
+    a RUN_VARS NAME=CMD before the command word (env's too) or after export,
+    declare and the like; and the body of an exported bash function (`env
+    'BASH_FUNC_f%%=() { CMD; }' bash -c f`), wherever it is: the function
+    runs where it is called, so the call's order is not certain either."""
+    c = command_word(argv)
+    words = list(argv[:c])
+    if c < len(argv) and Path(argv[c]).name in CHAT_DECLARE:
+        words += argv[c + 1:]
+    out = [a.split("=", 1)[1] for a in words if RUN_VARS.match(a)]
+    for a in argv:
+        if BASH_FUNC.match(a):
+            CALL_STATE["crooked"] = True
+            out.append(re.sub(r"^\s*\(\s*\)", "", a.split("=", 1)[1]))
+    return out
+
+
+def shell_word(argv: list[str]) -> int:
+    """GOO-903: index of the word the shell itself runs (cd, eval, trap,
+    source): past NAME=value words, `builtin` and `command` (with -p);
+    len(argv) for `command -v` or `-V`, which only look the word up."""
+    k = 0
+    while k < len(argv):
+        if ASSIGN.match(argv[k]) or argv[k] == "builtin":
+            k += 1
+            continue
+        if argv[k] != "command":
+            break
+        k += 1
+        while k < len(argv) and argv[k].startswith("-") and argv[k] != "-":
+            if argv[k] == "--":
+                k += 1
+                break
+            if re.search(r"[vV]", argv[k]):
+                return len(argv)
+            k += 1
+    return k
+
+
+def cd_folder(cur: str | None, argv: list[str], env: dict, stack: list,
+              brace: bool) -> str | None:
+    """GOO-903: the folder after the cd, pushd, popd or chdir words argv.
+    popd goes back to the folder of the matching pushd (pushd with no
+    folder swaps them). None for a folder the guard cannot tell: pushd or
+    popd with an option (-n, +N), popd past the call's pushds, cd with
+    more than one folder (bash refuses it; zsh's `cd OLD NEW` edits the
+    path), a cd a `}` ends (zsh closes the group, bash refuses the word),
+    and a relative folder that does not start with . or .. while the call
+    or the environment names CDPATH (the shell looks it up there)."""
+    word, rest = argv[0], argv[1:]
+    if word in ("pushd", "popd") and any(a.startswith(("-", "+")) for a in rest):
+        if word == "pushd":  # -n keeps the folder, +N and -N turn the stack
+            stack.append(None)
+        return None
+    if word == "popd":
+        return stack.pop() if stack and not rest else None
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        if rest[0] == "--":
+            rest = rest[1:]
+            break
+        rest = rest[1:]
+    if word == "pushd" and not rest:
+        new = stack.pop() if stack else None
+    elif brace or len(rest) > 1:
+        new = None
+    elif rest and not rest[0].startswith(("/", "~", "./", "../")) and rest[0] not in (
+            ".", "..") and (os.environ.get("CDPATH")
+                            or re.search(r"(?i)\bcdpath\b", CALL_WHOLE[0])):
+        new = None
+    else:
+        new = chdir(cur, None, argv, env)
+    if word == "pushd":
+        stack.append(cur)
+    return new
+
+
+FILE_WRITERS = {"tee", "cp", "mv", "install", "ln", "rsync", "ditto", "gcp", "gmv", "ginstall"}
+HOOK_PATH = re.compile(r"(?:^|/)(?:hooks|\.husky)/")  # git runs the hooks it finds there
+
+
+def written_files(command: str) -> set[str]:
+    """GOO-903: the files a text writes: output redirection targets, the
+    words of tee, cp, mv, install, ln and rsync (sources too), dd's of= and
+    sed -i's or perl -i's words."""
+    out: set[str] = set()
+    for words, _, redirs in shell_commands(command) or ():
+        out |= {t for op, t in redirs if ">" in op or op == "<>"}
+        c = command_word(words)
+        name = Path(words[c]).name if c < len(words) else ""
+        args = [a for a in words[c + 1:] if not a.startswith("-")]
+        if name in FILE_WRITERS or (name in ("sed", "gsed", "perl") and any(
+                re.match(r"-[a-zA-Z]*i|--in-place", a) for a in words[c + 1:])):
+            out |= set(args)
+        elif name == "dd":
+            out |= {a[3:] for a in args if a.startswith("of=")}
+    return out
+
+
+def run_files(argv: list[str]) -> list[str]:
+    """GOO-903: the files a segment runs: its program word (past runners and
+    launchers), the script of a shell, an interpreter or source, and make's
+    makefiles (its default names when it names none)."""
+    c = program_word(argv)
+    if c >= len(argv):
+        return []
+    word, name = argv[c], Path(argv[c]).name
+    if name in SHELLS:
+        kind, j = shell_operand(argv, c)
+    elif INTERPRETERS.match(name):
+        kind, j = interp_operand(argv, c)
+    elif word in SOURCERS:
+        kind, j = "file", c + 1 + (argv[c + 1:c + 2] == ["--"])
+    elif name in MAKES:
+        return [word, *(make_program(argv, c)[2] or ["Makefile", "makefile", "GNUmakefile"])]
+    else:
+        return [word]
+    return [word, *([argv[j]] if kind == "file" and j < len(argv) else [])]
+
+
+def written_verdict() -> Reason | None:
+    """GOO-903: the call runs a file it also writes (a script, a makefile, a
+    git hook), and has a git push or gh write shape anywhere, the written
+    text included: the guard cannot read what a file runs. A script the
+    repository already has stays allowed (`./run-tests.sh && git push`)."""
+    both = sorted((CALL_STATE.get("ran") or set()) & (CALL_STATE.get("written") or set()))
+    if both and risky_call(CALL_WHOLE[0]):
+        return deny(f"a call that writes {both[0]} and runs it, with a git push or gh write in "
+                    "it: the guard cannot read what a file runs; write the file, run it and "
+                    "push in separate calls", GENERIC_HINT)
+    return None
 
 
 # PR #58 review: what makes a command word the guard cannot read take its
@@ -4964,7 +5269,9 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
         if risky_call(" ".join(own)):
             where = "in a command"
         elif pipe_in or not outside_word(own, env, call_text):
-            where = "in a call" if risky_call(call_text) or risky_call(CALL_TEXT[0]) else None
+            # GOO-903: heredoc data too (`while read l; do bash -c "$l"; done <<EOF`)
+            where = "in a call" if (risky_call(call_text) or risky_call(CALL_TEXT[0])
+                                    or risky_call(CALL_WHOLE[0])) else None
         else:
             where = None
         if where:
@@ -4987,7 +5294,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     prs, branches = TARGETS["targets"]
     command, bodies = heredocs(command)
     if depth == 0:
-        CALL_TEXT[0] = command
+        CALL_TEXT[0], CALL_WHOLE[0] = command, whole
         RISKY_SEEN.clear()
         RUNS_ALLOWED.clear()
         CALL_STATE.clear()
@@ -5051,6 +5358,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         CALL_STATE["crooked"] = True
     if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
         CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
+    written = written_files(command)  # GOO-903: for written_verdict
+    CALL_STATE.setdefault("written", set()).update(Path(w).name for w in written)
+    CALL_STATE.setdefault("ran", set()).update(Path(w).name for w in written if HOOK_PATH.search(w))
     try:
         segs = segments(command)
     except ValueError:
@@ -5060,12 +5370,14 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 risky(t) for t in [*substs, *(b for _, _, b, _ in bodies)]):
             # GOO-897: nor which folder a substitution or heredoc body runs in
             return deny("a command the guard cannot parse (unbalanced quotes)", GENERIC_HINT)
-        return None if depth else order_verdict(branches) or heads_verdict(branches)
+        return None if depth else (order_verdict(branches) or heads_verdict(branches)
+                                   or written_verdict())
     cur: str | None = cwd or None
     git_state = CALL_STATE
     env: dict[str, list[str]] = {}
     rechecked: set = set()
     traps: list = []  # GOO-897: trap actions, read again after each cd
+    stack: list = []  # GOO-903: the folders pushd left, for popd
 
     def read_again(argv: Seg, cur: str | None) -> Reason | None:
         """GOO-897: a substitution runs in the shell's folder when its command
@@ -5086,6 +5398,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                     found[k] = marks[k]
                     keys += SUBST_MARK.findall(marks[k])
             texts += [("sh", "sh", t, cur) for t in dict.fromkeys(found.values())]
+        if elsewhere(cur):  # GOO-903: heredoc substitutions run in the shell's folder
+            texts += [(k, r, b, cur) for k, r, b, _ in bodies if k == "subst"]
         if getattr(argv, "stdin", None) == "<<" and bodies:
             where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
             name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
@@ -5109,6 +5423,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     for argv in segs:
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         pipe_in = getattr(argv, "pipe_in", False)
+        brace = getattr(argv, "brace", False)  # GOO-903: `{ cd ../x }`
         why = read_again(argv, cur)
         if why:
             return why
@@ -5129,10 +5444,13 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                             (stdin, stdin_word, pipe_in))
         if why:
             return why
-        if argv[0] in ("cd", "pushd", "popd"):
+        # GOO-903: what the shell runs itself, also after NAME=value, builtin
+        # and command (-p): `builtin cd`, `command eval`, `X=1 cd`
+        s = shell_word(argv)
+        sw = argv[s] if s < len(argv) else ""
+        if sw in CD_WORDS:
             CALL_STATE["folders"] = True  # GOO-897 review: for order_verdict
-        if argv[0] in ("cd", "pushd"):
-            cur = chdir(cur, None, argv, env)
+            cur = cd_folder(cur, argv[s:], env, stack, brace)
             for act in traps:  # GOO-897: a trap runs in the folder the shell is in then
                 why = reread(act, cur, depth, dotglob)
                 if why:
@@ -5140,17 +5458,22 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             continue
         if setup:
             continue  # GOO-894: eval "$(pyenv init -)" and the like
-        if argv[0] == "eval":
-            why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
+        if sw == "eval":
+            text = " ".join(argv[s + 1:])
+            why = verdict(text, cur or "", depth + 1, dotglob)
             if why:
                 return why
-            body = expand_vars(" ".join(argv[1:]), env)  # GOO-872: eval "$C"
+            body = expand_vars(text, env)  # GOO-872: eval "$C"
             if body is not None:
                 why = reread(body, cur, depth, dotglob)
                 if why:
                     return why
+            if CD_WORD.search(text) or CD_WORD.search(body or ""):  # GOO-903: eval cd ../x
+                CALL_STATE["folders"] = True
+                cur = None  # it runs in this shell; the nested read keeps its folder
             continue
-        if argv[0] == "trap":  # GOO-897: its action runs later, at a signal or at exit
+        if sw == "trap":  # GOO-897: its action runs later, at a signal or at exit
+            argv = argv[s:]
             acts = [a for a in argv[1:] if not re.fullmatch(r"-[lp]+|--", a)][:1]
             body = expand_vars(acts[0], env) if acts else None  # trap "$C" EXIT
             for act in [*acts, *([body] if body is not None else [])]:
@@ -5163,10 +5486,17 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
+        CALL_STATE.setdefault("ran", set()).update(Path(f).name for f in run_files(argv))
+        for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
+            why = reread_later(text, here, depth, dotglob)
+            if why:
+                return why
         for k, a in enumerate(argv):
             n = names[k]
             if n in SHELLS:
                 b, dot = shell_c_body(argv, k)
+                if b is not None and n in POSIX_SH and "&>" in argv[b]:
+                    CALL_STATE["crooked"] = True  # GOO-903: dash runs `cmd &>f` as `cmd &`
                 if b is not None:
                     why = verdict(argv[b], here or "", depth + 1, dotglob or dot)
                     if why:
@@ -5238,6 +5568,12 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob)
         if why:
             return why
+        if sw in SOURCERS and (stdin in ("<<", "<<<") or pipe_in):
+            # GOO-903: the body runs in this shell and may change its folder
+            # (`source /dev/stdin <<EOF` / `cd ../x` / `EOF`): the guard reads
+            # it in a nested read, so the folder after it is one it cannot tell
+            CALL_STATE["folders"] = True
+            cur = None
         m = next((i for i, n in enumerate(names) if n == "mcpl"), None)
         if m is not None:  # GOO-872 (finding 11): through any runner (uvx, flock, ...)
             why = mcpl_verdict(argv[m + 1:])
@@ -5257,9 +5593,12 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             gargs = [(env_value(a, env) or a) if k and gargs[k - 1] == "-C" else a
                      for k, a in enumerate(gargs)]
             for text in git_runs(gargs):  # GOO-872 (finding 6): rebase -x CMD, ...
-                why = reread(text, here, depth, dotglob)
-                if why:
-                    return why
+                # GOO-903: git runs it during the command, after what the
+                # command moves: a push in it counts as read early
+                for t in [text, *filter(None, [expand_vars(text, env)])]:
+                    why = reread_later(t, here, depth, dotglob)
+                    if why:
+                        return why
             why = git_verdict(gargs, here, branches, git_state,
                               any(n in PIPED for n in names[:g]), runs=g == c,
                               envvars=git_env(argv[:g], env))
@@ -5276,7 +5615,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             return deny(f"a gh-like text write run through {argv[0].strip()!r}, which the guard "
                         "cannot identify", GENERIC_HINT)
     # GOO-897: the whole call is read
-    return None if depth else order_verdict(branches) or heads_verdict(branches)
+    return None if depth else (order_verdict(branches) or heads_verdict(branches)
+                               or written_verdict())
 
 
 def log(msg: str) -> None:
