@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -383,3 +384,100 @@ def test_old_helper_backups_are_set_aside() -> None:
              "gh-guard.pre-linear", "gh-guard.pre-review")
     assert lock["set_aside"] == sorted(f".claude/factory/bin/{n}" for n in names)
     assert not set(lock["set_aside"]) & (set(lock["retired"]) | {e["dst"] for e in lock["files"]})
+
+
+def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: Path) -> None:
+    """GOO-882: bin/factory runs its parts from bin/helper/ beside it. Every
+    part the helper names ships 0644 at that place, and the helper a sync
+    installs into an empty home runs from there."""
+    import re
+
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    modes = {e["dst"]: e["mode"] for e in lock["files"]}
+    helper = (REPO / "payload" / "factory" / "bin" / "factory").read_text()
+    names = re.search(r"^HELPER_PARTS = \(([^)]*)\)", helper, re.M).group(1)
+    parts = re.findall(r'"([a-z_]+)"', names)
+    folder = REPO / "payload" / "factory" / "bin" / "helper"
+    assert parts and sorted(parts) == sorted(p.stem for p in folder.glob("*.py"))
+    assert sorted(d for d in modes if d.startswith(".claude/factory/bin/helper/")) == sorted(
+        f".claude/factory/bin/helper/{p}.py" for p in parts)
+    assert all(modes[f".claude/factory/bin/helper/{p}.py"] == 0o644 for p in parts)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
+    res = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--session-start"],
+                         capture_output=True, text=True, env=env, timeout=120, stdin=subprocess.DEVNULL)
+    assert res.returncode == 0, res.stderr
+    run = subprocess.run([sys.executable, "-I", str(home / ".claude" / "factory" / "bin" / "factory"),
+                          "constants"], capture_output=True, text=True, timeout=120,
+                         env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
+                         cwd=str(home), stdin=subprocess.DEVNULL)
+    assert run.returncode == 0 and '"job_ports"' in run.stdout, run.stderr[-2000:]
+
+
+# GOO-882: the helper's parts have bin/factory's protection. Each case runs
+# the same check on bin/factory and on a part, and wants the same answer.
+PROTECTED_PAIR = (".claude/factory/bin/factory", ".claude/factory/bin/helper/store.py")
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+@pytest.mark.parametrize("state", ["file", "hard-link", "symlink", "new"])
+def test_file_tool_hooks_treat_a_part_as_they_treat_the_helper(tmp_path: Path, shell, state) -> None:
+    """The Write/Edit hooks: gh-guard's path check (PreToolUse) and
+    factory-edit-check (PostToolUse) decide for a path in bin/helper/ what
+    they decide for bin/factory."""
+    home, plugin_root = tmp_path / "home", tmp_path / "plugin"
+    for name in ("gh-guard", "factory-edit-check"):
+        p = (plugin_root / "payload/factory/bin" if name == "gh-guard" else home / ".claude/factory/bin") / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"import sys\nsys.stdin.read()\nprint('{name} ran')\n")
+    answers = []
+    for dst in PROTECTED_PAIR:
+        path = home / dst
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if state == "file":
+            path.write_text("x\n")
+        elif state == "hard-link":
+            path.write_text("x\n")
+            os.link(path, tmp_path / f"other-name-{path.name}")
+        elif state == "symlink":
+            (tmp_path / f"target-{path.name}").write_text("x\n")
+            path.symlink_to(tmp_path / f"target-{path.name}")
+        stdin = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(path)}})
+        got = []
+        for event, matcher, gate in (("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "gh-guard"),
+                                     ("PostToolUse", "Edit|Write|MultiEdit", "factory-edit-check")):
+            res = run_gate(gate_command(event, matcher, gate), stdin, home, plugin_root, shell)
+            got.append((res.returncode, res.stdout.strip(), res.stderr))
+        answers.append(got)
+    assert answers[0] == answers[1], answers
+    if state in ("hard-link", "symlink"):   # a link is what gh-guard's path check looks at
+        assert answers[0][0] == (0, "gh-guard ran", ""), answers
+
+
+@pytest.mark.parametrize("dst", PROTECTED_PAIR)
+def test_the_sync_reports_a_changed_part_as_it_reports_the_helper(tmp_path: Path, dst: str) -> None:
+    """factory-sync, from this repo's own lock: an installed part changed by
+    hand is drift, reported at the next session start and by --status and
+    never overwritten, as for bin/factory; a deleted one comes back."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home), "FACTORY_HOST": "mini"}
+
+    def sync(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), *args],
+                              capture_output=True, text=True, env=env, timeout=120,
+                              stdin=subprocess.DEVNULL)
+
+    assert sync("--session-start").returncode == 0
+    path = home / dst
+    shipped = path.read_bytes()
+    path.write_text("tampered\n")
+    res = sync("--session-start")
+    assert res.returncode == 0 and dst in res.stdout, res
+    assert path.read_text() == "tampered\n"
+    status = sync("--status")
+    assert status.returncode == 0 and dst in status.stdout, status
+    path.unlink()
+    assert sync("--session-start").returncode == 0
+    assert path.read_bytes() == shipped
