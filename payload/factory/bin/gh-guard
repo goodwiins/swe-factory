@@ -5120,8 +5120,8 @@ IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
             "gsed": re.compile(r"-[nEsrzu]*i|--in-place"),
             "perl": re.compile(r"-[acnpsStTuUwWXl]*i")}
 # git runs the hooks it finds there (and in core.hooksPath: hook_file()),
-# a folder named as a copy's destination included
-HOOK_PATH = re.compile(r"(?:^|/)\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
+# a folder named as a copy's destination included; macOS ignores case
+HOOK_PATH = re.compile(r"(?i)(?:^|/)\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
 # GOO-903: the hooks git runs (githooks(5)), and p4-*
 HOOK_NAMES = {"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
               "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
@@ -5134,7 +5134,7 @@ HOOK_NAMES = {"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit
 
 def writer_words(words: list[str]) -> list[str]:
     """GOO-903: the words of a command that may name a file it writes: tee's,
-    sed -i's and perl -i's, dd's of=, and every word of cp, mv, install, ln
+    sed -i's and perl -i's files, dd's of=, and every word of cp, mv, install, ln
     and rsync that is no option, plus destination/name for each other such
     word (the destination is the last word or -t's): a superset of the
     files it writes (an option's value, like install's `-m 755`, is a word
@@ -5149,8 +5149,15 @@ def writer_words(words: list[str]) -> list[str]:
                  *(o.split("=", 1)[1] for o in opts if o.startswith("--target-directory="))}
         return args + [f"{d.rstrip('/')}/{Path(a.rstrip('/')).name}"
                        for d in dests for a in args if a != d]
-    if name == "tee" or name in IN_PLACE and any(
-            IN_PLACE[name].match(a) for a in opts):
+    if name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
+        # a script is no file: -e's or -f's value (perl: -e, -E), else sed's first word
+        takes = re.compile(r"-\w*[eE]" if name == "perl"
+                           else r"-[a-zA-Z]*[ef]|--expression|--file")
+        files = [a for k, a in enumerate(opts) if a and not a.startswith("-")
+                 and not (k and takes.fullmatch(opts[k - 1]))]
+        return files if name == "perl" or any(
+            re.match(r"-[a-zA-Z]*[ef]|--(?:expression|file)", a) for a in opts) else files[1:]
+    if name == "tee":
         return args
     if name == "dd":
         return [a[3:] for a in args if a.startswith("of=")]
@@ -5201,13 +5208,19 @@ def hooks_folder(value: str, folder: str | None) -> str | None:
     return resolved(value, None if os.path.isabs(value) else git_top(folder))
 
 
-def hook_file(folder: str | None, word: str, dirs: set) -> bool:
-    """GOO-903: is a written word a git hook? Under .git/hooks or .husky;
-    and, where a hooks folder is set in the call or configured (dirs): a
-    hook's name (case folded), a name the guard cannot read (a glob counts
-    when it may match one), any file when that folder is unknown, or a
-    path under it, read from the folder of the segment that writes it."""
+def hook_file(folder: str | None, word: str, dirs: set, paths: set) -> bool:
+    """GOO-903: is a written word a git hook? Under .git/hooks or .husky, or
+    under a hooks folder (paths: git's own for each folder the call writes
+    from, and dirs), read from the folder that writes it, case folded as
+    macOS does; and, where a hooks folder is set in the call or configured
+    (dirs): a hook's name (case folded), a name the guard cannot read (a
+    glob counts when it may match one), any file when that folder is
+    unknown, or a relative path written from a folder the guard cannot tell
+    (None; "" is the whole text, read again per segment)."""
     if HOOK_PATH.search(word):
+        return True
+    full = (resolved(word, folder) or "").casefold()
+    if full and any(full == d or full.startswith(d.rstrip(os.sep) + os.sep) for d in paths):
         return True
     if not dirs:
         return False
@@ -5216,11 +5229,8 @@ def hook_file(folder: str | None, word: str, dirs: set) -> bool:
         if re.search(r"[$`(){}]", name) or OPAQUE in name:
             return True
         return any(fnmatch.fnmatchcase(h, name) for h in [*HOOK_NAMES, "p4-x"])
-    if name in HOOK_NAMES or name.startswith("p4-") or None in dirs:
-        return True
-    full = resolved(word, folder)
-    return bool(full) and any(full == d or full.startswith(d.rstrip(os.sep) + os.sep)
-                              for d in dirs)
+    return (name in HOOK_NAMES or name.startswith("p4-") or None in dirs
+            or folder is None and not os.path.isabs(os.path.expanduser(word)))
 
 
 def written_verdict() -> Reason | None:
@@ -5241,17 +5251,22 @@ def written_verdict() -> Reason | None:
             for t in written_texts(CALL_WHOLE[0]))):
         return None
     ran = {Path(f.rstrip("/")).name.casefold() for f in CALL_STATE.get("ran") or ()}
-    dirs = set(CALL_STATE.get("hooks_dirs") or ())
-    for folder in {CALL_STATE.get("start"), *(f for f, _ in written)} - {None}:
-        if ("hooksPath", folder) not in GIT_CACHE:
-            GIT_CACHE[("hooksPath", folder)] = _git_out(folder, "config", "--get",
-                                                        "core.hooksPath")
-        if GIT_CACHE[("hooksPath", folder)]:
-            dirs.add(hooks_folder(GIT_CACHE[("hooksPath", folder)], folder))
+    dirs, gits = set(CALL_STATE.get("hooks_dirs") or ()), set()
+    for folder in {CALL_STATE.get("start"), *(f for f, _ in written)} - {None, ""}:
+        if ("hooks", folder) not in GIT_CACHE:  # the .git folder and the hooks folder git uses
+            out = _git_out(folder, "rev-parse", "--git-common-dir", "--git-path", "hooks")
+            GIT_CACHE[("hooks", folder)] = [os.path.realpath(os.path.join(folder, p))
+                                           for p in (out or "").splitlines()]
+        found = GIT_CACHE[("hooks", folder)]
+        if len(found) == 2:
+            gits.add(found[1])
+            if found[1] != os.path.join(found[0], "hooks"):  # core.hooksPath is set
+                dirs.add(found[1])
+    paths = {d.casefold() for d in gits | dirs if d}
     for folder, word in sorted(written, key=lambda w: (w[0] or "", w[1])):
         name = Path(word.rstrip("/")).name.casefold()
         if name in ran or any(c in name for c in "*?[") and any(
-                fnmatch.fnmatchcase(r, name) for r in ran) or hook_file(folder, word, dirs):
+                fnmatch.fnmatchcase(r, name) for r in ran) or hook_file(folder, word, dirs, paths):
             return deny(f"a call that writes {name} and runs it, with a git push in it: the "
                         "guard cannot read what a file runs; write the file, run it and push "
                         "in separate calls", GENERIC_HINT)
@@ -5523,7 +5538,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
         CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
     CALL_STATE.setdefault("written", set()).update(  # GOO-903: for written_verdict
-        (None, w) for w in written_files(command))
+        ("", w) for w in written_files(command))
     try:
         segs = segments(command)
     except ValueError:
@@ -5653,11 +5668,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
-        # GOO-903: the files it runs, and those it writes, in its folder unless
-        # a runner moves it (env -C, sudo -D: a folder the guard leaves unread)
+        # GOO-903: the files it runs, and those it writes, from the folder it
+        # runs in (env -C, sudo -D: that folder; None when the guard cannot tell)
         CALL_STATE.setdefault("ran", set()).update(run_files(argv))
-        CALL_STATE.setdefault("written", set()).update(
-            (here if here == cur else None, w) for w in writer_words(argv))
+        CALL_STATE.setdefault("written", set()).update((here, w) for w in writer_words(argv))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)
             if why:
