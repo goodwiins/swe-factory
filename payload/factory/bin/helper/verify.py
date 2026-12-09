@@ -1443,10 +1443,10 @@ def run_refuse(rec: dict, msg: str, code: int = 1) -> None:
                 rec_write(cur)
     except (OSError, KeyError, TypeError, ValueError):
         pass
+    visible = scrub_agent_value({"refused": msg})
     if folder.is_dir():
-        safe_write(folder, "last-run.json", json.dumps(
-            {"refused": msg, **verify_limits(rec)}, indent=1) + "\n")
-    print(json.dumps({"refused": msg}))
+        safe_write(folder, "last-run.json", json.dumps({**visible, **verify_limits(rec)}, indent=1) + "\n")
+    print(json.dumps(visible))
     sys.exit(code)
 
 
@@ -1679,6 +1679,7 @@ def _verify_run(token: str) -> None:
         last["shots"] = sorted((results[-1].get("shots") or {}) if results else {})
         if entry["outcome"] == "red" and not last["shots"]:
             last["shots_note"] = VERIFY_NO_BASE_SHOT
+    last = scrub_agent_value(last)
     safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
     safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
                append=True)
@@ -1687,7 +1688,7 @@ def _verify_run(token: str) -> None:
         sys.exit(1)
     shown = {"red": "red", "not red": f"not red ({entry['why']})", "flip": "flip",
              "no flip": f"no flip ({entry['why']})"}[entry["outcome"]]
-    print(f"RUN {n}: {shown}")
+    print(scrub_agent_value(f"RUN {n}: {shown}"))
 
 
 # --- verify-confirm (section 6.3)
@@ -2661,10 +2662,14 @@ def runs_table(rec: dict) -> list[str]:
 
 
 def render_verify_review(rec: dict, v: dict, draft: dict, d: dict, mode_line: str) -> str:
-    conf = rec.get("confirm") or {}
-    pin = rec.get("pin") or {}
     store = verify_store(rec["job"], str(rec["key"]))
     files = repro_files(store) if (store / "repro").is_dir() else []
+    # Runs stay unsanitized in the private record while verdicts are being
+    # computed. Only the copy rendered for a reviewer crosses this boundary.
+    rec = scrub_agent_value(rec)
+    v = scrub_agent_value(v)
+    conf = rec.get("confirm") or {}
+    pin = rec.get("pin") or {}
     lines = [f"VERDICT: {v['verdict']}", f"HEAD: {rec['head']}", f"BASE: {rec['base']}",
              f"MODE: {mode_line}", f"PROOF: {pin.get('proof') or 'none'}",
              f"REPRO-SHA: {rec.get('red_sha') or 'none'}", f"WHY: {v['why']}",
@@ -2772,7 +2777,8 @@ def last_run_why(rec: dict) -> str | None:
     review: never read back from the agent's folder). One line: colour
     codes and runs of whitespace are collapsed."""
     def one_line(text: str) -> str:
-        return re.sub(r"\s+", " ", ANSI.sub("", text)).strip()[:600]
+        text = re.sub(r"\s+", " ", ANSI.sub("", text)).strip()[:600]
+        return scrub_agent_value(text)
     runs = [r for r in rec.get("runs") or [] if isinstance(r, dict)]
     if runs:
         r = runs[-1]
@@ -2811,9 +2817,10 @@ def collect_retry(job: str, key: str, rec: dict, v: dict, gate: bool,
         if (folder / name).exists():
             shutil.copyfile(folder / name, prior / name)
     said = last_run_why(rec)
-    (prior / "why.txt").write_text(f"The first attempt ended INCONCLUSIVE: {v['why']}"
-                                   + (f" ({v['detail']})" if v.get("detail") else "") + "\n"
-                                   + (f"Its last verify-run said: {said}\n" if said else ""))
+    prior_why = (f"The first attempt ended INCONCLUSIVE: {v['why']}"
+                 + (f" ({v['detail']})" if v.get("detail") else "") + "\n"
+                 + (f"Its last verify-run said: {said}\n" if said else ""))
+    (prior / "why.txt").write_text(scrub_agent_value(prior_why))
     costs = attempt_costs(rec, tokens, agent_secs)[0]
     verify_remove_env(job, key)
     rec_update(job, key, lambda r: r.update(state="retry", retry_why=v["why"], attempt_costs=costs))
@@ -2866,6 +2873,7 @@ def collect_backtest(job: str, tokens: int | None, agent_secs: int | None) -> No
            "review": f"{backtest_dir().name}/{name}/review-verify.md",
            "review_sha": hashlib.sha256(text.encode()).hexdigest(),
            "at": stamp(), "owner_verdict": None, "owner_note": None}
+    row = scrub_agent_value(row)
     VERIFY_BACKTEST.parent.mkdir(parents=True, exist_ok=True)
     with VERIFY_BACKTEST.open("a") as fh:
         fh.write(json.dumps(row) + "\n")
@@ -2873,7 +2881,7 @@ def collect_backtest(job: str, tokens: int | None, agent_secs: int | None) -> No
     rec_update(job, key, lambda r: r.update(state="collected", collected_at=now()))
     tail = "" if expect is None else (f"; expected {expect}: " + BACKTEST_MATCH_WORDS.get(row["match"], "no match"))
     flag_note = "".join(f", flag {f}" for f in flags)
-    print(f"VERIFY: {v['verdict']} (backtest, {v['why']}, {secs}s{flag_note}){tail}")
+    print(f"VERIFY: {row['verdict']} (backtest, {row['why']}, {secs}s{flag_note}){tail}")
 
 
 # What the `VERIFY:` line of a backtest says for each `match` value.
@@ -2992,6 +3000,7 @@ def cmd_verify_collect(job: str, argv: list[str]) -> None:
                   "pr_line": (verify_pr_line(base=rec["base"], head=rec["head"],
                                              runner=rec.get("runner"), tests=n_tests)
                               if v["verdict"] == "PASS" else None)}
+        text_v = scrub_agent_value(text_v)
         verify_entries(d, mode)[rnd] = text_v
     # The job folder's copies (machine-local; never committed).
     copy_verify_files(rec, JOBS / job / "verify" / f"round-{rnd}")

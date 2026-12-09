@@ -1604,6 +1604,39 @@ def scrub_shapes_bytes(data: bytes) -> bytes:
         return data
 
 
+def scrub_agent_bytes(data: bytes) -> bytes:
+    """Run bytes copied into an agent-readable artifact through both
+    secret scrubbers. Invalid UTF-8 is replaced: the helper parses reporter
+    JSON that way too, and an invalid byte must not disable shape scrubbing
+    for the rest of an evidence file."""
+    text = scrub_secrets_bytes(data).decode("utf-8", errors="replace")
+    return scrub_shapes(text).encode("utf-8")
+
+
+def scrub_agent_value(value):
+    """A JSON-like value before it enters a file or message the verifier
+    agent reads. Classifiers keep the original reporter data; this recursive
+    copy redacts exact session secrets and secret shapes in both values and
+    keys. If redaction makes two keys equal, keep both under numbered keys
+    so ordinary result rows are not discarded."""
+    if isinstance(value, str):
+        return scrub_shapes(scrub_secrets(value))
+    if isinstance(value, (list, tuple)):
+        return [scrub_agent_value(v) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            clean = scrub_agent_value(key) if isinstance(key, str) else key
+            if clean in out:
+                base, n = str(clean), 2
+                while f"{base} [{n}]" in out:
+                    n += 1
+                clean = f"{base} [{n}]"
+            out[clean] = scrub_agent_value(item)
+        return out
+    return value
+
+
 def _interpreter_flags() -> list[str]:
     try:
         return list(subprocess._args_from_interpreter_flags())
@@ -2960,11 +2993,11 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             return None
     report, forged, data = report_pipe_read(pipe)
     if data:
-        (ev / f"{label}.json").write_bytes(scrub_shapes_bytes(data))
+        (ev / f"{label}.json").write_bytes(scrub_agent_bytes(data))
     data = take("net.jsonl")
     net = net_rows_parse(data.decode("utf-8", errors="replace")) if data is not None else []
     if data is not None:
-        (ev / f"{label}.net.jsonl").write_bytes(scrub_shapes_bytes(data))
+        (ev / f"{label}.net.jsonl").write_bytes(scrub_agent_bytes(data))
     code = res.returncode if res else None
     malformed = "malformed run output (report, health or net row)"
     if runner == "vitest":
@@ -2978,7 +3011,7 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
         data = take("health.jsonl")
         h_text = data.decode("utf-8", errors="replace") if data is not None else ""
         if data is not None:
-            (ev / f"{label}.health.jsonl").write_bytes(scrub_shapes_bytes(data))
+            (ev / f"{label}.health.jsonl").write_bytes(scrub_agent_bytes(data))
         health = health_read(h_text)
         cfg = (report or {}).get("config")
         versions = {"playwright": cfg.get("version") if isinstance(cfg, dict) else None}

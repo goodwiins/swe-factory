@@ -4338,6 +4338,37 @@ def test_scrub_redacts_secrets_by_shape_only_in_what_the_agent_reads(tmp_path, m
     assert sorted(F.verify_secret_names(names)) == ["DB_PASS", "R", "REDIS_PWD"]
 
 
+def test_agent_visible_run_data_redacts_report_secrets_without_losing_results(monkeypatch):
+    """Reporter values stay raw for classification, but every nested string
+    copied to agent-visible JSON receives exact-value and shape redaction.
+    Ordinary test identifiers and result values survive, and key collisions
+    caused by redaction retain every result row."""
+    exact = "opaque-session-credential-012345"
+    shaped = "ghp_" + "A1b2" * 9
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [exact])
+    raw = {
+        "tests": {"frontend/x.test.ts::ordinary test": ["assert-fail", "pass"]},
+        "failure_lines": {
+            f"frontend/x.test.ts::{exact}": f"Error: received {exact}",
+            "frontend/x.test.ts::<secret>": f"Authorization: Bearer {shaped}",
+        },
+        "results": [{"exit": 1, "invalid": f"playwright error: TOKEN={shaped}"}],
+    }
+    visible = F.scrub_agent_value(raw)
+    text = json.dumps(visible)
+    assert exact not in text and shaped not in text
+    assert raw["failure_lines"][f"frontend/x.test.ts::{exact}"].endswith(exact)
+    assert visible["tests"] == raw["tests"]
+    assert len(visible["failure_lines"]) == 2
+    assert sorted(visible["failure_lines"]) == [
+        "frontend/x.test.ts::<secret>", "frontend/x.test.ts::<secret> [2]"]
+    assert set(visible["failure_lines"].values()) == {
+        "Error: received <secret>", "Authorization: Bearer <secret>"}
+    assert visible["results"] == [{"exit": 1, "invalid": "playwright error: TOKEN=<secret>"}]
+    assert F.scrub_agent_bytes(b"\xff" + exact.encode() + b" " + shaped.encode()) == \
+        b"\xef\xbf\xbd<secret> <secret>"
+
+
 # ------------------------------------------------------------ GOO-874 --
 # vitest and Playwright outcomes come through the helper's report pipe, with
 # the run's nonce, as pytest's do since GOO-863; never from the out folder,

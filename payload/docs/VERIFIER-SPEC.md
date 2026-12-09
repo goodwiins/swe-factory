@@ -1769,7 +1769,10 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    `phase`, `repro_sha`, `runner`, `argv`, and per result `exit, secs,
    tests, lines, log`. Write the same object to `last-run.json`, with what
    is left of the limits, and after a red phase `head_worktree`, `head`
-   and the path of `change.diff`. Print one line: `RUN <n>: red`,
+   and the path of `change.diff`. Before either agent-readable file is
+   written, recursively replace exact session-secret values and secret
+   shapes in reporter-derived keys and values; verdict computation keeps
+   the unmodified private data. Print one redacted line: `RUN <n>: red`,
    `not red (<why>)`, `flip` or `no flip (<why>)`. Exit 0. The agent reads
    the file, because the RTK hook condenses shell output (brief:104).
 
