@@ -104,9 +104,10 @@ Stated limit: the guard reads the command line only. A script written to a
 file and run later (`cat > x.py <<EOF ... EOF; python3 x.py`, `bash x.sh`, a
 Makefile target) is out of its reach; so are names built at run time from
 pieces it cannot see. GOO-903: a call that writes a file and runs it (a
-script, a makefile, a git hook) is denied when it has a git push shape
-anywhere; a file written in one call and run in a later one stays out of
-reach. The privacy scan in `F push` and the owner check in the
+script, a makefile, a git hook) is denied when it pushes: a git push the
+guard reads, or `git` and a push word in one command of a line, the written
+text included; a file written in one call and run in a later one stays out
+of reach. The privacy scan in `F push` and the owner check in the
 helper stay the real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
 
@@ -3589,9 +3590,10 @@ def ssh_remote(argv: list[str], k: int) -> tuple[bool, list[str]]:
 
 def _heredoc_split(command: str) -> tuple[list[str], list]:
     """The lines outside heredoc bodies, and (line, HEREDOC match, body,
-    delimiter, quoted, closed) for each heredoc. GOO-903: quoted: a quote or
-    backslash in the delimiter word, so the shell expands nothing in the
-    body; closed: a delimiter line ends the body. Shared by heredocs() and
+    delimiter, quoted, closed, before) for each heredoc. GOO-903: quoted: a
+    quote or backslash in the delimiter word, so the shell expands nothing
+    in the body; closed: a delimiter line ends the body; before: the call's
+    text before the `<<`, bodies left out. Shared by heredocs() and
     _heredoc_bodies()."""
     lines, out, found, i = command.split("\n"), [], [], 0
     while i < len(lines):
@@ -3607,14 +3609,17 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
                 i += 1
             closed = i < len(lines)
             i += 1  # the delimiter line
-            found.append((line, m, "\n".join(body), delim, delim != word, closed))
+            found.append((line, m, "\n".join(body), delim, delim != word, closed,
+                          "\n".join([*out[:-1], line[:m.start()]])))
     return out, found
 
 
 def body_substs(body: str) -> list[str]:
     """GOO-903: the command texts of the substitutions in a heredoc body the
     shell expands (an unquoted delimiter), inner ones first, as verdict()
-    reads a call's. Past SUBST_LEVELS the rest is read as it is."""
+    reads a call's. Past SUBST_LEVELS the rest is read as it is. The shell
+    keeps `\\$`, `\\`` and `\\\\` there as text, so they are dropped first."""
+    body = re.sub(r"\\[\\`$]", "", body)
     out: list[str] = []
     for _ in range(SUBST_LEVELS):
         found = [next(g for g in m.groups() if g is not None) for m in SUBST.finditer(body)]
@@ -3637,7 +3642,7 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str, str]]]:
     commands too."""
     out, found = _heredoc_split(command)
     run = []
-    for line, m, text, delim, quoted, closed in found:
+    for line, m, text, delim, quoted, closed, before in found:
         start = len(run)
         words = split(re.split(r"&&|\|\||;|\|", line[:m.start()])[-1])
         while words and words[0] in LEADING:
@@ -3662,7 +3667,10 @@ def heredocs(command: str) -> tuple[str, list[tuple[str, str, str, str]]]:
         elif not closed:  # GOO-903: `<<` that is no heredoc (a shift in `(( ))`)
             run.append(("sh", "sh", text))  # took the rest of the call as its body
         if not quoted:  # GOO-903: the shell runs these before the command reads the body
-            run += [("subst", "sh", t) for t in body_substs(text)]
+            # (kind subst0 when no folder change comes before it in the text:
+            # it runs in the call's first folder only)
+            kind = "subst" if FOLDER_WORD.search(before) else "subst0"
+            run += [(kind, "sh", t) for t in body_substs(text)]
         run[start:] = [(*r, delim) for r in run[start:]]  # GOO-897: its delimiter
     return "\n".join(out), run
 
@@ -4996,6 +5004,10 @@ RUN_VARS = re.compile(r"^(?:GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GIT_EXT
 BASH_FUNC = re.compile(r"^BASH_FUNC_[^=]*=")
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}  # GOO-903: chdir is zsh's cd
 CD_WORD = re.compile(r"(?<![\w.$/-])(?:cd|pushd|popd|chdir)(?![\w.-])")
+# GOO-903: what may change the shell's folder before a heredoc: a cd word,
+# eval, source or `.`; a heredoc with none before it runs in the first folder
+FOLDER_WORD = re.compile(CD_WORD.pattern + r"|(?<![\w.-])(?:eval|source)(?![\w-])"
+                         r"|(?:^|[\s;&|(){}])\.\s")
 POSIX_SH = {"sh", "dash", "ash", "posh"}  # GOO-903: dash reads `cmd &>f` as `cmd &` and `>f`
 
 
@@ -5017,14 +5029,18 @@ def later_commands(argv: list[str]) -> list[str]:
     return out
 
 
+PRECOMMANDS = {"builtin", "exec", "noglob", "nocorrect", "-"}  # GOO-903: and zsh's modifiers
+
+
 def shell_word(argv: list[str]) -> int:
     """GOO-903: index of the word the shell itself runs (cd, eval, trap,
-    source): past NAME=value words, `builtin` and `command` (with -p);
+    source): past NAME=value words, `builtin`, `exec`, zsh's `noglob`,
+    `nocorrect` and `-`, a `--` after them, and `command` (with -p);
     len(argv) for `command -v` or `-V`, which only look the word up."""
     k = 0
     while k < len(argv):
-        if ASSIGN.match(argv[k]) or argv[k] == "builtin":
-            k += 1
+        if ASSIGN.match(argv[k]) or argv[k] in PRECOMMANDS:
+            k += 1 + (argv[k] in PRECOMMANDS and argv[k + 1:k + 2] == ["--"])
             continue
         if argv[k] != "command":
             break
@@ -5076,26 +5092,55 @@ def cd_folder(cur: str | None, argv: list[str], env: dict, stack: list,
     return new
 
 
-FILE_WRITERS = {"tee", "cp", "mv", "install", "ln", "rsync", "ditto", "gcp", "gmv", "ginstall"}
-HOOK_PATH = re.compile(r"(?:^|/)(?:hooks|\.husky)/")  # git runs the hooks it finds there
+FILE_WRITERS = {"cp", "mv", "install", "ln", "rsync", "ditto", "gcp", "gmv", "ginstall"}
+TARGET_DIR = {"cp", "mv", "install", "ln", "gcp", "gmv", "ginstall"}  # they take -t DIR
+# GOO-903: -i after option letters that take no value (perl's -Ilib is a
+# load path, not -i)
+IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
+            "gsed": re.compile(r"-[nEsrzu]*i|--in-place"),
+            "perl": re.compile(r"-[acnpsStTuUwWXl]*i")}
+# git runs the hooks it finds there (and in core.hooksPath: hook_file())
+HOOK_PATH = re.compile(r"(?:^|/)\.git/hooks/|(?:^|/)\.husky/")
 
 
 def written_files(command: str) -> set[str]:
-    """GOO-903: the files a text writes: output redirection targets, the
-    words of tee, cp, mv, install, ln and rsync (sources too), dd's of= and
-    sed -i's or perl -i's words."""
+    """GOO-903: the files a text writes: output redirection targets, tee's
+    words, the destination of cp, mv, install, ln and rsync (the last word,
+    or the -t folder), dd's of= and sed -i's or perl -i's words."""
     out: set[str] = set()
     for words, _, redirs in shell_commands(command) or ():
         out |= {t for op, t in redirs if ">" in op or op == "<>"}
         c = command_word(words)
         name = Path(words[c]).name if c < len(words) else ""
-        args = [a for a in words[c + 1:] if not a.startswith("-")]
-        if name in FILE_WRITERS or (name in ("sed", "gsed", "perl") and any(
-                re.match(r"-[a-zA-Z]*i|--in-place", a) for a in words[c + 1:])):
+        opts = words[c + 1:]
+        args = [a for a in opts if not a.startswith("-")]
+        if name == "tee" or name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
             out |= set(args)
+        elif name in FILE_WRITERS:
+            target = None
+            for k, a in enumerate(opts):
+                if name in TARGET_DIR and (a == "--target-directory" or re.fullmatch(
+                        r"-[a-zA-Z]*t", a)):
+                    target = opts[k + 1] if k + 1 < len(opts) else None
+                elif a.startswith("--target-directory="):
+                    target = a.split("=", 1)[1]
+            out |= {target} if target else set(args[-1:]) if len(args) > 1 else set()
         elif name == "dd":
             out |= {a[3:] for a in args if a.startswith("of=")}
     return out
+
+
+def hook_file(path: str, cwd: str) -> bool:
+    """GOO-903: is path a git hook: under .git/hooks/ or .husky/, or under
+    the folder core.hooksPath names in cwd's repository? Every file is one
+    in a call that names core.hooksPath (it may set it)."""
+    if HOOK_PATH.search(path) or re.search(r"(?i)\bcore\.hookspath\b", CALL_WHOLE[0]):
+        return True
+    hooks = cwd and _git_out(cwd, "config", "--get", "core.hooksPath")
+    if not hooks:
+        return False
+    hooks = os.path.normpath(os.path.join(cwd, os.path.expanduser(hooks)))
+    return os.path.normpath(os.path.join(cwd, path)).startswith(hooks + os.sep)
 
 
 def run_files(argv: list[str]) -> list[str]:
@@ -5121,22 +5166,21 @@ def run_files(argv: list[str]) -> list[str]:
 
 def written_verdict() -> Reason | None:
     """GOO-903: the call runs a file it also writes (a script, a makefile, a
-    git hook), and has a git push shape anywhere, the written text
-    included: the guard cannot read what a file runs. A script the
+    git hook), and pushes: a git push the guard read, or `git` and a push
+    word on one line of the text (`a.push(1)` is not one), the written
+    text included. The guard cannot read what a file runs. A script the
     repository already has stays allowed (`./run-tests.sh && git push`)."""
     both = sorted((CALL_STATE.get("ran") or set()) & (CALL_STATE.get("written") or set()))
-    if both and any(push_shape(t) for t in (
-            CALL_WHOLE[0], ESCAPE.sub(lambda m: _ansi_c(m.group(0)), CALL_WHOLE[0]))):
+    if both and (CALL_STATE.get("pushes") or any(PUSH_LINE.search(t) for t in (
+            CALL_WHOLE[0], ESCAPE.sub(lambda m: _ansi_c(m.group(0)), CALL_WHOLE[0])))):
         return deny(f"a call that writes {both[0]} and runs it, with a git push in it: the "
                     "guard cannot read what a file runs; write the file, run it and push in "
                     "separate calls", GENERIC_HINT)
     return None
 
 
-def push_shape(text: str) -> bool:
-    """`git` and, after it, a push word (risky()'s git push test alone)."""
-    m = RISKY_GIT.search(text)
-    return bool(m and RISKY_PUSH.search(text, m.end()))
+# GOO-903: `git` and a push word in one command of a line (no ; & | between)
+PUSH_LINE = re.compile(r"(?i)\bgit\b[^\n;&|]*\b(?:push|send-pack)\b")
 
 
 # PR #58 review: what makes a command word the guard cannot read take its
@@ -5370,7 +5414,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         CALL_STATE["refs"] = CALL_STATE["refs_hard"] = True
     written = written_files(command)  # GOO-903: for written_verdict
     CALL_STATE.setdefault("written", set()).update(Path(w).name for w in written)
-    CALL_STATE.setdefault("ran", set()).update(Path(w).name for w in written if HOOK_PATH.search(w))
+    CALL_STATE.setdefault("ran", set()).update(
+        Path(w).name for w in written if hook_file(w, cwd))
     try:
         segs = segments(command)
     except ValueError:
@@ -5414,8 +5459,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
             name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
             if elsewhere(where):
-                texts += [(k, r, b, where) for k, r, b, d in bodies
-                          if k != "ssh" and (d == name or not name or unreadable(name))]
+                texts += [(k, r, b, where) for k, r, b, d in bodies if k not in (
+                    "ssh", "subst", "subst0") and (d == name or not name or unreadable(name))]
         for kind, runner, body, where in texts:
             where = os.path.normpath(where) if where else where
             if (kind, body, where) in rechecked:
@@ -5439,8 +5484,9 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             return why
         setup = setup and argv[:1] == ["eval"] and len(argv) > 1 and all(
             a == SETUP for a in argv[1:])
-        while argv and argv[0] in LEADING:
-            argv = argv[1:]
+        # GOO-903: `function f { cd ../x; }` reads its body as `f() { ...; }`
+        while argv and (argv[0] in LEADING or argv[0] == "function" and len(argv) > 2):
+            argv = argv[2:] if argv[0] == "function" else argv[1:]
         argv = [a for a in argv if a not in ("}",)]
         if not argv:
             continue

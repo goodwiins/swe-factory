@@ -4291,3 +4291,85 @@ def test_goo903_common_flows_allowed(order_git_origin, cmd):
     nothing."""
     repo, _, _ = order_git_origin
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "builtin -- cd ../ywt; git push origin HEAD:refs/heads/fix/q",
+    "builtin -- eval 'git push origin factory/j:refs/heads/fix/q'",
+    "command -- cd ../ywt; git push origin HEAD:refs/heads/fix/q",
+    "noglob cd ../ywt; git push origin HEAD:refs/heads/fix/q",
+    "nocorrect cd ../ywt; git push origin HEAD:refs/heads/fix/q",
+    "- cd ../ywt; git push origin HEAD:refs/heads/fix/q",
+    "exec cd ../ywt; git push origin HEAD:refs/heads/fix/q",
+    "noglob eval 'git push origin factory/j:refs/heads/fix/q'",
+    "function f { cd ../ywt; }; f; git push origin HEAD:refs/heads/fix/q",
+])
+def test_goo903_precommand_and_function_cd_denied(order_git, cmd):
+    """Review of #83: `--` after builtin or command, zsh's precommand
+    modifiers (noglob, nocorrect, -), exec, and a `function NAME {` body
+    that changes the folder to ../ywt (fix/y's worktree)."""
+    repo, _, _ = order_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo903_eval_cd_then_heredoc_shell_stays_denied(order_git):
+    """GOO-903 comment 2 (item 2): already denied before GOO-903; kept."""
+    repo, _, _ = order_git
+    cmd = "eval cd ../ywt; bash <<EOF\ngit push origin HEAD:refs/heads/fix/q\nEOF"
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git config core.hooksPath .githooks; "
+    "printf 'git push origin fix/y:refs/heads/fix/q\\n' > .githooks/pre-commit; git commit -qm x",
+    "git -c core.hooksPath=.githooks commit -qm x; "
+    "printf 'git push origin fix/y:refs/heads/fix/q\\n' > .githooks/pre-commit; git commit -qm x",
+])
+def test_goo903_hook_in_a_hooks_path_the_call_sets_denied(order_git, cmd):
+    """Review of #83: a hook written into the folder core.hooksPath names,
+    when the call names core.hooksPath (it may set it)."""
+    repo, _, _ = order_git
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo903_hook_in_the_configured_hooks_path_denied(order_git):
+    """Review of #83: a hook written into the repository's core.hooksPath."""
+    repo, run, _ = order_git
+    run("config", "core.hooksPath", ".githooks")
+    cmd = ("printf 'git push origin fix/y:refs/heads/fix/q\\n' > .githooks/pre-commit; "
+           "git commit -qm x")
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "sed -i '' 's/foo/bar/g' frontend/src/hooks/*.ts && git commit -qam x && git push",
+    "echo '# notes' >> hooks/README.md && git commit -qam x && git push",
+    "mv src/hooks/a.ts src/hooks/b.ts && git add -A && git commit -qm x && git push",
+    "git status --short && cat > /tmp/t.js <<'EOF'\nconst a = []; a.push(1); console.log(a)\n"
+    "EOF\nnode /tmp/t.js",
+    "git checkout -q -b feat && cat > src/hooks/useStack.ts <<'EOF'\n"
+    "export const useStack = () => { const s: number[] = []; s.push(1); return s }\nEOF",
+    "git commit -F - <<EOF\nfix(guard): deny \\`git push\\` after a cd\nEOF\ngit push",
+    "gh pr create --repo o/r --base main --draft --title t --body-file - <<EOF\nRun:\n"
+    "\\`\\`\\`\ngit push origin fix/y:refs/heads/fix/q\n\\`\\`\\`\nEOF",
+    "cat > /tmp/ci.sh <<EOF\nr=\\$(git push --dry-run origin fix/y:refs/heads/q)\nEOF",
+    "cp Makefile /tmp/Makefile.bak && make test && git push",
+    "cp run-tests.sh /tmp/ && ./run-tests.sh && git push",
+    "perl -Ilib t/basic.t && git push",
+    "cat > /tmp/notes.txt <<EOF\n" + "\n".join(f"line $(echo {n})" for n in range(70))
+    + "\nEOF\ncd sub && git push origin fix/z",
+])
+def test_goo903_review_common_flows_allowed(order_git_origin, cmd):
+    """Review of #83: files under a src/hooks/ folder are not git hooks; a
+    JS `.push(` is not a git push; `\\``, `\\$(` and `\\\\` in an unquoted
+    heredoc are text; cp's source is not written; perl's -Ilib is not -i;
+    heredoc substitutions that ran before a cd are not read again after it."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
