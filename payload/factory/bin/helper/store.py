@@ -641,11 +641,11 @@ class LinearStore:
                         or (got.get("user") or {}).get("id") != self.viewer_id()
                         or got.get("botActor") is not None
                         or not (chat_marked(text, marker) if marker else text.strip() == body.strip())):
+                    want = f"the marker `{marker}`" if marker else "the same body"
                     raise StoreError(
                         f"Linear refused the comment on {linear}: its id {cid} is taken by a comment "
-                        "that is not this post (another issue, another author, or no "
-                        f"{marker or 'matching body'}); not recorded as posted, check that "
-                        "comment on Linear") from None
+                        f"that is not this post (another issue, another author, or without {want}); "
+                        "the answer is not recorded as posted: check that comment on Linear") from None
                 return cid
         res = r.get("commentCreate") or {}
         if not res.get("success"):

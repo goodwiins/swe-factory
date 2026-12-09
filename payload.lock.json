@@ -214,7 +214,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "4427daa090877c9ed78e8df1ca0dcb6c0627d03c9fdc62a8c25e79d753331a66",
+      "sha256": "d1a4d5d65f1db61dd04d3787c158b0c38fd090c0de25b7916369497cfacb5aa4",
       "mode": 420
     },
     {
