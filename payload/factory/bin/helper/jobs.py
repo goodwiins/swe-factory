@@ -123,7 +123,10 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     mode on (today's order and refusal); in mode on it is the slots, the
     caller holds parallel.lock and has fetched."""
     jobs = all_jobs(store=on_slots is not None)
-    busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()]
+    # GOO-899: a job skipped for its repo folder (folder_skip) does not
+    # occupy this Mac: F active passes it by, so it holds back no new job.
+    busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()
+            and not folder_skip(d)]
     if on_slots is not None:
         ok, why = admit(None, jobs, True, on_slots, session_id())
         if not ok:
@@ -1306,15 +1309,22 @@ def cmd_claimable(issues: list[str]) -> None:
         print(json.dumps(with_next(res, "none")))
         return
     jobs = all_jobs()
-    skip: dict[str, str | None] = {}
+    skip: dict[str, tuple[str | None, str | None]] = {}
 
     def skip_why(d: dict) -> str | None:
-        """Why the loop never resumes nor starts a job of d's profile here:
-        manual-only (GOO-879), or its repo folder is not on this Mac (GOO-899)."""
+        """Why the loop never resumes nor starts d's issue here: d's profile
+        is manual-only (GOO-879, whatever d's phase or home), or d is an
+        unfinished job homed here whose repo folder is not on this Mac
+        (GOO-899). A finished job needs no folder, and a job homed on
+        another Mac has its folder there: the checks below speak for both."""
         name = job_repo(d)
         if name not in skip:
-            skip[name] = manual_only(name) if not autonomous_ok(name) else repo_folder_missing(name)
-        return skip[name]
+            skip[name] = ((manual_only(name), None) if not autonomous_ok(name)
+                          else (None, repo_folder_missing(name)))
+        manual, missing = skip[name]
+        if manual:
+            return manual
+        return missing if d.get("phase") not in DONE and d.get("home") in (None, host()) else None
 
     remote = ""
     if READ_ONLY:

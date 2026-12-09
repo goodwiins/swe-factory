@@ -46,8 +46,10 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
      under `skipped` (each with its `why`, for example `repo folder not on
      this Mac: ~/development/<repo>`) cannot get a session on this Mac: the
      helper never hands them out and lets go of this session's lease on
-     them (`F slot` and `F claimable` skip them the same way); name them in
-     the pass's report. In parallel mode `on`,
+     them (`F slot` and `F claimable` skip them the same way). Such a job
+     does not hold this Mac: `F slot`, `F wake` and `F init` go past it.
+     A job another session drives is never under `skipped`. Name the
+     skipped jobs in the pass's report. In parallel mode `on`,
      exit 1 also covers "other sessions drive jobs, and this Mac may run
      one more": the JSON lists those jobs under `running`. With `--slot 2`
      or more and parallel mode not `on`, exit 1 (`{"idle": ...}`) means this
@@ -314,7 +316,9 @@ A7. **Resume or start one job**, the first id that passes:
      is `INIT: REFUSED <reason>`; a manual-only profile or an issue in its
      Linear project is `init --autonomous: ... manual-only`; otherwise it is
      `unfinished job(s) ...`: a job became active on this Mac after A1, and
-     the next pass's `F active` resumes it.) Exit 3 (the
+     the next pass's `F active` hands it out, or answers exit 3 while
+     another session drives it. A job `F active` lists under `skipped`
+     never counts here.) Exit 3 (the
      issue already has an unfinished job, or the other Mac registered one
      first): don't start it, don't retry with other wording; try the next id.
      Exit 4 or 5: stop this pass (`Factory paused: <message>`) and wake in

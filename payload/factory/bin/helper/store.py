@@ -231,6 +231,18 @@ def repo_folder_missing(name: str) -> str | None:
     return f"repo folder not on this Mac: {path}"
 
 
+def folder_skip(d: dict) -> str | None:
+    """GOO-899: why the loop skips job `d` on this Mac (its profile's repo
+    folder is not here), or None. The one test for "occupies this Mac":
+    a skipped job does not, so `F active`, `F slot`, `F wake` and `F init`
+    all pass it by and none waits on it. A job another live session holds
+    (lease_state "other") is never skipped: that session drives it, so it
+    occupies this Mac as any job does."""
+    if lease_state(d) == "other":
+        return None
+    return repo_folder_missing(job_repo(d))
+
+
 def manual_project_issues(issues: list[str]) -> dict[str, str]:
     """GOO-879: {issue: profile} for the issues that sit in the Linear
     project of a manual-only profile, matched by the project's id

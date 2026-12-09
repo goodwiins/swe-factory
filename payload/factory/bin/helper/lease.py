@@ -1019,7 +1019,7 @@ def cmd_active(argv: list[str] | None = None) -> None:
             # still holds this Mac (below), as any job does.
             manual.append(d["id"])
             continue
-        missing = repo_folder_missing(job_repo(d)) if lease_state(d) != "other" else None
+        missing = folder_skip(d)
         if missing:
             # GOO-899: its session cannot open here; never handed out, and
             # this session's own lease on it is let go.
@@ -1083,7 +1083,7 @@ def _active_on(k: int) -> None:
                 continue
             if not autonomous_ok(job_repo(d)):
                 continue  # GOO-879: never handed out; running, it still fills a slot
-            missing = repo_folder_missing(job_repo(d))
+            missing = folder_skip(d)  # not one another session drives
             if missing:
                 # GOO-899: its session cannot open here: never handed out,
                 # and this session's own lease on it is let go.
@@ -1142,7 +1142,7 @@ def _active_extra(k: int) -> None:
                   key=lambda d: d["id"])
     skipped = []
     for d in mine:
-        missing = repo_folder_missing(job_repo(d))
+        missing = folder_skip(d)
         if missing:
             let_go(d)   # GOO-899: its session cannot open here
             skipped.append({"id": d["id"], "why": missing})

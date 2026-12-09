@@ -1046,7 +1046,10 @@ def cmd_wake(job: str) -> None:
                 die(f"job {job} still waits on {still[0]['job']} ({still[0]['kind']}): {still[0]['unblock']}", 7)
             ok, why = admit(d, jobs, False, slots, session_id(), steps=2)
         else:
-            busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job]
+            # GOO-899: a job skipped for its repo folder (folder_skip) does
+            # not occupy this Mac: F slot proposes this wake past it.
+            busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job
+                    and not folder_skip(j)]
             ok, why = not busy, (f"{busy[0]['id']} is active on this Mac" if busy else "")
         if not ok:
             die(f"no room to drive {job} now: {why}", 3)
@@ -1929,7 +1932,7 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
         # Q7: the dispatcher drives a queued job homed here before anything new.
         for q in others:
             if (q.get("phase") in ACTIVE and _here(q) and not is_running(q, t) and not q.get("hold")
-                    and not repo_folder_missing(job_repo(q))   # GOO-899: never driven here
+                    and not folder_skip(q)   # GOO-899: never driven here
                     and admit(q, jobs, False, slots, sid, t, cache)[0]):
                 return False, f"drive {q['id']} first: /swe-factory resume {q['id']}"
     if d is not None and steps >= 3:
@@ -1979,13 +1982,12 @@ def _off_wake(jobs: list[dict]) -> list[str]:
     """Mode off (spec 8.2 step 1, goal 3 row g): the oldest waiting job
     homed here and not on hold, when no active job is homed here."""
     # GOO-899: a job whose repo folder is not on this Mac is never driven
-    # here, so it holds back no wake.
-    if any(d.get("phase") in ACTIVE and _here(d) and not repo_folder_missing(job_repo(d))
-           for d in jobs):
+    # here (folder_skip), so it holds back no wake.
+    if any(d.get("phase") in ACTIVE and _here(d) and not folder_skip(d) for d in jobs):
         return []
     w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))  # GOO-879: the loop never wakes them
-                and not repo_folder_missing(job_repo(d))),  # GOO-899: nor these
+                and not folder_skip(d)),  # GOO-899: nor these
                key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     return [w[0]["id"]] if w else []
 
@@ -1993,12 +1995,12 @@ def _off_wake(jobs: list[dict]) -> list[str]:
 def _folder_skips(jobs: list[dict]) -> list[dict]:
     """GOO-899: the unfinished jobs homed here (waiting or active) that the
     loop would wake or drive but for their repo folder, which is not on
-    this Mac ({id, why})."""
+    this Mac ({id, why}); folder_skip, so never one another session drives."""
     out = []
     for d in jobs:
         if ((is_waiting(d) or d.get("phase") in ACTIVE) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))):
-            why = repo_folder_missing(job_repo(d))
+            why = folder_skip(d)
             if why:
                 out.append({"id": d["id"], "why": why})
     return out
@@ -2016,7 +2018,7 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
     for w in waiting:
         if w.get("hold") or not autonomous_ok(job_repo(w)):  # GOO-879: never woken by the loop
             continue
-        if repo_folder_missing(job_repo(w)):  # GOO-899: its session cannot open here
+        if folder_skip(w):  # GOO-899: its session cannot open here
             continue
         mine = _spec_list(w)
         if mine is not None:
