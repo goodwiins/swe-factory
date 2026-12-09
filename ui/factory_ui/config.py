@@ -15,7 +15,8 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 9417
 
 # Link base for a job's Linear issue. GOO-891: a job's PR link comes from
-# its repo profile (readers.profiles), NOUS's too; there is no built-in repo.
+# its repo profile (readers.profiles), NOUS's too; with no nous.json, NOUS's
+# is the helper's built-in one (GOO-899).
 LINEAR_ISSUE_URL = "https://linear.app/goodwiinz/issue/"
 
 

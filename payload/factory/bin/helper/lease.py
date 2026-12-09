@@ -924,6 +924,22 @@ def cmd_handoff(job: str) -> None:
     print(json.dumps({"id": job, "lease": "handoff", "expires_in_s": HANDOFF_TTL}))
 
 
+def let_go(d: dict) -> None:
+    """GOO-899: drop this session's own live lease on job `d`, a job the
+    loop now skips (its repo folder is not on this Mac): it would rank
+    first again on every pass, and in mode on fill a slot, until it lapsed.
+    `d["lease"]` is cleared too, for the caller's list."""
+    if not session_id() or lease_state(d) != "mine":
+        return
+    cur = load(d["id"])
+    if lease_state(cur) == "mine":
+        if lease_store_on():
+            store_release(cur)
+        cur["lease"] = None
+        save(cur)
+    d["lease"] = None
+
+
 def cmd_release(job: str) -> None:
     d = load(job)
     st, holder = lease_state(d), (d.get("lease") or {}).get("session")
@@ -991,7 +1007,7 @@ def cmd_active(argv: list[str] | None = None) -> None:
     if k >= 2:
         _active_extra(k)
         return
-    rows, elsewhere, manual = [], [], []
+    rows, elsewhere, manual, skipped = [], [], [], []
     for d in all_jobs():
         if d.get("phase") not in ACTIVE:
             continue
@@ -1003,13 +1019,21 @@ def cmd_active(argv: list[str] | None = None) -> None:
             # still holds this Mac (below), as any job does.
             manual.append(d["id"])
             continue
+        missing = folder_skip(d)
+        if missing:
+            # GOO-899: its session cannot open here; never handed out, and
+            # this session's own lease on it is let go.
+            let_go(d)
+            skipped.append({"id": d["id"], "why": missing})
+            continue
         rows.append({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
                      "linear": d.get("linear"), "pr": d.get("pr"),
                      "lease": lease_state(d),
                      "idle_s": int(time.time() - last_activity(d))})
     if not rows:
         print(json.dumps(with_next({**({"elsewhere": elsewhere} if elsewhere else {}),
-                                    **({"manual": manual} if manual else {})}, "none")))
+                                    **({"manual": manual} if manual else {}),
+                                    **({"skipped": skipped} if skipped else {})}, "none")))
         sys.exit(1)
     rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
     rows.sort(key=lambda r: (rank[r["lease"]], r["id"]))
@@ -1027,7 +1051,8 @@ def cmd_active(argv: list[str] | None = None) -> None:
         save(d)
         top["lease"] = "mine"
     print(json.dumps(with_next({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere,
-                                **({"manual": manual} if manual else {})},
+                                **({"manual": manual} if manual else {}),
+                                **({"skipped": skipped} if skipped else {})},
                                "hold" if top["lease"] == "other" else "continue")))
     sys.exit(3 if top["lease"] == "other" else 0)
 
@@ -1049,7 +1074,7 @@ def _active_on(k: int) -> None:
     sid = session_id()
     with par_lock():
         jobs = all_jobs(store=True)
-        rows, elsewhere = [], []
+        rows, elsewhere, skipped = [], [], []
         for d in jobs:
             if d.get("phase") not in ACTIVE:
                 continue
@@ -1058,6 +1083,13 @@ def _active_on(k: int) -> None:
                 continue
             if not autonomous_ok(job_repo(d)):
                 continue  # GOO-879: never handed out; running, it still fills a slot
+            missing = folder_skip(d)  # not one another session drives
+            if missing:
+                # GOO-899: its session cannot open here: never handed out,
+                # and this session's own lease on it is let go.
+                let_go(d)
+                skipped.append({"id": d["id"], "why": missing})
+                continue
             rows.append(d)
         rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
         rows.sort(key=lambda d: (rank[lease_state(d)], d["id"]))
@@ -1068,7 +1100,8 @@ def _active_on(k: int) -> None:
             save(d)
             print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
                                         "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
-                                        "deferred": []}, "continue")))
+                                        "deferred": [], **({"skipped": skipped} if skipped else {})},
+                                       "continue")))
             return
         if k > max(slots, 1):
             print(json.dumps(with_next({"idle": "no such slot"}, "none")))
@@ -1088,10 +1121,12 @@ def _active_on(k: int) -> None:
             save(d)
             print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
                                         "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
-                                        "deferred": deferred}, "continue")))
+                                        "deferred": deferred, **({"skipped": skipped} if skipped else {})},
+                                       "continue")))
             return
         run = running_here(jobs)
-        out = {"running": [r["id"] for r in run], "deferred": deferred, "elsewhere": elsewhere}
+        out = {"running": [r["id"] for r in run], "deferred": deferred, "elsewhere": elsewhere,
+               **({"skipped": skipped} if skipped else {})}
         if run:
             out = {**_active_row(run[0]), **out}
         print(json.dumps(with_next(out, "hold" if len(run) >= max(slots, 1) else "none")))
@@ -1105,6 +1140,13 @@ def _active_extra(k: int) -> None:
     mine = sorted((d for d in all_jobs() if d.get("phase") in ACTIVE and _here(d)
                    and session_id() and lease_state(d) == "mine" and autonomous_ok(job_repo(d))),
                   key=lambda d: d["id"])
+    skipped = []
+    for d in mine:
+        missing = folder_skip(d)
+        if missing:
+            let_go(d)   # GOO-899: its session cannot open here
+            skipped.append({"id": d["id"], "why": missing})
+    mine = [d for d in mine if d["id"] not in {x["id"] for x in skipped}]
     if mine:
         d = load(mine[0]["id"])
         take_lease(d)  # exits 3 if another session took it meanwhile
@@ -1117,5 +1159,5 @@ def _active_extra(k: int) -> None:
     # Modes off and shadow only: mode on with a session is _active_on, and
     # the owner (no session) holds no job of their own.
     why = "parallel off" if mode != "on" else ("no such slot" if k > max(slots, 1) else "the owner holds no job")
-    print(json.dumps(with_next({"idle": why}, "none")))
+    print(json.dumps(with_next({"idle": why, **({"skipped": skipped} if skipped else {})}, "none")))
     sys.exit(1)

@@ -123,7 +123,10 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     mode on (today's order and refusal); in mode on it is the slots, the
     caller holds parallel.lock and has fetched."""
     jobs = all_jobs(store=on_slots is not None)
-    busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()]
+    # GOO-899: a job skipped for its repo folder (folder_skip) does not
+    # occupy this Mac: F active passes it by, so it holds back no new job.
+    busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()
+            and not folder_skip(d)]
     if on_slots is not None:
         ok, why = admit(None, jobs, True, on_slots, session_id())
         if not ok:
@@ -1290,21 +1293,38 @@ def cmd_claimable(issues: list[str]) -> None:
     itself (GOO-869), and lists the issue as taken while the label is on.
     It is the autonomous loop's check (GOO-879): under a manual-only profile
     (`autonomous: false`) every issue is taken, and so is an issue with a
-    job of such a profile or one in such a profile's Linear project."""
+    job of such a profile or one in such a profile's Linear project. GOO-899:
+    the same for a profile whose repo folder is not on this Mac (no session
+    could open there), with that reason."""
     res: dict = {"cap_left": None, "free": [], "resume": {}, "elsewhere": {}, "held": {},
                  "taken": {}}
     if not autonomous_ok(CTX.REPO_NAME):
         res["taken"] = {iss: manual_only(CTX.REPO_NAME) for iss in issues}
         print(json.dumps(with_next(res, "none")))
         return
+    missing = repo_folder_missing(CTX.REPO_NAME)
+    if missing:
+        # GOO-899: no job of this profile could get a session on this Mac.
+        res["taken"] = {iss: f"repo profile {CTX.REPO_NAME!r}: {missing}" for iss in issues}
+        print(json.dumps(with_next(res, "none")))
+        return
     jobs = all_jobs()
-    auto: dict[str, bool] = {}
+    skip: dict[str, tuple[str | None, str | None]] = {}
 
-    def manual_job(d: dict) -> bool:
+    def skip_why(d: dict) -> str | None:
+        """Why the loop never resumes nor starts d's issue here: d's profile
+        is manual-only (GOO-879, whatever d's phase or home), or d is an
+        unfinished job homed here whose repo folder is not on this Mac
+        (GOO-899). A finished job needs no folder, and a job homed on
+        another Mac has its folder there: the checks below speak for both."""
         name = job_repo(d)
-        if name not in auto:
-            auto[name] = autonomous_ok(name)
-        return not auto[name]
+        if name not in skip:
+            skip[name] = ((manual_only(name), None) if not autonomous_ok(name)
+                          else (None, repo_folder_missing(name)))
+        manual, missing = skip[name]
+        if manual:
+            return manual
+        return missing if d.get("phase") not in DONE and d.get("home") in (None, host()) else None
 
     remote = ""
     if READ_ONLY:
@@ -1341,10 +1361,10 @@ def cmd_claimable(issues: list[str]) -> None:
     for iss in issues:
         key = iss.lower()
         why = None
-        manual = [d for d in jobs if d.get("linear") == iss and manual_job(d)]
+        manual = [d for d in jobs if d.get("linear") == iss and skip_why(d)]
         if manual:
             # Never resumed nor started by the loop, whatever its phase.
-            res["taken"][iss] = f"factory job {manual[-1]['id']}: {manual_only(job_repo(manual[-1]))}"
+            res["taken"][iss] = f"factory job {manual[-1]['id']}: {skip_why(manual[-1])}"
             continue
         # A job init abandoned on its own failure never took the issue: the
         # next pass may init it again. Nor did a job abandoned for a narrow

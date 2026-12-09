@@ -211,6 +211,38 @@ def manual_only(name: str) -> str:
     return f"repo profile {name!r} is manual-only (autonomous: false): the owner drives its jobs"
 
 
+def repo_folder_missing(name: str) -> str | None:
+    """GOO-899: why the autonomous loop skips the jobs of profile `name` on
+    this Mac although the profile lets it drive them: its repo folder (the
+    profile's `path`, under HOME) is not a folder here. factory-job-session
+    opens a job's session there and refuses a job without it, so `active`,
+    `slot` and `claimable` skip such a job, as a manual-only one, instead
+    of handing it out on every pass. None when the folder is there, or when
+    the profile does not load (autonomous_ok already says no)."""
+    try:
+        path = read_profile(name)["path"]
+    except ProfileError:
+        return None
+    try:
+        if (HOME / path[2:]).is_dir():
+            return None
+    except OSError:
+        pass
+    return f"repo folder not on this Mac: {path}"
+
+
+def folder_skip(d: dict) -> str | None:
+    """GOO-899: why the loop skips job `d` on this Mac (its profile's repo
+    folder is not here), or None. The one test for "occupies this Mac":
+    a skipped job does not, so `F active`, `F slot`, `F wake` and `F init`
+    all pass it by and none waits on it. A job another live session holds
+    (lease_state "other") is never skipped: that session drives it, so it
+    occupies this Mac as any job does."""
+    if lease_state(d) == "other":
+        return None
+    return repo_folder_missing(job_repo(d))
+
+
 def manual_project_issues(issues: list[str]) -> dict[str, str]:
     """GOO-879: {issue: profile} for the issues that sit in the Linear
     project of a manual-only profile, matched by the project's id

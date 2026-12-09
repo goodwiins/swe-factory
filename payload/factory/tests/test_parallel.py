@@ -6223,6 +6223,85 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def gone_profile(jobs: Path, monkeypatch) -> str:
+    """GOO-899: the shipped profiles plus `gone`, an autonomous profile
+    whose repo folder is not on this Mac. Returns why the loop skips its
+    jobs here."""
+    repos = jobs.parent / "repos"
+    repos.mkdir()
+    for f in (BIN.parent / "repos").glob("*.json"):
+        (repos / f.name).write_text(f.read_text())
+    prof = json.loads((repos / "swe-factory.json").read_text())
+    (repos / "gone.json").write_text(json.dumps(
+        {**prof, "name": "gone", "path": "~/development/gone-goo-899", "autonomous": True}))
+    monkeypatch.setattr(F, "REPOS_DIR", repos)
+    why = "repo folder not on this Mac: ~/development/gone-goo-899"
+    assert F.repo_folder_missing("gone") == why
+    return why
+
+
+def test_mode_on_active_skips_a_job_whose_repo_folder_is_missing(jobs, monkeypatch, capsys):
+    """GOO-899: this session's own job ranks first in mode on, but not one
+    whose repo folder is not on this Mac (factory-job-session refuses to
+    open its session): its lease is let go, so it fills no slot, and the
+    next queued job is handed out. The answer lists it under `skipped`."""
+    on_env(monkeypatch, slots=1)
+    why = gone_profile(jobs, monkeypatch)
+    queued_job(jobs, "a", ["a.py"], repo="gone", lease=live(SID))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("a")) == "mine"
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["skipped"] == [{"id": "a", "why": why}]
+    assert out["running"] == [] and "a" not in out["others"]
+    assert F.STORE.docs["a"]["lease"] is None and F.STORE.docs["b"]["lease"]["session"] == SID
+
+
+def test_mode_on_active_never_skips_a_job_another_session_drives(jobs, monkeypatch, capsys):
+    """GOO-899 (folder_skip): a job of a profile whose repo folder is not on
+    this Mac, but that another live session holds, is driven by that
+    session: `F active` does not list it under `skipped`, and it fills its
+    slot as any running job does."""
+    on_env(monkeypatch, slots=1)
+    gone_profile(jobs, monkeypatch)
+    queued_job(jobs, "a", ["a.py"], repo="gone", lease=live("s-a"))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("a")) == "other"
+    assert call(F.cmd_active) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["a"] and "skipped" not in out
+    assert F.STORE.docs["a"]["lease"]["session"] == "s-a" and F.STORE.docs["b"]["lease"] is None
+
+
+def test_mode_off_wake_takes_the_wake_slot_proposes_past_a_skipped_job(jobs, tmp_path, monkeypatch,
+                                                                        capsys):
+    """GOO-899: in mode off one test, folder_skip, says whether a job whose
+    repo folder is not on this Mac occupies it, for F slot and F wake both.
+    Held by another live session it does: F slot proposes no wake and F
+    wake refuses it (exit 3). Its lease gone, it does not: F slot proposes
+    the waiting job's wake past it, and F wake on that job exits 0."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    s5_env(monkeypatch)
+    set_par_mode(None)
+    why = gone_profile(jobs, monkeypatch)
+    make_job(jobs, "a", repo="gone", phase="build", lease=live("s-a"))
+    for x in ("a", "j"):
+        F.load(x)  # this Mac's caches: F slot reads them in mode off
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "wake" not in out and "skipped" not in out
+    assert call(F.cmd_wake, "j") == 3
+    assert "no room to drive j now: a is active on this Mac" in capsys.readouterr().err
+    F.STORE.docs["a"]["lease"] = None
+    F.load("a")
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["wake"] == ["j"] and out["skipped"] == [{"id": "a", "why": why}]
+    assert call(F.cmd_wake, "j") == 0
+    assert json.loads(capsys.readouterr().out)["phase"] == "spec"
+    assert F.STORE.docs["j"]["lease"]["session"] == SID
+
+
 def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
     """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
     F active refreshed it with no admission while is_running already counted

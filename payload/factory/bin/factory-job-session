@@ -19,8 +19,11 @@ and then stays open, so the owner can read it. When the job comes back
       `blocked`: it waits for the owner; `notify` true the first time), the
       caller does not hold the lease, or parallel mode is not `on` and
       another session drives another job (one job at a time). Exit 4:
-      herdr is not reachable, or the helper could not answer. Exit 1: herdr
-      refused a step. Exit 2: usage, or a job id that is not one.
+      herdr is not reachable, or the helper could not answer or crashed.
+      Exit 1: herdr refused a step. Exit 2: usage, a job id that is not one, or a new
+      session for a job whose repo profile does not load or names no
+      folder on this Mac (GOO-899: `why` names the job and the reason; the
+      session never opens in another repo's checkout).
   factory-job-session status [<job>]
       The recorded job sessions and their agents' state. Read-only.
   factory-job-session close-finished [--dry-run]
@@ -62,10 +65,6 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
-# A new session's working folder: the job's repo (its profile's `path`), or
-# this one, the loops' own (factory-up REPO), when the profile can't be read.
-# The orchestrator never writes there, and each job command names its repo.
-REPO = HOME / "development" / "RAG_system"
 STATE = HOME / ".claude" / "factory" / "job-sessions.json"
 LOCK = HOME / ".claude" / "factory" / ".job-sessions.lock"
 PREFIX = "fjob-"
@@ -82,6 +81,7 @@ START_TIMEOUT_MS = "120000"
 HELPER_TIMEOUT = 60
 EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
 STUCK_AFTER = 30 * 60     # a job's agent busy this long while the loop holds the job
+PATH_SHOWN = 120          # characters of a profile's `path` a message shows
 
 
 def herdr(*args: str) -> dict | None:
@@ -109,7 +109,12 @@ def helper(*args: str):
         return None, f"timed out after {HELPER_TIMEOUT} s"
     except (OSError, subprocess.SubprocessError) as e:
         return None, type(e).__name__
-    return res.returncode, res.stdout or ""
+    out = res.stdout or ""
+    if res.returncode != 0 and not out.strip():
+        # A refusal prints its reason on stderr (`factory: ...`): its last line.
+        lines = [x.strip() for x in (res.stderr or "").splitlines() if x.strip()]
+        out = lines[-1][:300] if lines else ""
+    return res.returncode, out
 
 
 def snapshot():
@@ -251,19 +256,45 @@ def list_rows():
     return rows
 
 
-def job_cwd(job: str) -> Path:
-    """The job's repo checkout, from its profile; REPO when that fails."""
+def shown(path) -> str:
+    """A profile's `path` for a message: quoted, and cut to PATH_SHOWN."""
+    text = path if isinstance(path, str) else repr(path)
+    return repr(text if len(text) <= PATH_SHOWN else text[:PATH_SHOWN - 3] + "...")
+
+
+def job_cwd(job: str):
+    """A new session's working folder: (the job's repo checkout, from its
+    profile's `path`, 0, ""), or (None, exit code, why). GOO-899: there is
+    no fallback. A profile that does not load (the helper's exit 2), or a
+    `path` that names no folder on this Mac, is exit 2: a session opened in
+    another repo's checkout (it used to be NOUS's) would drive the job
+    there. The helper not answering (Linear down, a timeout) or failing in
+    any other way (a crash) is exit 4, as for its other calls."""
     rc, out = helper("--read-only", "profile", job)
-    if rc == 0:
-        try:
-            path = json.loads(out).get("path")
-        except (ValueError, AttributeError):
-            path = None
-        if isinstance(path, str) and path.startswith("~/") and ".." not in path:
-            got = HOME / path[2:]
-            if got.is_dir():
-                return got
-    return REPO
+    if rc is None:
+        return None, 4, f"factory profile failed: {out}"
+    if rc in (4, 5):
+        return None, 4, f"factory profile exit {rc}"
+    if rc == 2:
+        why = out[len("factory: "):] if out.startswith("factory: ") else out
+        return None, 2, f"job {job}: its repo profile does not load ({why or 'factory profile exit 2'})"
+    if rc != 0:
+        return None, 4, f"factory profile crashed (exit {rc})"
+    try:
+        path = json.loads(out).get("path")
+    except (ValueError, AttributeError):
+        path = None
+    if not (isinstance(path, str) and path.startswith("~/") and ".." not in path.split("/")):
+        return None, 2, f"job {job}: its repo profile names no folder (`path` {shown(path)})"
+    got = HOME / path[2:]
+    try:
+        there = got.is_dir()
+    except OSError as e:   # Python 3.9: a name too long, a closed folder above it
+        return None, 2, (f"job {job}: its repo folder {shown(path)} cannot be checked "
+                         f"({e.strerror or type(e).__name__})")
+    if not there:
+        return None, 2, f"job {job}: its repo folder {shown(path)} is not on this Mac"
+    return got, 0, ""
 
 
 def hand_over(job: str):
@@ -351,12 +382,17 @@ def cmd_open(job: str, dry: bool) -> None:
                    and (not entry or w.get("workspace_id") == entry.get("workspace_id"))), None) \
             or next((w for w in spaces if w.get("label") == name), None)
         pane = shell_pane(ws["workspace_id"]) if ws else None
+        cwd = None
+        if not pane:
+            # GOO-899: a new workspace opens in the job's own repo, or not at all.
+            cwd, code, why = job_cwd(job)
+            if cwd is None:
+                say(code, job=job, agent=name, action="none", why=why)
         if dry:
             say(0, job=job, agent=name, action="would-start", prompt=text,
                 workspace=ws["workspace_id"] if pane else "new")
         if not pane:
-            made = herdr("workspace", "create", "--label", name, "--cwd", str(job_cwd(job)),
-                         "--no-focus")
+            made = herdr("workspace", "create", "--label", name, "--cwd", str(cwd), "--no-focus")
             try:
                 pane = made["result"]["root_pane"]["pane_id"]
             except (KeyError, TypeError):
