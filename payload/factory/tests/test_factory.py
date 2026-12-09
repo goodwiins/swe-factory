@@ -4031,7 +4031,8 @@ def test_repo_identity_follows_the_owner_rename_and_ignores_case(jobs, monkeypat
     spelling still names NOUS."""
     assert F.same_gh_repo("goodwiins/NOUS-Research-Assistant")
     assert F.same_gh_repo("GOODWIINZ/nous-research-assistant")
-    for other in ("mallory/NOUS-Research-Assistant", "goodwiins/other", "", None, "goodwiins"):
+    for other in ("mallory/NOUS-Research-Assistant", "goodwiins/other", "", None, "goodwiins",
+                  "goodwiin\u017f/NOUS-Research-Assistant"):   # GOO-898: casefold() reads `ſ` as `s`
         assert not F.same_gh_repo(other), other
     d = make_job(jobs, "j", phase="pushed")
     rows = [{"number": 7, "headRepository": {"nameWithOwner": "goodwiins/NOUS-Research-Assistant"},

@@ -2052,12 +2052,17 @@ def test_a_sensitive_reopen_refuses_a_chat_only_note(chat, monkeypatch, capsys, 
 @pytest.mark.parametrize("trailer", [
     "\\(from chat, mini, 2026-11-24T11:00:00Z, ref 0123456789ab\\)",
     "\\\\\\(from chat, mac\\_mini \\*2\\*, 2026-11-24T11:00:00Z, q=aaaaaaaaaaaa, ref 0123456789ab\\\\\\)",
+    # Review of #73: a host `\\` matches as written; unescaped, its host is gone.
+    "(from chat, \\, 2026-11-24T11:00:00Z, ref 0123456789ab)",
+    # A host with a line break (helpers before GOO-898 wrote host() as it was).
+    "(from chat, mini\nx, 2026-11-24T11:00:00Z, ref 0123456789ab)",
 ])
 def test_a_chat_answer_linear_stored_escaped_stays_chat_only(chat, monkeypatch, capsys, trailer):
     """GOO-898: Linear stored the chat trailer with Markdown escapes
     (`\\(from chat, ...\\)`). It did not read as a trailer, so the chat answer
     counted as the owner's written Linear answer and decided a SENSITIVE
-    reopen."""
+    reopen. Each other reading of the trailer only adds a match, so an odd
+    host part cannot lose one either."""
     s = chat["store"]
     s.docs[JOB]["kind"] = "SENSITIVE"
     s.notes["GOO-1"] = [{"body": "Owner: ship it\n\n" + trailer, "createdAt": LATER, "user": LINEAR_ME}]
@@ -4090,16 +4095,18 @@ def _chat_body(key):
 @pytest.mark.parametrize("taken", [
     {"issue": {"id": "uuid-GOO-2"}},                    # on another issue
     {"user": {"id": "user-someone-else"}},              # by another workspace member
-    {"user": None, "botActor": {"id": "bot-1"}},        # by an integration
+    {"botActor": {"id": "bot-1"}},                      # by an integration (with the key's user)
     {"body": _chat_body("cd" * 32)},                    # another record's marker
     {"body": "Owner: yes"},                             # no marker at all
+    # Review of #73: the owner edited the post into a retraction (no `Owner:`).
+    {"body": _chat_body("ab" * 32).replace("Owner: yes", "Retracted, ignore this.")},
 ])
 def test_a_taken_id_counts_as_the_post_only_when_it_is_the_post(taken):
     """GOO-898: after Linear refused the create because the id was taken,
     the comment under that id was taken as the first post without a look at
-    it. It must be on this issue, by the key's own user, with the record's
-    marker; anything else fails the post (exit 4 in `F answers`), so the
-    answer is not recorded as posted."""
+    it. It must be on this issue, by the key's own user (no bot), still an
+    `Owner:` answer, with the record's marker; anything else fails the post
+    (exit 4 in `F answers`), so the answer is not recorded as posted."""
     st, key = GqlLinear(), "ab" * 32
     cid, marker, body = F.comment_uuid(key), F.chat_marker(key), _chat_body(key)
     st.comments_by_id[cid] = {**GqlLinear.comment(cid, "GOO-1", body), **taken}
@@ -4107,7 +4114,7 @@ def test_a_taken_id_counts_as_the_post_only_when_it_is_the_post(taken):
         st.post_comment("GOO-1", body, cid, marker=marker)
     assert cid in str(e.value) and "GOO-1" in str(e.value)
     # The first post itself, even with the body Linear rewrote, counts.
-    st.comments_by_id[cid] = GqlLinear.comment(cid, "GOO-1", "edited\n" + body.replace("(", "\\("))
+    st.comments_by_id[cid] = GqlLinear.comment(cid, "GOO-1", body.replace("(", "\\(") + "\n\nedited")
     assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
     # With no marker, only the same body counts.
     with pytest.raises(F.StoreError, match="not this post"):
@@ -4138,7 +4145,7 @@ def test_a_long_answer_refused_for_its_id_field_gets_the_plain_create(monkeypatc
     import io
     import urllib.error
     import urllib.request
-    answer = "Owner: " + "a long answer. " * 100
+    answer = "Owner: " + "a long answer; it goes on. " * 60   # `;` as in the echo's end
     sent = []
 
     def urlopen(req, timeout=None):
@@ -4165,7 +4172,7 @@ def test_a_long_answer_refused_for_its_id_field_gets_the_plain_create(monkeypatc
     with pytest.raises(F.StoreError) as e:
         st.gql("mutation($in:CommentCreateInput!){commentCreate(input:$in){success}}",
                {"in": {"issueId": "x", "body": answer, "id": "y"}})
-    assert len(str(e.value)) < 400 and 'Field \\"id\\" is not defined' in e.value.detail
+    assert len(str(e.value)) < 400 and 'Field "id" is not defined' in e.value.messages[0]
 
 
 @pytest.mark.parametrize("body", [
@@ -4177,6 +4184,12 @@ def test_a_long_answer_refused_for_its_id_field_gets_the_plain_create(monkeypatc
     "Owner: yes\n\n\\(from chat, mac\\_mini \\[lab\\], 2026-12-08T10:00:00Z, q=aaaaaaaaaaaa, "
     "ref 0123456789ab\\)  ",
     "Owner: yes\n\n\\\\\\(from chat, mini, 2026-12-08T10:00:00Z, ref 0123456789ab\\\\\\)\n\nedited below",
+    # Review of #73: unescaping must not lose a trailer the plain line has.
+    "Owner: yes\n\n(from chat, \\, 2026-12-08T10:00:00Z, ref 0123456789ab)",
+    "Owner: yes\n\n(from chat, \\\\, 2026-12-08T10:00:00Z, q=aaaaaaaaaaaa, ref 0123456789ab)",
+    # A host part over two lines, or with text after the trailer on its line.
+    "Owner: yes\n\n(from chat, mini\nx, 2026-12-08T10:00:00Z, ref 0123456789ab)",
+    "Owner: yes\n\n(from chat, mini\r\n\nx), 2026-12-08T10:00:00Z, ref 0123456789ab) edited",
 ])
 def test_chat_tier_reads_a_moved_trailer_and_any_host(body):
     """GOO-889: the trailer is found when Linear moved it off the last line,
@@ -4189,3 +4202,77 @@ def test_a_plain_answer_is_not_chat_tier():
     assert not F.chat_tier("Owner: yes, ship it")
     assert not F.chat_tier("Owner: yes\n(from chat, mini, yesterday)")
     assert not F.chat_tier("Owner: yes\n\\(from chat, mini, yesterday\\)")
+
+
+@pytest.mark.parametrize(("name", "want"), [
+    ("mini", "mini"), ("mbp_lab.local", "mbp_lab.local"), ("mini\nx", "mini-x"),
+    ("mac (2), lab", "mac--2---lab"), ("\\", "mac"), ("", "mac"), ("x" * 60, "x" * 40),
+    ("mac\u017f", "mac"),
+])
+def test_the_trailer_carries_a_clean_host(monkeypatch, name, want):
+    """GOO-898 review: host() went into the trailer as it was."""
+    monkeypatch.setattr(F, "host", lambda: name)
+    assert F.trailer_host() == want
+
+
+def test_a_host_with_a_line_break_posts_a_one_line_trailer(chat, monkeypatch, capsys):
+    """GOO-898 review: FACTORY_HOST `mini<newline>x` split the trailer over
+    two lines; the answer did not read as chat-tier and counted as the
+    owner's written Linear answer."""
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    monkeypatch.setenv("FACTORY_HOST", "mini\nx")
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1, out
+    last = s.posted[0][1].splitlines()[-1]
+    assert last.startswith("(from chat, mini-x, ") and F.CHAT_TRAILER.match(last), last
+    assert [a["source"] for a in out["answers"]] == ["Linear GOO-1 (from chat)"]
+
+
+@pytest.mark.parametrize("status", [400, 200])
+def test_an_answer_naming_the_id_field_never_posts_twice(monkeypatch, status):
+    """GOO-898 review: the id-field match ran on Linear's whole message, which
+    repeats the input. An answer that names the field matched, and a rerun
+    refused for its taken id fell back to a create without an id: a second
+    post. The repeated input is cut out first."""
+    import io
+    import urllib.error
+    import urllib.request
+    key = "ef" * 32
+    cid, marker = F.comment_uuid(key), F.chat_marker(key)
+    body = ('Owner: Unknown field id on CommentCreateInput; Field "id" is not defined by type '
+            f'"CommentCreateInput". Ship it.\n\n(from chat, mini, 2026-12-08T10:00:00Z, {marker})')
+    comments, creates = {}, []
+
+    def reply(data):
+        return io.BytesIO(json.dumps(data).encode())
+
+    def urlopen(req, timeout=None):
+        q = json.loads(req.data)
+        v = q["variables"]
+        if q["query"].startswith("query{viewer{id}}"):
+            return reply({"data": {"viewer": {"id": "user-me"}}})
+        if q["query"].startswith("query($i:String!){issue(id:$i){id}}"):
+            return reply({"data": {"issue": {"id": "uuid-GOO-1"}}})
+        if q["query"].startswith("query($c:String!){comment(id:$c)"):
+            return reply({"data": {"comment": comments.get(v["c"])}})
+        inp = v["in"]
+        creates.append(inp)
+        if inp.get("id") in comments:
+            # The id is taken; Linear's message repeats the input (the answer).
+            msg = f'Variable "$in" got invalid value {json.dumps(inp)}; Comment id is already in use.'
+            data = json.dumps({"errors": [{"message": msg}], "data": None}).encode()
+            if status == 400:
+                raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(data))
+            return io.BytesIO(data)
+        new = inp.get("id") or f"gen-{len(creates)}"
+        comments[new] = {"id": new, "body": inp["body"], "issue": {"id": inp["issueId"]},
+                         "user": {"id": "user-me"}, "botActor": None}
+        return reply({"data": {"commentCreate": {"success": True, "comment": {"id": new}}}})
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    st = F.LinearStore()
+    st._key = "test-key"
+    assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
+    assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
+    assert list(comments) == [cid] and all("id" in c for c in creates)

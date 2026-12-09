@@ -384,7 +384,7 @@ def circleci_report(pr: str, app_id: int, *, record_timing: bool = False) -> dic
         slug, number = job["project_slug"], job["job_number"]
         # GOO-898: an OAuth project's slug may name the owner's other login
         # (the account was renamed): owner/name as same_gh_repo reads it.
-        gh_slug = re.fullmatch(r"(?:gh|github)/([^/]+/[^/]+)", slug, re.I)
+        gh_slug = re.fullmatch(r"(?:gh|github)/([^/]+/[^/]+)", slug, re.I | re.A)
         if not (type(number) is int and number > 0 and (
                 (gh_slug and same_gh_repo(gh_slug[1])) or
                 re.fullmatch(r"circleci/[a-f0-9-]{36}/[a-f0-9-]{36}", slug))):

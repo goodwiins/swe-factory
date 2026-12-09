@@ -417,6 +417,24 @@ def comment_uuid(key: str) -> str:
     return f"{x[:8]}-{x[8:12]}-{x[12:16]}-{x[16:20]}-{x[20:]}"
 
 
+# GOO-898: Linear refused CommentCreateInput's `id` field by name (a Linear
+# that takes no caller's id), read after LINEAR_ECHO cut out the input Linear
+# repeats before the reason (`got invalid value {...};`): it holds the answer.
+ID_FIELD_REFUSED = re.compile(r'[Ff]ield \\?"id\\?" is not defined by type \\?"CommentCreateInput\\?"'
+                              r'|[Uu]nknown (?:field|argument)\W{0,4}id\b[^;]{0,40}?\bCommentCreateInput\b')
+LINEAR_ECHO = re.compile(r"got invalid value .*;", re.S)
+
+
+def linear_messages(text: str) -> list[str]:
+    """GOO-898: each error message of a Linear error body, whole; the body
+    itself when it holds none."""
+    try:
+        msgs = [str(x.get("message")) for x in json.loads(text).get("errors") or []]
+    except (ValueError, AttributeError, TypeError):
+        msgs = []
+    return msgs or [text]
+
+
 class LinearStore:
     def __init__(self) -> None:
         self._key: str | None = None
@@ -447,11 +465,11 @@ class LinearStore:
             with urllib.request.urlopen(req, timeout=20) as r:
                 out = json.loads(r.read())
         except urllib.error.HTTPError as e:
-            # GOO-898: the message is cut for display; `detail` keeps the whole
-            # body (Linear repeats the input before the reason it refused it).
+            # GOO-898: the message is cut for display; `messages` keeps each
+            # whole (Linear repeats the input before the reason it refused it).
             raw = e.read()
             err = StoreError(f"Linear HTTP {e.code}: {raw[:300].decode(errors='replace')}")
-            err.detail = raw.decode(errors="replace")
+            err.messages = linear_messages(raw.decode(errors="replace"))
             raise err from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise StoreError(f"Linear unreachable: {getattr(e, 'reason', e)}") from None
@@ -461,9 +479,9 @@ class LinearStore:
         if not isinstance(out, dict) or not isinstance(out.get("data"), dict) and not out.get("errors"):
             raise StoreError("Linear sent a response without data")
         if out.get("errors"):
-            text = "; ".join(str(x.get("message")) for x in out["errors"])
-            err = StoreError("Linear: " + text[:300])
-            err.detail = text
+            msgs = [str(x.get("message")) for x in out["errors"]]
+            err = StoreError("Linear: " + "; ".join(msgs)[:300])
+            err.messages = msgs
             raise err
         return out["data"]
 
@@ -610,8 +628,9 @@ class LinearStore:
         found under `cid` is the first post. A Linear that does not take a
         caller's id (the field refused by name) gets the plain create.
         GOO-898: the comment found under `cid` counts as the first post only
-        when it is on this issue, by the key's own user, and carries `marker`
-        (chat_marked; with no marker: the same body). Any other comment there
+        when it is on this issue, by the key's own user, still an `Owner:`
+        answer, and carries `marker` (chat_marked; with no marker: the same
+        body). Any other comment there
         fails the post (StoreError), so nothing is recorded as posted."""
         iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": linear}).get("issue")
         if not iss:
@@ -623,10 +642,10 @@ class LinearStore:
         except StoreError as e:
             if not cid:
                 raise
-            # GOO-898: matched on Linear's whole answer, not the display cut:
-            # a 400 repeats the input (the answer) before the reason.
-            if re.search(r'[Ff]ield \\?"id\\?" is not defined|[Uu]nknown (?:field|argument)\W{0,4}id\b',
-                         getattr(e, "detail", None) or str(e)):
+            # GOO-898: matched on each whole message, not the display cut,
+            # with the input Linear repeats (the answer) cut out.
+            if any(ID_FIELD_REFUSED.search(LINEAR_ECHO.sub("", m))
+                   for m in getattr(e, "messages", None) or [str(e)]):
                 r = self.gql(q, {"in": inp})
             else:
                 try:
@@ -640,11 +659,13 @@ class LinearStore:
                 if ((got.get("issue") or {}).get("id") != iss["id"]
                         or (got.get("user") or {}).get("id") != self.viewer_id()
                         or got.get("botActor") is not None
+                        or not owner_prefixed(text)   # the owner edited it away from an answer
                         or not (chat_marked(text, marker) if marker else text.strip() == body.strip())):
                     want = f"the marker `{marker}`" if marker else "the same body"
                     raise StoreError(
                         f"Linear refused the comment on {linear}: its id {cid} is taken by a comment "
-                        f"that is not this post (another issue, another author, or without {want}); "
+                        f"that is not this post (another issue, another author, no `Owner:` answer, "
+                        f"or without {want}); "
                         "the answer is not recorded as posted: check that comment on Linear") from None
                 return cid
         res = r.get("commentCreate") or {}

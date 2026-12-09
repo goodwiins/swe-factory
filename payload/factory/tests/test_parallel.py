@@ -5023,6 +5023,7 @@ def test_ci_freshness_reads_only_runs_of_the_prs_head(jobs, monkeypatch):
     ("approved different PR same head", "fresh"), ("Linear unavailable", "fresh"),
     ("rerun queued during lookup", "pending"), ("profile names an old login", "fresh"),
     ("CircleCI names the old login", "fresh"), ("CircleCI names another owner", "unknown"),
+    ("CircleCI names a look-alike login", "unknown"),
     ("payload missing", "unknown"), ("payload skipped", "unknown"), ("payload failed", "unknown"),
     ("payload duplicated", "unknown"),
 ])
@@ -5045,6 +5046,9 @@ def test_circleci_report_binds_the_github_pr_and_latest_workflow(jobs, monkeypat
             return F.GH_REPO_OLD
         if scenario == "CircleCI names another owner":
             return "someone-else/" + F.GH_REPO.split("/")[1]
+        if scenario == "CircleCI names a look-alike login":   # `ſ` (U+017F) casefolds to `s`
+            owner, name = F.GH_REPO.split("/")
+            return owner.replace("s", "\u017f") + "/" + name
         return github_name()
     workflow = "1b1de939-d219-41bc-b164-5e93750315d6"
     url = f"https://app.circleci.com/workflow/{workflow}"
