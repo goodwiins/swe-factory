@@ -438,7 +438,8 @@ main:has(.board) {
   align-items: stretch;
   gap: 12px;
   overflow: auto;
-  max-height: calc(100vh - 210px);
+  /* --board-top is set by fitBoard() in app.js; 210px is its first guess. */
+  max-height: calc(100vh - var(--board-top, 210px) - 16px);
   min-height: 320px;
   padding: 0 0 16px;
 }
@@ -588,9 +589,17 @@ main:has(.board) {
   outline-offset: -2px;
 }
 
-.card a:not(.card-link) {
+.card a:not(.card-link),
+.card-linked .card-title,
+.card-linked .card-id {
   position: relative;
   z-index: 1;
+}
+
+.card-linked .card-title,
+.card-linked .card-id {
+  cursor: pointer;
+  user-select: text;
 }
 
 .card-meta,
