@@ -1,5 +1,5 @@
 {
-  "version": "0.2.54",
+  "version": "0.2.55",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1408,13 +1408,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "78b9be6f07e123120c1bbef93b402c20899dd8027c8212bdee00af76c691254b",
+      "sha256": "a1a85f36b794e983d6c4425fd5d851df6230e2ce91a97c6da8288840c575e8e5",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "150b7e6150507b4783467701d4d5ae605c6f684025641ebae2b87ff37e482ce4",
+      "sha256": "cd4c34b610387958565da830c5150bb94aaceac28c6c0b9b23a990f98088d72c",
       "mode": 420
     },
     {
