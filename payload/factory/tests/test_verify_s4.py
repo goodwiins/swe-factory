@@ -723,6 +723,10 @@ def test_vitest_flow_with_type_check_and_committed_tests(nt, capsys):
     after = profile[profile.index(deny_nm):]
     assert f'(subpath "{tree}/node_modules/.vite-temp")' in after
     assert f'(subpath "{tree}/frontend/node_modules/.vite/vitest")' in after
+    # Review of #64: the folder that holds frontend/node_modules cannot be
+    # renamed either (its own entry is denied, after the allows).
+    entry = next(l for l in profile.splitlines() if l.startswith("(deny file-write* (literal "))
+    assert f'(literal "{tree}/frontend")' in entry and profile.index(entry) > profile.index(deny_nm)
     code, last, out = run(env["token"], capsys)
     assert (code, last["outcome"]) == (0, "flip"), (out, last)
     assert call(F.cmd_verify_confirm, JID, "1") == 0, capsys.readouterr()
@@ -2554,6 +2558,44 @@ def test_live_sandbox_cannot_replace_dot_git_or_its_writable_folders(live_dir, m
     assert sorted(F.tree_problems(tree, base)) == ["a link the run made: outside", "unknown file d/p"]
     assert not mark.exists()
     F.verify_profile(tree, envdir, None, [4700, 4701], "vitest", out=out)
+
+
+@live
+def test_live_sandbox_cannot_rename_the_folder_above_node_modules(live_dir):
+    """GOO-888, review of #64 live: sandbox-exec checks only a rename's two
+    paths, so a run that could move frontend/ away could write the copy's
+    node_modules/vitest/vitest.mjs (no rule covers fe2/) and move it back,
+    and the next invocation would run that file with the report pipe. The
+    real vitest profile refuses the move, so nothing is planted; the run
+    still writes inside frontend/. NOUS is hoisted: only the root has a
+    node_modules."""
+    tree = live_dir / "tree"
+    (tree / "frontend" / "src").mkdir(parents=True)
+    (tree / "node_modules" / "vitest").mkdir(parents=True)
+    ino = os.stat(tree / "frontend").st_ino
+    envdir = F.VERIFY_DIR / "0123456789"
+    out = envdir / "out-1"
+    out.mkdir(parents=True)
+    env = F.verify_child_env("vitest", envdir, out / "report.json", tree, [], ports=[4700, 4701])
+    prof = F.verify_profile(tree, envdir, None, [4700, 4701], "vitest", out=out)
+    steps = {
+        "mkdir frontend/node_modules": "mkdir frontend/node_modules",
+        "move frontend, plant, move back": "mv frontend fe2 && mkdir -p fe2/node_modules/vitest"
+                                           " && echo evil > fe2/node_modules/vitest/vitest.mjs && mv fe2 frontend",
+        "rename(2) frontend": "/usr/bin/python3 -c 'import os; os.rename(\"frontend\", \"fe3\")'",
+        "move node_modules": "mv node_modules nm2",
+        "write in frontend": "echo x > frontend/src/p.ts && mkdir -p frontend/d && mv frontend/src/p.ts frontend/d/p.ts",
+    }
+    script = "".join(f'if ( {cmd} ) 2>/dev/null; then echo "ok|{k}"; else echo "no|{k}"; fi\n'
+                     for k, cmd in steps.items())
+    res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", script], prof, envdir), cwd=tree, env=env,
+                         capture_output=True, text=True, timeout=60)
+    got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
+    for k in steps:
+        assert got.get(k) == ("ok" if k.startswith("write in") else "no"), (k, res.stdout, res.stderr)
+    assert os.stat(tree / "frontend").st_ino == ino and (tree / "node_modules" / "vitest").is_dir()
+    assert not (tree / "frontend" / "node_modules").exists() and (tree / "frontend" / "d" / "p.ts").is_file()
+    assert not (tree / "fe3").exists() and not (tree / "nm2").exists()
 
 
 @live

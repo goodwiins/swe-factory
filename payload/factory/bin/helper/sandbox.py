@@ -974,6 +974,16 @@ def _real_under(p) -> str:
     return os.path.join(_real(os.path.dirname(s) or "."), os.path.basename(s))
 
 
+def _dirs_between(top: str, p: str) -> list[str]:
+    """The folders strictly between `top` and `p` (`p` under `top`), the
+    deepest first: for `top`/frontend/node_modules, `top`/frontend."""
+    out, d = [], os.path.dirname(p)
+    while d.startswith(top.rstrip("/") + "/"):
+        out.append(d)
+        d = os.path.dirname(d)
+    return out
+
+
 def verify_private_dir(envdir: Path) -> Path:
     """The private run folder of an env folder: the sandbox profiles and the
     pycache mirror, whose paths name the job's venv. It sits outside the
@@ -1368,9 +1378,14 @@ def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int]
     # Fix round 3 of step 4: the roots' own entries and the worktree's .git.
     # Fix round 1 of the final review (blocker 2): the owner's Node compile
     # cache, by name, even though no allow above covers it.
+    # Review of #64: the entry of every folder between the worktree and a
+    # denied node_modules (frontend/). sandbox-exec checks only a rename's
+    # two paths: a run that moved frontend/ away could write the copy's
+    # node_modules and move it back.
     tdir = darwin_user_dir("DARWIN_USER_TEMP_DIR")
     cache = "".join(f" (subpath {_sb(tdir + '/' + n)})" for n in VERIFY_DENY_WRITE_TEMP) if tdir else ""
-    lines.append("(deny file-write* " + " ".join(f"(literal {_sb(p)})" for p in roots)
+    above = [a for p in nm for a in _dirs_between(tree_r, p)]
+    lines.append("(deny file-write* " + " ".join(f"(literal {_sb(p)})" for p in dict.fromkeys(roots + above))
                  + f" (subpath {_sb(tree_r + '/.git')}){cache})")
     # Fix round 2 of the final review: last, so no allow above reopens them.
     lines.append(f'(deny file-read* file-write* (regex #"{VERIFY_DENY_DEV}"))')
