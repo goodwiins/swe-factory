@@ -113,6 +113,16 @@ def read_profile(name: str) -> dict:
     for key, kind in (("related_tests", dict), ("lint", dict), ("build_prompt", str)):
         if prof.get(key) is not None and not isinstance(prof[key], kind):
             raise ProfileError(f"repo profile {name!r}: bad `{key}`")
+    # GOO-891: a lanes profile names its unit lane, or a change outside
+    # every lane fails the related-tests gate (factory-related-tests,
+    # NO_UNIT_LANE); refused here, when the profile is read, instead.
+    rt = prof.get("related_tests") or {}
+    if rt.get("mapping") == "lanes":
+        lanes = rt.get("lanes") if isinstance(rt.get("lanes"), list) else []
+        names = [l.get("name") for l in lanes if isinstance(l, dict)]
+        if not isinstance(rt.get("unit_lane"), str) or rt["unit_lane"] not in names:
+            raise ProfileError(f"repo profile {name!r}: a lanes `related_tests` needs "
+                               "`unit_lane`, the name of one of its lanes")
     lin = prof.get("linear")
     if not (isinstance(lin, dict) and isinstance(lin.get("team"), str)
             and PROFILE_TEAM.fullmatch(lin["team"]) and isinstance(lin.get("project"), str)
@@ -238,15 +248,20 @@ def use_repo(name: str) -> None:
     against a repo the factory cannot name."""
     if name == CTX.REPO_NAME:
         return
+    vars(CTX).update(profile_values(name))
+
+
+def profile_values(name: str) -> dict:
+    """The REPO_KEYS values of profile `name`: the built-in ones for NOUS.
+    Dies on a bad profile."""
     if name == DEFAULT_REPO:
-        vars(CTX).update(_BUILTIN)
-        return
+        return dict(_BUILTIN)
     try:
         prof = read_profile(name)
     except ProfileError as e:
         die(f"{e}; refusing", 2)
     path = HOME / prof["path"][2:]
-    vars(CTX).update(
+    return dict(
         REPO_NAME=name, REPO=path, GH_REPO=prof["gh_repo"],
         GH_OWNER=(prof.get("gh_owner") or prof["gh_repo"].split("/")[0]).lower(),
         WORKTREES=path / ".claude" / "worktrees",
@@ -255,6 +270,18 @@ def use_repo(name: str) -> None:
         LINEAR_TEAM=prof["linear"]["team"], LINEAR_PROJECT=prof["linear"]["project"],
         CI_WORKFLOW=prof.get("ci_workflow") or "",
         UI_PATH=re.compile(prof["ui_path"]) if prof.get("ui_path") else None)
+
+
+def reset_repo_key(key: str) -> None:
+    """GOO-895: `del F.<key>` puts the key back to its value in the active
+    profile (CTX.REPO_NAME's; REPO_NAME itself stays). So
+    unittest.mock.patch.object(F, "REPO", x), which deletes on exit
+    because the name is not in the module's __dict__, ends with the
+    profile's value, not the patched one; to get back a value set by hand
+    before the patch, use monkeypatch."""
+    if key == "REPO_NAME":
+        return
+    setattr(CTX, key, profile_values(CTX.REPO_NAME)[key])
 
 
 def in_job_repo(fn):
