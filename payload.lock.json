@@ -154,13 +154,13 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "141b824b07be8140a0fc366f37dfcc8452155054328fd27d1594a8ca45db8c47",
+      "sha256": "3924a5a6d335698aaf5ecedfd2e8fbb58ef92990b7140f10930f6e7c30f0d434",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "20b9f71f9d6fc348185ed17dff40e509d6692f50704e2ff3af726b8fa970e687",
+      "sha256": "363cd0645231f0c080452407372bb236d968d362d15f768e2523a0f190663cc4",
       "mode": 420
     },
     {
@@ -214,7 +214,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "f8a480532cdf2fdd0cbcf2b88bdb3cbe7358da6476ce62a22c821b9bae109961",
+      "sha256": "09effcc3aa6b35c3a2ca99898257f471bf502edcae3c5d78b6bb058ca2766d06",
       "mode": 420
     },
     {
@@ -1072,7 +1072,7 @@
     {
       "src": "payload/factory/tests/ro_driver.py",
       "dst": ".claude/factory/tests/ro_driver.py",
-      "sha256": "a07c43c88050f2b7387aa9b69ed4e821a5255f464b23665901b3f681bad7233e",
+      "sha256": "26e24889db274658997b2f821e338453794f9c82005a77eeec3ebd52b34acb65",
       "mode": 420
     },
     {
@@ -1156,13 +1156,13 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "1b82be228e9911fed0e7d306902cbbd452e106a11fbf589161abe8979c54cc60",
+      "sha256": "b3f332e4e47a126c31e4c1dbd5c3b1d12a4159a13af448e340aff8c5d9018e91",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "c30d83e81a78052dfd31040d0d8e30d7342e2baadaf23ccc7c231705aeb11de7",
+      "sha256": "9c9813bf618699a6471e1e5bee44fd636e2e60648170c99e62fe1943bd534e66",
       "mode": 420
     },
     {
@@ -1731,11 +1731,14 @@
       "ff5d65598693b3d8bc272eae3e0fd6e809c72de4cb5343cc117f317975051b57"
     ],
     ".claude/factory/bin/helper/chat.py": [
-      "141b824b07be8140a0fc366f37dfcc8452155054328fd27d1594a8ca45db8c47"
+      "141b824b07be8140a0fc366f37dfcc8452155054328fd27d1594a8ca45db8c47",
+      "3924a5a6d335698aaf5ecedfd2e8fbb58ef92990b7140f10930f6e7c30f0d434"
     ],
     ".claude/factory/bin/helper/ci.py": [
       "00c74238ad20a60ddb7d004bcdd41b0c45625b2e5af8a2455a3c2979924538b3",
-      "20b9f71f9d6fc348185ed17dff40e509d6692f50704e2ff3af726b8fa970e687"
+      "20b9f71f9d6fc348185ed17dff40e509d6692f50704e2ff3af726b8fa970e687",
+      "363cd0645231f0c080452407372bb236d968d362d15f768e2523a0f190663cc4",
+      "aaba306709a828ea8f23cdbf1f126043aee3e287685b9643be90a52686b64281"
     ],
     ".claude/factory/bin/helper/jobs.py": [
       "a8dc2f14227ae7f14d3de4ba15c7980801ab91464a13edd78fb68402789da696",
@@ -1765,6 +1768,7 @@
     ],
     ".claude/factory/bin/helper/store.py": [
       "09b081c0e6fc6e4353d1644a296a922db4e85fbd23d166f5437d5ea7f5c794c4",
+      "278613ed1dfc0b2ee656f6aaf039336276948eca4dbdd317cf36676868f82b8e",
       "f8a480532cdf2fdd0cbcf2b88bdb3cbe7358da6476ce62a22c821b9bae109961"
     ],
     ".claude/factory/bin/helper/verify.py": [
@@ -2248,6 +2252,7 @@
       "8b8e92837f03f517cfb8c8a40b85ebeb28d68b85b19b00ede020b41d8a8e9f45"
     ],
     ".claude/factory/tests/ro_driver.py": [
+      "26e24889db274658997b2f821e338453794f9c82005a77eeec3ebd52b34acb65",
       "9468d1c062cc3b95711c2dccc97887d1e65d4815ef0c5c8770d5196ae96d041d",
       "a07c43c88050f2b7387aa9b69ed4e821a5255f464b23665901b3f681bad7233e"
     ],
@@ -2383,6 +2388,7 @@
       "5ad2c0a69518bf1b4d065167c473dbae72f8fa0cba4625a349f4ffcb1067a5fb",
       "5ff5700050f099506c6552612b13b3400123331bcac10d565697696fc88bf988",
       "6e872a5f3bc2fd5d8fbcc81e5b056e934afd912115baad7f3f8aa19a6e503c3b",
+      "b3f332e4e47a126c31e4c1dbd5c3b1d12a4159a13af448e340aff8c5d9018e91",
       "d0c110001a246cb0e08efb38eca6bf56e68cc237332894582c3d9be9ab78b2c4",
       "dce2047695bc5cde4074d008dff6baa22acf26f36aecd0eb7abd9b1d28539519",
       "fb39cd2ed7d667a22839f3e1d627813d5c0ac6ba5c03ef72169be5091c064c23"
@@ -2406,6 +2412,7 @@
       "80b1515e56be8b2e3453563378dda3e5bc0eb83a76f86e28ec7bd7f0ca85307e",
       "83906de4f047db01331aa9a15cf099e66c40bc3e215348319e499c8d99feb3ef",
       "935ca0ad026afececfc2a37e05002ecff5f152b49117a9184b41a4b971d0b123",
+      "9c9813bf618699a6471e1e5bee44fd636e2e60648170c99e62fe1943bd534e66",
       "a579fcd87a869400e18b0f54a766a64e134ab45febbe0d7ea12d60d318d28684",
       "aa7e136e9bc51bf890a076919ed44c0c928f94009a27f2ce3d3315af0a8a8808",
       "aa9449a2bc3bcc56496e8f2d4410418d824a2285cf96e78ae52ff73765969c59",
@@ -2414,6 +2421,7 @@
       "b332162514e5d9955a94dd2eb934b0e90f331fa6aaf0fe51ab53ef32c6eb14f4",
       "c30d83e81a78052dfd31040d0d8e30d7342e2baadaf23ccc7c231705aeb11de7",
       "c6c22ed83357b02b37bb15992623b23593029f810cb3293733d889877d54efe8",
+      "cbb0562cdb47352a184879d7578e58b99fceba2f6caf4604068c280915b7aa6a",
       "d826594fce7859f684785097bba421d40816e8e47dc0fa7f7f0f785af85fbc8c",
       "ead54fbd074390eb0c079541a85c468fa539c13f07858def91eb25fb61f7b6ab",
       "eeae985371a1ac9df0b81bd788567fe857954f6b6e2946eef0665d1b7de79e4c",
