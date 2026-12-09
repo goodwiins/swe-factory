@@ -1626,9 +1626,27 @@ def test_expansion_adds_the_lockfile_and_the_contract_pair():
     assert F.files_expand(["frontend/Package.JSON", "pnpm-lock.yaml"]) == []
     assert F.files_expand(["backend/openapi.json"]) == ["frontend/src/types/generated/api.d.ts"]
     assert F.files_expand(["frontend/src/types/generated/api.d.ts"]) == ["backend/openapi.json"]
-    assert F.files_expand(["frontend/src/types/generated/"]) == ["backend/openapi.json"]
-    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/"]) == []
-    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == []
+    # A new folder may hold a package.json (GOO-890), so it brings the lockfile.
+    assert F.files_expand(["frontend/src/types/generated/"]) == ["pnpm-lock.yaml", "backend/openapi.json"]
+    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/", "pnpm-lock.yaml"]) == []
+    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == ["pnpm-lock.yaml"]
+
+
+def test_a_folder_entry_holding_a_package_json_brings_the_lockfile(tmp_path, monkeypatch):
+    """GOO-890: a folder entry brings pnpm-lock.yaml when the job's worktree
+    holds a package.json under it, or the folder is new; a folder known to
+    hold none does not."""
+    wt = tmp_path / "wt"
+    (wt / "apps" / "web").mkdir(parents=True)
+    (wt / "apps" / "web" / "package.json").write_text("{}")
+    (wt / "docs").mkdir()
+    (wt / "docs" / "a.md").write_text("x")
+    monkeypatch.setattr(F.CTX, "REPO", tmp_path / "none")
+    F._FOLDER_FILES.clear()
+    assert F.files_expand(["apps/"], wt) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["docs/"], wt) == []
+    assert F.files_expand(["brand-new/"], wt) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["apps/", "pnpm-lock.yaml"], wt) == []
 
 
 CLASS_CASES = [
@@ -1729,9 +1747,12 @@ def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_shar
     web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
     assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
     assert (ui["single"], ui["wide"]) == (["node-deps"], [])
-    assert F.claim_overlaps(web, ui, True) == [("node-deps", ["frontend/apps/web/"])]
+    # GOO-890: each folder holds a package.json, so each claim brings the lockfile.
+    assert F.claim_overlaps(web, ui, True) == [("file", ["pnpm-lock.yaml"]),
+                                               ("node-deps", ["frontend/apps/web/", "pnpm-lock.yaml"])]
     r = F.relation(web, holder("running"), ui, "claim", T)
-    assert (r["strength"], r["kind"]) == ("hard", "node-deps")
+    # GOO-890: both now name the lockfile, a file they share.
+    assert (r["strength"], r["kind"]) == ("hard", "file")
     # what is under node_modules/ or .git/ is not the job's: never walked
     on_disk(monkeypatch, tmp_path / "repo", ["frontend/apps/x/node_modules/a/package.json",
                                              "frontend/apps/x/.git/Makefile", "frontend/apps/x/i.ts"])
@@ -1834,9 +1855,10 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
     want = {"id": "j", "spec_sha": F.files_parse(FILES_SPEC)[1],
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
-            "implied": ["frontend/src/types/generated/api.d.ts"],
+            "implied": ["pnpm-lock.yaml", "frontend/src/types/generated/api.d.ts"],
             # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
             # it may hold a package.json, a conftest.py, a Makefile, ...
+            # GOO-890: so it brings pnpm-lock.yaml too.
             "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
             "exclusive": False, "problems": []}
     set_par_mode(ON)
