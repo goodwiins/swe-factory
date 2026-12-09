@@ -1103,6 +1103,56 @@ def test_related_cancel_kills_test_groups_and_writes_nothing(job, fake_home, how
             p.kill()
 
 
+# Runs the hook in this process and delivers the signal to a worker thread.
+# The kernel may run a process signal's handler on any thread; Python then
+# runs the hook's own handler only when the main thread next runs bytecode.
+WORKER_SIGNAL_DRIVER = r'''
+import os, runpy, signal, sys, threading, time
+hook, pidfile, signame = sys.argv[1:4]
+
+def inject():
+    while not (os.path.exists(pidfile) and open(pidfile).read().strip()):
+        time.sleep(0.02)
+    time.sleep(0.5)  # the main thread now waits for the lanes
+    skip = (threading.main_thread().ident, threading.get_ident())
+    workers = [t for t in threading.enumerate() if t.ident not in skip]
+    signal.pthread_kill(workers[0].ident, getattr(signal, signame))
+
+threading.Thread(target=inject, daemon=True).start()
+sys.argv = [hook]
+runpy.run_path(hook, run_name="__main__")
+'''
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT"])
+def test_related_cancel_when_a_worker_thread_takes_the_signal(job, signame):
+    """Regression (GOO-901): the hook's main thread waited for its lanes in a
+    lock. A signal whose handler ran on a worker thread did not wake it, so
+    the hook kept running until the tests ended."""
+    change_foo(job)
+    pidfile = job["root"] / "pids"
+    driver = job["root"] / "driver.py"
+    driver.write_text(WORKER_SIGNAL_DRIVER)
+    env = dict(os.environ, **job["env"], FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile), FAKE_PYTEST_RC="1")
+    inp = job["root"] / "payload.json"
+    inp.write_text(json.dumps(stop_payload(job)))
+    p = subprocess.Popen([PY39, "-I", str(driver), str(RELATED), str(pidfile), signame], stdin=open(inp),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+    pids = []
+    try:
+        pids = [int(x) for x in wait_file(pidfile).split()]
+        out, err = p.communicate(timeout=10)
+        assert p.returncode == 0 and out == b"", err
+        assert gone(pids[0]) and gone(pids[1])
+        assert not (job["folder"] / "related-tests.md").exists()
+        assert records(job["folder"]) == []
+        assert not (job["folder"] / "related-tests.running").exists()
+    finally:
+        cleanup(*pids)
+        if p.poll() is None:
+            p.kill()
+
+
 def watchdogs(hook_pid: int) -> list:
     out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
     return [int(ln.split(None, 1)[0]) for ln in out.splitlines()

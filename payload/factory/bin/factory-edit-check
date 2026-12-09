@@ -77,6 +77,7 @@ START_SLACK = 3  # seconds between a recorded spawn time and ps's lstart
 PIPE_GRACE = 3.0  # seconds to keep reading a command's pipes after it exited
 DRAIN_AFTER_KILL = 5.0  # seconds to read the pipes after a timeout kill
 WATCHDOG_POLL = 0.25
+SIGNAL_POLL = 0.1  # seconds between wake-ups while a thread waits for worker threads
 
 
 def note(msg: str) -> None:
@@ -648,6 +649,21 @@ def watchdog(hook_pid: int, record_dir: str) -> int:
     return 0
 
 
+def results_of(futures: list) -> list:
+    """The futures' results, in their order. Waits in SIGNAL_POLL steps, never
+    in one lock: Python runs a signal handler on the main thread only, when
+    that thread next runs bytecode. The kernel may deliver the signal on a
+    worker thread, and that does not wake a main thread blocked in
+    Future.result(), Executor.map() or a join. The cancel would then wait for
+    the slowest command."""
+    from concurrent.futures import wait
+
+    pending = set(futures)
+    while pending:
+        pending = wait(pending, timeout=SIGNAL_POLL).not_done
+    return [f.result() for f in futures]
+
+
 def _group_exists(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
@@ -789,7 +805,7 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float) -> tuple[
         return tool, run_python_lint(procs, cmd, root, min(TOOL_TIMEOUT, left(deadline))), ""
 
     with ThreadPoolExecutor(max_workers=3) as ex:
-        results = list(ex.map(one, PY_PINS))
+        results = results_of([ex.submit(one, pin) for pin in PY_PINS])
 
     findings, notes = [], []
     pins = dict(PY_PINS)
