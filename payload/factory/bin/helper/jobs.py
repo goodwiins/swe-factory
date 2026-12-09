@@ -1290,21 +1290,31 @@ def cmd_claimable(issues: list[str]) -> None:
     itself (GOO-869), and lists the issue as taken while the label is on.
     It is the autonomous loop's check (GOO-879): under a manual-only profile
     (`autonomous: false`) every issue is taken, and so is an issue with a
-    job of such a profile or one in such a profile's Linear project."""
+    job of such a profile or one in such a profile's Linear project. GOO-899:
+    the same for a profile whose repo folder is not on this Mac (no session
+    could open there), with that reason."""
     res: dict = {"cap_left": None, "free": [], "resume": {}, "elsewhere": {}, "held": {},
                  "taken": {}}
     if not autonomous_ok(CTX.REPO_NAME):
         res["taken"] = {iss: manual_only(CTX.REPO_NAME) for iss in issues}
         print(json.dumps(with_next(res, "none")))
         return
+    missing = repo_folder_missing(CTX.REPO_NAME)
+    if missing:
+        # GOO-899: no job of this profile could get a session on this Mac.
+        res["taken"] = {iss: f"repo profile {CTX.REPO_NAME!r}: {missing}" for iss in issues}
+        print(json.dumps(with_next(res, "none")))
+        return
     jobs = all_jobs()
-    auto: dict[str, bool] = {}
+    skip: dict[str, str | None] = {}
 
-    def manual_job(d: dict) -> bool:
+    def skip_why(d: dict) -> str | None:
+        """Why the loop never resumes nor starts a job of d's profile here:
+        manual-only (GOO-879), or its repo folder is not on this Mac (GOO-899)."""
         name = job_repo(d)
-        if name not in auto:
-            auto[name] = autonomous_ok(name)
-        return not auto[name]
+        if name not in skip:
+            skip[name] = manual_only(name) if not autonomous_ok(name) else repo_folder_missing(name)
+        return skip[name]
 
     remote = ""
     if READ_ONLY:
@@ -1341,10 +1351,10 @@ def cmd_claimable(issues: list[str]) -> None:
     for iss in issues:
         key = iss.lower()
         why = None
-        manual = [d for d in jobs if d.get("linear") == iss and manual_job(d)]
+        manual = [d for d in jobs if d.get("linear") == iss and skip_why(d)]
         if manual:
             # Never resumed nor started by the loop, whatever its phase.
-            res["taken"][iss] = f"factory job {manual[-1]['id']}: {manual_only(job_repo(manual[-1]))}"
+            res["taken"][iss] = f"factory job {manual[-1]['id']}: {skip_why(manual[-1])}"
             continue
         # A job init abandoned on its own failure never took the issue: the
         # next pass may init it again. Nor did a job abandoned for a narrow

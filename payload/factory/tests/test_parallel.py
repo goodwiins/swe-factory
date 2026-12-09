@@ -6152,6 +6152,32 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def test_mode_on_active_skips_a_job_whose_repo_folder_is_missing(jobs, monkeypatch, capsys):
+    """GOO-899: this session's own job ranks first in mode on, but not one
+    whose repo folder is not on this Mac (factory-job-session refuses to
+    open its session): its lease is let go, so it fills no slot, and the
+    next queued job is handed out. The answer lists it under `skipped`."""
+    on_env(monkeypatch, slots=1)
+    repos = jobs.parent / "repos"
+    repos.mkdir()
+    for f in (BIN.parent / "repos").glob("*.json"):
+        (repos / f.name).write_text(f.read_text())
+    prof = json.loads((repos / "swe-factory.json").read_text())
+    (repos / "gone.json").write_text(json.dumps(
+        {**prof, "name": "gone", "path": "~/development/gone-goo-899", "autonomous": True}))
+    monkeypatch.setattr(F, "REPOS_DIR", repos)
+    why = "repo folder not on this Mac: ~/development/gone-goo-899"
+    assert F.repo_folder_missing("gone") == why
+    queued_job(jobs, "a", ["a.py"], repo="gone", lease=live(SID))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("a")) == "mine"
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["skipped"] == [{"id": "a", "why": why}]
+    assert out["running"] == [] and "a" not in out["others"]
+    assert F.STORE.docs["a"]["lease"] is None and F.STORE.docs["b"]["lease"]["session"] == SID
+
+
 def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
     """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
     F active refreshed it with no admission while is_running already counted

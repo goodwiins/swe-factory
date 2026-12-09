@@ -1929,6 +1929,7 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
         # Q7: the dispatcher drives a queued job homed here before anything new.
         for q in others:
             if (q.get("phase") in ACTIVE and _here(q) and not is_running(q, t) and not q.get("hold")
+                    and not repo_folder_missing(job_repo(q))   # GOO-899: never driven here
                     and admit(q, jobs, False, slots, sid, t, cache)[0]):
                 return False, f"drive {q['id']} first: /swe-factory resume {q['id']}"
     if d is not None and steps >= 3:
@@ -1980,9 +1981,24 @@ def _off_wake(jobs: list[dict]) -> list[str]:
     if any(d.get("phase") in ACTIVE and _here(d) for d in jobs):
         return []
     w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
-                and autonomous_ok(job_repo(d))),  # GOO-879: the loop never wakes them
+                and autonomous_ok(job_repo(d))  # GOO-879: the loop never wakes them
+                and not repo_folder_missing(job_repo(d))),  # GOO-899: nor these
                key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     return [w[0]["id"]] if w else []
+
+
+def _folder_skips(jobs: list[dict]) -> list[dict]:
+    """GOO-899: the unfinished jobs homed here (waiting or active) that the
+    loop would wake or drive but for their repo folder, which is not on
+    this Mac ({id, why})."""
+    out = []
+    for d in jobs:
+        if ((is_waiting(d) or d.get("phase") in ACTIVE) and _here(d) and not d.get("hold")
+                and autonomous_ok(job_repo(d))):
+            why = repo_folder_missing(job_repo(d))
+            if why:
+                out.append({"id": d["id"], "why": why})
+    return out
 
 
 def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float | None = None) -> dict:
@@ -1996,6 +2012,8 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
     wake = []
     for w in waiting:
         if w.get("hold") or not autonomous_ok(job_repo(w)):  # GOO-879: never woken by the loop
+            continue
+        if repo_folder_missing(job_repo(w)):  # GOO-899: its session cannot open here
             continue
         mine = _spec_list(w)
         if mine is not None:
@@ -2021,7 +2039,7 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
             "waiting": [{"id": d["id"], "on": [w.get("job") for w in d.get("waits_on") or []
                                                if isinstance(w, dict)], "since": d.get("waiting_since")}
                         for d in waiting],
-            "wake": wake, "free_gb": free_gb(),
+            "wake": wake, "skipped": _folder_skips(jobs), "free_gb": free_gb(),
             "usage": {k: u.get(k) for k in ("fresh", "five_hour", "seven_day", "ok", "why", "limits")},
             "warnings": warnings, "retry_s": retry if not go else None,
             "wake_at": u.get("wake_at") if not go else None, "_invariant": inv, "_usage": u}
@@ -2096,9 +2114,13 @@ def cmd_slot(argv: list[str]) -> None:
         # The printed answer comes from this Mac's caches in both modes, so
         # shadow exits as off does (fix round 1: a Linear failure in the
         # measurement is logged, never an exit).
-        wake = _off_wake(cached_jobs()) if k == 1 else []
+        cached = cached_jobs() if k == 1 else []
+        wake = _off_wake(cached) if k == 1 else []
         if wake:
             out["wake"] = wake
+        skipped = _folder_skips(cached)
+        if skipped:
+            out["skipped"] = skipped
         if mode == "shadow":
             _slot_shadow_measure(k)
         print(json.dumps(out))
@@ -2120,7 +2142,7 @@ def cmd_slot(argv: list[str]) -> None:
     par_sample("slot", answer=ans, k=k)
     out = {"mode": mode, "slots": slots, **{x: ans[x] for x in (
         "go", "new", "resume", "why", "running", "waiting", "wake", "free_gb", "usage", "warnings",
-        "retry_s", "wake_at")}}
+        "retry_s", "wake_at")}, **({"skipped": ans["skipped"]} if ans["skipped"] else {})}
     print(json.dumps(out))
     if not out["go"]:
         sys.exit(1)
