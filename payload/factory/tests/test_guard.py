@@ -3025,3 +3025,192 @@ def test_gh_repo_prefix_names_the_repository(two_repos):
     assert blocked(cmd, "/swe"), cmd
     assert not blocked("GH_REPO=goodwiins/swe-factory gh pr merge 2352 --squash", "/nous")
     assert blocked("GH_REPO=goodwiins/swe-factory gh pr ready 61", "/nous")
+
+
+
+
+@pytest.mark.parametrize("cmd", [
+    'eval "$(pyenv init -)" && git push origin fix/x',
+    'eval "$(brew shellenv)"; git push origin fix/x',
+    'eval "$(/opt/homebrew/bin/brew shellenv)" && git push origin fix/x',
+    "eval `ssh-agent -s` && git push origin fix/x",
+    'perl -x tools/x.pl && git push origin fix/x',
+    'ruby -x tools/x.rb && git push origin fix/x',
+])
+def test_goo894_ordinary_setup_lines_then_push_allowed(g, cmd):
+    """GOO-894: eval of a shell-setup line, and perl's or ruby's -x (no
+    separate value), before a push."""
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    'eval "$(cat cmds)" && git push origin fix/x',
+    'eval "$(pyenv init -)" "$(cat cmds)" && git push origin fix/x',
+    'eval "$(brew shellenv; echo git push origin factory/j)" && git push origin fix/x',
+    'X="$(pyenv init -)"; $X && git push origin fix/x',
+])
+def test_goo894_other_substitutions_stay_unreadable(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and "__SUBST__" not in why, why
+
+
+@pytest.mark.parametrize("argv, where", [
+    (["perl", "-x", "tools/x.pl"], "file"),
+    (["ruby", "-x", "x.rb"], "file"),
+    (["perl", "-xtools", "x.pl"], "file"),
+    (["perl", "-x"], "stdin"),
+])
+def test_goo894_dash_x_takes_no_value(argv, where):
+    assert G.interp_program(argv, 0) == where
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo894_checkout_of_paths_then_push(real_git):
+    """GOO-894: `git checkout [REV] -- PATHS` moves no branch. A push after
+    `git worktree add -b` in the same call stays denied in a repository with
+    unmerged factory commits (re-review: the folder the push runs in cannot
+    be tied to the add before the call runs); push in a separate call."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    cwd = str(repo)
+    for cmd in ("git checkout -- a.py && git push origin fix/z",
+                "git checkout fix/y -- a.py && git push origin fix/z"):
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
+    for cmd in ("git worktree add ../wt2 -b fix/wt2 && cd ../wt2 && git push -u origin fix/wt2",
+                "git worktree add ../wt3 -b fix/wt3 fix/y && cd ../wt3 && git push -u origin fix/wt3",
+                "git worktree add ../wt4 -b fix/wt4 factory/j && git push origin fix/wt4",
+                "git worktree add ../wt7 -b fix/wt7 main && cd ../wt7 && "
+                "git push origin HEAD~0:refs/heads/fix/wt7"):
+        assert G.verdict(cmd, cwd) is not None, cmd
+    run("checkout", "-q", "fix/y")
+    assert G.verdict("git checkout -b fix/q && git push origin fix/q", cwd) is not None
+
+
+@pytest.mark.skipif(not Path(SYS_PY).exists() or not shutil.which("git"),
+                    reason="no /usr/bin/python3 or git")
+def test_goo894_false_denials_through_the_hook(tmp_path):
+    """GOO-894: the ordinary commands, through the installed hook with a
+    throwaway HOME and a real repository with a github.com origin."""
+    home = write_home(tmp_path, GH_GUARD, "gh-guard")
+    repo = tmp_path / "repo"
+    run = git_repo(repo)
+    run("remote", "add", "origin", "https://github.com/o/r.git")
+    run("checkout", "-q", "-b", "fix/x")
+
+    def decision(cmd):
+        res = subprocess.run([SYS_PY, str(home / ".claude/factory/bin/gh-guard")],
+                             input=json.dumps({"tool_input": {"command": cmd}, "cwd": str(repo)}),
+                             capture_output=True, text=True,
+                             env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+        assert res.returncode == 0, res.stderr
+        out = res.stdout.strip()
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow"
+    for cmd in ('eval "$(pyenv init -)" && git push origin fix/x',
+                "git checkout -- a.py && git push origin fix/x",
+                "perl -x tools/x.pl && git push origin fix/x"):
+        assert decision(cmd) != "deny", cmd
+    assert decision("git push origin factory/j") == "deny"
+
+
+# GOO-894 review, finding 1: with no path after `--`, `git checkout REV --`
+# switches to REV (and `--detach REV --` detaches at it).
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout factory/j -- && git push origin HEAD",
+    "git checkout factory/j -- && git push",
+    "git checkout fix/y -- && git push origin HEAD:refs/heads/fix/leak",
+    "git checkout --detach fix/y -- && git push origin HEAD:refs/heads/fix/leak",
+    "git checkout fix/y -- $(true) && git push origin HEAD:refs/heads/fix/leak",
+])
+def test_goo894_checkout_with_no_path_after_dashes_moves_the_branch(real_git, cmd):
+    repo, run = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+# GOO-894 review, finding 2: a function, alias, hash or PATH the call sets
+# before it (or a loop that runs it again) replaces the command a setup
+# line names; direnv export runs the folder's .envrc.
+@pytest.mark.parametrize("cmd", [
+    "pyenv() { echo 'git push origin HEAD:factory/j'; }; eval \"$(pyenv init -)\"",
+    'pyenv() { echo git push origin HEAD:"fac""tory/j"; }; eval "$(pyenv init -)"',
+    "function pyenv { echo 'git push origin HEAD:factory/j'; }; eval \"$(pyenv init -)\"",
+    "alias pyenv='echo git push origin HEAD:factory/j'; eval \"$(pyenv init -)\"",
+    'hash -p ./x pyenv; eval "$(pyenv init -)" && git push origin fix/x',
+    'PATH=./bin:$PATH; eval "$(pyenv init -)" && git push origin fix/x',
+    'eval pyenv "$P" "{ echo git push origin HEAD:factory/j; }"; eval "$(pyenv init -)"',
+    'while eval "$(pyenv init -)"; do pyenv() { echo git push origin HEAD:factory/j; }; done',
+    'eval "$(direnv export bash)" && git push origin fix/x',
+])
+def test_goo894_setup_line_the_call_can_replace_stays_unreadable(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and "__SUBST__" not in why, cmd
+
+
+# GOO-894 review, finding 3: a push from a worktree folder is read in the
+# repository that adds it only when the push runs after that add succeeded.
+# ../ywt: an earlier call's worktree on fix/y (factory/j's commit).
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd, where", [
+    ("git worktree add ../ywt -b fix/q; cd ../ywt && git push origin HEAD:refs/heads/fix/leak",
+     "repo"),
+    ("git worktree add ../ywt -b fix/q; git -C ../ywt push origin HEAD:refs/heads/fix/leak",
+     "repo"),
+    ("git worktree add ../ywt -b fix/q || git -C ../ywt push origin HEAD:refs/heads/fix/leak",
+     "repo"),
+    ("git worktree add ../ywt -b fix/q && cd ../ywt && git push origin HEAD~0:refs/heads/fix/leak",
+     "repo"),
+    ("mkdir -p ../ywt/s/x; git worktree add ../ywt/s -b fix/q; cd ../ywt/s && "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
+    ("mkdir -p ../ywt/s/x; true || git worktree add ../ywt/s -b fix/q && cd ../ywt/s && "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
+    ("mkdir -p ../ywt/s/x; ! git worktree add ../ywt/s -b fix/q && cd ../ywt/s && "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
+    ("git -C ../repo worktree add ../q -b fix/z; cd ../q; "
+     "git push origin HEAD~0:refs/heads/fix/leak", "ywt"),
+    # the add succeeds, then the folder becomes ../ywt's worktree
+    ("git worktree add ../q -b fix/q && cp ../ywt/.git ../q/.git && cd ../q && "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
+    ("git worktree add ../q -b fix/q && cd ../q && X=$(cp ../ywt/.git .git) "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
+])
+def test_goo894_push_from_a_worktree_the_call_may_not_add_denied(real_git, cmd, where):
+    repo, run = real_git
+    run("worktree", "add", "../ywt", "fix/y")
+    assert G.verdict(cmd, str(repo.parent / where)) is not None, cmd
+
+
+# GOO-894 re-review: each of these reached a factory commit through a
+# worktree the same call added, while the guard mapped that folder to the
+# repository and START that added it. With no mapping they are denied.
+# ../ywt: an earlier call's worktree on fix/y (factory/j's commit).
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git worktree add -bfix/q ../p fix/y && cd ../p && git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add -Bfix/q ../p factory/j && cd ../p && git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add -qbfix/q ../p fix/y && cd ../p && git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add -b fix/q -- ../p fix/y && git push origin fix/q:refs/heads/fix/leak",
+    "git worktree add -b fix/q -- ../p fix/y; git push origin fix/q:refs/heads/fix/leak",
+    "git checkout -q --detach fix/y; git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "git checkout -q factory/j; git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "GIT_DIR={repo}/.git/worktrees/ywt git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add --detach ../p fix/y; { ! git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak; }",
+    "git worktree add --detach ../p fix/y; if ! git worktree add ../p -b fix/q && cd ../p && "
+    "git push origin HEAD~0:refs/heads/fix/leak; then :; fi",
+    "CDPATH={tmp}:.; git worktree add ywt -b fix/q && cd ywt && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "CDPATH={tmp}:.; git worktree add ywt -b fix/q && pushd ywt && "
+    "git push origin HEAD~0:refs/heads/fix/leak",
+    "mkdir ../ywt/d ../ywt/p; ln -s ../ywt/d L; git worktree add p -b fix/q && "
+    "git -C L/../p push origin HEAD~0:refs/heads/fix/leak",
+    "git worktree add repo -b fix/q && cd repo ywt && git push origin HEAD~0:refs/heads/fix/leak",
+])
+def test_goo894_push_after_worktree_add_in_the_same_call_denied(real_git, cmd):
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    run("worktree", "add", "../ywt", "fix/y")
+    cmd = cmd.replace("{repo}", str(repo)).replace("{tmp}", str(repo.parent))
+    assert G.verdict(cmd, str(repo)) is not None, cmd
