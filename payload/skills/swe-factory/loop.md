@@ -42,7 +42,12 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
      instead: the next job starts sooner once it parks.
    - exit 1 → nothing unfinished on this Mac; go on. Jobs under `elsewhere`
      live on the other Mac and are driven there. Jobs under `manual` belong
-     to a manual-only profile: the owner drives them, never this loop. In parallel mode `on`,
+     to a manual-only profile: the owner drives them, never this loop. Jobs
+     under `skipped` (each with its `why`, for example `repo folder not on
+     this Mac: ~/development/<repo>`) cannot get a session on this Mac: the
+     helper never hands them out and lets go of this session's lease on
+     them (`F slot` and `F claimable` skip them the same way); name them in
+     the pass's report. In parallel mode `on`,
      exit 1 also covers "other sessions drive jobs, and this Mac may run
      one more": the JSON lists those jobs under `running`. With `--slot 2`
      or more and parallel mode not `on`, exit 1 (`{"idle": ...}`) means this
@@ -88,7 +93,8 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
         job's repo profile does not load or names no folder on this Mac, so
         no session opens; `why` names the job and the reason): print
         `Factory stopped: <why>` and wake in 1800 seconds; the next pass
-        tries again.
+        tries again. A missing repo folder is a backstop here: `F active`
+        already skips such a job (its `skipped` list, above).
 
    The opener is the only way to a job's session: never build a `herdr`
    command yourself, never launch Claude Code from a shell, and never type

@@ -19,8 +19,8 @@ and then stays open, so the owner can read it. When the job comes back
       `blocked`: it waits for the owner; `notify` true the first time), the
       caller does not hold the lease, or parallel mode is not `on` and
       another session drives another job (one job at a time). Exit 4:
-      herdr is not reachable, or the helper could not answer. Exit 1: herdr
-      refused a step. Exit 2: usage, a job id that is not one, or a new
+      herdr is not reachable, or the helper could not answer or crashed.
+      Exit 1: herdr refused a step. Exit 2: usage, a job id that is not one, or a new
       session for a job whose repo profile does not load or names no
       folder on this Mac (GOO-899: `why` names the job and the reason; the
       session never opens in another repo's checkout).
@@ -81,6 +81,7 @@ START_TIMEOUT_MS = "120000"
 HELPER_TIMEOUT = 60
 EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
 STUCK_AFTER = 30 * 60     # a job's agent busy this long while the loop holds the job
+PATH_SHOWN = 120          # characters of a profile's `path` a message shows
 
 
 def herdr(*args: str) -> dict | None:
@@ -255,28 +256,44 @@ def list_rows():
     return rows
 
 
+def shown(path) -> str:
+    """A profile's `path` for a message: quoted, and cut to PATH_SHOWN."""
+    text = path if isinstance(path, str) else repr(path)
+    return repr(text if len(text) <= PATH_SHOWN else text[:PATH_SHOWN - 3] + "...")
+
+
 def job_cwd(job: str):
     """A new session's working folder: (the job's repo checkout, from its
     profile's `path`, 0, ""), or (None, exit code, why). GOO-899: there is
-    no fallback. A profile that does not load, or a `path` that names no
-    folder on this Mac, is exit 2: a session opened in another repo's
-    checkout (it used to be NOUS's) would drive the job there. The helper
-    not answering (Linear down, a timeout) is exit 4."""
+    no fallback. A profile that does not load (the helper's exit 2), or a
+    `path` that names no folder on this Mac, is exit 2: a session opened in
+    another repo's checkout (it used to be NOUS's) would drive the job
+    there. The helper not answering (Linear down, a timeout) or failing in
+    any other way (a crash) is exit 4, as for its other calls."""
     rc, out = helper("--read-only", "profile", job)
-    if rc is None or rc in (4, 5):
-        return None, 4, f"factory profile {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
-    if rc != 0:
+    if rc is None:
+        return None, 4, f"factory profile failed: {out}"
+    if rc in (4, 5):
+        return None, 4, f"factory profile exit {rc}"
+    if rc == 2:
         why = out[len("factory: "):] if out.startswith("factory: ") else out
-        return None, 2, f"job {job}: its repo profile does not load ({why or f'factory profile exit {rc}'})"
+        return None, 2, f"job {job}: its repo profile does not load ({why or 'factory profile exit 2'})"
+    if rc != 0:
+        return None, 4, f"factory profile crashed (exit {rc})"
     try:
         path = json.loads(out).get("path")
     except (ValueError, AttributeError):
         path = None
     if not (isinstance(path, str) and path.startswith("~/") and ".." not in path.split("/")):
-        return None, 2, f"job {job}: its repo profile names no folder (`path` {path!r})"
+        return None, 2, f"job {job}: its repo profile names no folder (`path` {shown(path)})"
     got = HOME / path[2:]
-    if not got.is_dir():
-        return None, 2, f"job {job}: its repo folder {path} is not on this Mac"
+    try:
+        there = got.is_dir()
+    except OSError as e:   # Python 3.9: a name too long, a closed folder above it
+        return None, 2, (f"job {job}: its repo folder {shown(path)} cannot be checked "
+                         f"({e.strerror or type(e).__name__})")
+    if not there:
+        return None, 2, f"job {job}: its repo folder {shown(path)} is not on this Mac"
     return got, 0, ""
 
 

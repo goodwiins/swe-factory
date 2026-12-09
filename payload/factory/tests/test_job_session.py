@@ -359,7 +359,7 @@ def test_a_new_session_opens_in_the_jobs_repo(js, monkeypatch, capsys):
 
 @pytest.mark.parametrize("profile, why", [
     (None, "its repo profile does not load (no repo profile 'gone' (/x/repos/gone.json))"),
-    ("~/development/gone", "its repo folder ~/development/gone is not on this Mac"),
+    ("~/development/gone", "its repo folder '~/development/gone' is not on this Mac"),
     ("/abs/path", "its repo profile names no folder (`path` '/abs/path')"),
     ("~/development/../x", "its repo profile names no folder (`path` '~/development/../x')"),
 ])
@@ -379,15 +379,46 @@ def test_a_job_whose_profile_does_not_load_gets_no_session(js, monkeypatch, caps
         assert ["workspace", "create"] not in [c[:2] for c in w.herdr_calls()]
 
 
-@pytest.mark.parametrize("rc", [4, 5])
-def test_a_profile_the_helper_cannot_answer_is_exit_4(js, monkeypatch, capsys, rc):
-    """Linear down (the helper's exit 4) is not a profile that does not
-    load: exit 4, the caller waits; still no session."""
+@pytest.mark.parametrize("rc, why", [
+    (4, "factory profile exit 4"), (5, "factory profile exit 5"),
+    (6, "factory profile crashed (exit 6)"), (1, "factory profile crashed (exit 1)"),
+    (None, "factory profile failed: timed out after 60 s"),
+])
+def test_a_profile_the_helper_cannot_answer_is_exit_4(js, monkeypatch, capsys, rc, why):
+    """Only the helper's profile refusal (exit 2) is a profile that does not
+    load. Linear down (exit 4), a crash (exit 6, a traceback) or a timeout
+    is the helper failing: exit 4, the caller waits; still no session."""
     w = World(profile=None)
-    w.profile_rc, w.profile_err = rc, "factory: Linear unreachable; refusing (Linear is the job state)"
+    if rc is None:
+        real = w.run
+
+        def run(argv, **kw):
+            if argv[2:4] == ["--read-only", "profile"]:
+                w.calls.append([str(a) for a in argv])
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
+            return real(argv, **kw)
+        w.run = run
+    else:
+        w.profile_rc = rc
+        w.profile_err = "Traceback (most recent call last):\n  ...\nKeyError: 'path'"
     code, got = opened(js, w, monkeypatch, capsys)
-    assert code == 4 and got["action"] == "none" and got["why"] == f"factory profile exit {rc}"
+    assert code == 4 and got["action"] == "none" and got["why"] == why
     assert w.acts() == [] and not js.STATE.exists()
+    assert ["handoff", JOB] not in w.helper_calls()
+
+
+def test_a_path_that_cannot_be_checked_is_exit_2_with_one_line(js, monkeypatch, capsys):
+    """Python 3.9's is_dir raises for a name too long (or a closed folder
+    above it): a JSON line and exit 2, never a traceback; the path is
+    quoted and cut."""
+    long = "~/development/" + "x" * 300
+    w = World(profile=long)
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 2 and got["action"] == "none" and w.acts() == [] and not js.STATE.exists()
+    head = f"job {JOB}: its repo folder '~/development/"
+    assert got["why"].startswith(head), got["why"]
+    assert "x" * 200 not in got["why"] and "...'" in got["why"]
+    assert got["why"].endswith(("is not on this Mac", ")"))   # Python 3.14's is_dir says False
 
 
 def test_an_existing_workspace_needs_no_profile(js, monkeypatch, capsys):
@@ -845,8 +876,11 @@ def test_skill_dispatches_instead_of_driving():
     assert "never build a `herdr` command yourself" in d
     for row in ("exit 0", "exit 3", "exit 4", "exit 1 or 2"):
         assert row in d, row
-    # GOO-899: no session for a job whose profile does not load
+    # GOO-899: no session for a job whose profile does not load; the helper
+    # skips a job whose repo folder is missing before that (`skipped`).
     assert "the job's repo profile does not load or names no folder on this Mac" in d
+    assert "`F active` already skips such a job" in d
+    assert "Jobs under `skipped`" in auto and "repo folder not on this Mac" in auto
     assert "exit 0 → dispatch the printed job (Dispatch, below)" in auto
     assert auto.count("(Dispatch, step 1)") >= 3    # wake, reopen, a new job
     assert "A job was dispatched → wake in 300 seconds." in auto

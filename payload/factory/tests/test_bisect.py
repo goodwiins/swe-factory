@@ -1584,9 +1584,29 @@ def test_node_global_folders_are_listed_only_when_they_hold_packages(tmp_path, m
     (home / ".node_modules" / "left-pad").mkdir()
     (home / ".node_libraries" / "x.js").write_text("module.exports = 1;\n")
     (cellar / "lib" / "node" / "@scope").mkdir()
-    assert B.node_global_folders(node) == [home / ".node_modules", home / ".node_libraries",
-                                           cellar / "lib" / "node"]
-    assert B.node_global_folders(None) == [home / ".node_modules", home / ".node_libraries"]
+    assert B.node_global_folders(node) == [str(home / ".node_modules"), str(home / ".node_libraries"),
+                                           str(cellar / "lib" / "node")]
+    assert B.node_global_folders(None) == [str(home / ".node_modules"), str(home / ".node_libraries")]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists any folder")
+def test_a_node_global_folder_that_cannot_be_listed_counts_as_holding_packages(tmp_path, monkeypatch):
+    """chmod 111: Node still loads a package from the folder (it needs only
+    to reach `<folder>/<name>`), so the check must not read it as empty. A
+    folder that cannot even be reached (its parent is closed) is not
+    listed: Node cannot reach it either."""
+    home = tmp_path / "home"
+    (home / ".node_modules" / "left-pad").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    try:
+        (home / ".node_modules").chmod(0o111)
+        assert B.node_global_folders(None) == [f"{home / '.node_modules'} (cannot be listed)"]
+        (home / ".node_modules").chmod(0o755)
+        home.chmod(0o000)
+        assert B.node_global_folders(None) == []
+    finally:
+        home.chmod(0o755)
+        (home / ".node_modules").chmod(0o755)
 
 
 @pytest.mark.parametrize("where", [".node_modules", ".node_libraries", "lib/node"])
@@ -1630,4 +1650,41 @@ def test_empty_node_global_folders_and_npms_global_folder_are_not_refused(repo):
                             PATH=f"{node_bin}{os.pathsep}{repo.env()['PATH']}")
     assert rc == 0, (err, out and out.get("reason"))
     assert out["culprit"] == shas[2]
+    repo.assert_clean()
+
+
+def test_the_backend_side_checks_paths_node_not_the_frontends(repo):
+    """The backend's test runs with PATH as given: FACTORY_BISECT_NODE_BIN
+    (the frontend's node) is not the node whose PREFIX is checked there."""
+    shas = history(repo, broken_from(2, 4))
+    home = repo.root / "home"
+    home.mkdir()
+    node_bin = fake_node(repo.root / "frontend-node")
+    (repo.root / "frontend-node" / "lib" / "node" / "some-package").mkdir(parents=True)
+    path_bin = fake_node(repo.root / "path-node")
+    rc, out, err = repo.run(shas[0], shas[3], "python t.py", HOME=home,
+                            FACTORY_BISECT_NODE_BIN=node_bin,
+                            PATH=f"{path_bin}{os.pathsep}{repo.env()['PATH']}")
+    assert rc == 0, (err, out and out.get("reason"))
+    assert out["culprit"] == shas[2]
+    repo.assert_clean()
+
+
+def test_a_frontend_run_without_node_bin_checks_paths_node(repo):
+    """No frontend node folder (FACTORY_BISECT_NODE_BIN empty): the run
+    uses the node on PATH, so that node's PREFIX is the one checked."""
+    shas = history(repo, broken_from(2, 4))
+    home = repo.root / "home"
+    home.mkdir()
+    path_bin = fake_node(repo.root / "path-node")
+    folder = repo.root / "path-node" / "lib" / "node"
+    (folder / "some-package").mkdir(parents=True)
+    rc, out, err = repo.run(shas[0], shas[3], "node t.js", "frontend", HOME=home,
+                            FACTORY_BISECT_NODE_BIN="",
+                            PATH=f"{path_bin}{os.pathsep}{repo.env()['PATH']}")
+    assert rc == 1, err
+    head = "Node's global folders hold packages: "
+    assert out["reason"].startswith(head), out["reason"]
+    assert out["reason"][len(head):].split("; ")[0].split(", ") == [os.path.realpath(folder)]
+    assert repo.fake_calls("corepack") == []
     repo.assert_clean()
