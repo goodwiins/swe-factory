@@ -53,7 +53,9 @@ CHAT_RECORD_WINDOW = 60.0
 # The last line of every comment `answers` posts (fix round 4: `ref` names
 # the record, so a rerun after a crash finds the comment by it even when
 # Linear rewrote the body on save).
-CHAT_TRAILER = re.compile(r"^\(from chat, [^,()]+, [0-9TZ:-]+(?:, q=[0-9a-f]{12})?"
+# GOO-889: the host part may hold `,`, `(` or `)` (a Mac's name as host()
+# gives it); the stamp after it ends the match.
+CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z(?:, q=[0-9a-f]{12})?"
                           r"(?:, ref ([0-9a-f]{12}))?\)$")
 
 
@@ -1155,17 +1157,26 @@ def cmd_waiting() -> None:
         sys.exit(4)
 
 
+def chat_trailer(body: str):
+    """GOO-889: the chat trailer `answers` posted, on the body's last line
+    or, when Linear moved it on save, on any line from the end up; None
+    when there is none."""
+    for line in reversed(body.strip().splitlines()):
+        m = CHAT_TRAILER.match(line.strip())
+        if m:
+            return m
+    return None
+
+
 def chat_ref(body: str) -> str | None:
-    """The `ref` on the last line of a comment `answers` posted, else None."""
-    lines = body.strip().splitlines()
-    m = CHAT_TRAILER.match(lines[-1].strip()) if lines else None
+    """The `ref` of the chat trailer of a comment `answers` posted, else None."""
+    m = chat_trailer(body)
     return m.group(1) if m else None
 
 
 def chat_tier(body: str) -> bool:
-    """A Linear `Owner:` comment `answers` posted from chat (its last line)."""
-    lines = body.strip().splitlines()
-    return bool(lines and CHAT_TRAILER.match(lines[-1].strip()))
+    """A Linear `Owner:` comment `answers` posted from chat (its trailer)."""
+    return chat_trailer(body) is not None
 
 
 def owner_linear(c: dict, me: str) -> bool:
@@ -1238,7 +1249,7 @@ def chat_post(d: dict, chat: dict) -> dict:
         chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
                                "label": "posting", "posting_at": stamp()})
         try:
-            cid = STORE.post_comment(d["linear"], body)
+            cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]))
         except StoreError as e:
             store_fail(e)
         try:
