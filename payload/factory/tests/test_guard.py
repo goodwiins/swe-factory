@@ -3095,6 +3095,11 @@ def test_goo894_setup_line_the_call_can_replace_stays_unreadable(g, cmd):
      "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
     ("git -C ../repo worktree add ../q -b fix/z; cd ../q; "
      "git push origin HEAD~0:refs/heads/fix/leak", "ywt"),
+    # the add succeeds, then the folder becomes ../ywt's worktree
+    ("git worktree add ../q -b fix/q && cp ../ywt/.git ../q/.git && cd ../q && "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
+    ("git worktree add ../q -b fix/q && cd ../q && X=$(cp ../ywt/.git .git) "
+     "git push origin HEAD~0:refs/heads/fix/leak", "repo"),
 ])
 def test_goo894_push_from_a_worktree_the_call_may_not_add_denied(real_git, cmd, where):
     repo, run = real_git

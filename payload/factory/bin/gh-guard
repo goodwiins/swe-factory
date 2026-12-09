@@ -265,10 +265,13 @@ TOPLEVEL_CMD = re.compile(r"\s*git\s+rev-parse\s+--show-toplevel\s*")
 # environment (PATH, a shell function, an agent socket), not a git or gh
 # command line the call names. `eval` of exactly one of them is read as a
 # no-op; any other use of the substitution stays a word the guard cannot read.
+# Review: not `direnv export`, which runs the folder's .envrc; and only while
+# nothing else ran before it in the call (verdict): a function, alias, hash or
+# PATH set earlier, or a loop that runs it again, replaces the command it names.
 SETUP = OPAQUE + "SETUP__"
 SETUP_CMD = re.compile(r"\s*(?:pyenv\s+init\s+(?:-|--path)|rbenv\s+init\s+-|nodenv\s+init\s+-"
                        r"|(?:/opt/homebrew/bin/|/usr/local/bin/)?brew\s+shellenv"
-                       r"|direnv\s+export\s+(?:bash|zsh)|ssh-agent\s+-s)\s*")
+                       r"|ssh-agent\s+-s)\s*")
 SUBST_LEVELS = 32  # GOO-872: deeper `$(` nesting is denied (one pass per level)
 SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -817,6 +820,7 @@ class Seg(list):
     stdin: str | None = None
     stdin_word: str | None = None
     pipe_in: bool = False
+    op: str = ""  # GOO-894 review: the operator(s) before it ("&&", ";", "||", ...)
 
 
 def segments(command: str) -> list[list[str]]:
@@ -838,9 +842,11 @@ def segments(command: str) -> list[list[str]]:
             if "<" in t or ">" in t:
                 redir = t
                 continue
+            before = t if cur else cur.op + t
             if cur:
                 segs.append(cur)
             cur = Seg()
+            cur.op = before
             for op in re.findall(r"\|\||\|&|[()|;&]", t):  # a newline keeps a pipe
                 if op == "(":
                     groups.append(pipe or bool(groups and groups[-1]))
@@ -2339,8 +2345,11 @@ def push_leak(cur: str | None, branches, src: str | None = None,
     or every tag) that holds any commit of a factory branch that is on no
     base branch (its tip, an earlier commit or a later one): rule 5 under
     another name."""
-    if cur:  # GOO-894: a worktree the same call added is read in its repository
-        cur = CALL_STATE.get("worktrees", {}).get(os.path.normpath(cur), cur)
+    wt = CALL_STATE.get("worktrees", {}).get(os.path.normpath(cur)) if cur else None
+    if wt:  # GOO-894: a worktree the same call added is read in its repository,
+        cur, start = wt[:2]  # and its HEAD is the START it was added at (review)
+        if src:
+            src = re.sub(r"^(?:HEAD|@)(?=$|[~^])", lambda m: start, src)
     if not cur:
         return deny("git push from a folder the guard cannot read, so it cannot tell "
                     "whether the commits are a factory branch's", PUSH_HINT)
@@ -2485,6 +2494,22 @@ CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list"
 REMOTE_READS = {"", "show", "get-url", "-v", "--verbose"}
 
 
+def checkout_restores(rest: list[str]) -> bool:
+    """GOO-894: `git checkout [REV] -- PATHS` restores files and moves no
+    branch. Review: only with a path the guard can read after `--` (with
+    none, `git checkout REV --` switches to REV) and no option that makes,
+    detaches or tracks a branch."""
+    if "--" not in rest:
+        return False
+    j = rest.index("--")
+    flags = [a for a in rest[:j] if a.startswith("-")]
+    short = "".join(f[1:] for f in flags if not f.startswith("--"))
+    return (any(p and not unreadable(p) for p in rest[j + 1:])
+            and not any(c in short for c in "bBt")
+            and not any(f.split("=")[0] in ("--orphan", "--detach", "--track")
+                        for f in flags))
+
+
 def git_moves(sub: str, rest: list[str]) -> set[str]:
     """What `git <sub> <rest>` may change for the later segments of the call:
     a subset of {"moved", "refs", "repo"}."""
@@ -2495,7 +2520,7 @@ def git_moves(sub: str, rest: list[str]) -> set[str]:
         create = (any(c in short for c in "bBcC")
                   or any(f.split("=")[0] in ("--create", "--force-create", "--orphan")
                          for f in flags))
-        if sub == "checkout" and not create and "--" in rest:
+        if sub == "checkout" and checkout_restores(rest):
             return set()  # GOO-894: `git checkout [REV] -- PATHS` restores files
         return {"moved", "refs"} if create else {"moved"}
     if sub == "branch":
@@ -2647,20 +2672,29 @@ def ref_effects(sub: str, rest: list[str], cur: str | None, branches, state: dic
             sources = ["@{upstream}"]  # pulled refspecs are named and checked above
         elif sub == "fetch" and any(":" in x for x in pos[1:]):
             state["refs_hard"] = True  # it writes local refs
-    elif sub == "checkout" and "--" in rest and not names & {"-b", "-B", "--orphan"}:
+    elif sub == "checkout" and checkout_restores(rest):
         pass  # GOO-894: `git checkout [REV] -- PATHS` restores files, no ref moves
     elif sub == "worktree":
         # GOO-894: `git worktree add -b NEW PATH [START]` makes a branch at
         # START (HEAD); other verbs, and add without -b, move no ref here.
         name = next((v for f, v in flags if f in ("-b", "-B") and v), None)
-        if pos[:1] == ["add"] and len(pos) > 1 and cur and not unreadable(pos[1]):
-            # the new folder shares this repository's refs: a push from it
-            # is read here (push_leak)
-            state.setdefault("worktrees", {})[os.path.normpath(
-                os.path.join(cur, os.path.expanduser(pos[1])))] = cur
         if pos[:1] == ["add"] and name:
             made[name] = pos[2] if len(pos) > 2 else "HEAD"
             sources = [made[name]]
+        if pos[:1] == ["add"] and len(pos) > 1 and cur and not unreadable(pos[1]):
+            # the new folder shares this repository's refs, and its HEAD is
+            # START: a push from it is read here (push_leak). Review: only
+            # when the add can succeed (no folder there, or an empty one)
+            # and the push runs only if it did (verdict: wt_add, seg).
+            path = os.path.normpath(os.path.join(cur, os.path.expanduser(pos[1])))
+            try:
+                fresh = not os.path.lexists(path) or (
+                    os.path.isdir(path) and not os.path.islink(path) and not os.listdir(path))
+            except OSError:
+                fresh = False
+            if state.get("wt_add") and fresh:
+                state.setdefault("worktrees", {})[path] = (cur, made.get(name, "HEAD"),
+                                                           state.get("seg"))
     elif sub in ("checkout", "switch"):
         new = {"-b", "-B"} if sub == "checkout" else {"-c", "-C", "--create", "--force-create"}
         name = next((v for f, v in flags if f in new and v), None)
@@ -4528,12 +4562,30 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     cur: str | None = cwd or None
     git_state = CALL_STATE
     env: dict[str, list[str]] = {}
+    setup = depth == 0  # GOO-894 review: the call's first commands (SETUP)
+    # GOO-894 review: a worktree folder is read in the repository that adds
+    # it (push_leak) only when the push runs right after that add succeeded:
+    # in one && chain from it (not after `||`, a pipe or `!`), with only cd
+    # or pushd between, at the top level of a call that runs no other
+    # substitution (what one does to the folder is not read here).
+    plain = depth == 0 and not re.search(OPAQUE + "(?!SETUP__|TOPLEVEL__)", command) \
+        and not any("$(" in b or "`" in b for _, _, b in bodies)
+    after_cd = True
     for argv in segs:
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         pipe_in = getattr(argv, "pipe_in", False)
+        setup = setup and argv[:1] == ["eval"] and len(argv) > 1 and all(
+            a == SETUP for a in argv[1:])
+        op = re.sub(r"\s", "", getattr(argv, "op", ""))
+        if depth == 0:
+            n = CALL_STATE["seg"] = CALL_STATE.get("seg", 0) + 1
+            CALL_STATE["worktrees"] = {p: v for p, v in CALL_STATE.get("worktrees", {}).items()
+                                       if op == "&&" and (after_cd or v[2] == n - 1)}
+        CALL_STATE["wt_add"] = plain and not re.search(r"[|(]", op) and argv[:1] != ["!"]
         while argv and argv[0] in LEADING:
             argv = argv[1:]
         argv = [a for a in argv if a not in ("}",)]
+        after_cd = argv[:1] in (["cd"], ["pushd"])
         if not argv:
             continue
         why = owner_env_verdict(argv)
@@ -4549,7 +4601,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if argv[0] in ("cd", "pushd"):
             cur = chdir(cur, None, argv, env)
             continue
-        if argv[0] == "eval" and argv[1:] and all(a == SETUP for a in argv[1:]):
+        if setup:
             continue  # GOO-894: eval "$(pyenv init -)" and the like
         if argv[0] == "eval":
             why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)
