@@ -193,7 +193,7 @@ New pure functions (no Linear, no lock):
 | `files_normalize(entries) -> (paths, problems)` | Spec 3.2 step 2: absolute, `..`, wildcard, white space, over 200 characters, `HOME_PATH` (7642). Strips a leading `./`. Drops duplicates by lower-cased path. |
 | `files_exist(paths, base_sha) -> problems` | `git cat-file -e <base_sha>:<path>`; else the first two segments must exist. Folder entries use the same two-segment rule (appendix 6). |
 | `files_exclusive(paths) -> bool` | A folder entry under 3 segments, or more than 40 entries. |
-| `files_expand(paths) -> implied` | Any `package.json` adds `pnpm-lock.yaml`; the contract pair adds each other. |
+| `files_expand(paths) -> implied` | Any `package.json` adds `pnpm-lock.yaml`, `pnpm-workspace.yaml` and `.npmrc` (GOO-900); the contract pair adds each other. |
 | `par_classes(paths) -> {"single", "wide", "ui"}` | 2.4, plus `UI_PATH` and `UI_EXCLUDE` (195-199). |
 | `covers(a, b) -> bool` | Same lower-cased path, or a folder entry is a prefix. |
 | `job_state(d, t) -> str` | `running`, `queued-here`, `queued-away`, `waiting`, `parked-commits`, `none`. Uses `is_running` (step 6 moves it under the lock; the function itself lands here). |
