@@ -5,9 +5,10 @@ profile) and a value that matched a closed pattern; any other value gets
 no link. The page only links URLs that start with https://.
 
 A job's PR lives in its own repo: the PR base comes from the profile the
-row's `repo` names. A row without a `repo` key is a NOUS job; a row whose
-`repo` is None (a job only Linear knows: F list prints no repo) or names
-no readable profile gets no PR link, never a link into another repo.
+row's `repo` names. A row without a `repo` key is a job of the default
+profile (nous); a row whose `repo` is None (a job only Linear knows: F list
+prints no repo) or names no readable profile, the default one included,
+gets no PR link, never a link into another repo.
 """
 
 from __future__ import annotations
@@ -23,11 +24,9 @@ _ISSUE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}$")
 
 
 def _repo_url(repo: str | None, repos: dict[str, str]) -> str | None:
-    if repo in repos:
-        return "https://github.com/" + repos[repo]
-    if repo == profiles.DEFAULT:
-        return config.PR_URL.removesuffix("/pull/")
-    return None
+    # GOO-891: from the profile only, the default profile's too; a missing or
+    # unreadable profile gives no link rather than a built-in repo's.
+    return "https://github.com/" + repos[repo] if repo in repos else None
 
 
 def _pr(value: Any, repo_url: str | None) -> str | None:

@@ -402,10 +402,11 @@ Once per pass, check whether develop itself went red. `B` is
      otherwise do nothing.
    - 1 with `reason` starting `uv not found`: this Mac cannot build the
      backend venv. Report it under "Stale" and file nothing.
-   - 1 with `reason` starting `node_modules above the bisect worktrees`: a
-     `node_modules` folder sits in `~/.claude/factory/bisect/worktrees` or a
-     folder above it (for example `~/node_modules`), and Node would load its
-     packages instead of the commit's own. Report it under "Stale" with the
+   - 1 with `reason` starting `Node package files above the bisect worktrees`:
+     a `node_modules` folder, `package.json`, `pnpm-workspace.yaml` or `.npmrc`
+     sits in `~/.claude/factory/bisect/worktrees` or a folder above it (for
+     example `~/node_modules`), and Node or pnpm would load it instead of the
+     commit's own. Report it under "Stale" with the
      paths, for the owner to move, and file nothing. Never delete it.
    - 1 with `remembered` false, `previous_attempts` 0, and a `reason` that
      ends in `dependency install failed` or `the test timed out`, or starts

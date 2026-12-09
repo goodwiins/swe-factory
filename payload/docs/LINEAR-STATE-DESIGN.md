@@ -1,5 +1,7 @@
 # Linear as the factory's source of truth
 
+> Historical: written when the factory served only NOUS. Where it names `develop`, `RAG_system` or the Goodwiinz team, read the job's repo profile instead (`F profile <id>`: `base`, `path`, `linear`). No skill runs commands from this file.
+
 Status: LIVE 2026-11-24. Spike passed; 10 jobs migrated; `bin/factory` is the Linear-store
 helper (old one: `bin/factory.pre-linear`, old job.json: `jobs/*/job.pre-linear.json`).
 
