@@ -3756,3 +3756,99 @@ def test_goo897_rechecks_limit(g):
     """Past RECHECKS substitutions read again after a cd, the call is denied."""
     cmd = "cd sub && echo " + " ".join(f"$(echo {i})" for i in range(65))
     assert "more substitutions" in (G.verdict(cmd, "/repo") or "")
+
+
+# -------- GOO-897 review round 2: moves under xargs, --conflict, text order ---------------
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "echo fix/y | xargs git checkout -q --detach; git push origin HEAD~0:refs/heads/fix/q",
+    "echo fix/y | xargs git checkout -q --detach; git branch nb; git push origin nb",
+    "echo fix/y | xargs git switch -q --detach; git tag t9; "
+    "git push origin t9:refs/heads/fix/q",
+    "xargs git checkout -q --detach <<< fix/y; git push origin @~0:refs/heads/fix/q",
+    "echo --hard fix/y | xargs git reset -q; git push origin HEAD~0:refs/heads/fix/q",
+])
+def test_goo897_moves_under_xargs_denied(real_git, cmd):
+    """Review round 2: under xargs the move's words come from stdin, so it
+    names no revision on the line; it is a move the guard cannot read (fix/y
+    holds factory/j's commit)."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "git checkout -q --conflict merge --detach fix/y; git push origin HEAD~0:refs/heads/fix/q",
+    "git switch -q --conflict merge --detach fix/y; git branch nb; git push origin nb",
+    "git checkout -q --conf diff3 --detach fix/y; git push origin HEAD~0:refs/heads/fix/q",
+    "git checkout -q --conflict merge -b nb fix/y; git push origin nb",
+])
+def test_goo897_conflict_value_is_not_the_target_denied(real_git, cmd):
+    """Review round 2: --conflict (or a prefix of it) takes the next word;
+    with clean branches named merge and diff3, the guard read them as where
+    HEAD goes instead of fix/y."""
+    repo, run = real_git
+    run("branch", "merge", "main")
+    run("branch", "diff3", "main")
+    assert G.verdict(cmd, str(repo)) is not None, cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "p() { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
+    "p() { git push -f origin fix/z; }; git merge -q --ff-only fix/y; p",
+    "function p { git push -f origin fix/z; }; git reset -q --hard fix/y; p",
+    "for i in 1 2; do git push -f origin fix/z; git reset -q --hard fix/y; done",
+    "trap 'git push -f origin fix/z' EXIT; git reset -q --hard fix/y",
+    "( sleep 1; git push -f origin fix/z ) & git reset -q --hard fix/y",
+    "p() { git push origin clean2; }; git update-ref refs/heads/clean2 FJ; p",
+    "p() { git push origin clean2; }; git fetch -q . fix/y:clean2; p",
+    "p() { git push origin clean2; }; git branch -M fix/y clean2; p",
+    "p() { git push origin clean2; }; git worktree add -q -B clean2 ../cwt fix/y; p",
+    "p() { git push origin v2; }; git update-ref refs/tags/v2 FJ; p",
+    "p() { git push origin HEAD~0:refs/heads/fix/q; }; git tag -f v2 FJ; "
+    "git checkout -q --detach v2; p",
+    "f() { git push origin HEAD:refs/heads/fix/q; }; cd ../ywt; f",
+    "for i in 1 2; do git push -f origin HEAD:refs/heads/fix/q; cd ../ywt; done",
+    "D=.; p() { git -C $D push origin HEAD:refs/heads/fix/q; }; D=../ywt; p",
+    "for i in 1 2; do git push origin HEAD; git checkout -q main; done",
+    "for i in 1 2; do git push origin fix/z; git update-ref refs/heads/fix/z fix/y; done",
+    "git reset -q --hard fix/y; echo $(git push -f origin fix/z)",
+    "git tag -f v2 FJ; echo $(git push origin v2)",
+    "git reset -q --hard fix/y; bash <<EOF\ngit push -f origin fix/z\nEOF",
+])
+def test_goo897_push_that_may_run_after_a_change_denied(real_git, cmd):
+    """Review round 2 (A6 class): a push in a function body or after a call
+    to one, a trap, a loop, an & job, or a substitution or heredoc body may
+    run after a ref, HEAD or folder change the text puts later (fix/z is
+    checked out; fix/y and ../ywt hold factory/j's commit; clean2 is clean).
+    One rule denies a push there in a call that changes any of them."""
+    repo, run = real_git
+    run("branch", "clean2", "main")
+    run("worktree", "add", "-q", str(repo.parent / "ywt"), "fix/y")
+    cmd = cmd.replace("FJ", run("rev-parse", "factory/j"))
+    assert "run the push in its own call" in (G.verdict(cmd, str(repo)) or ""), cmd
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "trap 'rm -f /tmp/x.lock' EXIT; git checkout -q -b fix/a; "
+    "git commit -q --allow-empty -m x; git push -u origin fix/a",
+    "for f in a b; do echo $f; done; git checkout -q -b fix/a; git push -u origin fix/a",
+    "f() { echo hi; }; git checkout -q -b fix/a; git push -u origin fix/a",
+    "for i in 1 2; do git push origin fix/z:refs/heads/fix/q; done",
+    "while ! git push origin fix/z:refs/heads/fix/q; do sleep 1; done",
+    "for r in a b; do git commit -q --allow-empty -m $r; "
+    "git push origin HEAD:refs/heads/fix/q; done",
+    "git push origin fix/z:refs/heads/fix/q & wait",
+    "f() { echo \"$1\"; }; f hi; git push origin fix/z:refs/heads/fix/q",
+    "trap 'git push origin fix/z:refs/heads/fix/q' EXIT; echo hi",
+    "git checkout -q -b fix/a && git push -u origin fix/a 2>&1 | tail -3",
+    "git checkout -q -b fix/a && out=$(git status --short) && git push -u origin fix/a",
+])
+def test_goo897_push_that_may_run_after_a_change_allowed(real_git, cmd):
+    """Review round 2: a trap, loop or function without a push, and a push
+    in one in a call that changes no ref, HEAD or folder."""
+    repo, _ = real_git
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
