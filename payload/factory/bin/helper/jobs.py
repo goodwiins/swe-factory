@@ -24,11 +24,14 @@ from pathlib import Path
 # ------------------------------------------------------------- job setup --
 
 def slugify(text: str) -> str:
+    """A safe, lowercase, hyphen-separated id fragment from `text`: at most
+    six words, at most 48 characters, falling back to "job" when empty."""
     words = re.sub(r"[^a-z0-9]+", " ", text.lower()).split()
     return "-".join(words[:6])[:48].strip("-") or "job"
 
 
 def port_free(port: int) -> bool:
+    """True when nothing on 127.0.0.1 holds `port` (a bind probe)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -39,6 +42,9 @@ def port_free(port: int) -> bool:
 
 
 def allocate_port(job: str) -> int:
+    """A free 3-port block (p, p+1, p+2) for `job`, chosen deterministically
+    from the job id's hash and not in use by any other active job on this Mac.
+    Dies when the whole range [PORT_LO, PORT_HI] is exhausted."""
     taken = {d.get("port") for d in all_jobs()
              if d.get("phase") in ACTIVE and d.get("id") != job and d.get("home") == host()}
     slots = (PORT_HI - PORT_LO + 1) // 3
@@ -383,6 +389,12 @@ def session_set_problem(d: dict, k: str, v: str) -> str | None:
 
 
 def cmd_set(job: str, pairs: list[str]) -> None:
+    """F set <job> <k=v>...: update the job's fields. Sessions may only set
+    SESSION_KEYS; everything else is owner-only. HELPER_KEYS are never set
+    directly; some keys (verify_reproducible, verify_none_ok, overlap_ok) have
+    restricted value ranges; waivers name the current PR head. Active jobs
+    need a lease before the save. The owner may abandon a job on another Mac
+    with no lease (remote_abandon). Outputs the full updated document as JSON."""
     d = load(job)
     before = d.get("phase")
     owner = is_owner()
@@ -563,6 +575,13 @@ def remote_abandon_check(d: dict) -> None:
 
 
 def cmd_escalate(job: str, kind: str) -> None:
+    """F escalate <job> POLICY|DEFECT|SENSITIVE: park an active or pr-open job
+    as "escalated". decision.md must start with ESCALATE / KIND: <kind> and
+    have a ## For the human section. The helper (not the session) flags the
+    Linear issue (factory-escalated label, Todo state) before parking; a Linear
+    write failure exits 4 with the job unchanged so the call can be retried.
+    Re-escalating an already-escalated job of the same kind refreshes the flags
+    only. Exit 4 when the Linear write cannot be confirmed."""
     kind = kind.upper()
     if kind not in KINDS:
         die(f"kind must be one of {', '.join(KINDS)}")
@@ -1239,6 +1258,11 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
 
 
 def cmd_gc(apply: bool) -> None:
+    """F gc [--apply]: collect PRs closed outside the factory, stale venvs,
+    finished jobs' worktrees, old canary/review worktrees, verifier leftovers,
+    and stale lease-store entries. Without --apply it is a dry run: each
+    action is printed but nothing is changed. Prints a summary line and one
+    bullet per action."""
     since = time.time()
     jobs = all_jobs()
     ids = [d["id"] for d in jobs]

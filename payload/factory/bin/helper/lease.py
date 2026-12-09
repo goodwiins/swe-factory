@@ -39,7 +39,9 @@ CODEX_COMM = ("codex", "codex-app-server")
 
 
 def process_ancestor(commands: tuple[str, ...]) -> int | None:
-    """The nearest ancestor with one of these executable names, or None."""
+    """The PID of the nearest ancestor process whose `ps` command name
+    (comm) is in `commands`, walking up the tree at most 64 levels.
+    Returns None when the walk fails or reaches init (pid 1)."""
     pid, seen = os.getppid(), 0
     while pid > 1 and seen < 64:
         seen += 1
@@ -58,8 +60,9 @@ def process_ancestor(commands: tuple[str, ...]) -> int | None:
 
 
 def claude_ancestor() -> int | None:
-    # A session that drops environment variables or allocates a terminal
-    # still has the CLI in its process tree.
+    """The PID of the nearest Claude Code CLI ancestor, or None.
+    Used even when the session drops its env vars or allocates a terminal,
+    since the CLI always remains in the process tree."""
     return process_ancestor(CLAUDE_COMM)
 
 
@@ -130,6 +133,10 @@ def last_activity(d: dict) -> float:
 
 
 def lease_expiry(d: dict) -> float:
+    """The Unix timestamp at which the job's lease lapses.
+    On this Mac the lease is extended by file activity in the job folder or
+    worktree, up to LEASE_ACTIVITY_MAX past the last heartbeat beat.
+    A handed-off lease counts only its recorded `expires` field."""
     lease = d.get("lease") or {}
     if lease.get("handoff"):
         # Nobody works under a handed-over lease: only its own clock counts.
@@ -941,6 +948,12 @@ def let_go(d: dict) -> None:
 
 
 def cmd_release(job: str) -> None:
+    """F release <job>: clear the job's lease. The owner (no session id) may
+    force-clear any lease, including a live remote one. A session may release
+    only a lease it holds or one that has lapsed; exit 3 when another live
+    session holds the lease here, or when the lease belongs to a session on
+    the job's home Mac (release it there). With the lease store on, the store
+    entry is dropped before the Linear write (GOO-883)."""
     d = load(job)
     st, holder = lease_state(d), (d.get("lease") or {}).get("session")
     if st == "other" and session_id():
@@ -1058,6 +1071,8 @@ def cmd_active(argv: list[str] | None = None) -> None:
 
 
 def _active_row(d: dict, lease: str | None = None) -> dict:
+    """The JSON row for a job returned by cmd_active and _active_on. `lease`
+    overrides the computed lease state (passed as "mine" after take_lease)."""
     return {"id": d["id"], "phase": d["phase"], "round": d.get("round"), "linear": d.get("linear"),
             "pr": d.get("pr"), "lease": lease or lease_state(d), "idle_s": int(time.time() - last_activity(d))}
 
