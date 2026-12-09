@@ -1,5 +1,5 @@
 {
-  "version": "0.2.62",
+  "version": "0.2.63",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -118,7 +118,7 @@
     {
       "src": "payload/factory/bin/factory-edit-check",
       "dst": ".claude/factory/bin/factory-edit-check",
-      "sha256": "7afdf55357092314491d8ef26fdceedf86474d36ad1ae2d67200ddb130625857",
+      "sha256": "974e810ff77ae3f07bfd03ae5d1e1d756d419c937c76b9de0d8e43ed1e171a42",
       "mode": 493
     },
     {
@@ -136,7 +136,7 @@
     {
       "src": "payload/factory/bin/factory-related-tests",
       "dst": ".claude/factory/bin/factory-related-tests",
-      "sha256": "9cc2c9483436e4545a2b4b1395524022693f5e8f4444988df1b1418c54e8d0ac",
+      "sha256": "3f9164eb60761c02e683ff657c4dcbaad8c5e019efc5af7c56746c8807c4c815",
       "mode": 493
     },
     {
@@ -1132,7 +1132,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "7b6078babd90f836c9476cb55e423d619753795084ad2a4eeaec054aa1c7fc44",
+      "sha256": "8d089fd1a9c703aad1dbe901286c0ff0ca841e4f237d427fd60504ccb49ce874",
       "mode": 420
     },
     {
