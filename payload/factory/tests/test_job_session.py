@@ -50,6 +50,7 @@ class World:
         self.agents = {k: dict(v) for k, v in (agents or {}).items()}
         self.workspaces = [dict(w) for w in (workspaces or [])]
         self.down, self.mode, self.list_rc = down, mode, list_rc
+        self.list_out = None   # GOO-891: raw list --json output, when a test sets it
         self.jobs = dict(jobs or {})
         self.fail = set(fail)
         self.exits = exits            # does `/exit` make the agent leave?
@@ -87,9 +88,14 @@ class World:
             if self.profile is None:
                 return subprocess.CompletedProcess(argv, 2, "", "no repo profile")
             return subprocess.CompletedProcess(argv, 0, json.dumps({"path": self.profile}), "")
-        if argv[2:] == ["--read-only", "list"]:
-            out = "".join(f"{j:52} {ph:10} round=1 pr=- home=mini lease={lease}\n"
-                          for j, (ph, lease) in sorted(self.jobs.items()))
+        if argv[2:] == ["--read-only", "list", "--json"]:
+            # GOO-891: the JSON form, as cmd_list prints it.
+            out = json.dumps({"offline": "test" if self.list_rc == 4 else None, "jobs": [
+                {"id": j, "phase": ph, "round": 1, "pr": None, "home": "mini",
+                 "lease": None if lease in ("-", None) else lease}
+                for j, (ph, lease) in sorted(self.jobs.items())]})
+            if self.list_out is not None:
+                out = self.list_out
             return subprocess.CompletedProcess(argv, self.list_rc, out, "")
         raise AssertionError(f"unexpected call {argv}")
 
@@ -289,7 +295,7 @@ def test_open_hands_the_lease_over_just_before_the_prompt(js, monkeypatch, capsy
     right before the prompt: never for a refused or dry open."""
     w = World()
     opened(js, w, monkeypatch, capsys)
-    assert w.helper_calls() == [["parallel"], ["--read-only", "list"],
+    assert w.helper_calls() == [["parallel"], ["--read-only", "list", "--json"],
                                 ["--read-only", "profile", JOB], ["handoff", JOB]]
     i = next(i for i, c in enumerate(w.calls) if c[2:3] == ["handoff"])
     later = [c[1:] for c in w.calls[i + 1:] if c[0] == "herdr"]
@@ -518,6 +524,19 @@ def test_a_failed_list_sends_nothing(js, monkeypatch, capsys):
     w = World(list_rc=4)
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 4 and got["action"] == "none" and "factory list exit 4" in got["why"]
+    assert w.acts() == []
+
+
+@pytest.mark.parametrize("out", ["not json", '{"jobs": [{"phase": "build"}]}', '{"jobs": 3}',
+                                 "job-x build round=1 pr=- home=mini lease=other"])
+def test_a_list_this_file_cannot_read_sends_nothing(js, monkeypatch, capsys, out):
+    """GOO-891: the one-job check reads `list --json`; output of another
+    shape (an old helper's text lines, a damaged document) is a failed list,
+    never "no other job runs"."""
+    w = World()
+    w.list_out = out
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 4 and got["action"] == "none" and "cannot read" in got["why"]
     assert w.acts() == []
 
 

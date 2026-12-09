@@ -181,6 +181,9 @@ def test_nous_is_spelled_as_github_returns_it_and_its_jobs_keep_their_key(fx):
     {"sync_host": "Mac Mini"}, {"sync_host": 5}, {"sync_host": ""},
     {"linear": {"team": "GOO", "project": "SWE Factory", "project_id": "P-GOO-4"}},
     {"linear": {"team": "GOO", "project": "SWE Factory", "project_id": 4}},
+    # GOO-891: a lanes profile with no unit lane, or one that names no lane.
+    {"related_tests": {"mapping": "lanes", "lanes": [{"name": "plugin"}]}},
+    {"related_tests": {"mapping": "lanes", "unit_lane": "unit", "lanes": [{"name": "plugin"}]}},
 ])
 def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     d = fx / "repos"

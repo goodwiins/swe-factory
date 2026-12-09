@@ -1342,7 +1342,9 @@ class HelperModule(type(sys)):
     """GOO-882: the class of this module object. The repo constants are
     CTX's attributes, not module globals, so F.REPO, F.GH_REPO, ... (the
     tests read and set them on the loaded helper; factory-bisect reads
-    them) go to CTX: one property per name in REPO_KEYS."""
+    them) go to CTX: one property per name in REPO_KEYS. GOO-895: `del
+    F.<key>` resets the key to the active profile's value
+    (reset_repo_key)."""
 
 
 def this_module():
@@ -1371,6 +1373,7 @@ def set_module_class() -> None:
     for key in REPO_KEYS:
         setattr(HelperModule, key, property(lambda self, key=key: getattr(CTX, key),
                                             lambda self, value, key=key: setattr(CTX, key, value),
+                                            lambda self, key=key: reset_repo_key(key),
                                             doc=f"CTX.{key}"))
     this_module().__class__ = HelperModule
 
