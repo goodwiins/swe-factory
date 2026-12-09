@@ -300,7 +300,7 @@ PROCS = None  # factory-edit-check's Procs for this job, set in main()
 # running marker behind, and a cancelled --check exits 0, which reads as GREEN)
 LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_security", "check_frontend",
              "node_tool", "eslint_target", "pinned", "uvx_path", "python_runtimes", "sandbox_available", "SANDBOX_UNAVAILABLE",
-             "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES")
+             "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES", "results_of")
 LIB_PROCS_ATTRS = ("on_cancel", "exit_code", "run_worktree")
 
 
@@ -1885,15 +1885,16 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         if not hit:
             return []
         with ThreadPoolExecutor(max_workers=len(hit)) as ex:
-            return list(ex.map(one, hit))
+            return lib.results_of([ex.submit(one, lane) for lane in hit])
 
     if lanes is not None:
         results, findings, lnotes = run_lanes(), [], []
     else:
         with ThreadPoolExecutor(max_workers=4) as ex:
-            f_front, f_back, f_scripts, f_lint = [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)]
-            results = f_front.result() + [r for r in (f_back.result(), f_scripts.result()) if r]
-            findings, lnotes = f_lint.result()
+            # results_of, not Future.result(): a signal must reach the main thread (GOO-901)
+            r_front, r_back, r_scripts, (findings, lnotes) = lib.results_of(
+                [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)])
+            results = r_front + [r for r in (r_back, r_scripts) if r]
 
     red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
     if not results:
