@@ -76,4 +76,7 @@ def test_card_links_to_the_job_and_keeps_its_text_selectable(tmp_path: Path) -> 
     html = _board(tmp_path)
     assert 'href="#/jobs/j-pr"' in html
     assert 'href="https://github.com/o/r/pull/7"' in html
-    assert 'class="card-title"' in html
+    # Title and id are links of their own, so a modified or middle click
+    # opens the job in a new tab and their text can still be selected.
+    assert '<a class="card-title" href="#/jobs/j-pr" draggable="false"' in html
+    assert '<a class="card-id mono" href="#/jobs/j-pr" draggable="false"' in html
