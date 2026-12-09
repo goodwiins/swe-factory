@@ -103,7 +103,10 @@ It also denies, for any PR:
 Stated limit: the guard reads the command line only. A script written to a
 file and run later (`cat > x.py <<EOF ... EOF; python3 x.py`, `bash x.sh`, a
 Makefile target) is out of its reach; so are names built at run time from
-pieces it cannot see. The privacy scan in `F push` and the owner check in the
+pieces it cannot see. GOO-903: a call that writes a file and runs it (a
+script, a makefile, a git hook) is denied when it has a git push shape
+anywhere; a file written in one call and run in a later one stays out of
+reach. The privacy scan in `F push` and the owner check in the
 helper stay the real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
 
@@ -5118,15 +5121,22 @@ def run_files(argv: list[str]) -> list[str]:
 
 def written_verdict() -> Reason | None:
     """GOO-903: the call runs a file it also writes (a script, a makefile, a
-    git hook), and has a git push or gh write shape anywhere, the written
-    text included: the guard cannot read what a file runs. A script the
+    git hook), and has a git push shape anywhere, the written text
+    included: the guard cannot read what a file runs. A script the
     repository already has stays allowed (`./run-tests.sh && git push`)."""
     both = sorted((CALL_STATE.get("ran") or set()) & (CALL_STATE.get("written") or set()))
-    if both and risky_call(CALL_WHOLE[0]):
-        return deny(f"a call that writes {both[0]} and runs it, with a git push or gh write in "
-                    "it: the guard cannot read what a file runs; write the file, run it and "
-                    "push in separate calls", GENERIC_HINT)
+    if both and any(push_shape(t) for t in (
+            CALL_WHOLE[0], ESCAPE.sub(lambda m: _ansi_c(m.group(0)), CALL_WHOLE[0]))):
+        return deny(f"a call that writes {both[0]} and runs it, with a git push in it: the "
+                    "guard cannot read what a file runs; write the file, run it and push in "
+                    "separate calls", GENERIC_HINT)
     return None
+
+
+def push_shape(text: str) -> bool:
+    """`git` and, after it, a push word (risky()'s git push test alone)."""
+    m = RISKY_GIT.search(text)
+    return bool(m and RISKY_PUSH.search(text, m.end()))
 
 
 # PR #58 review: what makes a command word the guard cannot read take its
