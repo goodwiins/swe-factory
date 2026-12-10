@@ -208,7 +208,7 @@
     {
       "src": "payload/factory/bin/helper/reviews.py",
       "dst": ".claude/factory/bin/helper/reviews.py",
-      "sha256": "c2f21126810f9276273363ea3cbf1aab076972e49e0629a2f7b6c05e5810859c",
+      "sha256": "d7641338c97128043b2e5901bc6f7de49c3337ff21f7918fffa9910d63682c8b",
       "mode": 420
     },
     {
@@ -1180,7 +1180,7 @@
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "7194a89571128f55d1ca5999d638c78695176fa767d650bb230b58480806629c",
+      "sha256": "6f5695cc17b4a4562fa1b710d05d3d59d72a2126559742225b73b2a0b2324a3b",
       "mode": 420
     },
     {
@@ -1474,7 +1474,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "9b6f98fcdf30f55699ebff95203c58933e6922bd75fe7ed80e75f5ce14340fd4",
+      "sha256": "3e05c8e09ce4ca9c707aa62b906f4e8c03aa59b9e81bd26e6d6bbeda1d24d145",
       "mode": 420
     },
     {

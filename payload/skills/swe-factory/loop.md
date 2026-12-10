@@ -290,14 +290,14 @@ A7. **Resume or start one job**, the first id that passes:
      now), 4, 5 or 6: stop the pass (4 and 6 are reported as in A1);
      the job is queued and a later `F active` hands it out. `F reopen`
      exit 1 (refused; also when the job already went back twice after an
-     escalation with no owner answer, so only the owner can send it back,
-     and, GOO-827, when the owner's steps ran in the wrong order: a waiver
-     stands on the head, or a CHANGES on it that nothing waives; that
-     message names `F resolve`, which only the owner runs):
+     escalation with no owner answer, so only the owner can send it back):
      run `F escalate <job> <KIND>` again to put `factory-escalated` back,
      comment once `Factory: cannot resume job <id>:
      <message>` (unless that comment is already there), and try the next id.
-     Never retry it in the same pass. Exit 2 (`usage: reopen ...` or `note
+     Never retry it in the same pass. A refusal whose message names `F
+     resolve` (GOO-827: the owner's steps ran in the wrong order, a waiver
+     over a CHANGES on the head, or a CHANGES that nothing waives) is
+     handled the same way: only the owner runs `F resolve`. Exit 2 (`usage: reopen ...` or `note
      file ... not found`): this pass built the command wrong. Check that
      `<folder>/answers.md` exists and that the command has no other flag,
      and run it once more, corrected. A second exit 2 is handled like exit

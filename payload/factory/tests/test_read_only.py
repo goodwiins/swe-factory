@@ -411,12 +411,6 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         # GOO-866: and the plugin block (the fake home enables it nowhere).
         assert got.pop("plugin")["claude"] == "not listed"
         new["stdout"] = json.dumps(got, indent=2) + "\n"
-    if argv == ["stats"]:
-        # GOO-827: stats gained one key, the owner's waivers on record (none
-        # in this fake home); everything else is unchanged.
-        got = json.loads(new["stdout"])
-        assert got.pop("waived") == {"count": 0, "by": {}, "rows": []}
-        new["stdout"] = json.dumps(got, indent=2) + "\n"
     # A command that takes the lease now also notes the session on the job
     # (`sessions`, which the UI links to); everything else is unchanged.
     local = [v.get("cache") for k, v in new["tree"].items()

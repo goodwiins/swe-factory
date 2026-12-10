@@ -1183,7 +1183,10 @@ def cmd_stats() -> None:
         if r["result"] in s:
             s[r["result"]] += 1
     out = {"reviews": lenses, "canaries": canary, "xmodel_skipped_rounds": skipped,
-           "verify": verify_stats(jobs_seen), "waived": waiver_stats(jobs_seen)}
+           "verify": verify_stats(jobs_seen)}
+    waived = waiver_stats(jobs_seen)
+    if waived["count"]:
+        out["waived"] = waived                   # GOO-827: no waiver on record prints no such key
     if ci_stale_mode() != "off":
         out["ci_stale"] = ci_stats()             # ci-stale mode off prints no such key
     if par_mode()[0] != "off":
