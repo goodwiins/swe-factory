@@ -4,7 +4,7 @@
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "c28237aa6aa0dc5befcd0ee489b8cc0a80aa8e0dcd94fbec793ae43ce15b5880",
+      "sha256": "28bf6eb556e0270c490e08e662327740c241bdfa338c05f47ebf0fe454e94ec9",
       "mode": 420
     },
     {
@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "abff65c4c3fa5dcd11124b75e86520e5577ff62635f78caf27db0327d2d157f3",
+      "sha256": "2918836a2169e46c5c833795fce487d278cf9cf6785fb251eff181599d783a69",
       "mode": 420
     },
     {
@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "49ec8a9d526e015781b5c8c849db49666cb3c0150fe17fb0165e65323cc984b9",
+      "sha256": "2cf45ede5a271044b95d21c377889952414d5a729b33829aa936ea762bddb74d",
       "mode": 420
     },
     {
@@ -310,7 +310,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "737a3578ba9743876f43eaf443862b3b35ae8d7e8cda4ae91c36d58abf9f79f5",
+      "sha256": "af6f5a28f98e176c3a01286ab5843d3bb07c47495c23cf820d29151cb1788900",
       "mode": 420
     },
     {
@@ -1174,7 +1174,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "c314d58500407b63484b368cdb26403f001ced63ab762714cd449b55468775f3",
+      "sha256": "4be1d104c6adcaf65735dc7e9199e529e5da1f55297e2db35bb3892417d01a7f",
       "mode": 420
     },
     {
@@ -1198,7 +1198,7 @@
     {
       "src": "payload/factory/tests/test_resolve.py",
       "dst": ".claude/factory/tests/test_resolve.py",
-      "sha256": "13769ddfe400d9ddd46dffae553edc005a6223445387b21032e171f2af5c3c4b",
+      "sha256": "682d6965277db68584afa20239f0d82f1b46428fb51eec1be0de64dd05f07559",
       "mode": 420
     },
     {
@@ -1468,25 +1468,25 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "4de6f8df6096c60c42fde469421ad805ef549638b2ef576d7b3c13b53bcda2dd",
+      "sha256": "1e730e08fb9d5567b9b8859701582594290736f2e335b5641446e924b8436f0b",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "3e05c8e09ce4ca9c707aa62b906f4e8c03aa59b9e81bd26e6d6bbeda1d24d145",
+      "sha256": "7e1ec1d33c09512a89a3894a12a71b7ce5500964ce19ee64d7d1e58f9411941e",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "886a0387683ea9384dd59dee42f2cc68cf905b67ea8ea1582263e70ac72c5c17",
+      "sha256": "ff9912c69fd96ba69217741311c369e3c2987a58226cc1d0f02e3506d41542ac",
       "mode": 420
     },
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "608a15c5e5f383e27d08e03261907c77ced7898e222e26a6038f9708fcc83802",
+      "sha256": "e32ff227a975bf646b1d8e02acc0711913ec5fa9e30df0f5ef9b7856f4b0919d",
       "mode": 420
     }
   ],
