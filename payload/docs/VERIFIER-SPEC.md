@@ -494,10 +494,12 @@ from the worktree the run used (`clear_tree_output`): `frontend/.next/`,
 `node_modules/` folder the run made. It walks the tree and compares it
 with `git ls-files`, so it also finds what git never lists: the files of a
 nested `.git/` folder and the contents of a submodule's folder (the clean
-check, `git status`, misses both). On a volume that ignores case (or
-with `core.ignorecase`) it compares names case-folded, so two tracked
-paths that differ only in case, which share one folder on disk, both stay
-(GOO-910 review r2). It keeps only the `node_modules/`
+check, `git status`, misses both). On a volume that ignores case it
+compares names case-folded, so two tracked paths that differ only in
+case, which share one folder on disk, both stay (GOO-910 review r2). The
+volume decides, found by its answer for `.GIT`, not `core.ignorecase`:
+set to true on a volume that tells case apart, it would keep run output
+such as `AGENTS.MD` beside a tracked `AGENTS.md` (GOO-910 review r3). It keeps only the `node_modules/`
 folders the frozen install made, recorded right after it
 (`install_dirs`), and each only while it is a real folder.
 Every delete goes through an fd, never a path (`_rm_at`), so a folder
@@ -518,12 +520,14 @@ nothing more in the worktrees. A tampered run (one that changed a tracked
 file or the worktree's `.git`, or replaced a folder it may write) ends the
 env; `verify-run` then removes the env's worktrees, as `verify-confirm`
 does for a tampered env, right after it writes the run entry, the record
-and `last-run.json` (so a removal that fails loses none of them). A
+and `last-run.json` (so a removal that fails loses none of them), and
+also when a write of the agent's copy raises (GOO-910 review r3). A
 worktree whose output the clear cannot remove counts as tampered, and so
 does a run folder `clear_run_folder` refuses or cannot empty (GOO-910
 review r2). When
 the run side raises instead, a worktree the clear could not clear is
-removed on that path too (GOO-910 review r2). The run folder of a tampered env
+removed on that path too, after the record is marked tampered (GOO-910
+review r2, r3). The run folder of a tampered env
 is left for `verify_remove_env`. The agent needs only the worktrees' tracked files, and the agent file forbids
 the rest, and any file that a run's output tells it to read. In the
 root's and `frontend/`'s `node_modules/`, the profile lets a run write
@@ -1958,8 +1962,9 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    `last-run.json`) or after a tampered run (GOO-910 review). After a
    tampered run, or a worktree or run folder it cannot clear (that run
    then counts as tampered), it removes the env's worktrees instead, after it has written
-   the run entry and `last-run.json`; when the run side raises, it removes
-   them in the `finally` (GOO-910 review r2). The stray backstop
+   the run entry and `last-run.json`, or when a later write raises; when
+   the run side raises, it marks the record tampered and removes them in
+   the `finally` (GOO-910 review r2, r3). The stray backstop
    (`verify_env_paths`, for `verify_kill_groups` and `F gc`) covers the
    private run folder, where the run's `HOME` and `TMPDIR` now are.
 

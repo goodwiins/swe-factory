@@ -1653,7 +1653,14 @@ def _verify_run(token: str) -> None:
                                  install_keep(rec_read(job, key) or rec, tree)) is None or not cleared:
                 tampered = VERIFY_NOT_CLEARED
         if tampered and not unreaped and not ran:
-            drop_trees()   # review r2 (6): run_side raised, so no entry follows
+            # Review r2 (6): run_side raised, so no entry follows. Review r3
+            # (4): the record says tampered first, so the next call is refused
+            # for that, not for the worktrees' stale paths.
+            def mark(r: dict) -> None:
+                if r.get("state") not in VERIFY_DEAD + ("confirming",):
+                    r["state"] = "tampered"
+            rec_update(job, key, mark)
+            drop_trees()
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),
@@ -1705,44 +1712,48 @@ def _verify_run(token: str) -> None:
             r.update(red_sha=sha, targets=use_targets, runner=runner,
                      observes=spec.get("observes"))
     rec = rec_update(job, key, save_run)
-    shutil.rmtree(snap, ignore_errors=True)
-    if entry["outcome"] == "red":
-        extra = {"head_worktree": rec["worktrees"]["head"], "head": rec["head"],
-                 "change_diff": str(folder / "change.diff"),
-                 "change_files": str(folder / "change-files.txt")}
-        if not rec["worktrees"]["head"]:
-            extra["head_worktree_note"] = "no call time was left to add it; the next verify-run adds it"
-    elif phase == "green":
-        extra = {"head_worktree": rec["worktrees"]["head"]}
-    # The agent's copy of the evidence.
-    # Fix round 2 of step 4: written without following a link (safe_write).
-    safe_copytree(ev, folder, f"evidence/run-{n}")
-    last = {"n": n, "phase": phase, "outcome": entry["outcome"], "why": entry["why"],
-            "detail": entry.get("detail"), "repro_sha": sha, "runner": runner,
-            "argv": entry["argv"], "tests": shown_tests(results),
-            "failure_lines": failure_lines(results),
-            "results": [{"exit": r.get("exit"), "secs": r.get("secs"), "invalid": r.get("invalid"),
-                         "log": f"evidence/run-{n}/{r.get('log')}"} for r in results],
-            "soft_flags": entry["soft"], **verify_limits(rec), **extra}
-    if unreaped:   # (not `left`: in a red call, that is the time left)
-        last["output_left"] = VERIFY_OUTPUT_LEFT
-    if runner == "playwright":
-        # Fix round 1 of step 4: the states this side's run took a picture
-        # of. A red with none cannot PASS (flip rule 6), so it says so now.
-        last["shots"] = sorted((results[-1].get("shots") or {}) if results else {})
-        if entry["outcome"] == "red" and not last["shots"]:
-            last["shots_note"] = VERIFY_NO_BASE_SHOT
-    # GOO-908: what the agent reads of the run is a scrubbed copy; the
-    # record above keeps the raw test ids for the verdict.
-    last = scrub_agent_value(last)
-    safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
-    safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
-               append=True)
-    if entry["outcome"] == "tampered":
-        if not unreaped:
-            # Review r2 (2): only now, with the run entry, the record and
-            # last-run.json written, so a removal that fails loses none.
+    try:
+        shutil.rmtree(snap, ignore_errors=True)
+        if entry["outcome"] == "red":
+            extra = {"head_worktree": rec["worktrees"]["head"], "head": rec["head"],
+                     "change_diff": str(folder / "change.diff"),
+                     "change_files": str(folder / "change-files.txt")}
+            if not rec["worktrees"]["head"]:
+                extra["head_worktree_note"] = "no call time was left to add it; the next verify-run adds it"
+        elif phase == "green":
+            extra = {"head_worktree": rec["worktrees"]["head"]}
+        # The agent's copy of the evidence.
+        # Fix round 2 of step 4: written without following a link (safe_write).
+        safe_copytree(ev, folder, f"evidence/run-{n}")
+        last = {"n": n, "phase": phase, "outcome": entry["outcome"], "why": entry["why"],
+                "detail": entry.get("detail"), "repro_sha": sha, "runner": runner,
+                "argv": entry["argv"], "tests": shown_tests(results),
+                "failure_lines": failure_lines(results),
+                "results": [{"exit": r.get("exit"), "secs": r.get("secs"), "invalid": r.get("invalid"),
+                             "log": f"evidence/run-{n}/{r.get('log')}"} for r in results],
+                "soft_flags": entry["soft"], **verify_limits(rec), **extra}
+        if unreaped:   # (not `left`: in a red call, that is the time left)
+            last["output_left"] = VERIFY_OUTPUT_LEFT
+        if runner == "playwright":
+            # Fix round 1 of step 4: the states this side's run took a picture
+            # of. A red with none cannot PASS (flip rule 6), so it says so now.
+            last["shots"] = sorted((results[-1].get("shots") or {}) if results else {})
+            if entry["outcome"] == "red" and not last["shots"]:
+                last["shots_note"] = VERIFY_NO_BASE_SHOT
+        # GOO-908: what the agent reads of the run is a scrubbed copy; the
+        # record above keeps the raw test ids for the verdict.
+        last = scrub_agent_value(last)
+        safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
+        safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
+                   append=True)
+    finally:
+        if entry["outcome"] == "tampered" and not unreaped:
+            # Review r2 (2): only now, with the run entry and the record
+            # written, so a removal that fails loses none. Review r3 (1): in
+            # a finally, so a write of the agent's copy that raises does not
+            # leave the changed worktrees in place.
             drop_trees()
+    if entry["outcome"] == "tampered":
         print(json.dumps({"refused": f"worktree changed: {last['why']}"}))
         sys.exit(1)
     shown = {"red": "red", "not red": f"not red ({last['why']})", "flip": "flip",

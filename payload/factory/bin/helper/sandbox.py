@@ -2574,12 +2574,12 @@ def _nfc(s: str) -> str:
     return unicodedata.normalize("NFC", s)
 
 
-def _case_blind(g, top: int) -> bool:
+def _case_blind(top: int) -> bool:
     """GOO-910 review r2 (1): whether the tree's names match without regard
-    to case: git's core.ignorecase is true, or the volume finds the
-    worktree's `.git` as `.GIT` (APFS's default)."""
-    if g(["config", "--bool", "core.ignorecase"], text=True).stdout.strip() == "true":
-        return True
+    to case: the volume finds the worktree's `.git` as `.GIT` (APFS's
+    default). Review r3 (2): the volume alone decides, not git's
+    core.ignorecase: set to true on a volume that tells case apart, it would
+    keep run output (`AGENTS.MD`) beside a tracked file (`AGENTS.md`)."""
     try:
         return os.path.samestat(os.stat(".git", dir_fd=top, follow_symlinks=False),
                                 os.stat(".GIT", dir_fd=top, follow_symlinks=False))
@@ -2605,10 +2605,10 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
     Returns the paths removed, or None when the tree could not be cleared
     (git refused it, or a path was left): the caller then removes it.
 
-    Review r2 (1): on a volume that ignores case (or with core.ignorecase),
-    names are compared case-folded: two tracked paths that differ only in
-    case (`.Jules/a.md`, `.jules/b.md`) share one folder on disk, and both
-    files stay."""
+    Review r2 (1): on a volume that ignores case (r3 (2): the volume alone
+    decides, not core.ignorecase), names are compared case-folded: two
+    tracked paths that differ only in case (`.Jules/a.md`, `.jules/b.md`)
+    share one folder on disk, and both files stay."""
     if not VERIFY_WT_NAME.fullmatch(Path(tree).name):
         return []
     g, why = tree_git(tree, sha)
@@ -2621,7 +2621,7 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
         top = _dir_chain(Path(tree), [])
     except OSError:
         return None
-    blind = _case_blind(g, top)
+    blind = _case_blind(top)
 
     def key(p: str) -> str:
         return _nfc(p).casefold() if blind else _nfc(p)

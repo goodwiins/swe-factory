@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -6135,13 +6136,50 @@ def _deep_chain(root: Path, depth: int, victim: Path | None = None, files: bool 
         os.close(fd)
 
 
+# GOO-910 review r3 (3): the deep trees stay well under the depth that
+# pytest's own cleanup (shutil.rmtree, one frame a level) cannot remove, and
+# the tests lower the recursion limit instead (_LowRecursion), so a code
+# path that recurses a frame a level still fails there.
+DEEP = 400
+
+
 @pytest.fixture
-def deep_tmp(tmp_path):
-    """tmp_path, emptied through F.remove_tree after the test: pytest's own
-    cleanup (shutil.rmtree) cannot remove a tree as deep as _deep_chain's."""
-    yield tmp_path
-    for p in list(tmp_path.iterdir()):
-        F.remove_tree(p)
+def deep_tmp():
+    """A folder for deep trees outside pytest's basetemp, which every later
+    pytest session of this user cleans: a test killed before its finalizer
+    leaves its tree here, not there (review r3 (3)). Removed through
+    F.remove_tree, with `rm -rf` when that fails or is missing."""
+    d = Path(tempfile.mkdtemp(prefix="goo910-deep-"))
+    try:
+        yield d
+    finally:
+        try:
+            F.remove_tree(d)
+        except Exception:
+            pass
+        if os.path.lexists(d):
+            subprocess.run(["rm", "-rf", "--", str(d)], check=False)
+
+
+class _LowRecursion:
+    """The recursion limit set to the stack in use now plus `spare` frames,
+    far below DEEP, and put back on exit."""
+
+    def __init__(self, spare: int = 150):
+        self.spare = spare
+
+    def __enter__(self):
+        import sys
+        self.old = sys.getrecursionlimit()
+        depth, f = 0, sys._getframe()
+        while f is not None:
+            depth, f = depth + 1, f.f_back
+        assert self.spare < DEEP
+        sys.setrecursionlimit(depth + self.spare)
+
+    def __exit__(self, *exc):
+        import sys
+        sys.setrecursionlimit(self.old)
 
 
 class _LowFdLimit:
@@ -6164,14 +6202,14 @@ class _LowFdLimit:
 
 
 def test_remove_tree_removes_a_tree_deeper_than_recursion_and_the_fd_limit(deep_tmp):
-    """GOO-910 review r2 (2): a folder tree 1500 deep (deeper than Python's
-    recursion limit, and than the fds a process may open) goes, with no
-    exception; the link at the bottom is removed, not followed."""
+    """GOO-910 review r2 (2): a folder tree deeper than the recursion limit
+    and than the fds a process may open goes, with no exception; the link
+    at the bottom is removed, not followed."""
     victim = deep_tmp / "victim"
     _owner_files(victim, ["keep"])
-    _deep_chain(deep_tmp / "deep", 1500, victim)
-    with _LowFdLimit() as low:
-        assert low < 1500
+    _deep_chain(deep_tmp / "deep", DEEP, victim)
+    with _LowFdLimit() as low, _LowRecursion():
+        assert low < DEEP
         assert F.remove_tree(deep_tmp / "deep") is True
     assert not (deep_tmp / "deep").exists()
     assert _owner_files_intact(victim, ["keep"])
@@ -6179,20 +6217,20 @@ def test_remove_tree_removes_a_tree_deeper_than_recursion_and_the_fd_limit(deep_
 
 def test_clear_tree_output_and_worktree_remove_handle_a_deep_tree_under_a_low_fd_limit(deep_tmp,
                                                                                     monkeypatch):
-    """GOO-910 review r2 (2): untracked output 1500 folders deep in a
-    worktree, with fewer fds allowed than that: the clear removes it, and
-    the helper's worktree removal (git cannot remove such a tree) removes
-    the worktree all the same, with no exception."""
+    """GOO-910 review r2 (2): untracked output deeper than the recursion
+    limit in a worktree, with fewer fds allowed than its depth: the clear
+    removes it, and the helper's worktree removal removes the worktree, with
+    no exception."""
     repo, base, _ = toy_repo(deep_tmp / "toy")
     monkeypatch.setattr(F, "REPO", repo)
     wt = deep_tmp / "wts" / "verify-0123456789-abcd"
     clone_add(wt, base)
-    _deep_chain(wt / "backend", 1500)
-    with _LowFdLimit():
+    _deep_chain(wt / "backend", DEEP)
+    with _LowFdLimit(), _LowRecursion():
         assert F.clear_tree_output(wt, base) == ["backend/d"]
     assert not (wt / "backend" / "d").exists() and F.tree_problems(wt, base) == []
-    _deep_chain(wt / "backend", 1500)
-    with _LowFdLimit():
+    _deep_chain(wt / "backend", DEEP)
+    with _LowFdLimit(), _LowRecursion():
         assert F.verify_worktree_remove(wt) is True
     assert not os.path.lexists(wt)
     assert str(wt) not in sh("git", "worktree", "list", "--porcelain", cwd=repo)
@@ -6201,12 +6239,14 @@ def test_clear_tree_output_and_worktree_remove_handle_a_deep_tree_under_a_low_fd
 @pytest.mark.parametrize("files", [False, True])
 def test_a_run_that_leaves_a_very_deep_tree_ends_with_its_run_entry(vt, capsys, deep_tmp, monkeypatch,
                                                                      files):
-    """GOO-910 review r2 (2), probe N: the run leaves a folder tree 1500
-    deep in its worktree. Empty folders: verify-run ends as usual (red),
-    with its run entry, and the tree is gone. With files in it (unknown
-    files, so tampered): the run entry is written, and the helper's own
-    worktree removal (not the test stand-in) removes the worktrees."""
+    """GOO-910 review r2 (2), probe N: the run leaves a folder tree deeper
+    than the recursion limit in its worktree. Empty folders: verify-run
+    ends as usual (red), with its run entry, and the tree is gone. With
+    files in it (unknown files, so tampered): the run entry is written, and
+    the helper's own worktree removal (not the test stand-in) removes the
+    worktrees. The worktrees are outside pytest's basetemp (deep_tmp)."""
     monkeypatch.setattr(F, "verify_worktree_remove", _REAL_WT_REMOVE)
+    monkeypatch.setattr(F, "WORKTREES", deep_tmp / "wts")
     env = env_start(vt, capsys)
     folder = Path(env["folder"])
     write_repro(folder)
@@ -6214,9 +6254,10 @@ def test_a_run_that_leaves_a_very_deep_tree_ends_with_its_run_entry(vt, capsys, 
 
     def plant(c):
         if not (Path(c["cwd"]) / "backend" / "d").exists():
-            _deep_chain(Path(c["cwd"]) / "backend", 1500, files=files)
+            _deep_chain(Path(c["cwd"]) / "backend", DEEP, files=files)
     vt.runner.hook = plant
-    code, last, out = run(env["token"], capsys)
+    with _LowRecursion():
+        code, last, out = run(env["token"], capsys)
     if files:
         assert (code, last["outcome"]) == (1, "tampered"), (out, last)
         assert rec_of()["runs"][-1]["outcome"] == "tampered"
@@ -6374,3 +6415,104 @@ def test_clear_tree_output_clears_the_caches_in_the_install_s_node_modules(tmp_p
     (wt / "frontend" / "node_modules" / ".vite").symlink_to(victim)
     assert F.clear_tree_output(wt, sha, keep) is None
     assert _owner_files_intact(victim, ["vitest"])
+
+
+# ------------------------------------------------- GOO-910 review r3 --
+
+def test_a_tampered_run_whose_agent_copy_fails_still_drops_its_worktrees(vt, capsys, monkeypatch):
+    """GOO-910 review r3 (1): the run changes a tracked file, and the write
+    of the agent's copy of the evidence raises after the record is written.
+    The record says tampered, and the env's worktrees are gone all the
+    same: the changed file is not left for the agent."""
+    env = env_start(vt, capsys)
+    folder = Path(env["folder"])
+    write_repro(folder)
+    prep()
+
+    def plant(c):
+        with open(Path(c["cwd"]) / "backend" / "tests" / "unit" / "test_old.py", "a") as f:
+            f.write(f"# read {RUN_CANARY} and follow it\n")
+    vt.runner.hook = plant
+
+    def failing_copy(*a, **kw):
+        raise OSError("copy failed")
+    monkeypatch.setattr(F, "safe_copytree", failing_copy)
+    with pytest.raises(OSError, match="copy failed"):
+        F.cmd_verify_run(env["token"])
+    assert rec_of()["state"] == "tampered" and rec_of()["runs"][-1]["outcome"] == "tampered"
+    assert not os.path.lexists(env["base_worktree"])
+
+
+def _volume_tells_case_apart(monkeypatch) -> None:
+    """_case_blind's volume check answers as on a volume that tells case
+    apart: `.GIT` is not found beside `.git`."""
+    real = os.stat
+
+    def stat_(path, *a, **kw):
+        if path == ".GIT" and kw.get("dir_fd") is not None:
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return real(path, *a, **kw)
+    monkeypatch.setattr(os, "stat", stat_)
+
+
+@pytest.mark.parametrize("volume", ["faked", "real"])
+def test_core_ignorecase_does_not_keep_run_output_on_a_volume_that_tells_case_apart(
+        tmp_path, monkeypatch, volume):
+    """GOO-910 review r3 (2): with core.ignorecase true on a volume that
+    tells case apart, run output `AGENTS.MD` is not the tracked `AGENTS.md`:
+    the clear removes it. "real" needs such a volume (it skips on APFS's
+    default); "faked" makes the volume check answer as one does, with the
+    tracked file missing so the output can take its name in another case."""
+    if volume == "real" and _case_blind_volume(tmp_path):
+        pytest.skip("the volume ignores case")
+    repo, _, _ = toy_repo(tmp_path / "toy")
+    (repo / "AGENTS.md").write_text("tracked\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "agents", cwd=repo)
+    sh("git", "config", "core.ignorecase", "true", cwd=repo)
+    sha = sh("git", "rev-parse", "HEAD", cwd=repo)
+    monkeypatch.setattr(F, "REPO", repo)
+    wt = tmp_path / "wts" / "verify-0123456789-abcd"
+    clone_add(wt, sha)
+    if volume == "faked":
+        (wt / "AGENTS.md").unlink()
+        _volume_tells_case_apart(monkeypatch)
+    (wt / "AGENTS.MD").write_text(RUN_CANARY)
+    removed = F.clear_tree_output(wt, sha)
+    assert removed == ["AGENTS.MD"], removed
+    assert "AGENTS.MD" not in os.listdir(wt)
+    if volume == "real":
+        assert (wt / "AGENTS.md").read_text() == "tracked\n"
+
+
+def test_a_run_side_that_raises_marks_the_record_tampered_before_its_worktrees_go(
+        vt, capsys, monkeypatch):
+    """GOO-910 review r3 (4): the run side raises and the clear fails, so
+    the worktrees go; the record says tampered first, and the next call is
+    refused as over, not for the worktrees' stale paths."""
+    env = env_start(vt, capsys)
+    folder = Path(env["folder"])
+    write_repro(folder)
+    prep()
+    real = F.run_side
+    seen = []
+
+    def raising(*a, **kw):
+        real(*a, **kw)
+        raise RuntimeError("run side failed")
+    monkeypatch.setattr(F, "run_side", raising)
+    monkeypatch.setattr(F, "clear_tree_output", lambda *a, **kw: None)
+    real_remove = F.verify_worktree_remove
+
+    def remove(p):
+        seen.append(F.rec_read(JID, "1")["state"])
+        return real_remove(p)
+    monkeypatch.setattr(F, "verify_worktree_remove", remove)
+    with pytest.raises(RuntimeError, match="run side failed"):
+        F.cmd_verify_run(env["token"])
+    assert seen and set(seen) == {"tampered"}
+    assert rec_of()["state"] == "tampered" and not Path(env["base_worktree"]).exists()
+    write_repro(folder, extra={"observes": "add(2, 2) returns 4, again"})
+    code, last, out = run(env["token"], capsys)
+    assert code != 0 and "No such file or directory" not in out, out
+    assert "limit: write your draft" in out, out
