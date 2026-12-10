@@ -2599,7 +2599,8 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
     goes too: the files of a nested `.git/` folder, anything in a
     submodule's folder. Every delete goes through an fd (_rm_at). `keep`
     are the frozen install's node_modules/ folders (install_dirs); each
-    stays, with all it holds, while it is a real folder. Only a verify
+    stays while it is a real folder, with all it holds but the caches a
+    run may write there (review r2 (5), _clear_caches). Only a verify
     worktree (another is left alone, []), and git only through tree_git.
     Returns the paths removed, or None when the tree could not be cleared
     (git refused it, or a path was left): the caller then removes it.
@@ -2648,6 +2649,9 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
             except FileNotFoundError:
                 continue
             if stat.S_ISDIR(st.st_mode) and n in kept:
+                # Review r2 (5): the install's folder stays, but not the
+                # caches the profile lets a run write in it.
+                _clear_caches(fd, name, st, r, removed, left)
                 continue
             if stat.S_ISDIR(st.st_mode) and (n in dirs or n in links):
                 # A tracked folder: its untracked entries go. A submodule's
@@ -2669,6 +2673,44 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
     finally:
         os.close(top)
     return None if left else removed
+
+
+def _clear_caches(dfd: int, name: str, st, rel: str, removed: list, left: list) -> None:
+    """GOO-910 review r2 (5): in the install's node_modules folder `name`
+    (in the folder open as `dfd`, `st` its lstat), the folders the profile
+    lets a run write (VERIFY_NODE_MODULES_WRITE: `.vite-temp`,
+    `.vite/vitest`) go, through fds (_rm_at); the folder and the rest of it
+    stay. A cache that is not there is fine; one that cannot be reached or
+    removed goes into `left`."""
+    try:
+        nm = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+    except OSError:
+        left.append(rel)
+        return
+    try:
+        if not os.path.samestat(st, os.fstat(nm)):
+            left.append(rel)
+            return
+        for w in VERIFY_NODE_MODULES_WRITE:
+            parts = w.strip("/").split("/")
+            opened: list[int] = []
+            try:
+                cur = nm
+                for part in parts[:-1]:
+                    cur = os.open(part, _DIR_FLAGS, dir_fd=cur)
+                    opened.append(cur)
+                os.stat(parts[-1], dir_fd=cur, follow_symlinks=False)
+                ok = _rm_at(cur, parts[-1])
+            except FileNotFoundError:
+                continue
+            except OSError:
+                ok = False
+            finally:
+                for fd in opened:
+                    os.close(fd)
+            (removed if ok else left).append(f"{rel}/{'/'.join(parts)}")
+    finally:
+        os.close(nm)
 
 
 def install_dirs(tree: Path) -> list[str]:

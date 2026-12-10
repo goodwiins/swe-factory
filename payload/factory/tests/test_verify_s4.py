@@ -5714,8 +5714,9 @@ def test_clear_tree_output_keeps_the_install_and_follows_no_link(tmp_path, monke
     """GOO-910 (1): clear_tree_output removes every untracked or ignored
     file and folder of a verify worktree, a node_modules/ folder with no
     package.json beside it included, and keeps the frozen install's
-    node_modules/ folders with all they hold. A link is removed, never
-    followed. A worktree that is not a verify worktree is left alone.
+    node_modules/ folders with all they hold but the vite caches a run may
+    write there (review r2 (5)). A link is removed, never followed. A
+    worktree that is not a verify worktree is left alone.
 
     Review (5): only the node_modules/ folders the install recorded
     (install_dirs) stay: a stray one beside another tracked package.json,
@@ -5737,7 +5738,7 @@ def test_clear_tree_output_keeps_the_install_and_follows_no_link(tmp_path, monke
     for name in ("verify-0123456789-abcd", "job-tree"):
         wt = tmp_path / "wts" / name
         clone_add(wt, sha)
-        kept = ("node_modules/a/i.js", "frontend/node_modules/b/i.js", "node_modules/.vite-temp/c.mjs")
+        kept = ("node_modules/a/i.js", "frontend/node_modules/b/i.js")
         # What the install made, recorded before any run (record_install).
         for rel in kept:
             (wt / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -5747,7 +5748,8 @@ def test_clear_tree_output_keeps_the_install_and_follows_no_link(tmp_path, monke
         shutil.rmtree(wt / "packages" / "x" / "node_modules")
         gone = ("frontend/.next/cache/a", "frontend/test-results/r.txt", "backend/node_modules/y.txt",
                 "frontend/src/node_modules/z.txt", "backend/__pycache__/x.pyc", ".hypothesis/e/1",
-                "uploads/f", "data/arxiv/x.pdf", "tools/node_modules/note.txt")
+                "uploads/f", "data/arxiv/x.pdf", "tools/node_modules/note.txt",
+                "node_modules/.vite-temp/c.mjs")
         for rel in kept + gone:
             (wt / rel).parent.mkdir(parents=True, exist_ok=True)
             (wt / rel).write_text(RUN_CANARY)
@@ -5761,7 +5763,7 @@ def test_clear_tree_output_keeps_the_install_and_follows_no_link(tmp_path, monke
     assert sorted(removed) == sorted(["frontend/.next", "frontend/test-results", "backend/node_modules",
                                       "frontend/src", "backend/__pycache__", ".hypothesis", "uploads",
                                       "data", "leak", "tools/node_modules",
-                                      "packages/x/node_modules"]), removed
+                                      "packages/x/node_modules", "node_modules/.vite-temp"]), removed
     assert all((wt / rel).is_file() for rel in kept)
     assert not any(os.path.lexists(wt / rel) for rel in gone + ("leak", "packages/x/node_modules"))
     assert (victim / "keep.txt").read_text() == "the owner's file\n" and len(list(victim.iterdir())) == 1
@@ -6342,3 +6344,33 @@ def test_the_checks_look_at_the_run_folder_before_they_make_anything_in_it(tmp_p
         else:
             F.run_type_check("j", "1", {}, tree, envdir, ["frontend/src/a.test.ts"], ev)
     assert sorted(p.name for p in victim.iterdir()) == []
+
+
+def test_clear_tree_output_clears_the_caches_in_the_install_s_node_modules(tmp_path, monkeypatch):
+    """GOO-910 review r2 (5): the install's node_modules folders stay, but
+    the two caches the profile lets a run write there (`.vite-temp`,
+    `.vite/vitest`) are removed; `.vite` itself and the rest stay. A
+    `.vite` that is a link is not followed: its target keeps its files,
+    and the tree counts as not cleared."""
+    repo, sha, _ = toy_repo(tmp_path / "toy")
+    monkeypatch.setattr(F, "REPO", repo)
+    wt = tmp_path / "wts" / "verify-0123456789-abcd"
+    clone_add(wt, sha)
+    assert (wt / "frontend").is_dir()
+    for rel in ("node_modules/.vite-temp/vite.config.mjs", "node_modules/.vite/vitest/results.json",
+                "node_modules/.vite/deps/dep.js", "node_modules/pkg/index.js",
+                "frontend/node_modules/.vite-temp/vite.config.mjs", "frontend/node_modules/pkg/i.js"):
+        (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wt / rel).write_text(RUN_CANARY)
+    keep = ["node_modules", "frontend/node_modules"]
+    removed = F.clear_tree_output(wt, sha, keep)
+    assert sorted(removed) == ["frontend/node_modules/.vite-temp", "node_modules/.vite-temp",
+                               "node_modules/.vite/vitest"], removed
+    for rel in ("node_modules/.vite/deps/dep.js", "node_modules/pkg/index.js",
+                "frontend/node_modules/pkg/i.js"):
+        assert (wt / rel).is_file(), rel
+    victim = tmp_path / "victim"
+    _owner_files(victim, ["vitest"])
+    (wt / "frontend" / "node_modules" / ".vite").symlink_to(victim)
+    assert F.clear_tree_output(wt, sha, keep) is None
+    assert _owner_files_intact(victim, ["vitest"])

@@ -525,10 +525,13 @@ review r2). When
 the run side raises instead, a worktree the clear could not clear is
 removed on that path too (GOO-910 review r2). The run folder of a tampered env
 is left for `verify_remove_env`. The agent needs only the worktrees' tracked files, and the agent file forbids
-the rest, and any file that a run's output tells it to read. A run can
-still write inside the install's `node_modules/` folders that the profile
-leaves writable (outside the root's and `frontend/`'s); only the agent
-file keeps the agent out of them.
+the rest, and any file that a run's output tells it to read. In the
+root's and `frontend/`'s `node_modules/`, the profile lets a run write
+only two caches (`.vite-temp/`, `.vite/vitest/`), and the clear removes
+both from every `node_modules/` folder it keeps (`_clear_caches`, GOO-910
+review r2). A run can still write anywhere in the install's other
+`node_modules/` folders, which the profile leaves writable and the clear
+keeps; only the agent file keeps the agent out of them.
 
 **Screenshots (accepted risk).** The agent reads every screenshot pair
 (step 9), and the page under test draws them. Text in an image cannot be
@@ -1947,8 +1950,9 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    `finally` after the side's runs, `verify-run` removes the first three
    (`clear_run_folder`) and every file git does not track from the
    worktree it ran in, found by a walk compared with `git ls-files`,
-   except the `node_modules/` folders the install recorded
-   (`clear_tree_output`), before it writes `last-run.json`. It removes
+   except the `node_modules/` folders the install recorded, from which it
+   removes only the two caches a run may write (`clear_tree_output`), before
+   it writes `last-run.json`. It removes
    only through fds (`_rm_at`), only in the env's own run folder, and
    nothing while a process of the run may still write (`output_left` in
    `last-run.json`) or after a tampered run (GOO-910 review). After a
