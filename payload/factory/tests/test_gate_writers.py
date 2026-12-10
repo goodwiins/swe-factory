@@ -6,6 +6,7 @@ WRITERS_DEFAULT_SINCE, and a PR review PASS counts only from the
 factory-pr-reviewer. The jobs fixture writes `shadow`; a test of the default
 removes it."""
 
+import datetime as dt
 import hashlib
 import json
 import subprocess
@@ -265,8 +266,19 @@ def test_a_malformed_note_never_crashes_push_or_save(jobs, monkeypatch, capsys, 
 # session could write the approval and the lens reviews for its own head, and
 # `F pr-review` recorded a PASS with no check of who wrote it.
 
-NEW = "2026-12-20T10:00:00"  # created after the default's date
-OLD = "2026-12-01T10:00:00"  # in flight before it
+
+
+def new() -> str:
+    """A job created on the default's date (WRITERS_DEFAULT_SINCE, the one
+    place it is set): checked."""
+    return F.WRITERS_DEFAULT_SINCE + "T00:00:00"
+
+
+def old() -> str:
+    """A job created the day before it: in flight, never checked by the
+    default."""
+    day = dt.date.fromisoformat(F.WRITERS_DEFAULT_SINCE) - dt.timedelta(days=1)
+    return day.isoformat() + "T23:59:59"
 
 
 def no_mode(jobs):
@@ -281,7 +293,7 @@ def note_by_session(jobs):
 
 def test_missing_mode_refuses_a_session_written_approval_at_push(jobs, monkeypatch):
     no_mode(jobs)
-    push_job(jobs, monkeypatch, created=NEW)
+    push_job(jobs, monkeypatch, created=new())
     note_by_session(jobs)
     probs = writer_problems()
     assert sum("written by session" in p for p in probs) == 3, probs
@@ -292,7 +304,7 @@ def test_missing_mode_refuses_a_session_written_approval_at_push(jobs, monkeypat
 def test_missing_mode_refuses_session_written_records_at_evidence(jobs, monkeypatch, capsys):
     no_mode(jobs)
     evidence_job(jobs, monkeypatch, H)
-    F.STORE.docs["j"].update(pr_review=H, created=NEW, sessions=[{"session": SID, "host": "mini"}])
+    F.STORE.docs["j"].update(pr_review=H, created=new(), sessions=[{"session": SID, "host": "mini"}])
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
     for rel in ("decision.md", "round-1/review-code.md", "round-1/review-security.md"):
         note(jobs, rel, None)
@@ -302,8 +314,8 @@ def test_missing_mode_refuses_session_written_records_at_evidence(jobs, monkeypa
     assert "the approval is not the factory-approver's (its writer: session)" in capsys.readouterr().out
 
 
-def pr_review_job(jobs, monkeypatch, created=NEW, verdict="PASS"):
-    make_job(jobs, "j", phase="pr-open", pr=9, created=created,
+def pr_review_job(jobs, monkeypatch, created=None, verdict="PASS"):
+    make_job(jobs, "j", phase="pr-open", pr=9, created=created or new(),
              sessions=[{"session": SID, "host": "mini"}])
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
         a, 0, json.dumps({"headRefOid": H}), ""))
@@ -340,8 +352,9 @@ def test_missing_mode_spares_jobs_in_flight_before_its_date(jobs, monkeypatch, c
     # Records written before the writer notes, or by a Codex session, keep
     # the shadow behavior on a job created before the default went on.
     no_mode(jobs)
-    assert F.WRITERS_DEFAULT_SINCE > OLD[:10] and F.WRITERS_DEFAULT_SINCE <= NEW[:10]
-    push_job(jobs, monkeypatch, created=OLD)
+    assert F.valid_date(F.WRITERS_DEFAULT_SINCE)
+    assert F.writers_mode() == ("default", F.WRITERS_DEFAULT_SINCE)
+    push_job(jobs, monkeypatch, created=old())
     capsys.readouterr()
     assert writer_problems() == []
     assert "GOO-880 shadow, not enforced: decision.md" in capsys.readouterr().err
@@ -351,7 +364,7 @@ def test_missing_mode_spares_jobs_in_flight_before_its_date(jobs, monkeypatch, c
 
 def test_a_refusal_says_how_to_go_on(jobs, monkeypatch, capsys):
     no_mode(jobs)
-    push_job(jobs, monkeypatch, created=NEW)
+    push_job(jobs, monkeypatch, created=new())
     probs = F.approval_problems(F.load("j"))
     way = probs[-1]
     assert way.startswith("to go on, run the reviews and the approval again through their agents "
@@ -361,7 +374,7 @@ def test_a_refusal_says_how_to_go_on(jobs, monkeypatch, capsys):
     assert sum(p == way for p in probs) == 1
     # F evidence prints one line: the first problem and the way on.
     evidence_job(jobs, monkeypatch, H)
-    F.STORE.docs["j"].update(pr_review=H, created=NEW, sessions=[{"session": SID, "host": "mini"}])
+    F.STORE.docs["j"].update(pr_review=H, created=new(), sessions=[{"session": SID, "host": "mini"}])
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
     F.save(F.load("j"))  # the home Mac projects, and pins the job
     capsys.readouterr()
@@ -374,7 +387,7 @@ def test_a_refusal_says_how_to_go_on(jobs, monkeypatch, capsys):
 
 def test_the_default_pins_and_only_the_owner_releases(jobs, monkeypatch, capsys):
     no_mode(jobs)
-    push_job(jobs, monkeypatch, created=NEW)
+    push_job(jobs, monkeypatch, created=new())
     F.save(F.load("j"))  # the home Mac projects, and pins the job
     assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
     mode(jobs, "shadow")  # a session that writes `shadow` does not release it
@@ -400,7 +413,7 @@ def test_the_default_pins_and_only_the_owner_releases(jobs, monkeypatch, capsys)
 
 def test_a_codex_job_is_refused_by_default_and_told_how_to_go_on(jobs, monkeypatch):
     no_mode(jobs)
-    push_job(jobs, monkeypatch, created=NEW)
+    push_job(jobs, monkeypatch, created=new())
     F.STORE.docs["j"]["sessions"] = [{"session": "codex-019a", "host": "mini"}]
     probs = F.approval_problems(F.load("j"))
     assert len(writer_problems()) == 3
