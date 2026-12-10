@@ -2362,11 +2362,14 @@ def verify_worktree_remove(path: str | Path | None) -> bool:
     try:
         if p.exists():
             git("worktree", "remove", "--force", str(p), cwd=CTX.REPO, check=False)
-        if p.exists():
-            shutil.rmtree(p, ignore_errors=True)
+        if os.path.lexists(str(p)):
+            # GOO-910 review r2 (2): through fds, at any depth (remove_tree).
+            remove_tree(p)
         git("worktree", "prune", cwd=CTX.REPO, check=False)
     except GitLockBusy:
         return False
+    except Exception:
+        pass   # GOO-910 review r2 (2): what is left stays for gc; the command goes on
     return True
 
 
@@ -2397,14 +2400,98 @@ def remove_overlay(files: list[str], tree: Path) -> None:
         safe_unlink(tree, f, prune=True)
 
 
+VERIFY_RM_OPEN = 24   # GOO-910 review r2 (2): folders _rm_at holds open at once
+
+
+def _open_dir(dfd: int, name: str, st) -> int | None:
+    """`name` in the folder open as `dfd`, opened with O_NOFOLLOW as the
+    same folder `st` (its lstat) saw, and made writable for its owner so its
+    entries can go. A folder a run made unreadable is opened up first (its
+    own mode, never a link's target). None when that fails."""
+    try:
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+        except PermissionError:
+            os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+    except (OSError, NotImplementedError):
+        return None
+    try:
+        if os.path.samestat(st, os.fstat(fd)):
+            try:
+                os.fchmod(fd, 0o700)
+            except OSError:
+                pass
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _empty_dir(top: int) -> bool:
+    """Empty the folder open as `top`. GOO-910 review r2 (2): no recursion,
+    and at most VERIFY_RM_OPEN folders open at once: a folder met deeper is
+    first moved up into `top` under a new name (a rename between two fds of
+    the same tree) and emptied from there, so no depth is too deep. Each
+    folder is listed once, and once more when that list is done (for what
+    was moved into it). True when `top` is empty."""
+    stack: list = [[top, "", None]]   # [fd, its name in the folder below it, names left]
+    moved = 0
+    try:
+        while stack:
+            frame = stack[-1]
+            fd = frame[0]
+            if not frame[2]:
+                frame[2] = os.listdir(fd)
+                if not frame[2]:
+                    stack.pop()
+                    if stack:
+                        os.close(fd)
+                        os.rmdir(frame[1], dir_fd=stack[-1][0])
+                    continue
+            child = frame[2].pop()
+            try:
+                cst = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(cst.st_mode):
+                    os.unlink(child, dir_fd=fd)
+                    continue
+            except FileNotFoundError:
+                continue
+            if len(stack) >= VERIFY_RM_OPEN:
+                while True:
+                    new = f".verify-rm-{moved}"
+                    moved += 1
+                    try:
+                        os.stat(new, dir_fd=top, follow_symlinks=False)
+                    except FileNotFoundError:
+                        break
+                try:
+                    os.rename(child, new, src_dir_fd=fd, dst_dir_fd=top)
+                except PermissionError:
+                    # a folder moved to another parent may need its own write bit
+                    os.chmod(child, 0o700, dir_fd=fd, follow_symlinks=False)
+                    os.rename(child, new, src_dir_fd=fd, dst_dir_fd=top)
+                continue
+            cfd = _open_dir(fd, child, cst)
+            if cfd is None:
+                return False
+            stack.append([cfd, child, None])
+    except (OSError, NotImplementedError):
+        return False
+    finally:
+        for frame in stack[1:]:
+            os.close(frame[0])
+    return True
+
+
 def _rm_at(dfd: int, name: str) -> bool:
     """Remove `name` in the folder open as `dfd`: a file or link is
     unlinked; a folder is opened with O_NOFOLLOW (the same folder the
-    lstat saw), emptied through its fd and removed. Every step goes through
-    an fd, never a path string, so a folder swapped for a link meanwhile
-    cannot send the delete outside (GOO-910 review). A folder a run made
-    unreadable is opened up first (its own mode, never a link's target).
-    True when nothing is left."""
+    lstat saw), emptied through fds (_empty_dir) and removed. Every step
+    goes through an fd, never a path string, so a folder swapped for a link
+    meanwhile cannot send the delete outside (GOO-910 review). True when
+    nothing is left."""
     try:
         st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     except FileNotFoundError:
@@ -2419,25 +2506,11 @@ def _rm_at(dfd: int, name: str) -> bool:
         except OSError:
             return False
         return True
-    try:
-        try:
-            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
-        except PermissionError:
-            os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
-            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
-    except (OSError, NotImplementedError):
+    fd = _open_dir(dfd, name, st)
+    if fd is None:
         return False
     try:
-        if not os.path.samestat(st, os.fstat(fd)):
-            return False
-        try:
-            os.fchmod(fd, 0o700)
-        except OSError:
-            pass
-        for child in os.listdir(fd):
-            _rm_at(fd, child)
-    except (OSError, RecursionError):
-        return False
+        ok = _empty_dir(fd)
     finally:
         os.close(fd)
     try:
@@ -2446,7 +2519,25 @@ def _rm_at(dfd: int, name: str) -> bool:
         pass
     except OSError:
         return False
-    return True
+    return ok
+
+
+def remove_tree(path) -> bool:
+    """Remove the folder, file or link `path` through fds from its parent
+    (_rm_at): no link at or under it is followed, no depth is too deep, and
+    nothing raises (GOO-910 review r2 (2): shutil.rmtree's recursion ends a
+    command on a tree a run made deep). True when nothing is left."""
+    p = Path(path)
+    try:
+        fd = os.open(str(p.parent), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return not os.path.lexists(str(p))
+    try:
+        return _rm_at(fd, p.name)
+    except Exception:
+        return False
+    finally:
+        os.close(fd)
 
 
 def clear_run_folder(envdir: Path, token: str) -> bool:
@@ -2902,7 +2993,7 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
     if data is not None:
         (ev / f"{label}.partial.json").write_text(scrub_log(data.decode("utf-8", errors="replace"),
                                                             venv, envdir))
-    shutil.rmtree(out_dir, ignore_errors=True)
+    remove_tree(out_dir)   # the run writes it (GOO-910 review r2 (2))
     if not isinstance(report, dict):
         report = None
     try:
@@ -3331,7 +3422,7 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             safe_write(tree, VERIFY_VITEST_REPORTER, (VERIFY_LIB / "verify_vitest_reporter.mjs").read_bytes())
         except OSError as e:
             safe_unlink(tree, VERIFY_VITEST_REPORTER)
-            shutil.rmtree(out_dir, ignore_errors=True)
+            remove_tree(out_dir)
             why = f"the vitest reporter could not be written ({e.strerror or e})"
             (ev / f"{label}.log").write_text(why + "\n")
             return [{"exit": None, "tests": {}, "invalid": why, "secs": 0, "side": side,
@@ -3439,7 +3530,7 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             r["invalid"] = r.get("invalid") or f"unusable run output: {unusable[0]}"
     for r in results:
         r.update(secs=secs, side=side, log=f"{label}.log", versions=versions)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    remove_tree(out_dir)   # the run writes it (GOO-910 review r2 (2))
     return results
 
 

@@ -995,15 +995,16 @@ def verify_remove_env(job: str, key: str, keep_record: bool = True) -> None:
     for p in (rec.get("worktrees") or {}).values():
         verify_worktree_remove(p)
     if rec.get("folder"):
-        shutil.rmtree(rec["folder"], ignore_errors=True)
-        shutil.rmtree(verify_private_dir(Path(rec["folder"])), ignore_errors=True)
+        # GOO-910 review r2 (2): folders a run wrote go through fds, at any depth.
+        remove_tree(rec["folder"])
+        remove_tree(verify_private_dir(Path(rec["folder"])))
     for p in (rec.get("confirm_env") or {}).values():
         if p:
             if str(p).startswith(str(CTX.WORKTREES)):
                 verify_worktree_remove(p)
             else:
-                shutil.rmtree(p, ignore_errors=True)
-                shutil.rmtree(verify_private_dir(Path(p)), ignore_errors=True)
+                remove_tree(p)
+                remove_tree(verify_private_dir(Path(p)))
     if keep_record:
         def f(r):
             r["worktrees"] = {"base": None, "head": None}
@@ -1622,11 +1623,20 @@ def _verify_run(token: str) -> None:
             run_refuse(rec, install_refusal(why))
         rec = rec_read(job, key) or rec
     venv = Path(venvs[side]) if runner == "pytest" else None
-    reaps, tampered, left = len(_UNREAPED), None, False
+    reaps, tampered, left, ran = len(_UNREAPED), None, False, False
+
+    def drop_trees() -> None:
+        # GOO-910 review (3): the run changed what the agent would read in a
+        # worktree (a tracked file, its .git, output that could not be
+        # removed). The env is over; its worktrees go, as verify-confirm
+        # removes a tampered env's. verify_worktree_remove never raises.
+        for p in ((rec_read(job, key) or rec).get("worktrees") or {}).values():
+            verify_worktree_remove(p)
     try:
         results, tampered, soft_check = run_side(job, key, rec, runner, side, tree, src, use_files,
                                                  use_targets, venv, envdir, ev, VERIFY_REPEAT, check,
                                                  call_end)
+        ran = True
     finally:
         # GOO-910 (1): before the agent reads anything of this call, what
         # the run wrote outside the evidence (which is scrubbed) is gone:
@@ -1640,13 +1650,8 @@ def _verify_run(token: str) -> None:
             if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"],
                                  install_keep(rec_read(job, key) or rec, tree)) is None:
                 tampered = VERIFY_NOT_CLEARED
-    if tampered and not left:
-        # GOO-910 review (3): the run changed what the agent would read in
-        # a worktree (a tracked file, its .git, output that could not be
-        # removed). The env is over; its worktrees go now, as verify-confirm
-        # removes a tampered env's.
-        for p in ((rec_read(job, key) or rec).get("worktrees") or {}).values():
-            verify_worktree_remove(p)
+        if tampered and not left and not ran:
+            drop_trees()   # review r2 (6): run_side raised, so no entry follows
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),
@@ -1732,6 +1737,10 @@ def _verify_run(token: str) -> None:
     safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
                append=True)
     if entry["outcome"] == "tampered":
+        if not left:
+            # Review r2 (2): only now, with the run entry, the record and
+            # last-run.json written, so a removal that fails loses none.
+            drop_trees()
         print(json.dumps({"refused": f"worktree changed: {last['why']}"}))
         sys.exit(1)
     shown = {"red": "red", "not red": f"not red ({last['why']})", "flip": "flip",
@@ -1839,8 +1848,8 @@ def _verify_confirm(job: str, key: str) -> None:
     def fail(why: str, tampered: bool = False) -> None:
         for p in (bwt, hwt):
             verify_worktree_remove(p)
-        shutil.rmtree(envdir, ignore_errors=True)
-        shutil.rmtree(verify_private_dir(envdir), ignore_errors=True)
+        remove_tree(envdir)   # the confirm runs wrote it (GOO-910 review r2 (2))
+        remove_tree(verify_private_dir(envdir))
         if tampered:
             rec_update(job, key, unless_over(confirm={"tampered": why}, state="tampered"))
         else:
@@ -1967,8 +1976,8 @@ def _verify_confirm(job: str, key: str) -> None:
     finally:
         for p in (bwt, hwt):
             verify_worktree_remove(p)
-        shutil.rmtree(envdir, ignore_errors=True)
-        shutil.rmtree(verify_private_dir(envdir), ignore_errors=True)
+        remove_tree(envdir)   # the confirm runs wrote it (GOO-910 review r2 (2))
+        remove_tree(verify_private_dir(envdir))
         rec_update(job, key, lambda r: r.update(confirm_env=None))
     print(f"CONFIRM: done ({round(time.monotonic() - t0)}s)")
 
@@ -2113,7 +2122,7 @@ def run_controls(job: str, key: str, rec: dict, runner: str, hwt: Path, store: P
         # size: a mutant written in the second after another one of the same
         # size would run the other's cached code. Each control starts with an
         # empty pycache (found live in build step 5).
-        shutil.rmtree(verify_private_dir(envdir) / "pycache", ignore_errors=True)
+        remove_tree(verify_private_dir(envdir) / "pycache")
         got, tampered, _ = run_side(job, key, rec, runner, "head", hwt, store / "repro", files,
                                     targets, venv, envdir, ev, 1, False, wall, modified=modified)
         return (got[-1] if got else None), tampered

@@ -1532,8 +1532,8 @@ def gc_stale_env(rec: dict, by_id: dict, apply: bool, acts: list[str]) -> bool:
             if VERIFY_WT_NAME.fullmatch(Path(p).name):
                 busy = verify_worktree_remove(p) is False or busy
             elif VERIFY_TOKEN_NAME.fullmatch(Path(p).name):
-                shutil.rmtree(p, ignore_errors=True)
-                shutil.rmtree(verify_private_dir(Path(p)), ignore_errors=True)
+                remove_tree(p)   # GOO-910 review r2 (2): a run wrote them
+                remove_tree(verify_private_dir(Path(p)))
         if busy:
             # git.lock was busy (modes shadow and on): the record keeps its
             # worktrees, and the next gc tears them down.
@@ -1640,7 +1640,7 @@ def gc_verify(by_id: dict, apply: bool) -> list[str]:
                     and time.time() - f.stat().st_mtime > 86400):
                 acts.append(f"remove verify folder {f.name}")
                 if apply:
-                    shutil.rmtree(f, ignore_errors=True)
+                    remove_tree(f)
     if VERIFY_PRIV.is_dir():
         live_jobs = verify_live_jobs()
         for jd in sorted(p for p in VERIFY_PRIV.iterdir() if p.is_dir()):

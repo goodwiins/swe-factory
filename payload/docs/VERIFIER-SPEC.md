@@ -501,7 +501,13 @@ paths that differ only in case, which share one folder on disk, both stay
 folders the frozen install made, recorded right after it
 (`install_dirs`), and each only while it is a real folder.
 Every delete goes through an fd, never a path (`_rm_at`), so a folder
-swapped for a link cannot send it outside the tree. The run folder is the
+swapped for a link cannot send it outside the tree. It does not recurse
+and keeps at most 24 folders open (`VERIFY_RM_OPEN`): a folder met deeper
+is first moved up to the folder being removed and emptied from there, so
+a tree deeper than Python's recursion limit or the open-file limit goes
+too (GOO-910 review r2). The helper's other removals of what a run wrote
+(worktrees, env folders, out folders) use the same remover
+(`remove_tree`), which never raises. The run folder is the
 env's own, opened from `VERIFY_PRIV` with no link followed
 (`clear_run_folder`); the helper checks it before it makes anything in it.
 Nothing is removed while a process of the run may still write: when the
@@ -509,9 +515,12 @@ reap after an invocation stops at its limit, or `sandbox_check` is
 missing, `last-run.json` says so (`output_left`), and the agent reads
 nothing more in the worktrees. A tampered run (one that changed a tracked
 file or the worktree's `.git`, or replaced a folder it may write) ends the
-env; `verify-run` then removes the env's worktrees at once, as
-`verify-confirm` does for a tampered env, and a worktree whose output the
-clear cannot remove counts as tampered. The run folder of a tampered env
+env; `verify-run` then removes the env's worktrees, as `verify-confirm`
+does for a tampered env, right after it writes the run entry, the record
+and `last-run.json` (so a removal that fails loses none of them), and a
+worktree whose output the clear cannot remove counts as tampered. When
+the run side raises instead, a worktree the clear could not clear is
+removed on that path too (GOO-910 review r2). The run folder of a tampered env
 is left for `verify_remove_env`. The agent needs only the worktrees' tracked files, and the agent file forbids
 the rest, and any file that a run's output tells it to read. A run can
 still write inside the install's `node_modules/` folders that the profile
@@ -1941,7 +1950,9 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    nothing while a process of the run may still write (`output_left` in
    `last-run.json`) or after a tampered run (GOO-910 review). After a
    tampered run, or a worktree it cannot clear (that run then counts as
-   tampered), it removes the env's worktrees instead. The stray backstop
+   tampered), it removes the env's worktrees instead, after it has written
+   the run entry and `last-run.json`; when the run side raises, it removes
+   them in the `finally` (GOO-910 review r2). The stray backstop
    (`verify_env_paths`, for `verify_kill_groups` and `F gc`) covers the
    private run folder, where the run's `HOME` and `TMPDIR` now are.
 
