@@ -2101,7 +2101,19 @@ def host_node_env(base: dict) -> dict:
 
 def node_install(job: str, key: str, tree: Path, deadline: float | None = None) -> str | None:
     """A frozen install in the worktree: always an install, never a link
-    (M1, M2, M3). Runs outside the sandbox with the real HOME."""
+    (M1, M2, M3). Runs outside the sandbox with the real HOME.
+
+    GOO-909: so no code of the tree runs there. `--ignore-scripts` turns
+    off every lifecycle script: the tree's own preinstall, install,
+    postinstall and prepare, its workspace packages' and its dependencies'
+    builds, whatever the tree's .npmrc or pnpm-workspace.yaml allow.
+    `--ignore-pnpmfile` keeps pnpm from loading the tree's .pnpmfile.cjs (or
+    a pnpmfile its settings name). A command-line flag wins over the tree's
+    settings. A tree whose lockfile records a pnpmfile checksum then fails
+    the install, which is the safe end. NOUS needs neither: no package of
+    the workspace has a lifecycle script, and pnpm 10.18.2 skips every
+    dependency build of its lockfile already (its `allowBuilds` is a newer
+    pnpm's setting)."""
     if str(tree) in ((rec_read(job, key) or {}).get("sandboxed") or []):
         # Fix round 2 of step 4: never outside the sandbox in a tree that
         # ran sandboxed code (see ensure_install).
@@ -2110,7 +2122,7 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
     if t < 5:
         return "frozen install: no time left before the confirm wall"
     res, _, to = run_recorded(job, key, ["corepack", VERIFY_PNPM, "install", "--frozen-lockfile",
-                                         "--prefer-offline"],
+                                         "--prefer-offline", "--ignore-scripts", "--ignore-pnpmfile"],
                               t, tree, host_node_env(dict(os.environ)))
     if to:
         return f"frozen install timed out after {round(t)}s"

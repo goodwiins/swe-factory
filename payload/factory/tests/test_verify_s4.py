@@ -1757,6 +1757,146 @@ def test_node_install_refuses_a_tree_that_ran_sandboxed_code(vjobs, tmp_path, mo
     assert calls == []
 
 
+def test_node_install_turns_off_the_tree_s_scripts_and_pnpmfile(vjobs, tmp_path, monkeypatch):
+    """GOO-909: the frozen install runs outside the sandbox with the real
+    HOME, so its argv turns off every lifecycle script and the pnpmfile.
+    (The real pnpm test below proves what the flags do; this one needs no
+    pnpm.)"""
+    seen = {}
+
+    def fake_recorded(job, key, argv, timeout, cwd, env, partial=None):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "", ""), 0.1, False
+    monkeypatch.setattr(F, "run_recorded", fake_recorded)
+    monkeypatch.setattr(F, "rec_read", lambda job, key: {})
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    assert F.node_install("j", "1", tree) is None
+    assert seen["argv"][:5] == ["corepack", F.VERIFY_PNPM, "install", "--frozen-lockfile", "--prefer-offline"]
+    assert "--ignore-scripts" in seen["argv"] and "--ignore-pnpmfile" in seen["argv"]
+
+
+# GOO-909: a workspace whose own scripts, workspace package and dependency
+# build all write a canary outside the tree, with the HOME they ran with.
+# The lockfile is what pnpm 10.18.2 writes for it, without a pnpmfile.
+INSTALL_LOCK = """lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      dep:
+        specifier: file:./dep
+        version: file:dep
+
+  pkg: {}
+
+packages:
+
+  dep@file:dep:
+    resolution: {directory: dep, type: directory}
+
+snapshots:
+
+  dep@file:dep: {}
+"""
+# What a canary records: the HOME the tree's code ran with.
+CANARY_JS = ("const fs = require('fs'), path = require('path');\nconst dir = {dir};\n"
+             "fs.mkdirSync(dir, {{recursive: true}});\n"
+             "fs.writeFileSync(path.join(dir, {name}), 'HOME=' + process.env.HOME + '\\n');\n")
+
+
+def install_tree(root: Path, canary: Path, scripts: bool, pnpmfile: bool) -> Path:
+    """The GOO-909 workspace under `root`/tree: with `scripts`, the root's
+    preinstall, install, postinstall and prepare, the workspace package's
+    postinstall and the dependency's postinstall (a build the tree's
+    pnpm-workspace.yaml allows) each write a canary; with `pnpmfile`, the
+    tree's .pnpmfile.cjs writes one when pnpm loads it. The tree's .npmrc
+    asks for both to run."""
+    import shlex
+    tree = root / "tree"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "dep").mkdir()
+    js = tree / "canary.cjs"
+    js.write_text(CANARY_JS.format(dir=json.dumps(str(canary)), name="process.argv[2]"))
+
+    def post(name: str) -> dict:
+        return {"scripts": {"postinstall": f"node {shlex.quote(str(js))} {name}"}} if scripts else {}
+    root_scripts = ({"scripts": {s: f"node {shlex.quote(str(js))} root-{s}" for s in
+                                 ("preinstall", "install", "postinstall", "prepare")}} if scripts else {})
+    (tree / "package.json").write_text(json.dumps({"name": "goo909-root", "version": "1.0.0", "private": True,
+                                                   **root_scripts, "dependencies": {"dep": "file:./dep"}}))
+    (tree / "pkg" / "package.json").write_text(json.dumps({"name": "goo909-pkg", "version": "1.0.0",
+                                                           "private": True, **post("pkg-postinstall")}))
+    (tree / "dep" / "package.json").write_text(json.dumps({"name": "dep", "version": "1.0.0",
+                                                           **post("dep-postinstall")}))
+    (tree / "pnpm-workspace.yaml").write_text("packages:\n  - pkg\nonlyBuiltDependencies:\n  - dep\n")
+    (tree / ".npmrc").write_text("ignore-scripts=false\nignore-pnpmfile=false\n")
+    (tree / "pnpm-lock.yaml").write_text(INSTALL_LOCK)
+    if pnpmfile:
+        (tree / ".pnpmfile.cjs").write_text(CANARY_JS.format(dir=json.dumps(str(canary)), name="'pnpmfile'")
+                                            + "module.exports = {hooks: {}};\n")
+    return tree
+
+
+# The variables that could point corepack or pnpm at a folder of the real
+# home; the GOO-909 tests run with none of them, under a fake HOME.
+PNPM_HOME_VARS = ("COREPACK_HOME", "PNPM_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+                  "XDG_STATE_HOME")
+
+
+def pnpm_env(home: Path) -> dict:
+    env = {k: v for k, v in os.environ.items()
+           if k not in PNPM_HOME_VARS and not k.lower().startswith(("npm_config_", "pnpm_config_"))}
+    return {**env, "HOME": str(home)}
+
+
+@pytest.fixture(scope="module")
+def pnpm_home(tmp_path_factory):
+    """A fake HOME whose corepack cache holds VERIFY_PNPM: corepack fetches
+    it there once per module. Nothing under the real home is read or
+    written."""
+    if not shutil.which("corepack") or not shutil.which("node"):
+        pytest.skip("corepack and node are needed")
+    home = tmp_path_factory.mktemp("goo909-home")
+    try:
+        res = subprocess.run(["corepack", F.VERIFY_PNPM, "--version"], cwd=home, env=pnpm_env(home),
+                             capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        pytest.skip(f"corepack could not fetch {F.VERIFY_PNPM} in time")
+    if res.returncode != 0:
+        pytest.skip(f"corepack could not fetch {F.VERIFY_PNPM}: {(res.stderr or res.stdout).strip()[-200:]}")
+    return home
+
+
+@pytest.mark.parametrize("scripts,pnpmfile", [(True, False), (False, True)], ids=["scripts", "pnpmfile"])
+def test_frozen_install_runs_no_code_of_the_tree(vjobs, tmp_path, monkeypatch, pnpm_home, scripts, pnpmfile):
+    """GOO-909: the frozen install is a real pnpm install outside the
+    sandbox, with the owner's HOME (here a fake one). No code of the tree
+    runs there: not the root's preinstall, install, postinstall or prepare,
+    not a workspace package's postinstall, not a dependency's build that
+    the tree's pnpm-workspace.yaml allows, not the tree's .pnpmfile.cjs,
+    whatever the tree's .npmrc says. The install still links the
+    dependency."""
+    for k in list(os.environ):
+        if k in PNPM_HOME_VARS or k.lower().startswith(("npm_config_", "pnpm_config_")):
+            monkeypatch.delenv(k)
+    monkeypatch.setenv("HOME", str(pnpm_home))
+    canary = tmp_path / "canary"
+    tree = install_tree(tmp_path, canary, scripts, pnpmfile)
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
+                 "worktrees": {"base": str(tree), "head": None}})
+    why = F.node_install("j", "1", tree)
+    ran = {p.name: p.read_text().strip() for p in canary.iterdir()} if canary.is_dir() else {}
+    assert ran == {}, f"code of the tree ran during the frozen install: {ran}"
+    assert why is None, why
+    assert json.loads((tree / "node_modules" / "dep" / "package.json").read_text())["name"] == "dep"
+
+
 def _write_lines(subs_line: str) -> list[str]:
     return re.findall(r'\(subpath "([^"]+)"\)', subs_line)
 

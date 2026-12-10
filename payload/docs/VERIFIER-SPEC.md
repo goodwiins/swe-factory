@@ -1708,10 +1708,15 @@ private record.
   `<venv>/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"`
   with `TIKTOKEN_CACHE_DIR` set, once, outside the sandbox. `F doctor`
   checks that the file exists.
-- vitest and playwright: `corepack pnpm@10.18.2 install --frozen-lockfile --prefer-offline`
-  in the base worktree. Always an install, never a link (M1, M2, M3): each
-  side then loads its own `packages/*`, and a job worktree without
-  `node_modules` (17 of 22 today, M18) needs no special case.
+- vitest and playwright: `corepack pnpm@10.18.2 install --frozen-lockfile --prefer-offline
+  --ignore-scripts --ignore-pnpmfile` in the base worktree. Always an install, never a link
+  (M1, M2, M3): each side then loads its own `packages/*`, and a job worktree without
+  `node_modules` (17 of 22 today, M18) needs no special case. The install
+  runs outside the sandbox with the real HOME, so no code of the tree runs
+  there (GOO-909): no lifecycle script (the tree's own, its workspace
+  packages', its dependencies' builds) and no pnpmfile. NOUS needs none of
+  them: its packages have no lifecycle script, and pnpm 10.18.2 already
+  skips every dependency build of its lockfile.
 - playwright: Chromium must be in the Playwright cache. When it is not:
   `playwright chromium missing: the owner runs "pnpm --dir frontend exec playwright install chromium" once`.
 
