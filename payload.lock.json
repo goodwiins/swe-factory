@@ -1480,7 +1480,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "3322f3da48a340f781f0089d0de6a60a08b3d1cbda82e58ba0d8c5be2ab6277c",
+      "sha256": "90afba08ab7598ea335793c72cb74870a4a7d53865610aac6770685a5d92acdd",
       "mode": 420
     },
     {

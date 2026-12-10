@@ -42,7 +42,10 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   root; a failure fails the gate as a red test does. A `script` that neither
   the checkout nor the job's base has (a base older than the check) is a
   SKIPPED line that passes; one the base has but the checkout lacks (the
-  change deleted or moved it) is RED. The default is `nous`
+  change deleted or moved it) is RED. NOUS's `argv` runs `python3`, the first
+  one on the builder sandbox's PATH: Homebrew's newest on a Mac with
+  Homebrew, else `/usr/local/bin`'s, else the system's 3.9 (NOUS CI uses
+  3.11). The default is `nous`
   (`~/development/RAG_system`, base `develop`, Linear team `Goodwiinz`, project
   `NOUS`); `swe-factory` is `goodwiins/swe-factory`, base `main`, Linear project
   `SWE Factory`, manual-only. A job names its profile in `repo` (absent on an old job:
