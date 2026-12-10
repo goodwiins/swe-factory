@@ -1,5 +1,5 @@
 {
-  "version": "0.2.86",
+  "version": "0.2.87",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -10,7 +10,7 @@
     {
       "src": "payload/agents/factory-builder.md",
       "dst": ".claude/agents/factory-builder.md",
-      "sha256": "9371a56ecb4562dde5d7ed7c4151de4711650ccd78b500ed5c5ecc051a2af008",
+      "sha256": "40761fbfc6dda73c513f7ace163e27444eb889fbb22eb4275abceda88e604d4c",
       "mode": 420
     },
     {
@@ -142,7 +142,7 @@
     {
       "src": "payload/factory/bin/factory-related-tests",
       "dst": ".claude/factory/bin/factory-related-tests",
-      "sha256": "3f9164eb60761c02e683ff657c4dcbaad8c5e019efc5af7c56746c8807c4c815",
+      "sha256": "2eb0f8d0d50836c8c12bfc89352f615618c741a118fdbb3920a032dd01f8ca52",
       "mode": 493
     },
     {
@@ -316,7 +316,7 @@
     {
       "src": "payload/factory/repos/nous.json",
       "dst": ".claude/factory/repos/nous.json",
-      "sha256": "d1082376857d625aaf974a01b78278a84293db446761a282c8ca10c0517c5b3b",
+      "sha256": "11600eba7a8b9948496a1049645a7e5b0033e0ffb13b44e2e6a74f0433a27ff8",
       "mode": 420
     },
     {
@@ -1138,7 +1138,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "620cc31ff043b10bf22a8d23ba242e49880e122430f673d5841ba3d755744acd",
+      "sha256": "a2311d2b34bf421a971335a90449a78a56afdaf02bdaee6deec203e71edb9ff9",
       "mode": 420
     },
     {
@@ -1468,7 +1468,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "00e99e661c08d339d0c438b66a9a24667ae92b5c030f2178af425475765eefb5",
+      "sha256": "3a322eac5cd06dabe7ebb66ac5327d5e24e3bf0fac59b65ca28c8d7395c0fa94",
       "mode": 420
     },
     {
@@ -1480,7 +1480,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "098a3caf35b0edbf957d5cdfa4ab5d5e52d4ee1430ce11d53ede00bf5b3815a6",
+      "sha256": "73b9759c816372eff0b5a2e02fbee55c5d53540b1323ff4c0e9bb9ba8dcf2966",
       "mode": 420
     },
     {
@@ -1620,6 +1620,7 @@
       "1a1928b960d5f411e0965aae0a782893d78e2c30526eaf7a5a6a10c881418ee7",
       "1d38e2d97172b6366726fd544799ad41e37911003293a34c44d1306a5fca4627",
       "239c4befa0a2f60d0c9f8422e6163d40325902bbb058a79d92e39c3156ff398a",
+      "29478cdf953628a3857ac833122487afbb1eccdea914fdb00bd19bc2d601a6e0",
       "2e0162a8140b44588204f958183b7da80f9afa1f8b76978c63a47a93c4b4d324",
       "2f46bb1d90de3c0efe764a5643b9a9efefd1bf0217d9ccfd2602a84c915561e3",
       "389df119f17355121cecfa1643863da72e8263fa5f0d99dd382cc14196cccc60",
@@ -1889,6 +1890,7 @@
     ],
     ".claude/factory/bin/helper/publish.py": [
       "0ae32533872efc860489d04cf11e035ec6bcb3d6dbd0d40f946c2d543081cb52",
+      "26b9828d71f0dbfbe23d1f6611f98e7db5f551a6a7f545aebd05a54c27438bdc",
       "3807436cf4e95402a704f4abe194d7a46ef3318f01b764bd1f36d687ecf864d4",
       "3ee7bbee23ebdad7a3618e59164db50d4d1cc297a2d66edac678eb6b037dcd0b",
       "66b6bd84193ba2aed4c14d381316ac886b002de8a6ff99b69037c80f0a6f3cf7",
@@ -2033,6 +2035,7 @@
       "af6f5a28f98e176c3a01286ab5843d3bb07c47495c23cf820d29151cb1788900",
       "b7b162d6635b1ae5b47d43dd8c981116434d986c5fcdbf1a2c8f55a2a7b759a6",
       "b8acc740ab4733a049123a37632990b2042f9f92f375ae10f7261299cbecabd7",
+      "d6689d6f7919efc474cdadb3ba50dfe86e38dc6d05d0b22843c74fdb4206c796",
       "e1ae2a0d465c2ed19f709dd7b050b73dcadc8e841635db5c1bf231017a4ae12a",
       "e45fecf5abd08f0c73994b9d97ac570ca73d971c94db89bc59ca1e33a3d93976",
       "ee5d6f8d101eb522d476caca8601685769f1942fa7eded2f842d66e532d04a1a",
@@ -2933,6 +2936,7 @@
       "7f15803299a9e11deb3fe6ef3b707533fed8fc5b7bed57f211571d9ce14cb1d4",
       "a9abea33f30c6dca3992b5c4f8c3684407af789e60456902fbd70a922e6aea0d",
       "aa26f052adde214d0080ee3d3bd5e67b803378180e701b06129feeca2985ce8d",
+      "af37e6d51d18cf254bdc541276dbe903f5104cdf51f1237b7fb0dabe528366bb",
       "c2d2f21d9e6f438b4df86135d1c1cb33e1d0c4107137c84580429acbfb4e9ddb"
     ],
     ".claude/factory/ui/factory_ui/readers/live.py": [
