@@ -205,7 +205,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   and a change that deletes or moves it is RED;
   failures only in blocks the change did not touch, in docs that were already
   there, are not the job's: `doc-snippets: failed only in blocks this change
-  did not touch: <path>:<line>, ...`, a pass); and the
+  did not touch: <path>:<line>, ...`, a pass; a docs-only change whose check
+  passed reads `RELATED: SKIPPED no changed file maps to a test;
+  doc-snippets passed on <n> file(s)`); and the
   lint backstop (the CI changed-file gate's pinned ruff/black/isort over every
   changed .py file, tests included, mypy over every added .py file, bandit
   over changed backend/src files against the repo's baseline, and eslint over

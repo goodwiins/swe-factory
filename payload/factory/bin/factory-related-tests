@@ -116,7 +116,9 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             `script` missing from both the checkout and the job's base (a
             base older than the check) is `doc-snippets: <script> is not on
             the job's base`, a SKIPPED reason every gate passes; on the base
-            but not in the checkout (the change deleted or moved it) is RED
+            but not in the checkout (the change deleted or moved it) is RED.
+            A pass on a SKIPPED line 1 (docs only) adds `doc-snippets passed
+            on <n> file(s)` to it
   lint      the backstop for edits the PostToolUse hook never saw (a builder
             writing through the shell): the CI changed-file gate's pinned
             ruff/black/isort over every changed .py file, eslint (quality
@@ -507,6 +509,9 @@ def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
 # place (an output line that is neither a summary nor `<path>:<line>: ...`,
 # a line in no block, a diff with no hunk, a git failure) is the job's.
 DOC_OLD = DOC_SIDE + ": failed only in blocks this change did not touch: "
+# a SKIPPED line 1 (docs only: no test maps) adds this when the check passed
+DOC_PASSED = DOC_SIDE + " passed on {n} file(s)"
+DOC_PASSED_RE = re.compile(re.escape(DOC_SIDE) + r" passed on [1-9][0-9]* file\(s\)")
 DOC_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")  # the check's own fence opener
 DOC_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 
@@ -1510,7 +1515,8 @@ def lint_tool_failed(lint: str) -> bool:
 # maps: any other unmapped change runs the unit lane), a deleted frontend
 # source no test imports, a doc-snippet check script the job's base does
 # not have yet (NO_DOC_SCRIPT), doc-snippet failures only in blocks the
-# change did not touch (DOC_OLD).
+# change did not touch (DOC_OLD); and DOC_PASSED, which only says the doc
+# check ran and passed.
 STAGED_SKIP_OK = ("no changes", "no changed file maps to a test")
 UNMAPPED_DELETED = "deleted frontend source(s) not mapped: "
 
@@ -1523,7 +1529,7 @@ def staged_skip_ok(first: str) -> bool:
     return all(w in STAGED_SKIP_OK or (w.startswith(UNMAPPED_DELETED) and w != UNMAPPED_DELETED)
                or (w.startswith(DOC_SIDE + ": ") and w.endswith(NO_DOC_SCRIPT)
                    and bool(DOC_SCRIPT_RE.fullmatch(w[len(DOC_SIDE) + 2:-len(NO_DOC_SCRIPT)])))
-               or (w.startswith(DOC_OLD) and w != DOC_OLD)
+               or (w.startswith(DOC_OLD) and w != DOC_OLD) or bool(DOC_PASSED_RE.fullmatch(w))
                for w in whys)
 
 
@@ -2149,6 +2155,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         more = len(gone_unmapped) - 10
         skipped.append("deleted frontend source(s) not mapped: " + ", ".join(gone_unmapped[:10])
                        + (f" (+{more} more)" if more > 0 else ""))
+    if skipped and r_docs and r_docs[2] == 0:
+        # a SKIPPED line 1 (e.g. docs only) still says the doc check ran and passed
+        skipped.append(DOC_PASSED.format(n=len(docs)))
     body += lint_body(findings, lnotes)
     if notes:
         body += ["## Notes", ""] + [f"- {n}" for n in notes]

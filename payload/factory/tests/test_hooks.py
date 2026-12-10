@@ -3168,13 +3168,20 @@ def test_goo841_changed_docs_run_the_check_on_exactly_those_files(job):
     assert call["argv"] == [DOC_SCRIPT, "--strict", "README.md", "docs/guides/new.md"]
     assert call["cwd"] == str(job["wt"])
     rep = report(job)
-    assert rep.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+    # review nit 2: line 1 says the doc check ran and passed
+    assert rep.splitlines()[0] == ("RELATED: SKIPPED no changed file maps to a test; "
+                                   "doc-snippets passed on 2 file(s)")
     assert ("## doc-snippets\n\n```\n(in <worktree>) python3 -I scripts/docs/check_doc_snippets.py --strict "
             "README.md docs/guides/new.md\n```\nExit: 0\n") in rep
     assert not job["log"].exists()  # docs only: no pytest
     r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
     assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0].endswith("; doc-snippets passed on 2 file(s)")
     assert len(doc_calls(job)) == 2
+    # a code change too: GREEN, with nothing added
+    change_foo(job)
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
 
 
 def test_goo841_a_failing_doc_check_fails_the_gate(job):
@@ -3267,6 +3274,11 @@ def test_goo841_a_checkout_without_the_script_skips_the_check(job):
                         (f"RELATED: SKIPPED backend: no job venv; {missing}", 1),
                         ("RELATED: SKIPPED doc-snippets: timed out or did not start", 1),
                         ("RELATED: SKIPPED doc-snippets:  is not on the job's base", 1),
+                        ("RELATED: SKIPPED no changed file maps to a test; doc-snippets passed on 3 file(s)", 0),
+                        ("RELATED: SKIPPED no changed file maps to a test; doc-snippets passed on 0 file(s)", 1),
+                        ("RELATED: SKIPPED no changed file maps to a test; doc-snippets: failed only in blocks "
+                         "this change did not touch: docs/api/x.md:4", 0),
+                        ("RELATED: SKIPPED doc-snippets: failed only in blocks this change did not touch: ", 1),
                         ("RELATED: SKIPPED doc-snippets: x.py is not in this checkout", 1)):
         assert mod.check_exit(first, clean, staged=True) == want, first
 
