@@ -818,10 +818,12 @@ def summary(doc: dict) -> str:
 
 
 def local_path(job: str) -> Path:
+    """The job's local job.json path under JOBS/<job>/."""
     return JOBS / job / "job.json"
 
 
 def read_local(job: str) -> dict:
+    """The job's job.json as a dict, or {} when missing or malformed."""
     p = local_path(job)
     try:
         return json.loads(p.read_text()) if p.exists() else {}
@@ -830,6 +832,8 @@ def read_local(job: str) -> dict:
 
 
 def merge(shared: dict, local: dict) -> dict:
+    """The shared document with LOCAL_FIELDS overlaid from job.json and
+    `folder` set to the job's local folder path."""
     d = dict(shared)
     for k in LOCAL_FIELDS:
         if k in local:
@@ -862,6 +866,9 @@ def store_fail(e: StoreError) -> None:
 
 
 def load(job: str) -> dict:
+    """Fetch the job's shared document from Linear, overlay local fields,
+    write the local cache, and return the merged dict. Dies (exit 4) when
+    Linear is unreachable, or if the job is unknown."""
     try:
         shared = STORE.get(job)
     except StoreError as e:
@@ -880,16 +887,25 @@ JOB_WRITER_LOCKS: dict[Path, _FileLock] = {}
 
 
 def draft_recovery_enabled(d: dict) -> bool:
+    """Whether draft recovery (save_shared fencing under job_writer_lock) is
+    active for this job: set by draft_intent, lease_generation, or the
+    profile's draft_recovery feature flag."""
     return bool(d.get("draft_intent") or d.get("lease_generation") or feature("draft_recovery"))
 
 
 def job_writer_lock(job: str) -> _FileLock:
+    """The exclusive write lock for job `job`, created on first use and
+    cached for the process lifetime (draft recovery, save_shared fence)."""
     name = hashlib.sha256(job.encode()).hexdigest()
     path = FACTORY / "writer-locks" / name
     return JOB_WRITER_LOCKS.setdefault(path, _FileLock(path, always=True))
 
 
 def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
+    """Write the job's shared document to Linear, then update the local
+    cache. With `pr_review` = (head, text) the review is published first.
+    Wraps save_shared under job_writer_lock when draft recovery is on.
+    Exit 5 when Linear changed since the last read (run the command again)."""
     ro_refuse(f"Linear job state of {data.get('id')} (save)")
     if draft_recovery_enabled(data):
         with job_writer_lock(data["id"]):
@@ -902,6 +918,8 @@ def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
 
 
 def writer_identity(d: dict) -> tuple:
+    """The (home, session, host, since) identity of a job's current writer,
+    used by save_shared's fence to detect a writer change since the last read."""
     lease = d.get("lease") or {}
     return d.get("home"), lease.get("session"), lease.get("host"), lease.get("since")
 
