@@ -1035,10 +1035,11 @@ HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel"
 # sha256 factory-sync recorded when it wrote them ("files" in
 # .plugin-sync.json beside bin/: the record its SessionStart check reads to
 # report "N file(s) differ"). A part is hashed from the bytes load_parts
-# then runs, before any part runs, so no part takes part in the answer. A
-# missing or unreadable record, or a file it does not list, fails the check
-# (fail closed). A helper run from anywhere else (a source checkout, the
-# plugin's folder, a test's copy) has no record to compare: not checked.
+# then runs, before any part runs, so a changed part cannot change the
+# answer. A missing or unreadable record, or a file it does not list, fails
+# the check (fail closed). A helper run from anywhere else (a source
+# checkout, the plugin's folder, a test's copy) has no record to compare:
+# not checked.
 # Stage 1 does not stop an edit of this file that also takes the check out,
 # nor a copy of the helper run from another folder (policy.md; stage 2 is
 # GOO-911's signer).
@@ -1047,26 +1048,27 @@ SYNC_RECORD_MAX = 8 << 20
 _SELF_CHECK: list = []   # the answer, once per process
 
 
-def installed_helper() -> bool:
-    """Whether this helper runs from an install: its folder is
-    <home>/.claude/factory/bin by the path it was started with or by its
-    real path, or this HOME's ~/.claude/factory/bin. A doubt counts as
-    installed (checked)."""
+def install_root() -> Path | None:
+    """The factory folder of the install this helper runs from: the
+    <home>/.claude/factory above bin/ by the path it was started with or by
+    its real path, or this HOME's ~/.claude/factory. None for a source
+    checkout, the plugin's folder or a test's copy. A doubt counts as an
+    install (checked)."""
     try:
-        started = Path(os.path.abspath(__file__)).parent
-        if any(p.parts[-3:] == (".claude", "factory", "bin") for p in (started, BIN)):
-            return True
-        return BIN == (FACTORY / "bin").resolve()
+        for b in (Path(os.path.abspath(__file__)).parent, BIN):
+            if b.parts[-3:] == (".claude", "factory", "bin"):
+                return b.parent
+        return BIN.parent if BIN == (FACTORY / "bin").resolve() else None
     except (OSError, RuntimeError, ValueError):
-        return True
+        return FACTORY
 
 
-def sync_record() -> tuple[dict | None, str]:
-    """({dst: sha256}, "") from factory-sync's record beside bin/, or
-    (None, why): missing, not a regular file, unreadable. A link is never
-    followed."""
+def sync_record(root: Path) -> tuple[dict | None, str]:
+    """({dst: sha256}, "") from factory-sync's record in the install's
+    factory folder, or (None, why): missing, not a regular file,
+    unreadable. A link is never followed."""
     try:
-        fd = os.open(BIN.parent / SYNC_RECORD_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(root / SYNC_RECORD_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None, "missing"
     except OSError:
@@ -1091,9 +1093,9 @@ def self_check(sources: list | None = None) -> list | None:
     them; None reads them. Computed once per process."""
     if _SELF_CHECK:
         return _SELF_CHECK[0]
-    out = None
-    if installed_helper():
-        files, why = sync_record()
+    out, root = None, install_root()
+    if root is not None:
+        files, why = sync_record(root)
         if files is None:
             out = [(f".claude/factory/{SYNC_RECORD_NAME}", f"{why}: no record of what factory-sync installed")]
         else:
