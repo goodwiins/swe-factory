@@ -78,7 +78,8 @@ jobs. Never touch another job's worktree.
   job venv, tests/unit/scripts when scripts/ changed, and the doc-snippet
   syntax check on changed README.md and docs/guides, docs/api and
   docs/engineering Markdown files; mark a block that is not meant to parse
-  with `notest` after its language) and runs CI's lint
+  with `notest` after its language; a failure in a block you did not touch,
+  in a doc that was already there, is not yours and does not send you back) and runs CI's lint
   gates on every changed path, test files included: ruff, black and isort on
   every changed .py file, mypy on every added .py file (one file per run, as
   CI does; evals/ excluded), bandit on changed backend/src files (an issue

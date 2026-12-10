@@ -3100,16 +3100,22 @@ def test_goo864_vitest_needs_tests_when_tests_are_mapped(job):
 REPOS = BIN.parent / "repos"
 DOC_SCRIPT = "scripts/docs/check_doc_snippets.py"
 # The stand-in for NOUS's check: logs its argv, fails a file that holds
-# `def f(:` when --strict is given, and prints the real script's failure line.
+# `def f(:` when --strict is given, and prints the real script's failure lines
+# (`<path>:<line>: python: ...`) and summary.
 FAKE_DOC_CHECK = r'''
 import json, os, sys
 args = sys.argv[1:]
 open(os.environ["FAKE_DLOG"], "a").write(json.dumps({"argv": sys.argv, "cwd": os.getcwd()}) + "\n")
-bad = [a for a in args if a.endswith(".md") and "def f(:" in open(a).read()]
-for a in bad:
-    print(a + ":3: python: invalid syntax")
-print("doc-snippets: %d file(s), %d failed" % (len(args) - 1, len(bad)))
-sys.exit(1 if bad and "--strict" in args else 0)
+failed = 0
+for a in (a for a in args if a.endswith(".md")):
+    for n, line in enumerate(open(a).read().split("\n"), 1):
+        if "def f(:" in line:  # the real check's line: the block's opener + the error's line in it
+            failed += 1
+            print("%s:%d: python: invalid syntax" % (a, n))
+if os.environ.get("FAKE_DOC_JUNK"):
+    print(os.environ["FAKE_DOC_JUNK"])
+print("doc-snippets: %d file(s), %d failed" % (len(args) - 1, failed))
+sys.exit(1 if failed and "--strict" in args else 0)
 '''
 BAD_SNIPPET = "# API\n\n```python\ndef f(:\n```\n"
 
@@ -3181,7 +3187,7 @@ def test_goo841_a_failing_doc_check_fails_the_gate(job):
     out = json.loads(r.stdout)
     assert out["decision"] == "block"
     assert "--- doc-snippets (exit 1), last 40 lines ---" in out["reason"]
-    assert "docs/api/bad.md:3: python: invalid syntax" in out["reason"]
+    assert "docs/api/bad.md:4: python: invalid syntax" in out["reason"]
     assert "(in <worktree>) python3" not in out["reason"]  # no standalone rerun: --check
     rep = report(job)
     assert rep.splitlines()[0] == "RELATED: RED"
@@ -3191,7 +3197,7 @@ def test_goo841_a_failing_doc_check_fails_the_gate(job):
     r = run_hook(RELATED, stop_payload(job), env)
     out = json.loads(r.stdout)
     assert out["decision"] == "block" and "Nothing changed since the last check" in out["reason"]
-    assert "docs/api/bad.md:3: python: invalid syntax" in out["reason"]
+    assert "docs/api/bad.md:4: python: invalid syntax" in out["reason"]
     assert len(doc_calls(job)) == 1
     bump_build_md(job)
     r = run_check("--check", JOB, env=env)
@@ -3261,3 +3267,97 @@ def test_goo841_a_checkout_without_the_script_skips_the_check(job):
                         ("RELATED: SKIPPED doc-snippets: timed out or did not start", 1),
                         ("RELATED: SKIPPED doc-snippets:  is not in this checkout", 1)):
         assert mod.check_exit(first, clean, staged=True) == want, first
+
+
+# ---- review M1: failures in blocks the change did not touch are not the job's
+
+OLD_DOC = "docs/engineering/verification.md"
+# a doc whose python block already fails on the base (line 4), then a bash block
+OLD_BODY = "# Verification\n\n```python\ndef f(:\n```\n\nText.\n\n```bash\necho ok\n```\n"
+
+
+def commit_base(j, files: dict) -> None:
+    """Commit `files` on the job's base (origin/develop moves with it)."""
+    for rel, text in files.items():
+        (j["wt"] / rel).parent.mkdir(parents=True, exist_ok=True)
+        (j["wt"] / rel).write_text(text)
+    git(j["wt"], "add", "-A")
+    git(j["wt"], "commit", "-qm", "base docs")
+    git(j["wt"], "update-ref", "refs/remotes/origin/develop", "HEAD")
+
+
+def test_goo841_doc_blocks_and_touched_lines():
+    mod = load("frt_goo841_blocks", RELATED)
+    text = "a\n```python\nx\n```\n````md\n```\n````\n```py`x`\n~~~\nopen"
+    assert mod.fenced_blocks(text) == [(2, 4), (5, 7), (9, 11)]  # unclosed: to the end
+    assert mod.touched_lines("@@ -1 +1 @@\n-a\n+b\n@@ -3,0 +4,2 @@\n+c\n+d\n") == {1, 4, 5}
+    assert mod.touched_lines("@@ -5,2 +4,0 @@\n-x\n-y\n") == {4, 5}  # a deletion: both sides
+    for diff in ("", "Binary files a/x.md and b/x.md differ\n", "old mode 100644\nnew mode 100755\n"):
+        assert mod.touched_lines(diff) is None
+    fails, odd = mod.doc_failures("doc-snippets: a.md: 1 checked\na.md:4: python: bad\nb:c.md:2: bash: x\n"
+                                  "Traceback (most recent call last):\n\ndoc-snippets: 2 file(s)\n",
+                                  ["a.md", "b:c.md"])
+    assert fails == [("a.md", 4, "a.md:4: python: bad"), ("b:c.md", 2, "b:c.md:2: bash: x")]
+    assert odd == ["Traceback (most recent call last):"]
+
+
+def test_goo841_old_failure_in_an_untouched_block_is_not_the_jobs(job):
+    """Review M1: a doc that already fails on the base no longer makes every
+    job that touches it RED; the failure is reported as a passing reason."""
+    env = doc_job(job)
+    commit_base(job, {OLD_DOC: OLD_BODY})
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY + "\nA new sentence.\n")
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    rep = report(job)
+    assert rep.splitlines()[0] == ("RELATED: SKIPPED no changed file maps to a test; doc-snippets: failed only "
+                                   f"in blocks this change did not touch: {OLD_DOC}:4")
+    assert "Exit: 1 (failed only in blocks this change did not touch)" in rep and "Failure tail:" not in rep
+    # a change inside another block of that doc still leaves the old failure alone
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY.replace("echo ok", "echo fine"))
+    for mode in ("--check", "--check-staged"):
+        r = run_check(mode, JOB, env=env, cwd=job["wt"])
+        assert r.returncode == 0, mode + r.stdout + r.stderr
+        assert r.stdout.splitlines()[0].endswith(f"did not touch: {OLD_DOC}:4"), r.stdout
+
+
+def test_goo841_failure_in_a_block_the_job_changed_is_red(job):
+    env = doc_job(job)
+    commit_base(job, {OLD_DOC: OLD_BODY})
+    # a line added inside the failing block
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY.replace("def f(:\n", "x = 1\ndef f(:\n"))
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and f"- doc-snippets: {OLD_DOC}:5: python: invalid syntax" in out["reason"]
+    assert report(job).splitlines()[0] == "RELATED: RED"
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    # a line deleted inside it: the lines on both sides count as touched
+    commit_base(job, {OLD_DOC: OLD_BODY.replace("def f(:\n", "x = 1\ndef f(:\n")})
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY)
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+
+
+def test_goo841_failure_in_a_new_doc_is_red(job):
+    """Every failure in a doc the change adds is its own, committed or not
+    (the untracked case: test_goo841_a_failing_doc_check_fails_the_gate)."""
+    env = doc_job(job)
+    (job["wt"] / "docs" / "guides").mkdir(parents=True)
+    (job["wt"] / "docs" / "guides" / "new.md").write_text("intro\n" + OLD_BODY)
+    git(job["wt"], "add", "-A")
+    git(job["wt"], "commit", "-qm", "new doc")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    assert "docs/guides/new.md:5: python: invalid syntax" in report(job)
+
+
+def test_goo841_an_output_line_the_gate_cannot_place_is_red(job):
+    """Fail closed: an output line that is neither a summary nor a failure of
+    a checked file (here a traceback) makes the run the job's."""
+    env = dict(doc_job(job), FAKE_DOC_JUNK="Traceback (most recent call last):")
+    commit_base(job, {OLD_DOC: OLD_BODY})
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY + "\nA new sentence.\n")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    assert "Traceback (most recent call last):" in report(job)
