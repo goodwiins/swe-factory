@@ -1138,6 +1138,28 @@ def xreview_running(cdir: Path) -> bool:
         return False
 
 
+def waiver_stats(jobs_seen: list) -> dict:
+    """GOO-827: the owner's waivers on record, for `F stats`: each lens
+    waiver (waived.<lens>: lens, head, round) and each head-bound waiver of
+    pr_review, screenshots or verify_ok, one row per job and kind, and the
+    count per kind."""
+    rows = []
+    for d in jobs_seen:
+        for lens, w in sorted((d.get("waived") or {}).items()):
+            if isinstance(w, dict) and w.get("head"):
+                rows.append({"job": d["id"], "what": lens, "head": str(w["head"])[:9],
+                             "round": w.get("round"), "at": w.get("at")})
+        for k in WAIVABLE:
+            v = d.get(k)
+            if isinstance(v, str) and v.startswith("waived:"):
+                rows.append({"job": d["id"], "what": k, "head": v.removeprefix("waived:")[:9]})
+    by: dict = {}
+    for r in rows:
+        by[r["what"]] = by.get(r["what"], 0) + 1
+    return {"count": len(rows), "by": dict(sorted(by.items())),
+            "rows": sorted(rows, key=lambda r: (r["job"], r["what"]))}
+
+
 def cmd_stats() -> None:
     lenses: dict[str, dict] = {}
     skipped = 0
@@ -1162,6 +1184,9 @@ def cmd_stats() -> None:
             s[r["result"]] += 1
     out = {"reviews": lenses, "canaries": canary, "xmodel_skipped_rounds": skipped,
            "verify": verify_stats(jobs_seen)}
+    waived = waiver_stats(jobs_seen)
+    if waived["count"]:
+        out["waived"] = waived                   # GOO-827: no waiver on record prints no such key
     if ci_stale_mode() != "off":
         out["ci_stale"] = ci_stats()             # ci-stale mode off prints no such key
     if par_mode()[0] != "off":

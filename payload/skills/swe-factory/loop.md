@@ -230,7 +230,11 @@ A7. **Resume or start one job**, the first id that passes:
      answers yourself.
      - exit 0: it wrote `<folder>/answers.md`. Read it and act on it as "The
        owner's answer" in reference.md says: a declining answer, or one that
-       picks Rebuild narrow, is handled there and not reopened.
+       picks Rebuild narrow, is handled there and not reopened. Nor is one
+       that changes the spec of a job with a PR or in its last round, or
+       one that ships the head over a CHANGES (GOO-827): reference.md says
+       how; for the head, `F escalate <job> <KIND>` puts the label back and
+       a comment names the command the owner runs.
        Otherwise reopen (below).
      - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
        the `asked_at` that `F answers` printed other than the factory's or
@@ -294,7 +298,11 @@ A7. **Resume or start one job**, the first id that passes:
      run `F escalate <job> <KIND>` again to put `factory-escalated` back,
      comment once `Factory: cannot resume job <id>:
      <message>` (unless that comment is already there), and try the next id.
-     Never retry it in the same pass. Exit 2 (`usage: reopen ...` or `note
+     Never retry it in the same pass. A refusal whose message names `F
+     resolve` (GOO-827: the owner's steps ran in the wrong order, a waiver
+     over a CHANGES on the head, a CHANGES that nothing waives, or an
+     `F resolve` that stopped part way) is
+     handled the same way: only the owner runs `F resolve`. Exit 2 (`usage: reopen ...` or `note
      file ... not found`): this pass built the command wrong. Check that
      `<folder>/answers.md` exists and that the command has no other flag,
      and run it once more, corrected. A second exit 2 is handled like exit

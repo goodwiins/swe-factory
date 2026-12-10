@@ -99,9 +99,13 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   states>`, `verify_shots=<number of states>`, `hold`, `model_<role>` and
   `rebuild=yes` (only in the same call as `phase=abandoned`: the job was
   abandoned for a narrow rebuild, so `F claimable` lists its issue as free).
+  `lenses:<N>` never drops a lens that already wrote its verdict for round
+  N (exit 2, "use the waiver"): a CHANGES stays on record.
   Every other key, and every `waived` value, is the owner's (exit 1):
   `verify_ok` (the waiver of a by-design verify result or of a PASS
-  flagged diff-finding),
+  flagged diff-finding), the lens waiver `waive:<lens>=<head>` (GOO-827:
+  that lens's CHANGES of the job's round, on that head only; `<head>` is
+  the job's head, its first 7 or more hex; `waive:<lens>=null` clears it),
   `verify_reproducible` and `verify_review` among them. A session may set a
   hold, and changes or clears only a hold a session set; the owner's holds
   are cleared only by the owner. The loops never clear a hold.
@@ -266,7 +270,10 @@ write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
 the state to **Todo** itself, before it parks the job; never write that label
 or state yourself. Its exit 4 means Linear did not confirm them and the job is
 unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <KIND>`), which also carries the `## For the human` section.
+<id> <KIND>`), which also carries the `## For the human` section. The one
+exception is a `[needs decision]` PR (`pr-open`) that still waits on the
+owner after an answer: `F escalate` would park it, so the label goes back
+by hand ("The owner's answer" below).
 
 Post the `## For the human` section to the user verbatim, with the job folder
 path. With a Linear issue, post it there too as a comment starting with
@@ -297,6 +304,41 @@ an owner's answer this way.
        do not add `factory-skip`. `F claimable` then lists the issue as free,
        and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.
        If the job has a PR, leave it; the owner closes it.
+
+A spec change is a new job (GOO-827, the owner's decision of 2026-12-10).
+An answer that changes what the job must do (a requirement or an acceptance
+criterion added, dropped or changed) is never a spec amendment on a job
+that has a PR, in any round, nor in the last round before the cap (`F
+show` → `round` equals `max_rounds`), PR or not: never reopen such a job
+`--to spec`, and never send it `--to build` to build the new spec. Treat
+the answer as Rebuild narrow (above), or, for work the old spec never
+held, file a new issue, comment `Factory: job <id> keeps its spec; the
+change you asked for is <new issue>.`, and put the label back on the old
+job (an escalated job: `F escalate <job> <KIND>`; a `[needs decision]`
+PR: add the label again, since `F escalate` would park a `pr-open` job):
+its own question still waits. An answer
+that only settles a choice inside the spec reworks the job as before.
+
+An answer that ships the head as it is (it waives a review's or a lens's
+CHANGES on the head) is the owner's to apply, from their own terminal. A
+session never waives, never runs `F resolve`, and never reopens such a
+job itself:
+- An escalated job: `F answers` took `factory-escalated` off, so put it
+  back with `F escalate <job> <KIND>`, then comment `Factory: job <id>
+  waits for you to run F resolve <job> --waive <what> --to approve from
+  your own terminal.` (`<what>`: `pr_review`, `screenshots`, `verify_ok`,
+  or a lens of the round), and go on with the next id.
+- A `[needs decision]` PR (`pr-open`): `F resolve` acts only on an
+  escalated job. Add the label `factory-escalated` again by hand
+  (`F escalate` would park a `pr-open` job) and comment `Factory: job <id> waits for your waiver from your own terminal:
+  F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>. Then
+  remove the label again.` The next pass reopens it `--to approve` with
+  the answer once `F show` has the waiver on the PR head.
+
+When `F reopen` refuses an escalated job with a message that names `F
+resolve`, the owner's steps ran in the wrong order, or an `F resolve`
+stopped part way: re-escalate as A7 (`loop.md`) does and quote the
+message, which tells the owner the command to run.
 
 ## Unattended differences
 

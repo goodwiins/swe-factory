@@ -780,7 +780,10 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     screenshots in front of the human, and every PR needs a Claude Code
     review that passed on its current head (`pr-review`, run by the review
     loop). The owner may waive either, for the current PR head only, with
-    `set <job> screenshots=waived` or `pr_review=waived` at their terminal."""
+    `set <job> screenshots=waived` or `pr_review=waived` at their terminal.
+    GOO-827: a lens's CHANGES of the final round counts when the owner
+    waived that lens on the PR head (`set <job> waive:<lens>=<head>`, or
+    `F resolve`); the OK line names it (`waived=<lens>@<sha7>`)."""
     # PR numbers repeat across repos: only the current repo's jobs (F --repo).
     job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME),
                None)
@@ -834,6 +837,7 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
               + (" (the waiver covers an older head)" if shots.startswith("waived") else ""))
         sys.exit(1)
     recorded = (job.get("verdicts") or {}).get(rnd) or {}
+    waived_here = []
     for lens in lenses:
         v = recorded.get(lens) or {}
         if repair and lens == "xmodel" and v.get("base") != job["base_sha"]:
@@ -850,6 +854,10 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
                 and dissent_ok(job, rnd, head_sha, "APPROVE" if dec.get("verdict") == "APPROVE"
                                else "", None)):
             continue  # cross-model dissent at the cap, approved after the owner answered
+        if (v.get("verdict") == "CHANGES" and v.get("head") == head_sha
+                and lens_waived(job, lens, head_sha, rnd)):
+            waived_here.append(lens)   # GOO-827: the owner waived it on this head
+            continue
         if v.get("verdict") != "PASS" or v.get("head") != head_sha:
             print(f"EVIDENCE: NONE {lens} review does not PASS on PR head {head_sha[:9]}")
             sys.exit(1)
@@ -867,7 +875,8 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
         sys.exit(1)
     ci_check(job, pr, head_sha)   # ci-stale mode off: returns at once, no call
     print(f"EVIDENCE: OK job={job['id']} round={rnd} lenses={','.join(lenses)} head={head_sha}"
-          f" pr_review={job['pr_review'][:16]}")
+          f" pr_review={job['pr_review'][:16]}"
+          + (f" waived={','.join(f'{x}@{head_sha[:7]}' for x in waived_here)}" if waived_here else ""))
     return job, head_sha   # for F merge / F ready (GOO-872)
 
 

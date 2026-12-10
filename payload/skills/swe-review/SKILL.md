@@ -261,7 +261,10 @@ its last line, `NEXT: {"next": ...}`:
   problem): run `F set <id> "hold=review loop: reopen refused on <short head>:
   <message>"` and report `#<pr>: reopen refused: <message>` under "Stale".
   The hold stops every later pass from retrying it; the owner settles the job
-  and clears the hold.
+  and clears the hold. A message that names `F resolve` (GOO-827: the
+  owner's steps on an escalated job ran in the wrong order) is reported
+  under "Needs your decision" with the `F resolve ...` command it gives:
+  only the owner runs it, from their own terminal.
 
 **Escalate** (`"here": true` only):
 
@@ -491,7 +494,12 @@ through the factory like any other issue.
    a review asked for changes and no rework started (another Mac reviewed
    it, or a pass died after the review). A job whose `pr_review` is
    `waived:<PR head>` is skipped here and in step 3: the owner's waiver
-   stands over the CHANGES, and a reopen would wipe it. Find the findings
+   stands over the CHANGES, and a reopen would wipe it. That includes a job
+   the owner shipped with `F resolve --waive pr_review` (GOO-827), which
+   sets that waiver. A lens waiver (`F show` → `waived.<lens>`) covers only
+   that lens's CHANGES of the factory round, not a Claude Code review's: a
+   job whose `pr_review` is not waived on the head is not skipped here.
+   Find the findings
    for that head:
    - `<job folder>/pr-review-<first 9 of the head>.md`, if it exists;
    - else, when `F show` gives `"pr_review_doc_matches": true`, the job's
@@ -622,6 +630,21 @@ answered. Run `F answers <id>`:
   the approver reads). The factory re-runs the approver with the answer; on
   APPROVE the merge loop can merge. A refusal follows "Reopen refusals"
   (section 3).
+  A spec change is a new job (GOO-827): an answer that adds, drops or
+  changes a requirement or an acceptance criterion never reopens the job,
+  in any round. Don't reopen; re-add the label, and report `#<pr>: the
+  answer changes the spec; a spec change is a new job (abandon for a
+  narrow rebuild, or a new issue)` under "Needs your decision". An answer
+  that ships the head over a
+  CHANGES (it waives a review or a lens) is the owner's to apply, from
+  their own terminal; `F resolve` acts only on an escalated job, not on a
+  `pr-open` one. When `F show` already has the waiver on the PR head
+  (`pr_review` is `waived:<head>`, or `waived.<lens>.head` is the head),
+  reopen `--to approve` as above. Otherwise don't reopen: re-add the label,
+  comment `Review loop: #<pr> waits for your waiver from your own
+  terminal: F set <id> pr_review=waived (the review) or F set <id>
+  waive:<lens>=<head> (a lens). Then remove the label again.`, and report
+  the same under "Needs your decision".
   One exception, for a PR from "Rules the owner delegated" in policy.md
   (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
   when the answer picks an option other than the one built, asks to rework

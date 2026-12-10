@@ -115,6 +115,10 @@ def owner_terminal() -> bool:
 OWNER_SUDO = "/usr/bin/sudo"
 OWNER_TTY = "/dev/tty"
 OWNER_AUTH_TIMEOUT = 60   # seconds the owner has to answer one prompt
+# GOO-827: the job whose owner-only steps this process may run with no new
+# prompt. Set only by `F resolve`, after is_owner authenticated the owner for
+# that command, and cleared when it ends; nothing is written or cached.
+_OWNER_GRANT: dict = {"job": None}
 
 
 def is_owner(d: dict | None = None, *lines: str) -> bool:
@@ -131,9 +135,13 @@ def is_owner(d: dict | None = None, *lines: str) -> bool:
     and `lines`: what else the step acts on, each read before the prompt
     (the PR head a waiver names, the note a reopen records). The command
     acts on exactly that state: save() refuses (exit 5) when Linear changed
-    since."""
+    since. GOO-827: inside `F resolve`, which authenticated the owner once
+    for its whole run, the owner-only steps it runs on that job (its
+    reopen) ask nothing more (_OWNER_GRANT, held only for that run)."""
     if not owner_terminal():
         return False
+    if d and _OWNER_GRANT["job"] is not None and d.get("id") == _OWNER_GRANT["job"]:
+        return True
     request = ["factory " + shlex.join(sys.argv[1:])]
     if d:
         state = f"job {d.get('id')}: phase {d.get('phase')}, revision {d.get('rev', 0)}"

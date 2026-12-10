@@ -1222,11 +1222,13 @@ def chat_marked(body: str, marker: str) -> bool:
                      body) is not None
 
 
-def chat_post(d: dict, chat: dict) -> dict:
+def chat_post(d: dict, chat: dict, keep_label: bool = False) -> dict:
     """Post each accepted, unused record once as a Linear `Owner:` comment,
     mark it used, and remove factory-escalated when the job waits on the
     owner (waits_on_owner). Exit 4 when Linear fails; a
     rerun posts nothing twice and retries a label removal left pending.
+    GOO-827: `keep_label` (F resolve, which takes the label off itself, last)
+    posts and leaves the label as it is; the records stay `pending`.
     GOO-876: idempotent as pr-comment is: before each post, the owner's own
     `Owner:` comments on the issue are searched for the record's marker; one
     found is recorded and nothing is posted."""
@@ -1287,7 +1289,7 @@ def chat_post(d: dict, chat: dict) -> dict:
         posted.append(a)
         pending.append(a)
     removed = False
-    if pending:
+    if pending and not keep_label:
         waiting = waits_on_owner(d)
         if waiting:
             try:
@@ -1343,8 +1345,12 @@ def cmd_chat_pending() -> None:
         sys.exit(1)
 
 
-def cmd_answers(job: str) -> None:
+def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = False) -> None:
     """Collect the owner's answers to the job's question, deterministically.
+    `posted` (GOO-827, F resolve): `Owner:` comment bodies this process just
+    posted to the job's Linear issue, kept when Linear does not list them yet.
+    `keep_label` (F resolve): answers from chat are posted, but
+    factory-escalated stays on; F resolve takes it off after its reopen.
     GitHub: PR comments by the repository OWNER account that start with
     `Owner:`. Linear: issue comments that start with `Owner:`. Both only
     after the question was asked (escalated_at, else asked_at). Writes
@@ -1386,7 +1392,8 @@ def cmd_answers(job: str) -> None:
             store_fail(e)
     with chat_lock(d):
         chat = chat_answers(d, asked, others)
-        sent = chat_post(d, chat) if chat["accepted"] else {"posted": [], "label_removed": False}
+        sent = (chat_post(d, chat, keep_label=keep_label) if chat["accepted"]
+                else {"posted": [], "label_removed": False})
     if chat["accepted"] or chat["rejected"]:
         extra["chat"] = {"new": len(sent["posted"]), "accepted": len(chat["accepted"]),
                          "rejected": chat["rejected"], "label_removed": sent["label_removed"]}
@@ -1422,6 +1429,10 @@ def cmd_answers(job: str) -> None:
         if not any(f["body"] == a["body"].strip() for f in found):
             found.append({"source": f"Linear {d['linear']} (from chat)", "t": time.time(),
                           "body": a["body"].strip(),
+                          "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+    for body in posted or []:
+        if d.get("linear") and not any(f["body"] == body.strip() for f in found):
+            found.append({"source": f"Linear {d['linear']}", "t": time.time(), "body": body.strip(),
                           "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
     found.sort(key=lambda a: a["t"])
     answers = [{k: a[k] for k in ("source", "at", "body")} for a in found]

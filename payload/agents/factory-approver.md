@@ -74,7 +74,15 @@ APPROVE only if all of these hold:
   `MODE:` line is `by-design`. Ignore `shadow-*.md` files. With the rules the
   owner delegated, `review-xmodel.md` may also be `VERDICT: CHANGES` when `F
   show` has `xmodel_dissent.<final round>` naming this head (the cross-model
-  dissent below).
+  dissent below). And any lens's review may be `VERDICT: CHANGES` when the
+  owner waived it on this head (GOO-827): `F --read-only show <job>` has
+  `waived.<lens>` with `head` equal to this head, `round` the final round
+  and `by` `owner`. A waiver of another head or round does not count. Its
+  findings are the owner's to accept: do not escalate them again. Write a
+  `## Waived` section in decision.md with one line per waived lens: the
+  lens, the first 7 of the head, and the finding it waives, quoted from the
+  review (`- security review, round 3, head 1a2b3c4: "<finding>"`). `F
+  push` refuses a decision without it.
 - A `review-verify.md` PASS with a `FLAG: diff-finding` line in its header
   is not a clean PASS. The verifier read in the diff that the head breaks a
   spec requirement, and no run tested it. Read its `## Verifier notes from
@@ -169,6 +177,14 @@ delegated"):
   (file:line, the problem, why it is not this change's); the orchestrator
   files each as an issue. Judge a dissent's findings by the same test: one
   that is not this change's goes under `## Follow-ups`, not to the owner.
+- **A spec change is a new job** (GOO-827, the owner's decision of
+  2026-12-10). The spec does not change on a job with a PR, in any round,
+  nor in the last round before the cap, PR or not. When the only fix for a
+  finding, or an `answers-*.md`, needs a requirement or an acceptance
+  criterion added, dropped or changed, ESCALATE with `KIND: DEFECT` and
+  lead `## For the human` with "This needs a spec change, which is a new
+  job: abandon this one for a narrow rebuild, or file the change as a new
+  issue". Never judge the branch against criteria the spec does not hold.
 
 ## Write decision.md
 
@@ -195,6 +211,11 @@ files to look at.
 ## Follow-ups
 Only when review-xmodel.md has Follow-ups: one line each, file:line, the
 problem, and why it is not this change's.
+
+## Waived
+Only when the owner waived a lens on this head (`waived.<lens>` in F show):
+one line each, the lens, the round, the first 7 of the head, and the
+finding it waives, quoted.
 ```
 
 The first line must be exactly `APPROVE` or `ESCALATE`. Write `HEAD: <sha>`

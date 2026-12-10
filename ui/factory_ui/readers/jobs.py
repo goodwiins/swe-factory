@@ -113,6 +113,12 @@ SUMMARY_CACHE = (
     # `F set <id> writers_pin=on|off` (helper/jobs.py cmd_set).
     "writers_pin",
     "writers_off",
+    # helper/jobs.py, GOO-827: the owner's head-bound lens waivers
+    # (`F set <id> waive:<lens>=<head>`, by lens: head and round), and the
+    # record of an `F resolve` run (head, escalation, note hash, waived items,
+    # steps), which lets a stopped run resume.
+    "waived",
+    "resolve",
 )
 # The field family the helper names by a pattern, its MODEL_KEY
 # (`model_<lens>`): the same pattern.
