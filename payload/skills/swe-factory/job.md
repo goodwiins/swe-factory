@@ -297,6 +297,9 @@ printed (never `ui` and `ux` for a profile without `ui_path`, never `verify`
 when its `features.verify` is off): `set` refuses a list without
 `code,security`, without `ui,ux` when rendered frontend source changed, and
 without `verify` when the job's pinned plan needs it in gate mode.
+On a resumed round, `set` exits 2 when the list "drops <lens>", a lens
+that already wrote its verdict (`F lenses` no longer lists `xmodel`, say):
+run it again with that lens added, and never delete its review file.
 
 Then decide the verify lens of the round, in every mode:
 

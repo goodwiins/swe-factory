@@ -637,5 +637,8 @@ def test_owner_answers_that_ship_the_head_or_change_the_spec_are_not_reopened():
     assert "`F resolve` acts only on an escalated job, not on a `pr-open` one" in decided
     assert "F set <id> pr_review=waived (the review) or F set <id> waive:<lens>=<head> (a lens)" in decided
     assert "F resolve <id>" not in decided
+    # A lens waiver does not skip a Claude Code review's CHANGES (nit 1).
+    step2 = part(skill("swe-review"), "2. **Findings not sent back yet.**", "Find the findings")
+    assert "a job whose `pr_review` is not waived on the head is not skipped here" in step2
     for text in (TREE / "factory" / "policy.md", TREE / "agents" / "factory-approver.md"):
         assert "last round before the cap, PR or not" in flat(text.read_text()), text.name

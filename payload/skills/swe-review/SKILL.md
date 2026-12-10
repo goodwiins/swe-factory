@@ -495,9 +495,11 @@ through the factory like any other issue.
    it, or a pass died after the review). A job whose `pr_review` is
    `waived:<PR head>` is skipped here and in step 3: the owner's waiver
    stands over the CHANGES, and a reopen would wipe it. That includes a job
-   the owner shipped with `F resolve` (GOO-827), and a lens's CHANGES the
-   owner waived on the head (`F show` → `waived.<lens>` with that head):
-   neither goes back to build. Find the findings
+   the owner shipped with `F resolve --waive pr_review` (GOO-827), which
+   sets that waiver. A lens waiver (`F show` → `waived.<lens>`) covers only
+   that lens's CHANGES of the factory round, not a Claude Code review's: a
+   job whose `pr_review` is not waived on the head is not skipped here.
+   Find the findings
    for that head:
    - `<job folder>/pr-review-<first 9 of the head>.md`, if it exists;
    - else, when `F show` gives `"pr_review_doc_matches": true`, the job's
