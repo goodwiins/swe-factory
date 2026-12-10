@@ -40,14 +40,21 @@ WRITE_EVENTS: dict[str, tuple[tuple[int, int | None], ...]] = {
     "shutil.move": ((0, None), (1, None)),
     "shutil.rmtree": ((0, 1),),
 }
-# libc functions that write, looked up through ctypes (openat and the like
-# are reachable no other way from Python).
-CTYPES_WRITES = {
-    "open", "openat", "creat", "mkdir", "mkdirat", "rename", "renameat", "renameatx_np", "renameat2",
-    "unlink", "unlinkat", "rmdir", "symlink", "symlinkat", "link", "linkat", "chmod", "fchmod",
-    "fchmodat", "chown", "fchown", "fchownat", "truncate", "ftruncate", "utimes", "futimes",
-    "utimensat", "futimens", "write", "pwrite", "writev", "pwritev",
-}
+# The server uses no ctypes, so any ctypes event is recorded, whatever the
+# library or function it names: ctypes reaches libc's writes (openat,
+# fopen, syscall and the rest) past every audit event above. A list of
+# write functions would miss the ones it does not name.
+CTYPES_EVENT = "ctypes."
+
+
+def ctypes_detail(event: str, args: tuple) -> str:
+    """What a ctypes event names: the function a dlsym looks up, the
+    library a dlopen opens, else the event alone."""
+    if event.startswith("ctypes.dlsym") and len(args) > 1:
+        return str(args[1])
+    if event == "ctypes.dlopen" and args:
+        return str(args[0])
+    return event
 
 
 def fd_path(fd: int) -> str | None:
@@ -112,24 +119,18 @@ class Audit:
                 return full
         return None
 
-    # Lookups of a libc write function through ctypes, at any time once the
-    # hook is installed (the server uses no ctypes at all).
-    lookups: list[str] = []
+    # Every ctypes event (dlopen, dlsym, call_function and the rest), at any
+    # time once the hook is installed, not only while a route runs.
+    ctypes: list[tuple[str, str]] = []
 
     @classmethod
     def hook(cls, event: str, args: tuple) -> None:
-        if event in ("ctypes.dlsym", "ctypes.dlsym/handle"):
-            name = args[1] if len(args) > 1 else None
-            if isinstance(name, str) and name in CTYPES_WRITES:
-                cls.lookups.append(name)
-                if cls.active:
-                    cls.hits.append((event, name))
+        if event.startswith(CTYPES_EVENT):
+            cls.ctypes.append((event, ctypes_detail(event, args)))
             return
         if not cls.active:
             return
-        if event == "ctypes.call_function":
-            cls.hits.append((event, "a foreign function call"))
-        elif event == "open":
+        if event == "open":
             path, mode, flags = args
             writes = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
                 isinstance(flags, int) and flags & WRITE_FLAGS
@@ -182,41 +183,59 @@ def test_no_route_changes_the_tree(factory: Factory) -> None:
     finally:
         Audit.active = False
     assert Audit.hits == []
-    assert Audit.lookups == []
+    assert Audit.ctypes == []
     assert snapshot(factory.root) == before
 
 
-# Imports every factory_ui module under an audit hook installed first, so a
-# lookup made at import time (a module-level CDLL(None).openat) is seen too.
+# Imports every module of each named package under an audit hook installed
+# first, so a ctypes event at import time (a module-level CDLL(None).openat,
+# or `import ctypes` itself) is seen too. Prints, per package, the modules
+# the walk imported and the ctypes events their imports raised. factory_ui
+# goes first: a first `import ctypes` raises a dlopen, a later one nothing.
 IMPORT_ALL = """
 import importlib, json, pkgutil, sys
-names = set(json.loads(sys.argv[1]))
-sys.path.insert(0, sys.argv[2])
-seen = []
-def hook(event, args):
-    if event.startswith("ctypes.dlsym") and len(args) > 1 and args[1] in names:
-        seen.append(args[1])
-    elif event == "ctypes.call_function":
-        seen.append("a foreign function call")
-sys.addaudithook(hook)
-import factory_ui
-for m in pkgutil.walk_packages(factory_ui.__path__, "factory_ui."):
-    importlib.import_module(m.name)  # __main__ starts nothing on import
-print(json.dumps(seen))
+sys.path[:0] = sys.argv[2:]
+events = []
+sys.addaudithook(lambda event, args: events.append([event, str(args[1] if len(args) > 1 else args)])
+                 if event.startswith("ctypes.") else None)
+out = {}
+for name in json.loads(sys.argv[1]):
+    del events[:]
+    pkg = importlib.import_module(name)
+    mods = [m.name for m in pkgutil.walk_packages(pkg.__path__, name + ".")]
+    for m in mods:
+        importlib.import_module(m)  # factory_ui.__main__ starts nothing on import
+    out[name] = {"modules": mods, "ctypes": list(events)}
+print(json.dumps(out))
 """
 
 
-def test_no_module_looks_up_a_write_function_when_imported() -> None:
+def test_no_module_uses_ctypes_when_imported(tmp_path: Path) -> None:
+    # The control: a package outside the shipped one, whose one submodule
+    # looks up a libc function at import. The walk must find that module
+    # and the hook must report the lookup, or an empty answer for
+    # factory_ui proves nothing.
+    canary = tmp_path / "ctypes_canary"
+    canary.mkdir()
+    (canary / "__init__.py").write_text("")
+    (canary / "inner.py").write_text("import ctypes\n\nctypes.CDLL(None).getpid\n")
     out = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", IMPORT_ALL, json.dumps(sorted(CTYPES_WRITES)), str(PKG_ROOT)],
-        cwd=PKG_ROOT,
+        [sys.executable, "-I", "-B", "-c", IMPORT_ALL, json.dumps(["factory_ui", "ctypes_canary"]),
+         str(tmp_path), str(PKG_ROOT)],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == []
+    res = json.loads(out.stdout)
+    assert res["ctypes_canary"]["modules"] == ["ctypes_canary.inner"]
+    assert ["ctypes.dlsym", "getpid"] in res["ctypes_canary"]["ctypes"]
+    pkg = PKG_ROOT / "factory_ui"
+    shipped = [f for f in pkg.rglob("*.py") if f != pkg / "__init__.py"]
+    assert len(res["factory_ui"]["modules"]) == len(shipped) > 0
+    assert res["factory_ui"]["ctypes"] == []
 
 
 def test_audit_hook_sees_a_write(factory: Factory) -> None:
@@ -242,7 +261,7 @@ def test_audit_hook_sees_descriptor_relative_writes(factory: Factory) -> None:
     jobs = os.open(factory.root / "jobs", os.O_RDONLY | os.O_DIRECTORY)
     os.close(os.open("canary", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=jobs))
     Audit.hits = []
-    seen = len(Audit.lookups)
+    seen = len(Audit.ctypes)
     Audit.active = True
     try:
         os.close(os.open("canary", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=jobs))
@@ -258,24 +277,29 @@ def test_audit_hook_sees_descriptor_relative_writes(factory: Factory) -> None:
         os.unlink("canary-link", dir_fd=jobs)
         os.unlink("canary-moved", dir_fd=jobs)
         os.rmdir("canary-dir", dir_fd=jobs)
-        ctypes.CDLL(None).openat  # noqa: B018 - the lookup is what the hook sees
+        libc = ctypes.CDLL(None)
+        libc.openat  # noqa: B018 - the lookup is what the hook sees
+        libc["fopen"]  # noqa: B018 - a write function no list named
+        libc.syscall  # noqa: B018
         # _ctypes.call_function (the event's only source: a call through a
-        # looked-up function raises none) is a hit whatever it calls.
-        _ctypes.call_function(ctypes.cast(ctypes.CDLL(None).getpid, ctypes.c_void_p).value, ())
+        # looked-up function raises none) is recorded whatever it calls.
+        _ctypes.call_function(ctypes.cast(libc.getpid, ctypes.c_void_p).value, ())
     finally:
         Audit.active = False
         os.close(jobs)
-    # The lookup is recorded whether or not a route is running; this test's
-    # own is taken out so the route test still sees none.
-    assert Audit.lookups[seen:] == ["openat"]
-    del Audit.lookups[seen:]
+        # This test's own ctypes events are taken out, so the route test
+        # still sees none whatever the order.
+        mine = Audit.ctypes[seen:]
+        del Audit.ctypes[seen:]
+    assert ("ctypes.dlopen", "None") in mine
+    assert {d for e, d in mine if e == "ctypes.dlsym"} == {"openat", "fopen", "syscall", "getpid"}
+    assert ("ctypes.call_function", "ctypes.call_function") in mine
     events = {e for e, _ in Audit.hits}
     assert events == {
         "open", "os.truncate", "os.mkdir", "os.rename", "os.symlink", "os.chmod",
-        "os.utime", "os.remove", "os.rmdir", "ctypes.dlsym", "ctypes.call_function",
+        "os.utime", "os.remove", "os.rmdir",
     }
     jobs_dir = os.path.join(Audit.root, "jobs")
     assert ("os.mkdir", os.path.join(jobs_dir, "canary-dir")) in Audit.hits
     assert ("os.rename", os.path.join(jobs_dir, "canary-moved")) in Audit.hits
     assert ("open", "<relative>/canary") in Audit.hits
-    assert ("ctypes.dlsym", "openat") in Audit.hits
