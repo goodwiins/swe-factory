@@ -77,21 +77,23 @@ class World:
         assert kw.get("timeout"), f"no timeout on {argv}"
         if argv[0] == "herdr":
             return self.herdr(argv[1:])
-        assert argv[0] == sys.executable and argv[1] == str(JS_PATH.resolve().parent / "factory"), argv
-        if argv[2:] == ["parallel"]:
+        # GOO-911: the helper's file is run itself (its first line pins the
+        # interpreter), never with this script's python.
+        assert argv[0] == str(JS_PATH.resolve().parent / "factory"), argv
+        if argv[1:] == ["parallel"]:
             if self.mode == "broken":
                 return subprocess.CompletedProcess(argv, 6, "", "boom")
             slots = 2 if self.mode == "on" else None
             return subprocess.CompletedProcess(argv, 0, json.dumps({"mode": self.mode, "slots": slots}), "")
-        if argv[2:3] == ["handoff"] and len(argv) == 4:
+        if argv[1:2] == ["handoff"] and len(argv) == 3:
             return subprocess.CompletedProcess(argv, self.handoff_rc, "{}", "")
-        if argv[2:3] == ["claim"] and len(argv) == 4:
+        if argv[1:2] == ["claim"] and len(argv) == 3:
             return subprocess.CompletedProcess(argv, 0, "{}", "")
-        if argv[2:4] == ["--read-only", "profile"] and len(argv) == 5:
+        if argv[1:3] == ["--read-only", "profile"] and len(argv) == 4:
             if self.profile is None:
                 return subprocess.CompletedProcess(argv, self.profile_rc, "", self.profile_err + "\n")
             return subprocess.CompletedProcess(argv, 0, json.dumps({"path": self.profile}), "")
-        if argv[2:] == ["--read-only", "list", "--json"]:
+        if argv[1:] == ["--read-only", "list", "--json"]:
             # GOO-891: the JSON form, as cmd_list prints it.
             out = json.dumps({"offline": "test" if self.list_rc == 4 else None, "jobs": [
                 {"id": j, "phase": ph, "round": 1, "pr": None, "home": "mini",
@@ -158,7 +160,7 @@ class World:
             ["workspace", "create"], ["workspace", "close"], ["agent", "start"], ["agent", "prompt"])]
 
     def helper_calls(self):
-        return [c[2:] for c in self.calls if c[0] != "herdr"]
+        return [c[1:] for c in self.calls if c[0] != "herdr"]
 
     def prompts(self):
         return [c[2:] for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
@@ -309,7 +311,7 @@ def test_open_hands_the_lease_over_just_before_the_prompt(js, monkeypatch, capsy
     opened(js, w, monkeypatch, capsys)
     assert w.helper_calls() == [["parallel"], ["--read-only", "list", "--json"],
                                 ["--read-only", "profile", JOB], ["handoff", JOB]]
-    i = next(i for i, c in enumerate(w.calls) if c[2:3] == ["handoff"])
+    i = next(i for i, c in enumerate(w.calls) if c[1:2] == ["handoff"])
     later = [c[1:] for c in w.calls[i + 1:] if c[0] == "herdr"]
     assert later == [["agent", "prompt", name_of(js), PROMPT]]
     w.agents[name_of(js)]["agent_status"] = "idle"
@@ -393,7 +395,7 @@ def test_a_profile_the_helper_cannot_answer_is_exit_4(js, monkeypatch, capsys, r
         real = w.run
 
         def run(argv, **kw):
-            if argv[2:4] == ["--read-only", "profile"]:
+            if argv[1:3] == ["--read-only", "profile"]:
                 w.calls.append([str(a) for a in argv])
                 raise subprocess.TimeoutExpired(argv, kw["timeout"])
             return real(argv, **kw)

@@ -132,7 +132,7 @@ def _parallel_read() -> tuple[str, int, str | None]:
     """(mode, slots, why) from `factory parallel`: ("on", n, None),
     ("shadow", 0, None) or ("off", 0, None); a failed read is
     ("off", 0, <why>). It never reads the mode file itself."""
-    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "parallel"]
+    args = [str(Path(__file__).resolve().parent / "factory"), "parallel"]
     try:
         res = subprocess.run(args, capture_output=True, text=True, timeout=PARALLEL_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -246,7 +246,7 @@ def main() -> None:
 
 def gc() -> None:
     """Sync finished PRs and free the disk they held (venvs, worktrees)."""
-    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "gc"]
+    args = [str(Path(__file__).resolve().parent / "factory"), "gc"]
     res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
     # GOO-884: gc's last line `NEXT: {...}` is for the skills, never logged.
     out = "\n".join(ln for ln in (res.stdout or "").splitlines() if not ln.startswith("NEXT: "))
@@ -277,8 +277,11 @@ def close_job_sessions() -> None:
 
 
 def _helper(*args: str, timeout: float):
-    """Run the helper beside this file; (exit, stdout, stderr), or (None, "", why)."""
-    argv = [sys.executable, str(Path(__file__).resolve().parent / "factory"), *args]
+    """Run the helper beside this file; (exit, stdout, stderr), or (None, "", why).
+    GOO-911: its file is run itself, so its first line picks the interpreter
+    (/usr/bin/python3 -IS), never this script's python3; so do
+    _parallel_read and gc."""
+    argv = [str(Path(__file__).resolve().parent / "factory"), *args]
     try:
         res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
