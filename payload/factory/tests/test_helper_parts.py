@@ -5,8 +5,11 @@ are the ones every part sees."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.machinery
 import inspect
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -236,3 +239,199 @@ def test_deleting_a_repo_key_resets_it_to_the_active_profile():
     finally:
         for k, v in want.items():
             setattr(F, k, v)
+
+
+# ------------------------------------------ GOO-911: interpreter and self-check --
+SYS_PY = "/usr/bin/python3"
+needs_sys_py = pytest.mark.skipif(not os.access(SYS_PY, os.X_OK), reason="no /usr/bin/python3")
+
+
+def run_file(helper: Path, home: Path, *argv: str, path: str = "/usr/bin:/bin", env_extra=None):
+    """Run the helper's file itself, as the skills, factory-up and the UI
+    do: its first line picks the interpreter."""
+    env = {"PATH": path, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1", **(env_extra or {})}
+    return subprocess.run([str(helper), *argv], capture_output=True, text=True, env=env, cwd=str(home),
+                          timeout=120, stdin=subprocess.DEVNULL)
+
+
+def test_the_helper_runs_on_the_system_python_isolated():
+    """GOO-911: /usr/bin/python3 (3.9 on the Macs), -I (no PYTHONPATH, no
+    user site-packages, not the script's folder) and -S (no site-packages
+    at all). The scripts that load the helper's code are pinned the same."""
+    for name in ("factory", "factory-bisect", "factory-owner-chat"):
+        assert (BIN / name).read_text().split("\n", 1)[0] == "#!/usr/bin/python3 -IS", name
+
+
+@needs_sys_py
+@pytest.mark.parametrize("plant", ["python3 first on PATH", "sitecustomize on PYTHONPATH",
+                                   ".pth in PYTHONUSERBASE's site", ".pth in the home's user site"])
+def test_nothing_a_caller_plants_runs_in_the_helper(tmp_path, plant):
+    """GOO-911: a reviewer ran the unmodified helper's owner-only step from
+    a session with a sitecustomize on PYTHONPATH that changed a part as it
+    compiled. Run as its own file, the helper starts /usr/bin/python3 -IS,
+    whatever python3 PATH finds, and runs no sitecustomize, usercustomize or
+    .pth file of the caller's."""
+    home = tmp_path / "home"
+    home.mkdir()
+    mark = tmp_path / "planted-code-ran"
+    code = f"import pathlib; pathlib.Path({str(mark)!r}).write_text({plant!r})\n"
+    path, extra = "/usr/bin:/bin", {}
+    if plant == "python3 first on PATH":
+        fake = tmp_path / "fakebin"
+        fake.mkdir()
+        (fake / "python3").write_text(f"#!/bin/sh\necho ran > '{mark}'\nexit 99\n")
+        (fake / "python3").chmod(0o755)
+        path = f"{fake}:{path}"
+    elif plant == "sitecustomize on PYTHONPATH":
+        (tmp_path / "pp").mkdir()
+        (tmp_path / "pp" / "sitecustomize.py").write_text(code)
+        extra = {"PYTHONPATH": str(tmp_path / "pp")}
+    else:
+        if plant.startswith(".pth in PYTHONUSERBASE"):
+            extra = {"PYTHONUSERBASE": str(tmp_path / "userbase")}
+        site = subprocess.run([SYS_PY, "-c", "import site; print(site.getusersitepackages())"],
+                              capture_output=True, text=True, timeout=60,
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(home), **extra}).stdout.strip()
+        assert site.startswith(str(tmp_path)), site
+        Path(site).mkdir(parents=True)
+        (Path(site) / "planted.pth").write_text(code)
+        (Path(site) / "usercustomize.py").write_text(code)
+    res = run_file(BIN / "factory", home, "constants", path=path, env_extra=extra)
+    assert res.returncode == 0 and '"job_ports"' in res.stdout, (res.returncode, res.stderr[-2000:])
+    assert not mark.exists(), mark.read_text()
+
+
+@needs_sys_py
+@pytest.mark.parametrize("argv, want", [(["--help"], 0), (["constants"], 0), (["--read-only", "host"], 0),
+                                        (["session"], 0), (["--read-only", "doctor"], 1), (["checks", "0"], 2)])
+def test_the_helper_answers_on_the_system_python(tmp_path, argv, want):
+    """GOO-911: the commands run on /usr/bin/python3 (3.9.6, the Command Line
+    Tools' Python, on both Macs), with no site-packages, even with another
+    python3 first on PATH."""
+    home = tmp_path / "home"
+    home.mkdir()
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "python3").write_text("#!/bin/sh\necho 'not the pinned python' >&2\nexit 99\n")
+    (fake / "python3").chmod(0o755)
+    res = run_file(BIN / "factory", home, *argv, path=f"{fake}:/usr/bin:/bin")
+    assert res.returncode == want, (res.returncode, res.stderr[-2000:])
+    assert "Traceback" not in res.stderr and "not the pinned python" not in res.stderr, res.stderr[-2000:]
+
+
+def installed_copy(tmp_path) -> tuple[Path, Path]:
+    """The helper and its parts as factory-sync lays them out under a home
+    (<home>/.claude/factory), with the record it writes beside bin/ (its
+    `files`: the sha256 of each file it wrote); (bin/factory, home)."""
+    home = tmp_path / "home"
+    helper = helper_copy(home / ".claude")
+    fac = home / ".claude" / "factory"
+    files = {".claude/factory/" + p.relative_to(fac).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in [helper, *sorted((fac / "bin" / "helper").glob("*.py"))]}
+    assert len(files) == 1 + len(F.HELPER_PARTS)
+    (fac / ".plugin-sync.json").write_text(json.dumps({"version": "0.0.1", "files": files}))
+    return helper, home
+
+
+REFUSED = "factory: refused: the helper's own files are not what factory-sync installed: "
+
+
+@needs_sys_py
+def test_a_changed_part_refuses_state_changes_and_read_only_still_runs(tmp_path):
+    """GOO-911: installed, the helper checks its own files against what
+    factory-sync recorded, before any part runs. A state-changing command
+    exits 1 with one line that names the file and the owner's fix; the
+    owner-only step the reviewer reached is refused the same way. Read-only
+    commands, doctor and help still run and say so."""
+    helper, home = installed_copy(tmp_path)
+    ok = run_file(helper, home, "session")
+    assert ok.returncode == 0 and ok.stderr == "", ok.stderr[-2000:]
+    doc = run_file(helper, home, "doctor")
+    assert json.loads(doc.stdout)["helper_files"] == "ok: as factory-sync installed them", doc.stderr
+    part = helper.parent / "helper" / "lease.py"
+    part.write_text(part.read_text() + "\nraise SystemExit('a changed part ran')\n")
+    for argv in (["session"], ["verify-mode", "shadow"], ["show", "J1"], ["init", "--help"]):
+        res = run_file(helper, home, *argv)
+        assert (res.returncode, res.stdout) == (1, ""), (argv, res.returncode, res.stderr[-2000:])
+        assert res.stderr.startswith(REFUSED + "~/.claude/factory/bin/helper/lease.py (changed). "), res.stderr
+        assert res.stderr.count("\n") == 1 and "a changed part ran" not in res.stderr, res.stderr
+        assert "factory-sync --force .claude/factory/bin/helper/lease.py`" in res.stderr, res.stderr
+        assert "from the owner's terminal" in res.stderr, res.stderr
+    assert not (home / ".claude" / "factory" / "verify.mode").exists()
+    part.write_text(part.read_text().replace("\nraise SystemExit('a changed part ran')\n", "\n# changed\n"))
+    for argv in (["--read-only", "session"], ["--read-only", "constants"], ["--help"], ["session", "--help"]):
+        res = run_file(helper, home, *argv)
+        assert res.returncode == 0 and res.stdout, (argv, res.returncode, res.stderr[-2000:])
+        assert res.stderr.startswith("factory: warning: the helper's own files are not what factory-sync "
+                                     "installed: ~/.claude/factory/bin/helper/lease.py (changed)"), res.stderr
+    doc = run_file(helper, home, "doctor")
+    assert doc.returncode == 1, doc.stderr[-2000:]
+    assert json.loads(doc.stdout)["helper_files"].startswith(
+        "CHANGED: the helper's own files are not what factory-sync installed: "
+        "~/.claude/factory/bin/helper/lease.py (changed)"), doc.stdout
+
+
+@needs_sys_py
+@pytest.mark.parametrize("record", ["missing", "garbled", "a link", "without the part", "core changed"])
+def test_an_installed_helper_without_a_matching_record_refuses(tmp_path, record):
+    """GOO-911: fail closed. A record that is missing, cannot be read or is
+    a link, a file it does not list, or a changed bin/factory refuses as a
+    changed part does."""
+    helper, home = installed_copy(tmp_path)
+    rec = home / ".claude" / "factory" / ".plugin-sync.json"
+    named = "~/.claude/factory/bin/helper/store.py (not in the record)"
+    if record == "missing":
+        rec.unlink()
+        named = "~/.claude/factory/.plugin-sync.json (missing: no record of what factory-sync installed)"
+    elif record == "garbled":
+        rec.write_text("{not json")
+        named = "~/.claude/factory/.plugin-sync.json (unreadable: no record of what factory-sync installed)"
+    elif record == "a link":
+        (tmp_path / "elsewhere.json").write_bytes(rec.read_bytes())
+        rec.unlink()
+        rec.symlink_to(tmp_path / "elsewhere.json")
+        named = ("~/.claude/factory/.plugin-sync.json (not a regular file: no record of what factory-sync "
+                 "installed)")
+    elif record == "without the part":
+        st = json.loads(rec.read_text())
+        del st["files"][".claude/factory/bin/helper/store.py"]
+        rec.write_text(json.dumps(st))
+    else:
+        helper.write_text(helper.read_text() + "\n# changed\n")
+        named = "~/.claude/factory/bin/factory (changed)"
+    res = run_file(helper, home, "session")
+    assert (res.returncode, res.stdout) == (1, ""), (res.returncode, res.stderr[-2000:])
+    assert res.stderr.startswith(REFUSED + named + ". "), res.stderr
+    force = ".claude/factory/bin/helper/store.py" if record == "without the part" else ".claude/factory/bin/factory"
+    assert f"factory-sync --force {force}`" in res.stderr, res.stderr
+    assert run_file(helper, home, "--read-only", "session").returncode == 0
+
+
+def test_a_helper_outside_an_install_is_not_checked(tmp_path):
+    """GOO-911: a source checkout, the plugin's folder or a test's copy has
+    no record to compare: it runs, and doctor says it was not checked."""
+    helper = helper_copy(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    part = helper.parent / "helper" / "lease.py"
+    part.write_text(part.read_text() + "\n# changed\n")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    res = subprocess.run([sys.executable, "-I", str(helper), "session"], capture_output=True, text=True,
+                         env=env, cwd=str(home), timeout=120, stdin=subprocess.DEVNULL)
+    assert res.returncode == 0 and res.stderr == "", res.stderr[-2000:]
+    res = subprocess.run([sys.executable, "-I", str(helper), "doctor"], capture_output=True, text=True,
+                         env=env, cwd=str(home), timeout=120, stdin=subprocess.DEVNULL)
+    assert json.loads(res.stdout)["helper_files"] == (
+        f"not checked: the helper runs from {helper.parent.resolve()}, not from ~/.claude/factory/bin")
+
+
+@pytest.mark.parametrize("argv, runs", [
+    (["--read-only", "show", "J1"], True), (["--repo", "nous", "--read-only", "list"], True),
+    (["doctor"], True), (["--repo", "nous", "doctor"], True), ([], True), (["--help"], True),
+    (["help"], True), (["show", "--help"], True), (["show", "-h"], True),
+    (["show", "J1"], False), (["list"], False), (["init", "--help"], False), (["session"], False),
+    (["--repo", "nous", "session"], False), (["verify-mode", "shadow"], False), (["gc"], False)])
+def test_what_a_failed_self_check_still_runs(argv, runs):
+    """GOO-911: --read-only commands, doctor and help; `init --help` is a
+    request text (dispatch), so it is not help."""
+    assert F.changes_nothing(argv) is runs
