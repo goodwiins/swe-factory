@@ -200,6 +200,56 @@ def test_resolve_after_its_reopen_only_takes_the_label_off(esc, jobs, monkeypatc
     assert len(F.STORE.docs["j"]["reopens"]) == 1 and ESCALATED not in esc.tags["GOO-1"]
 
 
+def test_a_second_escalation_of_the_same_head_gets_its_own_answer(esc, jobs, monkeypatch, capsys):
+    """L1 (review of #99): the job escalates again on the same head after
+    an F resolve. The owner's second F resolve posts a new answer (the old
+    one predates the question) and, stopped at the label, finishes on a
+    rerun."""
+    prompts(monkeypatch)
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 0
+    esc.notes["GOO-1"][0]["createdAt"] = "2026-12-01T11:00:00+00:00"
+    F.STORE.docs["j"].update(phase="escalated", escalated_at="2026-12-05T10:00:00+00:00",
+                             escalated_stage="approve")
+    (jobs / "j" / "decision.md").write_text(
+        f"ESCALATE\nKIND: POLICY\nHEAD: {H}\n\n## Why\nThe approver asks again.\n\n"
+        "## For the human\nShip the head as it is, again?\n")
+    esc.tags["GOO-1"] = [ESCALATED, "Feature"]
+    esc.failing.add("remove_label")
+    capsys.readouterr()
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 4
+    assert "only the label is left" in capsys.readouterr().err
+    assert len(esc.posted) == 2 and F.STORE.docs["j"]["phase"] == "approve"
+    esc.failing.clear()
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 0
+    assert ESCALATED not in esc.tags["GOO-1"] and len(F.STORE.docs["j"]["reopens"]) == 2
+    second = (jobs / "j" / "answers-2.md").read_text()
+    assert second.count("Owner: approve head") == 1 and "again?" in second
+
+
+def test_another_note_after_a_stopped_resolve_is_posted(esc, jobs, monkeypatch, capsys):
+    """L1 (review of #99): F resolve stopped after its comment; the owner
+    runs it again with another --note. That note is the answer, so it is
+    posted too."""
+    prompts(monkeypatch)
+    real_answers = F.cmd_answers
+
+    def down(job, posted=None, keep_label=False):
+        monkeypatch.setattr(F, "cmd_answers", real_answers)
+        F.die("Linear unreachable: test offline", 4)
+
+    monkeypatch.setattr(F, "cmd_answers", down)
+    first, second = jobs / "first.md", jobs / "second.md"
+    first.write_text("Ship it; the rename can wait.\n")
+    second.write_text("Ship it; file the rename as its own issue.\n")
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE, "--note", str(first)]) == 4
+    assert len(esc.posted) == 1
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE, "--note", str(second)]) == 0
+    assert len(esc.posted) == 2 and "its own issue" in esc.posted[1]
+    assert "its own issue" in (jobs / "j" / "answers-1.md").read_text()
+    assert F.STORE.docs["j"]["resolve"]["note_sha"] == F.hashlib.sha256(
+        second.read_text().strip().encode()).hexdigest()
+
+
 REFUSALS = {"pr moved": "someone pushed", "lens changes": "waive it too (--waive security)",
             "no pr_review waiver": "add --waive pr_review",
             "sensitive": "needs your decision in writing", "spec stage": "before anything was built",

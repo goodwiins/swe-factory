@@ -1203,7 +1203,13 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
             and d.get("pr_review") != f"waived:{h}"):
         die(f"a Claude Code review asked for changes on {h[:9]}: add --waive pr_review, or answer "
             "the escalation for a rework. Nothing changed", 1)
-    key = hashlib.sha256(f"resolve {job} {h} {','.join(sorted(waive))}".encode()).hexdigest()
+    # L1 (review of #99): the answer and the record belong to this
+    # escalation and this note: a later escalation of the same head, or
+    # another note, is a new answer, posted and recorded again.
+    note_sha = hashlib.sha256(note_text.encode()).hexdigest() if note_text else ""
+    esc_at = d.get("escalated_at") or ""
+    key = hashlib.sha256(f"resolve {job} {h} {','.join(sorted(waive))} {esc_at} {note_sha}"
+                         .encode()).hexdigest()
     marker = chat_marker(key)
     body = (f"Owner: approve head {h[:9]} as it is. I waive {', '.join(waive)} on this head "
             "(F resolve)." + (f"\n\n{note_text}" if note_text else "")
@@ -1211,7 +1217,7 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
     is_owner(d, f"waive {', '.join(waive)} on head {h}",
              f"then: the Owner: answer on {d['linear']}, F answers, F reopen {job} --to approve, "
              f"and {ESCALATED_LABEL} off",
-             *([f"note sha256 {hashlib.sha256(note_text.encode()).hexdigest()}"] if note_text else []))
+             *([f"note sha256 {note_sha}"] if note_text else []))
     import contextlib
     import io
     steps: dict = {}
@@ -1229,9 +1235,10 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
                 kept[lens], changed = {"head": h, "round": rnd, "at": stamp(), "by": "owner"}, True
         if lenses_w:
             d["waived"] = kept
-        if rec.get("head") != h or rec.get("waive") != waive:
-            d["resolve"] = {"head": h, "waive": waive, "at": stamp(),
-                            "reopen_k": len(d.get("reopens") or []) + 1}
+        if ((rec.get("head"), rec.get("waive"), rec.get("escalated_at"), rec.get("note_sha"))
+                != (h, waive, esc_at, note_sha)):
+            d["resolve"] = {"head": h, "waive": waive, "escalated_at": esc_at, "note_sha": note_sha,
+                            "at": stamp(), "reopen_k": len(d.get("reopens") or []) + 1}
             changed = True
         if changed:
             save(d)
