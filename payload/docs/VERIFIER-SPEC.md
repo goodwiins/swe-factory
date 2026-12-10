@@ -1441,7 +1441,11 @@ folder), never the agent's folder `VERIFY_DIR/<token>/`; and a new one
 with a new token for `verify-confirm`, which removes it at the end. Its
 path stays under 90 characters: a unix socket bound under `TMPDIR` fails
 at about 104 bytes (M24). The private run folder's path is 13 characters
-longer than the agent's folder's (73 on this Mac). The helper passes only:
+longer than the agent's folder's: 73 on this Mac, with `TMPDIR` at 78,
+which leaves 26 of the 104 bytes for a socket's name. It stays under 90
+only while `HOME` has at most 42 characters. No check refuses a longer
+one: a unix socket a run binds under `TMPDIR` can then fail (known limit,
+GOO-910 review). The helper passes only:
 
 - `PATH=VERIFY_PATH`, a constant:
   `/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`.
