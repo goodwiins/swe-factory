@@ -311,7 +311,8 @@ Commands:
                                   green, 1 otherwise; `next` says what to do
   pr-review <job>                 record the review loop's Claude Code review of
                                   the job's PR (gate for evidence; exit 1 on a
-                                  head the owner waived)
+                                  head the owner waived; a PASS counts only from
+                                  the factory-pr-reviewer agent's file, GOO-906)
   external <job> <file> [--source NAME]
                                   keep an outside review (independent agent,
                                   /code-review, Codex rescue) in the job folder's
