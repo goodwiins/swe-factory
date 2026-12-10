@@ -197,7 +197,22 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   `related_tests` and `lint` say. NOUS repo (profile `nous`): vitest related
   for changed frontend files, the mapped pytest files in the job venv, the
   tests that import a deleted backend module or a deleted frontend/src or
-  frontend/app source, and tests/unit/scripts when scripts/ changed; and the
+  frontend/app source, tests/unit/scripts when scripts/ changed, and
+  `scripts/docs/check_doc_snippets.py --strict` on the changed README.md and
+  docs/guides, docs/api and docs/engineering Markdown files (the profile's
+  `related_tests.doc_snippets`; a base without the script gives
+  `RELATED: SKIPPED doc-snippets: <script> is not on the job's base`, a pass,
+  and a change that deletes or moves it is RED;
+  failures only in blocks the change did not touch, in docs that were already
+  there, are not the job's: `doc-snippets: failed only in blocks this change
+  did not touch: <path>:<line>, ...`, a pass (a block counts as untouched
+  only when it is, fence to fence, also a block of the base doc: a fence the
+  change adds, deletes or rewrites around or above an old block makes its
+  failures the job's); a renamed doc counts as new (the diff runs with
+  `--no-renames`), so renaming a doc that already fails is RED, as is an old
+  failure in a doc whose path holds `; `; a docs-only change whose check
+  passed reads `RELATED: SKIPPED no changed file maps to a test;
+  doc-snippets passed on <n> file(s)`); and the
   lint backstop (the CI changed-file gate's pinned ruff/black/isort over every
   changed .py file, tests included, mypy over every added .py file, bandit
   over changed backend/src files against the repo's baseline, and eslint over

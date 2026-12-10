@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -123,6 +124,12 @@ def read_profile(name: str) -> dict:
         if not isinstance(rt.get("unit_lane"), str) or rt["unit_lane"] not in names:
             raise ProfileError(f"repo profile {name!r}: a lanes `related_tests` needs "
                                "`unit_lane`, the name of one of its lanes")
+    # GOO-841: the doc-snippet check factory-related-tests runs on a job's
+    # changed docs (the gate checks the key again itself).
+    if rt.get("doc_snippets") is not None and not doc_snippets_ok(rt["doc_snippets"]):
+        raise ProfileError(f"repo profile {name!r}: bad `related_tests.doc_snippets` (`script`: a path "
+                           "in the repo; `argv`: the command, a list of strings that holds `script`; "
+                           "`paths`: repo path prefixes; `timeout`: seconds, more than 0)")
     lin = prof.get("linear")
     if not (isinstance(lin, dict) and isinstance(lin.get("team"), str)
             and PROFILE_TEAM.fullmatch(lin["team"]) and isinstance(lin.get("project"), str)
@@ -158,6 +165,33 @@ def read_profile(name: str) -> dict:
         raise ProfileError(f"repo profile {name!r}: bad `features`")
     prof["autonomous"] = prof.get("autonomous", True)
     return prof
+
+
+def repo_relative(path) -> bool:
+    """A path inside the repo: a non-empty relative string with no `..`
+    part (and no NUL or backslash)."""
+    return (isinstance(path, str) and bool(path) and not path.startswith(("/", "~"))
+            and ".." not in path.split("/") and "\0" not in path and "\\" not in path)
+
+
+# factory-related-tests' DOC_SCRIPT_RE: its doc_snippets_of refuses what
+# doc_snippets_ok refuses, so a profile the helper loads never fails the gate
+DOC_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+
+
+def doc_snippets_ok(ds) -> bool:
+    """GOO-841: `related_tests.doc_snippets` is {"script": a path in the
+    repo of DOC_SCRIPT_RE's characters, "argv": a non-empty list of strings
+    that holds it, "paths": a non-empty list of repo path prefixes,
+    "timeout": seconds, a finite number more than 0 (optional)}."""
+    if not isinstance(ds, dict):
+        return False
+    script, argv, paths, timeout = ds.get("script"), ds.get("argv"), ds.get("paths"), ds.get("timeout", 600)
+    return (isinstance(script, str) and bool(DOC_SCRIPT_RE.fullmatch(script)) and repo_relative(script)
+            and isinstance(argv, list) and bool(argv) and all(isinstance(a, str) for a in argv) and script in argv
+            and isinstance(paths, list) and bool(paths) and all(repo_relative(p) for p in paths)
+            and isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+            and math.isfinite(timeout) and timeout > 0)
 
 
 def builtin_profile() -> dict:

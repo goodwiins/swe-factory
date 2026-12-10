@@ -34,7 +34,22 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   `public`, `related_tests`, `lint`, `build_prompt`, `autonomous` (true when
   absent; `false`: manual-only, autonomous mode never picks, starts or resumes
   its jobs) and `sync_host` (the Mac, as `F host` names it, whose review loop
-  syncs the repo's Linear issues). The default is `nous`
+  syncs the repo's Linear issues). `related_tests.doc_snippets` (only `nous`
+  sets it) names a doc-snippet syntax check: `script` (its path in the repo,
+  of letters, digits, `.`, `_`, `-` and `/`),
+  `argv` (the command, `script` included), `paths` (path prefixes) and
+  `timeout`. When a job changes a Markdown file under one of `paths`,
+  factory-related-tests runs `argv` plus exactly those files in the worktree
+  root; a failure fails the gate as a red test does. A `script` that neither
+  the checkout nor the job's base has (a base older than the check) is a
+  SKIPPED line that passes; one the base has but the checkout lacks (the
+  change deleted or moved it) is RED. Two more line 1 reasons pass every
+  gate: `doc-snippets: failed only in blocks this change did not touch:
+  <path>:<line>, ...` (old failures, see job.md) and, on a docs-only change,
+  `doc-snippets passed on <n> file(s)`. NOUS's `argv` runs `python3`, the first
+  one on the builder sandbox's PATH: Homebrew's newest on a Mac with
+  Homebrew, else `/usr/local/bin`'s, else the system's 3.9 (NOUS CI uses
+  3.11). The default is `nous`
   (`~/development/RAG_system`, base `develop`, Linear team `Goodwiinz`, project
   `NOUS`); `swe-factory` is `goodwiins/swe-factory`, base `main`, Linear project
   `SWE Factory`, manual-only. A job names its profile in `repo` (absent on an old job:
