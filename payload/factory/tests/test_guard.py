@@ -4694,11 +4694,20 @@ def test_goo905_sed_option_prefix_and_bsd_in_place_denied(order_git_origin, hook
     "git push origin HEAD:refs/heads/fix/z",
     f"printf {HELPER} > ../plain/hooks/pre-receive && git push ../plain HEAD:refs/heads/fix/z",
     f"printf {HELPER} > ../plain/hooks/pre-receive && git push plain HEAD:refs/heads/fix/z",
+    f"cd sub && printf {HELPER} > ../../plain/hooks/pre-receive && "
+    "git push plain HEAD:refs/heads/fix/z",
+    "cp /tmp/x/* ../plain/hooks/ && git push plain HEAD:refs/heads/fix/z",
+    "o=../origin.git; cp -R /tmp/h $o/hooks && git push origin HEAD:refs/heads/fix/z",
+    "o=../origin.git; cp /tmp/x $o/hooks/$n && git push origin HEAD:refs/heads/fix/z",
+    f"o=../origin.git; printf {HELPER} > $o/hooks/update && "
+    "git push \"$REMOTE\" HEAD:refs/heads/fix/z",
 ])
 def test_goo905_hook_of_a_local_repository_the_call_pushes_to_denied(order_git_origin, cmd):
     """GOO-905 item 2: a bare repository's hook written through `//` or `/./`,
-    through a variable (`$o/hooks/update`), or in a repository named without
-    .git (../plain) is a hook git runs when the call pushes there."""
+    through a variable (`$o/hooks/update`, `$o/hooks/$n`, the folder), or in
+    a repository named without .git (../plain, its remote's URL read from
+    the work tree's top as git does) is a hook git runs when the call pushes
+    there, or may push there (`$REMOTE`)."""
     repo, run, _ = order_git_origin
     run("clone", "-q", "--bare", ".", "../plain")
     run("remote", "add", "plain", "../plain")
@@ -4720,6 +4729,58 @@ def test_goo905_variable_path_with_a_network_remote_allowed(order_git_origin, cm
     repo, run, _ = order_git_origin
     run("remote", "set-url", "origin", "https://github.com/o/r.git")
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "npm run build && cp -r dist/* \"$OUT/\" && "
+    "git push \"https://x:${GH_TOKEN}@github.com/o/r.git\" HEAD:gh-pages",
+    "npm run build && cp -r dist/* \"$OUT/\" && git push \"$REMOTE\" HEAD:refs/heads/fix/z",
+    "make > \"$LOG_DIR/$TARGET.log\" 2>&1 && git push \"$REMOTE\" HEAD:refs/heads/fix/z",
+    "rsync -a dist/ \"$OUT/\" && git push origin fix/z",
+    "mkdir -p \"$OUT\" && cp -r dist/. \"$OUT/\" && git push origin fix/z",
+    "cp -r build/* \"$DEST\" && git push origin fix/z",
+    "pnpm -r build && cp -r packages/*/dist/* public/ && git push",
+    "npm test 2>&1 | tee \"$LOG_DIR/test-$RUN_ID.log\" && git push origin fix/z",
+    "make > \"$LOG_DIR/$TARGET.log\" 2>&1 && git push origin fix/z",
+    "d=src; printf 'export const x = 1' > $d/hooks/useX.ts && git add src && "
+    "git commit -qm x && git push origin fix/z",
+    "cp tmpl.ts src/hooks/$n.ts && git add src && git commit -qm x && git push",
+    "o=../origin.git; cp /tmp/x $o/hooks/useX.ts && git push origin HEAD:refs/heads/fix/z",
+    f"o=../origin.git; printf {HELPER} > $o/hooks/update && "
+    "git push \"git@github.com:$R\" HEAD:refs/heads/fix/z",
+])
+def test_goo905_variable_path_with_a_local_remote_allowed(order_git_origin, cmd):
+    """GOO-905 item 2: pushing to a local repository (origin is ../origin.git)
+    or a remote the guard cannot read, a word through a variable or glob is
+    no hook unless it may be one: a hook's name, or a hooks folder or an
+    unreadable name in one, after the part the guard cannot read. A URL
+    with a readable scheme:// or user@host: is a network one."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo905_pushed_repository_hooks_path_with_a_newline_denied(order_git_origin):
+    """GOO-905 item 2 and 4: the local repository the call pushes to has a
+    core.hooksPath with a newline in it, a hooks folder the guard cannot
+    read, so a file with a hook's name may be its hook; the deny names the
+    word it matched."""
+    repo, run, _ = order_git_origin
+    run("-C", "../origin.git", "config", "core.hooksPath", "hk\nx")
+    cmd = f"printf {HELPER} > update && git push origin HEAD:refs/heads/fix/z"
+    why = G.verdict(cmd, str(repo))
+    assert "writes update and runs it" in (why or ""), (cmd, why)
+    run("-C", "../origin.git", "config", "--unset", "core.hooksPath")
+    assert G.verdict(cmd, str(repo)) is None
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo905_deny_names_the_written_word(order_git_origin):
+    """GOO-905 review: the deny names the word that matched, not its name."""
+    repo, _, _ = order_git_origin
+    why = G.verdict("cp /tmp/update ../origin.git/hooks/ && git push origin fix/z", str(repo))
+    assert "writes ../origin.git/hooks/ and runs it" in (why or ""), why
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
