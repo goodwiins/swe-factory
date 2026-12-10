@@ -2285,12 +2285,21 @@ def read_draft(folder: Path) -> dict:
             "text": text}
 
 
-def observes_line(text: str | None) -> str:
+def observes_line(text: str | None, where: str = "the draft") -> str:
     """GOO-910 (4): the review's `OBSERVES:` value, the draft's or
-    repro.json's, cleaned as agent_text cleans other draft text, cut to
-    VERIFY_DIFF_LINE_MAX and on one line. Before, the draft's was copied
-    raw, cut first."""
-    return " ".join(agent_text(text or "-", VERIFY_DIFF_LINE_MAX).split()) or "-"
+    repro.json's (`where` names it in the cut notice), cleaned as
+    agent_text cleans other draft text, on one line and, notice included,
+    at most VERIFY_DIFF_LINE_MAX characters. Before, the draft's was copied
+    raw and repro.json's was cut to 300 before any scrub; the
+    `no-committed-test` finding quoted repro.json's raw, newlines too."""
+    limit = VERIFY_DIFF_LINE_MAX
+    while True:
+        # Each turn cuts at most the notice's excess sooner: two turns, or
+        # three when the count gains a digit.
+        line = " ".join(agent_text(text or "-", limit, where).split()) or "-"
+        if len(line) <= VERIFY_DIFF_LINE_MAX or limit <= 1:
+            return line
+        limit = max(1, limit - (len(line) - VERIFY_DIFF_LINE_MAX))
 
 
 # Spec 1.4 (R3-1): the draft's `## Findings` and `## Notes` reach the review
@@ -2320,6 +2329,8 @@ SESSION_TEXT = re.compile(r"(?:https?://)?claude\.ai/code/session[^\s)>\]\"'`]*|
 # spaces after them.
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+# Spec 1.4.1's fence line, for its per-section flag read (_section_reading).
+FENCE_LINE = re.compile(r"^ {0,3}(```|~~~)")
 PLACEHOLDER = re.compile(r"<[^<>]*>")
 # Spec 1.4.1 (review minors): a `## ` line of a draft opens a section, as
 # `section()` reads it; same-named sections are read together. GOO-824: not
@@ -2330,7 +2341,7 @@ VERIFY_EXTRA_MAX = 5            # other draft sections the notes copy (each cut 
 VERIFY_TITLE_MAX = 80           # characters of an other section's title in the notes
 
 
-def agent_text(text: str, limit: int) -> str:
+def agent_text(text: str, limit: int, where: str = "the draft") -> str:
     """Agent prose the helper copies into a review file (spec 1.4, R3-1),
     cleaned the way the helper cleans every other agent text it keeps:
     colour codes, C0 and C1 control characters and bidi controls go, the
@@ -2340,8 +2351,8 @@ def agent_text(text: str, limit: int) -> str:
     `<priv>` and the owner's home `<HOME>` (scrub_log's forms; any other
     macOS or Linux home too), the owner's account name `<owner>`, a session
     link or id `<session>` and an email address that `scan` would refuse
-    `<email>`, and the text is cut to `limit` characters with a notice. The
-    cut never splits one of these marks."""
+    `<email>`, and the text is cut to `limit` characters with a notice
+    (naming `where` the rest is). The cut never splits one of these marks."""
     text = CONTROL_CHARS.sub("", ANSI.sub("", text.replace("\r\n", "\n").replace("\r", "\n")))
     for root, mark in ((VENVS, "<venv>"), (VERIFY_PRIV, "<priv>")):
         for form in sorted(_path_forms(root), key=len, reverse=True):
@@ -2361,61 +2372,93 @@ def agent_text(text: str, limit: int) -> str:
         for m in AGENT_TEXT_MARKS.finditer(text, max(0, limit - 16), limit + 16):
             if m.start() < cut < m.end():
                 cut = m.start()
-        text = text[:cut].rstrip() + f"\n[cut: {len(text) - cut} more characters in the draft]"
+        text = text[:cut].rstrip() + f"\n[cut: {len(text) - cut} more characters in {where}]"
     return text
+
+
+def _fence_opening(line: str) -> tuple[str, int] | None:
+    """A CommonMark opening line's (character, length), else None."""
+    m = FENCE_OPEN.match(line)
+    if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return m.group(1)[0], len(m.group(1))
+    return None
+
+
+def _fence_closes(line: str, fence: tuple[str, int]) -> bool:
+    m = FENCE_CLOSE.match(line)
+    return bool(m) and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]
 
 
 def fenced_lines(lines: list[str], heading: re.Pattern | None = None) -> list[bool]:
     """GOO-824: for each line, whether it is in a code fence, the fence's
-    own opening and closing lines included (FENCE_OPEN, FENCE_CLOSE). With
-    `heading`, a fence that never closes ends at the next line `heading`
-    matches, not at the end of the text: that line is then outside it."""
-    longest = {"`": [0] * (len(lines) + 1), "~": [0] * (len(lines) + 1)}
+    own opening and closing lines included (FENCE_OPEN, FENCE_CLOSE).
+
+    With `heading` (a draft's `## ` line), a fence hides no `## ` line
+    that spec 1.4.1 (every `## ` line a section) showed, except one in a
+    plain code block:
+    - a line `heading` matches inside a fence stays inside it only when the
+      next line that starts like a fence (FENCE_OPEN, any character, any
+      info string) is that fence's closing line: a plain code block that
+      holds the `## ` line. Otherwise the fence ends at that line, which is
+      then outside it, as for a fence that never closes. A later code
+      block's closing line never closes a fence left open before it.
+    - a draft wrapped whole in one fence (its first non-blank line opens
+      the fence, and that fence first closes on its last non-blank line),
+      as the agent file shows the template, is read inside the fence: the
+      two fence lines are fenced, the lines between them read as a draft."""
+    n = len(lines)
+    nxt = [n] * (n + 1)        # nxt[i]: the first line at i or after it that starts like a fence
+    wrap: tuple[int, int] | None = None
     if heading is not None:
-        # longest[c][i]: the longest closing line of character c at line i or after it.
-        for i in range(len(lines) - 1, -1, -1):
-            m = FENCE_CLOSE.match(lines[i])
-            for c, col in longest.items():
-                col[i] = max(col[i + 1], len(m.group(1)) if m and m.group(1)[0] == c else 0)
+        for i in range(n - 1, -1, -1):
+            nxt[i] = i if FENCE_OPEN.match(lines[i]) else nxt[i + 1]
+        filled = [i for i, x in enumerate(lines) if x.strip()]
+        first = _fence_opening(lines[filled[0]]) if filled else None
+        if first:
+            end = next((j for j in range(filled[0] + 1, n) if _fence_closes(lines[j], first)), None)
+            if end == filled[-1]:
+                wrap = (filled[0], end)
     out: list[bool] = []
     fence: tuple[str, int] | None = None
     for i, line in enumerate(lines):
-        if fence and heading is not None and heading.match(line) and longest[fence[0]][i] < fence[1]:
+        if wrap and i in wrap:
+            out.append(True)
+            continue
+        if fence and heading is not None and heading.match(line) and not (
+                nxt[i + 1] < n and _fence_closes(lines[nxt[i + 1]], fence)):
             fence = None
         if fence:
             out.append(True)
-            m = FENCE_CLOSE.match(line)
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
+            if _fence_closes(line, fence):
                 fence = None
             continue
-        m = FENCE_OPEN.match(line)
-        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence = (m.group(1)[0], len(m.group(1)))
+        fence = _fence_opening(line)
         out.append(fence is not None)
     return out
 
 
-def draft_parts(text: str) -> list[tuple[str | None, list[tuple[str, bool]]]]:
+def draft_parts(text: str) -> list[tuple[str | None, list[tuple[str, bool, int]]]]:
     """The draft in one pass (GOO-824): split at each `## ` line outside a
-    code fence, each line with whether it is fenced. The first part, titled
-    None, holds the lines before the first section. Before GOO-824 every
-    `## ` line split, a fenced one too, and each section read its fences
-    on its own: a DIFF-FINDING line after a fenced `## ` line and the
-    fence's closing line read as fenced, gave no flag and still reached
-    the notes. A fence that never closes ends at the next `## ` line, as
-    every fence did before: CommonMark would run it to the end of the
-    draft, and the later sections would give no flag."""
+    code fence, each line with whether it is fenced and where it starts in
+    the text. The first part, titled None, holds the lines before the first
+    section. Before GOO-824 every `## ` line split, a fenced one too, and
+    each section read its fences on its own: a DIFF-FINDING line after a
+    fenced `## ` line and the fence's closing line read as fenced, gave no
+    flag and still reached the notes. fenced_lines keeps every section that
+    reading showed, except a `## ` line in a plain code block."""
     # Split at \n only, as section() and markdown do: splitlines() would also
     # break at \x0c or U+2028 and let such a character hide a `## ` line
     # from the flag read (1.4.1 review minor).
     lines = text.split("\n")
-    parts: list[tuple[str | None, list[tuple[str, bool]]]] = [(None, [])]
+    parts: list[tuple[str | None, list[tuple[str, bool, int]]]] = [(None, [])]
+    pos = 0
     for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
         m = None if fenced else DRAFT_HEADING.match(line)
         if m:
             parts.append((m.group(1).strip(), []))
         else:
-            parts[-1][1].append((line, fenced))
+            parts[-1][1].append((line, fenced, pos))
+        pos += len(line) + 1
     return parts
 
 
@@ -2425,8 +2468,8 @@ def draft_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
     a title as written (`## Findings (diff)` is not `Findings`). Every
     `## ` line outside a code fence opens a section (draft_parts)."""
     parts = draft_parts(text)
-    return ("\n".join(x for x, _ in parts[0][1]).strip(),
-            [(t or "", "\n".join(x for x, _ in b).strip()) for t, b in parts[1:]])
+    return ("\n".join(x[0] for x in parts[0][1]).strip(),
+            [(t or "", "\n".join(x[0] for x in b).strip()) for t, b in parts[1:]])
 
 
 def _empty_note(text: str) -> bool:
@@ -2466,28 +2509,72 @@ def draft_diff_findings(draft: dict) -> list[str]:
     one) and from the lines before the first section, so a line under
     `## Findings (diff)` still flags. A line without both parts is not the
     form, nor a line inside a code fence (an example), nor the template
-    line copied with its two `<...>` placeholders. GOO-824: the fences are
-    read once for the whole draft, with its sections (draft_parts)."""
-    out = []
-    for title, lines in draft_parts(draft.get("text") or ""):
+    line copied with its two `<...>` placeholders.
+
+    GOO-824: a line flags when it is outside a fence in either of two
+    readings: the whole draft's (draft_parts: the fences read once, a
+    `## ` line in a plain code block opens no section) or spec 1.4.1's
+    (_section_reading: every `## ` line opens a section, each section reads
+    its own fences). The first catches a finding after a fenced `## `
+    line; the second keeps every flag 1.4.1 gave. Listed in draft order."""
+    text = draft.get("text") or ""
+    found: dict[int, str] = {}
+    whole: list[tuple[int, str]] = []
+    for title, lines in draft_parts(text):
         if title == "Reproduction":
             continue
-        for whole, fenced in lines:
+        for line, fenced, pos in lines:
             if fenced:
                 continue
-            # A \x0c or U+2028 in the line starts a line here, as before:
-            # the flag read only gains lines by it.
-            for line in whole.splitlines():
-                m = VERIFY_DIFF_LINE.match(line)
-                if not m:
-                    continue
-                req, sep, what = m.group(1).partition(": ")
-                if not sep or not req.strip() or not what.strip():
-                    continue
-                if PLACEHOLDER.fullmatch(req.strip()) and PLACEHOLDER.match(what.strip()):
-                    continue
-                out.append(agent_text(f"{req.strip()}: {what.strip()}", VERIFY_DIFF_LINE_MAX).replace("\n", " "))
+            # The whole draft's fences are read at \n only, as markdown reads
+            # them: "```\x0cDIFF-FINDING: ..." is no closing line there and
+            # leaves the fence open. A \x0c or U+2028 still starts a line in
+            # the lines read here, and _section_reading reads fences at them
+            # as 1.4.1 did, so such a line flags as before.
+            for part in line.splitlines(True):
+                whole.append((pos, part.splitlines()[0]))
+                pos += len(part)
+    for pos, line in whole + list(_section_reading(text)):
+        m = VERIFY_DIFF_LINE.match(line)
+        if not m or pos in found:
+            continue
+        req, sep, what = m.group(1).partition(": ")
+        if not sep or not req.strip() or not what.strip():
+            continue
+        if PLACEHOLDER.fullmatch(req.strip()) and PLACEHOLDER.match(what.strip()):
+            continue
+        found[pos] = f"{req.strip()}: {what.strip()}"
+    out = [agent_text(found[p], VERIFY_DIFF_LINE_MAX).replace("\n", " ") for p in sorted(found)]
     return list(dict.fromkeys(out))[:VERIFY_DIFF_MAX]
+
+
+def _section_reading(text: str):
+    """Spec 1.4.1's flag read, which GOO-824's whole-draft read adds to:
+    the draft split at every `## ` line (a fenced one too), each section
+    but `## Reproduction` stripped and its fences read on their own
+    (FENCE_LINE), its lines split by splitlines(). Yields (where the line
+    starts in the text, the line) for each line outside a fence."""
+    spans, title, start, pos = [], None, 0, 0
+    for line in text.split("\n"):
+        m = DRAFT_HEADING.match(line)
+        if m:
+            spans.append((title, start, max(start, pos - 1)))
+            title, start = m.group(1).strip(), pos + len(line) + 1
+        pos += len(line) + 1
+    spans.append((title, start, len(text)))
+    for title, a, b in spans:
+        if title == "Reproduction":
+            continue
+        body = text[a:b]
+        pos = a + len(body) - len(body.lstrip())
+        fence = None
+        for part in body.strip().splitlines(True):
+            line, at, pos = part.splitlines()[0], pos, pos + len(part)
+            f = FENCE_LINE.match(line)
+            if f:
+                fence = None if fence == f.group(1) else (fence or f.group(1))
+            elif not fence:
+                yield at, line
 
 
 def verify_flags(v: dict, draft: dict) -> list[str]:
@@ -2544,6 +2631,9 @@ def verifier_notes(draft: dict, v: dict) -> list[str]:
     return out + [""]
 
 
+# `{observes}` is repro.json's, through observes_line (GOO-910 (4)): cleaned
+# as agent_text cleans, cut after it and on one line, so it opens no line
+# of its own in the review's `## Findings`.
 NO_COMMITTED_TEST = ("The change has no committed regression test. Add one to the repo that "
                      "fails without the fix and passes with it. The verifier's reproduction is "
                      "`{where}{path}`; it asserts: `{observes}`.")
@@ -2663,7 +2753,7 @@ def verify_verdict(rec: dict) -> dict:
         path = (rec.get("targets") or ["repro"])[0]
         return {**out, "verdict": "CHANGES", "why": "no-committed-test", "row": 8, "flip": True,
                 "finding": NO_COMMITTED_TEST.format(where=verify_copy_where(rec["key"]), path=f"repro/{path}",
-                                                    observes=rec.get("observes") or "-")}
+                                                    observes=observes_line(rec.get("observes"), "repro.json"))}
     if VERIFY_COMMITTED_FLIP and pin.get("kind") == "bug" and not any(
             row.get("flip") for row in ((conf.get("committed") or {}).get("rows") or {}).values()):
         return {**out, "verdict": "CHANGES", "why": "no-committed-test", "row": 8, "flip": True,
@@ -2746,7 +2836,8 @@ def render_verify_review(rec: dict, v: dict, draft: dict, d: dict, mode_line: st
              f"MODE: {mode_line}", f"PROOF: {pin.get('proof') or 'none'}",
              f"REPRO-SHA: {rec.get('red_sha') or 'none'}", f"WHY: {v['why']}",
              f"CLAIMED: {draft.get('claim') or '-'}",
-             f"OBSERVES: {observes_line(draft.get('observes') or rec.get('observes'))}",
+             "OBSERVES: " + (observes_line(draft["observes"]) if draft.get("observes")
+                             else observes_line(rec.get("observes"), "repro.json")),
              *[f"FLAG: {f}" for f in verify_flags(v, draft)], "",
              "## Runs", *runs_table(rec), ""]
     if v.get("flips"):

@@ -831,17 +831,31 @@ so it never splits one of these marks; every line is quoted
 (`> `), so the copy opens no section, fence or header line of its own.
 Nothing in it changes `VERDICT`, `WHY` or the helper's `## Findings`.
 The header's `OBSERVES:` value (the draft's, else repro.json's) is cleaned
-the same way, cut to 300 characters after the cleaning and put on one
-line (GOO-910).
+the same way (`observes_line`), cut after the cleaning and put on one line,
+at most 300 characters with the notice, which names where the rest is (the
+draft or repro.json). The `no-committed-test` finding quotes repro.json's
+value the same way. Neither is cut before the cleaning, so no cut splits a
+secret (GOO-910).
 
 Since 1.4.1 every `## ` line of the draft opens a section, as the helper's
-`section()` reads it. Since GOO-824 a `## ` line inside a code fence does
-not: the helper reads the fences once for the whole draft (`draft_parts`,
-CommonMark's rules for a fence at the top level), and the flag read uses
-the same reading, so a `DIFF-FINDING:` line after a fenced `## ` line and
-the fence's closing line flags. A fence that never closes ends at the next
-`## ` line, as every fence did before, so it hides no later section from
-the flag read. Every section titled exactly `Findings` (or `Notes`,
+`section()` reads it. Since GOO-824 a `## ` line in a plain code block
+does not. The helper reads the fences once for the whole draft
+(`draft_parts`, `fenced_lines`: CommonMark's rules for a fence at the top
+level). A `## ` line inside a fence stays inside it only when the next
+line that starts like a fence (three or more backticks or tildes after at
+most three spaces, any info string) is that fence's closing line.
+Otherwise the fence ends at the `## ` line, as a fence that never closes
+does, and the line opens a section: a later code block's closing line never
+closes a fence left open before it. A draft wrapped whole in one fence (its
+first non-blank line opens the fence, and that fence first closes on its
+last non-blank line), as the agent file shows the template, is read inside
+the fence. So the sections are the ones 1.4.1 showed, except a `## ` line
+in a plain code block. A `DIFF-FINDING:` line flags when it is outside a fence
+in either of two readings: the whole draft's, or 1.4.1's, in which every
+`## ` line opens a section and each section reads its own fences, its lines
+split also at `\x0c` or U+2028 (`splitlines()`). The first flags a line
+after a fenced `## ` line and the fence's closing line; the second keeps
+every flag 1.4.1 gave. Every section titled exactly `Findings` (or `Notes`,
 or `Reproduction`) is read, joined in draft order (an empty or `None.` one
 adds nothing). Any other `## ` section (a title such as `## Findings
 (diff)`, a lower-case `## findings`, an untitled `## `) is copied into the
