@@ -1014,15 +1014,24 @@ def assert_linear_time(call, *what):
     there. A slow runner slows the speed unit as much as it slows the guard.
     Each cost is the least of up to LINEAR_ROUNDS measurements of CPU time:
     what a loaded machine adds, it adds to some of them, and a quadratic
-    scan is slow in all of them."""
+    scan is slow in all of them.
+
+    GOO-1036: the guard's own wall-clock cap on path lookups (LOOKUP_SECONDS,
+    3 s per call) is out of reach while this runs. A machine that stalled a
+    64 KB call past it turned an allowed call into a deny ("too large to
+    check each path in"). The cap has its own test (test_owner_chat.py)."""
     unit = small = large = float("inf")
-    for _ in range(LINEAR_ROUNDS):
-        unit = min(unit, cpu_seconds(speed_unit))
-        small = min(small, cpu_seconds(lambda: call(16384)))
-        large = min(large, cpu_seconds(lambda: call(65536)))
-        small = min(small, cpu_seconds(lambda: call(16384)))
-        if large < LINEAR_RATIO * small and large < SPEED_UNITS_64K * unit:
-            break
+    cap, G.LOOKUP_SECONDS = G.LOOKUP_SECONDS, float(HOLD)
+    try:
+        for _ in range(LINEAR_ROUNDS):
+            unit = min(unit, cpu_seconds(speed_unit))
+            small = min(small, cpu_seconds(lambda: call(16384)))
+            large = min(large, cpu_seconds(lambda: call(65536)))
+            small = min(small, cpu_seconds(lambda: call(16384)))
+            if large < LINEAR_RATIO * small and large < SPEED_UNITS_64K * unit:
+                break
+    finally:
+        G.LOOKUP_SECONDS = cap
     assert large < LINEAR_RATIO * small, (*what, small, large)
     assert large < SPEED_UNITS_64K * unit, (*what, unit, large)
 
@@ -1133,6 +1142,21 @@ LATE = 10.0
 HOLD = 60
 
 
+def record_alarm(path: Path) -> None:
+    """In the hook's child: write the seconds left on the alarm it runs
+    under to `path`, whole or not at all. The alarm can fire during the
+    write; a plain write_text then left an empty file (GOO-1036 review)."""
+    part = path.with_name(path.name + ".part")
+    part.write_text(repr(signal.getitimer(signal.ITIMER_REAL)[0]))
+    os.replace(part, path)
+
+
+def alarm_left(path: Path) -> float:
+    """What record_alarm wrote; 0 when the child did not get that far (a
+    busy machine started it past the deadline)."""
+    return float(path.read_text()) if path.exists() else 0.0
+
+
 @pytest.mark.timing
 @pytest.mark.parametrize("payload", [
     {"tool_input": {"command": "gh pr comment 2316 -b hi"}},
@@ -1140,15 +1164,19 @@ HOLD = 60
     {"tool_input": {"command": "ls"}},
     {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.txt"}},
 ])
-def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload):
+def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload, tmp_path):
     """A check that runs past the deadline ends in a deny with exit 0, well
     inside the hook's 10 s timeout, also when the check catches Exception
-    (the deadline is a BaseException). The alarm handler is put back."""
+    (the deadline is a BaseException). The alarm handler is put back.
+    GOO-1036 review: with LATE in the bound, an alarm set a few seconds late
+    passed; the check now reads, in the child, the alarm it runs under."""
     before = signal.getsignal(signal.SIGALRM)
     monkeypatch.setattr(G, "DEADLINE", 0.3)
     monkeypatch.setattr(G, "GRACE", LATE)
+    alarm = tmp_path / "alarm"
 
     def slow(*a, **k):
+        record_alarm(alarm)
         try:
             time.sleep(HOLD)
         except Exception:
@@ -1161,6 +1189,10 @@ def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload):
     assert time.monotonic() - start < G.DEADLINE + LATE
     d = json.loads(out)["hookSpecificOutput"]
     assert d["permissionDecision"] == "deny" and "within 0.3 s" in d["permissionDecisionReason"]
+    # the alarm the check ran under: at most DEADLINE (none, and no file,
+    # when a busy machine started the child past DEADLINE)
+    left = alarm_left(alarm)
+    assert left <= G.DEADLINE + 0.01, left
     assert signal.getsignal(signal.SIGALRM) == before
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
 
@@ -1183,6 +1215,60 @@ def hold_past_alarm(*a, **k):
     time.sleep(HOLD)
 
 
+def forks_seen(monkeypatch) -> list:
+    """The pids of the children the hook forks from now on (os.fork spied)."""
+    real_fork, kids = os.fork, []
+
+    def fork():
+        pid = real_fork()
+        if pid:
+            kids.append(pid)
+        return pid
+    monkeypatch.setattr(G.os, "fork", fork)
+    return kids
+
+
+def kills_seen(monkeypatch) -> list:
+    """The (pid, signal) of each kill the hook sends from now on (os.killpg
+    and os.kill spied; the signal is still sent). A child that answers late
+    exits by itself and the hook reaps it, so a dead child alone does not
+    show that the hook killed it."""
+    sent = []
+    for name in ("killpg", "kill"):
+        def spy(pid, sig, real=getattr(os, name)):
+            sent.append((pid, sig))
+            return real(pid, sig)
+        monkeypatch.setattr(G.os, name, spy)
+    return sent
+
+
+def assert_killed(pid: int) -> None:
+    """GOO-1036 review: the hook's child is dead, killed: reaped by the hook,
+    or dead by SIGKILL and left for us to reap within LATE. A hook that only
+    exits at the deadline leaves it running, holding the CPU."""
+    until = time.monotonic() + LATE
+    while True:
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return  # the hook reaped it
+        if done:
+            assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, status
+            return
+        assert time.monotonic() < until, f"the hook's child {pid} still runs"
+        time.sleep(0.01)
+
+
+def kill_children(kids: list) -> None:
+    """Leave no child of a test behind, whatever the test found."""
+    for pid in kids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+
+
 @pytest.mark.timing
 @pytest.mark.parametrize("hold", [hold_in_c, hold_past_alarm])
 @pytest.mark.parametrize("payload", [
@@ -1194,17 +1280,127 @@ def test_hook_deadline_holds_whatever_the_checks_do(g, monkeypatch, capsys, hold
     """PR #58 review, P0: the alarm runs only between Python steps, so a
     pattern working in C held the hook past its 10 s timeout (exit by
     timeout: the call ran). The checks run in a child; at DEADLINE + GRACE
-    the hook kills it and denies with exit 2."""
+    the hook kills it and denies with exit 2. GOO-1036 review: the bound
+    here is coarse; when the kill comes is checked on a fake clock
+    (test_hook_kills_the_child_at_deadline_plus_grace)."""
     monkeypatch.setattr(G, "DEADLINE", 0.2)
     monkeypatch.setattr(G, "GRACE", 0.3)
     monkeypatch.setattr(G, "verdict", hold)
     monkeypatch.setattr(G, "file_verdict", hold)
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(payload)))
-    start = time.monotonic()
-    assert G.main() == 2
-    assert time.monotonic() - start < G.DEADLINE + G.GRACE + LATE
-    out = capsys.readouterr()
-    assert out.out == "" and "could not check within 0.5 s" in out.err
+    kids, kills = forks_seen(monkeypatch), kills_seen(monkeypatch)
+    try:
+        start = time.monotonic()
+        assert G.main() == 2
+        assert time.monotonic() - start < G.DEADLINE + G.GRACE + LATE
+        out = capsys.readouterr()
+        assert out.out == "" and "could not check within 0.5 s" in out.err
+        assert len(kids) == 1
+        assert (kids[0], signal.SIGKILL) in kills, kills
+        assert_killed(kids[0])
+    finally:
+        kill_children(kids)
+
+
+class FakeClock:
+    """GOO-1036 review: a clock for the guard (put in as G.time) that moves
+    only when the guard sleeps or waits, by exactly that much. A test reads
+    when the guard acts in the guard's own seconds, whatever the load. What
+    the guard reads of time besides these two comes from the real module."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += max(seconds, 0.0)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+NO_PID = 2**31 - 1  # no process has it: a kill sent to it by mistake finds none
+
+
+def main_on_a_fake_clock(monkeypatch, stop_at=None):
+    """main() on a FakeClock, with a child that never answers. No process
+    runs: fork returns NO_PID, select advances the clock by its timeout and
+    finds nothing to read, and the kills are recorded, not sent. stop_at: a
+    SIGTERM reaches the hook that many seconds after START. Returns main()'s
+    code, the kills as (pid, signal, seconds after START), the select
+    timeouts, when the stop was sent, and the seconds main() took."""
+    import threading
+    clock = FakeClock()
+    monkeypatch.setattr(G, "time", clock)
+    monkeypatch.setattr(G, "DEADLINE", 7.0)  # the hook's own values: 8 s of its 10
+    monkeypatch.setattr(G, "GRACE", 1.0)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
+    kills, waits, sent = [], [], []
+    monkeypatch.setattr(G.os, "fork", lambda: NO_PID)
+    monkeypatch.setattr(G.os, "killpg", lambda pid, sig: kills.append((pid, sig, clock.now - G.START)))
+    monkeypatch.setattr(G.os, "kill", lambda pid, sig: kills.append((pid, sig, clock.now - G.START)))
+
+    def select(rlist, wlist, xlist, timeout=None):
+        waits.append(timeout)
+        if timeout is None:  # a real one would wait for the child for ever
+            raise AssertionError("the hook waits for its child with no timeout")
+        if stop_at is not None and not sent:
+            if clock.now - G.START >= stop_at:
+                sent.append(clock.now - G.START)
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+                return [], [], []  # the handler runs here or at the next call
+            timeout = min(timeout, stop_at - (clock.now - G.START))
+        clock.sleep(timeout)
+        return [], [], []
+    monkeypatch.setattr(G, "select", type("S", (), {"select": staticmethod(select)}))
+    missed = []
+
+    def early(signum, frame):  # stands for the default, which ends the hook
+        missed.append(signum)
+        raise AssertionError("SIGTERM reached the test, not the hook's handler")
+    before = signal.signal(signal.SIGTERM, early)
+    try:
+        start = clock.now
+        code = G.main()
+        took = clock.now - start
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert missed == [], "the hook had no handler for SIGTERM"
+    return code, kills, waits, sent, took
+
+
+@pytest.mark.timing
+def test_hook_kills_the_child_at_deadline_plus_grace(g, monkeypatch, capsys):
+    """GOO-1036 review: a hook that killed its hung child 3 s late (at 11 s,
+    past the hook's 10 s timeout, so the call runs) passed every wall-clock
+    deadline test with LATE in its bound. On a fake clock the parent waits
+    with a timeout every time and kills the child's group, then the child,
+    at DEADLINE + GRACE exactly, and denies with exit 2 at once."""
+    code, kills, waits, sent, took = main_on_a_fake_clock(monkeypatch)
+    assert code == 2
+    assert "could not check within 8 s" in capsys.readouterr().err
+    assert waits and None not in waits, waits
+    assert [(pid, sig) for pid, sig, _ in kills] == [(NO_PID, signal.SIGKILL)] * 2, kills
+    for _, _, at in kills:
+        assert at == pytest.approx(G.DEADLINE + G.GRACE, abs=1e-6), kills
+    assert took <= G.DEADLINE + G.GRACE + G.REAP_WAIT, took
+
+
+@pytest.mark.timing
+def test_hook_stopped_kills_the_child_at_once_on_a_fake_clock(g, monkeypatch, capsys):
+    """GOO-1036 review: a stop handler that waited 3 s before the kill
+    passed the wall-clock stop tests (LATE in their bound). On a fake clock
+    a SIGTERM 2 s into the wait kills the child's group, then the child, in
+    the same instant."""
+    code, kills, waits, sent, took = main_on_a_fake_clock(monkeypatch, stop_at=2.0)
+    assert code == 2
+    assert "could not check" in capsys.readouterr().err
+    assert sent == [pytest.approx(2.0)], sent
+    assert [(pid, sig) for pid, sig, _ in kills] == [(NO_PID, signal.SIGKILL)] * 2, kills
+    for _, _, at in kills:
+        assert at == pytest.approx(sent[0], abs=1e-6), kills
 
 
 def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):
@@ -1426,19 +1622,30 @@ def test_goo897_stop_signals_held_together_still_kill_the_child(g, monkeypatch, 
 
 
 @pytest.mark.timing
-def test_reap_is_bounded():
+def test_reap_is_bounded(monkeypatch):
     """GOO-893: a child that does not exit (as one stuck in uninterruptible
-    I/O after SIGKILL would) is given up after `until`, not waited for."""
+    I/O after SIGKILL would) is given up after `until`, not waited for.
+    GOO-1036 review: on a fake clock reap() gives up at `until`, within one
+    of its 0.01 s steps; the wall-clock bound after it is coarse."""
     pid = os.fork()
     if pid == 0:
         time.sleep(HOLD)
         os._exit(0)
     try:
+        clock = FakeClock()
+        monkeypatch.setattr(G, "time", clock)
+        start = clock.now
+        assert G.reap(pid, start + 0.2) is None
+        assert 0.2 <= clock.now - start <= 0.2 + 0.011, clock.now - start
+        monkeypatch.setattr(G, "time", time)
         start = time.monotonic()
         assert G.reap(pid, start + 0.2) is None
         assert time.monotonic() - start < 0.2 + LATE
     finally:
-        os.kill(pid, signal.SIGKILL)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:  # reap() took it already: the assertion above says so
+            pass
     assert G.reap(pid, time.monotonic() + HOLD) is not None
 
 
@@ -1474,7 +1681,7 @@ def test_slow_gate_and_slow_checks_share_one_deadline(g, monkeypatch, capsys, tm
     alarm = tmp_path / "alarm"
 
     def held(*a, **k):  # in the child, after the gate check
-        alarm.write_text(repr(signal.getitimer(signal.ITIMER_REAL)[0]))
+        record_alarm(alarm)
         time.sleep(HOLD)
     monkeypatch.setattr(G, "verdict", held)
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {
@@ -1487,7 +1694,7 @@ def test_slow_gate_and_slow_checks_share_one_deadline(g, monkeypatch, capsys, tm
         d["permissionDecisionReason"]
     # what the guard's checks had: 0.4 s or less (none, and no file, when a
     # busy machine ran the gate check past DEADLINE); a budget of their own is 1 s
-    left = float(alarm.read_text()) if alarm.exists() else 0.0
+    left = alarm_left(alarm)
     assert left <= G.DEADLINE - gate_takes + 0.01, left
     assert G.DEADLINE - 0.1 < took < G.DEADLINE + LATE, took  # the gate check, then the rest
 
@@ -1503,30 +1710,49 @@ def test_gate_and_checks_held_past_their_alarms_denied(g, monkeypatch, capsys, h
     slowed_gate(monkeypatch, lambda cmd: hold() or time.sleep(0.2))
     monkeypatch.setattr(G, "verdict", hold)
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
-    start = time.monotonic()
-    assert G.main(gated=True) == 2
-    assert time.monotonic() - start < G.DEADLINE + G.GRACE + LATE
-    out = capsys.readouterr()
-    assert out.out == "" and "could not check within 0.6 s" in out.err
+    kids, kills = forks_seen(monkeypatch), kills_seen(monkeypatch)
+    try:
+        start = time.monotonic()
+        assert G.main(gated=True) == 2
+        assert time.monotonic() - start < G.DEADLINE + G.GRACE + LATE
+        out = capsys.readouterr()
+        assert out.out == "" and "could not check within 0.6 s" in out.err
+        assert len(kids) == 1
+        assert (kids[0], signal.SIGKILL) in kills, kills
+        assert_killed(kids[0])
+    finally:
+        kill_children(kids)
 
 
 @pytest.mark.timing
-def test_gate_check_out_of_time_still_fails_closed(g, monkeypatch, capsys):
+def test_gate_check_out_of_time_still_fails_closed(g, monkeypatch, capsys, tmp_path):
     """A gate check that runs out of the shared deadline refuses a call that
     runs or names a gate, as under its own alarm, and the guard's checks do
-    not run; another call goes on to them and is denied there."""
+    not run; another call goes on to them and is denied there. GOO-1036
+    review: with LATE in the bound, a gate alarm set a few seconds late
+    passed; the gate check now reads, in the child, the alarm it runs under."""
     monkeypatch.setattr(G, "DEADLINE", 0.4)
     monkeypatch.setattr(G, "GRACE", LATE)
-    slowed_gate(monkeypatch, lambda cmd: time.sleep(HOLD))
+    alarm = tmp_path / "alarm"
+
+    def held(cmd):
+        record_alarm(alarm)
+        time.sleep(HOLD)
+    slowed_gate(monkeypatch, held)
     monkeypatch.setattr(G, "verdict", lambda *a, **k: time.sleep(HOLD))
     for cmd, says in (("~/.claude/factory/bin/factory push J1", "did not finish in time"),
                       ("git push origin fix/x", "could not check within 0.4 s")):
+        alarm.unlink(missing_ok=True)
         monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": cmd}})))
         start = time.monotonic()
         assert G.main(gated=True) == 0, cmd
         assert time.monotonic() - start < G.DEADLINE + LATE, cmd
         d = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
         assert d["permissionDecision"] == "deny" and says in d["permissionDecisionReason"], d
+        # the gate's alarm: at most the shared DEADLINE (none, and no file,
+        # when a busy machine started the child past it)
+        left = alarm_left(alarm)
+        assert left <= G.DEADLINE + 0.01, (cmd, left)
 
 
 def test_gate_and_checks_allow_a_plain_call(g, monkeypatch, capsys):
