@@ -1270,10 +1270,17 @@ def decided_title(d: dict, title: str) -> str:
 
 def cmd_pr_create(job: str, argv: list[str]) -> None:
     if argv == ["--confirm-absent"]:
-        if not is_owner() or session_id():
-            die("only the owner at their own terminal can clear an unresolved draft", 1)
+        refusal = "only the owner at their own terminal can clear an unresolved draft"
+        if session_id() or not owner_terminal():
+            die(refusal, 1)
+        # GOO-907: the prompt names the job as read here; the clearing saves
+        # that state, so a write since then exits 5.
+        d = load(job)
+        draft_clearable(d)   # the checks on the job alone come before the prompt
+        if not is_owner(d):
+            die(refusal, 1)
         with job_writer_lock(job):
-            confirm_draft_absent(load(job))
+            confirm_draft_absent(d)
         return
     title = flag(argv, "--title")
     if not title:
@@ -1350,12 +1357,18 @@ def draft_candidates(d: dict) -> list:
             and p.get("headRefName") == d["branch"]]
 
 
-def confirm_draft_absent(d: dict) -> None:
+def draft_clearable(d: dict) -> None:
+    """confirm_draft_absent's checks on the job alone, with no GitHub call."""
     intent = d.get("draft_intent")
     if not intent or d.get("home") != host() or d.get("pr") or d.get("phase") != "pushed":
         die("clearing a draft attempt requires an unresolved pushed job on its home Mac", 1)
     if not same_gh_repo(intent["repository"]) or intent["head_branch"] != d["branch"]:
         die("draft target changed; reconcile on the original repository and branch", 5)
+
+
+def confirm_draft_absent(d: dict) -> None:
+    draft_clearable(d)
+    intent = d["draft_intent"]
     if any(p.get("state") == "OPEN" or intent["marker"] in (p.get("body") or "").splitlines()
            for p in draft_candidates(d)):
         die("an open PR or a matching draft exists; reconcile it before clearing the attempt", 5)
@@ -1481,7 +1494,8 @@ def cmd_pr_comment(target: str, path: str) -> None:
     except (OSError, UnicodeError):
         refuse("COMMENT", ["comment must be readable UTF-8"])
     bad = scan(text, "comment") + secrets(text, "comment")
-    if not is_owner() and any(owner_prefixed(line) for line in text.splitlines()):
+    owner_lines = any(owner_prefixed(line) for line in text.splitlines())
+    if owner_lines and not owner_terminal():
         bad.append("only the owner writes a line that starts with `Owner:`: the loops read it "
                    "as their answer")
     if bad:
@@ -1496,6 +1510,11 @@ def cmd_pr_comment(target: str, path: str) -> None:
     if any(isinstance(c, dict) and marker in (c.get("body") or "") for c in info.get("comments") or []):
         print(f"COMMENTED PR #{pr}: already on PR #{pr}, not posted again")
         return
+    if owner_lines:
+        # GOO-907: the owner, at their terminal, once nothing else refuses
+        # the comment and it is not posted yet; it posts the text the prompt
+        # named. Refused: exit 1.
+        is_owner(d, f"comment sha256 {hashlib.sha256(text.encode()).hexdigest()}")
     body = text + ("" if text.endswith("\n") else "\n") + f"\n{marker}\n"
     res = gh_pr("pr", "comment", pr, "--repo", CTX.GH_REPO, "--body-file", "-", input=body)
     if res.returncode != 0:

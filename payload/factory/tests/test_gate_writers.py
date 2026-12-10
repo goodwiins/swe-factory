@@ -723,11 +723,19 @@ def test_a_waived_head_is_refused_before_the_writer_check(jobs, monkeypatch, cap
 
 
 def test_migrate_is_the_owner_s(jobs, monkeypatch, capsys):
-    """Item 7: F migrate uploads job.json files as they are (a writers_pin
-    among them), so only the owner runs it."""
+    """Item 7: F migrate uploads job.json files as they are (a writers_off
+    or writers_pin among them), so only the owner uploads. `--dry-run`
+    changes nothing, and asks no one (GOO-907)."""
+    (jobs / "old").mkdir()
+    (jobs / "old" / "job.json").write_text(json.dumps(
+        {"id": "old", "linear": "GOO-1", "phase": "build", "writers_off": True}))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
     capsys.readouterr()
-    assert call(F.cmd_migrate, ["--dry-run"]) == 1
-    assert "migrate is the owner's, from their own terminal" in capsys.readouterr().err
-    as_owner(monkeypatch)
     assert call(F.cmd_migrate, ["--dry-run"]) == 0
+    assert capsys.readouterr().out == "would migrate old -> GOO-1\n"
+    assert call(F.cmd_migrate, []) == 1
+    assert "migrate is the owner's, from their own terminal" in capsys.readouterr().err
+    assert "old" not in F.STORE.docs and not (jobs / "old" / "job.pre-linear.json").exists()
+    as_owner(monkeypatch)
+    assert call(F.cmd_migrate, []) == 0
+    assert F.STORE.docs["old"]["writers_off"] is True

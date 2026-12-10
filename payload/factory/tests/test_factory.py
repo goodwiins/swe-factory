@@ -2,6 +2,7 @@
 
 Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -222,9 +223,11 @@ class TTY:
 
 
 def as_owner(monkeypatch):
-    """The owner at their own terminal: no session id, a terminal on stdin."""
+    """The owner at their own terminal: no session id, a terminal on stdin,
+    and the OS authenticates them for each owner-only step (GOO-907)."""
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setattr(F.sys, "stdin", TTY())
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: True, raising=False)
 
 
 # ------------------------------------------------------------ privacy --
@@ -382,10 +385,11 @@ def test_external_keeps_an_outside_review_in_the_job_folder(jobs, tmp_path, caps
     assert "external" in F.JOB_COMMANDS and "external" not in F.RO_COMMANDS
 
 
-def test_human_at_terminal_is_never_refused(jobs, monkeypatch):
+def test_a_terminal_overrides_a_lease_only_after_authenticating(jobs, monkeypatch):
     d = make_job(jobs, "j", lease={"session": "A", "beat": int(time.time())})
     as_owner(monkeypatch)  # the owner at their terminal; without one see test_owner_*
-    assert call(F.take_lease, d) == 0
+    assert call(F.take_lease, d) == 3  # GOO-907: the terminal alone overrides no lease
+    assert call(F.take_lease, d, False, False, F.is_owner(d)) == 0  # the authenticated owner
 
 
 def test_parking_releases_the_lease(jobs, monkeypatch):
@@ -2513,6 +2517,482 @@ def test_owner_needs_no_claude_marks_and_no_claude_ancestor(jobs, monkeypatch):
     assert F.session_id().startswith("anon-mini-") and call(F.take_lease, d) == 3
 
 
+# GOO-907 (Codex Security finding acf_77c516f01d8f039179ce9adf1a1378f2).
+REAL_OWNER_AUTH = getattr(F, "_owner_authenticate", None)
+
+
+def gui_terminal(monkeypatch, answer: bool = False) -> list:
+    """What a session gets when it writes a script and opens it a little
+    later in a new Terminal window (`open -a Terminal x.command`, osascript
+    `do script`): Terminal's shell with launchd's environment (no agent
+    marks), a terminal on stdin, no Claude or Codex process among its
+    ancestors (the jobs fixture). `answer`: whether the OS authenticates the
+    person at that terminal. Returns the requests shown, one per prompt."""
+    monkeypatch.setattr(F.sys, "stdin", TTY())
+    asked = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: asked.append(request) or answer,
+                        raising=False)
+    return asked
+
+
+def owner_state(jobs) -> tuple:
+    """Everything an owner-only step could change: the Linear documents, the
+    job folders and this Mac's mode files."""
+    files = {str(f.relative_to(jobs)): f.read_bytes() for f in sorted(jobs.rglob("*"))
+             if f.is_file() and f.name != "job.json"}
+    modes = [Path(m).read_bytes() if Path(m).exists() else None
+             for m in (F.VERIFY_MODE_FILE, F.PAR_MODE_FILE, F.CI_STALE_MODE_FILE,
+                       F.FACTORY / "lease-store")]
+    return json.dumps(F.STORE.docs, sort_keys=True, default=str), files, modes
+
+
+def owner_step(name: str, jobs, monkeypatch, tmp_path):
+    """Set up one owner-only step; return the call that takes it."""
+    t = time.time()
+    live = {"session": "A", "host": "mini", "since": t, "beat": t, "expires": t + F.LEASE_STALE}
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    monkeypatch.setattr(F, "pr_head", lambda d: "a" * 40)
+    if name.startswith("mode on"):
+        Path(F.PAR_MODE_FILE).write_text("on 2 2026-01-01\n")
+    if name == "owner field":
+        make_job(jobs, "j")
+        return F.cmd_set, "j", ["kind=SENSITIVE"]
+    if name == "an owner field with its own value check":
+        make_job(jobs, "j")
+        return F.cmd_set, "j", ["verify_review=real"]
+    if name == "the writer check's stored decision":  # GOO-906
+        make_job(jobs, "j", writers_pin="on")
+        return F.cmd_set, "j", ["writers_pin=off"]
+    if name == "migrate":  # GOO-906: uploads a job.json as it is
+        (jobs / "old").mkdir()
+        (jobs / "old" / "job.json").write_text(json.dumps({"id": "old", "linear": "GOO-1",
+                                                           "phase": "build"}))
+        return F.cmd_migrate, []
+    if name == "waiver":
+        make_job(jobs, "j", phase="pr-open", pr=5)
+        return F.cmd_set, "j", ["pr_review=waived"]
+    if name == "override a review's CHANGES":
+        make_job(jobs, "j", phase="pr-open", pr=5, pr_review_changes={"head": "a" * 40})
+        return F.cmd_set, "j", ["pr_review_changes=null"]
+    if name == "owner's hold":
+        make_job(jobs, "j")
+        return F.cmd_set, "j", ["hold=wait for me"]
+    if name == "clear the owner's hold":
+        make_job(jobs, "j", hold="wait for me")
+        return F.cmd_set, "j", ["hold=null"]
+    if name == "another session's lease":
+        make_job(jobs, "j", lease=live)
+        return F.cmd_set, "j", ["round=2"]
+    if name == "abandon on another Mac":
+        make_job(jobs, "j", home="mbp")
+        return F.cmd_set, "j", ["phase=abandoned"]
+    if name == "move an escalation":
+        make_job(jobs, "j", phase="escalated")
+        return F.cmd_set, "j", ["phase=blocked"]
+    if name == "reopen a finished job":
+        make_job(jobs, "j", phase="merged")
+        return F.cmd_set, "j", ["phase=blocked"]
+    if name == "mode on: round outside the gated phases":
+        make_job(jobs, "j", phase="spec")
+        return F.cmd_set, "j", ["round=2"]
+    if name == "mode on: a waiting job":
+        make_job(jobs, "j", phase="blocked", waits_on=["k"])
+        return F.cmd_set, "j", ["phase=abandoned"]
+    if name == "mode on: claim gate":
+        make_job(jobs, "j", phase="build", round=0)
+        return F.cmd_set, "j", ["phase=review"]
+    if name == "mode on: reopen past the claim gate":
+        make_job(jobs, "j", phase="blocked")
+        return F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]
+    if name == "SENSITIVE reopen":
+        make_job(jobs, "j", phase="blocked", kind="SENSITIVE")
+        return F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]
+    if name == "reopen past the bare-resume cap":
+        make_job(jobs, "j", phase="escalated", kind="DEFECT", escalated_stage="build",
+                 reopens=[{"from": "escalated", "to": "build", "answered": False}] * F.ESCALATED_RESUMES)
+        return F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]
+    if name == "release another session's lease":
+        make_job(jobs, "j", lease=live)
+        return F.cmd_release, "j"
+    if name == "adopt":
+        make_job(jobs, "j", pushed_head="a" * 40)
+        as_host(monkeypatch, tmp_path, "mbp")
+        monkeypatch.setattr(F, "git", lambda *a, **k: ("a" * 40 + "\trefs/heads/factory/j")
+                            if a[0] == "ls-remote" else "")
+        return F.cmd_adopt, "j"
+    if name == "authorize-rework":
+        make_job(jobs, "j")
+        monkeypatch.setattr(F, "rework_spec", lambda job: ("5" * 64, None))
+        monkeypatch.setattr(F, "provisional_problem", lambda d: None)
+        return F.cmd_authorize_rework, "j", "2"
+    if name == "clear an unresolved draft":
+        make_job(jobs, "j", phase="pushed", pushed_head="a" * 40, draft_intent={
+            "repository": F.GH_REPO, "head_branch": "factory/j", "head_sha": "a" * 40,
+            "base": "develop", "marker": "m"})
+        return F.cmd_pr_create, "j", ["--confirm-absent"]
+    if name == "an owner answer in a PR comment":
+        make_job(jobs, "j", phase="pr-open", pr=5)
+        monkeypatch.setattr(F, "gh", pr_gh([]))
+        note.write_text("Owner: approve it\n")
+        return F.cmd_pr_comment, "5", str(note)
+    if name.startswith("lease-store "):
+        return F.cmd_lease_store, [name.split()[1]]
+    return {"verify-mode": (F.cmd_verify_mode, ["gate"]), "parallel": (F.cmd_parallel, ["shadow"]),
+            "ci-stale": (F.cmd_ci_stale, ["on"])}[name]
+
+
+OWNER_STEPS = ["owner field", "an owner field with its own value check", "waiver",
+               "override a review's CHANGES", "owner's hold",
+               "clear the owner's hold", "another session's lease", "abandon on another Mac",
+               "move an escalation", "reopen a finished job",
+               "mode on: round outside the gated phases", "mode on: a waiting job",
+               "mode on: claim gate", "mode on: reopen past the claim gate", "SENSITIVE reopen",
+               "reopen past the bare-resume cap",
+               "release another session's lease", "adopt", "authorize-rework",
+               "clear an unresolved draft", "an owner answer in a PR comment", "lease-store on",
+               "lease-store off", "lease-store reset", "verify-mode", "parallel", "ci-stale",
+               "the writer check's stored decision", "migrate"]
+
+
+@pytest.mark.parametrize("name", OWNER_STEPS)
+def test_a_delayed_gui_terminal_is_not_the_owner(jobs, monkeypatch, tmp_path, name):
+    """GOO-907: such a terminal passed the owner check. A script run there set
+    owner fields, waived the review, reopened a SENSITIVE escalation, drove
+    another session's job and set this Mac's modes. Each owner-only step now
+    asks the OS to authenticate the person at the terminal, once, before
+    anything changes; refused, the command exits 1 and changes nothing."""
+    fn, *args = owner_step(name, jobs, monkeypatch, tmp_path)
+    asked = gui_terminal(monkeypatch)
+    state = owner_state(jobs)
+    assert call(fn, *args) == 1
+    assert owner_state(jobs) == state
+    assert len(asked) == 1
+
+
+def test_a_gui_terminal_adopts_a_job_only_after_authenticating(jobs, tmp_path, monkeypatch):
+    """GOO-907: `F adopt` from such a terminal moved another Mac's job here."""
+    fn, *args = owner_step("adopt", jobs, monkeypatch, tmp_path)
+    asked = gui_terminal(monkeypatch)
+    assert call(fn, *args) == 1 and F.load("j")["home"] == "mini"
+    assert asked[0][-1] == "branch head on GitHub " + "a" * 40
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: True)
+    assert call(fn, *args) == 0 and F.load("j")["home"] == "mbp"
+
+
+def test_the_owner_authenticates_once_for_each_owner_step(jobs, monkeypatch, tmp_path):
+    """GOO-907: the same steps pass when the OS authenticates the person, one
+    prompt per command. The prompt names the command and the job state it
+    acts on; nothing carries over to the next command."""
+    asked = gui_terminal(monkeypatch, answer=True)
+    monkeypatch.setattr(F, "pr_head", lambda d: "a" * 40)
+    make_job(jobs, "j", phase="pr-open", pr=5, pushed_head="c" * 40)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "set", "j", "kind=POLICY", "pr_review=waived"])
+    assert call(F.cmd_set, "j", ["kind=POLICY", "pr_review=waived"]) == 0
+    doc = F.STORE.docs["j"]
+    assert (doc["kind"], doc["pr_review"]) == ("POLICY", "waived:" + "a" * 40)
+    assert asked == [["factory set j kind=POLICY pr_review=waived",
+                      "job j: phase pr-open, revision 0, pushed head " + "c" * 40,
+                      "PR head " + "a" * 40]]
+    make_job(jobs, "s", phase="blocked", kind="SENSITIVE", round=1)
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(note)]) == 0
+    assert F.STORE.docs["s"]["phase"] == "approve"
+    assert asked[-1][-1] == "note sha256 " + hashlib.sha256(b"Ship it.\n").hexdigest()
+    t = time.time()
+    make_job(jobs, "k", lease={"session": "A", "host": "mini", "since": t, "beat": t,
+                               "expires": t + F.LEASE_STALE})
+    assert call(F.cmd_set, "k", ["round=2"]) == 0 and F.STORE.docs["k"]["round"] == 2
+    assert F.STORE.docs["k"]["lease"]["session"] == "A"  # overridden, not taken
+    assert call(F.cmd_release, "k") == 0 and F.STORE.docs["k"]["lease"] is None
+    assert call(F.cmd_verify_mode, ["gate"]) == 0 and Path(F.VERIFY_MODE_FILE).exists()
+    make_job(jobs, "h")
+    assert call(F.cmd_set, "h", ["hold=wait for me"]) == 0
+    assert F.STORE.docs["h"]["hold_by"] == "owner"
+    assert len(asked) == 6
+
+
+def test_a_waiver_names_the_head_shown_before_the_prompt(jobs, monkeypatch):
+    """GOO-907: commits pushed while the owner answers the prompt are not
+    waived: the waiver names the head the prompt showed."""
+    heads = ["a" * 40]
+    monkeypatch.setattr(F, "pr_head", lambda d: heads[-1])
+    asked = []
+
+    def authenticate(request):
+        asked.append(request)
+        heads.append("b" * 40)  # a push lands during the prompt
+        return True
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "_owner_authenticate", authenticate)
+    make_job(jobs, "j", phase="pr-open", pr=5)
+    assert call(F.cmd_set, "j", ["screenshots=waived"]) == 0
+    assert F.STORE.docs["j"]["screenshots"] == "waived:" + "a" * 40
+    assert asked[0][-1] == "PR head " + "a" * 40
+
+
+@pytest.mark.parametrize("swap", ["new text", "link to the destination", "removed"])
+def test_a_sensitive_reopen_uses_the_note_read_before_the_prompt(jobs, monkeypatch, tmp_path, swap):
+    """GOO-907: a note changed while the owner answers the prompt changes
+    nothing: the reopen records the bytes the prompt named, also when the
+    path now links to the file it writes, or is gone."""
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    asked = []
+
+    def authenticate(request):
+        asked.append(request)
+        note.unlink()
+        if swap == "new text":
+            note.write_text("Something else.\n")
+        elif swap == "link to the destination":
+            (jobs / "s" / "answers-1.md").write_text("Something else.\n")
+            note.symlink_to(jobs / "s" / "answers-1.md")
+        return True
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "_owner_authenticate", authenticate)
+    make_job(jobs, "s", phase="blocked", kind="SENSITIVE", round=1)
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(note)]) == 0
+    assert (jobs / "s" / "answers-1.md").read_bytes() == b"Ship it.\n"
+    assert asked[0][-1] == "note sha256 " + hashlib.sha256(b"Ship it.\n").hexdigest()
+
+
+def test_a_reopen_with_no_note_file_asks_nothing(jobs, monkeypatch, tmp_path):
+    """GOO-907: a --note that names no readable file is refused before the
+    prompt."""
+    asked = gui_terminal(monkeypatch, answer=True)
+    make_job(jobs, "s", phase="blocked", kind="SENSITIVE", round=1)
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(tmp_path / "none.md")]) == 2
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(tmp_path)]) == 2
+    assert asked == [] and F.STORE.docs["s"]["phase"] == "blocked"
+
+
+def test_a_terminal_command_that_asks_nobody_exits_3_on_another_sessions_job(jobs, monkeypatch,
+                                                                             capsys):
+    """GOO-907: from a terminal, a command with no owner-only step (here
+    F escalate) on a job that another live session drives exits 3 and names
+    F release and F adopt; it asks nothing. main let a terminal through."""
+    t = time.time()
+    make_job(jobs, "j", lease={"session": "A", "host": "mini", "since": t, "beat": t,
+                               "expires": t + F.LEASE_STALE})
+    (jobs / "j" / "decision.md").write_text(DECISION.format(kind="POLICY"))
+    asked = gui_terminal(monkeypatch, answer=True)
+    assert call(F.cmd_escalate, "j", "POLICY") == 3
+    err = capsys.readouterr().err
+    assert "F release j" in err and "F adopt j" in err and asked == []
+    assert F.STORE.docs["j"]["phase"] == "build"
+
+
+def test_checks_on_the_job_alone_come_before_the_prompt(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-907: a reopen of a head that went back once, a --confirm-absent
+    on a job with nothing to clear, and an owner comment already on the PR
+    are settled before the prompt: they ask nothing."""
+    asked = gui_terminal(monkeypatch, answer=True)
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    make_job(jobs, "r", phase="pr-open", pr=5, kind="SENSITIVE", pushed_head="a" * 40,
+             reworked_heads=["a" * 40])
+    assert call(F.cmd_reopen, "r", ["--to", "build", "--note", str(note)]) == 1
+    assert "went back for rework once already" in capsys.readouterr().err
+    make_job(jobs, "d", phase="build", draft_intent={
+        "repository": F.GH_REPO, "head_branch": "factory/d", "head_sha": "a" * 40,
+        "base": "develop", "marker": "m"})
+    assert call(F.cmd_pr_create, "d", ["--confirm-absent"]) == 1
+    assert "requires an unresolved pushed job" in capsys.readouterr().err
+    assert asked == []
+    make_job(jobs, "c", phase="pr-open", pr=7)
+    sent = []
+    monkeypatch.setattr(F, "gh", pr_gh(sent, head="factory/c"))
+    note.write_text("Owner: approve it\n")
+    assert call(F.cmd_pr_comment, "7", str(note)) == 0 and len(sent) == 1 and len(asked) == 1
+    assert call(F.cmd_pr_comment, "7", str(note)) == 0
+    assert "not posted again" in capsys.readouterr().out
+    assert len(sent) == 1 and len(asked) == 1
+
+
+def test_sessions_and_steps_that_need_no_owner_are_never_asked(jobs, monkeypatch, capsys):
+    """GOO-907: a terminal's commands that need no owner authority run as a
+    session's would, with no prompt (read commands, a round, a phase, a free
+    lease, a session's hold), and a session is refused with no prompt."""
+    asked = gui_terminal(monkeypatch)  # a prompt would refuse: exit 1
+    make_job(jobs, "j")
+    for fn, args in ((F.cmd_show, ("j",)), (F.cmd_who, ("j",)), (F.cmd_active, ([],)),
+                     (F.cmd_claim, ("j",)), (F.cmd_verify_mode, ([],)),
+                     (F.cmd_lease_store, ([],)), (F.cmd_ci_stale, ([],))):
+        assert call(fn, *args) == 0, fn.__name__
+    assert call(F.cmd_set, "j", ["round=2"]) == 0
+    assert F.STORE.docs["j"]["round"] == 2 and F.STORE.docs["j"]["lease"] is None
+    assert call(F.cmd_release, "j") == 0
+    make_job(jobs, "h", hold="session hold", hold_by="session")
+    assert call(F.cmd_set, "h", ["hold=null"]) == 0 and F.STORE.docs["h"]["hold"] is None
+    assert call(F.cmd_set, "h", ["phase=abandoned"]) == 0
+    assert F.STORE.docs["h"]["phase"] == "abandoned"
+    assert asked == []
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    assert call(F.cmd_set, "j", ["kind=SENSITIVE"]) == 1
+    assert call(F.cmd_verify_mode, ["gate"]) == 1
+    assert asked == []
+
+
+class FakeSudo:
+    """subprocess.Popen for the prompting sudo: `answer` is its exit, or an
+    exception wait() raises (TimeoutExpired, KeyboardInterrupt) until it is
+    signalled; an OSError is raised at the start. `on_wait` runs first in
+    wait()."""
+    def __init__(self, calls, answer, on_wait=None):
+        self.calls, self.answer, self.on_wait, self.signals = calls, answer, on_wait, []
+
+    def __call__(self, args, **kw):
+        self.calls.append((list(args), kw))
+        if isinstance(self.answer, OSError):
+            raise self.answer
+        return self
+
+    def wait(self, timeout=None):
+        self.calls.append(("wait", timeout))
+        if self.signals:
+            return -2
+        if self.on_wait:
+            self.on_wait()
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+    def send_signal(self, sig):
+        self.signals.append(sig)
+
+    def kill(self):
+        self.signals.append("kill")
+
+
+def sudo_stub(monkeypatch, tmp_path, probe=1, prompt=0, on_wait=None) -> tuple:
+    """The real _owner_authenticate with sudo replaced: `probe` is the exit of
+    `sudo -n -k -v` (or an exception it raises), `prompt` that of the
+    prompting sudo (FakeSudo). No terminal to write to unless the test sets
+    OWNER_TTY. Returns the calls, (argv, kwargs) or ("wait", timeout), and
+    the FakeSudo."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text("#!/bin/sh\nexit 99\n")
+    sudo.chmod(0o755)
+    monkeypatch.setattr(F, "OWNER_SUDO", str(sudo))
+    monkeypatch.setattr(F, "OWNER_TTY", str(tmp_path / "no-tty"))
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    monkeypatch.setenv("SUDO_ASKPASS", "/tmp/answers-for-me")
+    monkeypatch.setenv("SUDO_PROMPT", "[sudo] password for %p: ")
+    calls = []
+
+    def run(args, **kw):
+        calls.append((list(args), kw))
+        if isinstance(probe, BaseException):
+            raise probe
+        return subprocess.CompletedProcess(args, probe)
+    fake = FakeSudo(calls, prompt, on_wait)
+    monkeypatch.setattr(F.subprocess, "run", run)
+    monkeypatch.setattr(F.subprocess, "Popen", fake)
+    return calls, fake
+
+
+def test_owner_authentication_asks_sudo_fresh_and_caches_nothing(monkeypatch, tmp_path, capsys):
+    """GOO-907: sudo validates the person with -k: no cached credential
+    counts and none is written. The probe gets no terminal input; neither
+    call gets SUDO_ASKPASS or SUDO_PROMPT. The request is shown first, and
+    its command line is in sudo's own prompt, with % escaped."""
+    assert REAL_OWNER_AUTH is not None
+    calls, _ = sudo_stub(monkeypatch, tmp_path)
+    sudo = F.OWNER_SUDO
+    assert REAL_OWNER_AUTH(["factory set j kind=POLICY", "job j: phase build, revision 3"])
+    assert calls[0][0] == [sudo, "-n", "-k", "-v"]
+    assert calls[0][1]["stdin"] is subprocess.DEVNULL
+    assert calls[1][0] == [sudo, "-k", "-p",
+                           "Owner authorization for `factory set j kind=POLICY`; password for %p: ",
+                           "-v"]
+    assert calls[2] == ("wait", F.OWNER_AUTH_TIMEOUT)
+    for _, kw in calls[:2]:
+        assert "SUDO_ASKPASS" not in kw["env"] and "SUDO_PROMPT" not in kw["env"]
+    err = capsys.readouterr().err
+    assert "factory set j kind=POLICY\n  job j: phase build, revision 3" in err
+    calls.clear()
+    assert REAL_OWNER_AUTH(["factory show j\r\x1b[2Kfactory show 100%p"])
+    assert "factory show j\\r\\x1b[2Kfactory show 100%p\n" in capsys.readouterr().err
+    assert calls[1][0][3] == ("Owner authorization for `factory show j\\r\\x1b[2Kfactory show "
+                              "100%%p`; password for %p: ")
+
+
+@pytest.mark.parametrize("probe, prompt, why", [
+    (0, 0, "without a password (NOPASSWD)"),
+    (OSError("no such file"), 0, "sudo did not answer (OSError)"),
+    (subprocess.TimeoutExpired(["sudo"], 10), 0, "sudo did not answer (TimeoutExpired)"),
+    (1, 1, "sudo did not authenticate you"),
+    (1, OSError("exec format error"), "sudo did not run"),
+    (1, subprocess.TimeoutExpired(["sudo"], 60), "no answer within 60s"),
+])
+def test_owner_authentication_fails_closed(monkeypatch, tmp_path, capsys, probe, prompt, why):
+    """GOO-907: passwordless sudo, a probe that fails or hangs, a wrong
+    password, a sudo that does not start or no answer in time is no owner.
+    Passwordless sudo is never prompted; a prompt left unanswered is
+    stopped."""
+    assert REAL_OWNER_AUTH is not None
+    calls, fake = sudo_stub(monkeypatch, tmp_path, probe, prompt)
+    assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+    assert why in capsys.readouterr().err
+    prompted = [c for c in calls if c[0] != "wait" and "-n" not in c[0]]
+    assert len(prompted) == (1 if probe == 1 else 0)
+    assert fake.signals == ([F.signal.SIGINT] if isinstance(prompt, subprocess.TimeoutExpired) else [])
+
+
+def test_ctrl_c_at_the_owner_prompt_cancels_the_command(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-907: Ctrl-C at the prompt aborts the command (exit 130) before it
+    changes anything; it does not go on with a session's rights. sudo is
+    stopped."""
+    _, fake = sudo_stub(monkeypatch, tmp_path, prompt=KeyboardInterrupt())
+    gui_terminal(monkeypatch)
+    monkeypatch.setattr(F, "_owner_authenticate", REAL_OWNER_AUTH)
+    make_job(jobs, "j")
+    assert call(F.cmd_set, "j", ["hold=wait for me"]) == 130
+    assert F.STORE.docs["j"].get("hold") is None
+    assert "cancelled" in capsys.readouterr().err and fake.signals == [F.signal.SIGINT]
+
+
+def test_the_terminal_echo_comes_back_when_sudo_is_stopped(monkeypatch, tmp_path, capsys):
+    """GOO-907: sudo turns the terminal's echo off while it asks; when it is
+    stopped (no answer in time) the helper restores the terminal. The
+    request goes to the terminal, where sudo asks."""
+    import pty
+    import termios
+    master, slave = pty.openpty()
+    try:
+        def echo_off():
+            attrs = termios.tcgetattr(slave)
+            attrs[3] &= ~termios.ECHO
+            termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        sudo_stub(monkeypatch, tmp_path, prompt=subprocess.TimeoutExpired(["sudo"], 60),
+                  on_wait=echo_off)
+        monkeypatch.setattr(F, "OWNER_TTY", os.ttyname(slave))
+        assert termios.tcgetattr(slave)[3] & termios.ECHO
+        assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+        assert termios.tcgetattr(slave)[3] & termios.ECHO
+        os.set_blocking(master, False)
+        assert "factory adopt j" in os.read(master, 4096).decode()
+        assert "factory adopt j" not in capsys.readouterr().err
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_owner_authentication_refuses_root_and_a_missing_sudo(monkeypatch, tmp_path, capsys):
+    assert REAL_OWNER_AUTH is not None
+    calls, _ = sudo_stub(monkeypatch, tmp_path)
+    monkeypatch.setattr(F.os, "geteuid", lambda: 0)
+    assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+    assert "runs as root" in capsys.readouterr().err
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    monkeypatch.setattr(F, "OWNER_SUDO", str(tmp_path / "no-sudo"))
+    assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+    assert "is missing" in capsys.readouterr().err
+    assert calls == []
+
+
 def test_claude_ancestor_walks_the_process_tree(monkeypatch):
     assert REAL_ANCESTOR is not None
     tree = {os.getppid(): (500, "/bin/zsh"), 500: (400, "script"), 400: (300, "claude"),
@@ -3200,8 +3680,7 @@ def test_draft_intent_parks_before_retry_after_uncertain_create(jobs, monkeypatc
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 5
     assert len(creates) == 1 and F.load("j")["draft_intent"]
-    monkeypatch.setattr(F, "is_owner", lambda: True)
-    monkeypatch.setattr(F, "session_id", lambda: None)
+    as_owner(monkeypatch)
     assert call(F.cmd_pr_create, "j", ["--confirm-absent"]) == 0
     assert "draft_intent" not in F.load("j")
     assert len(creates) == 1
@@ -3230,8 +3709,7 @@ def test_a_draft_intent_with_the_old_repo_spelling_still_resolves(jobs, monkeypa
         assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0
         assert F.load("j")["pr"] == 77 and "draft_intent" not in F.load("j")
         return
-    monkeypatch.setattr(F, "is_owner", lambda: True)
-    monkeypatch.setattr(F, "session_id", lambda: None)
+    as_owner(monkeypatch)
     assert call(F.cmd_pr_create, "j", ["--confirm-absent"]) == 0
     assert "draft_intent" not in F.load("j")
 

@@ -1114,13 +1114,13 @@ def codex_plugin_state() -> str:
 def plugin_disabled() -> str | None:
     """The host whose settings positively disable the plugin for this
     session (Codex when its session variables are set, else Claude Code), or
-    None. The owner at their own terminal is never refused: no hook guards
-    a terminal anyway."""
+    None. A terminal (owner_terminal) is never refused: no hook guards a
+    terminal anyway, and owner-only steps still authenticate (is_owner)."""
     if any(k in os.environ for k in CODEX_ENV):
         host_name, state = "Codex", codex_plugin_state()
     else:
         host_name, state = "Claude Code", claude_plugin_state()
-    if state != "disabled" or is_owner():
+    if state != "disabled" or owner_terminal():
         return None
     return host_name
 

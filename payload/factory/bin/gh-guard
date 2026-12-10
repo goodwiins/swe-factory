@@ -74,7 +74,7 @@ It also denies, for any PR:
 - unsetting or overriding the session identity variables (`exec -c`/`-a` only
   as the command word), running the helper under a pseudo-terminal wrapper
   that is the command word of the same segment, and ssh whose remote command
-  runs the helper: these are what the helper's owner check (`is_owner`)
+  runs the helper: these are what the helper's terminal check (`owner_terminal`)
   rests on;
 - curl/wget writes to api.github.com, and python/node/ruby/perl code that runs
   a gh text write or writes to api.github.com;
@@ -295,7 +295,7 @@ HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*((?:[A-Za-z_]|'[^'\n]*'|\"[^\"\n]*\"|\\.)
                      r"(?:[^\s;&|()<>'\"\\]|'[^'\n]*'|\"[^\"\n]*\"|\\.)*)")
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
 
-# The variables the helper's is_owner() and session_id() read.
+# The variables the helper's owner_terminal() and session_id() read.
 OWNER_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID",
              "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
 OWNER_ASSIGN = re.compile(r"^(?:%s)\+?=" % "|".join(OWNER_ENV))
@@ -2040,7 +2040,7 @@ def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
 
 
 def owner_env_verdict(argv: list[str]) -> Reason | None:
-    """Unsetting or overriding the variables the helper's is_owner() reads."""
+    """Unsetting or overriding the variables the helper's owner_terminal() reads."""
     c = 0  # the exec builtin, as the command word: `exec -c` clears the environment
     while c < len(argv) and (ASSIGN.match(argv[c]) or argv[c] in ("command", "builtin")):
         c += 1
