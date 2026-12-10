@@ -197,7 +197,11 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   `related_tests` and `lint` say. NOUS repo (profile `nous`): vitest related
   for changed frontend files, the mapped pytest files in the job venv, the
   tests that import a deleted backend module or a deleted frontend/src or
-  frontend/app source, and tests/unit/scripts when scripts/ changed; and the
+  frontend/app source, tests/unit/scripts when scripts/ changed, and
+  `scripts/docs/check_doc_snippets.py --strict` on the changed README.md and
+  docs/guides, docs/api and docs/engineering Markdown files (the profile's
+  `related_tests.doc_snippets`; a base without the script gives
+  `RELATED: SKIPPED doc-snippets: <script> is not in this checkout`, a pass); and the
   lint backstop (the CI changed-file gate's pinned ruff/black/isort over every
   changed .py file, tests included, mypy over every added .py file, bandit
   over changed backend/src files against the repo's baseline, and eslint over

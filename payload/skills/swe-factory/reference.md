@@ -34,7 +34,13 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   `public`, `related_tests`, `lint`, `build_prompt`, `autonomous` (true when
   absent; `false`: manual-only, autonomous mode never picks, starts or resumes
   its jobs) and `sync_host` (the Mac, as `F host` names it, whose review loop
-  syncs the repo's Linear issues). The default is `nous`
+  syncs the repo's Linear issues). `related_tests.doc_snippets` (only `nous`
+  sets it) names a doc-snippet syntax check: `script` (its path in the repo),
+  `argv` (the command, `script` included), `paths` (path prefixes) and
+  `timeout`. When a job changes a Markdown file under one of `paths`,
+  factory-related-tests runs `argv` plus exactly those files in the worktree
+  root; a failure fails the gate as a red test does, and a checkout without
+  `script` (an older base) is a SKIPPED line that passes. The default is `nous`
   (`~/development/RAG_system`, base `develop`, Linear team `Goodwiinz`, project
   `NOUS`); `swe-factory` is `goodwiins/swe-factory`, base `main`, Linear project
   `SWE Factory`, manual-only. A job names its profile in `repo` (absent on an old job:

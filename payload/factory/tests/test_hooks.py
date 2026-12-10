@@ -3093,3 +3093,171 @@ def test_goo864_vitest_needs_tests_when_tests_are_mapped(job):
     bump_build_md(job)
     assert run_check("--check", JOB, env=job["env"]).returncode == 0
     assert calls(job["vlog"])[-1]["argv"] == ["related", "src/a.ts", "--run", "--passWithNoTests"]
+
+
+# =============================================================== GOO-841: doc-snippet check
+
+REPOS = BIN.parent / "repos"
+DOC_SCRIPT = "scripts/docs/check_doc_snippets.py"
+# The stand-in for NOUS's check: logs its argv, fails a file that holds
+# `def f(:` when --strict is given, and prints the real script's failure line.
+FAKE_DOC_CHECK = r'''
+import json, os, sys
+args = sys.argv[1:]
+open(os.environ["FAKE_DLOG"], "a").write(json.dumps({"argv": sys.argv, "cwd": os.getcwd()}) + "\n")
+bad = [a for a in args if a.endswith(".md") and "def f(:" in open(a).read()]
+for a in bad:
+    print(a + ":3: python: invalid syntax")
+print("doc-snippets: %d file(s), %d failed" % (len(args) - 1, len(bad)))
+sys.exit(1 if bad and "--strict" in args else 0)
+'''
+BAD_SNIPPET = "# API\n\n```python\ndef f(:\n```\n"
+
+
+def doc_job(j, *, key=True, script=True) -> dict:
+    """GOO-841: the job's home gets the shipped nous profile (with its
+    doc_snippets key unless `key` is false), and the base commit gets the
+    fake check script unless `script` is false. The env with FAKE_DLOG."""
+    (j["home"] / "repos").mkdir(exist_ok=True)
+    prof = json.loads((REPOS / "nous.json").read_text())
+    if not key:
+        prof["related_tests"].pop("doc_snippets")
+    (j["home"] / "repos" / "nous.json").write_text(json.dumps(prof))
+    if script:
+        (j["wt"] / "scripts" / "docs").mkdir(parents=True)
+        (j["wt"] / DOC_SCRIPT).write_text(FAKE_DOC_CHECK)
+        (j["wt"] / "README.md").write_text("# NOUS\n")
+        git(j["wt"], "add", "-A")
+        git(j["wt"], "commit", "-qm", "doc check")
+        git(j["wt"], "update-ref", "refs/remotes/origin/develop", "HEAD")
+    return dict(j["env"], FAKE_DLOG=str(j["root"] / "doc.log"))
+
+
+def doc_calls(j):
+    return calls(j["root"] / "doc.log")
+
+
+def test_goo841_only_the_nous_profile_sets_the_doc_check():
+    nous = json.loads((REPOS / "nous.json").read_text())["related_tests"]["doc_snippets"]
+    assert nous["script"] == DOC_SCRIPT and nous["argv"][-2:] == [DOC_SCRIPT, "--strict"]
+    assert nous["paths"] == ["README.md", "docs/guides/", "docs/api/", "docs/engineering/"]
+    assert "doc_snippets" not in json.loads((REPOS / "swe-factory.json").read_text())["related_tests"]
+
+
+def test_goo841_changed_docs_run_the_check_on_exactly_those_files(job):
+    """A docs-only change: the check runs, strict, on the changed in-scope
+    Markdown files only, in the worktree root; it passes, so does the gate."""
+    env = doc_job(job)
+    (job["wt"] / "README.md").write_text("# NOUS\n\n```python\nx = 1\n```\n")
+    (job["wt"] / "docs" / "guides").mkdir(parents=True)
+    (job["wt"] / "docs" / "guides" / "new.md").write_text("ok\n")
+    (job["wt"] / "docs" / "archive").mkdir()
+    (job["wt"] / "docs" / "archive" / "old.md").write_text(BAD_SNIPPET)  # out of scope
+    (job["wt"] / "docs" / "readme.md").write_text("y\n")  # docs/ but not a checked folder
+    (job["wt"] / "docs" / "guides" / "notes.txt").write_text("not Markdown\n")
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    (call,) = doc_calls(job)
+    assert call["argv"] == [DOC_SCRIPT, "--strict", "README.md", "docs/guides/new.md"]
+    assert call["cwd"] == str(job["wt"])
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+    assert ("## doc-snippets\n\n```\n(in <worktree>) python3 -I scripts/docs/check_doc_snippets.py --strict "
+            "README.md docs/guides/new.md\n```\nExit: 0\n") in rep
+    assert not job["log"].exists()  # docs only: no pytest
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(doc_calls(job)) == 2
+
+
+def test_goo841_a_failing_doc_check_fails_the_gate(job):
+    """A snippet that does not parse is RED, as a failing test is: the
+    builder is sent back with the check's output, and --check exits 1."""
+    env = doc_job(job)
+    change_foo(job)
+    (job["wt"] / "docs" / "api").mkdir(parents=True)
+    (job["wt"] / "docs" / "api" / "bad.md").write_text(BAD_SNIPPET)
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block"
+    assert "--- doc-snippets (exit 1), last 40 lines ---" in out["reason"]
+    assert "docs/api/bad.md:3: python: invalid syntax" in out["reason"]
+    assert "(in <worktree>) python3" not in out["reason"]  # no standalone rerun: --check
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: RED"
+    assert "## backend" in rep and "## doc-snippets" in rep and "Failure tail:" in rep
+    assert doc_calls(job)[0]["argv"] == [DOC_SCRIPT, "--strict", "docs/api/bad.md"]
+    # the same tree again: blocked from the report, with the check's tail
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and "Nothing changed since the last check" in out["reason"]
+    assert "docs/api/bad.md:3: python: invalid syntax" in out["reason"]
+    assert len(doc_calls(job)) == 1
+    bump_build_md(job)
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1, r.stdout + r.stderr
+    # fixed: GREEN
+    (job["wt"] / "docs" / "api" / "bad.md").write_text("# API\n")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
+
+
+def test_goo841_no_doc_change_runs_no_doc_check(job):
+    env = doc_job(job)
+    change_foo(job)
+    (job["wt"] / "docs" / "readme.md").write_text("y\n")
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    rep = report(job)
+    assert rep.splitlines()[0] == "RELATED: GREEN" and "## doc-snippets" not in rep
+    assert not doc_calls(job)
+
+
+def test_goo841_a_profile_without_the_key_runs_no_doc_check(job):
+    """No doc_snippets key (or no nous.json at all): as before GOO-841. A
+    malformed key fails the gate: the hook cannot tell what to run."""
+    env = doc_job(job, key=False)
+    (job["wt"] / "README.md").write_text(BAD_SNIPPET)
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+    assert "## doc-snippets" not in report(job) and not doc_calls(job)
+    prof = json.loads((REPOS / "nous.json").read_text())
+    prof["related_tests"]["doc_snippets"]["script"] = "../x.py"
+    (job["home"] / "repos" / "nous.json").write_text(json.dumps(prof))
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == ("RELATED: SKIPPED repo profile nous has a malformed "
+                                        "related_tests doc_snippets")
+    assert not doc_calls(job)
+
+
+def test_goo841_a_checkout_without_the_script_skips_the_check(job):
+    """A job on a base older than the check: reported as skipped, with the
+    reason, and no gate fails on it."""
+    env = doc_job(job, script=False)
+    change_foo(job)
+    (job["wt"] / "README.md").write_text(BAD_SNIPPET)
+    r = run_hook(RELATED, stop_payload(job), env)
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
+    rep = report(job)
+    assert rep.splitlines()[0] == ("RELATED: SKIPPED doc-snippets: scripts/docs/check_doc_snippets.py "
+                                   "is not in this checkout")
+    assert "Exit: SKIPPED (scripts/docs/check_doc_snippets.py is not in this checkout)" in rep
+    assert "Exit: 0" in rep  # the backend tests still ran
+    for mode in ("--check", "--check-staged"):
+        bump_build_md(job)
+        r = run_check(mode, JOB, env=env, cwd=job["wt"])
+        assert r.returncode == 0, mode + r.stdout + r.stderr
+    assert not doc_calls(job)
+    mod = load("frt_goo841_exit", RELATED)
+    clean = "LINT: CLEAN 1 python, 0 frontend file(s)"
+    missing = "doc-snippets: scripts/docs/check_doc_snippets.py is not in this checkout"
+    for first, want in ((f"RELATED: SKIPPED {missing}", 0),
+                        (f"RELATED: SKIPPED no changed file maps to a test; {missing}", 0),
+                        (f"RELATED: SKIPPED backend: no job venv; {missing}", 1),
+                        ("RELATED: SKIPPED doc-snippets: timed out or did not start", 1),
+                        ("RELATED: SKIPPED doc-snippets:  is not in this checkout", 1)):
+        assert mod.check_exit(first, clean, staged=True) == want, first

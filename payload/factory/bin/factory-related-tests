@@ -45,9 +45,10 @@ Three entry points, one check:
                         usage.
   --check-staged <job-id>  the commit gate (`F commit`, from the job's
                         worktree): --check, always run fresh, and stricter on
-                        line 1: SKIPPED passes only for no changes, docs only
-                        or a deleted frontend source no test imports; any
-                        other (a missing venv / node_modules for mapped
+                        line 1: SKIPPED passes only for no changes, docs only,
+                        a deleted frontend source no test imports or a
+                        doc-snippet check script missing from the checkout;
+                        any other (a missing venv / node_modules for mapped
                         tests) exits 1.
 Every run writes <job folder>/related-tests.running ({"pid", "start",
 "mode"}) at start and removes it (only while it is its own) at the end, on
@@ -102,6 +103,14 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             and every gate fails
   scripts   when scripts/ or tests/unit/scripts/*.py changed: the CI step
             python -m pytest tests/unit/scripts/ --confcutdir=tests/unit/scripts
+  doc-snippets  when the profile sets related_tests.doc_snippets (see
+            doc_snippets_of; NOUS: scripts/docs/check_doc_snippets.py
+            --strict) and the change holds a Markdown file under one of its
+            `paths`: its `argv` plus exactly those files, in the worktree
+            root, after the tests. A non-zero exit is RED, as a failing
+            test is. Its `script` missing from the checkout (a base older
+            than the check) is `doc-snippets: <script> is not in this
+            checkout`, a SKIPPED reason every gate passes
   lint      the backstop for edits the PostToolUse hook never saw (a builder
             writing through the shell): the CI changed-file gate's pinned
             ruff/black/isort over every changed .py file, eslint (quality
@@ -429,6 +438,49 @@ def job_profile(home: str, job: dict) -> tuple:
         if unit is not None and not any(l["name"] == unit for l in lanes):
             return None, f"repo profile {name} has a related_tests unit_lane that names none of its lanes"
     return prof, ""
+
+
+# GOO-841: related_tests.doc_snippets, a profile's doc-snippet syntax check:
+# {"script": <repo path>, "argv": [..., <script>, ...], "paths": [<prefix>,
+# ...], "timeout": s}. It runs `argv` plus the changed Markdown files under
+# one of `paths`, in the worktree root. Only NOUS sets it.
+DOC_SIDE = "doc-snippets"
+DOC_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+# line 1 `RELATED: SKIPPED doc-snippets: <script> is not in this checkout`:
+# the job's base is older than the check. Nothing to run, and not the
+# change's fault, so every gate passes it (staged_skip_ok).
+NO_DOC_SCRIPT = " is not in this checkout"
+
+
+def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
+    """(the job's profile's related_tests.doc_snippets or None, error text
+    or ""). For NOUS (`prof` None: its mapping needs no profile file) the
+    profile file is read for this key alone; no file is no check, as
+    before. A file that cannot be read, or a malformed key, is an error:
+    the gate cannot tell whether the check should run."""
+    name = job_value(job, "repo") or "nous"
+    if prof is None:
+        try:
+            with open(os.path.join(home, "repos", "nous.json"), encoding="utf-8") as f:
+                prof = json.load(f)
+        except FileNotFoundError:
+            return None, ""
+        except (OSError, ValueError) as e:
+            return None, f"repo profile {name} cannot be read ({type(e).__name__})"
+    rt = prof.get("related_tests") if isinstance(prof, dict) else None
+    ds = rt.get("doc_snippets") if isinstance(rt, dict) else None
+    if ds is None:
+        return None, ""
+    script = ds.get("script") if isinstance(ds, dict) else None
+    ok = (isinstance(script, str) and DOC_SCRIPT_RE.fullmatch(script) and ".." not in script.split("/")
+          and isinstance(ds.get("argv"), list) and all(isinstance(x, str) for x in ds["argv"])
+          and script in ds["argv"]
+          and isinstance(ds.get("paths"), list) and ds["paths"]
+          and all(isinstance(x, str) and x for x in ds["paths"])
+          and isinstance(ds.get("timeout", 600), (int, float)) and not isinstance(ds.get("timeout"), bool))
+    if not ok:
+        return None, f"repo profile {name} has a malformed related_tests doc_snippets"
+    return ds, ""
 
 
 def job_base_ref(job: dict) -> str:
@@ -980,7 +1032,8 @@ exit 1  RELATED: RED or LINT: FINDINGS; a test run that timed out or did not
         exited <n>, no JSON report, no time left) (see <job
         folder>/related-tests.md); with --check-staged (the
         commit gate) also RELATED: SKIPPED for anything but no changes, docs
-        only or a deleted frontend source no test imports
+        only, a deleted frontend source no test imports or a doc-snippet
+        check script missing from the checkout
 exit 2  usage error, the job / its worktree cannot be found, a
         factory-edit-check older than this script, or a report whose line
         1 or 2 is none of the results above (fails closed)
@@ -1153,8 +1206,8 @@ def report_failures(text: str) -> tuple[list, list, list]:
     """(failing test names, "--- side ---" failure tails, lint finding lines)
     parsed back out of a report written by checked()."""
     tails = []
-    for m in re.finditer(r"^## (frontend-deleted|frontend|backend|scripts)\n\n```\n[^\n]*\n```\nExit: (\S+)[^\n]*\n\n"
-                         r"Failure tail:\n\n```\n(.*?)\n```$", text, re.M | re.S):
+    for m in re.finditer(r"^## (frontend-deleted|frontend|backend|scripts|doc-snippets)\n\n```\n[^\n]*\n```\n"
+                         r"Exit: (\S+)[^\n]*\n\nFailure tail:\n\n```\n(.*?)\n```$", text, re.M | re.S):
         tails.append(f"--- {m.group(1)} (exit {m.group(2)}), last {TAIL} lines ---\n{m.group(3)}")
     lint = re.search(r"^## lint\n\n[^\n]*\n\n```\n(.*?)\n```$", text, re.M | re.S)
     return failing_names(text), tails, (lint.group(1).splitlines() if lint else [])
@@ -1372,7 +1425,8 @@ def lint_tool_failed(lint: str) -> bool:
 # The line 1 SKIPPED reasons the commit gate (--check-staged) passes, where
 # nothing of the change is left to test: no changes, docs only (nothing
 # maps: any other unmapped change runs the unit lane), a deleted frontend
-# source no test imports.
+# source no test imports, a doc-snippet check script the job's base does
+# not have yet (NO_DOC_SCRIPT).
 STAGED_SKIP_OK = ("no changes", "no changed file maps to a test")
 UNMAPPED_DELETED = "deleted frontend source(s) not mapped: "
 
@@ -1383,6 +1437,8 @@ def staged_skip_ok(first: str) -> bool:
     venv`, `frontend: node_modules not found ...`) had tests mapped."""
     whys = first[len("RELATED: SKIPPED "):].split("; ")
     return all(w in STAGED_SKIP_OK or (w.startswith(UNMAPPED_DELETED) and w != UNMAPPED_DELETED)
+               or (w.startswith(DOC_SIDE + ": ") and w.endswith(NO_DOC_SCRIPT)
+                   and bool(DOC_SCRIPT_RE.fullmatch(w[len(DOC_SIDE) + 2:-len(NO_DOC_SCRIPT)])))
                for w in whys)
 
 
@@ -1626,6 +1682,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         return block("\n".join(reason))
 
     prof, prof_err = job_profile(home, job)
+    doc_check = None
+    if not prof_err:
+        doc_check, prof_err = doc_snippets_of(home, job, prof)
     if prof_err:
         # a failed gate (GIT_FAILED): the job's repo cannot be told
         report(f"RELATED: SKIPPED {prof_err}", f"LINT: SKIPPED {prof_err}", [f"Job: {job_id}"])
@@ -1703,6 +1762,10 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             no_unit = (f"{NO_UNIT_LANE}no lane of repo profile {prof['name']} covers the change and the profile "
                        "names no related_tests.unit_lane to run instead: " + ", ".join(loose[:10])
                        + (f" (+{more} more)" if more > 0 else ""))
+    # the changed Markdown files the profile's doc-snippet check takes (only
+    # files still there: a deleted doc has no snippet left)
+    docs = [f for f in changed if f.endswith(".md") and f.startswith(tuple(doc_check["paths"]))] \
+        if doc_check else []
     lint_py = [f for f in changed if f.endswith(".py")] if lanes is None else []
     lint_fe = [f for f in changed if lib.eslint_target(f)] if lanes is None else []
     added_py = [f for f in (added_files(wt, base) or []) if f.endswith(".py")] if lint_py else []
@@ -1887,6 +1950,23 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         with ThreadPoolExecutor(max_workers=len(hit)) as ex:
             return lib.results_of([ex.submit(one, lane) for lane in hit])
 
+    def run_docs():
+        """The profile's doc-snippet check on `docs`, in the worktree root
+        (no standalone form: the paths are relative to it); None when no
+        Markdown file it takes changed. A script the checkout does not have
+        (a base older than the check) is skipped, never run."""
+        if not docs:
+            return None
+        argv = list(doc_check["argv"]) + docs
+        cmd_show = f"(in <worktree>) {shown(argv)}"
+        if not os.path.isfile(os.path.join(wt, doc_check["script"])):
+            return (DOC_SIDE, cmd_show, "skipped", doc_check["script"] + NO_DOC_SCRIPT)
+        left = min(float(doc_check.get("timeout", 600)), deadline - time.monotonic())
+        if left <= 0:
+            return (DOC_SIDE, cmd_show, None, "no time left")
+        rc, out = run(argv, wt, wt, left)
+        return (DOC_SIDE, cmd_show, rc, out)
+
     if lanes is not None:
         results, findings, lnotes = run_lanes(), [], []
     else:
@@ -1895,6 +1975,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             r_front, r_back, r_scripts, (findings, lnotes) = lib.results_of(
                 [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)])
             results = r_front + [r for r in (r_back, r_scripts) if r]
+    r_docs = run_docs()
 
     red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
     if not results:
@@ -1904,7 +1985,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             skipped.append("no changed file maps to a test")
         body += ["Changed:"] + [f"- {c}" for c in changed[:60]] + \
             [f"- {c} (deleted)" for c in deleted[:max(0, 60 - len(changed))]] + [""]
-    for side, cmd_show, rc, out in results:
+    for side, cmd_show, rc, out in results + ([r_docs] if r_docs else []):
         body += [f"## {side}", "", "```", cmd_show, "```"]
         if rc == "skipped":
             skipped.append(f"{side}: {out}")
@@ -1927,7 +2008,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         body.append("")
         if not green:
             red.append(side)
-            if side != "scripts" and lanes is None:  # no standalone form (see run_scripts; lanes)
+            if side not in ("scripts", DOC_SIDE) and lanes is None:  # no standalone form (run_scripts, run_docs; lanes)
                 reruns.append(cmd_show)
             failing += failing_names(out)
             tails.append(f"--- {side} (exit {rc}), last {TAIL} lines ---\n{tail(out)}")
