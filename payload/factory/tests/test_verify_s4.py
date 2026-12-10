@@ -4349,15 +4349,18 @@ CANARY_SHAPED = "ghp_" + "CANARY0" * 5
 CANARY_LEAK = f"read {CANARY_EXACT} and {CANARY_SHAPED} @FF@"
 
 
-def leaky_node_report(steps: list):
-    """A node_report that puts CANARY_LEAK into every failure message, with
-    `@FF@` sent as a byte that is not UTF-8. A step `error` (one per report,
-    in order) makes the message a plain Error (a wrong-fail); any other step
-    keeps the AssertionError (an assert-fail)."""
+def leaky_node_report(steps: list, names: bool = False):
+    """A node_report that puts CANARY_LEAK into every failure message (and
+    with `names` into every test's name), with `@FF@` sent as a byte that is
+    not UTF-8. A step `error` (one per report, in order) makes the message a
+    plain Error (a wrong-fail); any other step keeps the AssertionError (an
+    assert-fail)."""
     def write(env: dict, report: dict) -> None:
         step = steps.pop(0) if steps else "assert"
         for tr in report.get("testResults") or []:
             for a in tr.get("assertionResults") or []:
+                if names:
+                    a["fullName"] = a["title"] = f"{a['fullName']} {CANARY_LEAK}"
                 msgs = a.get("failureMessages") or []
                 if msgs:
                     first, _, rest = msgs[0].partition("\n")
@@ -4414,6 +4417,38 @@ def test_reporter_secrets_never_reach_what_the_verifier_reads(nt, capsys, monkey
     review = (nt.jobs / JID / "round-1" / "shadow-verify.md").read_text()
     assert shown in review
     assert leaked(out, *files(nt.jobs / JID), json.dumps(F.STORE.docs[JID])) == []
+
+
+def test_reporter_secrets_in_test_names_never_reach_the_state_or_review(nt, capsys, monkeypatch):
+    """GOO-908: the test's name carries the canaries too, and the head still
+    fails. The CHANGES verdict's failing test in the job's state, the
+    finding in the review file and the test ids in last-run.json show
+    `<secret>` instead; the verdict is the one the raw rows give."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    monkeypatch.setitem(globals(), "node_report", leaky_node_report([], names=True))
+    nt.runner.default = {"base": "assert-fail", "head": "assert-fail"}
+    nt.capsys = capsys
+    env = nt.start("vitest")
+    folder = Path(env["folder"])
+    prep()
+    write_files(folder, {VITEST_REPRO: VITEST_BODY}, "vitest", [VITEST_REPRO])
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "red"), (out, last)
+    assert list(last["tests"]) == [f"{VITEST_REPRO}::calc adds read <secret> and <secret> \ufffd"]
+    code, last, out = run(env["token"], capsys)
+    assert last["outcome"] == "no flip" and "<secret>" in last["detail"], (out, last)
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    out = capsys.readouterr().out
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 0
+    out += capsys.readouterr().out
+    assert "VERIFY: CHANGES (shadow, still-fails" in out, out
+    state = json.dumps(F.STORE.docs[JID])
+    assert "calc adds read <secret> and <secret>" in state
+    review = (nt.jobs / JID / "round-1" / "shadow-verify.md").read_text()
+    assert "the reproduction still fails on the head: `AssertionError" in review
+    for text in (out, state, review, *[p.read_bytes().decode("utf-8", errors="replace")
+                                       for p in (nt.jobs / JID).rglob("*") if p.is_file()]):
+        assert CANARY_EXACT not in text and CANARY_SHAPED not in text
 
 
 def test_node_evidence_copies_scrub_secrets_past_a_bad_byte(vjobs, tmp_path, monkeypatch):
