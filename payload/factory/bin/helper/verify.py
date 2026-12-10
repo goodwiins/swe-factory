@@ -252,10 +252,12 @@ VERIFY_SECRET_SHAPES = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
     r"|(?<=Bearer )[A-Za-z0-9._~+/-]{16,}=*", re.S)
 VERIFY_SECRET_ASSIGN = re.compile(
-    r"(?i)(\b[\w.-]{0,64}(?:TOKEN|SECRET|PASSW(?:OR)?D|PASS|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL)"
+    r"(?i)((?:TOKEN|SECRET|PASSW(?:OR)?D|PASS|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL)"
     r"[\w.-]{0,64}[\"']?\s*(?:=|:(?!:))\s*[\"']?)([^\s\"'&,;]{8,})")   # `::` (a test id) is no assignment
-# GOO-908: the name's parts are bounded; unbounded, a long run such as
-# `a-a-a-...` (a test id, a log line) took time that grows with its square.
+# GOO-908: the match starts at the keyword (the name's part before it stays
+# as it is) and the part after it is bounded; with both parts unbounded, a
+# long run such as `a-a-a-...` (a test id, a log line) took time that grows
+# with its square.
 VERIFY_SECRET_URL = re.compile(r"(://[^/\s:@]*:)([^/\s@]+)(@)")
 VERIFY_CLEAN_CMDS = ("verify-env", "verify-prep", "verify-run", "verify-confirm")
 VERIFY_COMMITTED_FLIP = False   # D3: report a committed test's flip; gate on it later

@@ -660,6 +660,7 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
         out["invalid"] = "no readable report (a crash or a kill)"
         return out
     rootdir = report.get("rootdir")
+    secret_values = verify_secret_values()   # GOO-908: read once per report, not per row
     for nodeid, row in report["tests"].items():
         if not isinstance(row, dict):
             continue
@@ -667,7 +668,7 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
         st = row.get("status")
         # GOO-908: reporter text is scrubbed before it is cut (scrub_agent_value),
         # because a cut could split a secret; a test id never is.
-        line = scrub_agent_value(ANSI.sub("", str(row.get("line") or "")))[:300] or None
+        line = scrub_agent_value(ANSI.sub("", str(row.get("line") or "")), secret_values)[:300] or None
         if st not in ("pass", "assert-fail", "wrong-fail", "skipped"):
             st, why = "wrong-fail", "did not run" if st == "not-run" else f"status {st!r}"
         else:
@@ -688,9 +689,9 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
         out["invalid"] = f"imports another worktree: {report['foreign_modules'][0]}"
     elif report.get("collect_errors"):
         ce = report["collect_errors"][0]
-        out["invalid"] = f"collection error: {scrub_agent_value(ANSI.sub('', str(ce.get('line') or '')))[:200]}"
+        out["invalid"] = f"collection error: {scrub_agent_value(ANSI.sub('', str(ce.get('line') or '')), secret_values)[:200]}"
     elif exit_code not in (0, 1):
-        skips = "; ".join(scrub_agent_value(str(s.get("reason") or ""))[:120]
+        skips = "; ".join(scrub_agent_value(str(s.get("reason") or ""), secret_values)[:120]
                           for s in report.get("collect_skipped") or [])
         out["invalid"] = f"pytest exit {exit_code}" + (f": {skips}" if skips else "")
     elif exit_code == 0 and any(r["status"] == "assert-fail" for r in out["tests"].values()):
@@ -710,13 +711,13 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
         # A file that imports a name the base lacks usually fails collection:
         # name the cause the import check found (rule (e)), not the symptom.
         out["invalid"] = f"depends on a symbol the base lacks: {missing[0]}"
-    eb = pytest_env_blocked(report)
+    eb = pytest_env_blocked(report, secret_values)
     if eb:
         out["env_blocked"] = eb
     return out
 
 
-def pytest_env_blocked(report: dict) -> str | None:
+def pytest_env_blocked(report: dict, values: list | None = None) -> str | None:
     """Spec 1.3 (F2): `<kind> <host>` of the first call the plugin blocked
     outside every test (`test` null: at import, at collection, between
     tests) on the main thread with no reproduction file on the stack
@@ -733,7 +734,7 @@ def pytest_env_blocked(report: dict) -> str | None:
                 or b.get("thread") != "main"):
             continue
         what = ANSI.sub("", f"{b.get('kind')} {b.get('host')}")
-        return scrub_agent_value(re.sub(r"\s+", " ", what).strip())[:120] or None   # GOO-908
+        return scrub_agent_value(re.sub(r"\s+", " ", what).strip(), values)[:120] or None   # GOO-908
     return None
 
 
@@ -939,6 +940,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
         out["invalid"] = "no readable report (a crash or a kill)"
         return out
     stdout, stderr = ANSI.sub("", stdout or ""), ANSI.sub("", stderr or "")
+    secret_values = verify_secret_values()   # GOO-908: read once per report, not per row
     failed_rows = 0
     by_key: dict = {}
     for tr in report["testResults"]:
@@ -949,7 +951,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
         rows = [a for a in (ar if isinstance(ar, list) else []) if isinstance(a, dict)]
         if not rows and tr.get("status") == "failed":
             msg = ANSI.sub("", str(tr.get("message") or "")).strip().splitlines()[:1] or ["?"]
-            out["invalid"] = f"{f}: failed with no test rows: {scrub_agent_value(msg[0])[:200]}"   # GOO-908
+            out["invalid"] = f"{f}: failed with no test rows: {scrub_agent_value(msg[0], secret_values)[:200]}"   # GOO-908
             continue
         for a in rows:
             full = str(a.get("fullName") or a.get("title") or "?")
@@ -965,7 +967,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
             first = (msg.strip().splitlines() or [""])[0]
             # GOO-908: the shown text is scrubbed before it is cut, because a
             # cut could split a secret; the rules below read `first` itself.
-            shown = scrub_agent_value(first)
+            shown = scrub_agent_value(first, secret_values)
             line = shown[:300] or None
             if st == "passed":
                 row = {"status": "pass", "why": None, "line": None}
@@ -1009,7 +1011,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
             # Section 4.5: a row that names no test of this invocation fails closed.
             out["invalid"] = out["invalid"] or f"blocked network outside a test: {_net_what(r)}"
             if vitest_env_row(r):   # spec 1.3 (F2): the runner's own process, not a worker
-                out.setdefault("env_blocked", scrub_agent_value(re.sub(r"\s+", " ", _net_what(r)))[:120])
+                out.setdefault("env_blocked", scrub_agent_value(re.sub(r"\s+", " ", _net_what(r)), secret_values)[:120])
             continue
         for tid in hit:
             out["tests"][tid].update(status="wrong-fail", why=f"blocked network: {_net_what(r)}")
@@ -1042,6 +1044,7 @@ def parse_typecheck(output: str, targets: list[str], tree) -> tuple[dict, str | 
     not only the test files."""
     out: dict = {}
     soft = None
+    secret_values = verify_secret_values()   # GOO-908: read once, not per line
     diags: list[list[str]] = []
     for raw in ANSI.sub("", output or "").splitlines():
         if not raw.strip():
@@ -1052,10 +1055,10 @@ def parse_typecheck(output: str, targets: list[str], tree) -> tuple[dict, str | 
         elif raw[:1] in (" ", "\t") and diags:
             diags[-1].append(raw)
         elif raw.lstrip().startswith("error TS"):
-            soft = soft or f"type check failed: {scrub_agent_value(_scrub_tree(raw.strip(), tree))[:200]}"
+            soft = soft or f"type check failed: {scrub_agent_value(_scrub_tree(raw.strip(), tree), secret_values)[:200]}"
         else:
             soft = soft or ("type check gave unparsable output: "
-                            f"{scrub_agent_value(_scrub_tree(raw.strip(), tree))[:200]}")
+                            f"{scrub_agent_value(_scrub_tree(raw.strip(), tree), secret_values)[:200]}")
     for d in diags:
         m = TSC_DIAG.match(d[0])
         f, code, msg = "frontend/" + m.group(1).lstrip("./"), m.group(4), m.group(5)
@@ -1064,7 +1067,7 @@ def parse_typecheck(output: str, targets: list[str], tree) -> tuple[dict, str | 
         if code in VERIFY_TS_MISSING or (code == "TS2339" and "on type 'typeof import(" in msg) \
                 or (code == "TS2322" and len(d) > 1
                     and "does not exist on type 'IntrinsicAttributes" in d[1]):
-            out.setdefault(f, []).append(f"{code} {scrub_agent_value(_scrub_tree(msg, tree))}"[:300])
+            out.setdefault(f, []).append(f"{code} {scrub_agent_value(_scrub_tree(msg, tree), secret_values)}"[:300])
     return out, soft
 
 
@@ -1081,7 +1084,7 @@ def pw_surface_names(path: str, surface: str | None) -> bool:
                                     + r"/?(?![\w/.-])", s) is not None
 
 
-def health_problems(h: dict | None, pin: dict | None, side: str) -> list[str]:
+def health_problems(h: dict | None, pin: dict | None, side: str, values: list | None = None) -> list[str]:
     """Why a Playwright health row is unclean (4.5, "Page health"); [] when
     clean. A 404 is clean only on the base side, when the pinned Surface
     ends with `(404 on the base)` and names that path."""
@@ -1103,7 +1106,8 @@ def health_problems(h: dict | None, pin: dict | None, side: str) -> list[str]:
                                 and pw_surface_names(path, pin.get("surface"))):
             out.append(f"document {path} answered 404")
     for e in h.get("pageErrors") or []:
-        out.append(f"pageerror: {str(e).splitlines()[0][:150] if str(e) else '?'}")
+        # GOO-908: scrubbed before the cut, as a failure line is.
+        out.append(f"pageerror: {scrub_agent_value(str(e).splitlines()[0], values)[:150] if str(e) else '?'}")
         break
     labels = [str(x) for x in h.get("labels") or []]
     bad = [x for x in labels if re.search(r"Build Error|Runtime Error", x)]
@@ -1208,6 +1212,7 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
     log = ANSI.sub("", log or "")
     build = VERIFY_NEXT_BUILD_ERR.search(log)
     net = net_rows_kept(net or [])
+    secret_values = verify_secret_values()   # GOO-908: read once per report, not per row
     seen: dict = {}
     results = [blank() for _ in range(counted)]
     failed_any = False
@@ -1230,9 +1235,9 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
         first = (ANSI.sub("", str(err.get("message") or "")).strip().splitlines() or [""])[0]
         # GOO-908: the shown text is scrubbed before it is cut, because a cut
         # could split a secret; the rules below read `first` itself.
-        shown = scrub_agent_value(first)
+        shown = scrub_agent_value(first, secret_values)
         line = shown[:300] or None
-        probs = health_problems(health.get((key, rep)), pin, side)
+        probs = health_problems(health.get((key, rep)), pin, side, secret_values)
         if st == "passed":
             row = ({"status": "pass", "why": None, "line": None} if not probs else
                    {"status": "wrong-fail", "why": f"unclean page: {probs[0]}", "line": None})
@@ -1254,7 +1259,7 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
                 row = {"status": "assert-fail", "why": None, "line": line}
             if build:
                 row.update(status="wrong-fail", why=f"compile error in the dev server log: "
-                                                    f"{scrub_agent_value(build.group(0))[:150]}")
+                                                    f"{scrub_agent_value(build.group(0), secret_values)[:150]}")
             elif net:
                 row.update(status="wrong-fail", why=f"blocked network: {_net_what(net[0])}")
         else:
@@ -1267,7 +1272,7 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
         if lis:
             r["invalid"] = f"blocked listener: {_net_what(lis[0])}"
         elif errs:
-            r["invalid"] = f"playwright error: {scrub_agent_value(errs[0].splitlines()[0])[:200]}"
+            r["invalid"] = f"playwright error: {scrub_agent_value(errs[0].splitlines()[0], secret_values)[:200]}"
         elif exit_code not in (0, 1):
             r["invalid"] = f"playwright exit {exit_code}"
         elif not r["tests"]:

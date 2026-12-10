@@ -88,7 +88,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "fe61da21b107bb5b5c7de84fa504d54a1112cd0bcdd808aad9ce5bc378fd2f92",
+      "sha256": "0ad54889a4778ad0e4fdd6e3a7dc040973e2e51ffa7632cbcc74aa7ca1021597",
       "mode": 420
     },
     {
@@ -196,7 +196,7 @@
     {
       "src": "payload/factory/bin/helper/repro.py",
       "dst": ".claude/factory/bin/helper/repro.py",
-      "sha256": "e6c68ca02232da8527cc6732dae4ae0bc96361c58aceb9c284c2d70507ab3322",
+      "sha256": "cf4cfb37b14a20d8dbc43381facb174fe7789748ab452d2a5df3c39c4e1b46e2",
       "mode": 420
     },
     {
@@ -220,7 +220,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "d8b37559b53967205fd88cd8ffe9aa61e969a011d87b1919344009b43dd7701c",
+      "sha256": "a48a8c3c861030fd90272fbe0b1059d91a82fa8a50b3fbcc1499d9daecaac96e",
       "mode": 420
     },
     {
@@ -1246,7 +1246,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "0c54f7f64d1dfbc322874322cadb59718a8294656cddf6b74298b9a1ba6dd9aa",
+      "sha256": "89677bd296b47d03b366ea3efa746dd2896820b4b06ab8af00c0d0d06e1afd15",
       "mode": 420
     },
     {

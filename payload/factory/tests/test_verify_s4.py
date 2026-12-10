@@ -4467,6 +4467,31 @@ def test_reporter_secrets_in_test_names_never_reach_the_state_or_review(nt, caps
         assert CANARY_EXACT not in text and CANARY_SHAPED not in text
 
 
+def test_flip_line_in_the_review_scrubs_a_secret_in_a_test_id(nt, capsys, monkeypatch):
+    """GOO-908, review of #85: the test's name carries the canaries and the
+    head passes. The PASS review's `Flip:` line, which names the flipped
+    test from the verdict, shows `<secret>` instead."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    monkeypatch.setitem(globals(), "node_report", leaky_node_report([], names=True))
+    nt.capsys = capsys
+    env = nt.start("vitest")
+    folder = Path(env["folder"])
+    prep()
+    write_files(folder, {VITEST_REPRO: VITEST_BODY}, "vitest", [VITEST_REPRO])
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "red"), (out, last)
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "flip"), (out, last)
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    out = capsys.readouterr().out
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 0
+    out += capsys.readouterr().out
+    assert "VERIFY: PASS (shadow, flip" in out, out
+    review = (nt.jobs / JID / "round-1" / "shadow-verify.md").read_text()
+    assert "Flip: `calc adds read <secret> and <secret> \ufffd` fails on the base" in review, review
+    assert canary_parts(review) == []
+
+
 def test_node_evidence_copies_scrub_secrets_past_a_bad_byte(vjobs, tmp_path, monkeypatch):
     """GOO-908: the Node report, net and health copies in the evidence (the
     agent's folder receives them) are scrubbed of the session's secrets and
@@ -4537,8 +4562,8 @@ def test_agent_copy_of_run_data_scrubs_keys_and_values_and_keeps_every_row(vjobs
 def test_reporter_text_is_scrubbed_before_it_is_cut(vjobs, tmp_path, monkeypatch):
     """GOO-908, review of #85: the classifiers cut reporter text (a failure
     line at 300 characters, a reason at 120, an invalid run's message at
-    200, a blocked call at 120, a dev server error at 150, the type check's
-    lines), and an install, a venv build and the type check cut their last
+    200, a blocked call at 120, a dev server error or a page error at 150,
+    the type check's lines), and an install, a venv build and the type check cut their last
     line at 200. Each scrubs first: a secret the cut splits is no exact
     match and too short for its shape. The statuses come from the raw text;
     test ids are not scrubbed."""
@@ -4601,12 +4626,22 @@ def test_reporter_text_is_scrubbed_before_it_is_cut(vjobs, tmp_path, monkeypatch
     assert rs[0]["invalid"].startswith("playwright error: Error: setupxx"), rs
     assert rs[0]["tests"][f"{tg[0]}::a"]["why"].startswith("compile error in the dev server log: [WebServer]")
     texts.append(json.dumps(rs))
+    # A passing test whose page threw: the page error is cut at 150.
+    errs = {("calc.spec.ts > a", i): health_row(
+        "calc.spec.ts > a", i, pageErrors=[at_cut(150, "TypeError: boom", CANARY_EXACT)]) for i in range(3)}
+    passed = [{"file": "calc.spec.ts", "title": "a", "status": "passed", "message": None}] * 3
+    rs = F.classify_playwright(pw_report(WT, passed), 0, False, "", errs, [], tg, WT, pin, "base", 3)
+    assert rs[0]["tests"][f"{tg[0]}::a"]["why"].startswith("unclean page: pageerror: TypeError: boomxx"), rs
+    texts.append(json.dumps(rs))
     # The type check's lines.
     out = (f"src/__tests__/verify-a.test.ts(1,10): error TS2305: {at_cut(290, 'x', CANARY_EXACT)}\n"
            + at_cut(200, "error TS5083: x", CANARY_SHAPED) + "\n")
     missing, soft = F.parse_typecheck(out, [f], WT)
     assert missing[f][0].startswith("TS2305 xx") and soft.startswith("type check failed: error TS5083")
     texts += [json.dumps(missing), soft]
+    _, soft = F.parse_typecheck(at_cut(200, "tsc: crashed", CANARY_EXACT) + "\n", [f], WT)
+    assert soft.startswith("type check gave unparsable output: tsc: crashedxx"), soft
+    texts.append(soft)
     # An install's, a venv build's and the type check's last line.
     err = "progress\n" + at_cut(200, "ERR_PNPM_FETCH", CANARY_SHAPED)
     monkeypatch.setattr(F, "run_recorded", lambda job, key, args, t, cwd, env, **kw: (
@@ -4736,15 +4771,19 @@ def test_playwright_reporter_secrets_are_scrubbed_before_the_cut(nt, capsys, mon
 
 
 def test_scrub_time_grows_linearly_with_a_long_test_id(vjobs, tmp_path, monkeypatch):
-    """GOO-908, review of #85: VERIFY_SECRET_ASSIGN bounds its name parts.
-    Unbounded, a 16 KB run such as `a-a-a-` took seconds (the time grew
-    with its square), and a test id is scrubbed many times."""
+    """GOO-908, review of #85: VERIFY_SECRET_ASSIGN starts its match at the
+    keyword and bounds the part after it. With both parts unbounded, a 16 KB
+    run such as `a-a-a-` took seconds (the time grew with its square), and
+    a test id is scrubbed many times. A long name before the keyword is
+    still scrubbed, as it was before."""
     monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
     long_id = "a-" * 10240
     t0 = time.monotonic()
     F.scrub_agent_value({long_id: [long_id]})
     F.scrub_log(long_id, None, tmp_path / "env")
     assert time.monotonic() - t0 < 1.0
+    name = "SPRING_DATASOURCE_HIKARI_CONNECTION_POOL_PRIMARY_REPLICA_READONLY_PASSWORD"
+    assert F.scrub_agent_value(f"{name}=fake-value-0123456789") == f"{name}=<secret>"
 
 # ------------------------------------------------------------ GOO-874 --
 # vitest and Playwright outcomes come through the helper's report pipe, with

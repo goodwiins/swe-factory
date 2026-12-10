@@ -1776,10 +1776,11 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    session's secret values and secret shapes become `<secret>`
    (`scrub_agent_value`, `scrub_log`) in two places. First, where the
    helper cuts reporter or tool text, it scrubs before the cut: a failure
-   line, a reason, an invalid run's message, a blocked call, and the last
-   line of an install, a venv build or the type check. A cut could split
-   a secret into a part no scrub recognizes. The classifiers' rules read
-   the raw text, and test ids are never scrubbed in the private record.
+   line, a reason, an invalid run's message, a blocked call, a page
+   error, and the last line of an install, a venv build or the type check.
+   A cut could split a secret into a part no scrub recognizes. The
+   classifiers' rules read the raw text, and test ids are never scrubbed
+   in the private record.
    Second, every copy that the agent, a review or the job's state reads
    is scrubbed, keys and test ids included: this line, both files, a
    refusal, the `PREP:` and `CONFIRM:` lines, the evidence copies, the
