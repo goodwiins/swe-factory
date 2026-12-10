@@ -86,6 +86,9 @@ HELPER_TIMEOUT = 60
 EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
 STUCK_AFTER = 30 * 60     # a job's agent busy this long while the loop holds the job
 PATH_SHOWN = 120          # characters of a profile's `path` a message shows
+# GOO-911: the helper's own refusal prefix (its files are not what
+# factory-sync installed, so it answered nothing).
+REFUSED = "factory: refused: "
 
 
 def herdr(*args: str) -> dict | None:
@@ -105,8 +108,10 @@ def herdr(*args: str) -> dict | None:
 
 
 def helper(*args: str):
-    """Run the helper beside this file; (exit, stdout), or (None, why)."""
-    argv = [sys.executable, str(Path(__file__).resolve().parent / "factory"), *args]
+    """Run the helper beside this file; (exit, stdout), or (None, why).
+    GOO-911: its file is run itself, so its first line picks the interpreter
+    (/usr/bin/python3 -IS), never this script's python3."""
+    argv = [str(Path(__file__).resolve().parent / "factory"), *args]
     try:
         res = subprocess.run(argv, capture_output=True, text=True, timeout=HELPER_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -231,8 +236,12 @@ def room(job: str):
     admission (`F active`, `F claim`) decides how many jobs run. In every
     other mode the factory runs one job at a time per Mac: no job is sent
     to its session while another session holds another active job's lease.
-    A failed mode read counts as off, as in factory-up."""
+    A failed mode read counts as off, as in factory-up; the helper's
+    refusal (GOO-911: its files are not what factory-sync installed) is
+    also logged on stderr."""
     rc, out = helper("parallel")
+    if rc == 1 and out.startswith(REFUSED):
+        print(f"factory-job-session: factory parallel {out}", file=sys.stderr)
     mode = None
     if rc == 0:
         try:

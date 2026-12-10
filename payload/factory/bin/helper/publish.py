@@ -239,10 +239,47 @@ def publish_docs(d: dict) -> None:
 # `a+@pytest.fixture` (a quoted diff line in a commit message or a PR body)
 # are decorators, and `+jane@corp.com` still reports jane@corp.com.
 EMAIL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%+-]*[A-Za-z0-9_])?@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+EMAIL_LOCAL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+EMAIL_FIRST = re.compile(r"[A-Za-z0-9_]")
 # No-reply senders and the reserved example and test domains. The whole
 # address must match: `jane@test-corp.com` is a real one.
 EMAIL_OK = re.compile(r"(?i)no-?reply@[a-z0-9.-]+|[^@\s]+@(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)"
                       r"|test|invalid|localhost|users\.noreply\.github\.com)")
+
+
+def email_matches(text: str):
+    """EMAIL.finditer(text), in time linear in the text (GOO-910 (5)).
+    re's own search tries every start in a run of local-part characters,
+    each to the run's end: a 100,000-letter line took 45 s. A match ends
+    its local part at the first `@` after its start, so whether a start
+    matches depends only on that `@`: the first possible start before each
+    `@` is the only one to try."""
+    pos = 0
+    while True:
+        at = text.find("@", pos)
+        if at < 0:
+            return
+        lo = at
+        while lo > pos and text[lo - 1] in EMAIL_LOCAL:
+            lo -= 1
+        first = EMAIL_FIRST.search(text, lo, at)
+        m = EMAIL.match(text, first.start()) if first else None
+        if m:
+            yield m
+            pos = m.end()
+        else:
+            pos = at + 1
+
+
+def email_sub(repl, text: str) -> str:
+    """EMAIL.sub(repl, text) through email_matches."""
+    out, pos = [], 0
+    for m in email_matches(text):
+        out += [text[pos:m.start()], repl(m)]
+        pos = m.end()
+    return "".join(out) + text[pos:]
+
+
 # A macOS home (/Users/<name>, with or without a trailing slash), a Linux one
 # (/home/<name>/), or a dash-encoded project path (-Users-<name>-...).
 HOME_PATH = re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|-Users-[A-Za-z0-9._]+-")
@@ -273,7 +310,7 @@ def scan(text: str, where: str, *, me: str = "", models: bool = True,
         bad.append(f"the owner's account name in {where}")
     if sessions and SESSION_LINK.search(text):
         bad.append(f"session link in {where}: never publish session ids")
-    for m in EMAIL.findall(text):
+    for m in (x.group(0) for x in email_matches(text)):
         if (me and m.lower() == me) or not EMAIL_OK.fullmatch(m):
             bad.append(f"email address in {where}: {m}")
     if models:
@@ -870,20 +907,30 @@ WRITERS_DEFAULT_SINCE = "2026-12-10"
 LENS_WRITERS = {"code": "factory-reviewer-code", "security": "factory-reviewer-security",
                 "ui": "factory-reviewer-ui", "ux": "factory-reviewer-ux", "xmodel": "helper"}
 _GATE_LIB: list = []
+GATE_LIB_DST = ".claude/factory/lib/gate_integrity.py"
 
 
 def gate_lib():
     """lib/gate_integrity.py beside this helper, loaded once; None when it
-    cannot be loaded (every record then has no writer)."""
+    cannot be loaded (every record then has no writer). GOO-911: installed,
+    its bytes must be what factory-sync recorded (checked_bytes), and they
+    run as the parts do, compiled from those bytes into a fresh module, so
+    no lib/__pycache__ file is read in their place."""
     if not _GATE_LIB:
-        try:
-            import importlib.util
-            spec = importlib.util.spec_from_file_location(
-                "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        except Exception:
-            mod = None
+        path = BIN.parent / "lib" / "gate_integrity.py"
+        data, why = checked_bytes(GATE_LIB_DST, path)
+        mod = None
+        if data is None:
+            print(f"factory: {self_check_line([(GATE_LIB_DST, why)])}; it is not loaded, so no gate "
+                  "record has a writer", file=sys.stderr)
+        else:
+            try:
+                import types
+                mod = types.ModuleType("gate_integrity")
+                mod.__file__ = str(path)
+                exec(compile(data, str(path), "exec", dont_inherit=True), vars(mod))
+            except Exception:
+                mod = None
         _GATE_LIB.append(mod)
     return _GATE_LIB[0]
 

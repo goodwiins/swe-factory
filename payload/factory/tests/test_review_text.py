@@ -525,3 +525,17 @@ def test_the_command_scan_catches_a_hard_coded_nous_command():
     hits = [c for c in commands(old) if NOUS_ONLY.search(c)]
     assert hits == ["gh pr view N --repo goodwiins/NOUS-Research-Assistant    --json state",
                     "git fetch origin develop", "cd ~/development/RAG_system"]
+
+
+def test_security_lens_checks_the_codeql_query_classes():
+    """GOO-829: a job passed every lens, then CI's CodeQL raised two new high
+    alerts (an unvalidated dynamic method call and a bad tag filter). The
+    security lens names the query classes CI runs on JS and Python, says what
+    fix to ask for, and runs CodeQL when it is on PATH, without installing it."""
+    text = flat((TREE / "agents" / "factory-reviewer-security.md").read_text())
+    for query in ("js/unvalidated-dynamic-method-call", "js/bad-tag-filter", "py/bad-tag-filter",
+                  "js/incomplete-sanitization", "js/incomplete-url-substring-sanitization",
+                  "py/incomplete-url-substring-sanitization"):
+        assert f"`{query}`" in text, query
+    assert "`obj[name](...)`" in text and "`<SCRIPT>`" in text
+    assert "When `codeql` is on PATH, run it" in text and "Never install it." in text

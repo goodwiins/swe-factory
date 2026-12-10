@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -IS
 """Hooks for owner answers to factory questions given in chat (GAPS G4;
 the owner chose "chat hook, no tap" on 2026-11-26).
 
