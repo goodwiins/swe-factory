@@ -1,6 +1,7 @@
 source	repo_path	action	reason
 ~/.claude/agents/factory-approver.md	agents/factory-approver.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-builder.md	agents/factory-builder.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-pr-reviewer.md	agents/factory-pr-reviewer.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-reviewer-code.md	agents/factory-reviewer-code.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-reviewer-security.md	agents/factory-reviewer-security.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-reviewer-ui.md	agents/factory-reviewer-ui.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
