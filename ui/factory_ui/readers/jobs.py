@@ -18,46 +18,95 @@ from . import as_dict, as_list, is_round, loads, natural, profiles, reviews, ses
 
 # The job.json fields the job page's "job.json fields" fold shows: an
 # allowlist (GOO-828), so a field the helper adds later stays off the page
-# until it is listed here. Never listed: write_token (a credential-like
-# token) and docs (the Linear document links of the owner's workspace).
-SUMMARY_LOCAL = ("id", "worktree", "port")
+# until it is listed here or in SUMMARY_NEVER. The source is the helper's
+# own field lists (helper/jobs.py HELPER_KEYS, OWNER_KEYS, WAIVABLE,
+# SESSION_KEYS, RESPEC_ARCHIVED, MODEL_KEY; store.py LOCAL_FIELDS) and the
+# new-job document (_init_job); test_job_detail checks every one of them is
+# in one of the lists here.
+SUMMARY_LOCAL = ("id", "worktree", "folder", "port")
 SUMMARY_CACHE = (
+    # The new-job document, and what the helper records as the job goes.
     "id",
+    "request",
     "linear",
     "repo",
-    "request",
-    "kind",
-    "phase",
-    "round",
-    "max_rounds",
-    "hold",
-    "hold_by",
-    "pr",
-    "pr_title",
     "branch",
     "base",
     "base_sha",
-    "pushed_head",
-    "home",
+    "created",
+    "registered_at",
+    "finished",
+    "pr",
+    "pr_title",
     "lease",
     "sessions",
-    "created",
-    "finished",
+    "ci_refresh",
+    # SESSION_KEYS: what a session sets.
+    "phase",
+    "round",
+    "screenshots",
+    "hold",
+    "verify_shots",
+    "rebuild",
+    # WAIVABLE: the owner's waivers.
+    "pr_review",
+    "verify_ok",
+    # OWNER_KEYS: what only the owner sets.
+    "kind",
+    "escalated_stage",
+    "escalated_at",
+    "asked_at",
+    "max_rounds",
+    "pushed_head",
+    "reopens",
+    "verify_reproducible",
+    "verify_review",
+    "verify_none_ok",
+    "overlap_ok",
+    # HELPER_KEYS: what only the helper sets (less SUMMARY_NEVER).
     "rev",
+    "schema",
+    "updated_by",
+    "updated_at",
     "verdicts",
+    "lease_generation",
+    "draft_intent",
+    "checkpoint",
+    "decision",
+    "home",
+    "pr_review_changes",
+    "reworked_heads",
+    "hold_by",
+    "builder_runtime",
+    "verify_pin",
     "verify_runs",
     "verify_shadow",
     "pre_respec",
+    "files",
     "waits_on",
-    "decision",
+    "waiting_since",
+    "overlaps",
     "provisional",
-    "xmodel_dissent",
     "cap_extended",
-    "reopens",
+    "xmodel_dissent",
+    "answer_round",
+    "answered",
+    "review_rework",
+    # RESPEC_ARCHIVED, beyond the above.
+    "lenses_round",
+    "xmodel_skipped",
+)
+# The field family the helper names by a pattern, its MODEL_KEY
+# (`model_<lens>`): the same pattern.
+SUMMARY_CACHE_FAMILY = re.compile(r"model_[a-z]+")
+# Fields the helper defines that are never shown.
+SUMMARY_NEVER = (
+    "write_token",  # a credential-like token: who may write the document
+    "docs",  # the Linear document links of the owner's workspace
 )
 # Within `lease` and each `sessions` row: never the session that holds the
 # lease; a row's session id is shown shortened (sessions.short).
-LEASE_FIELDS = ("host", "since", "beat", "expires")
+LEASE_FIELDS = ("host", "since", "beat", "expires", "handoff")
 SESSION_FIELDS = ("host", "since", "rc")
 FINISHED_PHASES = ("merged", "closed", "abandoned")
 STANDARD_KEYS = ("spec", "build", "decision", "pr-body", "related-tests")
@@ -216,9 +265,12 @@ def read_jobs(root: Path, now: float | None = None) -> list[dict[str, Any]]:
     return rows
 
 
-def _sanitize(doc: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
-    """The fields of `doc` that `fields` lists, in the document's order."""
-    out = {k: v for k, v in doc.items() if k in fields}
+def _sanitize(
+    doc: dict[str, Any], fields: tuple[str, ...], family: re.Pattern[str] | None = None
+) -> dict[str, Any]:
+    """The fields of `doc` that `fields` lists or `family` matches whole, in
+    the document's order."""
+    out = {k: v for k, v in doc.items() if k in fields or (family is not None and family.fullmatch(k))}
     if isinstance(out.get("lease"), dict):
         out["lease"] = {k: v for k, v in out["lease"].items() if k in LEASE_FIELDS}
     if isinstance(out.get("sessions"), list):
@@ -374,7 +426,7 @@ def job_detail(root: Path, job: str, now: float | None = None) -> dict[str, Any]
         "row": row,
         "summary": {
             "local": _sanitize(local, SUMMARY_LOCAL),
-            "cache": _sanitize(cache, SUMMARY_CACHE),
+            "cache": _sanitize(cache, SUMMARY_CACHE, SUMMARY_CACHE_FAMILY),
             "cache_at": (doc or {}).get("cache_at"),
         },
         "artifacts": artifacts,

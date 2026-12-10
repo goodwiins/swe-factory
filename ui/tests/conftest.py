@@ -111,6 +111,37 @@ Nothing flagged.
 """
 
 
+# Job state the owner acts on, as the helper records it (helper/jobs.py
+# OWNER_KEYS, WAIVABLE, SESSION_KEYS, HELPER_KEYS, MODEL_KEY): the escalated
+# job carries them all, so the job page's job.json fields show each one.
+STATE_FIELDS: dict[str, Any] = {
+    "verify_ok": "waived: owner, flaky reproduction",
+    "pr_review": "waived: owner",
+    "screenshots": "not-ui",
+    "escalated_stage": "approve",
+    "escalated_at": "2026-01-03T10:00:00",
+    "asked_at": "2026-01-03T10:05:00Z",
+    "verify_reproducible": "no:abc123",
+    "verify_review": "skip",
+    "verify_none_ok": "yes:abc123",
+    "pr_review_changes": ["round 1: fix the error path"],
+    "answered": {"1": "2026-01-03T11:00:00Z"},
+    "answer_round": 1,
+    "review_rework": {"head": "a1b2c3d", "n": 1},
+    "reworked_heads": ["a1b2c3d"],
+    "model_build": "builder-example",
+    "xmodel_skipped": {"1": "no second runtime"},
+    "updated_at": "2026-01-03T11:05:00Z",
+    "updated_by": "mac-a",
+    "overlaps": [{"job": "2026-01-02-example-pr-open", "files": ["ui/x.py"]}],
+    "overlap_ok": ["2026-01-02-example-pr-open"],
+    "files": ["ui/x.py", "ui/y.py"],
+    "waiting_since": "2026-01-03T09:00:00Z",
+    "rebuild": "yes",
+    "ci_refresh": {"tip": "d4e5f6a", "n": 1},
+}
+
+
 def iso(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ts))
 
@@ -246,6 +277,7 @@ def build_jobs(root: Path, outside: Path, now: float) -> None:
         "kind": "POLICY",
         "hold": "waiting on the owner",
         "lease": {},
+        **STATE_FIELDS,
     }
     folder = _job(
         root,

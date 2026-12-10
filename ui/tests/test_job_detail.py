@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -13,8 +14,10 @@ from conftest import (
     DOCS_VALUE,
     ESCALATED,
     LEASE_SESSION,
+    PKG_ROOT,
     PR_OPEN,
     RERUN_MARKER,
+    STATE_FIELDS,
     WRITE_TOKEN,
     XSS_SPEC,
     Factory,
@@ -159,6 +162,76 @@ def test_summary_shows_only_listed_fields(factory: Factory) -> None:
     assert summary["cache"]["phase"] == "review" and summary["cache"]["verify_runs"]["1"]["verdict"] == "CHANGES"
     assert summary["cache"]["lease"] == {k: doc["cache"]["lease"][k] for k in ("host", "since", "beat", "expires")}
     assert summary["cache"]["sessions"] == [{"host": "mac-a", "since": 1, "session": "ffffffff"}]
+
+
+def test_summary_shows_the_job_state_the_owner_acts_on(running: Running, tmp_path: Path) -> None:
+    """The allowlist keeps what the page showed before it: escalation,
+    waivers, verify rules, answers, rework, overlaps, model choices."""
+    detail = running.get(f"/api/jobs/{ESCALATED}").json()
+    assert {k: detail["summary"]["cache"].get(k) for k in STATE_FIELDS} == STATE_FIELDS
+    html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
+    for k in STATE_FIELDS:
+        assert f"<td>{k}</td>" in html, k
+    assert "waived: owner, flaky reproduction" in html
+
+
+HELPER = PKG_ROOT.parent / "payload" / "factory" / "bin" / "helper"
+# The helper's lists of job.json fields, by module.
+HELPER_LISTS = {
+    "jobs.py": ("HELPER_KEYS", "OWNER_KEYS", "WAIVABLE", "SESSION_KEYS", "RESPEC_ARCHIVED"),
+    "store.py": ("LOCAL_FIELDS",),
+}
+
+
+def _helper_fields() -> tuple[set[str], set[str], str]:
+    """(every job.json field the helper defines, its LOCAL_FIELDS, the
+    MODEL_KEY pattern), from its source: the lists in HELPER_LISTS and the
+    new-job document _init_job builds."""
+    fields: set[str] = set()
+    local: set[str] = set()
+    model = ""
+    for name, lists in HELPER_LISTS.items():
+        tree = ast.parse((HELPER / name).read_text())
+        found = set()
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                target = node.targets[0].id
+                if target in lists and isinstance(node.value, ast.Tuple):
+                    values = {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
+                    (local if target == "LOCAL_FIELDS" else fields).update(values)
+                    found.add(target)
+                if target == "MODEL_KEY" and isinstance(node.value, ast.Call):
+                    model = node.value.args[0].value  # type: ignore[attr-defined]
+            if isinstance(node, ast.FunctionDef) and node.name == "_init_job":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Dict):
+                        if any(isinstance(t, ast.Name) and t.id == "data" for t in sub.targets):
+                            fields.update(k.value for k in sub.value.keys if isinstance(k, ast.Constant))
+                            found.add("_init_job data")
+                    if isinstance(sub, ast.Assign) and isinstance(sub.targets[0], ast.Subscript):
+                        t = sub.targets[0]
+                        if isinstance(t.value, ast.Name) and t.value.id == "data" and isinstance(t.slice, ast.Constant):
+                            fields.add(t.slice.value)
+        want = set(lists) | ({"_init_job data"} if name == "jobs.py" else set())
+        assert found == want, f"{name}: the helper no longer defines {sorted(want - found)}"
+    return fields, local, model
+
+
+@pytest.mark.skipif(not (HELPER / "jobs.py").exists(), reason="the helper's source is not beside ui/")
+def test_every_helper_field_is_shown_or_never_shown() -> None:
+    """A job.json field the helper defines is either on the page
+    (SUMMARY_CACHE, SUMMARY_LOCAL, the model_ family) or in SUMMARY_NEVER:
+    a new helper field is a deliberate choice here, not shown by default."""
+    fields, local, model = _helper_fields()
+    assert len(fields) > 50 and {"phase", "write_token", "verify_ok", "id"} <= fields
+    assert model == jobs.SUMMARY_CACHE_FAMILY.pattern
+    unplaced = {
+        f for f in fields - local
+        if f not in jobs.SUMMARY_CACHE and f not in jobs.SUMMARY_NEVER and not jobs.SUMMARY_CACHE_FAMILY.fullmatch(f)
+    }
+    assert unplaced == set(), "list each in readers/jobs.py SUMMARY_CACHE or SUMMARY_NEVER"
+    assert local <= set(jobs.SUMMARY_LOCAL) | set(jobs.SUMMARY_NEVER)
+    assert not set(jobs.SUMMARY_CACHE) & set(jobs.SUMMARY_NEVER)
 
 
 def test_file_only_verify_round_uses_the_file_header(
