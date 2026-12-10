@@ -266,6 +266,19 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   sandbox's environment. The server replaces its body with "hidden:
   environment values; open the file on disk" in both the rendered and the
   raw view.
+- **Owner text.** No artifact hands the owner a step only they may take,
+  or the forms that answer for them. The server replaces each of these with
+  "(hidden: owner text)", to the end of its code span or line, in both
+  views and in a verify file's header (`reviews.hide_owner`): an owner
+  command with its arguments (`F set`, `F reopen`, `F release`, `F adopt`,
+  `F authorize-rework`, the same through a path to `bin/factory`, a bare
+  `factory <command>` before a job id, and `factory-sync ... --force`); the
+  `owner: <job or GOO-n>` chat prompt; the `[owner-answer ...]` marker; the
+  line the owner-chat hook prints after an `owner:` prompt; and a link that
+  opens a Claude session with a prompt filled in (`claude://`,
+  `vscode://anthropic.claude-code/`, or a claude.ai link with `q=` or
+  `prompt=`). Only these exact forms match, as the helper and the hook
+  spell them, so other text naming the same words is kept.
 - **Rendering.** `static/render.js` builds DOM nodes from markdown, so no
   HTML in a file becomes an element. Agents write those files, so a link is
   live only to `https://github.com/` or `https://linear.app/` (in a new tab,

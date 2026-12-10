@@ -383,14 +383,15 @@ def job_detail(root: Path, job: str, now: float | None = None) -> dict[str, Any]
 
 
 def artifact(root: Path, job: str, key: str) -> dict[str, Any] | None:
-    """The text of one artifact with every `## Re-run` body hidden, or None."""
+    """The text of one artifact with every `## Re-run` body and the owner
+    text hidden (reviews.hide), or None."""
     parts = paths.key_parts(key)
     if parts is None:
         return None
     read = paths.safe_read(root, (paths.jobs_dir(root) / job).joinpath(*parts))
     if read is None:
         return None
-    text = reviews.hide_rerun(read.text)
+    text = reviews.hide(read.text)
     if read.truncated:
         text += paths.CUT_NOTICE
     return {"key": key, "text": text, "truncated": read.truncated}
