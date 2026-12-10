@@ -107,9 +107,12 @@ pieces it cannot see. GOO-903: a call that writes a file and runs it (a
 script, a makefile, a git hook) is denied when it pushes: a git push the
 guard reads, or in the text (the written text included) `git` and a push
 word in one command of a line, or `git` and a push word that is no method
-call. A written and a run file are the same when their names are (case
-folded), wherever they are. A file written in one call and run in a later
-one stays out of reach.
+call. A written and a run file are the same when their names are (NFD,
+then case folded, as macOS compares them), wherever they are, unless the
+call runs the name only before it writes the file, in text order (GOO-905;
+with a configured core.hooksPath, `make && cp -R build/* dist/ && git push`
+stays denied: the glob may be a hook there). A file written in one call
+and run in a later one stays out of reach.
 The privacy scan in `F push` and the owner check in the helper stay the
 real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
@@ -3484,6 +3487,7 @@ def git_verdict(args: list[str], cur: str | None, branches, state: dict | None =
                     os.path.normpath(os.path.join(cur, os.path.expanduser(w))))
     if sub in GIT_PUSHES:  # GOO-897 review round 3: for order_verdict
         state["pushes"] = True
+        state.setdefault("push_to", []).append((cur, (push_args(args[i + 1:])[1] or [None])[0]))
         if state.get("pre"):
             state["pre_push"] = True
     if "refs" in moves or sub in ("fetch", "pull", "remote"):
@@ -5024,6 +5028,7 @@ def reread(text: str, cur: str | None, depth: int, dotglob: bool) -> Reason | No
     """verdict() of a text put together from the call's words, once."""
     key = (text, cur, dotglob, tuple(sorted(k for k, v in CALL_STATE.items() if v)))
     if key in RUNS_ALLOWED:
+        CALL_STATE["unordered"] = True  # GOO-905: what it runs was noted where it was read first
         return None
     why = verdict(text, cur or "", depth + 1, dotglob)
     if why is None:
@@ -5142,14 +5147,28 @@ def cd_folder(cur: str | None, argv: list[str], env: dict, stack: list,
 
 
 FILE_WRITERS = {"cp", "mv", "install", "ln", "rsync", "ditto", "gcp", "gmv", "ginstall"}
+
+
+def _prefixes(option: str) -> str:
+    """GOO-905: GNU getopt reads any prefix of a long option (`--e`, `--expr`
+    for --expression), with or without `=VALUE`."""
+    return "(?:" + "|".join(option[:k] for k in range(3, len(option) + 1)) + ")(?==|$)"
+
+
 # GOO-903: -i after option letters that take no value (perl's -Ilib is a
-# load path, not -i)
-IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
-            "gsed": re.compile(r"-[nEsrzu]*i|--in-place"),
+# load path, not -i). GOO-905: BSD sed's -I is -i too, and -a, -b and -l
+# (BSD) take no value
+SED_IN_PLACE = re.compile(r"-[abElnrsuz]*[iI]|" + _prefixes("--in-place"))
+IN_PLACE = {"sed": SED_IN_PLACE, "gsed": SED_IN_PLACE,
             "perl": re.compile(r"-[acnpsStTuUwWXl]*i")}
+# a sed option whose value is a script, not a file: -e and -f, after letters
+# that take no value (-ie is -i), and GOO-905 any prefix of --expression or --file
+SED_SCRIPT = re.compile(r"-[abElnrsuz]*[ef]|" + _prefixes("--expression") + "|"
+                        + _prefixes("--file"))
 # git runs the hooks it finds there (and in core.hooksPath: hook_file()),
 # a folder named as a copy's destination included; macOS ignores case
 HOOK_PATH = re.compile(r"(?i)(?:^|/)[^/]*\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
+NET_URL = re.compile(r"(?i)(?!file:)[a-z][\w+.-]*://|[\w.-]+@[\w.-]+:")  # GOO-905: written_verdict
 # GOO-903: the hooks git runs (githooks(5)), and p4-*
 HOOK_NAMES = {"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
               "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
@@ -5180,8 +5199,7 @@ def writer_words(words: list[str]) -> list[str]:
     if name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
         # a script is no file: -e's or -f's value (perl: -e, -E), else sed's first
         # word; only letters that take no value may come before e or f (-ie is -i)
-        takes = re.compile(r"-[acnpsStTuUwWXl0-7]*[eE]" if name == "perl"
-                           else r"-[nrsuzEl]*[ef]|--expression|--file")
+        takes = re.compile(r"-[acnpsStTuUwWXl0-7]*[eE]") if name == "perl" else SED_SCRIPT
         files = [a for k, a in enumerate(opts) if a and not a.startswith("-")
                  and not (k and takes.fullmatch(opts[k - 1]))]
         return files if name == "perl" or any(takes.match(a) for a in opts) else files[1:]
@@ -5236,29 +5254,41 @@ def hooks_folder(value: str, folder: str | None) -> str | None:
     return resolved(value, None if os.path.isabs(value) else git_top(folder))
 
 
-def hook_file(folder: str | None, word: str, dirs: set, paths: set) -> bool:
-    """GOO-903: is a written word a git hook? Under .git/hooks or .husky, or
-    under a hooks folder (paths: git's own for each folder the call writes
-    from, and dirs), read from the folder that writes it, case folded as
-    macOS does; and, where a hooks folder is set in the call or configured
+def hook_file(folder: str | None, word: str, dirs: set, paths: set, local: bool = False) -> bool:
+    """GOO-903: is a written word a git hook? Under .git/hooks or .husky
+    (GOO-905: `//` and `/./` dropped first), or under a hooks folder (paths:
+    git's own for each folder the call writes from, a local repository's the
+    call pushes to, and dirs), read from the folder that writes it, folded
+    as macOS does; and, where a hooks folder is set in the call or configured
     (dirs): a hook's name (case folded), a name the guard cannot read (a
     glob counts when it may match one), any file when that folder is
     unknown, or a relative path written from a folder the guard cannot tell
-    (None; "" is the whole text, read again per segment)."""
-    if HOOK_PATH.search(word):
+    (None; "" is the whole text, read again per segment). GOO-905: pushing
+    to a local repository (local), a word in a folder the guard cannot read,
+    named as a hook, or a hooks folder or an unreadable name in one
+    (`$o/update`, `$o/hooks/$n`; not `$OUT/*` or `$d/hooks/useX.ts`)."""
+    if HOOK_PATH.search(word) or HOOK_PATH.search(os.path.normpath(word)):
         return True
-    full = (resolved(word, folder) or "").casefold()
+    head, tail = os.path.split(word.rstrip("/"))
+    base = resolved(head or ".", folder)
+    full = _fold(resolved(word, folder) or (os.path.join(base, tail) if base else ""))
     if full and any(full == d or full.startswith(d.rstrip(os.sep) + os.sep) for d in paths):
+        return True
+    name = _fold(Path(word.rstrip("/")).name)
+    named = name in HOOK_NAMES or name.startswith("p4-")
+    unplaced = folder is None and not os.path.isabs(os.path.expanduser(word))
+    parts = [p for p in word.split("/") if p not in ("", ".")]
+    k = 0 if unplaced else next((i for i, p in enumerate(parts) if unreadable(p)), len(parts))
+    hooky = any(_fold(p) == "hooks" for p in parts[k:]) and (name == "hooks" or unreadable(name))
+    if local and (unplaced or k < len(parts) - 1) and (named or hooky):
         return True
     if not dirs:
         return False
-    name = Path(word.rstrip("/")).name.casefold()
     if unreadable(name):
         if re.search(r"[$`(){}]", name) or OPAQUE in name:
             return True
         return any(fnmatch.fnmatchcase(h, name) for h in [*HOOK_NAMES, "p4-x"])
-    return (name in HOOK_NAMES or name.startswith("p4-") or None in dirs
-            or folder is None and not os.path.isabs(os.path.expanduser(word)))
+    return named or None in dirs or unplaced
 
 
 def written_verdict() -> Reason | None:
@@ -5269,19 +5299,47 @@ def written_verdict() -> Reason | None:
     is no method call (`$g push`; `a.push(1)` is not one). The guard cannot
     read what a file runs. A script the repository already has stays
     allowed (`./run-tests.sh && git push`). A written and a run file are
-    the same when their names are (case folded: macOS file systems ignore
-    case; a written glob matches the names it may expand to), wherever
+    the same when their names are (folded as macOS file systems compare
+    them; a written glob matches the names it may expand to), wherever
     they are: links, PATH and runners that change folder decide where a
-    path leads, and the guard does not read them."""
+    path leads, and the guard does not read them. GOO-905: unless a call
+    run in text order (straight_line) runs the name only before it writes it."""
     written = CALL_STATE.get("written") or set()
     if not written or not (CALL_STATE.get("pushes") or any(
             PUSH_LINE.search(t) or RISKY_GIT.search(t) and BARE_PUSH.search(t)
             for t in written_texts(CALL_WHOLE[0]))):
         return None
-    ran = {Path(f.rstrip("/")).name.casefold() for f in CALL_STATE.get("ran") or ()}
-    scripts = {Path(f.rstrip("/")).name.casefold() for f in CALL_STATE.get("scripts") or ()}
-    dirs, gits = set(CALL_STATE.get("hooks_dirs") or ()), set()
-    for folder in {CALL_STATE.get("start"), *(f for f, _ in written)} - {None, ""}:
+    ran = {_fold(Path(f.rstrip("/")).name) for f in CALL_STATE.get("ran") or ()}
+    scripts = {_fold(Path(f.rstrip("/")).name) for f in CALL_STATE.get("scripts") or ()}
+    order, last = CALL_STATE.get("order") or {}, {}  # GOO-905: noted(); each name's last run
+    for (kind, w), at in order.items():
+        n = kind == "r" and _fold(Path(w.rstrip("/")).name)
+        if n:
+            last[n] = max(last.get(n, at), at)
+
+    def after(run: str, word: str) -> bool:  # GOO-905: may the call run `run` after it writes word?
+        return bool(CALL_STATE.get("crooked") or CALL_STATE.get("unordered")) or last.get(
+            run, float("inf")) >= order.get(("w", word), float("-inf"))
+    dirs, gits, local, targets = set(CALL_STATE.get("hooks_dirs") or ()), set(), False, set()
+    # GOO-905: git runs the hooks of a local repository it pushes to: its url and
+    # pushurl from the work tree's top (every remote's for a bare push); not a
+    # readable scheme:// or user@host: (a network URL, even with a variable)
+    for cur, remote in set(CALL_STATE.get("push_to") or ()):
+        urls = [remote or ""]
+        if cur and (not remote or re.fullmatch(r"[\w.-]+", remote)) and remote not in (
+                CALL_STATE.get("urls") or {}):
+            if ("remotes", cur) not in GIT_CACHE:
+                GIT_CACHE[("remotes", cur)] = _git_out(
+                    cur, "config", "--get-regexp", r"^remote\..*\.(url|pushurl)$") or ""
+            urls = [v for k, _, v in (x.partition(" ") for x in GIT_CACHE[("remotes", cur)]
+                                      .splitlines()) if remote in (None, k[7:].rsplit(".", 1)[0])
+                    ] or urls
+        for u in urls:
+            where = False if NET_URL.match(u) else local_repo(
+                u, cur if os.path.isabs(u) or u == "." else git_top(cur) or cur, CALL_STATE)
+            local = local or where is not False
+            targets.add(where or None)
+    for folder in {CALL_STATE.get("start"), *(f for f, _ in written), *targets} - {None, ""}:
         if ("hooks", folder) not in GIT_CACHE:  # the .git folder and the hooks folder git uses
             out = _git_out(folder, "rev-parse", "--git-common-dir", "--git-path", "hooks")
             GIT_CACHE[("hooks", folder)] = [os.path.realpath(os.path.join(folder, p))
@@ -5291,16 +5349,31 @@ def written_verdict() -> Reason | None:
             gits.add(found[1])
             if found[1] != os.path.join(found[0], "hooks"):  # core.hooksPath is set
                 dirs.add(found[1])
-    paths = {d.casefold() for d in gits | dirs if d}
+        elif found:  # GOO-905: a newline in a path: a hooks folder the guard cannot read
+            dirs.add(None)
+    paths = {_fold(d) for d in gits | dirs if d}
     for folder, word in sorted(written, key=lambda w: (w[0] or "", w[1])):
-        name = Path(word.rstrip("/")).name.casefold()
-        if name in ran or any(c in name for c in "*?[") and any(
-                fnmatch.fnmatchcase(r, name) for r in scripts) or hook_file(
-                    folder, word, dirs, paths):
-            return deny(f"a call that writes {name} and runs it, with a git push in it: the "
+        name = _fold(Path(word.rstrip("/")).name)
+        if name in ran and after(name, word) or any(c in name for c in "*?[") and any(
+                after(r, word) for r in scripts if fnmatch.fnmatchcase(r, name)) or hook_file(
+                    folder, word, dirs, paths, local):
+            return deny(f"a call that writes {word} and runs it, with a git push in it: the "
                         "guard cannot read what a file runs; write the file, run it and push "
                         "in separate calls", GENERIC_HINT)
     return None
+
+
+def noted(kind: str, words: list) -> list:
+    """GOO-905: words, noting the segment (seq) the call first writes each
+    ("w") or last runs each ("r") at; inf for a run read before its place
+    (pre). No note for a run before any write: no note reads as a late run."""
+    pre = words and CALL_STATE.get("pre")
+    if words and (kind == "w" or pre or CALL_STATE.get("written")):
+        order = CALL_STATE.setdefault("order", {})
+        at = float("inf") if kind == "r" and pre else CALL_STATE.get("seq", 0)
+        for w in words:
+            order[(kind, w)] = (max if kind == "r" else min)(order.get((kind, w), at), at)
+    return words
 
 
 def run_files(argv: list[str]) -> list[str]:
@@ -5629,12 +5702,13 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         return None
     setup = depth == 0  # GOO-894 review: the call's first commands (SETUP)
     for argv in segs:
+        CALL_STATE["seq"] = CALL_STATE.get("seq", 0) + 1  # GOO-905: for noted()
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
         pipe_in = getattr(argv, "pipe_in", False)
         brace = getattr(argv, "brace", False)  # GOO-903: `{ cd ../x }`
         # GOO-903: the shell opens an output redirection in its own folder
         CALL_STATE.setdefault("written", set()).update(
-            (cur, t) for t in getattr(argv, "outs", ()) if not t.startswith("/dev/"))
+            (cur, t) for t in noted("w", getattr(argv, "outs", ())) if not t.startswith("/dev/"))
         why = read_again(argv, cur)
         if why:
             return why
@@ -5700,11 +5774,16 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
         # GOO-903: the files it runs, and those it writes, from the folder it
         # runs in (env -C, sudo -D: that folder; None when the guard cannot tell)
-        runs = run_files(argv)
+        # GOO-905: sudo -b runs it in the background (sudo's options, each with a value or not)
+        if "sudo" in names and re.match(r"(?:-(?!-(?: |$))\S+ (?:[^\s-]\S* )?)*-(?:-b|[A-Za-z]*b)",
+                                        " ".join(argv[names.index("sudo") + 1:])):
+            CALL_STATE["unordered"] = True
+        runs = noted("r", run_files(argv))
         CALL_STATE.setdefault("ran", set()).update(runs)
         CALL_STATE.setdefault("scripts", set()).update(  # what a written glob may name:
             f for k, f in enumerate(runs) if k or "/" in f)  # no program found on PATH
-        CALL_STATE.setdefault("written", set()).update((here, w) for w in writer_words(argv))
+        CALL_STATE.setdefault("written", set()).update(
+            (here, w) for w in noted("w", writer_words(argv)))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)
             if why:
