@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pytest
 
-SPLIT = Path(__file__).resolve().parents[2] / ".circleci" / "split-payload-tests.py"
+ROOT = Path(__file__).resolve().parents[2]
+SPLIT = ROOT / ".circleci" / "split-payload-tests.py"
 
 # Stands in for `circleci tests split`: deals the listed files round-robin
 # over --total shares and prints share --index, with a note on stderr.
-# FAKE_SPLIT=drop loses the last file; FAKE_SPLIT=dup puts the first file in
-# every share; FAKE_SPLIT=fail exits 3.
+# FAKE_SPLIT=drop loses the last file; dup puts the first file in every
+# share; fail exits 3; dotslash names each file ./NAME; rotate starts the
+# deal at the second file, as a container with other timing data might.
 FAKE = """
 import json, os, sys
 args = sys.argv[1:]
@@ -27,16 +29,21 @@ if mode == "fail":
     sys.exit(3)
 if mode == "drop":
     names = names[:-1]
+if mode == "rotate":
+    names = names[1:] + names[:1]
+if mode == "dotslash":
+    names = ["./" + name for name in names]
 share = names[index::total]
 if mode == "dup" and names[0] not in share:
     share.insert(0, names[0])
 print("\\n".join(share))
 """
 
-
 @pytest.fixture
 def tests_dir(tmp_path):
-    tests = tmp_path / "tests"
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    tests = repo / "payload" / "factory" / "tests"
     (tests / "fixtures").mkdir(parents=True)
     for name in ("test_a.py", "test_b.py", "c_test.py", "test_verify_s2.py", "conftest.py",
                  "helper.py", "fixtures/data.py"):
@@ -54,12 +61,23 @@ def fake_circleci(tmp_path):
     return bin_dir, tmp_path / "circleci.log"
 
 
-def split(tests, fake, index, total, mode="", ignore=("test_verify_s2.py",)):
+def run_split(args, fake, index=0, total=1, mode="", path=None):
     bin_dir, log = fake
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log),
-           "FAKE_SPLIT": mode, "CIRCLE_NODE_INDEX": str(index), "CIRCLE_NODE_TOTAL": str(total)}
-    return subprocess.run([sys.executable, "-I", str(SPLIT), *(f"--ignore={name}" for name in ignore),
-                           str(tests)], env=env, capture_output=True, text=True)
+    env = {**os.environ, "PATH": path if path is not None else f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "FAKE_LOG": str(log), "FAKE_SPLIT": mode,
+           "CIRCLE_NODE_INDEX": str(index), "CIRCLE_NODE_TOTAL": str(total)}
+    return subprocess.run([sys.executable, "-I", str(SPLIT), *args], env=env, capture_output=True, text=True)
+
+
+def split(tests, fake, index, total, mode="", ignore=("test_verify_s2.py",), record=None, path=None):
+    args = [f"--ignore={name}" for name in ignore]
+    if record is not None:
+        args += ["--record", str(record)]
+    return run_split([*args, str(tests)], fake, index, total, mode, path)
+
+
+def verify(records, fake):
+    return run_split(["--verify-records", str(records)], fake)
 
 
 def test_the_shares_run_each_selected_file_exactly_once(tests_dir, fake_circleci):
@@ -116,3 +134,55 @@ def test_a_failed_split_fails(tests_dir, fake_circleci):
     assert "circleci tests split exited 3 for share 0" in result.stderr
     assert "note for share 0" in result.stderr
     assert result.stdout == ""
+
+
+def test_containers_that_split_alike_pass_the_check(tests_dir, fake_circleci, tmp_path):
+    records = tmp_path / "records"
+    for index in range(2):
+        assert split(tests_dir, fake_circleci, index, 2, record=records).returncode == 0
+    assert sorted(p.name for p in records.iterdir()) == ["0.json", "1.json"]
+    assert json.loads((records / "1.json").read_text()) == {
+        "index": 1, "total": 2, "files": ["c_test.py", "test_a.py", "test_b.py"],
+        "shares": [["c_test.py", "test_b.py"], ["test_a.py"]]}
+    result = verify(records, fake_circleci)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("All 2 containers split 3 test files the same way")
+
+
+def test_containers_with_different_timings_fail_the_check(tests_dir, fake_circleci, tmp_path):
+    """Each container passes its own check, yet together they run
+    test_b.py twice and test_a.py never; the check after them fails."""
+    records = tmp_path / "records"
+    ran = []
+    for index, mode in ((0, ""), (1, "rotate")):
+        result = split(tests_dir, fake_circleci, index, 2, mode=mode, record=records)
+        assert result.returncode == 0, result.stderr
+        ran += result.stdout.split()
+    assert sorted(ran) == ["c_test.py", "test_b.py", "test_b.py"]
+    result = verify(records, fake_circleci)
+    assert result.returncode == 1
+    assert "Containers 1 split the files differently from container 0" in result.stderr
+
+
+@pytest.mark.parametrize(("change", "problem"), [
+    (lambda records: (records / "1.json").unlink(), "Expected records 0 to 1; found [0]"),
+    (lambda records: (records / "1.json").rename(records / "2.json"), "2.json holds the record of container 1"),
+    (lambda records: [(records / f"{i}.json").write_text(json.dumps(
+        {"index": i, "total": 2, "files": ["a.py", "b.py"], "shares": [["a.py"], ["a.py"]]}))
+        for i in range(2)], "in more than one share: a.py"),
+    (lambda records: (records / "0.json").write_text("{"), "Expecting property name"),
+])
+def test_missing_or_bad_records_fail_the_check(tests_dir, fake_circleci, tmp_path, change, problem):
+    records = tmp_path / "records"
+    for index in range(2):
+        assert split(tests_dir, fake_circleci, index, 2, record=records).returncode == 0
+    change(records)
+    result = verify(records, fake_circleci)
+    assert result.returncode == 1
+    assert problem in result.stderr
+
+
+def test_no_records_fail_the_check(fake_circleci, tmp_path):
+    result = verify(tmp_path, fake_circleci)
+    assert result.returncode == 1
+    assert "No split records" in result.stderr

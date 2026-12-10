@@ -8,13 +8,17 @@ asks `circleci tests split` for the share of every container by file timings,
 checks that the shares hold each listed file exactly once, and prints this
 container's share, one file per line.
 
-A file with no timing data yet, such as a new file, counts as TIME_DEFAULT,
-so every container computes the same shares.
+A file with no timing data yet, such as a new file, counts as TIME_DEFAULT.
+Each container downloads the timing data itself, so two containers can
+compute different shares. --record writes this container's file list and
+shares; --verify-records, run after the last container, fails unless every
+container recorded the same file list and the same shares.
 """
 
 import argparse
 import collections
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -66,13 +70,55 @@ def check(names, split):
         raise ValueError("The test split is not a partition of the listed files. " + "; ".join(problems))
 
 
+def digest(split):
+    return hashlib.sha256("\n".join(" ".join(share) for share in split).encode()).hexdigest()[:12]
+
+
+def verify_records(folder):
+    """Check that every container recorded the same files and shares."""
+    records = {}
+    for path in sorted(folder.glob("*.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if path.name != f"{record['index']}.json":
+            raise ValueError(f"{path.name} holds the record of container {record['index']}.")
+        records[record["index"]] = record
+    if not records:
+        raise ValueError(f"No split records in {folder}.")
+    total = records[min(records)]["total"]
+    missing = sorted(set(range(total)) - set(records))
+    if missing or set(records) - set(range(total)):
+        raise ValueError(f"Expected records 0 to {total - 1}; found {sorted(records)}.")
+    first = records[0]
+    differ = [index for index, record in sorted(records.items())
+              if (record["total"], record["files"], record["shares"])
+              != (first["total"], first["files"], first["shares"])]
+    if differ:
+        views = "; ".join(f"container {i}: sha256 {digest(records[i]['shares'])}" for i in sorted(records))
+        raise ValueError(f"Containers {', '.join(map(str, differ))} split the files differently from "
+                         f"container 0, so some files ran twice or not at all. {views}")
+    if len(first["shares"]) != total:
+        raise ValueError(f"The records hold {len(first['shares'])} shares for {total} containers.")
+    check(first["files"], first["shares"])
+    print(f"All {total} containers split {len(first['files'])} test files the same way "
+          f"(sha256 {digest(first['shares'])}).")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--ignore", action="append", default=[], metavar="FILE",
                         help="a test file to leave out, as pytest's --ignore names it")
-    parser.add_argument("tests", type=Path, help="the folder the test files are in")
+    parser.add_argument("--record", type=Path, metavar="FOLDER",
+                        help="write this container's files and shares to FOLDER/<index>.json")
+    parser.add_argument("--verify-records", type=Path, metavar="FOLDER",
+                        help="check the records every container wrote, and split nothing")
+    parser.add_argument("tests", type=Path, nargs="?", help="the folder the test files are in")
     args = parser.parse_args()
+    if (args.verify_records is None) == (args.tests is None):
+        parser.error("give either the tests folder or --verify-records")
     try:
+        if args.verify_records is not None:
+            verify_records(args.verify_records)
+            return
         index = int(os.environ.get("CIRCLE_NODE_INDEX", "0"))
         total = int(os.environ.get("CIRCLE_NODE_TOTAL", "1"))
         if not 0 <= index < total:
@@ -82,10 +128,13 @@ def main():
             raise ValueError(f"No test files in {args.tests}.")
         split = shares(names, total, index)
         check(names, split)
-    except (ValueError, OSError) as error:
+        if args.record is not None:
+            args.record.mkdir(parents=True, exist_ok=True)
+            (args.record / f"{index}.json").write_text(json.dumps(
+                {"index": index, "total": total, "files": names, "shares": split}) + "\n", encoding="utf-8")
+    except (ValueError, OSError, KeyError, TypeError) as error:
         parser.exit(1, f"{error}\n")
-    digest = hashlib.sha256("\n".join(" ".join(share) for share in split).encode()).hexdigest()
-    print(f"{len(names)} test files in {total} shares (sha256 {digest[:12]}); "
+    print(f"{len(names)} test files in {total} shares (sha256 {digest(split)}); "
           f"this is share {index}:", file=sys.stderr)
     for number, share in enumerate(split):
         print(f"  share {number}: {' '.join(share) or '(none)'}", file=sys.stderr)

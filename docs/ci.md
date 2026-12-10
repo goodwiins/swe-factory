@@ -16,7 +16,10 @@ own. The other three jobs require it, so a head that does not contain `main`
 fails in seconds and the long jobs do not start. `factory-payload-linux`
 runs in four containers. `.circleci/split-payload-tests.py` gives each
 container whole test files, picked by the file timings of earlier runs, and
-fails the container if the shares do not cover every file exactly once.
+fails the container if its shares do not cover every file exactly once.
+Each container downloads the timings itself, so two containers can split
+the files differently. Each one records its file list and shares, and the
+`payload-split-check` job fails unless all four records are the same.
 
 The helper's first line pins its interpreter to `/usr/bin/python3 -IS`
 (GOO-911). The Linux image (`cimg/python:3.12.16-node`, Ubuntu 22.04) has

@@ -131,11 +131,12 @@ jobs:
               --ignore=test_verify_vfix.py
             )
             # GOO-1037: this container runs its share of the test files. The
-            # script checks that the shares cover every file exactly once.
-            # junit_family=legacy writes the file attribute that the split
-            # matches timings by.
+            # script checks that the shares cover every file exactly once and
+            # records them; payload-split-check then checks that every
+            # container split the same way. junit_family=legacy writes the
+            # file attribute that the split matches timings by.
             python -I .circleci/split-payload-tests.py "${ignore[@]}" \
-              payload/factory/tests > "$TMPDIR/share"
+              --record split-records payload/factory/tests > "$TMPDIR/share"
             mapfile -t share < "$TMPDIR/share"
             if [ "${#share[@]}" = 0 ]; then
               echo "No test files in this container's share."
@@ -146,6 +147,26 @@ jobs:
               "${share[@]}"
       - store_test_results:
           path: test-results
+      - persist_to_workspace:
+          root: split-records
+          paths:
+            - "*.json"
+
+  # GOO-1037: each payload container downloads the file timings itself, so
+  # two containers can split the files differently and run some twice and
+  # others never, while every container passes. This job fails unless all of
+  # them recorded the same files and shares.
+  payload-split-check:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: small
+    steps:
+      - checkout
+      - attach_workspace:
+          at: split-records
+      - run:
+          name: Check that every payload container split the tests the same way
+          command: python -I .circleci/split-payload-tests.py --verify-records split-records
 
 workflows:
   linux:
@@ -157,3 +178,5 @@ workflows:
           requires: [checkout-base]
       - factory-payload-linux:
           requires: [checkout-base]
+      - payload-split-check:
+          requires: [factory-payload-linux]
