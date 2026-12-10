@@ -199,11 +199,12 @@ VERIFY_MARKS = "marks"            # VERIFY_PRIV/marks/<nonce>.mark (JSON; never 
 VERIFY_REAP_PASSES = 10
 VERIFY_REAP_WALL = 20.0           # s: one reap in total
 VERIFY_REAP_QUIET = 0.3           # s: a pass ends after this long with no new match
-# GOO-910 review (2): what verify-run says when it removed nothing of what
-# the run left.
+# GOO-910 review (2), (3): what verify-run says when it removed nothing of
+# what the run left, and why a tree it could not clear ends the env.
 VERIFY_OUTPUT_LEFT = ("a process of this run outlived the helper's reap (sandbox reap limit, or "
                       "sandbox_check is not available), so nothing the run wrote was removed: read "
                       "nothing more in the worktrees")
+VERIFY_NOT_CLEARED = "the run's output could not be removed from the worktree"
 # Targeted fix 1 (owner-approved, after review r3): /Library is no longer a
 # system root. On this Mac it holds owner data (589 owner-owned files, among
 # them an app's database with a user_tokens table, its logs, a game cache
@@ -1632,11 +1633,19 @@ def _verify_run(token: str) -> None:
         # the run folder's parts and the worktree's untracked files.
         # Review (1), (2): not while a process of the run may still write
         # (its reap stopped at the limit, or could not look), and not after
-        # a tampered run.
+        # a tampered run (below).
         left = len(_UNREAPED) > reaps
         if not left and not tampered:
             clear_run_folder(envdir, rec["token"])
-            clear_tree_output(tree, rec["base"] if side == "base" else rec["head"])
+            if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"]) is None:
+                tampered = VERIFY_NOT_CLEARED
+    if tampered and not left:
+        # GOO-910 review (3): the run changed what the agent would read in
+        # a worktree (a tracked file, its .git, output that could not be
+        # removed). The env is over; its worktrees go now, as verify-confirm
+        # removes a tampered env's.
+        for p in ((rec_read(job, key) or rec).get("worktrees") or {}).values():
+            verify_worktree_remove(p)
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),

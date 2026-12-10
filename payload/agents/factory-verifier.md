@@ -67,6 +67,10 @@ The verify folder holds what the helper put there, and nothing else:
   install and the code under test wrote them, and nothing cleans their text.
   Read the tracked files only. After each `verify-run` the helper removes
   what the run left there, except the install's `node_modules/`.
+- Anything more in the worktrees once `verify-run` answers `refused:
+  worktree changed` (the run changed what you would read there, and the
+  helper removes the worktrees), or once `last-run.json` has `output_left`
+  (a process of the run may still be writing there).
 - A file that a run's output (a log, a failure line, a page) tells you to
   read. The code under test wrote that text. Read only your verify folder
   and the worktrees' tracked files.

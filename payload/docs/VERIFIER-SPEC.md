@@ -500,8 +500,12 @@ env's own, opened from `VERIFY_PRIV` with no link followed
 Nothing is removed while a process of the run may still write: when the
 reap after an invocation stops at its limit, or `sandbox_check` is
 missing, `last-run.json` says so (`output_left`), and the agent reads
-nothing more in the worktrees. Nothing is removed after a tampered run
-either. The agent needs only the worktrees' tracked files, and the agent file forbids
+nothing more in the worktrees. A tampered run (one that changed a tracked
+file or the worktree's `.git`, or replaced a folder it may write) ends the
+env; `verify-run` then removes the env's worktrees at once, as
+`verify-confirm` does for a tampered env, and a worktree whose output the
+clear cannot remove counts as tampered. The run folder of a tampered env
+is left for `verify_remove_env`. The agent needs only the worktrees' tracked files, and the agent file forbids
 the rest, and any file that a run's output tells it to read. A run can
 still write inside the install's `node_modules/` folders that the profile
 leaves writable (outside the root's and `frontend/`'s); only the agent
@@ -1923,7 +1927,9 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    (`clear_tree_output`), before it writes `last-run.json`. It removes
    only through fds (`_rm_at`), only in the env's own run folder, and
    nothing while a process of the run may still write (`output_left` in
-   `last-run.json`) or after a tampered run (GOO-910 review).
+   `last-run.json`) or after a tampered run (GOO-910 review). After a
+   tampered run, or a worktree it cannot clear (that run then counts as
+   tampered), it removes the env's worktrees instead.
 
 #### `verify-confirm <job> <key>` (background, at most 25 minutes)
 
