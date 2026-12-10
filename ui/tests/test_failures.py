@@ -178,6 +178,12 @@ def test_a_gh_error_line_loses_its_control_characters(tmp_path: Path) -> None:
     assert "\x1b" not in s["error"]
 
 
+def test_a_gh_api_error_names_no_path(tmp_path: Path) -> None:
+    """GOO-828: the first stderr line of a failed read is scrubbed of paths."""
+    gh = _fake_script(tmp_path, "echo 'open /srv/example/.config/gh/hosts.yml: denied' >&2; exit 1")
+    assert runner.run_failure(gh, NOUS, "1", 10) == {"error": "open <path> denied"}
+
+
 def _fake_script(tmp_path: Path, body: str) -> str:
     """A gh that records its argv, then runs `body`."""
     gh = tmp_path / "gh"

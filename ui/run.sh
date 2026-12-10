@@ -48,8 +48,11 @@ if [ "$sandbox" = 1 ]; then
   cmd=(/usr/bin/sandbox-exec -p "$profile" "${cmd[@]}")
 fi
 
+# The server never reads stdin: give it /dev/null, not this terminal, so
+# nothing it starts can read what the owner types (the runner already gives
+# each helper and gh stdin=DEVNULL).
 if [ "$reload" = 0 ]; then
-  exec "${cmd[@]}"
+  exec "${cmd[@]}" </dev/null
 fi
 
 # --reload: run the server as a child and start it again after a change.
@@ -79,7 +82,7 @@ starts=0
 retries=0
 while true; do
   touch "$marker"
-  "${cmd[@]}" &
+  "${cmd[@]}" </dev/null &
   child=$!
   starts=$((starts + 1))
   while kill -0 "$child" 2>/dev/null; do

@@ -451,6 +451,12 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
     new["stdout"] = re.sub(r',\n *"writer": null', "", new["stdout"])
     new["stderr"] = re.sub(r"(?m)^factory: GOO-880 shadow, not enforced: .*\n", "", new["stderr"])
     new["tree"].pop(".claude/factory/logs/gate-writers.log", None)
+    # GOO-906: the home Mac stores its writer-check decision (`off`: these
+    # jobs are older than WRITERS_DEFAULT_SINCE).
+    for doc in [*new["docs"].values(), *local]:
+        if isinstance(doc, dict) and "writers_off" in doc:
+            assert doc.pop("writers_off") is True, doc
+    new["stdout"] = re.sub(r'\n *"writers_off": true,', "", new["stdout"])
     for k in old:
         assert old[k] == new[k], (k, old[k], new[k])
 

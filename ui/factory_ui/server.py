@@ -206,7 +206,7 @@ class App:
         )
         command = _command(res)
         # The helper's diagnostics can name the usage file: scrub them like
-        # the answer.
+        # the answer (_command took the paths out; this the bare session id).
         command["stderr"] = budget.scrub(command["stderr"], res.get("session"))
         # The windows, their default limits and the reading ages are the
         # helper's (GOO-886); without them the page says why.
@@ -241,10 +241,14 @@ def _constants_note(res: dict[str, Any]) -> str:
 
 
 def _command(res: dict[str, Any]) -> dict[str, Any]:
-    return {
+    out = {
         k: res.get(k)
         for k in ("status", "exit", "error", "stderr", "as_of", "next_refresh_at", "running")
     }
+    # The page never shows a child's stderr (it says where to read it); what
+    # the JSON carries names no file path, as for the budget diagnostics.
+    out["stderr"] = budget.scrub(out["stderr"], None)
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):

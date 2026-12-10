@@ -1082,24 +1082,29 @@ def cmd_external(job: str, argv: list[str]) -> None:
 
 
 def cmd_pr_review(job: str) -> None:
-    """Record the Claude Code review of a factory PR, which the review loop
-    writes to <job folder>/pr-review.md: `VERDICT: PASS|CHANGES`, `HEAD: <sha>`,
-    then the findings. A PASS on the PR's current head sets pr_review, which
-    `evidence` requires. Exit 0: PASS recorded. 1: CHANGES. 2: malformed, or
-    not the PR's current head. 5: GitHub did not answer in time (GOO-876)."""
+    """Record the Claude Code review of a factory PR, which the review loop's
+    factory-pr-reviewer agent writes to <job folder>/pr-review.md:
+    `VERDICT: PASS|CHANGES`, `HEAD: <sha>`, then the findings. A PASS on the
+    PR's current head sets pr_review, which `evidence` requires. Exit 0: PASS
+    recorded. 1: CHANGES. 2: malformed, not the PR's current head, or a PASS
+    that is not the factory-pr-reviewer's file, unchanged since its write,
+    where the writer check is on (GOO-906). 5: GitHub did not answer in time
+    (GOO-876)."""
     d = load(job)
     if d.get("phase") != "pr-open" or not d.get("pr"):
         die(f"job is {d.get('phase')}; only a pr-open job with a PR gets a PR review", 2)
-    review = None
+    raw = None
     try:
         fd = _artifact_job_fd(job)
     except (OSError, ValueError):
         pass
     else:
         try:
-            review = _artifact_text(fd, "pr-review.md")
+            raw = _artifact_raw(fd, "pr-review.md")
         finally:
             os.close(fd)
+    # GOO-906: read once; the verdict and the writer check are on these bytes.
+    review = None if raw is None else _artifact_decode(raw)
     verdict, h, _ = _review_header_lines((review or "").splitlines())
     if review is None or verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
         die("pr-review.md must start with `VERDICT: PASS|CHANGES` then `HEAD: <sha>`", 2)
@@ -1114,6 +1119,10 @@ def cmd_pr_review(job: str) -> None:
         die(f"review HEAD {h[:9] or '-'} is not the PR head {pr_head[:9]}; review again", 2)
     if d.get("pr_review") == f"waived:{h}":
         die(f"the owner waived the review on {h[:9]}; nothing is recorded on that head", 1)
+    if verdict == "VERDICT: PASS":
+        why = pr_review_writer_problem(d, hashlib.sha256(raw).hexdigest())
+        if why:
+            die(f"the PASS is not recorded: {why}", 2)
     # A CHANGES recorded before reviews were published to Linear left no
     # findings to rework from: that head may be reviewed again.
     legacy = ((d.get("docs") or {}).get("pr-review") or {}).get("head") != h

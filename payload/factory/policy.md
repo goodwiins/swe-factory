@@ -205,7 +205,9 @@ What `F answers` does not reject:
   mode-on round and wait checks, another session's lease or the job's home
   Mac (`F set`, `F release`), `F adopt`, `F authorize-rework`, a per-Mac mode
   (`verify-mode`, `parallel`, `ci-stale`, `lease-store`),
-  `F pr-create --confirm-absent` and an `Owner:` line in `F pr-comment`.
+  `F pr-create --confirm-absent`, an `Owner:` line in `F pr-comment`, and
+  (GOO-906) the writer check's stored decision (`F set <id>
+  writers_pin=on|off`) and `F migrate` other than `--dry-run`.
   Other `F` commands ask nothing. From a terminal, one of them on a job
   that another live session drives, or that lives on another Mac, exits 3
   and names `F release` or `F adopt`. The sudo check stops only a session
@@ -292,8 +294,10 @@ What `F answers` does not reject:
 - A deliberate transcript append: a session that writes a record and a
   matching transcript entry by a path the Bash guard cannot see. Since fix
   round 6 the guard lists no writer forms. It denies any Bash call that names
-  the protected set (the `owner-chat` store, or anything under
-  `~/.claude/projects`) in a spelling it recognises, unless the whole call
+  the protected set (the `owner-chat` store, anything under
+  `~/.claude/projects`, and since GOO-906 the writer check's mode file
+  `~/.claude/factory/writers.mode`, which only the owner writes, from their
+  own terminal) in a spelling it recognises, unless the whole call
   is a plain read: cat, head, tail, wc, ls, stat, grep, rg (no `--pre`), jq,
   sed that only prints, find without actions, and a few other readers,
   joined by pipes, `;`, `&`, `&&`, `||` or a newline, and perhaps grouped in
@@ -303,7 +307,8 @@ What `F answers` does not reject:
   in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin; the guard trusts
   the reader program itself. The recognised spellings are:
   - the bare words `owner-chat` (other than the hook's own name,
-    `factory-owner-chat`) and `.claude/projects` anywhere in the call,
+    `factory-owner-chat`), `.claude/projects` and `writers.mode` anywhere
+    in the call,
     including quotes, comments, program text and heredoc bodies, in any
     letter case, after quotes and backslashes are dropped, `$'..'` is
     decoded, the APFS firmlink `/System/Volumes/Data`, `~`, `~user`,
