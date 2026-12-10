@@ -112,6 +112,10 @@ def project_local(d: dict) -> None:
         # (writers_pin `on`, or writers_off: a 0.2.71 helper reads any
         # writers_pin as on and ignores writers_off). Every Mac follows it;
         # only the owner changes it (F set). An unreadable mode decides nothing.
+        # A 0.2.71 Mac reads both forms as this one does only with no
+        # writers.mode or `shadow`: with `on <date>` its own save pins the
+        # job again (writers_pin=<date>) over an `off`. So a Mac with an
+        # explicit `on` mode upgrades before the owner releases a job.
         if not d.get("writers_pin") and not d.get("writers_off"):
             mode, since = writers_mode()
             if mode != "unreadable":

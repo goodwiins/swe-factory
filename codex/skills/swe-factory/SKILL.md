@@ -71,9 +71,12 @@ keep the command session ID and poll it through exit before collecting results.
 The coordinator owns job state changes. Each worker writes only the artifacts
 and code its role allows.
 Codex writes no writer notes, so where the writer check applies (GOO-906)
-`F init` and `F claim` refuse the job: report the refusal. Only the owner,
-from their own terminal, writes `shadow` to `~/.claude/factory/writers.mode`
-before Codex factory jobs start there; never write that file.
+`F init`, `F claim` and `F wake` refuse the job, and `F active` skips or
+defers it: report the refusal. Only the owner, from their own terminal,
+writes `shadow` to `~/.claude/factory/writers.mode` before Codex factory jobs
+start there; never write that file. For a job with a stored decision,
+`shadow` releases nothing: the only release is the owner's
+`F set <id> writers_pin=off`, from their own terminal.
 If independent workers are unavailable, report the blocked stage before
 starting work that requires them.
 

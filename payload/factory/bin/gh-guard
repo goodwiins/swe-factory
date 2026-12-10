@@ -4843,16 +4843,21 @@ def file_path_verdict(p: str, cwd: str, prot: Protected) -> Reason | None:
         if not cwd:
             f = _fold(t)
             return deny("a file edit of a relative path the guard cannot place",
-                        OWNER_CHAT_HINT) if f.endswith(".jsonl") or "owner-chat" in f \
-                or "writers.mode" in f else None
+                        chat_hint(WRITERS_MODE if "writers.mode" in f else None)) \
+                if f.endswith(".jsonl") or "owner-chat" in f or "writers.mode" in f else None
         t = os.path.join(_norm_paths(cwd), t)
     for f in prot.forms(t):
         what = _file_rule(prot, prot.rel(f))
         if what:
             return deny(f"a file edit of {what}", chat_hint(what))
     if prot.linked(t):
-        return deny("a file edit of a second name (hard link) of a transcript or record",
-                    OWNER_CHAT_HINT)
+        try:  # GOO-906: a second name of the writer check's mode file
+            what = WRITERS_MODE if os.path.samefile(
+                t, os.path.join(prot.home, ".claude", "factory", "writers.mode")) else None
+        except OSError:
+            what = None
+        return deny(f"a file edit of a second name (hard link) of {what or 'a transcript or record'}",
+                    chat_hint(what))
     return None
 
 

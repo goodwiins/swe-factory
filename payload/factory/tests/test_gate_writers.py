@@ -560,6 +560,22 @@ def test_a_session_never_writes_the_writers_mode_with_a_file_tool(ghome, monkeyp
     assert G.main() == 0 and capsys.readouterr().out == ""
 
 
+def test_a_writers_mode_edit_by_a_relative_or_second_name_gets_its_own_hint(ghome):
+    """Review of #88 (3): a relative path with no cwd, and a hard link, of
+    the mode file were refused with the owner-chat hint."""
+    prot = G.Protected()
+    why = G.file_path_verdict("writers.mode", "", prot)
+    assert why is not None and why.hint == G.WRITERS_HINT
+    assert G.file_path_verdict("x.jsonl", "", prot).hint == G.OWNER_CHAT_HINT
+    target = ghome / ".claude" / "factory" / "writers.mode"
+    target.write_text("shadow\n")
+    second = ghome / "notes.txt"
+    os.link(target, second)
+    why = G.file_path_verdict(str(second), "/repo", G.Protected())
+    assert why == "a file edit of a second name (hard link) of " + G.WRITERS_MODE, why
+    assert why.hint == G.WRITERS_HINT
+
+
 def test_the_file_tool_prefilter_runs_the_guard_for_the_writers_mode(g6):
     """As the harness runs it: the settings.json prefilter, then the guard."""
     (g6 / ".claude" / "factory" / "bin").mkdir(parents=True, exist_ok=True)
