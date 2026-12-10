@@ -52,6 +52,19 @@ or the base ref. Use the moving base ref only for a conflict check.
   file paths or templates unescaped.
 - **XSS**: raw HTML rendering, markdown rendering, and user-supplied strings put
   into the DOM, URLs or meta tags.
+- **CodeQL classes**: CI runs CodeQL on JS and Python and fails on new high
+  alerts, so look for the classes it flags and name the query in the finding.
+  `js/unvalidated-dynamic-method-call`: `obj[name](...)` where `name` comes
+  from input; ask for an allowlist or a lookup in a fixed map.
+  `js/bad-tag-filter` and `py/bad-tag-filter`: a regexp that matches or strips
+  HTML tags but misses `<SCRIPT>` (no ignore-case flag) or `</script >`; ask
+  for an HTML parser or sanitizer, else an ignore-case pattern.
+  `js/incomplete-sanitization`, `js/incomplete-url-substring-sanitization`,
+  `py/incomplete-url-substring-sanitization`: `replace("x", ...)` with a
+  string (first match only), or `includes`/`startswith` on a URL; ask for a
+  global regexp, or a parsed URL whose host is compared exactly. When `codeql`
+  is on PATH, run it on the changed files with its database in a temp folder
+  outside the worktree. Never install it.
 - **Data exposure**: responses, logs or public documents that leak ids, emails,
   tokens or internal errors.
 - **Payments and identity**: anything that can grant access, skip a webhook
