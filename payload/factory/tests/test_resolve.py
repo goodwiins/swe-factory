@@ -327,7 +327,8 @@ REFUSALS = {"pr moved": "someone pushed", "lens changes": "waive it too (--waive
             "sensitive": "needs your decision in writing", "spec stage": "before anything was built",
             "rework": "F resolve only ships the head as it is",
             "verify lens": "F resolve does not waive it",
-            "not escalated": "F resolve acts on an escalated job"}
+            "not escalated": "F resolve acts on an escalated job",
+            "no review": "has no recorded review"}
 
 
 @pytest.mark.parametrize("case", list(REFUSALS))
@@ -352,6 +353,8 @@ def test_resolve_refuses_before_any_change(esc, jobs, monkeypatch, capsys, case)
         F.STORE.docs["j"]["lenses_round"] = {"3": ["code", "security", "verify"]}
     elif case == "not escalated":
         F.STORE.docs["j"]["phase"] = "pr-open"
+    elif case == "no review":   # L2 (review of #99): round 3 recorded no lens
+        F.STORE.docs["j"].update(lenses_round={"2": ["code", "security"]}, escalated_stage="build")
     esc.events.clear()
     before = snapshot(esc, jobs)
     code = call(F.dispatch, ["resolve", "j", *argv])

@@ -1314,7 +1314,8 @@ def resolve_left(d: dict, step: str) -> str:
 def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> None:
     """F resolve's checks on the escalated job, before its prompt: the
     reopen's own (hold, home Mac, a waiting job, a SENSITIVE escalation's
-    written decision) and its own (a Linear issue, a built head)."""
+    written decision) and its own (a Linear issue, a built and reviewed
+    head)."""
     job = d["id"]
     if d.get("hold"):
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
@@ -1326,6 +1327,10 @@ def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> None:
         die(f"job {job} has no Linear issue for the owner's answer: answer it and reopen it by hand", 1)
     if d.get("escalated_stage") == "spec" or not d.get("round"):
         die(f"job {job} escalated before anything was built: nothing to approve", 1)
+    if not (d.get("lenses_round") or {}).get(str(d["round"])):
+        # L2 (review of #99): no lens to check is no review, not a pass.
+        die(f"round {d['round']} of job {job} has no recorded review: nothing to approve; "
+            "answer the escalation for a rework", 1)
     if escalation_kind(d) not in ("POLICY", "DEFECT") and not note_text:
         die("a SENSITIVE or unclassified escalation needs your decision in writing: pass it with "
             "--note FILE", 1)
