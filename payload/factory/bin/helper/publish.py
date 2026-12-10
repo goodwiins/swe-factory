@@ -822,20 +822,30 @@ WRITERS_DEFAULT_SINCE = "2026-12-10"
 LENS_WRITERS = {"code": "factory-reviewer-code", "security": "factory-reviewer-security",
                 "ui": "factory-reviewer-ui", "ux": "factory-reviewer-ux", "xmodel": "helper"}
 _GATE_LIB: list = []
+GATE_LIB_DST = ".claude/factory/lib/gate_integrity.py"
 
 
 def gate_lib():
     """lib/gate_integrity.py beside this helper, loaded once; None when it
-    cannot be loaded (every record then has no writer)."""
+    cannot be loaded (every record then has no writer). GOO-911: installed,
+    its bytes must be what factory-sync recorded (checked_bytes), and they
+    run as the parts do, compiled from those bytes into a fresh module, so
+    no lib/__pycache__ file is read in their place."""
     if not _GATE_LIB:
-        try:
-            import importlib.util
-            spec = importlib.util.spec_from_file_location(
-                "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        except Exception:
-            mod = None
+        path = BIN.parent / "lib" / "gate_integrity.py"
+        data, why = checked_bytes(GATE_LIB_DST, path)
+        mod = None
+        if data is None:
+            print(f"factory: {self_check_line([(GATE_LIB_DST, why)])}; it is not loaded, so no gate "
+                  "record has a writer", file=sys.stderr)
+        else:
+            try:
+                import types
+                mod = types.ModuleType("gate_integrity")
+                mod.__file__ = str(path)
+                exec(compile(data, str(path), "exec", dont_inherit=True), vars(mod))
+            except Exception:
+                mod = None
         _GATE_LIB.append(mod)
     return _GATE_LIB[0]
 

@@ -415,6 +415,45 @@ def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: 
     assert run.returncode == 0 and '"job_ports"' in run.stdout, run.stderr[-2000:]
 
 
+def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path: Path) -> None:
+    """GOO-911: the helper factory-sync installs checks its own files against
+    the record that sync wrote (.plugin-sync.json, the record behind the
+    SessionStart "N file(s) differ" message). Installed as shipped, it runs.
+    A part changed after the install is a conflict for factory-sync and a
+    refusal for the helper's state-changing commands (exit 1, the file and
+    the owner's fix named); a read-only command still runs."""
+    home = tmp_path / "home"
+    home.mkdir()
+    sync_env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
+    sync = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--session-start"],
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=sync_env)
+    assert sync.returncode == 0, sync.stderr
+    helper = home / ".claude" / "factory" / "bin" / "factory"
+    # Its own file, so its first line picks the interpreter where there is
+    # /usr/bin/python3 (CI's images have it); else this Python, same flags.
+    head = [str(helper)] if os.access("/usr/bin/python3", os.X_OK) else [sys.executable, "-I", "-S", str(helper)]
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([*head, *argv], capture_output=True, text=True, timeout=120, cwd=str(home),
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
+                              stdin=subprocess.DEVNULL)
+
+    ok = run("session")
+    assert ok.returncode == 0 and ok.stderr == "", ok.stderr[-2000:]
+    part = helper.parent / "helper" / "store.py"
+    part.write_text(part.read_text() + "\n# changed after the install\n")
+    status = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--status"],
+                            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=sync_env)
+    assert "  .claude/factory/bin/helper/store.py  (changed by hand" in status.stdout, status.stdout
+    res = run("session")
+    assert (res.returncode, res.stdout) == (1, ""), res.stderr[-2000:]
+    assert res.stderr.startswith("factory: refused: the helper's own files are not what factory-sync "
+                                 "installed: ~/.claude/factory/bin/helper/store.py (changed). "), res.stderr
+    assert "factory-sync --force .claude/factory/bin/helper/store.py`" in res.stderr, res.stderr
+    ro = run("--read-only", "session")
+    assert ro.returncode == 0 and "factory: warning: the helper's own files" in ro.stderr, ro.stderr[-2000:]
+
+
 # GOO-882: the helper's parts have bin/factory's protection. Each case runs
 # the same check on bin/factory and on a part, and wants the same answer.
 PROTECTED_PAIR = (".claude/factory/bin/factory", ".claude/factory/bin/helper/store.py")

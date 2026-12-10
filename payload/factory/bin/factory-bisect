@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -IS
 """factory-bisect: find the develop merge that turned a test red (layer 5-lite).
 
 Usage:
@@ -1411,7 +1411,9 @@ def bisect(args: dict, c: dict, result: dict) -> int:
     log.flush()
     git("bisect", "start", "--first-parent", bad, good, cwd=wt)
     c["bisecting"] = True
-    rc = run_tracked(["git", "bisect", "run", sys.executable, str(SELF), "_step", str(sd)],
+    # GOO-911: each step runs this file itself, on its first line's pinned
+    # interpreter (/usr/bin/python3 -IS), as the run that loads the helper.
+    rc = run_tracked(["git", "bisect", "run", str(SELF), "_step", str(sd)],
                      wt, base_env(st), limit(st, args["max_total"]), log, sd / "bisect.pgid")
     bl = git("bisect", "log", cwd=wt, check=False).stdout
     log.write("\n## git bisect log\n" + bl)
