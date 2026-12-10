@@ -1,0 +1,432 @@
+"""GOO-827: the owner's steps on an escalated job. `F resolve` runs them in
+the one safe order behind one authentication (waive, the `Owner:` answer,
+`F answers`, `F reopen --to approve`, the label off); a reopen refuses the
+wrong manual orders it can see, naming `F resolve`; the owner's lens
+waiver (`F set <job> waive:<lens>=<head>`) is head- and round-bound and
+counts in approval_problems, F push and F evidence; `F set lenses:<N>`
+keeps a lens that wrote its verdict; `## Waived` goes into pr-body.md and
+decision.md and passes the privacy scan. Synthetic values only.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_factory import (F, LINEAR_ME, FakeLinear, as_owner, call, evidence_job,  # noqa: F401
+                          jobs, make_job)
+
+H = "c" * 40          # the job's head, on the PR too
+OTHER = "d" * 40      # another head
+ASKED = "2026-12-01T10:00:00+00:00"
+ESCALATED = "factory-escalated"
+RESOLVE = ["--waive", "pr_review", "--to", "approve"]
+
+
+class ResolveLinear(FakeLinear):
+    """FakeLinear with the issue's comments and an ordered log of what each
+    write, post and label call did."""
+
+    def __init__(self):
+        super().__init__()
+        self.notes: dict = {}
+        self.posted: list = []
+        self.events: list = []
+
+    def comments(self, linear):
+        self._check("comments")
+        return [dict(c) for c in self.notes.get(linear, [])]
+
+    def post_comment(self, linear, body, cid=None, marker=None):
+        self._check("post_comment")
+        self.posted.append(body)
+        self.notes.setdefault(linear, []).append(
+            {"body": body, "user": LINEAR_ME,
+             "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat()})
+        self.events.append("comment")
+        return f"c{len(self.posted)}"
+
+    def remove_label(self, linear, name):
+        had = super().remove_label(linear, name)
+        self.events.append("label")
+        return had
+
+    def write(self, doc):
+        before = self.docs.get(doc["id"]) or {}
+        super().write(doc)
+        if doc.get("phase") == "approve" and before.get("phase") != "approve":
+            self.events.append("reopen")
+        elif doc.get("answered") != before.get("answered"):
+            self.events.append("answers")
+        elif (doc.get("waived") != before.get("waived")
+              or doc.get("pr_review") != before.get("pr_review")):
+            self.events.append("waive")
+        else:
+            self.events.append("write")
+
+
+@pytest.fixture
+def esc(jobs, monkeypatch):
+    """Job j, escalated POLICY at the round cap on head H: code and security
+    passed on H, a Claude Code review asked for changes on H, the issue
+    carries factory-escalated."""
+    store = ResolveLinear()
+    monkeypatch.setattr(F, "STORE", store)
+    monkeypatch.setattr(F, "head", lambda d: H)
+    monkeypatch.setattr(F, "pr_head", lambda d: H)
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
+    make_job(jobs, "j", phase="escalated", kind="POLICY", round=3, max_rounds=3, pr=5,
+             pushed_head=H, escalated_at=ASKED, escalated_stage="review",
+             lenses_round={"3": ["code", "security"]}, pr_review_changes=H)
+    folder = jobs / "j" / "round-3"
+    folder.mkdir()
+    for lens in ("code", "security"):
+        (folder / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {H}\nBASE: {'b' * 40}\n")
+    (jobs / "j" / "decision.md").write_text(
+        f"ESCALATE\nKIND: POLICY\nHEAD: {H}\n\n## Why\nThe review asks for a rename.\n\n"
+        "## For the human\nShip the head as it is?\n")
+    F.save(F.load("j"))   # the home Mac projects the round's verdicts
+    store.tags["GOO-1"] = [ESCALATED, "Feature"]
+    store.events.clear()
+    return store
+
+
+def prompts(monkeypatch) -> list:
+    """The owner at their terminal; each OS prompt is recorded (and passes)."""
+    as_owner(monkeypatch)
+    asked: list = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: asked.append(request) or True)
+    return asked
+
+
+def snapshot(store, jobs: Path) -> tuple:
+    """The shared state, the job folder (but job.json: its cache follows
+    each read of the shared state), the posts and the labels."""
+    files = {str(p.relative_to(jobs)): p.read_bytes() for p in jobs.rglob("*")
+             if p.is_file() and p.name != "job.json"}
+    return json.dumps(store.docs, sort_keys=True), files, list(store.posted), dict(store.tags)
+
+
+def changes_on(jobs: Path, lens: str, rnd: int = 3, h: str = H) -> None:
+    (jobs / "j" / f"round-{rnd}" / f"review-{lens}.md").write_text(
+        f"VERDICT: CHANGES\nHEAD: {h}\nBASE: {'b' * 40}\n\n## Findings\n- rename `x` to `y`\n")
+    F.save(F.load("j"))
+
+
+def answers_note(jobs: Path) -> Path:
+    note = jobs / "j" / "answers.md"
+    note.write_text("## The factory asked\nShip it?\n\n## The owner answered\n"
+                    "### Linear GOO-1, 2026-12-01T11:00:00.000Z\nOwner: ship it\n")
+    return note
+
+
+# ------------------------------------------------------------ F resolve --
+
+def test_a_sessions_resolve_is_refused_and_changes_nothing(esc, jobs, monkeypatch, capsys):
+    """Only the owner, at their own terminal, resolves: a session's run
+    exits 1 before anything is read, written, posted or asked."""
+    asked = prompts(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    before = snapshot(esc, jobs)
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 1
+    err = capsys.readouterr().err
+    assert "owner's, from their own terminal" in err and "Nothing changed" in err
+    assert snapshot(esc, jobs) == before and asked == [] and esc.events == []
+    assert F.STORE.docs["j"]["phase"] == "escalated"
+
+
+def test_the_owners_resolve_runs_the_steps_in_the_safe_order(esc, jobs, monkeypatch, capsys):
+    """One prompt, then: the waiver, the `Owner:` answer, F answers, the
+    reopen to approve, and the label off last, so no loop resumes the job
+    in between."""
+    asked = prompts(monkeypatch)
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert len(asked) == 1 and "waive pr_review on head " + H in asked[0]
+    assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
+    assert out["phase"] == "approve" and out["waived"] == ["pr_review"]
+    assert list(out["steps"]) == ["waive", "comment", "answers", "reopen", "label"]
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "approve" and d["pr_review"] == f"waived:{H}"
+    assert d["reopens"][-1]["from"] == "escalated" and d["reopens"][-1]["to"] == "approve"
+    assert d["reopens"][-1]["answered"] is True   # the reopen took the owner's answer
+    assert ESCALATED not in esc.tags["GOO-1"]
+    assert len(esc.posted) == 1 and esc.posted[0].startswith(f"Owner: approve head {H[:9]}")
+    assert "Owner: approve head" in (jobs / "j" / "answers-1.md").read_text()
+    assert (jobs / "j" / "decision-1.md").exists() and not (jobs / "j" / "decision.md").exists()
+
+
+def test_resolve_stops_at_a_failed_step_and_the_same_command_finishes_it(esc, jobs, monkeypatch,
+                                                                          capsys):
+    """Linear refuses the comment: the run stops (exit 4) with the waiver
+    saved and the label still on, says what was done, and the same command
+    then finishes without posting or waiving twice."""
+    asked = prompts(monkeypatch)
+    esc.failing.add("post_comment")
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 4
+    err = capsys.readouterr().err
+    assert "stopped at step `comment`" in err and "waive (done)" in err
+    assert "still escalated" in err and "run the same F resolve again" in err
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "escalated" and d["pr_review"] == f"waived:{H}"
+    assert ESCALATED in esc.tags["GOO-1"] and esc.posted == []
+    esc.failing.clear()
+    esc.events.clear()
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["steps"]["waive"] == "already" and out["steps"]["comment"] == "done"
+    assert esc.events == ["comment", "answers", "reopen", "label"]
+    assert len(esc.posted) == 1 and F.STORE.docs["j"]["phase"] == "approve"
+    assert len(asked) == 2   # one prompt per run
+
+
+def test_resolve_after_its_reopen_only_takes_the_label_off(esc, jobs, monkeypatch, capsys):
+    """Linear refuses the label: the job is in approve, the label still on.
+    The same command only takes the label off: no second reopen, comment
+    or waiver."""
+    prompts(monkeypatch)
+    esc.failing.add("remove_label")
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 4
+    assert "only the label is left" in capsys.readouterr().err
+    assert F.STORE.docs["j"]["phase"] == "approve" and ESCALATED in esc.tags["GOO-1"]
+    esc.failing.clear()
+    esc.events.clear()
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["steps"]["label"] == "done" and out["steps"]["reopen"] == "already"
+    assert esc.events == ["label"] and len(esc.posted) == 1
+    assert len(F.STORE.docs["j"]["reopens"]) == 1 and ESCALATED not in esc.tags["GOO-1"]
+
+
+REFUSALS = {"pr moved": "someone pushed", "lens changes": "waive it too (--waive security)",
+            "no pr_review waiver": "add --waive pr_review",
+            "sensitive": "needs your decision in writing", "spec stage": "before anything was built",
+            "rework": "F resolve only ships the head as it is",
+            "verify lens": "F resolve does not waive it",
+            "not escalated": "F resolve acts on an escalated job"}
+
+
+@pytest.mark.parametrize("case", list(REFUSALS))
+def test_resolve_refuses_before_any_change(esc, jobs, monkeypatch, capsys, case):
+    """Every check runs before the prompt: a refusal says why, changes
+    nothing and asks nothing."""
+    asked = prompts(monkeypatch)
+    argv = list(RESOLVE)
+    if case == "pr moved":
+        monkeypatch.setattr(F, "pr_head", lambda d: OTHER)
+    elif case == "lens changes":
+        changes_on(jobs, "security")
+    elif case == "no pr_review waiver":
+        argv = ["--waive", "screenshots", "--to", "approve"]
+    elif case == "sensitive":
+        F.STORE.docs["j"]["kind"] = "SENSITIVE"
+    elif case == "spec stage":
+        F.STORE.docs["j"].update(escalated_stage="spec")
+    elif case == "rework":
+        argv = ["--waive", "pr_review", "--to", "build"]
+    elif case == "verify lens":
+        F.STORE.docs["j"]["lenses_round"] = {"3": ["code", "security", "verify"]}
+    elif case == "not escalated":
+        F.STORE.docs["j"]["phase"] = "pr-open"
+    esc.events.clear()
+    before = snapshot(esc, jobs)
+    code = call(F.dispatch, ["resolve", "j", *argv])
+    err = capsys.readouterr().err
+    assert code in (1, 2) and REFUSALS[case] in err, err
+    assert snapshot(esc, jobs) == before and asked == [] and esc.events == []
+
+
+def test_resolve_waives_a_lens_and_the_approve_takes_it(esc, jobs, monkeypatch, capsys):
+    """--waive security: the CHANGES of round 3 on H is waived on H; once
+    the approver's decision carries `## Waived`, nothing stops the push."""
+    prompts(monkeypatch)
+    changes_on(jobs, "security")
+    esc.events.clear()
+    assert call(F.dispatch, ["resolve", "j", "--waive", "security,pr_review", "--to", "approve"]) == 0
+    d = F.load("j")
+    w = d["waived"]["security"]
+    assert (w["head"], w["round"], w["by"]) == (H, "3", "owner")
+    assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
+    monkeypatch.setattr(F, "changed_files", lambda d, **k: ["backend/a.py"])
+    dec = jobs / "j" / "decision.md"
+    dec.write_text(f"APPROVE\nHEAD: {H}\n\n## Why\nThe owner shipped it.\n")
+    assert any("`## Waived`" in p and "security" in p for p in F.approval_problems(d))
+    dec.write_text(f"APPROVE\nHEAD: {H}\n\n## Waived\n- security, head {H[:7]}: rename `x`\n")
+    assert F.approval_problems(d) == []
+
+
+# ------------------------------------------------- the wrong manual orders --
+
+def test_a_reopen_that_drops_the_owners_waiver_is_refused_naming_resolve(esc, jobs, monkeypatch,
+                                                                         capsys):
+    """The owner waived the review and took the label off first: the loop's
+    own reopen (no --to: the next build round) would drop the waiver and
+    escalate again at the cap. It is refused and names F resolve."""
+    prompts(monkeypatch)
+    assert call(F.cmd_set, "j", ["pr_review=waived"]) == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    note = answers_note(jobs)
+    assert call(F.dispatch, ["reopen", "j", "--note", str(note)]) == 1
+    err = capsys.readouterr().err
+    assert "F resolve j --waive pr_review --to approve" in err
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "escalated" and d["pr_review"] == f"waived:{H}" and d["round"] == 3
+
+
+def test_an_approve_before_the_waiver_is_refused_naming_resolve(esc, jobs, monkeypatch, capsys):
+    """A reopen --to approve while a CHANGES on the head stands that nothing
+    waives would come back (the review loop reopens it, or F push refuses):
+    it is refused and names F resolve, for a review's and a lens's CHANGES."""
+    note = answers_note(jobs)
+    assert call(F.dispatch, ["reopen", "j", "--to", "approve", "--note", str(note)]) == 1
+    assert "F resolve j --waive pr_review --to approve" in capsys.readouterr().err
+    F.STORE.docs["j"]["pr_review"] = f"waived:{H}"
+    changes_on(jobs, "security")
+    assert call(F.dispatch, ["reopen", "j", "--to", "approve", "--note", str(note)]) == 1
+    assert "F resolve j --waive security --to approve" in capsys.readouterr().err
+    assert F.STORE.docs["j"]["phase"] == "escalated"
+
+
+# ------------------------------------------------------- the lens waiver --
+
+def test_a_lens_waiver_counts_only_on_its_head_and_round(esc, jobs, monkeypatch):
+    """A waiver of another head, another round or not the owner's does not
+    count; F set names only the job's head."""
+    changes_on(jobs, "security")
+    monkeypatch.setattr(F, "changed_files", lambda d, **k: ["backend/a.py"])
+    (jobs / "j" / "decision.md").write_text(
+        f"APPROVE\nHEAD: {H}\n\n## Waived\n- security, head {H[:7]}: rename `x`\n")
+    not_pass = "security review is not PASS on head " + H[:9]
+    for w in ({"head": OTHER, "round": "3", "by": "owner"}, {"head": H, "round": "2", "by": "owner"},
+              {"head": H, "round": "3", "by": "session"}):
+        F.STORE.docs["j"]["waived"] = {"security": w}
+        assert not_pass in F.approval_problems(F.load("j")), w
+    prompts(monkeypatch)
+    F.STORE.docs["j"].pop("waived")
+    assert call(F.cmd_set, "j", [f"waive:security={OTHER[:7]}"]) == 1
+    assert not F.STORE.docs["j"].get("waived")
+    assert call(F.cmd_set, "j", [f"waive:security={H[:7]}"]) == 0
+    assert F.STORE.docs["j"]["waived"]["security"]["head"] == H
+    assert not_pass not in F.approval_problems(F.load("j"))
+
+
+def test_a_session_cannot_waive_a_lens(esc, jobs, monkeypatch, capsys):
+    """The owner's waive:<lens> is stored head-bound; a session's is refused
+    (exit 1), and the stored fields are the helper's (exit 2)."""
+    changes_on(jobs, "security")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    before = json.dumps(F.STORE.docs, sort_keys=True)
+    assert call(F.cmd_set, "j", [f"waive:security={H[:7]}"]) == 1
+    assert "only the owner waives a lens verdict" in capsys.readouterr().err
+    assert call(F.cmd_set, "j", ['waived={"security": 1}']) == 2
+    assert call(F.cmd_set, "j", ["resolve=x"]) == 2
+    assert json.dumps(F.STORE.docs, sort_keys=True) == before
+    prompts(monkeypatch)
+    assert call(F.cmd_set, "j", [f"waive:security={H[:7]}"]) == 0
+    w = F.STORE.docs["j"]["waived"]["security"]
+    assert (w["head"], w["round"], w["by"]) == (H, "3", "owner")
+
+
+def test_lenses_keeps_a_lens_that_wrote_its_verdict(jobs, monkeypatch, capsys):
+    """`F set lenses:<N>` dropped a lens after it wrote CHANGES, and the
+    round read as passed. It refuses (exit 2, use the waiver) for a review
+    file on this Mac and for a verdict the home Mac recorded."""
+    make_job(jobs, "r", phase="review", round=2, lenses_round={"2": ["code", "security", "xmodel"]})
+    rnd = jobs / "r" / "round-2"
+    rnd.mkdir()
+    assert call(F.cmd_set, "r", ["lenses:2=code,security"]) == 0   # no verdict yet
+    F.STORE.docs["r"]["lenses_round"] = {"2": ["code", "security", "xmodel"]}
+    (rnd / "review-xmodel.md").write_text(f"VERDICT: CHANGES\nHEAD: {H}\n")
+    assert call(F.cmd_set, "r", ["lenses:2=code,security"]) == 2
+    err = capsys.readouterr().err
+    assert "drops xmodel" in err and "use the waiver" in err.lower()
+    assert F.STORE.docs["r"]["lenses_round"]["2"] == ["code", "security", "xmodel"]
+    (rnd / "review-xmodel.md").unlink()
+    F.STORE.docs["r"]["verdicts"] = {"2": {"xmodel": {"verdict": "CHANGES", "head": H}}}
+    assert call(F.cmd_set, "r", ["lenses:2=code,security"]) == 2
+    assert call(F.cmd_set, "r", ["lenses:2=code,security,xmodel,ui"]) == 0   # adding stays open
+
+
+def test_evidence_and_push_accept_a_lens_waived_on_the_current_head(jobs, monkeypatch, capsys):
+    """The security lens asked for changes on the PR head; the owner waived
+    it there: F evidence says OK and names the waiver, and F push pushes a
+    head whose decision carries `## Waived`."""
+    evidence_job(jobs, monkeypatch, H)
+    (jobs / "j" / "round-1" / "review-security.md").write_text(f"VERDICT: CHANGES\nHEAD: {H}\n")
+    F.save(F.load("j"))
+    F.STORE.docs["j"]["pr_review"] = H
+    assert call(F.cmd_evidence, "7") == 1
+    assert "security review does not PASS" in capsys.readouterr().out
+    prompts(monkeypatch)
+    monkeypatch.setattr(F, "head", lambda d: H)
+    monkeypatch.setattr(F, "pr_head", lambda d: H)
+    assert call(F.cmd_set, "j", [f"waive:security={H}"]) == 0
+    capsys.readouterr()
+    assert call(F.cmd_evidence, "7") == 0
+    assert f"waived=security@{H[:7]}" in capsys.readouterr().out
+    F.STORE.docs["j"]["waived"]["security"]["head"] = OTHER   # another head's waiver
+    assert call(F.cmd_evidence, "7") == 1
+    # F push on an approved head with the same waiver.
+    make_job(jobs, "p", phase="approve", round=1, lenses_round={"1": ["code", "security"]},
+             waived={"security": {"head": H, "round": "1", "at": "t", "by": "owner"}})
+    pushed = []
+    monkeypatch.setattr(F, "changed_files", lambda d, **k: ["backend/x.py"])
+    monkeypatch.setattr(F, "remote_head", lambda d: None)
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
+    monkeypatch.setattr(F.subprocess, "run",
+                        lambda *a, **k: pushed.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    (jobs / "p" / "round-1").mkdir()
+    (jobs / "p" / "round-1" / "review-code.md").write_text(f"VERDICT: PASS\nHEAD: {H}\nBASE: b\n")
+    (jobs / "p" / "round-1" / "review-security.md").write_text(f"VERDICT: CHANGES\nHEAD: {H}\nBASE: b\n")
+    (jobs / "p" / "decision.md").write_text(f"APPROVE\nHEAD: {H}\n")
+    assert call(F.cmd_push, "p") == 1 and not pushed   # the decision lacks `## Waived`
+    (jobs / "p" / "decision.md").write_text(
+        f"APPROVE\nHEAD: {H}\n\n## Waived\n- security, head {H[:7]}: rename `x` (owner)\n")
+    assert call(F.cmd_push, "p") == 0 and len(pushed) == 1
+    assert F.load("p")["phase"] == "pushed"
+
+
+def test_stats_and_evidence_show_the_waiver(esc, jobs, monkeypatch, capsys):
+    """F stats lists the owner's waivers on record: each lens waiver with
+    its head and round, and each head-bound pr_review/screenshots/verify_ok
+    waiver."""
+    changes_on(jobs, "security")
+    prompts(monkeypatch)
+    assert call(F.cmd_set, "j", [f"waive:security={H[:7]}", "pr_review=waived"]) == 0
+    capsys.readouterr()
+    assert call(F.cmd_stats) == 0
+    w = json.loads(capsys.readouterr().out)["waived"]
+    assert w["count"] == 2 and w["by"] == {"pr_review": 1, "security": 1}
+    assert {"job": "j", "what": "security", "head": H[:9], "round": "3"} == {
+        k: v for k, v in w["rows"][1].items() if k != "at"}
+    assert w["rows"][0] == {"job": "j", "what": "pr_review", "head": H[:9]}
+
+
+# ------------------------------------------------ `## Waived` in the PR --
+
+def test_the_waived_section_passes_the_privacy_scan_and_reaches_the_pr(esc, jobs, monkeypatch,
+                                                                       capsys):
+    """pr-body.md must carry `## Waived` for each lens waived on the head;
+    the privacy scan passes it, and the PR gets it as written."""
+    changes_on(jobs, "security")
+    F.STORE.docs["j"].update(phase="pr-open", waived={"security": {
+        "head": H, "round": "3", "at": "t", "by": "owner"}})
+    d = F.load("j")
+    body = jobs / "j" / "pr-body.md"
+    body.write_text("## Summary\nRenames the helper.\n\n## Provenance\nBuilt by the factory.\n")
+    _, bad = F.checked_pr_body("j", d)
+    assert any("`## Waived`" in b and "security" in b for b in bad)
+    waived = (f"## Waived\n\n- Lens: security, round 3, head {H[:7]}\n"
+              "- Finding: \"rename `x` to `y` for clarity\"\n- Waived by the owner (F resolve).\n")
+    body.write_text("## Summary\nRenames the helper.\n\n" + waived
+                    + "\n## Provenance\nBuilt by the factory.\n")
+    text, bad = F.checked_pr_body("j", d)
+    assert bad == [] and waived in text
+    sent = {}
+    monkeypatch.setattr(F, "pr_view_checked", lambda d, pr, fields=(): {})
+    monkeypatch.setattr(F, "gh_pr", lambda *a, **k: sent.update(args=a, input=k.get("input"))
+                        or subprocess.CompletedProcess(a, 0, "", ""))
+    assert call(F.cmd_pr_edit, "j", []) == 0
+    assert waived in sent["input"]

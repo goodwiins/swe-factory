@@ -202,6 +202,24 @@ Commands:
                                   (parallel mode on: --to build, review or
                                   approve needs a current claim; a waiting job
                                   only F wake sends back)
+                                  (GOO-827: an escalated job refuses, naming
+                                  F resolve, a reopen other than --to approve
+                                  while an owner waiver stands on its head,
+                                  and a reopen --to approve while a CHANGES on
+                                  its head stands that nothing waives)
+  resolve <job> --to approve --waive WHAT[,WHAT...] [--note FILE]
+                                  the owner ships an escalated job's head as
+                                  it is, from their own terminal, behind one
+                                  authentication: (1) waive each WHAT on the
+                                  head (pr_review, screenshots, verify_ok, or
+                                  a lens of the round), (2) post the `Owner:`
+                                  answer on the Linear issue (FILE's text in
+                                  it; a SENSITIVE job needs it), (3) answers,
+                                  (4) reopen --to approve, (5) take
+                                  factory-escalated off, in that order. Every
+                                  check runs first; a failed step stops with
+                                  what was done, and the same command finishes
+                                  it. Sessions are refused (exit 1)
   set <job> key=value...          update job fields. A session sets only phase,
                                   round (up, to max_rounds), lenses:<N> (code and
                                   security, plus ui,ux for rendered frontend,
@@ -216,6 +234,13 @@ Commands:
                                   may also clear pr_review_changes=null; the
                                   owner's verify_ok=waived, verify_reproducible=no,
                                   verify_review=real|false-alarm|unclear)
+                                  (GOO-827: the owner's lens waiver
+                                  waive:<lens>=<head>, the head's first 7 or
+                                  more hex: a CHANGES of that lens in the
+                                  job's round on that head then counts for
+                                  push and evidence; waive:<lens>=null clears
+                                  it. lenses:<N> refuses, exit 2, to drop a
+                                  lens that wrote its verdict for round N)
                                   (the owner's phase=abandoned also closes an
                                   active job homed on another Mac: that Mac
                                   off, its lease lapsed or free, a live lease
@@ -1181,7 +1206,7 @@ def cmd_doctor() -> None:
 JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
     "head", "diffbase", "xreview", "verdicts", "findings", "growth", "cap", "authorize-rework", "commit", "preflight", "push",
-    "pr-create", "pr-edit", "escalate", "reopen", "set", "sheets", "canary", "canary-score",
+    "pr-create", "pr-edit", "escalate", "reopen", "resolve", "set", "sheets", "canary", "canary-score",
     "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
 }
@@ -1292,6 +1317,7 @@ def dispatch(a: list) -> None:
     elif c == "pr-comment" and len(rest) == 2: cmd_pr_comment(*rest)
     elif c == "escalate" and len(rest) == 2: cmd_escalate(*rest)
     elif c == "reopen" and rest: cmd_reopen(rest[0], rest[1:])
+    elif c == "resolve" and rest: cmd_resolve(rest[0], rest[1:])
     elif c == "set" and len(rest) >= 2: cmd_set(rest[0], rest[1:])
     elif c == "sheets" and rest: cmd_sheets(rest[0], rest[1:])
     elif c == "put-upload" and len(rest) == 2: cmd_put_upload(*rest)

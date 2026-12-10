@@ -349,7 +349,55 @@ def checked_pr_body(job: str, d: dict | None) -> tuple[str, list[str]]:
         return "", ["pr-body.md must be readable UTF-8"]
     return text, (scan(text, "pr-body.md", provenance_ok=True) + secrets(text, "pr-body.md")
                   + (verify_pr_line_problems(d, text) if d is not None else [])
+                  + (waived_section_problems(d, text, "pr-body.md", list(lens_waivers(d)))
+                     if d is not None else [])
                   + ci_skip_problems(text, "pr-body.md"))
+
+
+# GOO-827: the owner's waiver of one lens verdict, bound to a head. Stored
+# as waived.<lens> = {head, round, at, by: "owner"} by `F set <job>
+# waive:<lens>=<head>` or `F resolve`, from the owner's terminal only. It
+# lets approval_problems, F push and F evidence accept that lens's CHANGES
+# of that round on that head, and nothing else: a new head or a new round
+# needs the lens again. A rework (`F reopen` other than --to approve)
+# clears it. pr-body.md and decision.md must say so, in a `## Waived`
+# section that names the lens and the head (and quotes the finding).
+WAIVED_SECTION = "Waived"
+
+
+def lens_waivers(d: dict, rnd=None) -> dict:
+    """{lens: waiver} of the owner's lens waivers for round `rnd` (the job's
+    round by default)."""
+    rnd = str(d.get("round") if rnd is None else rnd)
+    out = {}
+    for lens, w in (d.get("waived") or {}).items():
+        if (isinstance(w, dict) and w.get("by") == "owner" and str(w.get("round")) == rnd
+                and isinstance(w.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}", w["head"])):
+            out[lens] = w
+    return out
+
+
+def lens_waived(d: dict, lens: str, head_sha: str | None, rnd=None) -> bool:
+    """Has the owner waived `lens`'s verdict of round `rnd` on exactly this head?"""
+    w = lens_waivers(d, rnd).get(lens)
+    return bool(w and head_sha and w["head"] == head_sha)
+
+
+def waived_section_problems(d: dict, text: str, where: str, lenses: list) -> list[str]:
+    """Each waived lens must be named, with the first 7 of its head, in a
+    `## Waived` section of `text` (pr-body.md, decision.md)."""
+    body = section(text or "", WAIVED_SECTION) or ""
+    probs = []
+    for lens in lenses:
+        w = lens_waivers(d).get(lens)
+        if not w:
+            continue
+        h7 = w["head"][:7]
+        if not (re.search(rf"(?<![\w-]){re.escape(lens)}(?![\w-])", body) and h7 in body):
+            probs.append(f"{where} lacks a `## {WAIVED_SECTION}` section naming the {lens} review "
+                         f"and head {h7} (the owner waived it): add the lens, the head and the "
+                         "finding it waives")
+    return probs
 
 
 def run_gitleaks(*args: str, text: str | None = None, wt: Path | None = None,
@@ -1066,6 +1114,7 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
     none_problem = verify_none_problem(d, files)
     if none_problem:
         probs.append(none_problem)
+    waived_used = []
     for lens in lenses:
         raw = record_bytes(folder / f"round-{rnd}" / f"review-{lens}.md")
         v, h, b = _review_header_lines(raw.decode().splitlines() if raw is not None else [])
@@ -1085,8 +1134,13 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
         if (lens == "xmodel" and v == "VERDICT: CHANGES" and h == current
                 and dissent_ok(d, rnd, current, first, kind.removeprefix("KIND: ").strip())):
             continue  # the recorded dissent at the cap (F cap), carried by the decision
+        if v == "VERDICT: CHANGES" and h == current and lens_waived(d, lens, current, rnd):
+            waived_used.append(lens)   # GOO-827: the owner's waiver for this head
+            continue
         if v != "VERDICT: PASS" or h != current:
             probs.append(f"{lens} review is not PASS on head {current[:9]}")
+    if waived_used:
+        probs += waived_section_problems(d, verdict, "decision.md", waived_used)
     return probs + writer_problems(d, first, kind, lenses, rnd, shas)
 
 

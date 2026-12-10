@@ -337,7 +337,10 @@ HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verd
                # Rules the owner delegated (2026-11-29): F decisions, F cap.
                "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework",
                # GOO-906: set through `writers_pin=off`.
-               "writers_off")
+               "writers_off",
+               # GOO-827: the owner's lens waivers (set through
+               # `waive:<lens>=<head>` or F resolve) and F resolve's record.
+               "waived", "resolve")
 # Fields that decide who may move an escalated job, how many rounds it gets,
 # and what the merge gate counts. A session never sets them.
 # verify_reproducible=no is stored as no:<pin spec_sha>, verify_none_ok=yes
@@ -423,7 +426,7 @@ def cmd_set(job: str, pairs: list[str]) -> None:
 
     waiver = any(p.partition("=")[0] in WAIVABLE and p.partition("=")[2] == "waived" for p in pairs)
     waiver_head = pr_head(d) if waiver and d.get("pr") and owner else None
-    updates, lens_updates = {}, {}
+    updates, lens_updates, lens_waives = {}, {}, {}
     for p in pairs:
         k, _, v = p.partition("=")
         if k in OWNER_KEYS:
@@ -433,6 +436,14 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             if not rnd.isdigit():
                 die(f"lenses:<round> needs a round number, got {k!r}")
             lens_updates[rnd] = [x for x in v.split(",") if x]
+        elif k.startswith("waive:"):
+            # GOO-827: the owner's waiver of one lens verdict on the head.
+            owner_only("only the owner waives a lens verdict, from their own terminal")
+            lens = k.split(":", 1)[1]
+            if not re.fullmatch(r"[a-z]+", lens) or not v:
+                die("waive:<lens>=<head> names a lens of the round and the head (7 to 40 hex), "
+                    "or waive:<lens>=null")
+            lens_waives[lens] = v
         elif k == "lease":
             die("use claim or release for the lease")
         elif k == "pr_review_changes" and v == "null":
@@ -540,6 +551,15 @@ def cmd_set(job: str, pairs: list[str]) -> None:
         owner_only(f"job {job} is {after}: in parallel mode on a session sets the round only in "
                    f"{', '.join(CLAIM_PHASES)}, or with phase=build")
     if lens_updates:
+        for rnd, lenses in lens_updates.items():
+            # GOO-827: a lens that wrote its verdict for the round stays in
+            # the round's record; dropping it hid a CHANGES with no trace.
+            dropped = [x for x in lenses_with_verdicts(d, rnd) if x not in lenses]
+            if dropped:
+                die(f"lenses:{rnd} drops {', '.join(dropped)}, which already wrote a verdict for "
+                    f"round {rnd}; a verdict stays on record. Use the waiver instead: the owner runs "
+                    f"`F set {job} waive:{dropped[0]}=<head>`, or `F resolve {job} --waive "
+                    f"{','.join(dropped)} --to approve`, from their own terminal", 2)
         wt = Path(d.get("worktree") or "/nonexistent")
         files = changed_files(d) if wt.is_dir() else []
         mode = verify_mode()[0]
@@ -554,6 +574,27 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             probs = lens_problems(lenses, files, rnd, need_verify=need)
             if probs:
                 die(probs[0] + "; record what `lenses` prints", 1)
+    waive_lines: list[str] = []
+    if lens_waives:
+        # GOO-827: checked before the owner's prompt, which names each head.
+        rnd = str(d.get("round") or 0)
+        kept = dict(d.get("waived") or {})
+        named = None
+        for lens, v in lens_waives.items():
+            if v == "null":
+                kept.pop(lens, None)
+                waive_lines.append(f"clear the waiver of the {lens} review")
+                continue
+            named = named or lens_waiver_head(d)
+            why = lens_waiver_problem(d, lens, named)
+            if why:
+                die(f"waive:{lens}: {why}", 1)
+            if not (re.fullmatch(r"[0-9a-f]{7,40}", v) and named.startswith(v)):
+                die(f"waive:{lens}={v}: the job's head is {named[:9]}; a waiver names that head "
+                    f"(waive:{lens}={named[:7]}, or the full sha)", 1)
+            kept[lens] = {"head": named, "round": rnd, "at": stamp(), "by": "owner"}
+            waive_lines.append(f"waive the {lens} review of round {rnd} on head {named}")
+        updates["waived"] = kept or None
     away = d.get("home") not in (None, host())
     remote_abandon = owner and before in ACTIVE and after == "abandoned" and away
     if remote_abandon:
@@ -582,7 +623,7 @@ def cmd_set(job: str, pairs: list[str]) -> None:
         elif why:
             die(why, 1)
     if needs:
-        is_owner(d, f"PR head {waiver_head}" if waiver_head else "")
+        is_owner(d, f"PR head {waiver_head}" if waiver_head else "", *waive_lines)
     if before == "approve" and after in ("build", "review"):
         # The approver's verdict covered the old head: the next approve runs
         # it again (reopen archives the same way).
@@ -599,6 +640,46 @@ def cmd_set(job: str, pairs: list[str]) -> None:
               "`F gc --apply` removes the job's worktree if it is clean and keeps the branch.",
               file=sys.stderr)
     print(json.dumps(d, indent=2))
+
+
+def lenses_with_verdicts(d: dict, rnd) -> list[str]:
+    """GOO-827: the lenses that wrote a verdict for round `rnd`: a review
+    file in the job folder on this Mac, or a verdict the home Mac recorded."""
+    folder = JOBS / d["id"] / f"round-{rnd}"
+    found = ({f.stem.removeprefix("review-") for f in folder.glob("review-*.md")}
+             if folder.is_dir() else set())
+    found |= set((d.get("verdicts") or {}).get(str(rnd)) or {})
+    return sorted(found)
+
+
+def lens_waiver_head(d: dict) -> str:
+    """GOO-827: the head a lens waiver names: the job's head on its home
+    Mac (its reviews are there), which must also be its PR's head."""
+    if d.get("home") not in (None, host()):
+        die(f"job {d['id']} lives on {d.get('home')}, with its reviews: waive it there", 1)
+    h = head(d)
+    if d.get("pr"):
+        on_pr = pr_head(d)
+        if on_pr != h:
+            die(f"PR #{d['pr']}'s head is {on_pr[:9]}, not the job's head {h[:9]}: someone pushed; "
+                "nothing is waived", 1)
+    return h
+
+
+def lens_waiver_problem(d: dict, lens: str, h: str) -> str | None:
+    """GOO-827: why the owner may not waive `lens` on head `h` now, or None:
+    only a CHANGES of the job's round, on that head, by a lens the round
+    recorded. The verify lens has its own waiver (verify_ok)."""
+    rnd = str(d.get("round") or 0)
+    if lens == VERIFY_LENS:
+        return "the verify lens has its own waiver: verify_ok=waived"
+    if lens not in ((d.get("lenses_round") or {}).get(rnd) or []):
+        return f"round {rnd} recorded no {lens} review: nothing to waive"
+    v, rh, _ = review_header(JOBS / d["id"] / f"round-{rnd}" / f"review-{lens}.md")
+    if v != "VERDICT: CHANGES" or rh != h:
+        return (f"the {lens} review of round {rnd} is {v.removeprefix('VERDICT: ') or 'missing'} "
+                f"on {rh[:9] or '-'}, not CHANGES on the head {h[:9]}: nothing to waive")
+    return None
 
 
 def remote_abandon_check(d: dict) -> None:
@@ -832,6 +913,9 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
             owner_only(f"job {job} went back {bare} times after an escalation with no owner "
                        "answer; it waits for the owner: an answer in a comment that starts with "
                        "\"Owner:\", or a reopen from the owner's own terminal")
+        why = resolve_order_problem(d, to)
+        if why:
+            die(why, 1)
     rnd, cap = d.get("round", 0), d.get("max_rounds", MAX_ROUNDS)
     # Rules the owner delegated (2026-11-29): the owner's answer on a
     # [needs decision] PR that the factory built on a recommended option, or
@@ -923,7 +1007,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
             # the ask: the owner may answer while it runs.
             stale += ("asked_at",)
         if to != "approve":  # the code may change: reviews and screenshots of the old head lapse
-            stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots")
+            stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots",
+                      "waived")
         if to == "spec":  # a new spec: the next `F decisions` pins its plan again
             stale += ("verify_pin", "verify_reproducible", "verify_none_ok")
             if d.get("review_rework"):
@@ -955,6 +1040,278 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                                 "note": reopens[-1]["note"], **({"synced": synced} if synced else {}),
                                 **({"set_aside": moved} if moved else {}),
                                 **({"verify_set_aside": retired} if retired else {})}, "continue")))
+
+
+def resolve_order_problem(d: dict, to: str) -> str | None:
+    """GOO-827: the owner steps that ship an escalated job's head as it is
+    work only in one order: the waivers, the `Owner:` answer, `F answers`,
+    `F reopen --to approve`, and only then the label off. `F resolve` runs
+    them so. Two wrong orders show in the job, and its reopen refuses them,
+    naming `F resolve`:
+    - a waiver stands on the head, and the reopen goes anywhere but approve
+      (the label came off first, and the loop's own reopen, with no `--to`,
+      sends the job to the next build round, which drops the waiver);
+    - the reopen goes to approve, and a CHANGES on the head that nothing
+      waives would send it back (a Claude Code review's: the review loop
+      reopens it to build at the cap; a lens's: F push refuses), so it
+      escalates again. The waiver had to come first."""
+    job, h = d["id"], d.get("pushed_head")
+    rnd = str(d.get("round") or 0)
+    if to != "approve":
+        held = [k for k in WAIVABLE if h and d.get(k) == f"waived:{h}"] + sorted(lens_waivers(d))
+        if not held:
+            return None
+        clear = " ".join(f"{x}=null" if x in WAIVABLE else f"waive:{x}=null" for x in held)
+        return (f"job {job} carries the owner's waiver of {', '.join(held)} on its head: a reopen "
+                f"--to {to} drops it and starts the next round. To ship this head, the owner runs "
+                f"`F resolve {job} --waive {','.join(held)} --to approve` from their own terminal "
+                f"(it reopens before the label comes off); to rework it instead, the owner clears "
+                f"the waiver first (F set {job} {clear})")
+    unwaived = []
+    if h and d.get("pr_review_changes") == h and d.get("pr_review") != f"waived:{h}":
+        unwaived.append("pr_review")
+    dissent = (d.get("xmodel_dissent") or {}).get(rnd)
+    for lens, v in sorted(((d.get("verdicts") or {}).get(rnd) or {}).items()):
+        v = v if isinstance(v, dict) else {}
+        if (lens == VERIFY_LENS or v.get("verdict") != "CHANGES"
+                or lens_waived(d, lens, v.get("head"), rnd) or (lens == "xmodel" and dissent)):
+            continue
+        unwaived.append(lens)
+    if not unwaived:
+        return None
+    return (f"job {job}: {', '.join(unwaived)} asked for changes on its head and nothing waives "
+            "it, so after this approve the job goes back to build (or F push refuses it) and "
+            "escalates again at the round cap. To ship this head, the owner runs "
+            f"`F resolve {job} --waive {','.join(unwaived)} --to approve` from their own terminal: "
+            "it waives first and reopens after")
+
+
+RESOLVE_USAGE = ("usage: resolve <job> --to approve --waive WHAT[,WHAT...] [--note FILE]  "
+                 "(WHAT: pr_review, screenshots, verify_ok, or a lens of the job's round)")
+RESOLVE_STEPS = ("waive", "comment", "answers", "reopen", "label")
+
+
+def cmd_resolve(job: str, argv: list[str]) -> None:
+    """GOO-827: F resolve <job> --to approve --waive WHAT[,WHAT...] [--note
+    FILE]: the owner ships an escalated job's head as it is, from their own
+    terminal, behind one authentication (is_owner). After every check, and
+    before anything changes, it asks once; then it runs the owner steps in
+    the one safe order:
+      1. waive: each WHAT on the head (pr_review, screenshots and verify_ok
+         as `waived:<PR head>`, a lens as waived.<lens>), saved with the
+         `resolve` record;
+      2. comment: the owner's `Owner:` answer on the job's Linear issue
+         (`ref <hash>` in it: a rerun finds it and posts nothing twice);
+      3. answers: F answers, which writes answers.md;
+      4. reopen: F reopen --to approve with that answers.md;
+      5. label: factory-escalated comes off the issue, last.
+    Until step 5 the label stays on, so no loop resumes the job between
+    steps. A step that fails stops the run (its exit code) and names what
+    was done; every step finds its own work done on a rerun, so the same
+    command finishes it (a reopened job only gets its label taken off).
+    What stays with a person: the approver's decision, the push and the
+    PR, which the job's session runs from `approve`."""
+    to, waive, note = None, [], None
+    rest = list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a not in ("--to", "--waive", "--note") or not rest or rest[0].startswith("-"):
+            die(RESOLVE_USAGE)
+        val = rest.pop(0)
+        if a == "--waive":
+            waive += [x.strip() for x in val.split(",") if x.strip()]
+        elif (to if a == "--to" else note) is not None:
+            die(RESOLVE_USAGE)
+        elif a == "--to":
+            to = val
+        else:
+            note = val
+    if to != "approve" or not waive or not all(re.fullmatch(r"[a-z_]+", w) for w in waive):
+        die(RESOLVE_USAGE + ("; F resolve only ships the head as it is: to rework the job, "
+                             "answer it and `F reopen` it" if to not in (None, "approve") else ""))
+    waive = list(dict.fromkeys(waive))
+    if not owner_terminal():
+        die(f"F resolve is the owner's, from their own terminal: it waives reviews and reopens job "
+            f"{job}. Nothing changed; report the job to the owner with this command line", 1)
+    note_text = None
+    if note:
+        try:
+            note_text = Path(note).read_bytes().decode("utf-8").strip()
+        except FileNotFoundError:
+            die(f"note file {note} not found")
+        except (OSError, UnicodeError) as e:
+            die(f"note file {note} cannot be read as UTF-8 text ({e})")
+    d = load(job)
+    rec = d.get("resolve") or {}
+    if d.get("phase") != "escalated":
+        k = rec.get("reopen_k")
+        reopens = d.get("reopens") or []
+        if (isinstance(k, int) and 0 < k <= len(reopens) and reopens[k - 1].get("from") == "escalated"
+                and reopens[k - 1].get("to") == "approve" and d.get("linear")):
+            # A resolve that got through its reopen: only the label may be left.
+            is_owner(d, f"remove {ESCALATED_LABEL} from {d['linear']} (the rest of an earlier F resolve)")
+            print(json.dumps({"id": job, "phase": d.get("phase"), "head": rec.get("head"),
+                              "waived": rec.get("waive"), "steps": {
+                                  **{s: "already" for s in RESOLVE_STEPS[:-1]},
+                                  "label": resolve_label(d)}}))
+            return
+        die(f"job {job} is {d.get('phase')}; F resolve acts on an escalated job", 1)
+    resolve_checks(d, waive, note_text)
+    h = head(d)
+    if d.get("pushed_head") and d["pushed_head"] != h:
+        die(f"job {job}'s worktree is at {h[:9]}, not the factory's last push "
+            f"{d['pushed_head'][:9]}: settle it by hand; nothing changed", 1)
+    if d.get("pr"):
+        on_pr = pr_head(d)
+        if on_pr != h:
+            die(f"PR #{d['pr']}'s head is {on_pr[:9]}, not the job's head {h[:9]}: someone pushed. "
+                f"Nothing changed; review it first (F reopen {job} --to review)", 1)
+    keys = [w for w in waive if w in WAIVABLE]
+    lenses_w = [w for w in waive if w not in WAIVABLE]
+    rnd = str(d.get("round"))
+    for w in keys:
+        if not d.get("pr"):
+            die(f"--waive {w}: that waiver names a PR head, and job {job} has no PR yet", 1)
+    for lens in lenses_w:
+        why = lens_waiver_problem(d, lens, h)
+        if why:
+            die(f"--waive {lens}: {why}", 1)
+    # Nothing else may stop the approve over this head: each other lens of
+    # the round passed on it (the verify lens by its own record; a cross-
+    # model CHANGES with the dissent recorded on it goes to the approver as
+    # before), and no Claude Code review's CHANGES stands.
+    dissent = (d.get("xmodel_dissent") or {}).get(rnd) or {}
+    for lens in (d.get("lenses_round") or {}).get(rnd) or []:
+        if lens in lenses_w or (lens == "xmodel" and dissent.get("head") == h):
+            continue
+        if lens == VERIFY_LENS:
+            if not verify_head_ok(verify_entry(d, rnd), h):
+                die(f"the verify lens of round {rnd} does not count on {h[:9]}, and F resolve "
+                    "does not waive it: answer the escalation for a rework. Nothing changed", 1)
+            continue
+        v, rh, _ = review_header(JOBS / job / f"round-{rnd}" / f"review-{lens}.md")
+        if v != "VERDICT: PASS" or rh != h:
+            die(f"the {lens} review of round {rnd} is {v.removeprefix('VERDICT: ') or 'missing'} on "
+                f"{rh[:9] or '-'}, not PASS on {h[:9]}: waive it too (--waive {lens}), or answer the "
+                "escalation for a rework. Nothing changed", 1)
+    if (d.get("pr_review_changes") == h and "pr_review" not in keys
+            and d.get("pr_review") != f"waived:{h}"):
+        die(f"a Claude Code review asked for changes on {h[:9]}: add --waive pr_review, or answer "
+            "the escalation for a rework. Nothing changed", 1)
+    key = hashlib.sha256(f"resolve {job} {h} {','.join(sorted(waive))}".encode()).hexdigest()
+    marker = chat_marker(key)
+    body = (f"Owner: approve head {h[:9]} as it is. I waive {', '.join(waive)} on this head "
+            "(F resolve)." + (f"\n\n{note_text}" if note_text else "")
+            + f"\n\n(F resolve, {trailer_host()}, {marker})")
+    is_owner(d, f"waive {', '.join(waive)} on head {h}",
+             f"then: the Owner: answer on {d['linear']}, F answers, F reopen {job} --to approve, "
+             f"and {ESCALATED_LABEL} off",
+             *([f"note sha256 {hashlib.sha256(note_text.encode()).hexdigest()}"] if note_text else []))
+    import contextlib
+    import io
+    steps: dict = {}
+    step = RESOLVE_STEPS[0]
+    _OWNER_GRANT["job"] = job
+    try:
+        changed = False
+        for k in keys:
+            if d.get(k) != f"waived:{h}":
+                d[k], changed = f"waived:{h}", True
+        kept = dict(d.get("waived") or {})
+        for lens in lenses_w:
+            cur = kept.get(lens) or {}
+            if not (cur.get("head") == h and str(cur.get("round")) == rnd and cur.get("by") == "owner"):
+                kept[lens], changed = {"head": h, "round": rnd, "at": stamp(), "by": "owner"}, True
+        if lenses_w:
+            d["waived"] = kept
+        if rec.get("head") != h or rec.get("waive") != waive:
+            d["resolve"] = {"head": h, "waive": waive, "at": stamp(),
+                            "reopen_k": len(d.get("reopens") or []) + 1}
+            changed = True
+        if changed:
+            save(d)
+        steps[step] = "done" if changed else "already"
+        step = RESOLVE_STEPS[1]
+        steps[step] = resolve_comment(d, body, key, marker)
+        step = RESOLVE_STEPS[2]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cmd_answers(job, posted=[body])
+        steps[step] = json.loads(out.getvalue() or "{}").get("file") or "written"
+        step = RESOLVE_STEPS[3]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cmd_reopen(job, ["--to", "approve", "--note", str(JOBS / job / "answers.md")])
+        steps[step] = "done"
+        step = RESOLVE_STEPS[4]
+        steps[step] = resolve_label(d)
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            done = [s for s in RESOLVE_STEPS if s in steps]
+            print(f"factory: F resolve stopped at step `{step}` (exit {e.code}). Done: "
+                  f"{', '.join(f'{s} ({steps[s]})' for s in done) or 'nothing'}. "
+                  + ("The job is reopened to approve; only the label is left. "
+                     if step == "label" else
+                     f"The job is still escalated and keeps {ESCALATED_LABEL}, so no loop resumes "
+                     "it. ")
+                  + "Fix the cause above and run the same F resolve again: it skips each step it "
+                  "finds done.", file=sys.stderr)
+        raise
+    finally:
+        _OWNER_GRANT["job"] = None
+    print(json.dumps({"id": job, "phase": "approve", "head": h, "waived": waive, "steps": steps}))
+    print(f"factory: job {job} is in approve on head {h[:9]}. Its session runs the approver, which "
+          "reads the answer and copies `## Waived` into decision.md, then pushes; pr-body.md "
+          "needs the same `## Waived` section.", file=sys.stderr)
+
+
+def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> None:
+    """F resolve's checks on the escalated job, before its prompt: the
+    reopen's own (hold, home Mac, a waiting job, a SENSITIVE escalation's
+    written decision) and its own (a Linear issue, a built head)."""
+    job = d["id"]
+    if d.get("hold"):
+        die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
+    if d.get("home") not in (None, host()):
+        die(f"job {job} lives on {d.get('home')}, with its files and worktree: resolve it there", 1)
+    if is_waiting(d) and par_mode()[0] == "on":
+        die(f"job {job} waits: only F wake sends it back", 1)
+    if not d.get("linear"):
+        die(f"job {job} has no Linear issue for the owner's answer: answer it and reopen it by hand", 1)
+    if d.get("escalated_stage") == "spec" or not d.get("round"):
+        die(f"job {job} escalated before anything was built: nothing to approve", 1)
+    if escalation_kind(d) not in ("POLICY", "DEFECT") and not note_text:
+        die("a SENSITIVE or unclassified escalation needs your decision in writing: pass it with "
+            "--note FILE", 1)
+    if par_mode()[0] == "on":
+        why = claim_problem(d, "escalated", "approve", owner=True)
+        if why:
+            die(why, 1)
+
+
+def resolve_comment(d: dict, body: str, key: str, marker: str) -> str:
+    """F resolve, step 2: post the owner's `Owner:` answer on the job's
+    issue once. A comment of the owner's own Linear user that carries the
+    marker is the earlier run's post: nothing is posted again."""
+    try:
+        me = STORE.viewer_id()
+        mine = [c.get("body") or "" for c in STORE.comments(d["linear"])
+                if owner_linear(c, me) and owner_prefixed(c.get("body") or "")]
+        if any(chat_marked(b, marker) for b in mine):
+            return "already"
+        STORE.post_comment(d["linear"], body, comment_uuid(key), marker=marker)
+    except StoreError as e:
+        store_fail(e)
+    return "done"
+
+
+def resolve_label(d: dict) -> str:
+    """F resolve, step 5: take factory-escalated off the job's issue."""
+    try:
+        if ESCALATED_LABEL not in STORE.issue_labels(d["linear"]):
+            return "already"
+        STORE.remove_label(d["linear"], ESCALATED_LABEL)
+    except StoreError as e:
+        store_fail(e)
+    return "done"
 
 
 # Gap N1, review minors: the per-round fields of job state. A re-spec starts

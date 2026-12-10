@@ -1343,8 +1343,10 @@ def cmd_chat_pending() -> None:
         sys.exit(1)
 
 
-def cmd_answers(job: str) -> None:
+def cmd_answers(job: str, posted: list[str] | None = None) -> None:
     """Collect the owner's answers to the job's question, deterministically.
+    `posted` (GOO-827, F resolve): `Owner:` comment bodies this process just
+    posted to the job's Linear issue, kept when Linear does not list them yet.
     GitHub: PR comments by the repository OWNER account that start with
     `Owner:`. Linear: issue comments that start with `Owner:`. Both only
     after the question was asked (escalated_at, else asked_at). Writes
@@ -1422,6 +1424,10 @@ def cmd_answers(job: str) -> None:
         if not any(f["body"] == a["body"].strip() for f in found):
             found.append({"source": f"Linear {d['linear']} (from chat)", "t": time.time(),
                           "body": a["body"].strip(),
+                          "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+    for body in posted or []:
+        if d.get("linear") and not any(f["body"] == body.strip() for f in found):
+            found.append({"source": f"Linear {d['linear']}", "t": time.time(), "body": body.strip(),
                           "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
     found.sort(key=lambda a: a["t"])
     answers = [{k: a[k] for k in ("source", "at", "body")} for a in found]
