@@ -1013,26 +1013,86 @@ def stamp() -> str:
 # decorate functions with store's in_job_repo.
 HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews",
                 "sandbox", "repro", "publish", "chat")
+RUNTIME_MAX_BYTES = 16 << 20
+
+
+def regular_runtime_bytes(path: Path) -> bytes:
+    """Read one trusted runtime file without following its final link."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise RuntimeError(f"{path} is not a single-link regular file")
+        if st.st_size > RUNTIME_MAX_BYTES:
+            raise RuntimeError(f"{path} is too large")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            return fh.read(RUNTIME_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+
+
+def helper_part_hashes() -> dict[str, str]:
+    """Expected helper-part hashes from installed sync state or a source lock.
+
+    An installed helper has no reason to run without sync metadata. A helper
+    executed from a plugin/source tree instead uses that tree's payload lock,
+    but only when this file is the payload entry named by that same tree.
+    """
+    state = BIN.parent / ".plugin-sync.json"
+    try:
+        doc = json.loads(regular_runtime_bytes(state))
+        files = doc.get("files") if isinstance(doc, dict) else None
+        if not isinstance(files, dict):
+            raise RuntimeError(f"{state} has no file hashes")
+        return files
+    except FileNotFoundError:
+        root = BIN.parents[2]
+        source = root / "payload" / "factory" / "bin" / "factory"
+        if source.resolve() != Path(__file__).resolve():
+            raise RuntimeError(f"{state} is missing; start a new session to install the runtime")
+        lock = root / "payload.lock.json"
+        doc = json.loads(regular_runtime_bytes(lock))
+        entries = doc.get("files") if isinstance(doc, dict) else None
+        if not isinstance(entries, list):
+            raise RuntimeError(f"{lock} has no file list")
+        return {e.get("dst"): e.get("sha256") for e in entries if isinstance(e, dict)}
+
+
+def authenticated_part(path: Path, expected: object) -> bytes:
+    """Return the exact authenticated bytes that load_parts will compile."""
+    if path.parent != BIN / "helper" or path.parent.is_symlink():
+        raise RuntimeError(f"{path}: helper path is linked")
+    raw = regular_runtime_bytes(path)
+    got = hashlib.sha256(raw).hexdigest()
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected) \
+            or not hmac.compare_digest(got, expected):
+        raise RuntimeError(f"{path}: runtime integrity check failed (sha256 {got[:12]})")
+    return raw
 
 
 def load_parts() -> None:
-    """Run the parts. Run as a script, a part that cannot be read, compiled
-    or run is a helper bug, as in run(): the INTERNAL ERROR line, the
-    traceback and exit 6, never exit 1, which callers read as an answer (a
-    call that starts while a sync writes the parts). Loaded by a test or
-    factory-bisect, the error is raised."""
-    for name in HELPER_PARTS:
-        path = BIN / "helper" / f"{name}.py"
-        try:
-            exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), globals())
-        except Exception:
-            if __name__ != "__main__":
-                raise
-            import traceback
-            print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
-                  "read it as a refusal)", file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
-            sys.exit(6)
+    """Authenticate and run the parts. Run as a script, a part that cannot be
+    authenticated, read, compiled or run is a helper bug, as in run(): the
+    INTERNAL ERROR line, traceback and exit 6, never exit 1, which callers
+    read as an answer. Loaded by a test or factory-bisect, the error is
+    raised."""
+    try:
+        expected = helper_part_hashes()
+        parts = []
+        for name in HELPER_PARTS:
+            path = BIN / "helper" / f"{name}.py"
+            dst = f".claude/factory/bin/helper/{name}.py"
+            parts.append((path, authenticated_part(path, expected.get(dst))))
+        for path, raw in parts:
+            exec(compile(raw, str(path), "exec", dont_inherit=True), globals())
+    except Exception:
+        if __name__ != "__main__":
+            raise
+        import traceback
+        print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
+              "read it as a refusal)", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(6)
 
 
 load_parts()

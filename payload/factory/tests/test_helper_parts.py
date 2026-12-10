@@ -5,8 +5,10 @@ are the ones every part sees."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.machinery
 import inspect
+import json
 import re
 import shutil
 import subprocess
@@ -118,6 +120,9 @@ def helper_copy(tmp_path) -> Path:
         dst = root / p.relative_to(BIN.parent)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, dst)
+    files = {f".claude/factory/bin/helper/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in (root / "bin" / "helper").glob("*.py")}
+    (root / ".plugin-sync.json").write_text(json.dumps({"files": files}))
     return root / "bin" / "factory"
 
 
@@ -146,6 +151,11 @@ def test_a_part_that_cannot_load_is_an_internal_error(tmp_path, broken):
         part.write_text("def (:\n")
     else:
         part.write_text("# a part\nraise RuntimeError('a part that fails as it loads')\n")
+    if broken != "missing":
+        state_path = helper.parent.parent / ".plugin-sync.json"
+        state = json.loads(state_path.read_text())
+        state["files"][f".claude/factory/bin/helper/{part.name}"] = hashlib.sha256(part.read_bytes()).hexdigest()
+        state_path.write_text(json.dumps(state))
     err = {"missing": "FileNotFoundError", "not Python": "SyntaxError", "raises": "RuntimeError"}[broken]
     for argv in (["constants"], ["--read-only", "constants"], ["show", "J1"]):
         res = run(str(helper), *argv)
@@ -156,6 +166,33 @@ def test_a_part_that_cannot_load_is_an_internal_error(tmp_path, broken):
     loaded = run("-c", f"import runpy; runpy.run_path({str(helper)!r}, run_name='factory_helper')")
     assert loaded.returncode == 1 and err in loaded.stderr and "INTERNAL ERROR" not in loaded.stderr, (
         loaded.stderr[-2000:])
+
+
+def test_a_tampered_part_is_refused_before_any_of_its_code_runs(tmp_path):
+    helper = helper_copy(tmp_path)
+    marker = tmp_path / "part-ran"
+    part = helper.parent / "helper" / "store.py"
+    part.write_text(f"Path({str(marker)!r}).write_text('ran')\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    res = subprocess.run([sys.executable, "-I", str(helper), "constants"],
+                         capture_output=True, text=True, timeout=120,
+                         env={"PATH": "/usr/bin:/bin", "HOME": str(home),
+                              "PYTHONDONTWRITEBYTECODE": "1"})
+    assert res.returncode == 6 and "runtime integrity check failed" in res.stderr
+    assert not marker.exists()
+
+
+def test_an_installed_helper_without_sync_hashes_refuses_to_load_parts(tmp_path):
+    helper = helper_copy(tmp_path)
+    (helper.parent.parent / ".plugin-sync.json").unlink()
+    home = tmp_path / "home"
+    home.mkdir()
+    res = subprocess.run([sys.executable, "-I", str(helper), "constants"],
+                         capture_output=True, text=True, timeout=120,
+                         env={"PATH": "/usr/bin:/bin", "HOME": str(home),
+                              "PYTHONDONTWRITEBYTECODE": "1"})
+    assert res.returncode == 6 and "is missing; start a new session" in res.stderr
 
 
 def sandbox_reads(prof: str, path: str) -> bool:

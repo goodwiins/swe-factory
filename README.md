@@ -113,10 +113,13 @@ codex plugin add swe-factory@swe-factory
 Open Codex in the target repository, review the SWE Factory hooks in `/hooks`,
 then start a fresh session. The startup hook installs the shared helper, roles
 and policy under `~/.claude` using the existing checksum and conflict checks.
-Codex needs access to the job worktree and `~/.claude/factory`, the configured
-Factory Linear credentials and Linear tools, and the same GitHub access as the
-Claude workflow. For a workspace-write session, `codex --add-dir "$HOME/.claude/factory"`
-adds the shared job folder to the workspace.
+Codex needs access to the job worktree and the mutable
+`~/.claude/factory/jobs` state, the configured Factory Linear credentials and
+Linear tools, and the same GitHub access as the Claude workflow. For a
+workspace-write session, `codex --add-dir "$HOME/.claude/factory/jobs"` adds
+only the shared job folders to the workspace. Never add the parent
+`~/.claude/factory`: it also contains the installed helper and modules, which
+must stay outside every model-writable workspace root.
 
 ```text
 $swe-factory:swe-factory doctor
@@ -231,12 +234,13 @@ claude plugin install swe-factory@swe-factory
 The factory's guards, allow rules and docs name fixed paths under `~/.claude`,
 so the plugin does not run code from its versioned cache folder. Its
 SessionStart hook (`scripts/factory-sync`) installs `payload/` at the live
-paths, as `payload.lock.json` lists them, and never overwrites a file that
-differs from what it last installed or from what any release shipped (it
-reports a conflict instead). The guards and gates are the exception: one that
-differs or was swapped for a link is put back (old content backed up). In
-your own terminal, `factory-sync --reinstall` backs up and replaces every
-file the plugin ships; it is also the rollback (see [CUTOVER.md](CUTOVER.md)).
+paths, as `payload.lock.json` lists them. A document that differs from what it
+last installed or from what any release shipped is reported as a conflict and
+left alone. Runtime files are not customizable: a changed or linked file under
+`bin/`, `lib/`, `tests/`, `ui/` or `repos/`, and the runtime schema, is backed
+up and restored before it can be trusted again. In your own terminal,
+`factory-sync --reinstall` backs up and replaces every file the plugin ships;
+it is also the rollback (see [CUTOVER.md](CUTOVER.md)).
 The plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 `/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
 (check the install). A Mac that ran the hand install moves over with

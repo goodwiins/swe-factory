@@ -24,18 +24,20 @@ Rules:
 - The lock's "history" lists, per path, every hash a release ever shipped
   there (build-plugin carries it from lock to lock). A file holding one of
   them is the plugin's own content, never a hand edit.
-- A file is replaced only when it is missing, holds a hash from the history,
-  or still holds what the last sync wrote (its hash is in .plugin-sync.json).
-  A file that differs any other way was changed by hand: it is left alone and
-  reported as a conflict at every session start until the owner resolves it.
-  Whatever replaces a regular file whose content is not in the history backs
-  it up first (the state file is not trusted to say what is safe to lose).
-- The guards and gates (REQUIRED) must be in the lock, or nothing is
-  installed. A guard that differs from the plugin is not a conflict: it is
-  backed up and replaced, because a guard that lets everything through must
-  not survive a session start. A guard that is a symlink or a hard link is
-  replaced by a regular file: the link itself is replaced (atomically, never
-  followed) and what it pointed to is left alone, so it needs no backup.
+- A document is replaced only when it is missing, holds a hash from the
+  history, or still holds what the last sync wrote (its hash is in
+  .plugin-sync.json). A document that differs any other way was changed by
+  hand: it is left alone and reported as a conflict at every session start
+  until the owner resolves it.
+- Runtime files (TRUSTED_RUNTIME) and the guards and gates (REQUIRED) are not
+  customizable. One that differs from the plugin is backed up and replaced,
+  because code the model can later invoke must not survive a session start.
+  A runtime file that is a symlink or a hard link is replaced by a regular
+  file: the link itself is replaced (atomically, never followed) and what it
+  pointed to is left alone, so it needs no backup. Whatever replaces a regular
+  file whose content is not in the history is backed up first (the state file
+  is not trusted to say what is safe to lose).
+- The REQUIRED files must be in the lock, or nothing is installed.
 - A file the plugin no longer ships is removed only when the lock lists it
   under "retired" (build-plugin derives that list from the history) and it
   holds a hash from the history or what the last sync wrote; folders it
@@ -121,6 +123,14 @@ VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 # ever removed as an orphan.
 REQUIRED = tuple(".claude/factory/bin/" + n for n in (
     "gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests", "factory-owner-chat"))
+# Installed code and machine-readable runtime configuration. These files are
+# invoked or loaded with the developer's authority, so a model-written copy is
+# restored just like a guard. Shipped Markdown remains customizable and keeps
+# the ordinary conflict behavior.
+TRUSTED_RUNTIME = (".claude/factory/bin/", ".claude/factory/lib/",
+                   ".claude/factory/tests/", ".claude/factory/ui/",
+                   ".claude/factory/repos/")
+TRUSTED_RUNTIME_FILES = (".claude/factory/xreview-schema.json",)
 # Runtime state the sync never removes, whatever the lock or state file say.
 PROTECTED = (".claude/factory/jobs/", ".claude/factory/owner-chat/", ".claude/factory/verify",
              ".claude/factory/usage/", SYNC_PREFIX)
@@ -135,6 +145,11 @@ JOBS_SCANNED = 5000
 
 class Refused(Exception):
     """The lock or local metadata prevents a safe installation."""
+
+
+def trusted_runtime(dst: str) -> bool:
+    """Whether `dst` is installed runtime code or configuration."""
+    return dst in REQUIRED or dst in TRUSTED_RUNTIME_FILES or dst.startswith(TRUSTED_RUNTIME)
 
 
 def home() -> Path:
@@ -566,18 +581,18 @@ def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
         except OSError as err:
             out["errors"][dst] = err.strerror or type(err).__name__
             continue
-        guard = dst in REQUIRED
+        trusted = trusted_runtime(dst)
         if kind == "folder-link":
             out["conflicts"][dst] = "symlink on the path"
         elif kind == "other":
             out["errors"][dst] = "not a regular file"
-        elif kind == "link" or (guard and links > 1):
-            # A guard reached through a link can be changed through its other
+        elif kind == "link" or (trusted and links > 1):
+            # Trusted runtime reached through a link can be changed through its other
             # name: the link itself is replaced by the plugin's copy, and what
             # it points to stays as it is.
-            if guard or reinstall:
+            if trusted or reinstall:
                 out["write"].append(e)
-                if guard:
+                if trusted:
                     out["restore"].append(dst)
             else:
                 out["conflicts"][dst] = "symlink on the path"
@@ -587,10 +602,10 @@ def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
                 out["chmod"].append(e)
         elif kind == "missing":
             out["write"].append(e)
-        elif cur in shipped_before(lock, dst) or recorded.get(dst) == cur or guard or reinstall:
+        elif cur in shipped_before(lock, dst) or recorded.get(dst) == cur or trusted or reinstall:
             out["write"].append(e)
-            if guard and cur not in shipped_before(lock, dst) and recorded.get(dst) != cur:
-                # A guard that differs could let a write through: put the
+            if trusted and cur not in shipped_before(lock, dst) and recorded.get(dst) != cur:
+                # Runtime that differs could execute a write: put the
                 # plugin's copy back and keep the old one as a backup.
                 out["restore"].append(dst)
         else:
@@ -782,7 +797,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                 pass
         for e in writes:
             dst = e["dst"]
-            replace_link = dst in REQUIRED or reinstall
+            replace_link = trusted_runtime(dst) or reinstall
             try:
                 kind, cur, _, links = look(h, dst)
                 # Look again right before the write: a link may have appeared.
@@ -795,7 +810,7 @@ def apply(h: Path, lock: dict, lock_sha: str, payload: dict[str, bytes],
                     try:
                         backup(h, dst, stamp)
                     except (OSError, Refused) as err:
-                        why = "guard differs; " if dst in REQUIRED else ""
+                        why = "trusted runtime differs; " if trusted_runtime(dst) else ""
                         errors[dst] = f"{why}backup failed: {err}"
                         continue
                     backed_up.append(dst)
@@ -1005,7 +1020,7 @@ def report(res: dict) -> list[str]:
     if res.get("chmod"):
         parts.append(f"fixed the mode of {res['chmod']} file(s)")
     if res.get("restored"):
-        parts.append(f"restored {len(res['restored'])} guard(s) that differed from the plugin "
+        parts.append(f"restored {len(res['restored'])} trusted runtime file(s) that differed from the plugin "
                      f"(old copies under ~/.claude/factory/{BACKUP_NAME}/; a link is replaced, "
                      f"what it pointed to is untouched): {listing(res['restored'])}")
     others = [d for d in res.get("backed_up", []) if d not in res.get("restored", [])
@@ -1107,7 +1122,7 @@ def status() -> int:
         for dst, rec in sorted(p["aside_held"].items()):
             print(f"  {dst}  ({rec.get('why')})")
     if p["restore"]:
-        print(f"guards to restore: {len(p['restore'])}  (they differ from the plugin or are links; "
+        print(f"trusted runtime to restore: {len(p['restore'])}  (files differ from the plugin or are links; "
               f"the next sync puts the plugin's copy back, backing up any content it replaces)")
         for dst in p["restore"]:
             print(f"  {dst}")
