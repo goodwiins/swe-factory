@@ -106,10 +106,13 @@ SUMMARY_CACHE = (
     # the job's home then.
     "abandoned_on",
     "abandoned_home",
-    # helper/publish.py project_local, on the job's home Mac: the date of the
-    # `writers.mode on <date>` that pins the job, so a later mode change does
-    # not release it (GOO-880).
+    # helper/publish.py project_local, on the job's home Mac: the stored
+    # writer-check decision, so a later mode change does not move it
+    # (GOO-880, GOO-906). writers_pin "on" (a date from an older helper also
+    # reads as on), or writers_off true; the owner changes either with
+    # `F set <id> writers_pin=on|off` (helper/jobs.py cmd_set).
     "writers_pin",
+    "writers_off",
 )
 # The field family the helper names by a pattern, its MODEL_KEY
 # (`model_<lens>`): the same pattern.

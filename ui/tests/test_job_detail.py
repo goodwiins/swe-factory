@@ -266,13 +266,14 @@ NOT_JOB_FIELDS = {
 def _helper_writes() -> dict[str, set[str]]:
     """Each key the helper writes into a job document under a constant name,
     with where: `d["k"] = ...` (or `data`, ...), `d.update(k=...)`,
-    `d.setdefault("k", ...)` and `dict(data, k=...)`, in every module."""
+    `d.setdefault("k", ...)` and `dict(data, k=...)`, in every module and in
+    the core file `bin/factory`."""
     out: dict[str, set[str]] = {}
 
     def doc_name(node: ast.AST) -> bool:
         return isinstance(node, ast.Name) and node.id in JOB_DOCS
 
-    for path in sorted(HELPER.glob("*.py")):
+    for path in [*sorted(HELPER.glob("*.py")), HELPER.parent / "factory"]:
         for node in ast.walk(ast.parse(path.read_text())):
             keys: list[str] = []
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
