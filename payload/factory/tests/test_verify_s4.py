@@ -6267,3 +6267,16 @@ def test_a_run_that_raises_still_drops_worktrees_it_could_not_clear(vt, capsys, 
     with pytest.raises(RuntimeError, match="run side failed"):
         F.cmd_verify_run(env["token"])
     assert not Path(env["base_worktree"]).exists()
+
+
+def test_a_red_run_whose_processes_were_all_reaped_reports_no_output_left(vt, capsys):
+    """GOO-910 review r2: `output_left` is set only when a reap stopped
+    early. A red run kept the call's time left in a variable of the same
+    name, so every red run with time left said its output was left."""
+    env = env_start(vt, capsys)
+    folder = Path(env["folder"])
+    write_repro(folder)
+    prep()
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "red"), (out, last)
+    assert "output_left" not in last and "output_left" not in rec_of()["runs"][-1]

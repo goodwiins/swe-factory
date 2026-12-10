@@ -1623,7 +1623,7 @@ def _verify_run(token: str) -> None:
             run_refuse(rec, install_refusal(why))
         rec = rec_read(job, key) or rec
     venv = Path(venvs[side]) if runner == "pytest" else None
-    reaps, tampered, left, ran = len(_UNREAPED), None, False, False
+    reaps, tampered, unreaped, ran = len(_UNREAPED), None, False, False
 
     def drop_trees() -> None:
         # GOO-910 review (3): the run changed what the agent would read in a
@@ -1644,20 +1644,20 @@ def _verify_run(token: str) -> None:
         # Review (1), (2): not while a process of the run may still write
         # (its reap stopped at the limit, or could not look), and not after
         # a tampered run (below).
-        left = len(_UNREAPED) > reaps
-        if not left and not tampered:
+        unreaped = len(_UNREAPED) > reaps
+        if not unreaped and not tampered:
             clear_run_folder(envdir, rec["token"])
             if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"],
                                  install_keep(rec_read(job, key) or rec, tree)) is None:
                 tampered = VERIFY_NOT_CLEARED
-        if tampered and not left and not ran:
+        if tampered and not unreaped and not ran:
             drop_trees()   # review r2 (6): run_side raised, so no entry follows
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),
              "results": results, "secs": round(time.monotonic() - t0, 1), "at": now(),
              "soft": soft + ([soft_check] if soft_check else [])}
-    if left:
+    if unreaped:
         entry["output_left"] = True
     if tampered:
         entry.update(outcome="tampered", why=tampered)
@@ -1722,7 +1722,7 @@ def _verify_run(token: str) -> None:
             "results": [{"exit": r.get("exit"), "secs": r.get("secs"), "invalid": r.get("invalid"),
                          "log": f"evidence/run-{n}/{r.get('log')}"} for r in results],
             "soft_flags": entry["soft"], **verify_limits(rec), **extra}
-    if left:
+    if unreaped:   # (not `left`: in a red call, that is the time left)
         last["output_left"] = VERIFY_OUTPUT_LEFT
     if runner == "playwright":
         # Fix round 1 of step 4: the states this side's run took a picture
@@ -1737,7 +1737,7 @@ def _verify_run(token: str) -> None:
     safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
                append=True)
     if entry["outcome"] == "tampered":
-        if not left:
+        if not unreaped:
             # Review r2 (2): only now, with the run entry, the record and
             # last-run.json written, so a removal that fails loses none.
             drop_trees()

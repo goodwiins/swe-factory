@@ -226,7 +226,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "190727930fc37675f9687e5d49a0e8f0ade9f860b2f633a0d41860dda49d1089",
+      "sha256": "09914c3ff070b2f201db5ec724468fd0c5736108a2a7c2db69cc045a147a210b",
       "mode": 420
     },
     {
@@ -1258,7 +1258,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "1b65125667f8557b3ebd313354b6220219eb92c973343f4cae073709c6acf640",
+      "sha256": "5f4290ca1fa967c573614709e8e74be96c5551e51b64da7274c0e0548826d7af",
       "mode": 420
     },
     {
