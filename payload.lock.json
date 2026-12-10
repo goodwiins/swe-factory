@@ -1354,7 +1354,7 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "a9abea33f30c6dca3992b5c4f8c3684407af789e60456902fbd70a922e6aea0d",
+      "sha256": "af37e6d51d18cf254bdc541276dbe903f5104cdf51f1237b7fb0dabe528366bb",
       "mode": 420
     },
     {
