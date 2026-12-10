@@ -822,8 +822,10 @@ def claim_problem(d: dict, before, after, owner: bool | None = None) -> str | No
     `F set` reads as not built, so a session's reopen of it needs a current
     claim. A job that has built and is moved back to `spec` by hand keeps
     its round, so for an old job the date pass still covers its park and
-    reopen, as spec 10.3 allows. `owner`: the caller's is_owner() for this
-    command; None asks is_owner() here, only when it decides (GOO-907)."""
+    reopen, as spec 10.3 allows. `owner` (GOO-907): True or False decides
+    without asking (F set and F reopen compare both answers, and ask
+    is_owner() themselves); None asks is_owner() here, only when it
+    decides."""
     if after not in CLAIM_PHASES or after == before:
         return None
     mode, _, since = par_mode()

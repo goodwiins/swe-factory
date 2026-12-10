@@ -832,6 +832,11 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     if to in ("build", "review") and rnd >= cap and ph != "escalated" and not owner_round:
         next_is("escalate")
         die(f"round cap {cap} reached; escalate instead of reworking", 1)
+    rework_head = d.get("pushed_head") if ph == "pr-open" and to == "build" else None
+    if rework_head and rework_head in (d.get("reworked_heads") or []):
+        next_is("escalate")
+        die(f"head {rework_head[:9]} went back for rework once already and came back unchanged; "
+            "escalate it instead of reworking it again", 1)
     if needs:
         is_owner(d, f"note sha256 {note_sha}" if note_sha else "")
     if owner_round:
@@ -846,14 +851,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     # Mode off and shadow: no lock, as today.
     import contextlib
     with (par_lock() if par_mode()[0] == "on" else contextlib.nullcontext()):
-        if ph == "pr-open" and to == "build":
-            h = d.get("pushed_head")
-            if h and h in (d.get("reworked_heads") or []):
-                next_is("escalate")
-                die(f"head {h[:9]} went back for rework once already and came back unchanged; "
-                    "escalate it instead of reworking it again", 1)
-            if h:
-                d.setdefault("reworked_heads", []).append(h)
+        if rework_head:   # GOO-907: checked above, before the owner's prompt
+            d.setdefault("reworked_heads", []).append(rework_head)
         folder = JOBS / job
         reopens = d.setdefault("reopens", [])
         k = len(reopens) + 1
@@ -883,8 +882,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                 # nor does a note that is this rework file itself.
                 text, old = note_raw.decode(), dest.read_text().rstrip()
                 block = "\n\n## After the escalation\n\n" + text
-                done = old.endswith(block.rstrip()) or old == text.rstrip()
-                dest.write_text(old + "\n" if done else old + block)
+                if old != text.rstrip():   # else the note is this file: left as it is
+                    dest.write_text(old + "\n" if old.endswith(block.rstrip()) else old + block)
             else:
                 dest.write_bytes(note_raw)
         ans = folder / f"answers-{k}.md"

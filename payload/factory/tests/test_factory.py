@@ -2555,6 +2555,9 @@ def owner_step(name: str, jobs, monkeypatch, tmp_path):
     if name == "owner field":
         make_job(jobs, "j")
         return F.cmd_set, "j", ["kind=SENSITIVE"]
+    if name == "an owner field with its own value check":
+        make_job(jobs, "j")
+        return F.cmd_set, "j", ["verify_review=real"]
     if name == "waiver":
         make_job(jobs, "j", phase="pr-open", pr=5)
         return F.cmd_set, "j", ["pr_review=waived"]
@@ -2588,6 +2591,9 @@ def owner_step(name: str, jobs, monkeypatch, tmp_path):
     if name == "mode on: claim gate":
         make_job(jobs, "j", phase="build", round=0)
         return F.cmd_set, "j", ["phase=review"]
+    if name == "mode on: reopen past the claim gate":
+        make_job(jobs, "j", phase="blocked")
+        return F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]
     if name == "SENSITIVE reopen":
         make_job(jobs, "j", phase="blocked", kind="SENSITIVE")
         return F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]
@@ -2625,11 +2631,13 @@ def owner_step(name: str, jobs, monkeypatch, tmp_path):
             "ci-stale": (F.cmd_ci_stale, ["on"])}[name]
 
 
-OWNER_STEPS = ["owner field", "waiver", "override a review's CHANGES", "owner's hold",
+OWNER_STEPS = ["owner field", "an owner field with its own value check", "waiver",
+               "override a review's CHANGES", "owner's hold",
                "clear the owner's hold", "another session's lease", "abandon on another Mac",
                "move an escalation", "reopen a finished job",
                "mode on: round outside the gated phases", "mode on: a waiting job",
-               "mode on: claim gate", "SENSITIVE reopen", "reopen past the bare-resume cap",
+               "mode on: claim gate", "mode on: reopen past the claim gate", "SENSITIVE reopen",
+               "reopen past the bare-resume cap",
                "release another session's lease", "adopt", "authorize-rework",
                "clear an unresolved draft", "an owner answer in a PR comment", "lease-store on",
                "lease-store off", "lease-store reset", "verify-mode", "parallel", "ci-stale"]
@@ -2746,6 +2754,49 @@ def test_a_reopen_with_no_note_file_asks_nothing(jobs, monkeypatch, tmp_path):
     assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(tmp_path / "none.md")]) == 2
     assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(tmp_path)]) == 2
     assert asked == [] and F.STORE.docs["s"]["phase"] == "blocked"
+
+
+def test_a_terminal_command_that_asks_nobody_exits_3_on_another_sessions_job(jobs, monkeypatch,
+                                                                             capsys):
+    """GOO-907: from a terminal, a command with no owner-only step (here
+    F escalate) on a job that another live session drives exits 3 and names
+    F release and F adopt; it asks nothing. main let a terminal through."""
+    t = time.time()
+    make_job(jobs, "j", lease={"session": "A", "host": "mini", "since": t, "beat": t,
+                               "expires": t + F.LEASE_STALE})
+    (jobs / "j" / "decision.md").write_text(DECISION.format(kind="POLICY"))
+    asked = gui_terminal(monkeypatch, answer=True)
+    assert call(F.cmd_escalate, "j", "POLICY") == 3
+    err = capsys.readouterr().err
+    assert "F release j" in err and "F adopt j" in err and asked == []
+    assert F.STORE.docs["j"]["phase"] == "build"
+
+
+def test_checks_on_the_job_alone_come_before_the_prompt(jobs, monkeypatch, tmp_path, capsys):
+    """GOO-907: a reopen of a head that went back once, a --confirm-absent
+    on a job with nothing to clear, and an owner comment already on the PR
+    are settled before the prompt: they ask nothing."""
+    asked = gui_terminal(monkeypatch, answer=True)
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    make_job(jobs, "r", phase="pr-open", pr=5, kind="SENSITIVE", pushed_head="a" * 40,
+             reworked_heads=["a" * 40])
+    assert call(F.cmd_reopen, "r", ["--to", "build", "--note", str(note)]) == 1
+    assert "went back for rework once already" in capsys.readouterr().err
+    make_job(jobs, "d", phase="build", draft_intent={
+        "repository": F.GH_REPO, "head_branch": "factory/d", "head_sha": "a" * 40,
+        "base": "develop", "marker": "m"})
+    assert call(F.cmd_pr_create, "d", ["--confirm-absent"]) == 1
+    assert "requires an unresolved pushed job" in capsys.readouterr().err
+    assert asked == []
+    make_job(jobs, "c", phase="pr-open", pr=7)
+    sent = []
+    monkeypatch.setattr(F, "gh", pr_gh(sent, head="factory/c"))
+    note.write_text("Owner: approve it\n")
+    assert call(F.cmd_pr_comment, "7", str(note)) == 0 and len(sent) == 1 and len(asked) == 1
+    assert call(F.cmd_pr_comment, "7", str(note)) == 0
+    assert "not posted again" in capsys.readouterr().out
+    assert len(sent) == 1 and len(asked) == 1
 
 
 def test_sessions_and_steps_that_need_no_owner_are_never_asked(jobs, monkeypatch, capsys):

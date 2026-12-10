@@ -695,9 +695,10 @@ def store_lease_held(d: dict) -> bool:
     try:
         with repo_ctx(job_repo(d)):
             cur = store_read()[1]["leases"].get(d["id"])
+        return (_store_live(cur, now()) and not _store_mine(cur)
+                and not _store_handed_here(cur, d["id"]))   # reads the store key
     except LeaseStoreError as e:
         die(f"lease store unreachable ({e}); run again later", 5)
-    return _store_live(cur, now()) and not _store_mine(cur) and not _store_handed_here(cur, d["id"])
 
 
 def store_release_pending() -> None:
@@ -923,9 +924,11 @@ def take_lease(d: dict, acquire: bool = False, handoff: bool = False, owner: boo
     Parallel mode on (build step 6, spec 5.1): only F init, F active,
     F claim and F wake acquire a lease (`acquire`, after admit under
     parallel.lock); any other caller that finds it free or stale exits 3.
-    A terminal (no session id) holds none. `owner`: the caller's is_owner()
-    for this command; only then is another session's live lease, or the
-    job's home on another Mac, no refusal for it (GOO-907)."""
+    A terminal (no session id) holds none. `owner`, for a terminal only
+    (GOO-907): another session's live lease, or the job's home on another
+    Mac, is no refusal for it. Callers pass is_owner()'s answer, or (F set)
+    owner_terminal() when they ask is_owner() themselves before anything
+    changes. Without it a terminal exits 3 there."""
     sid = session_id()
     if not sid:
         st = lease_state(d)

@@ -397,6 +397,21 @@ def test_the_owner_releases_any_store_lease(store, jobs, monkeypatch):
     assert call(F.dispatch, ["release", "j"]) == 0 and len(asked) == 2   # free now: no prompt
 
 
+def test_a_terminal_release_with_an_unreadable_store_key_exits_5(store, jobs, tmp_path, monkeypatch):
+    """GOO-907: whether a terminal's release clears another lease is read
+    from the store with this Mac's key; a key that cannot be read exits 5,
+    as a release that reads it always did, before any prompt."""
+    make_job(jobs, "j")
+    put_lease(store, "j", "B", handoff="0" * 24)   # a hand-off: its check reads the key
+    (tmp_path / "lease-store.key").write_text("not a key\n")
+    monkeypatch.setattr(F, "_STORE_KEYS", {})
+    as_owner(monkeypatch)
+    asked = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: asked.append(request) or True)
+    assert call(F.dispatch, ["release", "j"]) == 5 and asked == []
+    assert "j" in read_doc(store)["leases"]
+
+
 def test_handoff_goes_through_the_store_to_the_next_claim(store, jobs, monkeypatch):
     make_job(jobs, "j")
     assert call(F.dispatch, ["claim", "j"]) == 0
