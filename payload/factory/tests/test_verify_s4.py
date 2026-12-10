@@ -6295,3 +6295,50 @@ def test_a_run_folder_the_clear_cannot_empty_ends_the_run_as_tampered(vt, capsys
     assert code == 1 and last["outcome"] == "tampered" and "worktree changed" in out, (out, last)
     assert last["why"] == F.VERIFY_NOT_CLEARED and rec_of()["state"] == "tampered"
     assert not Path(env["base_worktree"]).exists()
+
+
+def test_a_run_folder_replaced_by_a_link_before_the_call_gains_nothing(vt, capsys, tmp_path):
+    """GOO-910 review r2 (4), probe A2: between two calls, the env's
+    private run folder is replaced by a link to an empty folder. The import
+    check, the first thing the call runs, checks the run folder before it
+    makes HOME and TMPDIR there: the call ends as tampered, and the link's
+    target gains no `home/` or `tmp/`."""
+    env = env_start(vt, capsys)
+    folder = Path(env["folder"])
+    write_repro(folder)
+    prep()
+    priv = F.verify_private_dir(folder)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    if os.path.lexists(priv):
+        priv.rename(priv.with_name(priv.name + "-moved"))
+    priv.parent.mkdir(parents=True, exist_ok=True)
+    priv.symlink_to(victim)
+    code, last, out = run(env["token"], capsys)
+    assert code == 1 and "worktree changed" in out, (out, last)
+    assert sorted(p.name for p in victim.iterdir()) == []
+
+
+@pytest.mark.parametrize("check", ["import", "type"])
+def test_the_checks_look_at_the_run_folder_before_they_make_anything_in_it(tmp_path, monkeypatch,
+                                                                           check):
+    """GOO-910 review r2 (4): run_import_check and run_type_check raise
+    VerifyTampered for a run folder that is a link, before anything is made
+    through it."""
+    monkeypatch.setattr(F, "VERIFY_PRIV", tmp_path / "verify-private")
+    token = "0123456789abcdef"
+    envdir = tmp_path / "verify-private" / "envs" / token
+    envdir.parent.mkdir(parents=True)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    envdir.symlink_to(victim)
+    tree = tmp_path / "wt"
+    (tree / "frontend").mkdir(parents=True)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    with pytest.raises(F.VerifyTampered):
+        if check == "import":
+            F.run_import_check("j", "1", {}, tmp_path / "venv", tree, envdir, [], ev)
+        else:
+            F.run_type_check("j", "1", {}, tree, envdir, ["frontend/src/a.test.ts"], ev)
+    assert sorted(p.name for p in victim.iterdir()) == []

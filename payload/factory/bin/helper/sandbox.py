@@ -2746,6 +2746,9 @@ def run_import_check(job: str, key: str, rec: dict, venv: Path, tree: Path, envd
                      deadline: float | None = None) -> tuple[dict, str | None]:
     """verify_imports.py in the side's venv, same env and sandbox as pytest.
     Returns ({file: [missing names]}, soft flag or None)."""
+    # GOO-910 review r2 (4): the run folder and the folders a run may write
+    # are checked before verify_child_env makes HOME and TMPDIR in them.
+    verify_roots_ready(tree, envdir)
     env = verify_child_env("pytest", envdir, envdir / "imports.json", tree, targets,
                            ports=rec.get("ports"))
     argv = [str(venv / "bin" / "python"), "-P", str(VERIFY_LIB / "verify_imports.py"),
@@ -3201,6 +3204,7 @@ def run_type_check(job: str, key: str, rec: dict, tree: Path, envdir: Path, targ
     `frontend/tsconfig.verify.json` (removed after), tsc in the sandbox.
     Returns ({repo path: ["<code> <message>"]}, soft flag or None). Every
     reproduction file is checked and counted, not only the targets."""
+    verify_roots_ready(tree, envdir)   # GOO-910 review r2 (4): before anything is made in them
     counted = typecheck_files(targets, files)
     fe = tree / "frontend"
     priv = verify_private_dir(envdir)

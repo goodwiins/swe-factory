@@ -509,7 +509,8 @@ too (GOO-910 review r2). The helper's other removals of what a run wrote
 (worktrees, env folders, out folders) use the same remover
 (`remove_tree`), which never raises. The run folder is the
 env's own, opened from `VERIFY_PRIV` with no link followed
-(`clear_run_folder`); the helper checks it before it makes anything in it.
+(`clear_run_folder`); the helper checks it before it makes anything in it,
+for the import check and the type check too (GOO-910 review r2).
 Nothing is removed while a process of the run may still write: when the
 reap after an invocation stops at its limit, or `sandbox_check` is
 missing, `last-run.json` says so (`output_left`), and the agent reads
