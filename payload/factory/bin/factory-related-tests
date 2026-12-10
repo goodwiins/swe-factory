@@ -510,7 +510,9 @@ def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
 # <path>:<line>, ...`, a reason every gate passes. Anything the gate cannot
 # place (an output line that is neither a summary nor `<path>:<line>: ...`,
 # a line in no block, a diff with no hunk, a base doc git cannot show, a git
-# failure) is the job's.
+# failure) is the job's. Blocks are numbered as the check numbers them
+# (doc_lines); a lone `\r` makes git's diff number lines differently, and
+# the base-block match keeps a failure there from passing as old.
 DOC_OLD = DOC_SIDE + ": failed only in blocks this change did not touch: "
 # a SKIPPED line 1 (docs only: no test maps) adds this when the check passed
 DOC_PASSED = DOC_SIDE + " passed on {n} file(s)"
@@ -519,11 +521,18 @@ DOC_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")  # the check's own fence 
 DOC_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 
 
+def doc_lines(text: str) -> list:
+    """The lines of a Markdown text as the NOUS check numbers them: it reads
+    the file with Path.read_text(), whose universal newlines make `\r\n`
+    and a lone `\r` each end a line (git's diff counts only `\n`)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def fenced_blocks(text: str) -> list:
     """[(opening fence line, closing fence line)], 1-based, of the fenced
-    blocks of a Markdown text, found as the NOUS check finds them (an
-    unclosed block runs to the end of the file)."""
-    lines = [ln.rstrip("\r") for ln in text.split("\n")]
+    blocks of a Markdown text, found and numbered as the NOUS check finds
+    them (an unclosed block runs to the end of the file)."""
+    lines = doc_lines(text)
     out, i = [], 0
     while i < len(lines):
         m = DOC_FENCE_RE.match(lines[i])
@@ -552,8 +561,8 @@ def base_blocks(doc: str, was: str) -> list:
     from collections import Counter
 
     def texts(text):
-        lines = text.split("\n")
-        return [("\n".join(ln.rstrip("\r") for ln in lines[a - 1:b]), (a, b)) for a, b in fenced_blocks(text)]
+        lines = doc_lines(text)
+        return [("\n".join(lines[a - 1:b]), (a, b)) for a, b in fenced_blocks(text)]
 
     left = Counter(t for t, _ in texts(was))
     out = []

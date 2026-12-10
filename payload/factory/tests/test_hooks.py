@@ -3393,6 +3393,22 @@ def test_goo841_a_fence_the_job_changed_around_an_old_block_is_red(job, was, now
         assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", mode + r.stdout + r.stderr
 
 
+def test_goo841_a_lone_cr_does_not_shift_a_failure_into_an_old_block(job):
+    """Review round 2, item 2: the check reads a doc with universal newlines,
+    so a lone `\r` ends a line for it but not for git's diff. The gate
+    numbers blocks as the check does, so the new failing block is found."""
+    env = doc_job(job)
+    commit_base(job, {OLD_DOC: "# T\n\nprose\n\n```python\nx = 1\n```\n"})
+    (job["wt"] / OLD_DOC).write_bytes(b"# T\n\nprose\r\r\r\r\n```python\ndef f(:\n```\n\n```python\nx = 1\n```\n")
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and f"- doc-snippets: {OLD_DOC}:8: python: invalid syntax" in out["reason"]
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    mod = load("frt_goo841_cr", RELATED)
+    assert mod.fenced_blocks("a\r\r```python\r\nx\r```\n") == [(3, 5)]
+
+
 def test_goo841_a_base_doc_git_cannot_show_is_red(job):
     """Fail closed: when git cannot show the base doc, no failure in the
     doc is old."""
