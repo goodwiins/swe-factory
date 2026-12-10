@@ -872,6 +872,9 @@ def cmd_claim(job: str) -> None:
     d = load(job)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; only active jobs take a lease", 1)
+    why = codex_writers_problem(d)
+    if why:
+        die(why, 1)
     mode, slots, _ = par_mode()
     if mode == "on" and session_id() and lease_state(d) in ("free", "stale"):
         with par_lock():

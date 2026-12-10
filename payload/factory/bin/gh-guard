@@ -3747,10 +3747,23 @@ OWNER_CHAT_HINT = ("owner answers from chat are recorded only by the factory-own
                    "substitution, heredoc or glob there); write notes and commit messages "
                    "that name them with the Write tool and `git commit -F <file>`.")
 CHAT_HOOK = "factory-owner-chat"
+# GOO-906: the writer check's mode is the owner's, one per Mac. It is in the
+# protected set the same way (named only in a plain read, never a file edit).
+WRITERS_MODE = "~/.claude/factory/writers.mode"
+WRITERS_HINT = ("~/.claude/factory/writers.mode (the writer check, GOO-906) is the owner's: "
+                "only the owner, from their own terminal, writes it. A Bash call that names "
+                "it may only read it plainly; a refusal that needs it changed goes to the owner.")
+
+
+def chat_hint(what) -> str:
+    """The hint for a denial on the protected set: what it names."""
+    return WRITERS_HINT if what == WRITERS_MODE else OWNER_CHAT_HINT
+
+
 FIRMLINK = "/System/Volumes/Data"
 # The bare tokens, on the folded, normalised text. The hook's own name
 # (factory-owner-chat, a file in bin/) is not the store.
-CHAT_TOKEN = re.compile(r"(?<!factory-)owner-chat|\.claude/projects")
+CHAT_TOKEN = re.compile(r"(?<!factory-)owner-chat|\.claude/projects|writers\.mode")
 # Where one word holds several paths: assignments, options (--out=P),
 # lists (tar -s ',^,P,'), program text (awk '{print > "P"}', system("..P")).
 CHAT_SEP = re.compile(r"[\s=:,;|&<>(){}`\"'\\]+")
@@ -3956,7 +3969,8 @@ class Protected:
     (st_dev, st_ino) of the home, ~/.claude, ~/.claude/factory and the
     protected folders, and (on demand) the transcripts' and records' own."""
     TAILS = (([".claude", "factory", "owner-chat"], "~/.claude/factory/owner-chat/"),
-             ([".claude", "projects"], "~/.claude/projects/"))
+             ([".claude", "projects"], "~/.claude/projects/"),
+             ([".claude", "factory", "writers.mode"], WRITERS_MODE))
 
     def __init__(self) -> None:
         h = os.path.normpath(str(Path.home()))
@@ -4087,6 +4101,11 @@ class Protected:
                             continue
                 except OSError:
                     continue
+            try:  # GOO-906: and the writer check's mode file
+                st = os.stat(os.path.join(self.home, ".claude", "factory", "writers.mode"))
+                self._inodes.add((st.st_dev, st.st_ino))
+            except OSError:
+                pass
         return self._inodes
 
     def linked(self, p: str) -> bool:
@@ -4662,6 +4681,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
     prot.dotglob = dotglob or bool(DOTGLOB.search(raw))
     token = CHAT_TOKEN.search(chat_norm_text(raw))
     mention = ("~/.claude/factory/owner-chat/" if token and token.group(0) == "owner-chat"
+               else WRITERS_MODE if token and token.group(0) == "writers.mode"
                else "~/.claude/projects/" if token else None)
     # A plain read has no heredoc, here-string or substitution anywhere.
     plain = not bodies and "<<" not in command and not re.search(r"\$\(|`|[<>]\(", raw)
@@ -4672,7 +4692,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
     except ValueError:
         if mention or re.search(r"\.jsonl", raw, re.I):
             return deny("a command the guard cannot parse that names owner-chat or a transcript",
-                        OWNER_CHAT_HINT)
+                        chat_hint(mention))
         return None
     cwds: list = [cwd or None]
     env: dict[str, str] = {}
@@ -4763,7 +4783,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
             if mention:
                 break
     if mention and not plain:
-        return deny(MENTION_WHY.format(what=mention), OWNER_CHAT_HINT)
+        return deny(MENTION_WHY.format(what=mention), chat_hint(mention))
     if prot.exhausted and not plain:
         # Past the lookup budget some words got the string checks only: a
         # link's name could hide the protected set, so fail closed.
@@ -4821,12 +4841,13 @@ def file_path_verdict(p: str, cwd: str, prot: Protected) -> Reason | None:
         if not cwd:
             f = _fold(t)
             return deny("a file edit of a relative path the guard cannot place",
-                        OWNER_CHAT_HINT) if f.endswith(".jsonl") or "owner-chat" in f else None
+                        OWNER_CHAT_HINT) if f.endswith(".jsonl") or "owner-chat" in f \
+                or "writers.mode" in f else None
         t = os.path.join(_norm_paths(cwd), t)
     for f in prot.forms(t):
         what = _file_rule(prot, prot.rel(f))
         if what:
-            return deny(f"a file edit of {what}", OWNER_CHAT_HINT)
+            return deny(f"a file edit of {what}", chat_hint(what))
     if prot.linked(t):
         return deny("a file edit of a second name (hard link) of a transcript or record",
                     OWNER_CHAT_HINT)

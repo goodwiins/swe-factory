@@ -4880,8 +4880,9 @@ def test_reopen_rerun_after_a_failed_save_appends_the_answer_once(jobs, tmp_path
     assert text.startswith("Fix the flaky test.\n")
 
 
-def test_migrate_names_a_corrupt_job_file(jobs, capsys):
+def test_migrate_names_a_corrupt_job_file(jobs, capsys, monkeypatch):
     """GOO-868 (13): one corrupt job.json crashed `F migrate` (exit 6)."""
+    as_owner(monkeypatch)
     (jobs / "bad").mkdir()
     (jobs / "bad" / "job.json").write_text("{oops")
     assert call(F.cmd_migrate, ["--dry-run"]) == 2

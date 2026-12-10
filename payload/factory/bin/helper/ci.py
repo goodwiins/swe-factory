@@ -1117,12 +1117,12 @@ def cmd_pr_review(job: str) -> None:
     pr_head = json.loads(res.stdout)["headRefOid"]
     if h != pr_head:
         die(f"review HEAD {h[:9] or '-'} is not the PR head {pr_head[:9]}; review again", 2)
+    if d.get("pr_review") == f"waived:{h}":
+        die(f"the owner waived the review on {h[:9]}; nothing is recorded on that head", 1)
     if verdict == "VERDICT: PASS":
         why = pr_review_writer_problem(d, hashlib.sha256(raw).hexdigest())
         if why:
             die(f"the PASS is not recorded: {why}", 2)
-    if d.get("pr_review") == f"waived:{h}":
-        die(f"the owner waived the review on {h[:9]}; nothing is recorded on that head", 1)
     # A CHANGES recorded before reviews were published to Linear left no
     # findings to rework from: that head may be reviewed again.
     legacy = ((d.get("docs") or {}).get("pr-review") or {}).get("head") != h

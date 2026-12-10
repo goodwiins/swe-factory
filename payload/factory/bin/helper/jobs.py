@@ -96,6 +96,9 @@ def cmd_init(argv: list[str]) -> None:
     # The job's repo: --repo, else the one `F --repo` chose, else NOUS. A
     # profile that does not load refuses the init (use_repo dies).
     use_repo(repo or CTX.REPO_NAME)
+    why = codex_writers_problem()
+    if why:
+        die(why, 1)
     if linear and not re.fullmatch(rf"{re.escape(CTX.LINEAR_TEAM)}-\d+", linear):
         die(f"linear id must look like {CTX.LINEAR_TEAM}-123, got {linear!r}")
     if autonomous:
@@ -418,6 +421,14 @@ def cmd_set(job: str, pairs: list[str]) -> None:
                                                 if k == "home" else ""))
         elif k in OWNER_KEYS and not owner:
             die(f"{k} is the owner's to set, from their own terminal", 1)
+        elif k == "writers_pin":
+            # GOO-906: whether the writer check applies to the job, as its home
+            # Mac stored it. Every Mac follows it; only the owner changes it.
+            if not owner:
+                die(f"{k} is the owner's to set, from their own terminal", 1)
+            if v not in ("on", "off"):
+                die("writers_pin takes `on` or `off`")
+            updates[k] = v
         elif k == "verify_reproducible":
             # The owner accepts that the pinned plan cannot be reproduced. The
             # answer holds for that plan only: a spec reopen re-pins.
@@ -1749,7 +1760,11 @@ def cmd_adopt(job: str) -> None:
 
 def cmd_migrate(argv: list[str]) -> None:
     """Copy pre-Linear job.json files into Linear, once, from the Mac that
-    built them. Jobs already in Linear are left alone."""
+    built them. Jobs already in Linear are left alone. The owner's, from
+    their own terminal: it uploads each job.json as it is."""
+    if not is_owner():
+        die("migrate is the owner's, from their own terminal: it uploads job.json files "
+            "as they are", 1)
     dry, skip_done = "--dry-run" in argv, "--skip-done" in argv
     for jf in sorted(JOBS.glob("*/job.json")):
         try:

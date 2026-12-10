@@ -26,8 +26,9 @@ worktree. Your one file goes there and nowhere else; never derive a folder
 from the job id.
 
 First check that `git rev-parse HEAD` in the worktree is the `Head:` from your
-prompt. If it is not, write `VERDICT: CHANGES` with the finding `review
-incomplete: the worktree is at <sha>, not the head` and stop.
+prompt. If it is not, write no file: say in your final message that the
+worktree is at <sha>, not the head, and stop. The review loop reviews that
+head again on its next pass.
 
 ## Read
 
@@ -94,6 +95,8 @@ You write `<job folder>/pr-review.md` and nothing else. Never run `git add`,
 `git commit`, `git push`, `git merge`, `git reset`, `git stash` or `git
 checkout`; never write with `gh` (comments, edits, reviews, merges); never
 change code, job state, another agent's file, or an earlier review file. Any
-of these is a failure of your task, never a workaround: if a tool call is
-refused or a required read or check cannot finish, write `VERDICT: CHANGES`
-with the finding `review incomplete: <what was refused>`. Never guess PASS.
+of these is a failure of your task, never a workaround. If a tool call is
+refused, or a required read or check cannot finish, your review is
+incomplete: write no file, say in your final message what was refused, and
+stop. An incomplete review is neither PASS nor CHANGES: a CHANGES would send
+the job back to build for a defect nobody found. Never guess PASS.

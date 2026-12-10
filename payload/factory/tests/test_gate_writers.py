@@ -9,10 +9,14 @@ removes it."""
 import datetime as dt
 import hashlib
 import json
+import os
+import shutil
 import subprocess
+from io import StringIO
 
 import pytest
-from test_factory import F, call, evidence_job, jobs, make_job  # noqa: F401
+from test_factory import F, as_owner, call, evidence_job, jobs, make_job  # noqa: F401
+from test_owner_chat import BIN, G, file_payload, g6, ghome, settings  # noqa: F401
 
 H = "c" * 40
 B = "b" * 40
@@ -117,8 +121,8 @@ def test_an_escalation_needs_no_approver_note_unless_it_is_pushed(jobs, monkeypa
 def test_the_pin_holds_when_the_mode_file_changes(jobs, monkeypatch):
     mode(jobs, "on 2026-12-01")
     push_job(jobs, monkeypatch)
-    F.save(F.load("j"))  # the home Mac projects, and pins the job
-    assert F.STORE.docs["j"]["writers_pin"] == "2026-12-01"
+    F.save(F.load("j"))  # the home Mac projects, and stores its decision
+    assert F.STORE.docs["j"]["writers_pin"] == "on"
     mode(jobs, "shadow")
     assert len(writer_problems()) == 3
 
@@ -144,7 +148,7 @@ def test_the_cross_model_review_is_the_helper_s(jobs, monkeypatch):
 def test_evidence_needs_the_writers_the_home_mac_projected(jobs, monkeypatch, capsys):
     mode(jobs, "on 2026-12-01")
     evidence_job(jobs, monkeypatch, H)
-    F.STORE.docs["j"].update(pr_review=H, created="2026-12-07T10:00:00",
+    F.STORE.docs["j"].update(pr_review=H, created="2026-12-07T10:00:00", writers_pin=None,
                              sessions=[{"session": SID, "host": "mini"}])
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
     F.save(F.load("j"))
@@ -304,7 +308,8 @@ def test_missing_mode_refuses_a_session_written_approval_at_push(jobs, monkeypat
 def test_missing_mode_refuses_session_written_records_at_evidence(jobs, monkeypatch, capsys):
     no_mode(jobs)
     evidence_job(jobs, monkeypatch, H)
-    F.STORE.docs["j"].update(pr_review=H, created=new(), sessions=[{"session": SID, "host": "mini"}])
+    F.STORE.docs["j"].update(pr_review=H, created=new(), writers_pin=None,
+                             sessions=[{"session": SID, "host": "mini"}])
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
     for rel in ("decision.md", "round-1/review-code.md", "round-1/review-security.md"):
         note(jobs, rel, None)
@@ -358,8 +363,8 @@ def test_missing_mode_spares_jobs_in_flight_before_its_date(jobs, monkeypatch, c
     capsys.readouterr()
     assert writer_problems() == []
     assert "GOO-880 shadow, not enforced: decision.md" in capsys.readouterr().err
-    F.save(F.load("j"))
-    assert "writers_pin" not in F.STORE.docs["j"]
+    F.save(F.load("j"))  # the home Mac stores `off`; every Mac follows it
+    assert F.STORE.docs["j"]["writers_pin"] == "off"
 
 
 def test_a_refusal_says_how_to_go_on(jobs, monkeypatch, capsys):
@@ -367,48 +372,93 @@ def test_a_refusal_says_how_to_go_on(jobs, monkeypatch, capsys):
     push_job(jobs, monkeypatch, created=new())
     probs = F.approval_problems(F.load("j"))
     way = probs[-1]
-    assert way.startswith("to go on, run the reviews and the approval again through their agents "
-                          "in Claude Code, each writing its own file with the Write tool; or the "
-                          "owner writes `shadow` to ~/.claude/factory/writers.mode on this Mac"), way
-    assert "writers_pin" not in way  # not pinned yet: `shadow` alone releases it
+    assert way == ("to go on, run the reviews and the approval again through their agents in "
+                   "Claude Code, each writing its own file with the Write tool; or only the owner, "
+                   "from their own terminal, turns the check off for this job on every Mac: "
+                   "`F set j writers_pin=off` (its home Mac is mini)"), way
+    assert "shadow" not in way and "writers.mode" not in way  # never tells a session to write it
     assert sum(p == way for p in probs) == 1
     # F evidence prints one line: the first problem and the way on.
     evidence_job(jobs, monkeypatch, H)
-    F.STORE.docs["j"].update(pr_review=H, created=new(), sessions=[{"session": SID, "host": "mini"}])
+    F.STORE.docs["j"].update(pr_review=H, created=new(), writers_pin=None,
+                             sessions=[{"session": SID, "host": "mini"}])
     monkeypatch.setattr(F, "ci_check", lambda *a: None)
-    F.save(F.load("j"))  # the home Mac projects, and pins the job
+    F.save(F.load("j"))  # the home Mac projects, and stores `on`
     capsys.readouterr()
     assert call(F.cmd_evidence, "7") == 1
     out = capsys.readouterr().out
     assert "EVIDENCE: NONE the approval is not the factory-approver's" in out
     assert "; to go on, run the reviews and the approval again" in out
-    assert out.rstrip().endswith("`F set j writers_pin=null`"), out
+    assert out.rstrip().endswith("`F set j writers_pin=off` (its home Mac is mini)"), out
 
 
-def test_the_default_pins_and_only_the_owner_releases(jobs, monkeypatch, capsys):
+def test_the_home_mac_s_decision_holds_and_only_the_owner_changes_it(jobs, monkeypatch, capsys):
     no_mode(jobs)
     push_job(jobs, monkeypatch, created=new())
-    F.save(F.load("j"))  # the home Mac projects, and pins the job
-    assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
-    mode(jobs, "shadow")  # a session that writes `shadow` does not release it
-    probs = F.approval_problems(F.load("j"))
+    F.save(F.load("j"))  # the home Mac decides once, and stores it
+    assert F.STORE.docs["j"]["writers_pin"] == "on"
+    mode(jobs, "shadow")  # a later mode change, on any Mac, does not release it
     assert len(writer_problems()) == 3
-    assert probs[-1].endswith(", then releases the job from their own terminal: "
-                              "`F set j writers_pin=null`"), probs[-1]
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == "on"
+    from test_factory import as_owner
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
-    assert call(F.cmd_set, "j", ["writers_pin=null"]) == 1
-    assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
+    for value in ("off", "null", "on"):
+        assert call(F.cmd_set, "j", [f"writers_pin={value}"]) == 1
+    assert F.STORE.docs["j"]["writers_pin"] == "on"
+    as_owner(monkeypatch)
+    assert call(F.cmd_set, "j", ["writers_pin=null"]) == 2  # `on` or `off` only
+    assert call(F.cmd_set, "j", ["writers_pin=off"]) == 0
+    assert F.STORE.docs["j"]["writers_pin"] == "off"
+    capsys.readouterr()
+    assert writer_problems() == []  # reported, and passes
+    no_mode(jobs)  # the default again: the stored `off` holds
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == "off" and writer_problems() == []
+    assert call(F.cmd_set, "j", ["writers_pin=on"]) == 0
+    assert len(writer_problems()) == 3
+
+
+def test_the_owner_s_release_holds_on_the_home_mac(jobs, monkeypatch, capsys):
+    # Review of #88, item 1: a job homed on mbp, refused on mini. The owner
+    # turns the check off; mbp, with no writers.mode, does not turn it back on.
+    no_mode(jobs)
+    push_job(jobs, monkeypatch, created=new())
+    F.STORE.docs["j"]["home"] = "mbp"
+    monkeypatch.setenv("FACTORY_HOST", "mbp")
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == "on"
+    monkeypatch.setenv("FACTORY_HOST", "mini")
+    probs = F.approval_problems(F.load("j"))
+    assert probs[-1].endswith("`F set j writers_pin=off` (its home Mac is mbp)"), probs[-1]
     from test_factory import as_owner
     as_owner(monkeypatch)
-    assert call(F.cmd_set, "j", ["writers_pin=null"]) == 0
-    assert not F.STORE.docs["j"].get("writers_pin")
+    assert call(F.cmd_set, "j", ["writers_pin=off"]) == 0
+    monkeypatch.setenv("FACTORY_HOST", "mbp")
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == "off"
     capsys.readouterr()
-    assert writer_problems() == []  # shadow: reported, and passes
-    F.save(F.load("j"))
-    assert not F.STORE.docs["j"].get("writers_pin")
-    no_mode(jobs)  # the default again: the next save pins it again
-    F.save(F.load("j"))
-    assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
+    assert writer_problems() == []
+
+
+def test_a_job_its_home_mac_left_off_is_not_checked_on_the_other_mac(jobs, monkeypatch, capsys):
+    # Review of #88, item 2: the owner wrote `shadow` on the Mac that runs
+    # Codex jobs. The other Mac has no writers.mode, and gives the same answer.
+    mode(jobs, "shadow")
+    evidence_job(jobs, monkeypatch, H)
+    F.STORE.docs["j"].update(pr_review=H, created=new(), writers_pin=None,
+                             sessions=[{"session": "codex-019a", "host": "mini"}])
+    monkeypatch.setattr(F, "ci_check", lambda *a: None)
+    F.save(F.load("j"))  # the home Mac, mini, decides from its `shadow`
+    assert F.STORE.docs["j"]["writers_pin"] == "off"
+    no_mode(jobs)
+    monkeypatch.setenv("FACTORY_HOST", "mbp")
+    capsys.readouterr()
+    assert call(F.cmd_evidence, "7") == 0, capsys.readouterr().out
+    # With no decision stored yet, a Mac uses its own mode and the date.
+    F.STORE.docs["j"]["writers_pin"] = None
+    assert call(F.cmd_evidence, "7") == 1
+    assert "a Codex session writes no notes" in capsys.readouterr().out
 
 
 def test_a_codex_job_is_refused_by_default_and_told_how_to_go_on(jobs, monkeypatch):
@@ -418,7 +468,7 @@ def test_a_codex_job_is_refused_by_default_and_told_how_to_go_on(jobs, monkeypat
     probs = F.approval_problems(F.load("j"))
     assert len(writer_problems()) == 3
     assert all("a Codex session writes no notes" in p for p in writer_problems())
-    assert "or the owner writes `shadow`" in probs[-1]
+    assert "; or only the owner, from their own terminal, turns the check off" in probs[-1]
 
 
 def test_a_pr_review_changes_needs_no_writer(jobs, monkeypatch):
@@ -451,3 +501,143 @@ def test_a_pr_review_pass_from_codex_is_refused_and_says_why(jobs, monkeypatch, 
     assert "a Codex session writes no notes" in err
     assert "to go on, review the head again through the factory-pr-reviewer agent (the review " \
         "loop in Claude Code)" in err
+
+
+# ------------------------------------------------ review of #88, items 3-7 --
+WM = "~/.claude/factory/writers.mode"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo shadow > {WM}",
+    "printf 'shadow\\n' >| $HOME/.claude/factory/writers.mode",
+    f"echo shadow | tee {WM}",
+    f"rm -f {WM}",
+    f"cp /tmp/m {WM}",
+    f"mv /tmp/m {WM}",
+    f"ln -sf /tmp/m {WM}",
+    "cd ~/.claude/factory && echo shadow > writers.mode",
+    "python3 -c \"open('/H/.claude/factory/writers.mode','w').write('shadow')\"",
+    f"echo shadow > $(echo {WM})",
+    "cat > ~/.claude/factory/writers.mode <<'EOF'\nshadow\nEOF",
+])
+def test_a_session_never_writes_the_writers_mode_from_bash(ghome, cmd):
+    """Item 3: the mode file is in gh-guard's protected set, as the owner's
+    chat records are; the refusal sends the change to the owner."""
+    why = G.verdict(cmd.replace("/H/", str(ghome) + "/"), "/repo")
+    assert why is not None, cmd
+    assert why.hint == G.WRITERS_HINT, (cmd, why)
+    assert "only the owner, from their own terminal, writes it" in why.hint
+
+
+@pytest.mark.parametrize("cmd", [f"cat {WM}", f"ls -l {WM}", f"head -1 {WM}"])
+def test_a_session_may_read_the_writers_mode_plainly(ghome, cmd):
+    (ghome / ".claude" / "factory" / "writers.mode").write_text("shadow\n")
+    assert G.verdict(cmd, "/repo") is None, cmd
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
+def test_a_session_never_writes_the_writers_mode_with_a_file_tool(ghome, monkeypatch, capsys,
+                                                                    tool, tmp_path):
+    target = ghome / ".claude" / "factory" / "writers.mode"
+    link = tmp_path / "m"
+    os.symlink(target, link)
+    for path in (target, link, target):  # missing, a link to it, then there
+        monkeypatch.setattr(G.sys, "stdin", StringIO(json.dumps(file_payload(tool, path))))
+        assert G.main() == 0
+        out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny", path
+        assert "only the owner, from their own terminal" in out["permissionDecisionReason"]
+        target.write_text("shadow\n")
+    monkeypatch.setattr(G.sys, "stdin", StringIO(json.dumps(
+        file_payload(tool, ghome / ".claude" / "factory" / "jobs" / "j" / "build.md"))))
+    assert G.main() == 0 and capsys.readouterr().out == ""
+
+
+def test_the_file_tool_prefilter_runs_the_guard_for_the_writers_mode(g6):
+    """As the harness runs it: the settings.json prefilter, then the guard."""
+    (g6 / ".claude" / "factory" / "bin").mkdir(parents=True, exist_ok=True)
+    shutil.copy(BIN / "gh-guard", g6 / ".claude" / "factory" / "bin" / "gh-guard")
+    (entry,) = [h for e in settings()["hooks"]["PreToolUse"] if e.get("matcher", "").startswith(
+        "Write") for h in e["hooks"]]
+    data = {"session_id": "s", "transcript_path": "/x/.claude/projects/p/s.jsonl", "cwd": "/tmp",
+            "hook_event_name": "PreToolUse", "tool_name": "Write",
+            "tool_input": {"file_path": str(g6 / ".claude" / "factory" / "writers.mode"),
+                           "content": "shadow\n"}}
+    r = subprocess.run(["/bin/sh", "-c", entry["command"]], input=json.dumps(data), text=True,
+                       capture_output=True, env={"HOME": str(g6), "PATH": "/usr/bin:/bin"})
+    assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", r
+
+
+def test_an_incomplete_pr_review_leaves_no_file():
+    """Item 4: an incomplete review is neither PASS nor CHANGES."""
+    agent = (BIN.parent.parent / "agents" / "factory-pr-reviewer.md").read_text()
+    assert "An incomplete review is neither PASS nor CHANGES" in agent
+    assert "write no file" in agent
+    skill = (BIN.parent.parent / "skills" / "swe-review" / "SKILL.md").read_text()
+    assert "leaves no file" in skill and "remove it after step 6" in skill
+
+
+CODEX = "019a0b1c-2d3e-4f50-8a6b-7c8d9e0f1a2b"
+
+
+def test_a_codex_session_may_not_start_a_job_the_check_would_refuse(jobs, tmp_path, monkeypatch,
+                                                                   capsys):
+    """Item 5: F init from a Codex session refuses at once where the writer
+    check would apply, with the owner's step; nothing is made."""
+    monkeypatch.setattr(F, "WORKTREES", tmp_path / "wts")
+    monkeypatch.setattr(F, "git", lambda *a, **k: "b" * 40 if a[0] == "rev-parse" else "")
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
+    mode(jobs, "on 2026-12-01")
+    capsys.readouterr()
+    assert call(F.cmd_init, ["fix", "it"]) == 1
+    err = capsys.readouterr().err
+    assert "a Codex session writes no writer notes" in err
+    assert "Only the owner, from their own terminal, writes `shadow`" in err
+    assert F.STORE.issues == [] and F.STORE.docs == {}
+    no_mode(jobs)  # the default, once its date has come
+    monkeypatch.setattr(F, "WRITERS_DEFAULT_SINCE", "2026-01-01")
+    assert call(F.cmd_init, ["fix", "it"]) == 1
+    mode(jobs, "on 2999-01-01")  # not on yet
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+    assert [d["writers_pin"] for d in F.STORE.docs.values()] == ["off"]
+    F.STORE.docs.clear()
+    mode(jobs, "shadow")
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+
+
+def test_a_codex_session_may_not_claim_a_job_the_check_applies_to(jobs, monkeypatch, capsys):
+    make_job(jobs, "j", phase="build", created=new(), sessions=[{"session": SID, "host": "mini"}])
+    no_mode(jobs)
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == "on"
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
+    capsys.readouterr()
+    assert call(F.cmd_claim, "j") == 1
+    err = capsys.readouterr().err
+    assert "a Codex session writes no writer notes" in err
+    assert "or turns the check off for this job: `F set j writers_pin=off`" in err
+    F.STORE.docs["j"]["writers_pin"] = "off"  # the owner turned it off
+    assert call(F.cmd_claim, "j") == 0
+
+
+def test_a_waived_head_is_refused_before_the_writer_check(jobs, monkeypatch, capsys):
+    """Item 6: a PASS on a head the owner waived says so, whoever wrote it."""
+    no_mode(jobs)
+    pr_review_job(jobs, monkeypatch)
+    F.STORE.docs["j"]["pr_review"] = f"waived:{H}"
+    capsys.readouterr()
+    assert call(F.cmd_pr_review, "j") == 1  # no writer note
+    err = capsys.readouterr().err
+    assert "the owner waived the review" in err and "factory-pr-reviewer" not in err
+    assert F.STORE.docs["j"]["pr_review"] == f"waived:{H}"
+
+
+def test_migrate_is_the_owner_s(jobs, monkeypatch, capsys):
+    """Item 7: F migrate uploads job.json files as they are (a writers_pin
+    among them), so only the owner runs it."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    capsys.readouterr()
+    assert call(F.cmd_migrate, ["--dry-run"]) == 1
+    assert "migrate is the owner's, from their own terminal" in capsys.readouterr().err
+    as_owner(monkeypatch)
+    assert call(F.cmd_migrate, ["--dry-run"]) == 0

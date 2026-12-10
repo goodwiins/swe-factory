@@ -517,7 +517,7 @@ through the factory like any other issue.
 4. For each, `cd` into the job's worktree (it holds the PR head, so the review
    reads the right files; on a Mac without one, `F show` has no `worktree`:
    use a throwaway `git -C <path from F profile <id>> worktree add --detach` of the PR
-   head under `.claude/worktrees/` and remove it after), then run Claude Code's built-in
+   head under `.claude/worktrees/` and remove it after step 6), then run Claude Code's built-in
    review: the Skill `code-review` with args `medium <pr number>`. Never pass
    `--comment` or `--fix`: NOUS is public, PR text goes only through
    `F pr-comment`, and this loop never edits code. The review runs in the
@@ -554,9 +554,11 @@ through the factory like any other issue.
    CHANGES if and only if Findings is not None. Never write, edit or copy
    this `pr-review.md` in this session (step 2's copy of recorded findings is
    only a reopen note): `F pr-review` records a PASS only from the
-   factory-pr-reviewer's own file, unchanged since it wrote it (GOO-906). If
-   it left no file, or one for another head, report it under "Stale" and
-   review that head again next pass.
+   factory-pr-reviewer's own file, unchanged since it wrote it (GOO-906). An
+   incomplete review (the worktree not at the head, a refused read or check)
+   leaves no file. If it left no file, or one for another head, skip step 6
+   for that PR, report the agent's reason under "Stale", and review that
+   head again next pass.
 6. `F pr-review <id>` (it also publishes the review to the Linear document
    `Factory <id> · pr-review`):
    - exit 0: PASS recorded. `F evidence` also needs the factory's own
@@ -583,8 +585,9 @@ through the factory like any other issue.
      pass. Exit 2 with `the PASS is not recorded: pr-review.md is not the
      factory-pr-reviewer's`: the file was written or changed outside that
      agent's Write. Review the head again next pass through step 5; never
-     write the file here. Report the message under "Stale": it ends with the
-     owner's way on (`shadow` in `~/.claude/factory/writers.mode`).
+     write the file here. Report the message under "Stale": only the owner,
+     from their own terminal, turns the check off for a job (`F set <id>
+     writers_pin=off`, as the message says).
    - exit 5: GitHub did not answer in time; nothing was recorded. Run
      `F pr-review <id>` again next pass.
 

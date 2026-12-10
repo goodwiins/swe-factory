@@ -69,8 +69,13 @@ own verify folder and base worktree. Use the shell's working-directory
 argument and Codex's patch tool for file operations. For long helper runs,
 keep the command session ID and poll it through exit before collecting results.
 The coordinator owns job state changes. Each worker writes only the artifacts
-and code its role allows. If independent workers are unavailable, report the
-blocked stage before starting work that requires them.
+and code its role allows.
+Codex writes no writer notes, so where the writer check applies (GOO-906)
+`F init` and `F claim` refuse the job: report the refusal. Only the owner,
+from their own terminal, writes `shadow` to `~/.claude/factory/writers.mode`
+before Codex factory jobs start there; never write that file.
+If independent workers are unavailable, report the blocked stage before
+starting work that requires them.
 
 1. Run the spec writer, then `F decisions` and `F files`. Run the builder
    with the exact build prompt from `F profile <id>`. At every READY handback

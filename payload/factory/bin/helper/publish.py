@@ -107,12 +107,15 @@ def project_local(d: dict) -> None:
                              "round": d.get("round"), "head": decision_head(lines),
                              "writer": record_writer(
                                  d, "decision.md", hashlib.sha256(raw).hexdigest())[0]}
-        mode, since = writers_mode()
-        # GOO-880: a later mode change does not release the job. GOO-906: nor
-        # does one for a job the default checks (no writers.mode).
-        if (mode in ("on", "default") and not d.get("writers_pin")
-                and str(d.get("created") or "")[:10] >= since):
-            d["writers_pin"] = since
+        # GOO-906: the home Mac decides once whether the writer check applies
+        # to the job, from its writers.mode and the job's date, and stores it
+        # (`on` or `off`). Every Mac follows it; only the owner changes it
+        # (F set). An unreadable mode decides nothing.
+        if not d.get("writers_pin"):
+            mode, since = writers_mode()
+            if mode != "unreadable":
+                d["writers_pin"] = ("on" if mode != "shadow"
+                                    and str(d.get("created") or "")[:10] >= since else "off")
     finally:
         os.close(fd)
 
@@ -785,22 +788,25 @@ def is_ancestor(a: str, b: str, wt: Path) -> bool:
 # agent type that wrote decision.md or a review (lib/gate_integrity.py); the
 # helper notes its own (the cross-model review). A record counts as its
 # writer's while the note's signature holds, the file is unchanged since, and
-# the note's session drove the job. writers.mode is this Mac's: `on
-# <YYYY-MM-DD>` refuses it in F push and F evidence for jobs created on or
-# after that date, and pins the job (writers_pin, set on its home Mac), so a
-# later mode change does not release it. Absent (GOO-906) is the same as `on
-# WRITERS_DEFAULT_SINCE`: deleting the file no longer turns the check off,
-# and jobs in flight before that date keep the shadow behavior. `shadow`,
-# written explicitly, reports a record without its writer (stderr and
-# logs/gate-writers.log) and lets it pass. Anything else in the file refuses
-# it for every job, without pinning any: fixing the file releases them. The
-# owner releases a pinned job from their own terminal (`F set <id>
-# writers_pin=null`, after writing `shadow`). The verify review is the
-# helper's already (review_sha). A Codex session writes no notes (its roles
-# have no agent type, and apply_patch has no recorder), so a Codex job is
-# refused wherever this check is on. GOO-906: a PR review PASS (F pr-review)
-# counts only from the factory-pr-reviewer, from any session: the review loop
-# that runs it never drove the job, and may run on the other Mac.
+# the note's session drove the job. writers.mode is the owner's, one per
+# Mac (gh-guard refuses a session's write of it): `on <YYYY-MM-DD>` refuses
+# it in F push and F evidence for jobs created on or after that date. Absent
+# (GOO-906) is the same as `on WRITERS_DEFAULT_SINCE`: deleting the file does
+# not turn the check off, and jobs in flight before that date keep the
+# shadow behavior. `shadow` reports a record without its writer (stderr and
+# logs/gate-writers.log) and lets it pass. GOO-906: the job's home Mac
+# decides once, from its own mode, and stores the decision on the job
+# (writers_pin `on` or `off`; an older helper stored a date, which is `on`).
+# Every Mac follows the stored decision and ignores its own mode for that
+# job; only the owner changes it, from their own terminal (`F set <id>
+# writers_pin=off|on`). Anything else in the file checks every job that has
+# no stored decision, and stores none: fixing the file releases them. The
+# verify review is the helper's already (review_sha). A Codex session writes
+# no notes (its roles have no agent type, and apply_patch has no recorder),
+# so F init and F claim refuse it where the check applies. A PR review PASS
+# (F pr-review) counts only from the factory-pr-reviewer, from any session:
+# the review loop that runs it never drove the job, and may run on the
+# other Mac.
 APPROVER = "factory-approver"
 PR_REVIEWER = "factory-pr-reviewer"
 # GOO-906: the date the check went on where writers.mode is absent.
@@ -846,8 +852,32 @@ def writers_mode() -> tuple[str, str]:
 
 
 def writers_enforced(d: dict) -> bool:
+    """The home Mac's stored decision (GOO-906), else this Mac's mode."""
+    pin = d.get("writers_pin")
+    if pin:
+        return pin != "off"
     mode, since = writers_mode()
-    return bool(d.get("writers_pin")) or (mode != "shadow" and str(d.get("created") or "")[:10] >= since)
+    return mode != "shadow" and str(d.get("created") or "")[:10] >= since
+
+
+def codex_writers_problem(d: dict | None = None) -> str | None:
+    """GOO-906: why a Codex session may not start (d None: F init) or claim
+    this job: it writes no writer notes, so F push would refuse the job after
+    a full build. None for any other caller, or where the check is off."""
+    if not (session_id() or "").startswith("codex-"):
+        return None
+    if d is None:
+        mode, since = writers_mode()
+        if mode == "shadow" or dt.datetime.now().isoformat()[:10] < since:
+            return None
+    elif not writers_enforced(d):
+        return None
+    out = ("a Codex session writes no writer notes, so `F push` would refuse this job (GOO-906). "
+           "Only the owner, from their own terminal, writes `shadow` to "
+           f"~/.claude/factory/writers.mode on {host()} before starting Codex factory jobs")
+    if d is not None:
+        out += f", or turns the check off for this job: `F set {d['id']} writers_pin=off`"
+    return out
 
 
 def record_writer(d: dict, rel: str, sha: str | None = None, *,
@@ -896,20 +926,16 @@ def writers_gate(d: dict, probs: list[str],
         return []
     if writers_enforced(d):
         why = "this job's gate records count only from their own writers"
-        mode = writers_mode()[0]
-        if mode == "unreadable" and not d.get("writers_pin"):
-            why += "; writers.mode cannot be read, so every job is checked until it is fixed"
+        if writers_mode()[0] == "unreadable" and not d.get("writers_pin"):
+            why += ("; writers.mode cannot be read, so every job is checked until the owner "
+                    "fixes it")
         if any(str(r.get("session") or "").startswith("codex-")
                for r in d.get("sessions") or [] if isinstance(r, dict)) \
                 or (session_id() or "").startswith("codex-"):
             why += "; a Codex session writes no notes"
-        way = (f"to go on, {redo}, each writing its own file with the Write tool; or the owner "
-               "writes `shadow` to ~/.claude/factory/writers.mode on this Mac")
-        if d.get("writers_pin"):
-            way += (f", then releases the job from their own terminal: "
-                    f"`F set {d.get('id')} writers_pin=null`")
-        elif mode == "unreadable":
-            way += " (or `on <YYYY-MM-DD>`)"
+        way = (f"to go on, {redo}, each writing its own file with the Write tool; or only the "
+               "owner, from their own terminal, turns the check off for this job on every Mac: "
+               f"`F set {d.get('id')} writers_pin=off` (its home Mac is {d.get('home')})")
         return [f"{p} (GOO-880: {why})" for p in probs] + [way]
     log = JOBS.parent / "logs" / "gate-writers.log"
     try:
