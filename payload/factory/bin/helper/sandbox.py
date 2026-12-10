@@ -2108,12 +2108,12 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
     postinstall and prepare, its workspace packages' and its dependencies'
     builds, whatever the tree's .npmrc or pnpm-workspace.yaml allow.
     `--ignore-pnpmfile` keeps pnpm from loading the tree's .pnpmfile.cjs (or
-    a pnpmfile its settings name). A command-line flag wins over the tree's
-    settings. A tree whose lockfile records a pnpmfile checksum then fails
-    the install, which is the safe end. NOUS needs neither: no package of
-    the workspace has a lifecycle script, and pnpm 10.18.2 skips every
-    dependency build of its lockfile already (its `allowBuilds` is a newer
-    pnpm's setting)."""
+    a pnpmfile its settings or config dependencies name). A command-line
+    flag wins over the tree's settings. A tree whose lockfile records a
+    pnpmfile checksum then fails the install, which is the safe end. NOUS
+    needs neither: no package of its workspace has a lifecycle script, and
+    pnpm 10.18.2 builds no dependency of its lockfile anyway (it does not
+    know the `allowBuilds` setting of NOUS's pnpm-workspace.yaml)."""
     if str(tree) in ((rec_read(job, key) or {}).get("sandboxed") or []):
         # Fix round 2 of step 4: never outside the sandbox in a tree that
         # ran sandboxed code (see ensure_install).

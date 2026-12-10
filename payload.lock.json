@@ -88,7 +88,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "00d85f7b727a7f8e3e6a6c55a20c51262bc5dcd4679998d9cb88d900aee4794d",
+      "sha256": "421ae49dc853ac14daaf91c1275a1be763b2b4b429c79053735427b995d7d7e6",
       "mode": 420
     },
     {
@@ -208,7 +208,7 @@
     {
       "src": "payload/factory/bin/helper/sandbox.py",
       "dst": ".claude/factory/bin/helper/sandbox.py",
-      "sha256": "03045bf6c568b2ad31421799b9bab2bc0006813e3b0b6f138bdae728d9841481",
+      "sha256": "476216bab89a5ca2e0c7ce82792adc607adea697b51b7cb7cbb35f4e5f18b266",
       "mode": 420
     },
     {
