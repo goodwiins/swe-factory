@@ -1431,6 +1431,9 @@ def verify_limits(rec: dict) -> dict:
 
 def run_refuse(rec: dict, msg: str, code: int = 1) -> None:
     folder = Path(rec["folder"])
+    # GOO-908: a refusal can quote an install's or a reporter's text. It is
+    # scrubbed before it is cut and kept, as everywhere the agent reads it.
+    msg = scrub_agent_value(msg)
     # Spec 1.3 (F2), fix round 1 of its review: the refusal is kept in the
     # helper's record too, so prior/why.txt never reads it back from the
     # agent's folder. Only when the record still exists (a torn-down env
@@ -1679,14 +1682,17 @@ def _verify_run(token: str) -> None:
         last["shots"] = sorted((results[-1].get("shots") or {}) if results else {})
         if entry["outcome"] == "red" and not last["shots"]:
             last["shots_note"] = VERIFY_NO_BASE_SHOT
+    # GOO-908: what the agent reads of the run is a scrubbed copy; the
+    # record above keeps the reporter's text for the verdict.
+    last = scrub_agent_value(last)
     safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
     safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
                append=True)
     if entry["outcome"] == "tampered":
-        print(json.dumps({"refused": f"worktree changed: {tampered}"}))
+        print(json.dumps({"refused": f"worktree changed: {last['why']}"}))
         sys.exit(1)
-    shown = {"red": "red", "not red": f"not red ({entry['why']})", "flip": "flip",
-             "no flip": f"no flip ({entry['why']})"}[entry["outcome"]]
+    shown = {"red": "red", "not red": f"not red ({last['why']})", "flip": "flip",
+             "no flip": f"no flip ({last['why']})"}[entry["outcome"]]
     print(f"RUN {n}: {shown}")
 
 
@@ -1796,7 +1802,7 @@ def _verify_confirm(job: str, key: str) -> None:
             rec_update(job, key, unless_over(confirm={"tampered": why}, state="tampered"))
         else:
             rec_update(job, key, unless_over(confirm_failed=why))
-        print(f"CONFIRM: failed ({why})")
+        print(f"CONFIRM: failed ({scrub_agent_value(why)})")   # GOO-908: names the code under test chose
         sys.exit(1)
 
     try:
@@ -2661,10 +2667,13 @@ def runs_table(rec: dict) -> list[str]:
 
 
 def render_verify_review(rec: dict, v: dict, draft: dict, d: dict, mode_line: str) -> str:
-    conf = rec.get("confirm") or {}
-    pin = rec.get("pin") or {}
     store = verify_store(rec["job"], str(rec["key"]))
     files = repro_files(store) if (store / "repro").is_dir() else []
+    # GOO-908: the review shows scrubbed copies of the record and the
+    # verdict; the caller computed the verdict from the raw record.
+    rec, v = scrub_agent_value(rec), scrub_agent_value(v)
+    conf = rec.get("confirm") or {}
+    pin = rec.get("pin") or {}
     lines = [f"VERDICT: {v['verdict']}", f"HEAD: {rec['head']}", f"BASE: {rec['base']}",
              f"MODE: {mode_line}", f"PROOF: {pin.get('proof') or 'none'}",
              f"REPRO-SHA: {rec.get('red_sha') or 'none'}", f"WHY: {v['why']}",
@@ -2772,7 +2781,7 @@ def last_run_why(rec: dict) -> str | None:
     review: never read back from the agent's folder). One line: colour
     codes and runs of whitespace are collapsed."""
     def one_line(text: str) -> str:
-        return re.sub(r"\s+", " ", ANSI.sub("", text)).strip()[:600]
+        return scrub_agent_value(re.sub(r"\s+", " ", ANSI.sub("", text)).strip())[:600]   # GOO-908
     runs = [r for r in rec.get("runs") or [] if isinstance(r, dict)]
     if runs:
         r = runs[-1]
@@ -2811,14 +2820,15 @@ def collect_retry(job: str, key: str, rec: dict, v: dict, gate: bool,
         if (folder / name).exists():
             shutil.copyfile(folder / name, prior / name)
     said = last_run_why(rec)
-    (prior / "why.txt").write_text(f"The first attempt ended INCONCLUSIVE: {v['why']}"
-                                   + (f" ({v['detail']})" if v.get("detail") else "") + "\n"
+    shown = scrub_agent_value(v)   # GOO-908: `detail` can quote a reporter
+    (prior / "why.txt").write_text(f"The first attempt ended INCONCLUSIVE: {shown['why']}"
+                                   + (f" ({shown['detail']})" if shown.get("detail") else "") + "\n"
                                    + (f"Its last verify-run said: {said}\n" if said else ""))
     costs = attempt_costs(rec, tokens, agent_secs)[0]
     verify_remove_env(job, key)
     rec_update(job, key, lambda r: r.update(state="retry", retry_why=v["why"], attempt_costs=costs))
     print("RETRY")
-    print(f"VERIFY: RETRY {v['why']}")
+    print(f"VERIFY: RETRY {shown['why']}")
     sys.exit(2)
 
 
@@ -2866,6 +2876,7 @@ def collect_backtest(job: str, tokens: int | None, agent_secs: int | None) -> No
            "review": f"{backtest_dir().name}/{name}/review-verify.md",
            "review_sha": hashlib.sha256(text.encode()).hexdigest(),
            "at": stamp(), "owner_verdict": None, "owner_note": None}
+    row = scrub_agent_value(row)   # GOO-908
     VERIFY_BACKTEST.parent.mkdir(parents=True, exist_ok=True)
     with VERIFY_BACKTEST.open("a") as fh:
         fh.write(json.dumps(row) + "\n")
@@ -2873,7 +2884,7 @@ def collect_backtest(job: str, tokens: int | None, agent_secs: int | None) -> No
     rec_update(job, key, lambda r: r.update(state="collected", collected_at=now()))
     tail = "" if expect is None else (f"; expected {expect}: " + BACKTEST_MATCH_WORDS.get(row["match"], "no match"))
     flag_note = "".join(f", flag {f}" for f in flags)
-    print(f"VERIFY: {v['verdict']} (backtest, {v['why']}, {secs}s{flag_note}){tail}")
+    print(f"VERIFY: {row['verdict']} (backtest, {row['why']}, {secs}s{flag_note}){tail}")
 
 
 # What the `VERIFY:` line of a backtest says for each `match` value.
@@ -2992,6 +3003,7 @@ def cmd_verify_collect(job: str, argv: list[str]) -> None:
                   "pr_line": (verify_pr_line(base=rec["base"], head=rec["head"],
                                              runner=rec.get("runner"), tests=n_tests)
                               if v["verdict"] == "PASS" else None)}
+        text_v = scrub_agent_value(text_v)   # GOO-908: `why` and `failing` can quote a reporter
         verify_entries(d, mode)[rnd] = text_v
     # The job folder's copies (machine-local; never committed).
     copy_verify_files(rec, JOBS / job / "verify" / f"round-{rnd}")

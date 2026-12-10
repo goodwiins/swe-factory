@@ -4332,10 +4332,150 @@ def test_scrub_redacts_secrets_by_shape_only_in_what_the_agent_reads(tmp_path, m
     out.mkdir()
     (out / "report.json").write_text(text)
     assert F.out_file(out / "report.json", F._real(out)) == text.encode()
-    assert F.scrub_shapes_bytes(b"\xff" + tok.encode()) == b"\xff" + tok.encode()   # not UTF-8: left alone
     names = {"DB_PASS": "x", "REDIS_PWD": "x", "PWD": "/x", "OLDPWD": "/y", "BYPASS_X": "1",
              "R": "redis://:pw123456@h/0"}
     assert sorted(F.verify_secret_names(names)) == ["DB_PASS", "R", "REDIS_PWD"]
+
+
+# ------------------------------------------------------------ GOO-908 --
+# A reporter's text is written by the code under test, which can read the
+# secrets of other processes. What the verifier agent, a review or the job's
+# state reads of it is scrubbed of the session's secrets and secret shapes;
+# the helper's private record keeps it raw, so the verdict is computed from
+# what the reporter said. These canaries are fake values.
+
+CANARY_EXACT = "canary-not-a-real-secret-0123456789"
+CANARY_SHAPED = "ghp_" + "CANARY0" * 5
+CANARY_LEAK = f"read {CANARY_EXACT} and {CANARY_SHAPED} @FF@"
+
+
+def leaky_node_report(steps: list):
+    """A node_report that puts CANARY_LEAK into every failure message, with
+    `@FF@` sent as a byte that is not UTF-8. A step `error` (one per report,
+    in order) makes the message a plain Error (a wrong-fail); any other step
+    keeps the AssertionError (an assert-fail)."""
+    def write(env: dict, report: dict) -> None:
+        step = steps.pop(0) if steps else "assert"
+        for tr in report.get("testResults") or []:
+            for a in tr.get("assertionResults") or []:
+                msgs = a.get("failureMessages") or []
+                if msgs:
+                    first, _, rest = msgs[0].partition("\n")
+                    first = f"Error: {CANARY_LEAK}" if step == "error" else f"{first} {CANARY_LEAK}"
+                    a["failureMessages"] = [first + "\n" + rest]
+        data = json.dumps({**report, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode()
+        os.write(int(env["FACTORY_VERIFY_REPORT_FD"]), data.replace(b"@FF@", b"\xff"))
+    return write
+
+
+def test_reporter_secrets_never_reach_what_the_verifier_reads(nt, capsys, monkeypatch):
+    """GOO-908: a vitest failure message carries a session secret (one the
+    helper knows), a token-shaped one and a byte that is not UTF-8. Neither
+    secret reaches the verify-run line, last-run.json, runs.jsonl, the
+    agent's evidence copy, the review file, the job's verify copies or the
+    job's state; the failure line is kept around the `<secret>` marks. The
+    helper's private record keeps the raw line, and the outcomes are those
+    of a run without the canaries."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    monkeypatch.setitem(globals(), "node_report", leaky_node_report(["error", "error"]))
+    nt.capsys = capsys
+    env = nt.start("vitest")
+    folder = Path(env["folder"])
+    prep()
+
+    def leaked(*texts) -> list[str]:
+        return [c for c in (CANARY_EXACT, CANARY_SHAPED) for t in texts if c in t]
+
+    def files(root: Path) -> list[str]:
+        return [p.read_bytes().decode("utf-8", errors="replace") for p in root.rglob("*") if p.is_file()]
+
+    write_files(folder, {VITEST_REPRO: VITEST_BODY}, "vitest", [VITEST_REPRO])
+    code, last, out = run(env["token"], capsys)
+    assert last["outcome"] == "not red" and "<secret>" in out and "<secret>" in last["why"], (out, last)
+    assert leaked(out, *files(folder)) == []
+    write_files(folder, {VITEST_REPRO: VITEST_BODY + "\n"}, "vitest", [VITEST_REPRO])
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "red"), (out, last)
+    tid = f"{VITEST_REPRO}::calc adds"
+    assert last["tests"] == {tid: ["assert-fail", "assert-fail"]}
+    shown = "AssertionError: expected 0 to be 4 // Object.is equality read <secret> and <secret>"
+    assert last["failure_lines"][tid].startswith(shown), last
+    assert leaked(out, *files(folder)) == []
+    raw = rec_of()["runs"][-1]["results"][0]["tests"][tid]["line"]
+    assert CANARY_EXACT in raw and CANARY_SHAPED in raw
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "flip"), (out, last)
+    assert leaked(out, *files(folder)) == []
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    out = capsys.readouterr().out
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 0
+    out += capsys.readouterr().out
+    assert "VERIFY: PASS (shadow, flip" in out, out
+    review = (nt.jobs / JID / "round-1" / "shadow-verify.md").read_text()
+    assert shown in review
+    assert leaked(out, *files(nt.jobs / JID), json.dumps(F.STORE.docs[JID])) == []
+
+
+def test_node_evidence_copies_scrub_secrets_past_a_bad_byte(vjobs, tmp_path, monkeypatch):
+    """GOO-908: the Node report, net and health copies in the evidence (the
+    agent's folder receives them) are scrubbed of the session's secrets and
+    of secret shapes, also when the file holds a byte that is not UTF-8.
+    The report copy kept a session secret, and one bad byte left a whole
+    file unscrubbed."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+
+    def fake(args, timeout, cwd, env=None, on_start=None):
+        out = Path(env["VERIFY_OUT"])
+        rep = pw_report(str(tmp_path / "wt"), [{"file": "a.spec.ts", "title": "t", "status": "failed",
+                                                "message": f"Error: expect(locator) {CANARY_LEAK}"}] * 3)
+        data = json.dumps({**rep, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode()
+        os.write(int(env["FACTORY_VERIFY_REPORT_FD"]), data.replace(b"@FF@", b"\xff"))
+        for name in ("net.jsonl", "health.jsonl"):
+            (out / name).write_bytes(CANARY_LEAK.replace("@FF@", "").encode() + b"\xff\n")
+        return subprocess.CompletedProcess(args, 1, "", "")
+    res, ev = _node_invoke(tmp_path, monkeypatch, fake)
+    for name in ("result-1.json", "result-1.net.jsonl", "result-1.health.jsonl"):
+        text = (ev / name).read_bytes().decode("utf-8", errors="replace")
+        assert CANARY_EXACT not in text and CANARY_SHAPED not in text, (name, text)
+        assert "read <secret> and <secret>" in text and "�" in text, (name, text)
+
+
+def test_agent_copy_of_run_data_scrubs_keys_and_values_and_keeps_every_row(vjobs, tmp_path, monkeypatch,
+                                                                           capsys):
+    """GOO-908: scrub_agent_value, the copy of run data that the agent, a
+    review or the job's state reads: session secrets and secret shapes go
+    from nested keys and values; ordinary test ids, statuses, numbers and
+    None stay; keys the scrub makes equal all stay, numbered; the input is
+    not changed. A refusal (last-run.json and its line) and what the last
+    run said (prior/why.txt) are scrubbed too."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    raw = {"tests": {"backend/tests/test_api_key.py::test_rotation_works": ["assert-fail", "pass"],
+                     "frontend/x.test.ts::calc adds": ["pass", None]},
+           "failure_lines": {f"frontend/x.test.ts::{CANARY_EXACT}": f"Error: got {CANARY_EXACT}",
+                             f"frontend/x.test.ts::{CANARY_SHAPED}": f"Authorization: Bearer {CANARY_SHAPED}",
+                             "frontend/x.test.ts::<secret>": "AssertionError: expected 0 to be 4"},
+           "results": [{"exit": 1, "secs": 1.5, "invalid": None, "log": "evidence/run-1/result-1.log"}],
+           "argv": ("node", "x"), "n": 2, "flip": True}
+    before = json.dumps(raw)
+    got = F.scrub_agent_value(raw)
+    assert json.dumps(raw) == before
+    assert CANARY_EXACT not in json.dumps(got) and CANARY_SHAPED not in json.dumps(got)
+    assert got["tests"] == raw["tests"] and got["results"] == raw["results"]
+    assert (got["argv"], got["n"], got["flip"]) == (["node", "x"], 2, True)
+    assert got["failure_lines"] == {"frontend/x.test.ts::<secret>": "Error: got <secret>",
+                                    "frontend/x.test.ts::<secret> [2]": "Authorization: Bearer <secret>",
+                                    "frontend/x.test.ts::<secret> [3]": "AssertionError: expected 0 to be 4"}
+    rec = {"runs": [{"n": 1, "phase": "red", "outcome": "not red",
+                     "why": f"wrong-fail: x::t: Error: read {CANARY_EXACT}", "detail": CANARY_SHAPED}]}
+    assert F.last_run_why(rec) == "run 1 (red): not red: wrong-fail: x::t: Error: read <secret> (<secret>)"
+    assert F.last_run_why({"last_refused": f"environment: {CANARY_EXACT}"}) == "refused: environment: <secret>"
+    folder = tmp_path / "agent"
+    folder.mkdir()
+    rec = {"job": "j", "key": "1", "folder": str(folder), "started": F.now()}
+    assert call(F.run_refuse, rec, f"environment: npm said {CANARY_SHAPED}") == 1
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"refused": "environment: npm said <secret>"}
+    assert json.loads((folder / "last-run.json").read_text())["refused"] == "environment: npm said <secret>"
 
 
 # ------------------------------------------------------------ GOO-874 --

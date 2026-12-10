@@ -1571,8 +1571,11 @@ def verify_secret_values() -> list[str]:
                   key=len, reverse=True)
 
 
-def scrub_secrets(text: str) -> str:
-    for v in verify_secret_values():
+def scrub_secrets(text: str, values: list | None = None) -> str:
+    """`text` with every secret value this process knows as `<secret>`;
+    `values` is verify_secret_values(), read once by a caller that scrubs
+    many strings (scrub_agent_value)."""
+    for v in verify_secret_values() if values is None else values:
         if v in text:
             text = text.replace(v, "<secret>")
     return text
@@ -1597,11 +1600,33 @@ def scrub_shapes(text: str) -> str:
     return VERIFY_SECRET_URL.sub(lambda m: m.group(1) + "<secret>" + m.group(3), text)
 
 
-def scrub_shapes_bytes(data: bytes) -> bytes:
-    try:
-        return scrub_shapes(data.decode("utf-8")).encode("utf-8")
-    except UnicodeDecodeError:
-        return data
+def scrub_agent_value(value, values: list | None = None):
+    """GOO-908: a copy of run data for what the verifier agent, a review or
+    the job's state reads (last-run.json, runs.jsonl, the verify-run line,
+    the review file, prior/why.txt, a backtest row, the state entry): every
+    string in it, keys included, through scrub_secrets and scrub_shapes. A
+    reporter's text is written by the code under test, which can read the
+    secrets of other processes. The verdict is computed from the private
+    record, which keeps the raw text. Keys the scrub makes equal all stay,
+    numbered ` [2]` as classify_vitest numbers equal test ids, so no result
+    row is lost."""
+    values = verify_secret_values() if values is None else values
+    if isinstance(value, str):
+        return scrub_shapes(scrub_secrets(value, values))
+    if isinstance(value, (list, tuple)):
+        return [scrub_agent_value(v, values) for v in value]
+    if isinstance(value, dict):
+        out: dict = {}
+        for k, v in value.items():
+            if isinstance(k, str):
+                k = scrub_agent_value(k, values)
+                n, base = 2, k
+                while k in out:
+                    k = f"{base} [{n}]"
+                    n += 1
+            out[k] = scrub_agent_value(v, values)
+        return out
+    return value
 
 
 def _interpreter_flags() -> list[str]:
@@ -2959,12 +2984,16 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             unusable.append(str(e))
             return None
     report, forged, data = report_pipe_read(pipe)
+    # GOO-908: the evidence copies, which the agent's folder receives, go
+    # through scrub_log as pytest's report copy does (the session's secrets
+    # too, and a byte that is not UTF-8 no longer leaves a file unscrubbed);
+    # the verdict is computed from `report`, `net` and `health`, read here.
     if data:
-        (ev / f"{label}.json").write_bytes(scrub_shapes_bytes(data))
+        (ev / f"{label}.json").write_text(scrub_log(data.decode("utf-8", errors="replace"), None, envdir))
     data = take("net.jsonl")
     net = net_rows_parse(data.decode("utf-8", errors="replace")) if data is not None else []
     if data is not None:
-        (ev / f"{label}.net.jsonl").write_bytes(scrub_shapes_bytes(data))
+        (ev / f"{label}.net.jsonl").write_text(scrub_log(data.decode("utf-8", errors="replace"), None, envdir))
     code = res.returncode if res else None
     malformed = "malformed run output (report, health or net row)"
     if runner == "vitest":
@@ -2978,7 +3007,7 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
         data = take("health.jsonl")
         h_text = data.decode("utf-8", errors="replace") if data is not None else ""
         if data is not None:
-            (ev / f"{label}.health.jsonl").write_bytes(scrub_shapes_bytes(data))
+            (ev / f"{label}.health.jsonl").write_text(scrub_log(h_text, None, envdir))
         health = health_read(h_text)
         cfg = (report or {}).get("config")
         versions = {"playwright": cfg.get("version") if isinstance(cfg, dict) else None}
