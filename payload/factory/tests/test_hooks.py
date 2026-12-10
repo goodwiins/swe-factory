@@ -3250,8 +3250,8 @@ def test_goo841_a_checkout_without_the_script_skips_the_check(job):
     assert (r.returncode, r.stdout) == (0, ""), r.stderr
     rep = report(job)
     assert rep.splitlines()[0] == ("RELATED: SKIPPED doc-snippets: scripts/docs/check_doc_snippets.py "
-                                   "is not in this checkout")
-    assert "Exit: SKIPPED (scripts/docs/check_doc_snippets.py is not in this checkout)" in rep
+                                   "is not on the job's base")
+    assert "Exit: SKIPPED (scripts/docs/check_doc_snippets.py is not on the job's base)" in rep
     assert "Exit: 0" in rep  # the backend tests still ran
     for mode in ("--check", "--check-staged"):
         bump_build_md(job)
@@ -3260,12 +3260,13 @@ def test_goo841_a_checkout_without_the_script_skips_the_check(job):
     assert not doc_calls(job)
     mod = load("frt_goo841_exit", RELATED)
     clean = "LINT: CLEAN 1 python, 0 frontend file(s)"
-    missing = "doc-snippets: scripts/docs/check_doc_snippets.py is not in this checkout"
+    missing = "doc-snippets: scripts/docs/check_doc_snippets.py is not on the job's base"
     for first, want in ((f"RELATED: SKIPPED {missing}", 0),
                         (f"RELATED: SKIPPED no changed file maps to a test; {missing}", 0),
                         (f"RELATED: SKIPPED backend: no job venv; {missing}", 1),
                         ("RELATED: SKIPPED doc-snippets: timed out or did not start", 1),
-                        ("RELATED: SKIPPED doc-snippets:  is not in this checkout", 1)):
+                        ("RELATED: SKIPPED doc-snippets:  is not on the job's base", 1),
+                        ("RELATED: SKIPPED doc-snippets: x.py is not in this checkout", 1)):
         assert mod.check_exit(first, clean, staged=True) == want, first
 
 
@@ -3361,3 +3362,25 @@ def test_goo841_an_output_line_the_gate_cannot_place_is_red(job):
     r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
     assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
     assert "Traceback (most recent call last):" in report(job)
+
+
+def test_goo841_a_change_that_deletes_the_script_is_red(job):
+    """Review M2: the base has the check script and the change deletes (or
+    moves) it: that is not an older base, so the run is RED with the reason,
+    never the passing skip."""
+    env = doc_job(job)
+    git(job["wt"], "rm", "-q", DOC_SCRIPT)
+    (job["wt"] / "docs" / "api").mkdir(parents=True)
+    (job["wt"] / "docs" / "api" / "bad.md").write_text(BAD_SNIPPET)
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    rep = report(job)
+    assert ("Exit: not-run (scripts/docs/check_doc_snippets.py is on the job's base but not in this checkout: "
+            "the change deleted or moved it)") in rep
+    assert not doc_calls(job)
+    # moved elsewhere: the same
+    git(job["wt"], "reset", "-q", "HEAD", "--", DOC_SCRIPT)
+    (job["wt"] / "scripts" / "docs").mkdir(parents=True, exist_ok=True)
+    (job["wt"] / "scripts" / "docs" / "moved.py").write_text(FAKE_DOC_CHECK)
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr

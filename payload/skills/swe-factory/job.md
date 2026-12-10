@@ -201,7 +201,8 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   `scripts/docs/check_doc_snippets.py --strict` on the changed README.md and
   docs/guides, docs/api and docs/engineering Markdown files (the profile's
   `related_tests.doc_snippets`; a base without the script gives
-  `RELATED: SKIPPED doc-snippets: <script> is not in this checkout`, a pass;
+  `RELATED: SKIPPED doc-snippets: <script> is not on the job's base`, a pass,
+  and a change that deletes or moves it is RED;
   failures only in blocks the change did not touch, in docs that were already
   there, are not the job's: `doc-snippets: failed only in blocks this change
   did not touch: <path>:<line>, ...`, a pass); and the

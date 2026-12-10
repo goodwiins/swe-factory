@@ -47,9 +47,9 @@ Three entry points, one check:
                         worktree): --check, always run fresh, and stricter on
                         line 1: SKIPPED passes only for no changes, docs only,
                         a deleted frontend source no test imports, a
-                        doc-snippet check script missing from the checkout or
-                        doc-snippet failures only in blocks the change did
-                        not touch; any other (a missing venv / node_modules
+                        doc-snippet check script the job's base does not
+                        have or doc-snippet failures only in blocks the
+                        change did not touch; any other (a missing venv / node_modules
                         for mapped tests) exits 1.
 Every run writes <job folder>/related-tests.running ({"pid", "start",
 "mode"}) at start and removes it (only while it is its own) at the end, on
@@ -113,9 +113,10 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             line the change touched, in a file not new on it (`doc-snippets:
             failed only in blocks this change did not touch: <path>:<line>,
             ...`, a SKIPPED reason every gate passes; see DOC_OLD). Its
-            `script` missing from the checkout (a base older than the check)
-            is `doc-snippets: <script> is not in this checkout`, a SKIPPED
-            reason every gate passes
+            `script` missing from both the checkout and the job's base (a
+            base older than the check) is `doc-snippets: <script> is not on
+            the job's base`, a SKIPPED reason every gate passes; on the base
+            but not in the checkout (the change deleted or moved it) is RED
   lint      the backstop for edits the PostToolUse hook never saw (a builder
             writing through the shell): the CI changed-file gate's pinned
             ruff/black/isort over every changed .py file, eslint (quality
@@ -451,10 +452,13 @@ def job_profile(home: str, job: dict) -> tuple:
 # one of `paths`, in the worktree root. Only NOUS sets it.
 DOC_SIDE = "doc-snippets"
 DOC_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
-# line 1 `RELATED: SKIPPED doc-snippets: <script> is not in this checkout`:
-# the job's base is older than the check. Nothing to run, and not the
-# change's fault, so every gate passes it (staged_skip_ok).
-NO_DOC_SCRIPT = " is not in this checkout"
+# line 1 `RELATED: SKIPPED doc-snippets: <script> is not on the job's base`:
+# neither the checkout nor the job's base has the script (a base older than
+# the check). Nothing to run, and not the change's fault, so every gate
+# passes it (staged_skip_ok). A script the base has and the checkout lacks
+# was deleted or moved by the change: RED (DOC_GONE).
+NO_DOC_SCRIPT = " is not on the job's base"
+DOC_GONE = "not-run"
 
 
 def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
@@ -1105,8 +1109,8 @@ exit 1  RELATED: RED or LINT: FINDINGS; a test run that timed out or did not
         folder>/related-tests.md); with --check-staged (the
         commit gate) also RELATED: SKIPPED for anything but no changes, docs
         only, a deleted frontend source no test imports, a doc-snippet
-        check script missing from the checkout or doc-snippet failures only
-        in blocks the change did not touch
+        check script the job's base does not have or doc-snippet failures
+        only in blocks the change did not touch
 exit 2  usage error, the job / its worktree cannot be found, a
         factory-edit-check older than this script, or a report whose line
         1 or 2 is none of the results above (fails closed)
@@ -2028,14 +2032,22 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     def run_docs():
         """The profile's doc-snippet check on `docs`, in the worktree root
         (no standalone form: the paths are relative to it); None when no
-        Markdown file it takes changed. A script the checkout does not have
-        (a base older than the check) is skipped, never run."""
+        Markdown file it takes changed. A script neither the checkout nor
+        the job's base has (a base older than the check) is skipped; one the
+        base has and the checkout lacks is RED (the change deleted or moved
+        it), as is a git failure while asking."""
         if not docs:
             return None
         argv = list(doc_check["argv"]) + docs
         cmd_show = f"(in <worktree>) {shown(argv)}"
-        if not os.path.isfile(os.path.join(wt, doc_check["script"])):
-            return (DOC_SIDE, cmd_show, "skipped", doc_check["script"] + NO_DOC_SCRIPT)
+        script = doc_check["script"]
+        if not os.path.isfile(os.path.join(wt, script)):
+            on_base = git(wt, "ls-tree", "--full-tree", "--name-only", "-z", base, "--", script)
+            if on_base == "":
+                return (DOC_SIDE, cmd_show, "skipped", script + NO_DOC_SCRIPT)
+            return (DOC_SIDE, cmd_show, DOC_GONE,
+                    f"{script} is on the job's base but not in this checkout: the change deleted or moved it"
+                    if on_base else f"git failed: git ls-tree {base} -- {script}")
         left = min(float(doc_check.get("timeout", 600)), deadline - time.monotonic())
         if left <= 0:
             return (DOC_SIDE, cmd_show, None, "no time left")
@@ -2107,6 +2119,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             if rc in (0, 5) and not passed:
                 green, why = False, f"no test passed: {line or 'no pytest summary in the output'}"
                 failing.append(f"{side}: {why}")
+        if rc == DOC_GONE:  # the check could not run, and the change is why (run_docs)
+            why = out
+            failing.append(f"{side}: {why}")
         if side == DOC_SIDE and doc_split.get("old"):
             # every failure is in a block this change did not touch (DOC_OLD)
             old = doc_split["old"]
