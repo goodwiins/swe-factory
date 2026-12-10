@@ -2299,10 +2299,17 @@ CONTROL_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u20
 AGENT_TEXT_MARKS = re.compile(r"<(?:secret|HOME|venv|priv|owner|email|session)>")
 # A Claude Code session link or id, the whole of it (SESSION_LINK finds one).
 SESSION_TEXT = re.compile(r"(?:https?://)?claude\.ai/code/session[^\s)>\]\"'`]*|\bsession_01[0-9A-Za-z]{18,}\b")
-FENCE_LINE = re.compile(r"^ {0,3}(```|~~~)")
+# GOO-824: CommonMark's code fence at the top level. An opening line is
+# three or more backticks or tildes after at most three spaces (a backtick
+# fence's info string holds no backtick); the closing line is the same
+# character, at least as many, after at most three spaces, and nothing but
+# spaces after them.
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 PLACEHOLDER = re.compile(r"<[^<>]*>")
-# Spec 1.4.1 (review minors): every `## ` line of a draft opens a section,
-# as `section()` reads it; same-named sections are read together.
+# Spec 1.4.1 (review minors): a `## ` line of a draft opens a section, as
+# `section()` reads it; same-named sections are read together. GOO-824: not
+# a `## ` line inside a code fence (fenced_lines).
 DRAFT_HEADING = re.compile(r"^##[ \t](.*)$")
 DRAFT_OWN = ("Reproduction", "Findings", "Notes")   # the template's own sections
 VERIFY_EXTRA_MAX = 5            # other draft sections the notes copy (each cut like one section)
@@ -2344,25 +2351,68 @@ def agent_text(text: str, limit: int) -> str:
     return text
 
 
+def fenced_lines(lines: list[str], heading: re.Pattern | None = None) -> list[bool]:
+    """GOO-824: for each line, whether it is in a code fence, the fence's
+    own opening and closing lines included (FENCE_OPEN, FENCE_CLOSE). With
+    `heading`, a fence that never closes ends at the next line `heading`
+    matches, not at the end of the text: that line is then outside it."""
+    longest = {"`": [0] * (len(lines) + 1), "~": [0] * (len(lines) + 1)}
+    if heading is not None:
+        # longest[c][i]: the longest closing line of character c at line i or after it.
+        for i in range(len(lines) - 1, -1, -1):
+            m = FENCE_CLOSE.match(lines[i])
+            for c, col in longest.items():
+                col[i] = max(col[i + 1], len(m.group(1)) if m and m.group(1)[0] == c else 0)
+    out: list[bool] = []
+    fence: tuple[str, int] | None = None
+    for i, line in enumerate(lines):
+        if fence and heading is not None and heading.match(line) and longest[fence[0]][i] < fence[1]:
+            fence = None
+        if fence:
+            out.append(True)
+            m = FENCE_CLOSE.match(line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
+                fence = None
+            continue
+        m = FENCE_OPEN.match(line)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = (m.group(1)[0], len(m.group(1)))
+        out.append(fence is not None)
+    return out
+
+
+def draft_parts(text: str) -> list[tuple[str | None, list[tuple[str, bool]]]]:
+    """The draft in one pass (GOO-824): split at each `## ` line outside a
+    code fence, each line with whether it is fenced. The first part, titled
+    None, holds the lines before the first section. Before GOO-824 every
+    `## ` line split, a fenced one too, and each section read its fences
+    on its own: a DIFF-FINDING line after a fenced `## ` line and the
+    fence's closing line read as fenced, gave no flag and still reached
+    the notes. A fence that never closes ends at the next `## ` line, as
+    every fence did before: CommonMark would run it to the end of the
+    draft, and the later sections would give no flag."""
+    # Split at \n only, as section() and markdown do: splitlines() would also
+    # break at \x0c or U+2028 and let such a character hide a `## ` line
+    # from the flag read (1.4.1 review minor).
+    lines = text.split("\n")
+    parts: list[tuple[str | None, list[tuple[str, bool]]]] = [(None, [])]
+    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
+        m = None if fenced else DRAFT_HEADING.match(line)
+        if m:
+            parts.append((m.group(1).strip(), []))
+        else:
+            parts[-1][1].append((line, fenced))
+    return parts
+
+
 def draft_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
     """A draft split at its `## ` lines (spec 1.4.1): the text before the
     first one, and each section's (title, body) in draft order, stripped,
     a title as written (`## Findings (diff)` is not `Findings`). Every
-    `## ` line opens a section, as for `section()`."""
-    pre: list[str] = []
-    out: list[tuple[str, list[str]]] = []
-    # Split at \n only, as section() and markdown do: splitlines() would also
-    # break at \x0c or U+2028 and let such a character hide a `## ` line
-    # from the flag read (1.4.1 review minor).
-    for line in text.split("\n"):
-        m = DRAFT_HEADING.match(line)
-        if m:
-            out.append((m.group(1).strip(), []))
-        elif out:
-            out[-1][1].append(line)
-        else:
-            pre.append(line)
-    return "\n".join(pre).strip(), [(t, "\n".join(b).strip()) for t, b in out]
+    `## ` line outside a code fence opens a section (draft_parts)."""
+    parts = draft_parts(text)
+    return ("\n".join(x for x, _ in parts[0][1]).strip(),
+            [(t or "", "\n".join(x for x, _ in b).strip()) for t, b in parts[1:]])
 
 
 def _empty_note(text: str) -> bool:
@@ -2373,13 +2423,13 @@ def unheaded(text: str) -> str:
     """Agent text the review shows unquoted (the Reproduction): a line that
     would open a markdown heading outside a code fence gets a `\\` before
     its `#` (spec 1.4.1: a heading in the draft never opens one in the
-    review; a `## ` line cannot reach here, draft_sections splits there)."""
-    out, fence = [], None
-    for line in text.splitlines():
-        f = FENCE_LINE.match(line)
-        if f:
-            fence = None if fence == f.group(1) else (fence or f.group(1))
-        elif not fence and re.match(r" {0,3}#", line):
+    review). GOO-824: a `## ` line inside a fence can reach here now
+    (draft_sections splits only outside fences), and gets one too:
+    `section()` reads the review's `## ` lines without fences."""
+    lines = text.splitlines()
+    out = []
+    for line, fenced in zip(lines, fenced_lines(lines)):
+        if (not fenced and re.match(r" {0,3}#", line)) or DRAFT_HEADING.match(line):
             line = re.sub(r"^( {0,3})#", r"\1\\#", line)
         out.append(line)
     return "\n".join(out)
@@ -2402,27 +2452,27 @@ def draft_diff_findings(draft: dict) -> list[str]:
     one) and from the lines before the first section, so a line under
     `## Findings (diff)` still flags. A line without both parts is not the
     form, nor a line inside a code fence (an example), nor the template
-    line copied with its two `<...>` placeholders."""
-    pre, secs = draft_sections(draft.get("text") or "")
+    line copied with its two `<...>` placeholders. GOO-824: the fences are
+    read once for the whole draft, with its sections (draft_parts)."""
     out = []
-    for text in [pre] + [b for t, b in secs if t != "Reproduction"]:
-        fence = None
-        for line in text.splitlines():
-            f = FENCE_LINE.match(line)
-            if f:
-                fence = None if fence == f.group(1) else (fence or f.group(1))
+    for title, lines in draft_parts(draft.get("text") or ""):
+        if title == "Reproduction":
+            continue
+        for whole, fenced in lines:
+            if fenced:
                 continue
-            if fence:
-                continue
-            m = VERIFY_DIFF_LINE.match(line)
-            if not m:
-                continue
-            req, sep, what = m.group(1).partition(": ")
-            if not sep or not req.strip() or not what.strip():
-                continue
-            if PLACEHOLDER.fullmatch(req.strip()) and PLACEHOLDER.match(what.strip()):
-                continue
-            out.append(agent_text(f"{req.strip()}: {what.strip()}", VERIFY_DIFF_LINE_MAX).replace("\n", " "))
+            # A \x0c or U+2028 in the line starts a line here, as before:
+            # the flag read only gains lines by it.
+            for line in whole.splitlines():
+                m = VERIFY_DIFF_LINE.match(line)
+                if not m:
+                    continue
+                req, sep, what = m.group(1).partition(": ")
+                if not sep or not req.strip() or not what.strip():
+                    continue
+                if PLACEHOLDER.fullmatch(req.strip()) and PLACEHOLDER.match(what.strip()):
+                    continue
+                out.append(agent_text(f"{req.strip()}: {what.strip()}", VERIFY_DIFF_LINE_MAX).replace("\n", " "))
     return list(dict.fromkeys(out))[:VERIFY_DIFF_MAX]
 
 

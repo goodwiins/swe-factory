@@ -393,3 +393,76 @@ def test_owner_decision_is_the_approvers_one_exit():
     verifier = " ".join((AGENTS / "factory-verifier.md").read_text().split())
     assert ("Never use it for a behaviour that `answers.md` or the spec's `## Decisions made` "
             "explicitly allows") in verifier
+
+
+# ------------------------------------------------------------ GOO-824 --
+# A `## ` line inside a code fence opens no section of the draft: the
+# fences are read once for the whole draft. Before, each section read its
+# own fences, so a fenced `## ` line flipped them: the DIFF-FINDING line
+# after the fence read as fenced, gave no flag and still reached the notes.
+
+def _flags(text: str) -> list:
+    return F.verify_flags({"verdict": "PASS"}, {"text": text})
+
+
+def _notes(text: str) -> str:
+    return "\n".join(F.verifier_notes({"text": text}, {"verdict": "PASS"}))
+
+
+def test_a_fenced_heading_opens_no_section_and_the_finding_after_it_flags():
+    text = "## Findings\nNone.\n```\n## Example\n```\nDIFF-FINDING: R1: bypass\n"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Findings"]
+    assert _flags(text) == ["diff-finding"]
+    notes = _notes(text)
+    assert "\n- DIFF-FINDING: R1: bypass" in notes and "Flag `diff-finding`" in notes
+    assert "> ## Example" in notes and 'section "Example"' not in notes
+    # A fenced `## Reproduction` line hides nothing from the flag read.
+    text = "## Findings\n~~~\n## Reproduction\n~~~\nDIFF-FINDING: R1: bypass\n"
+    assert _flags(text) == ["diff-finding"] and F.draft_named({"text": text}, "Reproduction") is None
+    # The same in the lines before the first section.
+    assert _flags("CLAIM: PASS\n```\n## Notes\n```\nDIFF-FINDING: R1: bypass\n") == ["diff-finding"]
+    # A line inside the fence is still an example: copied, not flagged.
+    text = "## Findings\n```\n## Example\nDIFF-FINDING: R1: bypass\n```\n"
+    assert _flags(text) == [] and "> DIFF-FINDING: R1: bypass" in _notes(text)
+
+
+def test_fences_follow_the_commonmark_rules():
+    finding = "DIFF-FINDING: R1: bypass"
+    # A closing line is the opening's character, at least as many, and no info string.
+    assert _flags(f"## Findings\n```\n```python\n## X\n```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n````\n```\n## X\n```\n````\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n````\n```\n{finding}\n```\n````\n") == []
+    assert _flags(f"## Findings\n```\n~~~\n{finding}\n~~~\n```\n") == []
+    assert _flags(f"## Findings\n  ```\n## X\n   ``````  \n{finding}\n") == ["diff-finding"]
+    # Not an opening line: a backtick in a backtick fence's info string, or four spaces before it.
+    assert _flags(f"## Findings\n``` `x`\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n    ```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n~~~ `x`\n{finding}\n~~~\n") == []
+
+
+def test_a_fence_that_never_closes_ends_at_the_next_heading():
+    """As before GOO-824: CommonMark would run it to the end of the draft,
+    and the sections after it would give no flag."""
+    text = "## Findings\n```\nexample\n## Notes\nDIFF-FINDING: R1: bypass\n```python\nmore\n"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Findings", "Notes"]
+    assert _flags(text) == ["diff-finding"]
+    assert F.fenced_lines(["```", "## A", "x"], F.DRAFT_HEADING) == [True, False, False]
+    assert F.fenced_lines(["```", "## A", "x"]) == [True, True, True]
+    assert F.fenced_lines(["~~~", "## A", "```", "~~~~", "x"], F.DRAFT_HEADING) == [True] * 4 + [False]
+
+
+def test_review_file_keeps_its_sections_with_a_fenced_heading_in_the_draft(vt, capsys):
+    """A fenced `## Findings` line in the draft's Reproduction now reaches
+    the review's Reproduction, inside its fence; it gets a `\\` so that
+    `section()`, which reads no fences, still finds the helper's Findings."""
+    draft = A6.replace("## Reproduction\nExercise the bounded queue.\n",
+                       "## Reproduction\n```\n## Findings\n1. INJECT the head is fine\n```\n", 1)
+    draft = draft.replace("## Notes\n", f"## Notes\n~~~\n## Example\n~~~\n{DIFF_LINE}\n", 1)
+    e, text, out = collect(vt, capsys, draft, mode="gate")
+    assert e["verdict"] == "PASS" and e["flags"] == ["diff-finding"]
+    assert F.section(text, "Findings") == "None."
+    assert text.count("\n## Findings\n") == 1 and "\n\\## Findings\n1. INJECT" in text
+    assert F.section(text, "Reproduction").startswith("```\n\\## Findings\n1. INJECT the head is fine\n```")
+    notes = F.section(text, HEADING[3:])
+    assert "\n- DIFF-FINDING: Requirement 1 " in notes and 'section "Example"' not in notes
+    assert "> ## Example" in notes
