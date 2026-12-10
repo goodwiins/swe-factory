@@ -1934,7 +1934,9 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    nothing while a process of the run may still write (`output_left` in
    `last-run.json`) or after a tampered run (GOO-910 review). After a
    tampered run, or a worktree it cannot clear (that run then counts as
-   tampered), it removes the env's worktrees instead.
+   tampered), it removes the env's worktrees instead. The stray backstop
+   (`verify_env_paths`, for `verify_kill_groups` and `F gc`) covers the
+   private run folder, where the run's `HOME` and `TMPDIR` now are.
 
 #### `verify-confirm <job> <key>` (background, at most 25 minutes)
 

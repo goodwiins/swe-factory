@@ -6031,3 +6031,33 @@ def test_clear_tree_output_finds_what_git_does_not_list(tmp_path, monkeypatch):
     assert sorted(removed) == ["backend/.git", "vendor/sub/.git", "vendor/sub/note.txt"], removed
     assert holding(wt, RUN_CANARY) == [] and (wt / "vendor" / "sub").is_dir()
     assert (wt / ".git").is_file() and F.tree_problems(wt, sha) == []
+
+
+def test_kill_groups_find_an_orphan_in_the_private_run_folder(tmp_path, monkeypatch):
+    """GOO-910 review (6): the run's HOME and TMPDIR are in the env's
+    private run folder now. An orphaned process with its cwd there is a
+    stray of the env (verify_env_paths), so verify_kill_groups and gc kill
+    it."""
+    monkeypatch.setattr(F, "VERIFY_PRIV", tmp_path / "priv")
+    folder = tmp_path / "v" / "abcdef0123"
+    folder.mkdir(parents=True)
+    home = F.verify_private_dir(folder) / "home"
+    home.mkdir(parents=True)
+    rec = {"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
+           "worktrees": {"base": None, "head": None}, "folder": str(folder), "ports": []}
+    assert str(F.verify_private_dir(folder)) in F.verify_env_paths(rec)
+    subprocess.run([sys.executable, "-c",
+                    "import subprocess, sys\n"
+                    "p = subprocess.Popen(['/bin/sleep', '45'], cwd=sys.argv[1], start_new_session=True,\n"
+                    "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
+                    "                     stderr=subprocess.DEVNULL)\n"
+                    "open(sys.argv[2], 'w').write(str(p.pid))\n",
+                    str(home), str(tmp_path / "d.pid")], check=True, timeout=30)
+    pid = int((tmp_path / "d.pid").read_text())
+    try:
+        time.sleep(0.3)
+        F.rec_write(rec)
+        assert F.verify_kill_groups("j", "1") == [f"stray {pid}: killed"]
+        assert _wait_dead(pid)
+    finally:
+        _kill_pg(pid)

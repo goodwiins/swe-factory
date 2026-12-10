@@ -887,10 +887,12 @@ def verify_kill_groups(job: str, key: str, spare: str | None = "prep") -> list[s
 def verify_env_paths(rec: dict) -> list[str]:
     """The worktrees and folders of an env whose processes are its own: the
     agent's base and head worktrees, the confirm worktrees and env folder,
-    and (fix round 2 of step 4) the agent's folder, which holds the runs'
-    HOME and TMPDIR."""
+    the agent's folder (fix round 2 of step 4), and its private run folder,
+    which holds the agent's runs' HOME and TMPDIR (GOO-910)."""
+    folder = rec.get("folder")
     return [str(p) for p in list((rec.get("worktrees") or {}).values())
-            + list((rec.get("confirm_env") or {}).values()) + [rec.get("folder")] if p]
+            + list((rec.get("confirm_env") or {}).values())
+            + [folder, folder and verify_private_dir(Path(folder))] if p]
 
 
 def _on_signal(signum, frame) -> None:
