@@ -459,14 +459,19 @@ def test_a_mismatch_while_a_sync_holds_its_lock_is_exit_5(tmp_path):
 # helper), put before its `load_parts()` call. WAITING: touch ~/waiting as
 # the self-check starts its wait for the sync's lock (load_parts looks
 # sync_lock up when it calls it). STARTED: touch ~/started, then hold until
-# ~/go exists, so a test can change the files before the first check.
+# ~/go exists, so a test can change the files before the first check; it
+# gives up after 60 s (exit 97), so a failed test leaves no helper spinning.
 WAITING_HOOK = ("_real_sync_lock = sync_lock\n"
                 "def sync_lock(*a, **k):\n"
                 "    open(os.path.join(os.environ['HOME'], 'waiting'), 'w').close()\n"
                 "    return _real_sync_lock(*a, **k)\n")
 STARTED_HOOK = ("open(os.path.join(os.environ['HOME'], 'started'), 'w').close()\n"
-                "while not os.path.exists(os.path.join(os.environ['HOME'], 'go')):\n"
-                "    time.sleep(0.01)\n")
+                "for _go_tick in range(6000):\n"
+                "    if os.path.exists(os.path.join(os.environ['HOME'], 'go')):\n"
+                "        break\n"
+                "    time.sleep(0.01)\n"
+                "else:\n"
+                "    sys.exit(97)\n")
 # The next release's core, and a part of it that needs a name only that
 # core has, and notes which core ran it and whether the re-exec's mark
 # reached it.
@@ -518,6 +523,7 @@ def run_through_a_sync(helper: Path, home: Path, *, new_core: bool, early: bool 
         part.write_text(new_part)
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1", **(env_extra or {})}
     fd = hold_sync_lock(home)
+    proc = None
     try:
         proc = subprocess.Popen([str(helper), "session"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, env=env, cwd=str(home), stdin=subprocess.DEVNULL)
@@ -530,6 +536,12 @@ def run_through_a_sync(helper: Path, home: Path, *, new_core: bool, early: bool 
         if new_core and not early:
             helper.write_text(core_with(shipped, NEW_CORE))
         record(home, helper, part)
+    except BaseException:
+        # A failed step leaves no helper running behind the test.
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+        raise
     finally:
         os.close(fd)
     out, err = proc.communicate(timeout=120)
