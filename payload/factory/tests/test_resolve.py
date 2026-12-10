@@ -267,6 +267,13 @@ def test_the_label_off_message_follows_linear(esc, jobs, monkeypatch):
     esc.tags["GOO-1"] = ["Feature"]
     assert f"{ESCALATED} is off" in F.resolve_left(d, "reopen")
     assert "F escalate j POLICY" in F.resolve_left(d, "reopen")
+    # Round 2 of #99: stopped before the waiver was saved, so nothing holds
+    # the reopen, and the message does not say it refuses.
+    assert "refuses" not in F.resolve_left(d, "waive")
+    assert "no saved waiver" in F.resolve_left(d, "waive")
+    esc.docs["j"]["pr_review"] = f"waived:{H}"
+    assert "refuses until this F resolve finishes" in F.resolve_left(d, "reopen")
+    del esc.docs["j"]["pr_review"]
     esc.failing.add("issue_labels")
     assert "did not say" in F.resolve_left(d, "reopen")
     assert "only the label is left" in F.resolve_left(d, "label")

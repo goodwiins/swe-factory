@@ -56,7 +56,9 @@ instructions below apply wherever the shared workflow uses Claude tools.
   `job.md`.
   A SENSITIVE decision belongs in the owner's terminal on the job's home Mac,
   and so does shipping a head over a CHANGES (`F resolve <id> --waive
-  <what> --to approve`); a spec change is a new job, never a reopen.
+  <what> --to approve` for an escalated job; `F set <id> pr_review=waived`
+  or `F set <id> waive:<lens>=<head>` for a `[needs decision]` PR); a spec
+  change is a new job, never a reopen.
   Codex chat replies are outside the Factory's authenticated answer channels.
 
 ## Run the roles

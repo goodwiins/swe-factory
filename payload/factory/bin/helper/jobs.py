@@ -1305,9 +1305,20 @@ def resolve_left(d: dict, step: str) -> str:
     if on is True:
         return f"{where} and keeps {ESCALATED_LABEL}, so no loop resumes it. "
     if on is False:
-        return (f"{where}, and {ESCALATED_LABEL} is off: a loop may pick it up, and its reopen "
-                f"refuses until this F resolve finishes (or put the label back: F escalate "
-                f"{d['id']} {escalation_kind(d) or '<KIND>'}). ")
+        back = f"F escalate {d['id']} {escalation_kind(d) or '<KIND>'}"
+        try:
+            # Round 2 of #99: a run that stopped before its waiver was saved
+            # leaves nothing for the reopen's guard to hold.
+            held = resolve_order_problem(load(d["id"]), "build") is not None
+        except StoreError:
+            held = False
+        if held:
+            return (f"{where}, and {ESCALATED_LABEL} is off: a loop may pick it up, and its "
+                    f"reopen refuses until this F resolve finishes (or put the label back: "
+                    f"{back}). ")
+        return (f"{where}, and {ESCALATED_LABEL} is off, with no saved waiver to hold it: a "
+                f"loop's reopen would send it to the next build round. Put the label back "
+                f"first: {back}. ")
     return f"{where}; Linear did not say whether {ESCALATED_LABEL} is still on {d['linear']}. "
 
 

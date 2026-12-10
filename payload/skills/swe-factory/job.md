@@ -132,7 +132,10 @@ rule. It puts the label `factory-escalated` on the Linear issue and sets the
 state to **Todo** itself, before it parks the job; never write that label or
 state yourself. Its exit 4 means Linear did not confirm them and the job is
 unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <kind>`), which also carries the `## For the human` section. With a
+<id> <kind>`), which also carries the `## For the human` section. The one
+exception is a `[needs decision]` PR (`pr-open`) that still waits on the
+owner after a chat answer: `F escalate` would park it, so the label goes
+back by hand (step 3 of "Owner answers from chat"). With a
 Linear issue and kind POLICY: comment `Factory question (job
 <id>): <the For the human section>` and end it with `Answer in a comment that
 starts with "Owner:", then remove the factory-escalated label; the factory

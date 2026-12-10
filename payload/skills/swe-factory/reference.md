@@ -270,7 +270,10 @@ write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
 the state to **Todo** itself, before it parks the job; never write that label
 or state yourself. Its exit 4 means Linear did not confirm them and the job is
 unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <KIND>`), which also carries the `## For the human` section.
+<id> <KIND>`), which also carries the `## For the human` section. The one
+exception is a `[needs decision]` PR (`pr-open`) that still waits on the
+owner after an answer: `F escalate` would park it, so the label goes back
+by hand ("The owner's answer" below).
 
 Post the `## For the human` section to the user verbatim, with the job folder
 path. With a Linear issue, post it there too as a comment starting with
@@ -326,8 +329,8 @@ job itself:
   your own terminal.` (`<what>`: `pr_review`, `screenshots`, `verify_ok`,
   or a lens of the round), and go on with the next id.
 - A `[needs decision]` PR (`pr-open`): `F resolve` acts only on an
-  escalated job. Put the label back as for an unanswered question and
-  comment `Factory: job <id> waits for your waiver from your own terminal:
+  escalated job. Add the label `factory-escalated` again by hand
+  (`F escalate` would park a `pr-open` job) and comment `Factory: job <id> waits for your waiver from your own terminal:
   F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>. Then
   remove the label again.` The next pass reopens it `--to approve` with
   the answer once `F show` has the waiver on the PR head.
