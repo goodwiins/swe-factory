@@ -1772,6 +1772,14 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    and the path of `change.diff`. Print one line: `RUN <n>: red`,
    `not red (<why>)`, `flip` or `no flip (<why>)`. Exit 0. The agent reads
    the file, because the RTK hook condenses shell output (brief:104).
+   GOO-908: a reporter's text is written by the code under test. Every
+   copy of it that the agent, a review or the job's state reads (this
+   line, both files, a refusal, the evidence copies, the review file,
+   `prior/why.txt`, a backtest row, the state entry) is scrubbed first:
+   the session's secret values and secret shapes become `<secret>`, in
+   keys and values (`scrub_agent_value`, `scrub_log`). Keys the scrub
+   makes equal all stay, numbered ` [2]`. The verdict is computed from
+   the private record, which keeps the raw text.
 
 #### `verify-confirm <job> <key>` (background, at most 25 minutes)
 
