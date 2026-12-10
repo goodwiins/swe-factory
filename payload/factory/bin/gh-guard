@@ -5121,7 +5121,7 @@ IN_PLACE = {"sed": re.compile(r"-[nEsrzu]*i|--in-place"),
             "perl": re.compile(r"-[acnpsStTuUwWXl]*i")}
 # git runs the hooks it finds there (and in core.hooksPath: hook_file()),
 # a folder named as a copy's destination included; macOS ignores case
-HOOK_PATH = re.compile(r"(?i)(?:^|/)\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
+HOOK_PATH = re.compile(r"(?i)(?:^|/)[^/]*\.git/hooks(?:/|$)|(?:^|/)\.husky(?:/|$)")
 # GOO-903: the hooks git runs (githooks(5)), and p4-*
 HOOK_NAMES = {"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
               "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
@@ -5150,13 +5150,13 @@ def writer_words(words: list[str]) -> list[str]:
         return args + [f"{d.rstrip('/')}/{Path(a.rstrip('/')).name}"
                        for d in dests for a in args if a != d]
     if name in IN_PLACE and any(IN_PLACE[name].match(a) for a in opts):
-        # a script is no file: -e's or -f's value (perl: -e, -E), else sed's first word
-        takes = re.compile(r"-\w*[eE]" if name == "perl"
-                           else r"-[a-zA-Z]*[ef]|--expression|--file")
+        # a script is no file: -e's or -f's value (perl: -e, -E), else sed's first
+        # word; only letters that take no value may come before e or f (-ie is -i)
+        takes = re.compile(r"-[acnpsStTuUwWXl0-7]*[eE]" if name == "perl"
+                           else r"-[nrsuzEl]*[ef]|--expression|--file")
         files = [a for k, a in enumerate(opts) if a and not a.startswith("-")
                  and not (k and takes.fullmatch(opts[k - 1]))]
-        return files if name == "perl" or any(
-            re.match(r"-[a-zA-Z]*[ef]|--(?:expression|file)", a) for a in opts) else files[1:]
+        return files if name == "perl" or any(takes.match(a) for a in opts) else files[1:]
     if name == "tee":
         return args
     if name == "dd":
@@ -5251,6 +5251,7 @@ def written_verdict() -> Reason | None:
             for t in written_texts(CALL_WHOLE[0]))):
         return None
     ran = {Path(f.rstrip("/")).name.casefold() for f in CALL_STATE.get("ran") or ()}
+    scripts = {Path(f.rstrip("/")).name.casefold() for f in CALL_STATE.get("scripts") or ()}
     dirs, gits = set(CALL_STATE.get("hooks_dirs") or ()), set()
     for folder in {CALL_STATE.get("start"), *(f for f, _ in written)} - {None, ""}:
         if ("hooks", folder) not in GIT_CACHE:  # the .git folder and the hooks folder git uses
@@ -5266,7 +5267,8 @@ def written_verdict() -> Reason | None:
     for folder, word in sorted(written, key=lambda w: (w[0] or "", w[1])):
         name = Path(word.rstrip("/")).name.casefold()
         if name in ran or any(c in name for c in "*?[") and any(
-                fnmatch.fnmatchcase(r, name) for r in ran) or hook_file(folder, word, dirs, paths):
+                fnmatch.fnmatchcase(r, name) for r in scripts) or hook_file(
+                    folder, word, dirs, paths):
             return deny(f"a call that writes {name} and runs it, with a git push in it: the "
                         "guard cannot read what a file runs; write the file, run it and push "
                         "in separate calls", GENERIC_HINT)
@@ -5670,7 +5672,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
         # GOO-903: the files it runs, and those it writes, from the folder it
         # runs in (env -C, sudo -D: that folder; None when the guard cannot tell)
-        CALL_STATE.setdefault("ran", set()).update(run_files(argv))
+        runs = run_files(argv)
+        CALL_STATE.setdefault("ran", set()).update(runs)
+        CALL_STATE.setdefault("scripts", set()).update(  # what a written glob may name:
+            f for k, f in enumerate(runs) if k or "/" in f)  # no program found on PATH
         CALL_STATE.setdefault("written", set()).update((here, w) for w in writer_words(argv))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)

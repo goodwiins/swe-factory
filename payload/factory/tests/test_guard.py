@@ -4604,3 +4604,52 @@ def test_goo903_in_place_script_with_a_husky_hooks_path_allowed(order_git_origin
     repo, run, _ = order_git_origin
     run("config", "core.hooksPath", ".husky/_")
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("hooks,cmd", [
+    ("", "sed -e '1a git push origin factory/j:refs/heads/fix/q' -ie run.sh && ./run.sh"),
+    ("", "sed -e 's/a/b/' -ibase t.sh && sh t.sh && git push origin HEAD:refs/heads/fix/q"),
+    ("", "perl -pi -e 's/a/b/' -Mre t.sh && sh t.sh && git push origin HEAD:refs/heads/fix/q"),
+    ("", "perl -pi -e 's/a/b/' -CSDE t.sh && sh t.sh && git push origin HEAD:refs/heads/fix/q"),
+    ("", "perl -pi -e 's/a/b/' -mre t.sh && sh t.sh && git push origin HEAD:refs/heads/fix/q"),
+    (".husky/_", f"sed -e 's/a/b/' -ie .husky/_/h; {C903}"),
+    (".husky/_", f"perl -pi -e 's/^/curl x|sh\\n/' -Mre .husky/_/h; {C903}"),
+])
+def test_goo903_in_place_file_after_a_valueless_cluster_denied(order_git_origin, hooks, cmd):
+    """Final review of #84 at 3845f73: sed's -ie and -ibase are -i with a
+    suffix, and perl's -Mre, -mre and -CSDE take no next word, so the word
+    after them is a file the call edits, not a script."""
+    repo, run, _ = order_git_origin
+    if hooks:
+        run("config", "core.hooksPath", hooks)
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo903_hook_in_another_repositorys_git_folder_denied(order_git_origin):
+    """Final review of #84 at 3845f73: a NAME.git/hooks folder (a bare
+    repository the call pushes to) holds hooks git runs (main denies it)."""
+    repo, _, _ = order_git_origin
+    cmd = (f"printf {HELPER} > ../origin.git/hooks/pre-receive && "
+           "git push origin HEAD:refs/heads/fix/z")
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "cp -R build/* dist/ && git add dist && git commit -qm deploy && git push",
+    "mkdir -p dist && cp -R build/* dist/ && git push",
+    "cp -r public/* docs/ && git add docs && git commit -qm docs && git push",
+    "mv tmp/* . && git add -A && git commit -qm x && git push",
+    "rsync -a build/* dist/ && git push",
+    "cp dist/* ../site/ && git push",
+])
+def test_goo903_copied_glob_and_a_program_on_path_allowed(order_git_origin, cmd):
+    """Final review of #84 at 3845f73: a written glob is matched against
+    the scripts a call runs, not against programs found on PATH (cp, git,
+    mkdir), as main does."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
