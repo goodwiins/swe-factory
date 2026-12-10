@@ -830,9 +830,18 @@ email address that `scan` would refuse `<email>`; each section is cut to
 so it never splits one of these marks; every line is quoted
 (`> `), so the copy opens no section, fence or header line of its own.
 Nothing in it changes `VERDICT`, `WHY` or the helper's `## Findings`.
+The header's `OBSERVES:` value (the draft's, else repro.json's) is cleaned
+the same way, cut to 300 characters after the cleaning and put on one
+line (GOO-910).
 
 Since 1.4.1 every `## ` line of the draft opens a section, as the helper's
-`section()` reads it. Every section titled exactly `Findings` (or `Notes`,
+`section()` reads it. Since GOO-824 a `## ` line inside a code fence does
+not: the helper reads the fences once for the whole draft (`draft_parts`,
+CommonMark's rules for a fence at the top level), and the flag read uses
+the same reading, so a `DIFF-FINDING:` line after a fenced `## ` line and
+the fence's closing line flags. A fence that never closes ends at the next
+`## ` line, as every fence did before, so it hides no later section from
+the flag read. Every section titled exactly `Findings` (or `Notes`,
 or `Reproduction`) is read, joined in draft order (an empty or `None.` one
 adds nothing). Any other `## ` section (a title such as `## Findings
 (diff)`, a lower-case `## findings`, an untitled `## `) is copied into the
@@ -844,7 +853,8 @@ inside a sentence and never opens a heading. At most `VERIFY_EXTRA_MAX`
 (5) such sections are copied; a line counts the rest. The review's
 `## Reproduction` (every `## Reproduction` of the draft, joined) is shown
 unquoted as before, but a line of it that would open a heading outside a
-code fence gets a `\` before its `#` (`unheaded`). The split is at `\n`
+code fence gets a `\` before its `#` (`unheaded`), and so does a `## ` line
+inside a fence (GOO-824), since `section()` reads no fences. The split is at `\n`
 only, as `section()` and markdown read it. A heading can still render in
 a few cases the escaping misreads (a fence that is not CommonMark-valid, a
 setext heading, a control character before `## ` that the cleaning then
@@ -2918,7 +2928,9 @@ are not `fooled`; and `F verify-replay` repeats a proof on the other Mac.
   and replaces their values in every run file. The run files the agent
   reads are also scrubbed by secret shape (known token prefixes, JWTs,
   private keys, a bearer token, a URL's password, the value of a
-  secret-like name); a shape list cannot name every format. The processes
+  secret-like name); a shape list cannot name every format. The scrub's
+  time is linear in the text (GOO-910: the JWT shape is matched apart,
+  with the same matches; so is the email form `agent_text` replaces). The processes
   above the helper (the agent's shell, Claude Code, the owner's
   terminals) still carry their secrets, and a test can read them while a
   run runs. Mitigation for the owner: keep long-lived secrets out of the
