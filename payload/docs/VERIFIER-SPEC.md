@@ -865,7 +865,12 @@ non-blank line opens the fence, and that fence first closes on its last
 non-blank line), as the agent file shows the template, is read inside the
 fence: the lines between the two fence lines are read as a draft of their
 own. So the sections are the ones 1.4.1 showed, except a `## ` line inside
-a closed fence. The read is one pass over the lines from the end and one
+a closed fence, with one gap. The reading decides a fence at its opening
+line, so a fence with a line like ```` ```python ```` inside it, before a
+`## ` line, reads as left open: that `## ` line opens a section, and the
+fence lines after it can hide a later `## ` line, whose text is then read
+under the earlier heading. The flag read below does not rely on this
+reading alone. The read is one pass over the lines from the end and one
 from the start (`_fences_closed`): its time grows with the draft's size.
 
 The flag read. A `DIFF-FINDING:` line flags when it is outside a fence in

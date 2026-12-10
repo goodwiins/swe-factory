@@ -88,7 +88,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "f3b2be092526edc0f93c9b1cb910e21b87d308c9cf9b12abf937be4f72bb1b01",
+      "sha256": "aa20c1b5e788d0411233ef37fd51501b1bd440f9ce9fc24d86406ca6b524fd2e",
       "mode": 420
     },
     {
