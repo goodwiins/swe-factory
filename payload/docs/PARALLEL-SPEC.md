@@ -350,7 +350,8 @@ the lease saved, a `lock-busy` row with `where: files-shadow` and a
 4. **Too broad.** A folder entry with fewer than `PAR_PREFIX_MIN_DEPTH` (3)
    segments, or more than `PAR_MAX_PATHS` (40) entries: the claim is marked
    `exclusive`. The job is valid and runs alone.
-5. **Expand.** Any `package.json` adds `pnpm-lock.yaml`.
+5. **Expand.** Any `package.json` adds `pnpm-lock.yaml`, `pnpm-workspace.yaml`
+   and `.npmrc`, the root files of `node-deps` (GOO-900).
    `backend/openapi.json` and `frontend/src/types/generated/api.d.ts` add
    each other (P8). Expansions are stored apart, as `implied`.
 6. **Classify.** Compute the classes of section 4.2 and the UI flag

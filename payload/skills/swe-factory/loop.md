@@ -42,7 +42,14 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
      instead: the next job starts sooner once it parks.
    - exit 1 → nothing unfinished on this Mac; go on. Jobs under `elsewhere`
      live on the other Mac and are driven there. Jobs under `manual` belong
-     to a manual-only profile: the owner drives them, never this loop. In parallel mode `on`,
+     to a manual-only profile: the owner drives them, never this loop. Jobs
+     under `skipped` (each with its `why`, for example `repo folder not on
+     this Mac: ~/development/<repo>`) cannot get a session on this Mac: the
+     helper never hands them out and lets go of this session's lease on
+     them (`F slot` and `F claimable` skip them the same way). Such a job
+     does not hold this Mac: `F slot`, `F wake` and `F init` go past it.
+     A job another session drives is never under `skipped`. Name the
+     skipped jobs in the pass's report. In parallel mode `on`,
      exit 1 also covers "other sessions drive jobs, and this Mac may run
      one more": the JSON lists those jobs under `running`. With `--slot 2`
      or more and parallel mode not `on`, exit 1 (`{"idle": ...}`) means this
@@ -84,9 +91,12 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
         per stuck spell) send a push notification with the same line.
       - exit 4 (the terminal host is not reachable, or the helper could not
         answer): print `Factory paused: <why>` and wake in 1800 seconds.
-      - exit 1 or 2 (a step was refused, or the id is not a job id): print
+      - exit 1 or 2 (a step was refused, the id is not a job id, or the
+        job's repo profile does not load or names no folder on this Mac, so
+        no session opens; `why` names the job and the reason): print
         `Factory stopped: <why>` and wake in 1800 seconds; the next pass
-        tries again.
+        tries again. A missing repo folder is a backstop here: `F active`
+        already skips such a job (its `skipped` list, above).
 
    The opener is the only way to a job's session: never build a `herdr`
    command yourself, never launch Claude Code from a shell, and never type
@@ -306,7 +316,9 @@ A7. **Resume or start one job**, the first id that passes:
      is `INIT: REFUSED <reason>`; a manual-only profile or an issue in its
      Linear project is `init --autonomous: ... manual-only`; otherwise it is
      `unfinished job(s) ...`: a job became active on this Mac after A1, and
-     the next pass's `F active` resumes it.) Exit 3 (the
+     the next pass's `F active` hands it out, or answers exit 3 while
+     another session drives it. A job `F active` lists under `skipped`
+     never counts here.) Exit 3 (the
      issue already has an unfinished job, or the other Mac registered one
      first): don't start it, don't retry with other wording; try the next id.
      Exit 4 or 5: stop this pass (`Factory paused: <message>`) and wake in

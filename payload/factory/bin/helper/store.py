@@ -211,6 +211,51 @@ def manual_only(name: str) -> str:
     return f"repo profile {name!r} is manual-only (autonomous: false): the owner drives its jobs"
 
 
+def repo_folder_missing(name: str) -> str | None:
+    """GOO-899: why the autonomous loop skips the jobs of profile `name` on
+    this Mac although the profile lets it drive them: its repo folder (the
+    profile's `path`, under HOME) is not a folder here. factory-job-session
+    opens a job's session there and refuses a job without it, so `active`,
+    `slot` and `claimable` skip such a job, as a manual-only one, instead
+    of handing it out on every pass. None when the folder is there, or when
+    the profile does not load (autonomous_ok already says no)."""
+    try:
+        path = read_profile(name)["path"]
+    except ProfileError:
+        return None
+    try:
+        if (HOME / path[2:]).is_dir():
+            return None
+    except OSError:
+        pass
+    return f"repo folder not on this Mac: {path}"
+
+
+def folder_skip(d: dict) -> str | None:
+    """GOO-899: why the loop skips job `d` on this Mac (its profile's repo
+    folder is not here), or None. The one test for "occupies this Mac":
+    a skipped job does not, so `F active`, `F slot`, `F wake` and `F init`
+    all pass it by and none waits on it. A job another live session holds
+    (lease_state "other") is never skipped: that session drives it, so it
+    occupies this Mac as any job does."""
+    if lease_state(d) == "other":
+        return None
+    return repo_folder_missing(job_repo(d))
+
+
+def loop_skip(d: dict) -> str | None:
+    """GOO-904: why the autonomous loop never hands out job `d` on this
+    Mac in parallel mode on, or None: its profile is manual-only (GOO-879,
+    whoever holds it) or its repo folder is not here (folder_skip). The
+    one test `_active_on` and admit's `drive <job> first` share: a queued
+    job the loop never hands out holds back no new job, or new work would
+    wait on it for good. A job a session drives runs (is_running), so it
+    fills its slot whatever this says. Mode off keeps folder_skip alone:
+    there a manual-only job still occupies this Mac."""
+    name = job_repo(d)
+    return manual_only(name) if not autonomous_ok(name) else folder_skip(d)
+
+
 def manual_project_issues(issues: list[str]) -> dict[str, str]:
     """GOO-879: {issue: profile} for the issues that sit in the Linear
     project of a manual-only profile, matched by the project's id
@@ -773,10 +818,12 @@ def summary(doc: dict) -> str:
 
 
 def local_path(job: str) -> Path:
+    """The job's local job.json path under JOBS/<job>/."""
     return JOBS / job / "job.json"
 
 
 def read_local(job: str) -> dict:
+    """The job's job.json as a dict, or {} when missing or malformed."""
     p = local_path(job)
     try:
         return json.loads(p.read_text()) if p.exists() else {}
@@ -785,6 +832,8 @@ def read_local(job: str) -> dict:
 
 
 def merge(shared: dict, local: dict) -> dict:
+    """The shared document with LOCAL_FIELDS overlaid from job.json and
+    `folder` set to the job's local folder path."""
     d = dict(shared)
     for k in LOCAL_FIELDS:
         if k in local:
@@ -817,6 +866,9 @@ def store_fail(e: StoreError) -> None:
 
 
 def load(job: str) -> dict:
+    """Fetch the job's shared document from Linear, overlay local fields,
+    write the local cache, and return the merged dict. Dies (exit 4) when
+    Linear is unreachable, or if the job is unknown."""
     try:
         shared = STORE.get(job)
     except StoreError as e:
@@ -835,16 +887,25 @@ JOB_WRITER_LOCKS: dict[Path, _FileLock] = {}
 
 
 def draft_recovery_enabled(d: dict) -> bool:
+    """Whether draft recovery (save_shared fencing under job_writer_lock) is
+    active for this job: set by draft_intent, lease_generation, or the
+    profile's draft_recovery feature flag."""
     return bool(d.get("draft_intent") or d.get("lease_generation") or feature("draft_recovery"))
 
 
 def job_writer_lock(job: str) -> _FileLock:
+    """The exclusive write lock for job `job`, created on first use and
+    cached for the process lifetime (draft recovery, save_shared fence)."""
     name = hashlib.sha256(job.encode()).hexdigest()
     path = FACTORY / "writer-locks" / name
     return JOB_WRITER_LOCKS.setdefault(path, _FileLock(path, always=True))
 
 
 def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
+    """Write the job's shared document to Linear, then update the local
+    cache. With `pr_review` = (head, text) the review is published first.
+    Wraps save_shared under job_writer_lock when draft recovery is on.
+    Exit 5 when Linear changed since the last read (run the command again)."""
     ro_refuse(f"Linear job state of {data.get('id')} (save)")
     if draft_recovery_enabled(data):
         with job_writer_lock(data["id"]):
@@ -857,6 +918,8 @@ def save(data: dict, *, pr_review: tuple[str, str] | None = None) -> None:
 
 
 def writer_identity(d: dict) -> tuple:
+    """The (home, session, host, since) identity of a job's current writer,
+    used by save_shared's fence to detect a writer change since the last read."""
     lease = d.get("lease") or {}
     return d.get("home"), lease.get("session"), lease.get("host"), lease.get("since")
 

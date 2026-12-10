@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import builtins
 import datetime as _dt
+import hashlib
 import io
 import json
 import os
@@ -591,7 +592,8 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
         nonlocal mark, pmark
         with monkeypatch.context() as m:
             if owner:
-                m.setattr(M, "is_owner", lambda: True)
+                m.setattr(M, "is_owner", lambda *a, **k: True)
+                m.setattr(M, "owner_terminal", lambda: True, raising=False)   # GOO-907
             m.setattr(time, "time", lambda: T0)
             m.setattr(os, "urandom", urandom)
             m.setattr(sys, "argv", ["factory", *argv])
@@ -1619,23 +1621,30 @@ def test_broad_folder_or_too_many_entries_is_exclusive(jobs, monkeypatch, tmp_pa
     assert out["exclusive"] is True and out["problems"] == [] and len(out["predicted"]) == 40
 
 
+NODE_FILES = ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
+
+
 def test_expansion_adds_the_lockfile_and_the_contract_pair():
-    """8: any package.json brings pnpm-lock.yaml; the contract files bring
-    each other; a file an entry already covers is not added."""
-    assert F.files_expand(["frontend/package.json"]) == ["pnpm-lock.yaml"]
-    assert F.files_expand(["frontend/Package.JSON", "pnpm-lock.yaml"]) == []
+    """8: any package.json brings pnpm-lock.yaml (GOO-900: and the other
+    root files of node-deps, pnpm-workspace.yaml and .npmrc); the contract
+    files bring each other; a file an entry already covers is not added."""
+    assert F.files_expand(["frontend/package.json"]) == NODE_FILES
+    assert F.files_expand(["frontend/Package.JSON", "pnpm-lock.yaml"]) == ["pnpm-workspace.yaml", ".npmrc"]
+    assert F.files_expand(["frontend/package.json", *NODE_FILES]) == []
     assert F.files_expand(["backend/openapi.json"]) == ["frontend/src/types/generated/api.d.ts"]
     assert F.files_expand(["frontend/src/types/generated/api.d.ts"]) == ["backend/openapi.json"]
     # A new folder may hold a package.json (GOO-890), so it brings the lockfile.
-    assert F.files_expand(["frontend/src/types/generated/"]) == ["pnpm-lock.yaml", "backend/openapi.json"]
-    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/", "pnpm-lock.yaml"]) == []
-    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["frontend/src/types/generated/"]) == [*NODE_FILES, "backend/openapi.json"]
+    assert F.files_expand(["backend/openapi.json", "frontend/src/types/generated/", *NODE_FILES]) == []
+    assert F.files_expand(["frontend/src/types/generated/other.ts", "a/package.json/"]) == NODE_FILES
 
 
 def test_a_folder_entry_holding_a_package_json_brings_the_lockfile(tmp_path, monkeypatch):
     """GOO-890: a folder entry brings pnpm-lock.yaml when the job's worktree
     holds a package.json under it, or the folder is new; a folder known to
-    hold none does not."""
+    hold none does not. GOO-900: with maybe=False a new folder brings
+    nothing, and a folder that is there but too big to read whole still
+    brings it."""
     wt = tmp_path / "wt"
     (wt / "apps" / "web").mkdir(parents=True)
     (wt / "apps" / "web" / "package.json").write_text("{}")
@@ -1643,10 +1652,18 @@ def test_a_folder_entry_holding_a_package_json_brings_the_lockfile(tmp_path, mon
     (wt / "docs" / "a.md").write_text("x")
     monkeypatch.setattr(F.CTX, "REPO", tmp_path / "none")
     F._FOLDER_FILES.clear()
-    assert F.files_expand(["apps/"], wt) == ["pnpm-lock.yaml"]
+    assert F.files_expand(["apps/"], wt) == NODE_FILES
     assert F.files_expand(["docs/"], wt) == []
-    assert F.files_expand(["brand-new/"], wt) == ["pnpm-lock.yaml"]
-    assert F.files_expand(["apps/", "pnpm-lock.yaml"], wt) == []
+    assert F.files_expand(["brand-new/"], wt) == NODE_FILES
+    assert F.files_expand(["apps/", *NODE_FILES], wt) == []
+    for maybe in (True, False):
+        assert F.files_expand(["apps/"], wt, maybe=maybe) == NODE_FILES
+        assert F.files_expand(["docs/"], wt, maybe=maybe) == []
+    assert F.files_expand(["brand-new/"], wt, maybe=False) == []
+    monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", 0)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    assert F.files_expand(["docs/"], wt, maybe=False) == NODE_FILES
+    assert F.files_expand(["brand-new/"], wt, maybe=False) == []
 
 
 CLASS_CASES = [
@@ -1747,9 +1764,10 @@ def test_goo878_folders_with_a_package_json_conflict_only_on_the_class_they_shar
     web, ui = claim(["frontend/apps/web/"], id="me"), claim(["frontend/packages/ui/"])
     assert (web["single"], web["wide"]) == (["node-deps"], ["entrypoints"])
     assert (ui["single"], ui["wide"]) == (["node-deps"], [])
-    # GOO-890: each folder holds a package.json, so each claim brings the lockfile.
-    assert F.claim_overlaps(web, ui, True) == [("file", ["pnpm-lock.yaml"]),
-                                               ("node-deps", ["frontend/apps/web/", "pnpm-lock.yaml"])]
+    # GOO-890: each folder holds a package.json, so each claim brings the lockfile
+    # (GOO-900: and the other root files of node-deps).
+    assert F.claim_overlaps(web, ui, True) == [("file", NODE_FILES),
+                                               ("node-deps", ["frontend/apps/web/", *NODE_FILES])]
     r = F.relation(web, holder("running"), ui, "claim", T)
     # GOO-890: both now name the lockfile, a file they share.
     assert (r["strength"], r["kind"]) == ("hard", "file")
@@ -1855,10 +1873,11 @@ def test_files_in_shadow_and_on_prints_the_claim_and_writes_it(jobs, monkeypatch
     want = {"id": "j", "spec_sha": F.files_parse(FILES_SPEC)[1],
             "predicted": ["backend/src/api/threads/threads.py", "backend/tests/api/threads/",
                           "backend/openapi.json", "frontend/src/components/chat/Composer.tsx"],
-            "implied": ["pnpm-lock.yaml", "frontend/src/types/generated/api.d.ts"],
+            "implied": [*NODE_FILES, "frontend/src/types/generated/api.d.ts"],
             # GOO-878: backend/tests/api/threads/ is a new folder, on no disk:
             # it may hold a package.json, a conftest.py, a Makefile, ...
-            # GOO-890: so it brings pnpm-lock.yaml too.
+            # GOO-890: so it brings pnpm-lock.yaml too (GOO-900: and
+            # pnpm-workspace.yaml and .npmrc).
             "single": ["node-deps", "api-contract"], "wide": ["test-infra", "entrypoints"], "ui": True,
             "exclusive": False, "problems": []}
     set_par_mode(ON)
@@ -3521,6 +3540,44 @@ def test_pair_truth_never_allows_an_exclusive_spec_list(jobs, tmp_path, monkeypa
     make_job(jobs, "b", branch="factory/b", files={**CLAIMED, "predicted": ["y.py"]})
     out = F.par_pairs(F.all_jobs())
     assert (out["measured"], out["conflicts"], out["allowed"], out["missed"]) == (1, 1, 0, 0)
+
+
+def test_pair_truth_reads_a_folder_entry_in_the_job_worktree(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-900 (GOO-890's pair truth): job a listed apps/web/ui/ while it held
+    no package.json, so its claim stored no node-deps class. Its builder
+    then added one in a's worktree. The main checkout still has none. The
+    pair truth reads a's folder in a's worktree, as claim_of does: a and b
+    (which lists a package.json) share node-deps, so the pair is not
+    allowed."""
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", wt)
+    monkeypatch.setattr(F, "_FOLDER_FILES", {})
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    _write(wt, "apps/web/ui/index.ts")
+    sh("git", "add", "-A", cwd=wt)
+    sh("git", "commit", "-qm", "base web", cwd=wt)
+    sh("git", "push", "-q", "origin", "develop", cwd=wt)
+    stats_branch(wt, "factory/a", {"apps/web/ui/package.json": "{}\n"})
+    stats_branch(wt, "factory/b", {"package.json": "{}\n"})
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    awt = tmp_path / "wt-a"
+    sh("git", "worktree", "add", "-q", str(awt), "factory/a", cwd=wt)
+    make_job(jobs, "a", phase="pr-open", branch="factory/a", worktree=str(awt),
+             files={**CLAIMED, "predicted": ["apps/web/ui/"]})
+    make_job(jobs, "b", phase="pr-open", branch="factory/b",
+             files={**CLAIMED, "predicted": ["package.json"], "implied": ["pnpm-lock.yaml"], "single": ["node-deps"]})
+    kinds = []
+    real = F.claim_overlaps
+
+    def spy(mine, theirs, same_mac):
+        got = real(mine, theirs, same_mac)
+        kinds.append([k for k, _ in got])
+        return got
+    monkeypatch.setattr(F, "claim_overlaps", spy)
+    set_par_mode("shadow")
+    pairs = _stats(capsys)["pairs"]
+    assert (pairs["measured"], pairs["conflicts"], pairs["allowed"], pairs["missed"]) == (1, 0, 0, 0)
+    assert kinds == [["node-deps"]]
 
 
 def test_late_overlap_against_a_queued_holder(jobs, tmp_path, monkeypatch, capsys):
@@ -6168,6 +6225,183 @@ def test_active_hands_a_queued_job_only_when_admit_passes(jobs, monkeypatch, cap
     assert out["running"] == ["b"] and [x["id"] for x in out["deferred"]] == ["c"]
 
 
+def gone_profile(jobs: Path, monkeypatch) -> str:
+    """GOO-899: the shipped profiles plus `gone`, an autonomous profile
+    whose repo folder is not on this Mac. Returns why the loop skips its
+    jobs here."""
+    repos = jobs.parent / "repos"
+    repos.mkdir()
+    for f in (BIN.parent / "repos").glob("*.json"):
+        (repos / f.name).write_text(f.read_text())
+    prof = json.loads((repos / "swe-factory.json").read_text())
+    (repos / "gone.json").write_text(json.dumps(
+        {**prof, "name": "gone", "path": "~/development/gone-goo-899", "autonomous": True}))
+    monkeypatch.setattr(F, "REPOS_DIR", repos)
+    why = "repo folder not on this Mac: ~/development/gone-goo-899"
+    assert F.repo_folder_missing("gone") == why
+    return why
+
+
+def test_mode_on_active_skips_a_job_whose_repo_folder_is_missing(jobs, monkeypatch, capsys):
+    """GOO-899: this session's own job ranks first in mode on, but not one
+    whose repo folder is not on this Mac (factory-job-session refuses to
+    open its session): its lease is let go, so it fills no slot, and the
+    next queued job is handed out. The answer lists it under `skipped`."""
+    on_env(monkeypatch, slots=1)
+    why = gone_profile(jobs, monkeypatch)
+    queued_job(jobs, "a", ["a.py"], repo="gone", lease=live(SID))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("a")) == "mine"
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["skipped"] == [{"id": "a", "why": why}]
+    assert out["running"] == [] and "a" not in out["others"]
+    assert F.STORE.docs["a"]["lease"] is None and F.STORE.docs["b"]["lease"]["session"] == SID
+
+
+def test_mode_on_active_never_skips_a_job_another_session_drives(jobs, monkeypatch, capsys):
+    """GOO-899 (folder_skip): a job of a profile whose repo folder is not on
+    this Mac, but that another live session holds, is driven by that
+    session: `F active` does not list it under `skipped`, and it fills its
+    slot as any running job does."""
+    on_env(monkeypatch, slots=1)
+    gone_profile(jobs, monkeypatch)
+    queued_job(jobs, "a", ["a.py"], repo="gone", lease=live("s-a"))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("a")) == "other"
+    assert call(F.cmd_active) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["a"] and "skipped" not in out
+    assert F.STORE.docs["a"]["lease"]["session"] == "s-a" and F.STORE.docs["b"]["lease"] is None
+
+
+def test_mode_off_wake_takes_the_wake_slot_proposes_past_a_skipped_job(jobs, tmp_path, monkeypatch,
+                                                                        capsys):
+    """GOO-899: in mode off one test, folder_skip, says whether a job whose
+    repo folder is not on this Mac occupies it, for F slot and F wake both.
+    Held by another live session it does: F slot proposes no wake and F
+    wake refuses it (exit 3). Its lease gone, it does not: F slot proposes
+    the waiting job's wake past it, and F wake on that job exits 0."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    s5_env(monkeypatch)
+    set_par_mode(None)
+    why = gone_profile(jobs, monkeypatch)
+    make_job(jobs, "a", repo="gone", phase="build", lease=live("s-a"))
+    for x in ("a", "j"):
+        F.load(x)  # this Mac's caches: F slot reads them in mode off
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "wake" not in out and "skipped" not in out
+    assert call(F.cmd_wake, "j") == 3
+    assert "no room to drive j now: a is active on this Mac" in capsys.readouterr().err
+    F.STORE.docs["a"]["lease"] = None
+    F.load("a")
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["wake"] == ["j"] and out["skipped"] == [{"id": "a", "why": why}]
+    assert call(F.cmd_wake, "j") == 0
+    assert json.loads(capsys.readouterr().out)["phase"] == "spec"
+    assert F.STORE.docs["j"]["lease"]["session"] == SID
+
+
+def hand_profile(jobs: Path, monkeypatch, autonomous: bool = False) -> None:
+    """GOO-904: the shipped profiles plus `hand`, a profile whose repo
+    folder is on this Mac, manual-only (`autonomous: false`) unless
+    `autonomous`. HOME is a temp folder that holds NOUS's folder too."""
+    home = jobs.parent / "home"
+    for repo in ("RAG_system", "hand-goo-904"):
+        (home / "development" / repo).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(F, "HOME", home)
+    repos = jobs.parent / "repos"
+    repos.mkdir(exist_ok=True)
+    for f in (BIN.parent / "repos").glob("*.json"):
+        (repos / f.name).write_text(f.read_text())
+    prof = json.loads((repos / "swe-factory.json").read_text())
+    (repos / "hand.json").write_text(json.dumps(
+        {**prof, "name": "hand", "path": "~/development/hand-goo-904", "autonomous": autonomous}))
+    monkeypatch.setattr(F, "REPOS_DIR", repos)
+    assert F.repo_folder_missing("hand") is None and F.autonomous_ok("hand") is autonomous
+    assert F.repo_folder_missing("nous") is None and F.autonomous_ok("nous")
+
+
+def test_mode_on_a_queued_manual_only_job_holds_back_no_new_job(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-904: `F active` never hands out a queued job of a manual-only
+    profile, so admit's `drive <job> first` must not wait on it either:
+    else F slot answers `drive m first` and F init refuses on every pass,
+    and new work stops on this Mac. F slot admits a new job and F init
+    starts it. The same job in an autonomous profile is still driven first."""
+    init_env(monkeypatch, tmp_path)
+    on_env(monkeypatch)
+    hand_profile(jobs, monkeypatch)
+    queued_job(jobs, "m", ["m.py"], repo="hand")
+    assert call(F.cmd_active) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert "id" not in out and out["running"] == [] and out["deferred"] == []
+    assert F.STORE.docs["m"]["lease"] is None
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["new"] is True and out["why"] == "" and out["running"] == []
+    # An autonomous profile: F active hands the job out, so it comes first.
+    hand_profile(jobs, monkeypatch, autonomous=True)
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["new"] is False and out["why"] == "drive m first: /swe-factory resume m"
+    assert call(F.cmd_init, ["fix", "it"]) == 1
+    assert capsys.readouterr().out == "INIT: REFUSED drive m first: /swe-factory resume m\n"
+    hand_profile(jobs, monkeypatch)
+    assert call(F.cmd_init, ["fix", "it"]) == 0
+    assert json.loads(capsys.readouterr().out)["lease"]["session"] == SID
+    assert F.STORE.docs["m"]["lease"] is None
+
+
+def test_mode_on_a_manual_only_job_another_session_drives_still_fills_its_slot(jobs, monkeypatch, capsys):
+    """GOO-904: no change for a manual-only job that another live session
+    drives (lease `other`): it runs, so it fills its slot. With one slot,
+    F slot admits nothing and F active hands out nothing (exit 3); with
+    two, F active hands out the next job and lists it as running."""
+    on_env(monkeypatch, slots=1)
+    hand_profile(jobs, monkeypatch)
+    queued_job(jobs, "m", ["m.py"], repo="hand", lease=live("s-m"))
+    queued_job(jobs, "b", ["b.py"])
+    assert F.lease_state(F.load("m")) == "other"
+    assert call(F.cmd_slot, []) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["new"] is False and out["resume"] is False and out["running"] == ["m"]
+    assert out["why"] == "slot: 1 job(s) run on this Mac (m); the cap is 1"
+    assert call(F.cmd_active) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["running"] == ["m"] and [x["id"] for x in out["deferred"]] == ["b"]
+    assert F.STORE.docs["b"]["lease"] is None
+    set_par_mode(ON)
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["running"] == ["m"] and out["others"] == []
+    assert F.STORE.docs["m"]["lease"]["session"] == "s-m"
+
+
+def test_mode_off_a_queued_manual_only_job_still_occupies_this_mac(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-904: mode off is unchanged. A queued job of a manual-only
+    profile occupies this Mac there, and F active, F slot, F wake and
+    F init agree: F active hands it to no session, F slot proposes no
+    wake, F wake refuses (exit 3) and F init refuses a new job."""
+    wake_job(jobs, tmp_path, monkeypatch)
+    s5_env(monkeypatch)
+    set_par_mode(None)
+    hand_profile(jobs, monkeypatch)
+    make_job(jobs, "m", repo="hand", phase="build")
+    for x in ("j", "m"):
+        F.load(x)  # this Mac's caches: F slot reads them in mode off
+    assert call(F.cmd_active, []) == 1
+    assert json.loads(capsys.readouterr().out) == {"manual": ["m"], "next": "none"}
+    assert call(F.cmd_slot, []) == 0
+    assert json.loads(capsys.readouterr().out) == {"mode": "off", "go": True, "new": True, "resume": True}
+    assert call(F.cmd_wake, "j") == 3
+    assert "no room to drive j now: m is active on this Mac" in capsys.readouterr().err
+    assert call(F.cmd_init, ["x"]) == 1
+    assert "unfinished job(s): m (build, lease free)" in capsys.readouterr().err
+    assert F.STORE.docs["m"]["lease"] is None and F.STORE.docs["j"]["phase"] == "blocked"
+
+
 def test_an_own_lapsed_lease_goes_through_admit_in_mode_on(jobs, monkeypatch, capsys):
     """GOO-867 (6): a session's own lease that lapsed read `mine`: F claim and
     F active refreshed it with no admission while is_running already counted
@@ -6693,6 +6927,51 @@ def test_wake_respec_reads_the_full_spec_list_not_the_cut_stored_one(jobs, tmp_p
     assert out["respec"] is True and out["respec_why"] == "base moved under the spec: new.txt"
 
 
+def test_wake_respec_ignores_the_node_files_that_only_a_new_folder_implies(jobs, tmp_path, monkeypatch):
+    """GOO-900: a new folder entry may hold a package.json, so the parked
+    claim stores the node-deps files (pnpm-lock.yaml, pnpm-workspace.yaml,
+    .npmrc) among its implied files (GOO-890). A change to one on the base
+    (a dependabot bump) is no reason to run the spec writer again for that
+    job. A job that lists the file, or has a package.json that is there,
+    still re-specs: also when no folder can be read whole, when the folder
+    is named without the `/` after 40 other entries (the stored list is cut
+    there), and when the package.json is only in the job's worktree."""
+    repo = git_repo(tmp_path)
+    monkeypatch.setattr(F, "REPO", repo)
+    _write(repo, *F.PAR_NODE_FILES, "apps/web/package.json", "apps/web/index.ts", "apps/api/index.ts",
+           "backend/tests/test_a.py")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "base", cwd=repo)
+    old = sh("git", "rev-parse", "HEAD", cwd=repo)
+    moves = {}
+    for x in F.PAR_NODE_FILES:
+        sh("git", "checkout", "-q", "--detach", old, cwd=repo)
+        moves[x] = commit_file(repo, x, "bumped\n", f"bump {x}")
+    wt = tmp_path / "wt-j"                     # the job's worktree: apps/api/ has a package.json here only
+    sh("git", "worktree", "add", "-q", "--detach", str(wt), old, cwd=repo)
+    _write(wt, "apps/api/package.json")
+    make_job(jobs, "j", phase="blocked")
+    every = set(F.PAR_NODE_FILES)
+    many = [f"backend/tests/f{i}.py" for i in range(F.PAR_MAX_PATHS)]
+    cases = [(["backend/tests/x/"], set()), (["backend/tests/x/", "README"], set()),
+             (["apps/web/"], every), (["apps/web"], every), (["apps/web/package.json"], every),
+             ([*many, "apps/web"], every), (["apps/api/"], every), *[([x], {x}) for x in F.PAR_NODE_FILES]]
+    for scan_max in (F.PAR_FOLDER_SCAN_MAX, 1):      # 1: no folder on disk can be read whole
+        monkeypatch.setattr(F, "PAR_FOLDER_SCAN_MAX", scan_max)
+        for entries, respec in cases:
+            monkeypatch.setattr(F, "_FOLDER_FILES", {})
+            claim_spec(jobs, "j", *entries)
+            # The claim as F files stored it at the park, on the old base.
+            res = F.files_check({"id": "j", "base_sha": old, "worktree": str(wt)})
+            assert res["problems"] == [] and "check_error" not in res, entries
+            if entries[0] == "backend/tests/x/":
+                assert res["implied"] == list(F.PAR_NODE_FILES) and "node-deps" in res["single"]
+            files = {k: res[k] for k in ("spec_sha", "predicted", "implied", "single", "wide", "ui", "exclusive")}
+            for x, new in moves.items():
+                want = (True, f"base moved under the spec: {x}") if x in respec else (False, "")
+                assert F.wake_respec({"id": "j", "files": files}, old, new, wt) == want, (entries[-2:], x, scan_max)
+
+
 def test_wake_judges_a_revised_spec_not_the_stale_stored_list(jobs, tmp_path, monkeypatch, capsys):
     """PR #10 review: spec.md was edited to drop the held path, so the
     escalated holder no longer blocks the wake."""
@@ -6882,19 +7161,23 @@ def test_tiktoken_seed_is_an_atomic_rename(jobs, tmp_path, monkeypatch):
     cache = tmp_path / "tk"
     monkeypatch.setattr(F, "VERIFY_TIKTOKEN_CACHE", cache)
     monkeypatch.setattr(F, "prep_budget", lambda t, d=None: 60)
+    data = b"half and the rest"
+    monkeypatch.setattr(F, "VERIFY_TIKTOKEN_SHA256", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(F, "_download_tiktoken", lambda t: data)
     seen = []
 
-    def run(job, key, cmd, t, cwd, env):
-        out = Path(env["TIKTOKEN_CACHE_DIR"])
-        assert out != cache and out.parent == cache.parent and ".tmp" in out.name
-        f = out / F.VERIFY_TIKTOKEN_FILE
-        f.write_text("half")
+    write_bytes = Path.write_bytes
+
+    def write_partial_then_complete(path, content):
+        assert path.parent != cache and path.parent.parent == cache.parent
+        assert path.parent.name.startswith(cache.name + ".") and path.parent.name.endswith(".tmp")
+        write_bytes(path, b"half")
         seen.append((cache / F.VERIFY_TIKTOKEN_FILE).exists())
-        f.write_text("half and the rest")
-        return subprocess.CompletedProcess(cmd, 0, "", ""), None, False
-    monkeypatch.setattr(F, "run_recorded", run)
+        return write_bytes(path, content)
+
+    monkeypatch.setattr(Path, "write_bytes", write_partial_then_complete)
     assert F.seed_tiktoken("j", "1", tmp_path) is None
-    assert (cache / F.VERIFY_TIKTOKEN_FILE).read_text() == "half and the rest" and seen == [False]
+    assert (cache / F.VERIFY_TIKTOKEN_FILE).read_bytes() == data and seen == [False]
     assert not list(cache.parent.glob("*.tmp"))
 
 
