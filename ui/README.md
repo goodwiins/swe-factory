@@ -58,7 +58,8 @@ stops it. There is no launch agent and no background mode.
 `run.sh` starts the server under `/usr/bin/sandbox-exec` with a profile that
 denies every file write under `$HOME/.claude` and `$HOME/.config` (built from
 `$HOME` at start), for the server and the helper commands it runs.
-`--no-sandbox` skips it.
+`--no-sandbox` skips it. Either way the server's stdin is `/dev/null`, not
+the terminal, so nothing it starts reads what the owner types there.
 
 The bind address is always `127.0.0.1`. The default port is 9417. `--port`
 refuses anything below 1024 or above 49151, and the ports the helper
