@@ -206,7 +206,8 @@ A plugin cannot edit these; add them by hand:
 ~/.claude/factory/bin/factory doctor
 ```
 
-It checks the host, the Linear key file and its mode, a Linear ping, the
+It checks the host, the Linear key file and its mode, a Linear ping, whether
+the helper's own files are what `factory-sync` installed (`helper_files`), the
 verifier's tools, owner answers from chat and the parallel mode. It does not
 check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
 `/swe-factory:factory-setup` covers those.
@@ -237,6 +238,14 @@ reports a conflict instead). The guards and gates are the exception: one that
 differs or was swapped for a link is put back (old content backed up). In
 your own terminal, `factory-sync --reinstall` backs up and replaces every
 file the plugin ships; it is also the rollback (see [CUTOVER.md](CUTOVER.md)).
+The helper runs on the Command Line Tools' Python, `/usr/bin/python3 -IS`
+(its first line; run it as its own file, never as `python3 <helper>`): no
+`PYTHONPATH` and no site-packages, so no `sitecustomize` or `.pth` file runs in
+it. Installed, it checks its own files (`bin/factory`, `bin/helper/*.py`)
+against the sha256 `factory-sync` recorded for each in
+`~/.claude/factory/.plugin-sync.json`; on a mismatch its state-changing
+commands exit 1 until the owner runs `factory-sync --force <path>` in a
+terminal (GOO-911, stage 1; see `policy.md` for what it does not stop).
 The plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 `/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
 (check the install). A Mac that ran the hand install moves over with

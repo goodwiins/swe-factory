@@ -209,11 +209,21 @@ What `F answers` does not reject:
   Other `F` commands ask nothing. From a terminal, one of them on a job
   that another live session drives, or that lives on another Mac, exits 3
   and names `F release` or `F adopt`. The sudo check stops only a session
-  that runs the shipped helper unmodified. Code that runs as the owner's
-  user needs no window to get past it: it can change what the helper runs
-  (a `sitecustomize` or `.pth` file in a user-writable site-packages of the
-  `python3` the helper starts with, or the helper's files, which that user
-  owns), or write to Linear directly with the key file (follow-up: GOO-911).
+  that runs the shipped helper unmodified. Since GOO-911 (stage 1) the
+  helper starts as `/usr/bin/python3 -IS` (its first line; the watchdog,
+  `factory-job-session` and the UI run its file itself), so no
+  `PYTHONPATH`, `sitecustomize`, `usercustomize` or `.pth` file runs in it,
+  and an installed helper checks its own files (`bin/factory` and
+  `bin/helper/*.py`) against the sha256 `factory-sync` recorded when it
+  wrote them (`~/.claude/factory/.plugin-sync.json`). On a mismatch, or with
+  no record, its state-changing commands exit 1 and name the files and the
+  fix (`factory-sync --force <path>` from the owner's terminal);
+  `--read-only` commands, `doctor` and help still run. Stage 1 does not
+  stop code that runs as the owner's user from editing the helper itself
+  (`bin/factory` together with the check, or the record), from running a
+  copy of the helper from another folder, from reading the Linear key file,
+  or from writing to Linear or GitHub directly. Stage 2 of GOO-911 (a
+  root-owned signer and verifier) is the follow-up.
 - The desktop app's session server (the owner's decision of 2026-11-30): a
   session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
   session, matched by path only, because the server is ad hoc signed. A

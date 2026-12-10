@@ -304,7 +304,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "e45fecf5abd08f0c73994b9d97ac570ca73d971c94db89bc59ca1e33a3d93976",
+      "sha256": "ee5d6f8d101eb522d476caca8601685769f1942fa7eded2f842d66e532d04a1a",
       "mode": 420
     },
     {
@@ -1162,7 +1162,7 @@
     {
       "src": "payload/factory/tests/test_parallel.py",
       "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "cf8e44023e5c2f1deb91e5d61ea901748ebe79d64b0e35c5f3e0982e0b6f8b41",
+      "sha256": "cf89bf61aadf1d14222618bc479dc1239de35a8b2b0a9aaf3b64f6d18e525ae6",
       "mode": 420
     },
     {
