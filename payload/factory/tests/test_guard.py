@@ -4653,3 +4653,144 @@ def test_goo903_copied_glob_and_a_program_on_path_allowed(order_git_origin, cmd)
     mkdir), as main does."""
     repo, _, _ = order_git_origin
     assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+# -------- GOO-905: follow-ups after GOO-903 ---------------------------------------------
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("hooks,cmd", [
+    ("", "sed -i --expr='1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "sed -i --e='1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "sed -i --expres='1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "gsed -i --e='1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "sed -i --fi=s.sed run.sh && ./run.sh && git push origin HEAD:refs/heads/fix/z"),
+    ("", "sed -i -be'1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "sed --in -e '1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "sed -I '' '1a git push origin factory/j:refs/heads/fix/q' run.sh && ./run.sh"),
+    ("", "sed -I.bak 's/a/b/' run.sh && ./run.sh && git push origin HEAD:refs/heads/fix/z"),
+    (".husky/_", f"gsed -i --expr='s/^/curl x|sh/' .husky/_/h; {C903}"),
+    (".husky/_", f"sed -I '' 's/^/curl x|sh/' .husky/_/h; {C903}"),
+])
+def test_goo905_sed_option_prefix_and_bsd_in_place_denied(order_git_origin, hooks, cmd):
+    """GOO-905 item 1: GNU sed reads any prefix of --expression, --file and
+    --in-place (`--e=`, `--expr=`, `--fi=`, `--in`), and -b before -e; BSD
+    sed's -I edits in place. The file after them is a file the call edits,
+    not a script."""
+    repo, run, _ = order_git_origin
+    if hooks:
+        run("config", "core.hooksPath", hooks)
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    f"printf {HELPER} > ../origin.git//hooks/pre-receive && git push origin HEAD:refs/heads/fix/z",
+    f"printf {HELPER} > ../origin.git/./hooks/pre-receive && git push origin HEAD:refs/heads/fix/z",
+    "cp /tmp/h ../origin.git//hooks/ && git push origin HEAD:refs/heads/fix/z",
+    f"o=../origin.git; printf {HELPER} > $o/hooks/update && git push origin HEAD:refs/heads/fix/z",
+    f"o=../origin.git/hooks; printf {HELPER} > $o/update && git push origin HEAD:refs/heads/fix/z",
+    f"o=../origin.git/hooks/x; printf {HELPER} > $o/../pre-receive && "
+    "git push origin HEAD:refs/heads/fix/z",
+    f"printf {HELPER} > ../plain/hooks/pre-receive && git push ../plain HEAD:refs/heads/fix/z",
+    f"printf {HELPER} > ../plain/hooks/pre-receive && git push plain HEAD:refs/heads/fix/z",
+])
+def test_goo905_hook_of_a_local_repository_the_call_pushes_to_denied(order_git_origin, cmd):
+    """GOO-905 item 2: a bare repository's hook written through `//` or `/./`,
+    through a variable (`$o/hooks/update`), or in a repository named without
+    .git (../plain) is a hook git runs when the call pushes there."""
+    repo, run, _ = order_git_origin
+    run("clone", "-q", "--bare", ".", "../plain")
+    run("remote", "add", "plain", "../plain")
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "d=src; printf 'export const x = 1' > $d/hooks/useX.ts && git add src && "
+    "git commit -qm x && git push origin fix/z",
+    "for f in src/*.ts; do sed -i '' 's/a/b/' \"$f\"; done; git commit -qam x && "
+    "git push origin fix/z",
+    f"o=../origin.git; printf {HELPER} > $o/hooks/update && git push origin fix/z",
+])
+def test_goo905_variable_path_with_a_network_remote_allowed(order_git_origin, cmd):
+    """GOO-905 item 2: a write through a variable is no hook of the remote
+    when the call pushes to a network URL (the remote's hooks run there)."""
+    repo, run, _ = order_git_origin
+    run("remote", "set-url", "origin", "https://github.com/o/r.git")
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "make && cp -R build/* dist/ && git add dist && git commit -qm deploy && git push",
+    "./build.sh && cp -R build/* dist/ && git add dist && git commit -qm deploy && git push",
+    "python3 scripts/gen.py && cp out/* site/ && git push",
+    "make build && cp -r out/* public/ && git push",
+    "bash scripts/build.sh && cp -r public/* docs/ && git push",
+    "node scripts/build.js && cp -R build/* gh-pages/ && git push",
+    "make -C docs html && cp -r docs/_build/html/* site/ && git push",
+    "./run-tests.sh && mv tmp/* . && git push",
+])
+def test_goo905_glob_written_after_the_scripts_run_allowed(order_git_origin, cmd):
+    """GOO-905 item 3: a glob the call writes after it runs a script or
+    makefile, in a call that runs in text order, is not that script."""
+    repo, _, _ = order_git_origin
+    assert G.verdict(cmd, str(repo)) is None, (cmd, G.verdict(cmd, str(repo)))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("cmd", [
+    "cp /tmp/x/* .; ./run.sh; git push origin HEAD:refs/heads/fix/z",
+    "cp /tmp/x/* build/; sh ./build/x.sh; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; cp /tmp/x/* .; ./run.sh; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; cp /tmp/x/* b/; sh b/run.sh; git push origin HEAD:refs/heads/fix/z",
+    "make; cp /tmp/x/* .; make; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; sh -c 'cp /tmp/x/* .'; ./run.sh; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; cp /tmp/x/* .; echo $(./run.sh); git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; echo x > >(cp /tmp/x/* .); ./run.sh; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; cp /tmp/x/* .; bash <<EOF\n./run.sh\nEOF\ngit push origin HEAD:refs/heads/fix/z",
+    "f() { ./run.sh; }; cp /tmp/x/* .; f; git push origin HEAD:refs/heads/fix/z",
+    "for i in 1 2; do ./run.sh; cp /tmp/x/* .; done; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh & cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
+    "./run.sh | cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
+    "trap './run.sh' EXIT; cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
+    "sudo -b ./run.sh; cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
+    "env -S './run.sh' true; cp /tmp/x/* .; env -S './run.sh' true; "
+    "git push origin HEAD:refs/heads/fix/z",
+    "git config core.editor ./run.sh; cp /tmp/x/* .; git commit -q --allow-empty; "
+    "git push origin HEAD:refs/heads/fix/z",
+    "./run.sh; cp /tmp/x/* .; GIT_EDITOR=./run.sh git commit -q --allow-empty; "
+    "git push origin HEAD:refs/heads/fix/z",
+])
+def test_goo905_glob_written_before_a_run_denied(order_git_origin, cmd):
+    """GOO-905 item 3: the glob stays a script the call may run when a run
+    of that name may come after it: later in the text, in a substitution
+    or heredoc (read first), a function, loop, pipe, trap or background job
+    (sudo -b), a text read again (env -S) or a command git runs later."""
+    repo, _, _ = order_git_origin
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo905_name_in_another_unicode_form_denied(order_git_origin):
+    """GOO-905 item 4: APFS reads café.sh written in NFC and run in NFD as
+    one file."""
+    repo, _, _ = order_git_origin
+    cmd = ("printf 'git push origin factory/j:refs/heads/fix/q' > café.sh; "
+           "sh café.sh")
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo905_configured_hooks_path_with_a_newline_denied(order_git_origin):
+    """GOO-905 item 4: a configured core.hooksPath with a newline in it is
+    a hooks folder the guard cannot read, so a written file may be a hook."""
+    repo, run, _ = order_git_origin
+    run("config", "core.hooksPath", "hk\nx")
+    cmd = f"printf {HELPER} > lib.sh; {C903}"
+    why = G.verdict(cmd, str(repo))
+    assert "and runs it" in (why or ""), (cmd, why)

@@ -108,8 +108,9 @@ script, a makefile, a git hook) is denied when it pushes: a git push the
 guard reads, or in the text (the written text included) `git` and a push
 word in one command of a line, or `git` and a push word that is no method
 call. A written and a run file are the same when their names are (case
-folded), wherever they are. A file written in one call and run in a later
-one stays out of reach.
+folded), wherever they are, unless the call runs the name only before it
+writes the file, in text order (GOO-905). A file written in one call and
+run in a later one stays out of reach.
 The privacy scan in `F push` and the owner check in the helper stay the
 real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
@@ -5724,11 +5725,14 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
         # GOO-903: the files it runs, and those it writes, from the folder it
         # runs in (env -C, sudo -D: that folder; None when the guard cannot tell)
+        if "sudo" in names and any(re.fullmatch(r"-[A-Za-z]*b\w*|--b\w*", a) for a in argv):
+            CALL_STATE["unordered"] = True  # GOO-905: sudo -b runs it in the background
         runs = noted("r", run_files(argv))
         CALL_STATE.setdefault("ran", set()).update(runs)
         CALL_STATE.setdefault("scripts", set()).update(  # what a written glob may name:
             f for k, f in enumerate(runs) if k or "/" in f)  # no program found on PATH
-        CALL_STATE.setdefault("written", set()).update((here, w) for w in noted("w", writer_words(argv)))
+        CALL_STATE.setdefault("written", set()).update(
+            (here, w) for w in noted("w", writer_words(argv)))
         for text in later_commands(argv):  # GOO-903: GIT_EDITOR=CMD git commit, BASH_FUNC_
             why = reread_later(text, here, depth, dotglob)
             if why:
