@@ -1138,7 +1138,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "758ba21b03260ec9a7b412d23a72b255664fefb3353a3ddf15d907be7111f1ae",
+      "sha256": "6fa3d4c24d0eed3b4af67363c9dad33793dba3d2c7c74946da4cf5f2ebf52f61",
       "mode": 420
     },
     {

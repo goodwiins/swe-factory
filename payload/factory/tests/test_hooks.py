@@ -3099,20 +3099,44 @@ def test_goo864_vitest_needs_tests_when_tests_are_mapped(job):
 
 REPOS = BIN.parent / "repos"
 DOC_SCRIPT = "scripts/docs/check_doc_snippets.py"
-# The stand-in for NOUS's check: logs its argv, fails a file that holds
-# `def f(:` when --strict is given, and prints the real script's failure lines
-# (`<path>:<line>: python: ...`) and summary.
+# The stand-in for NOUS's check: logs its argv, parses each `python` block
+# as the real script does, and prints its failure lines (`<path>:<line>:
+# python: ...`) and summary; --strict exits 1 on a failure. Review round 2,
+# item 5: it reads and numbers a doc as the real script does (read_text's
+# universal newlines; the block's opening fence line plus the error's line
+# in the block), so a gate that numbers lines differently fails these tests.
 FAKE_DOC_CHECK = r'''
-import json, os, sys, time
+import ast, json, os, re, sys, time
+from pathlib import Path
 args = sys.argv[1:]
 open(os.environ["FAKE_DLOG"], "a").write(json.dumps({"argv": sys.argv, "cwd": os.getcwd()}) + "\n")
 time.sleep(float(os.environ.get("FAKE_DOC_SLEEP", "0")))
+OPEN = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
 failed = 0
 for a in (a for a in args if a.endswith(".md")):
-    for n, line in enumerate(open(a).read().split("\n"), 1):
-        if "def f(:" in line:  # the real check's line: the block's opener + the error's line in it
-            failed += 1
-            print("%s:%d: python: invalid syntax" % (a, n))
+    lines = [ln.rstrip("\r") for ln in Path(a).read_text(encoding="utf-8", errors="replace").split("\n")]
+    i = 0
+    while i < len(lines):
+        m = OPEN.match(lines[i])
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
+            i += 1
+            continue
+        fence, opener, body, info = m.group(2), i + 1, [], m.group(3).split()
+        i += 1
+        while i < len(lines):
+            s = lines[i].strip()
+            if s.startswith(fence) and set(s) == {fence[0]} and len(s) >= len(fence):
+                break
+            lead = len(lines[i]) - len(lines[i].lstrip())
+            body.append(lines[i][min(lead, len(m.group(1))):])
+            i += 1
+        i += 1  # past the closing fence
+        if info[:1] == ["python"] and "notest" not in info:
+            try:
+                ast.parse("\n".join(body) + "\n")
+            except SyntaxError as e:
+                failed += 1
+                print("%s:%d: python: invalid syntax" % (a, opener + (e.lineno or 0)))
 if os.environ.get("FAKE_DOC_JUNK"):
     print(os.environ["FAKE_DOC_JUNK"])
 print("doc-snippets: %d file(s), %d failed" % (len(args) - 1, failed))
@@ -3333,6 +3357,20 @@ def test_goo841_old_failure_in_an_untouched_block_is_not_the_jobs(job):
         r = run_check(mode, JOB, env=env, cwd=job["wt"])
         assert r.returncode == 0, mode + r.stdout + r.stderr
         assert r.stdout.splitlines()[0].endswith(f"did not touch: {OLD_DOC}:4"), r.stdout
+
+
+def test_goo841_lines_inserted_above_an_old_block_leave_it_old(job):
+    """Review round 2, item 5: prose and a new good block above a block that
+    already fails move it down; it is still that block, so still old."""
+    env = doc_job(job)
+    commit_base(job, {OLD_DOC: OLD_BODY})
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY.replace(
+        "# Verification\n\n", "# Verification\n\nA new intro.\n\n```python\nx = 1\n```\n\n"))
+    for mode in ("--check", "--check-staged"):
+        bump_build_md(job)
+        r = run_check(mode, JOB, env=env, cwd=job["wt"])
+        assert r.returncode == 0, mode + r.stdout + r.stderr
+        assert r.stdout.splitlines()[0].endswith(f"did not touch: {OLD_DOC}:10"), r.stdout
 
 
 def test_goo841_failure_in_a_block_the_job_changed_is_red(job):
