@@ -2694,6 +2694,8 @@ def test_owner_authentication_asks_sudo_fresh_and_caches_nothing(monkeypatch, tm
     assert all("SUDO_ASKPASS" not in c[1]["env"] for c in calls)
     err = capsys.readouterr().err
     assert "factory set j kind=POLICY\n  job j: phase build, revision 3" in err
+    assert REAL_OWNER_AUTH(["factory show j\r\x1b[2Kfactory show k"])
+    assert "factory show j\\r\\x1b[2Kfactory show k\n" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("probe, prompt, why", [

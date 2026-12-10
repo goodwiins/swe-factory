@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -129,7 +130,7 @@ def is_owner(d: dict | None = None, *, head: str | None = None, spec_sha: str | 
     prompt."""
     if not owner_terminal():
         return False
-    request = ["factory " + " ".join(sys.argv[1:])]
+    request = ["factory " + shlex.join(sys.argv[1:])]
     if d:
         state = f"job {d.get('id')}: phase {d.get('phase')}, revision {d.get('rev', 0)}"
         if d.get("pushed_head"):
@@ -166,7 +167,10 @@ def _owner_authenticate(request: list[str]) -> bool:
     if probe.returncode == 0:
         return refused("sudo validates this user without a password (NOPASSWD), so it cannot "
                        "tell a person from a program")
-    print("SWE Factory owner authorization, for this command only:\n  " + "\n  ".join(request),
+    # Control characters are shown escaped: no argument or job field redraws
+    # the request the owner reads.
+    shown = ["".join(c if c.isprintable() else repr(c)[1:-1] for c in line) for line in request]
+    print("SWE Factory owner authorization, for this command only:\n  " + "\n  ".join(shown),
           file=sys.stderr)
     try:
         res = subprocess.run([OWNER_SUDO, "-k", "-p", "Password for %p: ", "-v"],
