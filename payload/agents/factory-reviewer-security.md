@@ -64,7 +64,8 @@ or the base ref. Use the moving base ref only for a conflict check.
   string (first match only), or `includes`/`startswith` on a URL; ask for a
   global regexp, or a parsed URL whose host is compared exactly. When `codeql`
   is on PATH, run it on the changed files with its database in a temp folder
-  outside the worktree. Never install it.
+  outside the worktree, for JavaScript and Python only, which need no build:
+  never let it run the branch's build. Never install it.
 - **Data exposure**: responses, logs or public documents that leak ids, emails,
   tokens or internal errors.
 - **Payments and identity**: anything that can grant access, skip a webhook

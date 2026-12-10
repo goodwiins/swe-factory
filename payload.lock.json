@@ -22,7 +22,7 @@
     {
       "src": "payload/agents/factory-reviewer-security.md",
       "dst": ".claude/agents/factory-reviewer-security.md",
-      "sha256": "32b19abf4011b31a6e9c5c485574ed1d11b6868420f63ab33fca4e2badbe677a",
+      "sha256": "8d1b21d5e9bc92936963fb74b095010e2e8eae441dc6d57cd7ae7d2b5b2bc962",
       "mode": 420
     },
     {
