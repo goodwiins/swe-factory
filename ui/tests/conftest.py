@@ -139,6 +139,11 @@ STATE_FIELDS: dict[str, Any] = {
     "waiting_since": "2026-01-03T09:00:00Z",
     "rebuild": "yes",
     "ci_refresh": {"tip": "d4e5f6a", "n": 1},
+    "abandoned_by": "owner",
+    "abandoned_for": "2026-01-02-example-pr-open",
+    "abandoned_on": "mac-b",
+    "abandoned_home": "mac-a",
+    "writers_pin": "2026-01-01",
 }
 
 

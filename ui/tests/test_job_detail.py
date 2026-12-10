@@ -14,6 +14,7 @@ from conftest import (
     DOCS_VALUE,
     ESCALATED,
     LEASE_SESSION,
+    NO_CACHE,
     PKG_ROOT,
     PR_OPEN,
     RERUN_MARKER,
@@ -156,7 +157,7 @@ def test_summary_shows_only_listed_fields(factory: Factory) -> None:
     for value in ("local-unlisted-5e1a", "shared-unlisted-9c4b", "lease-unlisted-3f7d", "row-unlisted-8a2c", "g" * 36):
         assert value.encode() not in res.body, value
     summary = res.json()["summary"]
-    assert set(summary["local"]) <= set(jobs.SUMMARY_LOCAL)
+    assert set(summary["local"]) <= set(jobs.SUMMARY_LOCAL + jobs.SUMMARY_CACHE)
     assert set(summary["cache"]) <= set(jobs.SUMMARY_CACHE)
     assert summary["local"] == {"id": ACTIVE, "worktree": "/srv/example/worktree", "port": 4100}
     assert summary["cache"]["phase"] == "review" and summary["cache"]["verify_runs"]["1"]["verdict"] == "CHANGES"
@@ -173,6 +174,40 @@ def test_summary_shows_the_job_state_the_owner_acts_on(running: Running, tmp_pat
     for k in STATE_FIELDS:
         assert f"<td>{k}</td>" in html, k
     assert "waived: owner, flaky reproduction" in html
+
+
+def test_a_job_without_a_cache_shows_its_fields_by_the_same_allowlist(
+    factory: Factory, tmp_path: Path
+) -> None:
+    """A job.json from before the cache holds the whole job at the top
+    level. Those fields show under "This Mac's fields" by the cache's
+    allowlist; SUMMARY_NEVER and unlisted fields never do."""
+    path = factory.root / "jobs" / NO_CACHE / "job.json"
+    doc = {
+        "id": NO_CACHE,
+        "port": 4103,
+        "worktree": "/srv/x",
+        "phase": "review",
+        "verify_ok": "waived: owner, flaky reproduction",
+        "writers_pin": "2026-01-01",
+        "model_build": "builder-example",
+        "lease": {"host": "mac-a", "session": LEASE_SESSION},
+        "write_token": WRITE_TOKEN,
+        "docs": {"spec": DOCS_VALUE},
+        "unlisted_top": "top-unlisted-6b0e",
+    }
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        res = running.get(f"/api/jobs/{NO_CACHE}")
+    for value in (WRITE_TOKEN, DOCS_VALUE, LEASE_SESSION, "top-unlisted-6b0e"):
+        assert value.encode() not in res.body, value
+    detail = res.json()
+    assert detail["summary"]["cache"] == {}
+    shown = {k: v for k, v in doc.items() if k not in ("write_token", "docs", "unlisted_top")}
+    assert detail["summary"]["local"] == {**shown, "lease": {"host": "mac-a"}}
+    html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
+    for k in shown:
+        assert f"<td>{k}</td>" in html, k
 
 
 HELPER = PKG_ROOT.parent / "payload" / "factory" / "bin" / "helper"
@@ -217,19 +252,71 @@ def _helper_fields() -> tuple[set[str], set[str], str]:
     return fields, local, model
 
 
+# The helper's names for a job document, or for the changes it applies to
+# one (cmd_set's `updates`, abandon_init's `ab`), in every helper module.
+JOB_DOCS = ("d", "data", "dd", "doc", "ab", "updates")
+# Keys written on those names that are no job.json field.
+NOT_JOB_FIELDS = {
+    "checkpoint_current",  # jobs.py: added to `F show`'s output after the save
+    "store_running",  # lease.py: a flag on a row of the in-memory job list
+    "findings",  # reviews.py: a cross-model review's data, also named `data`
+}
+
+
+def _helper_writes() -> dict[str, set[str]]:
+    """Each key the helper writes into a job document under a constant name,
+    with where: `d["k"] = ...` (or `data`, ...), `d.update(k=...)`,
+    `d.setdefault("k", ...)` and `dict(data, k=...)`, in every module."""
+    out: dict[str, set[str]] = {}
+
+    def doc_name(node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and node.id in JOB_DOCS
+
+    for path in sorted(HELPER.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            keys: list[str] = []
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for t in targets:
+                    for e in t.elts if isinstance(t, ast.Tuple) else [t]:
+                        if isinstance(e, ast.Subscript) and doc_name(e.value) and isinstance(e.slice, ast.Constant):
+                            keys.append(e.slice.value)
+            elif isinstance(node, ast.Call):
+                f = node.func
+                if isinstance(f, ast.Attribute) and f.attr == "update" and doc_name(f.value):
+                    keys += [k.arg for k in node.keywords if k.arg]
+                elif isinstance(f, ast.Attribute) and f.attr == "setdefault" and doc_name(f.value):
+                    keys += [a.value for a in node.args[:1] if isinstance(a, ast.Constant)]
+                elif isinstance(f, ast.Name) and f.id == "dict" and node.args and doc_name(node.args[0]):
+                    keys += [k.arg for k in node.keywords if k.arg]
+            for k in keys:
+                if isinstance(k, str):
+                    out.setdefault(k, set()).add(f"{path.name}:{node.lineno}")
+    return out
+
+
 @pytest.mark.skipif(not (HELPER / "jobs.py").exists(), reason="the helper's source is not beside ui/")
 def test_every_helper_field_is_shown_or_never_shown() -> None:
-    """A job.json field the helper defines is either on the page
+    """A job.json field the helper defines or writes is either on the page
     (SUMMARY_CACHE, SUMMARY_LOCAL, the model_ family) or in SUMMARY_NEVER:
     a new helper field is a deliberate choice here, not shown by default."""
     fields, local, model = _helper_fields()
     assert len(fields) > 50 and {"phase", "write_token", "verify_ok", "id"} <= fields
+    writes = _helper_writes()
+    # The collector still finds what it was written for, and each exception
+    # is still written somewhere.
+    assert {"abandoned_by", "abandoned_for", "abandoned_on", "abandoned_home", "writers_pin"} <= set(writes)
+    assert NOT_JOB_FIELDS <= set(writes)
+    fields |= set(writes) - NOT_JOB_FIELDS
     assert model == jobs.SUMMARY_CACHE_FAMILY.pattern
     unplaced = {
         f for f in fields - local
         if f not in jobs.SUMMARY_CACHE and f not in jobs.SUMMARY_NEVER and not jobs.SUMMARY_CACHE_FAMILY.fullmatch(f)
     }
-    assert unplaced == set(), "list each in readers/jobs.py SUMMARY_CACHE or SUMMARY_NEVER"
+    assert unplaced == set(), (
+        "list each in readers/jobs.py SUMMARY_CACHE or SUMMARY_NEVER: "
+        + "; ".join(f"{f} ({', '.join(sorted(writes.get(f, {'a helper list'})))})" for f in sorted(unplaced))
+    )
     assert local <= set(jobs.SUMMARY_LOCAL) | set(jobs.SUMMARY_NEVER)
     assert not set(jobs.SUMMARY_CACHE) & set(jobs.SUMMARY_NEVER)
 

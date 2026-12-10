@@ -20,9 +20,10 @@ from . import as_dict, as_list, is_round, loads, natural, profiles, reviews, ses
 # allowlist (GOO-828), so a field the helper adds later stays off the page
 # until it is listed here or in SUMMARY_NEVER. The source is the helper's
 # own field lists (helper/jobs.py HELPER_KEYS, OWNER_KEYS, WAIVABLE,
-# SESSION_KEYS, RESPEC_ARCHIVED, MODEL_KEY; store.py LOCAL_FIELDS) and the
-# new-job document (_init_job); test_job_detail checks every one of them is
-# in one of the lists here.
+# SESSION_KEYS, RESPEC_ARCHIVED, MODEL_KEY; store.py LOCAL_FIELDS), the
+# new-job document (_init_job) and the fields the helper writes into a job
+# document under a constant name; test_job_detail checks every one of them
+# is in one of the lists here.
 SUMMARY_LOCAL = ("id", "worktree", "folder", "port")
 SUMMARY_CACHE = (
     # The new-job document, and what the helper records as the job goes.
@@ -95,6 +96,20 @@ SUMMARY_CACHE = (
     # RESPEC_ARCHIVED, beyond the above.
     "lenses_round",
     "xmodel_skipped",
+    # Written outside those lists. helper/jobs.py abandon_init, when an init
+    # rolls back its own document: who abandoned it and, when another job
+    # won the issue, that job.
+    "abandoned_by",
+    "abandoned_for",
+    # helper/jobs.py cmd_set, when the owner abandons a job whose home Mac is
+    # off (GOO-803): abandoned_by "owner", the Mac it was abandoned on and
+    # the job's home then.
+    "abandoned_on",
+    "abandoned_home",
+    # helper/publish.py project_local, on the job's home Mac: the date of the
+    # `writers.mode on <date>` that pins the job, so a later mode change does
+    # not release it (GOO-880).
+    "writers_pin",
 )
 # The field family the helper names by a pattern, its MODEL_KEY
 # (`model_<lens>`): the same pattern.
@@ -425,7 +440,9 @@ def job_detail(root: Path, job: str, now: float | None = None) -> dict[str, Any]
         "id": job,
         "row": row,
         "summary": {
-            "local": _sanitize(local, SUMMARY_LOCAL),
+            # A job.json from before the cache holds the whole job at the
+            # top level: the same allowlist applies there.
+            "local": _sanitize(local, SUMMARY_LOCAL + SUMMARY_CACHE, SUMMARY_CACHE_FAMILY),
             "cache": _sanitize(cache, SUMMARY_CACHE, SUMMARY_CACHE_FAMILY),
             "cache_at": (doc or {}).get("cache_at"),
         },
