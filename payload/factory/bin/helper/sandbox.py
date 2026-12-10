@@ -1595,9 +1595,49 @@ def scrub_shapes(text: str) -> str:
     through procargs). Only on what the agent reads (logs, evidence
     copies), never on a report the helper parses: a test id such as
     `test_api_key.py::test_rotation_works` would read as an assignment."""
-    text = VERIFY_SECRET_SHAPES.sub("<secret>", text)
+    text = shapes_sub(text)
     text = VERIFY_SECRET_ASSIGN.sub(lambda m: m.group(1) + "<secret>", text)
     return VERIFY_SECRET_URL.sub(lambda m: m.group(1) + "<secret>" + m.group(3), text)
+
+
+def jwt_first(text: str, pos: int, limit: int) -> tuple:
+    """(the first VERIFY_SECRET_JWT match that starts at pos to limit, or
+    None; a position before which no start matches). GOO-910 (5): when a
+    start fails, every later start in the same run of [A-Za-z0-9_-] fails
+    too (its first part ends where this one's does, shorter), so the
+    search goes on after that run. re's own search tried every start of a
+    run such as `eyJa-eyJa-...`, each to the run's end: time that grew with
+    the square of the run."""
+    while True:
+        s = VERIFY_SECRET_JWT_START.search(text, pos, limit + 3)
+        if s is None:
+            return None, pos
+        m = VERIFY_SECRET_JWT.match(text, s.start())
+        if m:
+            return m, pos
+        pos = VERIFY_SECRET_JWT_RUN.match(text, s.end()).end()
+
+
+def shapes_sub(text: str) -> str:
+    """What one re.sub with VERIFY_SECRET_JWT as the third alternative of
+    VERIFY_SECRET_SHAPES gave (GOO-910 (5)): each match, leftmost first,
+    becomes `<secret>`. At one start the JWT shape comes before every
+    shape after it; the two before it start with `s`, never `e`. The JWT
+    shape is tried only up to the next other match, and never twice in
+    the same failed run, so the time is linear in the text."""
+    out, pos, dead = [], 0, 0
+    other = VERIFY_SECRET_SHAPES.search(text)
+    while True:
+        if other is not None and other.start() < pos:
+            other = VERIFY_SECRET_SHAPES.search(text, pos)
+        limit = other.start() if other is not None else len(text)
+        jwt, dead = jwt_first(text, max(pos, dead), limit)
+        m = jwt or other
+        if m is None:
+            break
+        out += [text[pos:m.start()], "<secret>"]
+        pos = m.end()
+    return "".join(out) + text[pos:]
 
 
 def scrub_agent_value(value, values: list | None = None):

@@ -244,13 +244,17 @@ VERIFY_SECRET_VALUE = re.compile(r"://[^/\s:@]*:[^/\s@]+@")   # a URL with a pas
 # risk R16), which are not in the helper's environment, so the scrub also
 # redacts by shape: known token prefixes, JWTs, private keys, a bearer
 # token, a URL's password and `<secret-like name>=<value>`.
+# GOO-910 (5): the JWT shape is VERIFY_SECRET_JWT, matched apart in linear
+# time (shapes_sub); in this list it was the third, after the two sk- shapes.
 VERIFY_SECRET_SHAPES = re.compile(
     r"\bsk-ant-[A-Za-z0-9_-]{8,}|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"
-    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
     r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
     r"|\blin_(?:api|oauth)_[A-Za-z0-9]{20,}|\bxox[abposr]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
     r"|(?<=Bearer )[A-Za-z0-9._~+/-]{16,}=*", re.S)
+VERIFY_SECRET_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+VERIFY_SECRET_JWT_START = re.compile(r"\beyJ")
+VERIFY_SECRET_JWT_RUN = re.compile(r"[A-Za-z0-9_-]*")
 VERIFY_SECRET_ASSIGN = re.compile(
     r"(?i)((?:TOKEN|SECRET|PASSW(?:OR)?D|PASS|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL)"
     r"[\w.-]{0,64}[\"']?\s*(?:=|:(?!:))\s*[\"']?)([^\s\"'&,;]{8,})")   # `::` (a test id) is no assignment
@@ -2350,7 +2354,7 @@ def agent_text(text: str, limit: int) -> str:
     if len(OWNER_NAME) >= 5:
         text = re.sub(re.escape(OWNER_NAME), "<owner>", text, flags=re.I)
     text = SESSION_TEXT.sub("<session>", text)
-    text = EMAIL.sub(lambda m: m.group(0) if EMAIL_OK.fullmatch(m.group(0)) else "<email>", text)
+    text = email_sub(lambda m: m.group(0) if EMAIL_OK.fullmatch(m.group(0)) else "<email>", text)
     text = text.strip()
     if len(text) > limit:
         cut = limit

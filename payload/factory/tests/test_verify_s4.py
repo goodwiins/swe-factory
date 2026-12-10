@@ -4785,6 +4785,87 @@ def test_scrub_time_grows_linearly_with_a_long_test_id(vjobs, tmp_path, monkeypa
     name = "SPRING_DATASOURCE_HIKARI_CONNECTION_POOL_PRIMARY_REPLICA_READONLY_PASSWORD"
     assert F.scrub_agent_value(f"{name}=fake-value-0123456789") == f"{name}=<secret>"
 
+# ------------------------------------------------------- GOO-910 (5) --
+# The JWT shape of the secret scrub and EMAIL (agent_text, scan) took time
+# that grew with the square of a long near-match: 200,000 characters of
+# `eyJa-` took 7 s in scrub_shapes, which scrub_log runs on the whole uncut
+# log, and 100,000 letters took 45 s in EMAIL. Both now find the same
+# matches in linear time.
+
+def _old_shapes() -> re.Pattern:
+    """VERIFY_SECRET_SHAPES as one pattern, the JWT shape third, as before."""
+    p = F.VERIFY_SECRET_SHAPES.pattern
+    assert p.count("|\\bgh[pousr]_") == 1
+    return re.compile(p.replace("|\\bgh[pousr]_", "|" + F.VERIFY_SECRET_JWT.pattern + "|\\bgh[pousr]_", 1), re.S)
+
+
+def _fuzz(pieces: list, n: int, seed: int) -> list:
+    import random
+    rnd = random.Random(seed)
+    return ["".join(rnd.choice(pieces) for _ in range(rnd.randint(1, 40))) for _ in range(n)]
+
+
+def test_shapes_sub_matches_what_the_one_pattern_matched():
+    old = _old_shapes()
+    pieces = ["eyJ", "a", "Q9", "-", "_", ".", " ", "x" * 8, "sk-", "sk-ant-", "proj-", "ghp_" + "b" * 30,
+              "Bearer ", "AIza" + "c" * 35, "AKIA" + "D" * 16, "xoxb-", "lin_api_" + "e" * 20, "github_pat_",
+              "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "=", "+", "/", "\n", "\u00e9", "eyJa-"]
+    texts = _fuzz(pieces, 4000, 910) + [
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl",
+        "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl+tail",
+        "sk-proj-eyJxxxxxxxx.yyyyyyyy.zzzzzzzz", "x-eyJaaaaaaaa.bbbbbbbb.cccccccc", "xeyJaaaaaaaa.bbbbbbbb.cccccccc",
+        "-AIza-eyJ" + "a" * 31 + "-AIza-eyJ" + "a" * 31 + ".bbbbbbbb.cccccccc"]
+    hits = 0
+    for t in texts:
+        want = old.sub("<secret>", t)
+        assert F.shapes_sub(t) == want, t
+        hits += want != t
+    assert hits > 1000   # the fuzz does reach the shapes
+
+
+def test_email_matches_are_what_the_pattern_found():
+    pieces = ["a", "Z", "1", "_", ".", "-", "%", "+", "@", "@", "x.com", ".co", "b.org", " ", "\u00e9", "@a.b", "--"]
+    texts = _fuzz(pieces, 4000, 5) + ["a@b.com_x@y.org", "+jane@corp.com", "a+@pytest.fixture", "..b@x.com"]
+    hits = 0
+    for t in texts:
+        want = [m.span() for m in F.EMAIL.finditer(t)]
+        assert [m.span() for m in F.email_matches(t)] == want, t
+        assert F.email_sub(lambda m: "<email>", t) == F.EMAIL.sub("<email>", t), t
+        hits += bool(want)
+    assert hits > 1000
+
+
+def _grows_linearly(fn, unit: str, n: int) -> tuple:
+    """Whether fn's time on 8n characters of `unit` repeated stays near 8
+    times its time on n: the best of three runs each, with room for a
+    loaded machine. A time that grows with the square is 64 times."""
+    def best(k: int, runs: int = 3) -> float:
+        text = (unit * (k // len(unit) + 1))[:k]
+        times = []
+        for _ in range(runs):
+            t0 = time.perf_counter()
+            fn(text)
+            times.append(time.perf_counter() - t0)
+        return min(times)
+    big = best(8 * n, 1)
+    if big < 0.25:
+        return True, big
+    small, big = best(n), min(big, best(8 * n, 2))
+    return big <= 24 * small + 0.25, (small, big)
+
+
+@pytest.mark.parametrize("unit", ["eyJa-", "eyJaaaaaaaa.bbbbbbbb-", "-eyJ" + "a" * 8 + ".",
+                                  "-AIza-eyJ" + "a" * 31, "-ghp_" + "b" * 30 + "-eyJ", "a", "a.-", "a@a", "x@"])
+def test_scrub_time_grows_linearly_with_long_near_matches(vjobs, tmp_path, monkeypatch, unit):
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    for name, fn, n in (("scrub_shapes", F.scrub_shapes, 25_000),
+                        ("scrub_log", lambda t: F.scrub_log(t, None, tmp_path / "env"), 25_000),
+                        ("agent_text", lambda t: F.agent_text(t, 300), 6_000),
+                        ("scan", lambda t: F.scan(t, "x", models=False), 6_000)):
+        ok, times = _grows_linearly(fn, unit, n)
+        assert ok, (name, unit, times)
+
+
 # ------------------------------------------------------------ GOO-874 --
 # vitest and Playwright outcomes come through the helper's report pipe, with
 # the run's nonce, as pytest's do since GOO-863; never from the out folder,
