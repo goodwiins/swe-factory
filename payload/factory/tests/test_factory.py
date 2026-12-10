@@ -2,6 +2,7 @@
 
 Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -2556,6 +2557,159 @@ def test_a_delayed_gui_terminal_is_not_the_owner(jobs, monkeypatch, tmp_path):
     assert F.STORE.docs["k"]["round"] == 1 and F.STORE.docs["k"]["lease"]["session"] == "A"
     assert call(F.cmd_verify_mode, ["gate"]) == 1 and not Path(F.VERIFY_MODE_FILE).exists()
     assert len(asked) == 7  # each step asked first, and nothing was cached
+
+
+def test_the_owner_authenticates_once_for_each_owner_step(jobs, monkeypatch, tmp_path):
+    """GOO-907: the same steps pass when the OS authenticates the person, one
+    prompt per command. The prompt names the command and the job state it
+    acts on; nothing carries over to the next command."""
+    asked = gui_terminal(monkeypatch, answer=True)
+    monkeypatch.setattr(F, "pr_head", lambda d: "a" * 40)
+    make_job(jobs, "j", phase="pr-open", pr=5, pushed_head="c" * 40)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "set", "j", "kind=POLICY", "pr_review=waived"])
+    assert call(F.cmd_set, "j", ["kind=POLICY", "pr_review=waived"]) == 0
+    doc = F.STORE.docs["j"]
+    assert (doc["kind"], doc["pr_review"]) == ("POLICY", "waived:" + "a" * 40)
+    assert asked == [["factory set j kind=POLICY pr_review=waived",
+                      "job j: phase pr-open, revision 0, pushed head " + "c" * 40,
+                      "PR head " + "a" * 40]]
+    make_job(jobs, "s", phase="blocked", kind="SENSITIVE", round=1)
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(note)]) == 0
+    assert F.STORE.docs["s"]["phase"] == "approve"
+    assert asked[-1][-1] == "file sha256 " + hashlib.sha256(b"Ship it.\n").hexdigest()
+    t = time.time()
+    make_job(jobs, "k", lease={"session": "A", "host": "mini", "since": t, "beat": t,
+                               "expires": t + F.LEASE_STALE})
+    assert call(F.cmd_set, "k", ["round=2"]) == 0 and F.STORE.docs["k"]["round"] == 2
+    assert F.STORE.docs["k"]["lease"]["session"] == "A"  # overridden, not taken
+    assert call(F.cmd_release, "k") == 0 and F.STORE.docs["k"]["lease"] is None
+    assert call(F.cmd_verify_mode, ["gate"]) == 0 and Path(F.VERIFY_MODE_FILE).exists()
+    assert len(asked) == 5
+
+
+def test_a_waiver_names_the_head_shown_before_the_prompt(jobs, monkeypatch):
+    """GOO-907: commits pushed while the owner answers the prompt are not
+    waived: the waiver names the head the prompt showed."""
+    heads = ["a" * 40]
+    monkeypatch.setattr(F, "pr_head", lambda d: heads[-1])
+    asked = []
+
+    def authenticate(request):
+        asked.append(request)
+        heads.append("b" * 40)  # a push lands during the prompt
+        return True
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "_owner_authenticate", authenticate)
+    make_job(jobs, "j", phase="pr-open", pr=5)
+    assert call(F.cmd_set, "j", ["screenshots=waived"]) == 0
+    assert F.STORE.docs["j"]["screenshots"] == "waived:" + "a" * 40
+    assert asked[0][-1] == "PR head " + "a" * 40
+
+
+def test_a_sensitive_reopen_uses_the_note_read_before_the_prompt(jobs, monkeypatch, tmp_path):
+    """GOO-907: a note changed while the owner answers the prompt changes
+    nothing: the reopen records the bytes the prompt named."""
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    asked = []
+
+    def authenticate(request):
+        asked.append(request)
+        note.write_text("Something else.\n")
+        return True
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "_owner_authenticate", authenticate)
+    make_job(jobs, "s", phase="blocked", kind="SENSITIVE", round=1)
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(note)]) == 0
+    assert (jobs / "s" / "answers-1.md").read_text() == "Ship it.\n"
+    assert asked[0][-1] == "file sha256 " + hashlib.sha256(b"Ship it.\n").hexdigest()
+
+
+def test_sessions_and_read_commands_are_never_asked(jobs, monkeypatch, capsys):
+    """GOO-907: a session is refused with no prompt, and a terminal's read
+    commands (show, who, active, claim, release of a free lease) ask
+    nothing. A terminal that does not authenticate holds no lease, as before."""
+    asked = gui_terminal(monkeypatch)
+    make_job(jobs, "j")
+    for fn, args in ((F.cmd_show, ("j",)), (F.cmd_who, ("j",)), (F.cmd_active, ([],)),
+                     (F.cmd_claim, ("j",)), (F.cmd_release, ("j",))):
+        assert call(fn, *args) == 0, fn.__name__
+    assert asked == []
+    assert call(F.cmd_set, "j", ["round=2"]) == 0 and len(asked) == 1
+    assert F.STORE.docs["j"]["round"] == 2 and F.STORE.docs["j"]["lease"] is None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    assert call(F.cmd_set, "j", ["kind=SENSITIVE"]) == 1
+    assert call(F.cmd_verify_mode, ["gate"]) == 1
+    assert len(asked) == 1
+
+
+def sudo_stub(monkeypatch, tmp_path, probe: int = 1, prompt=0) -> list:
+    """The real _owner_authenticate with sudo replaced: `probe` is the exit of
+    `sudo -n -k -v`, `prompt` the exit of the prompting call (or an exception
+    it raises). Returns the calls, (argv, kwargs)."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text("#!/bin/sh\nexit 99\n")
+    sudo.chmod(0o755)
+    monkeypatch.setattr(F, "OWNER_SUDO", str(sudo))
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    monkeypatch.setenv("SUDO_ASKPASS", "/tmp/answers-for-me")
+    calls = []
+
+    def run(args, **kw):
+        calls.append((list(args), kw))
+        if "-n" in args:
+            return subprocess.CompletedProcess(args, probe)
+        if isinstance(prompt, BaseException):
+            raise prompt
+        return subprocess.CompletedProcess(args, prompt)
+    monkeypatch.setattr(F.subprocess, "run", run)
+    return calls
+
+
+def test_owner_authentication_asks_sudo_fresh_and_caches_nothing(monkeypatch, tmp_path, capsys):
+    """GOO-907: sudo validates the person with -k: no cached credential
+    counts and none is written. The request is shown first."""
+    assert REAL_OWNER_AUTH is not None
+    calls = sudo_stub(monkeypatch, tmp_path)
+    sudo = F.OWNER_SUDO
+    assert REAL_OWNER_AUTH(["factory set j kind=POLICY", "job j: phase build, revision 3"])
+    assert [c[0] for c in calls] == [[sudo, "-n", "-k", "-v"],
+                                     [sudo, "-k", "-p", "Password for %p: ", "-v"]]
+    assert calls[1][1]["timeout"] == F.OWNER_AUTH_TIMEOUT
+    assert all("SUDO_ASKPASS" not in c[1]["env"] for c in calls)
+    err = capsys.readouterr().err
+    assert "factory set j kind=POLICY\n  job j: phase build, revision 3" in err
+
+
+@pytest.mark.parametrize("probe, prompt, why", [
+    (0, 0, "without a password (NOPASSWD)"),
+    (1, 1, "sudo did not authenticate you"),
+    (1, subprocess.TimeoutExpired(["sudo"], 60), "no answer within 60s"),
+    (1, KeyboardInterrupt(), "cancelled"),
+])
+def test_owner_authentication_fails_closed(monkeypatch, tmp_path, capsys, probe, prompt, why):
+    """GOO-907: passwordless sudo, a wrong password, no answer in time or a
+    cancelled prompt is no owner. Passwordless sudo is never prompted."""
+    assert REAL_OWNER_AUTH is not None
+    calls = sudo_stub(monkeypatch, tmp_path, probe, prompt)
+    assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+    assert why in capsys.readouterr().err
+    assert len(calls) == (1 if probe == 0 else 2)
+
+
+def test_owner_authentication_refuses_root_and_a_missing_sudo(monkeypatch, tmp_path, capsys):
+    assert REAL_OWNER_AUTH is not None
+    calls = sudo_stub(monkeypatch, tmp_path)
+    monkeypatch.setattr(F.os, "geteuid", lambda: 0)
+    assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+    assert "runs as root" in capsys.readouterr().err
+    monkeypatch.setattr(F.os, "geteuid", lambda: 501)
+    monkeypatch.setattr(F, "OWNER_SUDO", str(tmp_path / "no-sudo"))
+    assert REAL_OWNER_AUTH(["factory adopt j"]) is False
+    assert "is missing" in capsys.readouterr().err
+    assert calls == []
 
 
 def test_claude_ancestor_walks_the_process_tree(monkeypatch):
