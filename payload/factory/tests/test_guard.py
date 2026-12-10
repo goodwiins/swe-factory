@@ -971,15 +971,29 @@ OLD_CHAT_INJECT = re.compile(
     r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\()")
 
 
+def assert_linear_time(cost):
+    """cost(size) times one guard call on a text of about `size` characters.
+    4x the text must cost well under the 16x a quadratic scan would, and
+    64 KB must take under half the guard's DEADLINE. Fixed wall-clock bounds
+    (1 s, 2 s) failed on CircleCI's slower Linux box, which runs these calls
+    about 7x slower than a Mac; the bound is the guard's own budget, not a
+    guess at the machine's speed, and the ratio is what catches a quadratic
+    scan."""
+    small, large = cost(16384), cost(65536)
+    if not (large < G.DEADLINE / 2 and large < 8 * max(small, 0.02)):
+        # One re-measure, keeping each size's faster time: a busy runner can
+        # stall a single call, but a quadratic scan is slow every time.
+        small, large = min(small, cost(16384)), min(large, cost(65536))
+    assert large < G.DEADLINE / 2, large
+    assert large < 8 * max(small, 0.02), (small, large)
+
+
 @pytest.mark.parametrize("unit", ["{n} x ", "{n} agent pane x ", "{n} -X ", "{n} agent\n",
                                   "{n}; "])
 @pytest.mark.parametrize("name", CHAT_TOOLS)
 def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
     """A harmless call built from each tool name of the chat-inject rule
-    takes time linear in its length: 4x the text costs well under the 16x a
-    quadratic scan would, and 64 KB stays far inside the hook's deadline.
-    (A fixed 1 s bound failed on CircleCI's slower Linux box at 1.015 s for
-    a call this Mac answers in 0.3 s.)"""
+    takes time linear in its length."""
     piece = unit.format(n=name)
 
     def cost(size: int) -> float:
@@ -988,9 +1002,7 @@ def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
         assert G.verdict(cmd, "/repo") is None
         return time.monotonic() - start
 
-    small, large = cost(16384), cost(65536)
-    assert large < 2.0, large
-    assert large < 8 * max(small, 0.02), (small, large)
+    assert_linear_time(cost)
 
 
 @pytest.mark.parametrize("name,inject", [
@@ -1479,10 +1491,14 @@ def test_substitution_levels_are_read_in_passes(g):
     assert not blocked(f"echo {ok}")
     assert blocked("echo $(echo $(gh pr comment 2352 -b x) y) $(date)")
     assert blocked("echo $(date) `gh pr comment 2352 -b x`")
-    many = "echo " + "$(date) `y` " * 5000
-    start = time.monotonic()
-    assert not blocked(many)
-    assert time.monotonic() - start < 2.0
+    def cost(size: int) -> float:
+        unit = "$(date) `y` "
+        many = "echo " + unit * (size // len(unit))
+        start = time.monotonic()
+        assert not blocked(many)
+        return time.monotonic() - start
+
+    assert_linear_time(cost)
 
 
 # ------------------ GOO-872 findings 2, 5, 13: what the guard reads as words --
@@ -2298,10 +2314,13 @@ def test_runner_folders_allowed(g, cmd, cwd):
 @pytest.mark.parametrize("piece", ["env -C x ", "sudo -D x env -C y ", "tmux -c ",
                                    "find x -execdir ", "uv run --directory "])
 def test_runner_folders_time_is_linear(g, piece):
-    cmd = "echo " + piece * (65536 // len(piece))
-    start = time.monotonic()
-    G.verdict(cmd, "/repo")
-    assert time.monotonic() - start < 1.0
+    def cost(size: int) -> float:
+        cmd = "echo " + piece * (size // len(piece))
+        start = time.monotonic()
+        G.verdict(cmd, "/repo")
+        return time.monotonic() - start
+
+    assert_linear_time(cost)
 
 
 @pytest.mark.parametrize("cmd", [
