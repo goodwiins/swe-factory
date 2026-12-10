@@ -993,8 +993,10 @@ def speed_unit() -> None:
 # passes.
 LINEAR_RATIO = 8
 # The dearest 64 KB call of these tests (`tmux; ` repeated: 10,922 commands)
-# costs 22 speed units under Python 3.12 and 3.15 and 29 under 3.9, on an
-# arm64 Mac; the others cost 8 to 27. The limit leaves that about 3.5x.
+# costs about 23 to 24 speed units under Python 3.12 and 3.15 and 32 under
+# 3.9, on an arm64 Mac, and up to 30 under 3.12 inside a full pytest run; the
+# others cost 8 to 27. The limit leaves that about 3.1x to 4x. The limit is
+# one for all shapes, so a cheap shape can grow more than that before it fails.
 SPEED_UNITS_64K = 100
 LINEAR_ROUNDS = 5
 

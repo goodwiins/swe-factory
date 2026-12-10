@@ -1126,7 +1126,7 @@
     {
       "src": "payload/factory/tests/test_guard.py",
       "dst": ".claude/factory/tests/test_guard.py",
-      "sha256": "ea2e618b596e5087c2905f2d637f2a12a5b1350b2ee341a3584ad3a61a16f1f5",
+      "sha256": "f004d5c4800b26203d7d2144cdf06a61af34d69ee9c39040d8d88cb53fd1256d",
       "mode": 420
     },
     {
