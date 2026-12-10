@@ -3353,6 +3353,65 @@ def test_goo841_failure_in_a_block_the_job_changed_is_red(job):
     assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
 
 
+def test_goo841_base_blocks_match_whole_blocks_with_counts():
+    """Review round 2, item 1: a block is old only when its text, fence to
+    fence, is a block of the base doc; a second copy of one is not."""
+    mod = load("frt_goo841_base_blocks", RELATED)
+    was = "# A\n\n```python\ndef f(:\n```\n"
+    assert mod.base_blocks(was, was) == [(3, 5)]
+    # copied: only the first copy matches the one base block
+    assert mod.base_blocks("# A\n\n```python\ndef f(:\n```\n\n```python\ndef f(:\n```\n", was) == [(3, 5)]
+    # the same lines inside an outer fence on the base are no block of it
+    wrapped = "# A\n\n``````markdown\n```python\ndef f(:\n```\n``````\n"
+    assert mod.base_blocks("# A\n\nExample:\n```python\ndef f(:\n```\n``````\n", wrapped) == []
+    assert mod.base_blocks("# A\n\n```python\ndef f(:\n```\n", "# A\n\n```py\ndef f(:\n```\n") == []
+
+
+WRAPPED = "# V\n\n``````markdown\n```python\ndef f(:\n```\n``````\n"
+HIDDEN = "# V\n~~~text\nSome text.\n\n```python\ndef f(:\n```\n~~~\n"
+
+
+@pytest.mark.parametrize("was, now", [
+    (WRAPPED, WRAPPED.replace("``````markdown\n", "Example:\n")),  # unwrapped: the outer opener is prose now
+    (HIDDEN, HIDDEN.replace("~~~text\n", "")),  # the wrapper's opener is deleted
+], ids=["unwrap", "deleted-wrapper"])
+def test_goo841_a_fence_the_job_changed_around_an_old_block_is_red(job, was, now):
+    """Review round 2, item 1: the job rewrites or deletes a fence outside
+    the failing block, so the check now reads lines that were no block on
+    the base. The diff touches no line of that block, but the failure is
+    the job's."""
+    env = doc_job(job)
+    commit_base(job, {OLD_DOC: was})
+    (job["wt"] / OLD_DOC).write_text(now)
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and f"- doc-snippets: {OLD_DOC}:5: python: invalid syntax" in out["reason"]
+    assert report(job).splitlines()[0] == "RELATED: RED"
+    for mode in ("--check", "--check-staged"):
+        bump_build_md(job)
+        r = run_check(mode, JOB, env=env, cwd=job["wt"])
+        assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", mode + r.stdout + r.stderr
+
+
+def test_goo841_a_base_doc_git_cannot_show_is_red(job):
+    """Fail closed: when git cannot show the base doc, no failure in the
+    doc is old."""
+    env = doc_job(job)
+    commit_base(job, {OLD_DOC: OLD_BODY})
+    (job["wt"] / OLD_DOC).write_text(OLD_BODY + "\nA new sentence.\n")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0, r.stdout + r.stderr  # shown: the failure is old
+    wrap = job["root"] / "gitwrap"
+    wrap.mkdir()
+    (wrap / "git").write_text('#!/bin/sh\nfor a in "$@"; do [ "$a" = cat-file ] && exit 128; done\n'
+                              f'exec {shutil.which("git")} "$@"\n')
+    (wrap / "git").chmod(0o755)
+    env = dict(env, PATH=f"{wrap}{os.pathsep}{os.environ['PATH']}")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    assert f"{OLD_DOC}:4: python: invalid syntax" in report(job)
+
+
 def test_goo841_failure_in_a_new_doc_is_red(job):
     """Every failure in a doc the change adds is its own, committed or not
     (the untracked case: test_goo841_a_failing_doc_check_fails_the_gate)."""
