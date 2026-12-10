@@ -1585,7 +1585,10 @@ def _verify_run(token: str) -> None:
     n = len(runs) + 1
     ev = verify_store(job, key) / "evidence" / f"run-{n}"
     ev.mkdir(parents=True, exist_ok=True)
-    envdir = folder
+    # GOO-910 (1): the run's HOME, TMPDIR, upload folder and out folders are
+    # in the env's private run folder, never in the agent's folder: the agent
+    # reads its folder, and the code under test writes these.
+    envdir = verify_private_dir(folder)
     src = snap / "repro"
     wts = rec.get("worktrees") or {}
     if phase == "red":
@@ -1613,9 +1616,16 @@ def _verify_run(token: str) -> None:
             run_refuse(rec, install_refusal(why))
         rec = rec_read(job, key) or rec
     venv = Path(venvs[side]) if runner == "pytest" else None
-    results, tampered, soft_check = run_side(job, key, rec, runner, side, tree, src, use_files,
-                                             use_targets, venv, envdir, ev, VERIFY_REPEAT, check,
-                                             call_end)
+    try:
+        results, tampered, soft_check = run_side(job, key, rec, runner, side, tree, src, use_files,
+                                                 use_targets, venv, envdir, ev, VERIFY_REPEAT, check,
+                                                 call_end)
+    finally:
+        # GOO-910 (1): before the agent reads anything of this call, what
+        # the run wrote outside the evidence (which is scrubbed) is gone:
+        # the run folder's parts and the worktree's untracked files.
+        clear_run_folder(envdir)
+        clear_tree_output(tree, rec["base"] if side == "base" else rec["head"])
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),

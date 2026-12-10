@@ -54,6 +54,7 @@ VERIFY_PW_DROP = 1   # Playwright: the first repeat warms the dev server and is 
 VERIFY_NEXT_REGISTRY = ("registry.npmjs.org", "server/lib/start-server.js")   # Next's version check (4.5)
 VERIFY_TS_MISSING = ("TS2305", "TS2307", "TS2459", "TS2460", "TS2614", "TS2724")   # 4.5 type check
 VERIFY_SHOT_STATE = re.compile(r"^[a-z0-9][a-z0-9-]{0,60}$")   # the template's shot() names
+VERIFY_SHOT_NAME_MAX = 61   # characters of a name VERIFY_SHOT_STATE accepts
 VERIFY_VITEST_ENV = {   # fix round 1 of step 4: as the Playwright webServer (closed port 9)
     "NEXT_PUBLIC_SUPABASE_URL": "http://127.0.0.1:9",
     "NEXT_PUBLIC_API_BASE_URL": "http://127.0.0.1:9/api/v1",
@@ -2388,6 +2389,90 @@ def remove_overlay(files: list[str], tree: Path) -> None:
         safe_unlink(tree, f, prune=True)
 
 
+def clear_run_folder(envdir: Path) -> None:
+    """GOO-910 (1): what a run may have written in its run folder (the
+    HOME, TMPDIR and upload folders of VERIFY_ENV_WRITABLE, and an out
+    folder an interrupted invocation left), removed after each verify-run
+    call, so nothing the code under test wrote waits there for the agent.
+    A link is removed, never followed. The sandbox profiles and the pycache
+    and tsc folders stay."""
+    try:
+        names = os.listdir(str(envdir))
+    except OSError:
+        return
+    for name in names:
+        if name not in VERIFY_ENV_WRITABLE and not name.startswith("out-"):
+            continue
+        p = os.path.join(str(envdir), name)
+        try:
+            if stat.S_ISDIR(os.lstat(p).st_mode):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                os.unlink(p)
+        except OSError:
+            pass
+
+
+def _remove_in_tree(tree: Path, rel: str) -> bool:
+    """Remove tree/rel, a file, a link or a whole folder, with no link
+    followed on the way (_dir_chain) or inside it (rmtree removes a link it
+    meets, never its target)."""
+    parts = rel.split("/")
+    try:
+        fd = _dir_chain(Path(tree), parts[:-1])
+    except OSError:
+        return False
+    try:
+        if stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
+            shutil.rmtree(os.path.join(str(tree), rel), ignore_errors=True)
+        else:
+            os.unlink(parts[-1], dir_fd=fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def clear_tree_output(tree: Path, sha: str) -> list[str]:
+    """GOO-910 (1): every file and folder git does not track in a verify
+    worktree (frontend/.next/, frontend/test-results/, __pycache__/,
+    .pytest_cache/, a node_modules/ folder the run made, ...), removed
+    after each verify-run call. The code under test wrote them and nothing
+    scrubs them; the agent reads only the worktree's tracked files. A
+    node_modules/ folder beside a package.json of `sha` is the frozen
+    install's and stays, with all it holds. Only a verify worktree, and git
+    only through tree_git: a tree it refuses is left as it is (its clean
+    check already ended the env). Returns the paths removed."""
+    if not VERIFY_WT_NAME.fullmatch(Path(tree).name):
+        return []
+    g, why = tree_git(tree, sha)
+    if why:
+        return []
+    st = g(["status", "--porcelain", "--ignored=matching", "--untracked-files=all",
+            "--ignore-submodules=all", "-z"], text=True, errors="replace")
+    if st.returncode != 0:
+        return []
+    packages: dict[str, bool] = {}
+
+    def install(rel: str) -> bool:
+        parts = rel.split("/")
+        for i, part in enumerate(parts):
+            if part == "node_modules":
+                pkg = "/".join(parts[:i] + ["package.json"])
+                if pkg not in packages:
+                    packages[pkg] = g(["cat-file", "-e", f"{sha}:{pkg}"]).returncode == 0
+                if packages[pkg]:
+                    return True
+        return False
+    removed = []
+    for e in st.stdout.split("\0"):
+        rel = e[3:].rstrip("/")
+        if e[:2] in ("??", "!!") and rel and not install(rel) and _remove_in_tree(tree, rel):
+            removed.append(rel)
+    return removed
+
+
 def owner_answers(job: str) -> str:
     """Only the text under each `## The owner answered` heading of the job's
     answers files: never the factory's question or its Why (4.1)."""
@@ -3014,6 +3099,36 @@ def shot_diffs(pairs: list[tuple[str, Path, Path]],
         return {}, f"screenshot comparison failed: {type(e).__name__}"
 
 
+def shot_names(stems: list[str]) -> dict[str, str]:
+    """GOO-910 (2): the name each screenshot keeps in the evidence, the
+    agent's folder, the job's verify/screenshots/ and the review, for each
+    name of `stems` (in order). A run writes its out folder, so the code
+    under test can name a picture there too. A name the scrub leaves as it
+    is (scrub_agent_value) stays. A name it changes (a session secret, a
+    secret shape) becomes the scrub's form with each `<secret>` written
+    `secret`, numbered `-2`, `-3`, ... when that name is taken: no file
+    name carries a secret. The same names give the same result, so a
+    state's base and head pictures still pair."""
+    values = verify_secret_values()
+    shown = {s: scrub_agent_value(s, values) for s in stems}
+    out = {s: s for s in stems if shown[s] == s}
+    used = set(out.values())
+    for s in stems:
+        if s in out:
+            continue
+        base = shown[s].replace("<secret>", "secret")
+        if not VERIFY_SHOT_STATE.fullmatch(base):
+            base = "secret"
+        name, n = base, 2
+        while name in used:
+            tail = f"-{n}"
+            name = base[:VERIFY_SHOT_NAME_MAX - len(tail)] + tail
+            n += 1
+        out[s] = name
+        used.add(name)
+    return out
+
+
 def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, envdir: Path,
                 targets: list[str], ev: Path, label: str, typecheck: dict | None,
                 deadline: float | None, repeat: int) -> list[dict]:
@@ -3130,13 +3245,19 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             # Fix round 2 of step 4: at most VERIFY_SHOTS_MAX pictures of at
             # most VERIFY_SHOT_MAX bytes each, and only real PNG files reach
             # the unsandboxed Pillow.
-            for p in sorted(sdir.glob("*.png"))[:VERIFY_SHOTS_MAX]:
+            pngs = sorted(sdir.glob("*.png"))[:VERIFY_SHOTS_MAX]
+            # GOO-910 (2): the run writes this folder, so the code under
+            # test can name a picture too; each keeps the name shot_names
+            # gives it, never one the scrub would change.
+            names = shot_names([p.stem for p in pngs if VERIFY_SHOT_STATE.fullmatch(p.stem)])
+            for p in pngs:
                 data = (out_file(p, out_real, VERIFY_SHOT_MAX, scrub=False)
-                        if VERIFY_SHOT_STATE.fullmatch(p.stem) else None)
+                        if p.stem in names else None)
                 if data is not None and data.startswith(PNG_MAGIC):
                     dest.mkdir(parents=True, exist_ok=True)
-                    (dest / p.name).write_bytes(data)
-                    shots[p.stem] = file_sha(dest / p.name)
+                    name = names[p.stem]
+                    (dest / f"{name}.png").write_bytes(data)
+                    shots[name] = file_sha(dest / f"{name}.png")
         if results:
             results[-1].update(shots=shots, shots_dir=f"{label}.shots" if shots else None,
                                shots_clean=clean)
