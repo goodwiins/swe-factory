@@ -5421,7 +5421,8 @@ def test_help_after_the_first_word_prints_usage_and_changes_nothing(jobs, tmp_pa
 
 @pytest.mark.parametrize("tail", [[], ["1"]])
 @pytest.mark.parametrize("word", ["-x", "--json"])
-@pytest.mark.parametrize("c", sorted(F.JOB_COMMANDS) + ["pr-comment"])
+# getattr: ro_driver.py imports this module against factory.pre-ro, which has no JOB_COMMANDS.
+@pytest.mark.parametrize("c", sorted(getattr(F, "JOB_COMMANDS", ())) + ["pr-comment"])
 def test_an_option_is_never_a_job_id(jobs, monkeypatch, capsys, c, word, tail):
     """GOO-840: an option in the job id's place was a job id: `F show -x`
     looked up a job "-x" in Linear, `F files -x` exited 0."""
