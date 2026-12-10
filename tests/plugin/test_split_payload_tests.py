@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SPLIT = ROOT / ".circleci" / "split-payload-tests.py"
+PAYLOAD_TESTS = ROOT / "payload" / "factory" / "tests"
 
 # Stands in for `circleci tests split`: deals the listed files round-robin
 # over --total shares and prints share --index, with a note on stderr.
@@ -38,6 +40,31 @@ if mode == "dup" and names[0] not in share:
     share.insert(0, names[0])
 print("\\n".join(share))
 """
+
+# Records every file pytest's own collection starts, without importing a
+# test module: python_files matches become empty File nodes.
+RECORDER = """
+import json, os, pytest
+
+class Listed(pytest.File):
+    def collect(self):
+        return []
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pycollect_makemodule(module_path, parent):
+    return Listed.from_parent(parent, path=module_path)
+
+SEEN = set()
+
+def pytest_collectstart(collector):
+    if isinstance(collector, pytest.File):
+        SEEN.add(os.path.relpath(collector.path))
+
+def pytest_sessionfinish(session):
+    with open(os.environ["RECORDED"], "w") as out:
+        json.dump(sorted(SEEN), out)
+"""
+
 
 @pytest.fixture
 def tests_dir(tmp_path):
@@ -106,6 +133,7 @@ def test_one_container_runs_every_selected_file(tests_dir, fake_circleci):
 @pytest.mark.parametrize(("mode", "problem"), [
     ("drop", "in no share: test_b.py"),
     ("dup", "in more than one share: c_test.py"),
+    ("dotslash", "not listed: ./c_test.py, ./test_a.py, ./test_b.py"),
 ])
 def test_a_split_that_is_not_a_partition_fails(tests_dir, fake_circleci, mode, problem):
     result = split(tests_dir, fake_circleci, 0, 2, mode=mode)
@@ -175,6 +203,15 @@ def test_a_failed_split_fails(tests_dir, fake_circleci):
     assert result.stdout == ""
 
 
+def test_a_missing_circleci_fails(tests_dir, fake_circleci, tmp_path):
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    result = split(tests_dir, fake_circleci, 0, 2, path=str(empty))
+    assert result.returncode == 1
+    assert "circleci" in result.stderr
+    assert result.stdout == ""
+
+
 def test_containers_that_split_alike_pass_the_check(tests_dir, fake_circleci, tmp_path):
     records = tmp_path / "records"
     for index in range(2):
@@ -225,3 +262,26 @@ def test_no_records_fail_the_check(fake_circleci, tmp_path):
     result = verify(tmp_path, fake_circleci)
     assert result.returncode == 1
     assert "No split records" in result.stderr
+
+
+def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path):
+    """The files the split lists are the files pytest's own collection
+    finds in payload/factory/tests, with the --ignore list from config.yml."""
+    config = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
+    ignore = re.findall(r"--ignore=(test_\w+\.py)", config)
+    assert len(ignore) == 7
+    listed = split(PAYLOAD_TESTS, fake_circleci, 0, 1, ignore=ignore)
+    assert listed.returncode == 0, listed.stderr
+
+    (tmp_path / "split_recorder.py").write_text(RECORDER, encoding="utf-8")
+    recorded = tmp_path / "recorded.json"
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "RECORDED": str(recorded), "HOME": str(home),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "split_recorder", "-p", "no:cacheprovider",
+         f"--basetemp={tmp_path / 'basetemp'}", *(f"--ignore={name}" for name in ignore)],
+        cwd=PAYLOAD_TESTS, env=env, capture_output=True, text=True)
+    assert collected.returncode in (0, 5), collected.stdout + collected.stderr
+    assert json.loads(recorded.read_text()) == listed.stdout.split()
