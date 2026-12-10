@@ -243,9 +243,12 @@ The helper runs on the Command Line Tools' Python, `/usr/bin/python3 -IS`
 `PYTHONPATH` and no site-packages, so no `sitecustomize` or `.pth` file runs in
 it. Installed, it checks its own files (`bin/factory`, `bin/helper/*.py`)
 against the sha256 `factory-sync` recorded for each in
-`~/.claude/factory/.plugin-sync.json`; on a mismatch its state-changing
-commands exit 1 until the owner runs `factory-sync --force <path>` in a
-terminal (GOO-911, stage 1; see `policy.md` for what it does not stop).
+`~/.claude/factory/.plugin-sync.json`; on a mismatch every command but the
+`--read-only` ones, `doctor` and help exits 1 (the read-only ones such as
+`list`, `show` and `parallel` too: they run the parts) until the owner runs
+`factory-sync --force <path>` in a terminal. A mismatch while a sync holds
+its lock waits for it, then exit 5 if it still writes (GOO-911, stage 1; see
+`policy.md` for what it does not stop).
 The plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 `/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
 (check the install). A Mac that ran the hand install moves over with

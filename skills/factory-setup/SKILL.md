@@ -39,10 +39,11 @@ For each conflict, tell the user the path and the reason:
   It backs up the replaced file under `~/.claude/factory/.plugin-sync-bak/`.
   `--force` refuses without a terminal; never try to get around that.
   A changed helper file (`~/.claude/factory/bin/factory` or
-  `bin/helper/*.py`) also makes the helper refuse its state-changing
-  commands (exit 1, `factory: refused: the helper's own files are not what
-  factory-sync installed: ...`) until the owner runs that `--force`; its
-  `--read-only` commands and `doctor` still run (GOO-911).
+  `bin/helper/*.py`) also makes the helper refuse every command but its
+  `--read-only` ones, `doctor` and help, reads such as `list` included
+  (exit 1, `factory: refused: the helper's own files are not what
+  factory-sync installed: ...`), until the owner runs that `--force`
+  (GOO-911).
 - **error** (cannot write: permissions, a folder in the file's place): tell
   the owner the path and the reason; the other files installed anyway.
 - **orphan**: a file the plugin no longer ships that was changed by hand.

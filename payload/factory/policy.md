@@ -216,14 +216,33 @@ What `F answers` does not reject:
   and an installed helper checks its own files (`bin/factory` and
   `bin/helper/*.py`) against the sha256 `factory-sync` recorded when it
   wrote them (`~/.claude/factory/.plugin-sync.json`). On a mismatch, or with
-  no record, its state-changing commands exit 1 and name the files and the
-  fix (`factory-sync --force <path>` from the owner's terminal);
-  `--read-only` commands, `doctor` and help still run. Stage 1 does not
-  stop code that runs as the owner's user from editing the helper itself
-  (`bin/factory` together with the check, or the record), from running a
-  copy of the helper from another folder, from reading the Linear key file,
-  or from writing to Linear or GitHub directly. Stage 2 of GOO-911 (a
-  root-owned signer and verifier) is the follow-up.
+  no record, every command but the `--read-only` ones, `doctor` and help
+  exits 1 and names the files and the fix (`factory-sync --force <path>`
+  from the owner's terminal). That includes the commands that only read
+  (`constants`, `list`, `show`, `parallel`, `chat-pending`): they run the
+  parts too. `--read-only` commands, `doctor` and help still run. While
+  `factory-sync` holds its lock (`.plugin-sync.lock`: it writes the files
+  first and the record last), a mismatch waits a few seconds and is checked
+  again; a sync still writing then is exit 5, run again later. A sync cut
+  off part way (a SessionStart timeout, a kill) after it wrote some of the
+  helper's files leaves them unrecorded, and then every such command
+  refuses until the next sync records them; while a job holds its lease the
+  sync waits (up to the lease's 2 h), so the fix is `factory-sync --force`
+  from the owner's terminal, which records them even where it says "not a
+  conflict, nothing to force". The helper loads `lib/gate_integrity.py`
+  (the gate record writers) only once its bytes match the record too, and
+  runs those bytes, never a `.pyc`. Stage 1 does not stop code that runs as
+  the owner's user from editing the helper itself (`bin/factory` together
+  with the check, or the record), from running a copy of the helper from
+  another folder, from reading the Linear key file, or from writing to
+  Linear or GitHub directly. Nor does it check every load of the helper's
+  code: only a run of `bin/factory` as a script checks. `factory-bisect`
+  (`load_helper`, a `SourceFileLoader`) and `factory-owner-chat`
+  (`runpy.run_path`) run the installed helper and its parts unchecked, and
+  under `-IS` that `SourceFileLoader` loads a planted
+  `bin/__pycache__/factory.cpython-39.pyc` whose header matches the source
+  in its place. Stage 2 of GOO-911 (a root-owned signer and verifier) is
+  the follow-up for all of these.
 - The desktop app's session server (the owner's decision of 2026-11-30): a
   session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
   session, matched by path only, because the server is ad hoc signed. A
