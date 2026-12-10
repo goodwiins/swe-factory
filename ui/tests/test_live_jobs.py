@@ -227,6 +227,20 @@ def test_a_failed_list_falls_back_to_the_cache(factory: Factory, spec: dict) -> 
         assert rows[NO_CACHE]["group"] == "no-cache"
 
 
+def test_a_failed_list_never_shows_its_stderr(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: the Jobs view says the list failed and where to read the
+    helper's stderr, never the stderr itself; the JSON carries no path."""
+    stderr = 'Traceback\n  File "/srv/example/bin/factory"\nKeyError: list-stderr-value-2b8f\n'
+    factory.set_control("list", raw="", stderr=stderr, exit=6)
+    for running in start(factory):
+        res = running.get("/api/jobs")
+    assert b"/srv/example" not in res.body
+    text = render("jobs", res.json(), tmp_path)["text"]
+    assert "F --read-only list --json: helper bug (exit 6)" in text
+    assert "It is not shown here" in text
+    assert "list-stderr-value-2b8f" not in text
+
+
 def test_a_list_timeout_falls_back_to_the_cache(factory: Factory) -> None:
     factory.set_control("list", out=LIST_JSON, sleep=3)
     r = runner.Runner(factory.root)

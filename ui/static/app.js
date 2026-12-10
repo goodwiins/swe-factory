@@ -122,18 +122,28 @@
     return Boolean(cmd) && cmd.status === "loading";
   }
 
+  // The helper's stderr can hold a traceback, paths and values: the page
+  // never shows it, only says where to read it.
+  function stderrNote(cmd) {
+    return cmd.stderr
+      ? h("p", { class: "note" }, "The helper wrote more on stderr. It is not shown here: run the same command in a terminal to read it.")
+      : null;
+  }
+
   function commandStatus(cmd) {
     if (cmd.status === "answer") return null;
     if (isLoading(cmd)) {
       return h("p", { class: "note loading" }, "Reading… this page fills in when the answer arrives.");
     }
-    return h(
-      "p",
-      { class: "error" },
-      cmd.status === "helper bug" ? "helper bug (exit 6)" : cmd.status,
-      cmd.error ? ": " + cmd.error : "",
-      cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
-    );
+    return [
+      h(
+        "p",
+        { class: "error" },
+        cmd.status === "helper bug" ? "helper bug (exit 6)" : cmd.status,
+        cmd.error ? ": " + cmd.error : "",
+      ),
+      stderrNote(cmd),
+    ];
   }
 
   function refreshButton(actions) {
@@ -392,8 +402,8 @@
         "p",
         { class: "error" },
         "F --read-only list --json: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
-        cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
       ),
+      stderrNote(cmd),
     ];
   }
 
