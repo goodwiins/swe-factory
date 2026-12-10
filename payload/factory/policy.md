@@ -224,10 +224,13 @@ What `F answers` does not reject:
   `factory-sync` holds its lock (`.plugin-sync.lock`: it writes the files
   first and the record last), a mismatch waits a few seconds and is checked
   again; a sync still writing then is exit 5, run again later, in one line
-  that names what differs and the fix. A sync that replaced `bin/factory`
-  during the wait would leave the old core running the new parts: the
-  helper then runs itself again, once, on the same interpreter and flags
-  (a second replacement is exit 5). A sync cut
+  that names what differs and the fix. A run that waited may hold an old
+  core in memory: the sync writes `bin/factory` first, often before the run
+  reads it to check, so the check sees the new core either way. The new
+  parts must never run on the old core, so a run that waited and then
+  checks clean (or finds `bin/factory` changed) runs itself again, once, on
+  the same interpreter and flags; a run that is that re-exec and waits again
+  is exit 5. A sync cut
   off part way (a SessionStart timeout, a kill) after it wrote some of the
   helper's files leaves them unrecorded, and then every such command
   refuses until the next sync records them; while a job holds its lease the

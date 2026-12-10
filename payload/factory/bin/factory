@@ -1054,8 +1054,8 @@ SYNC_RECORD_MAX = 8 << 20
 # SyncLock and apply). A mismatch while it is held waits this long for it.
 SYNC_LOCK_NAME = ".plugin-sync.lock"
 SYNC_LOCK_WAIT = 3.0
-# Set (to "1") on the one re-exec of a run whose bin/factory a sync replaced
-# while it waited (load_parts); the re-exec'd run removes it at once.
+# Set (to "1") on the one re-exec of a run that waited for a sync and then
+# checked clean (load_parts); the re-exec'd run removes it at once.
 SELF_REEXEC_ENV = "FACTORY_SELF_CHECK_AGAIN"
 # The record's key for this file, whatever name it was started by (a link
 # such as ~/bin/F to it).
@@ -1256,9 +1256,9 @@ def reexec_self(problems: list) -> None:
         sys.stderr.flush()
         os.execve(sys.executable, argv, {**os.environ, SELF_REEXEC_ENV: "1"})
     except Exception as e:
-        sync_busy(problems or [(SELF_DST, "changed while this run waited")],
-                  f"it replaced bin/factory while this run waited, and the run could not start "
-                  f"again: {type(e).__name__}")
+        sync_busy(problems or [(SELF_DST, "the running copy may be older")],
+                  f"it wrote them while this run waited, and the run could not start again: "
+                  f"{type(e).__name__}")
 
 
 def load_parts() -> None:
@@ -1272,14 +1272,17 @@ def load_parts() -> None:
     writes the files first and its record last, under its lock: a mismatch
     while the lock is held waits for it (SYNC_LOCK_WAIT), then checks the
     files again under the lock taken shared; a sync still holding it then is
-    exit 5 (a concurrent write: run again later), never the exit 1. A sync
-    that replaced bin/factory during the wait leaves this process on the old
-    core: it runs itself again (reexec_self), once; a second time is exit 5."""
+    exit 5 (a concurrent write: run again later), never the exit 1. A run
+    that waited may run an old core: a sync writes bin/factory first, often
+    before this run reads it to check, so both reads can be the new core while
+    the old one runs. So a run that waited and then checks clean, or finds
+    bin/factory changed, runs itself again (reexec_self), once; a run that is
+    that re-exec and has to do so again exits 5."""
     sources = read_parts()
     if __name__ == "__main__":
         again = os.environ.pop(SELF_REEXEC_ENV, None) is not None
         core = read_core()
-        problems, held, moved = self_check(sources, core), False, False
+        problems, held, restart = self_check(sources, core), False, False
         if problems:
             held, fd = sync_lock(install_root() or FACTORY)
             if fd is not None:
@@ -1288,16 +1291,16 @@ def load_parts() -> None:
                     now = read_core()
                     sources = read_parts()
                     problems = self_check(sources, now)
-                    moved = now is not None and now != core
+                    restart = not problems or (now is not None and now != core)
                 finally:
                     os.close(fd)
-        if moved:
-            # The core that runs is not the one on disk: never run the parts
-            # with it (they may need names only the new core has).
+        if restart:
+            # The core that runs may not be the one on disk: never run the
+            # parts with it (they may need names only the new core has).
             if not again:
                 reexec_self(problems)
-            sync_busy(problems or [(SELF_DST, "changed again while this run waited")],
-                      "it replaced bin/factory twice while this run waited")
+            sync_busy(problems or [(SELF_DST, "the running copy may be older")],
+                      "it wrote them again while this restarted run waited")
         if problems:
             line = self_check_line(problems)
             if not changes_nothing(sys.argv[1:]):

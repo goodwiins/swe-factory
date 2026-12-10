@@ -455,62 +455,95 @@ def test_a_mismatch_while_a_sync_holds_its_lock_is_exit_5(tmp_path):
             "same `factory-sync --force` fixes it") in res.stderr, res.stderr
 
 
+# Test hooks for an "old core" (a test's copy only, never the shipped
+# helper), put before its `load_parts()` call. WAITING: touch ~/waiting as
+# the self-check starts its wait for the sync's lock (load_parts looks
+# sync_lock up when it calls it). STARTED: touch ~/started, then hold until
+# ~/go exists, so a test can change the files before the first check.
+WAITING_HOOK = ("_real_sync_lock = sync_lock\n"
+                "def sync_lock(*a, **k):\n"
+                "    open(os.path.join(os.environ['HOME'], 'waiting'), 'w').close()\n"
+                "    return _real_sync_lock(*a, **k)\n")
+STARTED_HOOK = ("open(os.path.join(os.environ['HOME'], 'started'), 'w').close()\n"
+                "while not os.path.exists(os.path.join(os.environ['HOME'], 'go')):\n"
+                "    time.sleep(0.01)\n")
+# The next release's core, and a part of it that needs a name only that
+# core has, and notes which core ran it and whether the re-exec's mark
+# reached it.
+NEW_CORE = "NEW_CORE_NAME = 'the new core'\n"
+NEW_PART = ("\nimport os as _seen_os\n"
+            "with open(_seen_os.path.join(_seen_os.environ['HOME'], 'seen'), 'w') as _seen_fh:\n"
+            "    _seen_fh.write(f\"{NEW_CORE_NAME} {_seen_os.environ.get('FACTORY_SELF_CHECK_AGAIN')}\")\n")
+
+
+def core_with(core: str, code: str) -> str:
+    """The core `core` with `code` run just before its parts load."""
+    assert core.count("\nload_parts()\n") == 1
+    return core.replace("\nload_parts()\n", "\n" + code + "load_parts()\n")
+
+
+def record(home: Path, *paths: Path) -> None:
+    """Note each file's sha256 in the sync record, as a sync does last."""
+    fac = home / ".claude" / "factory"
+    st = json.loads((fac / ".plugin-sync.json").read_text())
+    for p in paths:
+        st["files"][".claude/factory/" + p.relative_to(fac).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+    (fac / ".plugin-sync.json").write_text(json.dumps(st))
+
+
+def wait_for(path: Path, proc: subprocess.Popen) -> None:
+    """Until `path` exists (at most 60 s), while the helper still runs."""
+    deadline = time.monotonic() + 60
+    while not path.exists():
+        assert proc.poll() is None, (proc.returncode, proc.stderr.read()[-2000:])
+        assert time.monotonic() < deadline, f"no ~/{path.name} after 60 s"
+        time.sleep(0.01)
+
+
+def run_through_a_sync(helper: Path, home: Path, *, new_core: bool, early: bool = False,
+                       env_extra=None) -> tuple[int, str]:
+    """`session` while a sync holds its lock: the sync writes a new part
+    (and with `new_core`, a new bin/factory), saves its record and lets the
+    lock go. The old core runs with WAITING_HOOK. `early`: the sync writes
+    the core and the part as the helper starts, before its first check (it
+    writes bin/factory first), and the record during the wait; else the
+    part is new from the start and the core is written during the wait.
+    (exit, stderr)."""
+    part = helper.parent / "helper" / "lease.py"
+    shipped = helper.read_text()
+    helper.write_text(core_with(shipped, WAITING_HOOK + (STARTED_HOOK if early else "")))
+    record(home, helper)
+    new_part = part.read_text() + (NEW_PART if new_core else "\n# the new release's part\n")
+    if not early:
+        part.write_text(new_part)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1", **(env_extra or {})}
+    fd = hold_sync_lock(home)
+    try:
+        proc = subprocess.Popen([str(helper), "session"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, cwd=str(home), stdin=subprocess.DEVNULL)
+        if early:
+            wait_for(home / "started", proc)
+            helper.write_text(core_with(shipped, NEW_CORE))
+            part.write_text(new_part)
+            (home / "go").touch()
+        wait_for(home / "waiting", proc)
+        if new_core and not early:
+            helper.write_text(core_with(shipped, NEW_CORE))
+        record(home, helper, part)
+    finally:
+        os.close(fd)
+    out, err = proc.communicate(timeout=120)
+    return proc.returncode, err
+
+
 @needs_sys_py
 def test_a_sync_that_ends_during_the_wait_is_checked_again(tmp_path):
     """Review of #98, 1: once the sync lets its lock go (its record saved),
     the helper reads its files again under the lock, taken shared, and
     checks them again: what the sync wrote matches, and the command runs."""
     helper, home = installed_copy(tmp_path)
-    part = helper.parent / "helper" / "lease.py"
-    part.write_text(part.read_text() + "\n# the new release's part\n")
-    rec = home / ".claude" / "factory" / ".plugin-sync.json"
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
-    fd = hold_sync_lock(home)
-    try:
-        proc = subprocess.Popen([str(helper), "session"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, env=env, cwd=str(home), stdin=subprocess.DEVNULL)
-        time.sleep(1.5)
-        st = json.loads(rec.read_text())
-        st["files"][".claude/factory/bin/helper/lease.py"] = hashlib.sha256(part.read_bytes()).hexdigest()
-        rec.write_text(json.dumps(st))
-    finally:
-        os.close(fd)
-    out, err = proc.communicate(timeout=120)
-    assert (proc.returncode, err) == (0, ""), (proc.returncode, err[-2000:])
-
-
-# A part of the next release that needs a name only its core has, and
-# notes which core ran it and whether the re-exec's mark reached it.
-NEW_PART = ("\nimport os as _seen_os\n"
-            "with open(_seen_os.path.join(_seen_os.environ['HOME'], 'seen'), 'w') as _seen_fh:\n"
-            "    _seen_fh.write(f\"{NEW_CORE_NAME} {_seen_os.environ.get('FACTORY_SELF_CHECK_AGAIN')}\")\n")
-
-
-def sync_core_and_part_during_the_wait(helper: Path, home: Path, env_extra=None) -> tuple[int, str]:
-    """The re-reviewer's probe: `session` starts while a sync holds its lock
-    and has written a new part; during the wait the sync replaces bin/factory
-    too (a new core, with the name the new part needs), saves its record and
-    lets the lock go. (exit, stderr)."""
-    rec = home / ".claude" / "factory" / ".plugin-sync.json"
-    part = helper.parent / "helper" / "lease.py"
-    part.write_text(part.read_text() + NEW_PART)
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1", **(env_extra or {})}
-    fd = hold_sync_lock(home)
-    try:
-        proc = subprocess.Popen([str(helper), "session"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, env=env, cwd=str(home), stdin=subprocess.DEVNULL)
-        time.sleep(2.0)   # the helper waits for the lock by now (it waits up to SYNC_LOCK_WAIT)
-        core = helper.read_text()
-        assert core.count("\nload_parts()\n") == 1
-        helper.write_text(core.replace("\nload_parts()\n", "\nNEW_CORE_NAME = 'the new core'\nload_parts()\n"))
-        st = json.loads(rec.read_text())
-        for p, dst in ((helper, "bin/factory"), (part, "bin/helper/lease.py")):
-            st["files"][".claude/factory/" + dst] = hashlib.sha256(p.read_bytes()).hexdigest()
-        rec.write_text(json.dumps(st))
-    finally:
-        os.close(fd)
-    out, err = proc.communicate(timeout=120)
-    return proc.returncode, err
+    rc, err = run_through_a_sync(helper, home, new_core=False)
+    assert (rc, err) == (0, ""), (rc, err[-2000:])
 
 
 @needs_sys_py
@@ -521,7 +554,20 @@ def test_a_core_replaced_during_the_wait_runs_itself_again(tmp_path):
     the same interpreter: the new core runs the new part, and the re-exec's
     mark is gone from the environment the parts see."""
     helper, home = installed_copy(tmp_path)
-    rc, err = sync_core_and_part_during_the_wait(helper, home)
+    rc, err = run_through_a_sync(helper, home, new_core=True)
+    assert (rc, err) == (0, ""), (rc, err[-2000:])
+    assert (home / "seen").read_text() == "the new core None"
+
+
+@needs_sys_py
+def test_a_core_replaced_before_the_first_check_runs_itself_again(tmp_path):
+    """Review of e8fb29c, 1: a sync writes bin/factory first, so it often
+    lands while the helper starts, before its first check: both reads of
+    the core are then the new one, while the old core runs (before: the new
+    part on the old core, a NameError, exit 6). A run that waited and then
+    checks clean runs itself again all the same."""
+    helper, home = installed_copy(tmp_path)
+    rc, err = run_through_a_sync(helper, home, new_core=True, early=True)
     assert (rc, err) == (0, ""), (rc, err[-2000:])
     assert (home / "seen").read_text() == "the new core None"
 
@@ -529,16 +575,15 @@ def test_a_core_replaced_during_the_wait_runs_itself_again(tmp_path):
 @needs_sys_py
 def test_a_core_replaced_again_after_the_re_exec_is_exit_5(tmp_path):
     """Re-review of #98, 2: the re-exec happens at most once. A run that is
-    already the re-exec (its mark set) and finds the core replaced again
-    after its own wait exits 5 in one line that names the file and the fix,
-    and runs no part."""
+    already the re-exec (its mark set) and waits for a sync again exits 5
+    in one line that names the file and the fix, and runs no part."""
     helper, home = installed_copy(tmp_path)
-    rc, err = sync_core_and_part_during_the_wait(helper, home, {"FACTORY_SELF_CHECK_AGAIN": "1"})
+    rc, err = run_through_a_sync(helper, home, new_core=True, env_extra={"FACTORY_SELF_CHECK_AGAIN": "1"})
     assert rc == 5, (rc, err[-2000:])
-    assert err == ("factory: factory-sync is writing the helper's files (it replaced bin/factory twice while "
-                   "this run waited): a concurrent write, run again later. If it stays so: the helper's own "
-                   "files are not what factory-sync installed: ~/.claude/factory/bin/factory (changed again "
-                   "while this run waited). Fix: from the owner's terminal, run `/usr/bin/python3 -I "
+    assert err == ("factory: factory-sync is writing the helper's files (it wrote them again while this "
+                   "restarted run waited): a concurrent write, run again later. If it stays so: the helper's "
+                   "own files are not what factory-sync installed: ~/.claude/factory/bin/factory (the running "
+                   "copy may be older). Fix: from the owner's terminal, run `/usr/bin/python3 -I "
                    "<plugin folder>/scripts/factory-sync --force .claude/factory/bin/factory`\n"), err
     assert not (home / "seen").exists()
 
