@@ -48,6 +48,10 @@ Rules:
   leave (`/exit`) and closes the workspace (`herdr workspace close`) only
   once the agent has left. Nothing else is ever closed, and no process is
   signalled.
+- An agent with no name (a pane the owner opened by hand; herdr leaves the
+  key out, GOO-1027) does not stop `open` or `close-finished`. It is never
+  looked up, prompted or reused, and a workspace that holds one is left
+  alone.
 
 Python 3.9 standard library only.
 """
@@ -118,15 +122,24 @@ def helper(*args: str):
 
 
 def snapshot():
-    """(agents, workspaces) as herdr lists them, or None when herdr is down."""
+    """(agents, workspaces) as herdr lists them, or None when herdr is down
+    or its answer cannot be read.
+
+    GOO-1027: a pane the owner opened by hand has no `name` (herdr leaves
+    the key out). That is not a bad answer: such an agent is kept in the
+    list but is never looked up, because every lookup here is by name, and
+    this script acts only on the agents it named itself. It stays in the
+    list so that a workspace that holds one is never taken for free. Only an
+    agent that has a name must also carry a string `workspace_id`."""
     a, w = herdr("agent", "list"), herdr("workspace", "list")
     ar, wr = (a or {}).get("result"), (w or {}).get("result")
     agents = ar.get("agents") if isinstance(ar, dict) else None
     spaces = wr.get("workspaces") if isinstance(wr, dict) else None
     if not isinstance(agents, list) or not isinstance(spaces, list):
         return None
-    if not all(isinstance(x, dict) and isinstance(x.get("name"), str)
-               and isinstance(x.get("workspace_id"), str) for x in agents):
+    if not all(isinstance(x, dict) and (not isinstance(x.get("name"), str)
+                                        or isinstance(x.get("workspace_id"), str))
+               for x in agents):
         return None
     if not all(isinstance(x, dict) and isinstance(x.get("workspace_id"), str) for x in spaces):
         return None
@@ -505,7 +518,7 @@ def cmd_close_finished(dry: bool) -> None:
                 left = False
                 for _ in range(EXIT_WAIT):
                     current = snapshot()
-                    if current and not any(a["name"] == name or a["workspace_id"] == wid
+                    if current and not any(a.get("name") == name or a.get("workspace_id") == wid
                                            for a in current[0]) and any(
                             w["workspace_id"] == wid and w.get("label") == name
                             and w.get("pane_count") == 1 for w in current[1]):
