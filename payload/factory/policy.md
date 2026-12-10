@@ -195,10 +195,16 @@ What `F answers` does not reject:
   a file written in an earlier call or built at run time. Since 2026-11-30
   herdr started from a Terminal, iTerm2 or Ghostty window counts as the same
   host, so this holds for that layout too. Such a window also passes the
-  helper's terminal check, so since GOO-907 an owner-only `F` command (a
+  helper's terminal check. Since GOO-907 an owner-only `F` command (a
   waiver, an owner field, a SENSITIVE reopen, adopt, a per-Mac mode,
   overriding a lease) also asks the OS to authenticate the person: sudo asks
-  for the owner's password, every time, and runs nothing.
+  for the owner's password, every time, and runs nothing. Other `F`
+  commands ask nothing. That check stops only a session that runs the
+  shipped helper unmodified. Code that runs as the owner's user needs no
+  window to get past it: it can change what the helper runs (a
+  `sitecustomize` or `.pth` file in a user-writable site-packages of the
+  `python3` the helper starts with, or the helper's files, which that user
+  owns), or write to Linear directly with the key file (follow-up: GOO-911).
 - The desktop app's session server (the owner's decision of 2026-11-30): a
   session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
   session, matched by path only, because the server is ad hoc signed. A

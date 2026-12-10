@@ -18,6 +18,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
@@ -112,22 +113,25 @@ def owner_terminal() -> bool:
 
 
 OWNER_SUDO = "/usr/bin/sudo"
+OWNER_TTY = "/dev/tty"
 OWNER_AUTH_TIMEOUT = 60   # seconds the owner has to answer one prompt
 
 
-def is_owner(d: dict | None = None, *, head: str | None = None, spec_sha: str | None = None,
-             content_sha: str | None = None) -> bool:
+def is_owner(d: dict | None = None, *lines: str) -> bool:
     """The owner, for one owner-only step (reopening a SENSITIVE escalation,
     waivers, owner fields, adopt, the per-Mac modes, overriding a lease):
     owner_terminal() and, right now, an OS authentication of the person at
-    that terminal for this command (GOO-907). Nothing is cached or written:
-    the next command asks again. The prompt names the command (this
-    process's arguments) and the state it acts on: the job `d` as this
-    command read it (phase, revision, head), the PR head a waiver names,
-    the spec or the file a step uses. The command acts on exactly that
-    state: it read it before the prompt, and save() refuses (exit 5) when
-    Linear changed since. Sessions and other callers are refused with no
-    prompt."""
+    that terminal for this command (GOO-907). Call it only once the command
+    knows that it needs the owner: at such a terminal a refused, failed or
+    unanswered authentication exits 1, and Ctrl-C exits 130, before the
+    command changes anything. Sessions and other callers get False with no
+    prompt, and their own refusals apply. Nothing is cached or written: the
+    next command asks again. The prompt names the command (this process's
+    arguments), the job `d` as this command read it (phase, revision, head)
+    and `lines`: what else the step acts on, each read before the prompt
+    (the PR head a waiver names, the note a reopen records). The command
+    acts on exactly that state: save() refuses (exit 5) when Linear changed
+    since."""
     if not owner_terminal():
         return False
     request = ["factory " + shlex.join(sys.argv[1:])]
@@ -136,10 +140,10 @@ def is_owner(d: dict | None = None, *, head: str | None = None, spec_sha: str | 
         if d.get("pushed_head"):
             state += f", pushed head {d['pushed_head']}"
         request.append(state)
-    for label, value in (("PR head", head), ("spec sha256", spec_sha), ("file sha256", content_sha)):
-        if value:
-            request.append(f"{label} {value}")
-    return _owner_authenticate(request)
+    request += [line for line in lines if line]
+    if not _owner_authenticate(request):
+        die("this step is the owner's, and the OS did not authenticate you; nothing changed", 1)
+    return True
 
 
 def _owner_authenticate(request: list[str]) -> bool:
@@ -147,9 +151,12 @@ def _owner_authenticate(request: list[str]) -> bool:
     (GOO-907): sudo validates the user's password (or Touch ID, when the
     owner enabled it for sudo) and runs no command. `-k` ignores any cached
     sudo credential and caches none, so no earlier sudo counts and nothing
-    is left for another process. Refused, with the reason on stderr: no
-    sudo, a root caller, sudo that validates with no person (NOPASSWD), no
-    answer within OWNER_AUTH_TIMEOUT, or a failed authentication."""
+    is left for another process. The request goes to the terminal, where
+    sudo asks, and its first line into sudo's prompt. Refused, with the
+    reason on stderr: no sudo, a root caller, sudo that validates with no
+    person (NOPASSWD), no answer within OWNER_AUTH_TIMEOUT, or a failed
+    authentication. Ctrl-C exits 130. The terminal's settings (echo) are
+    restored however sudo ends."""
     def refused(why: str) -> bool:
         print(f"factory: owner authentication refused: {why}", file=sys.stderr)
         return False
@@ -168,22 +175,64 @@ def _owner_authenticate(request: list[str]) -> bool:
         return refused("sudo validates this user without a password (NOPASSWD), so it cannot "
                        "tell a person from a program")
     # Control characters are shown escaped: no argument or job field redraws
-    # the request the owner reads.
+    # the request the owner reads. sudo expands % escapes in its prompt.
     shown = ["".join(c if c.isprintable() else repr(c)[1:-1] for c in line) for line in request]
-    print("SWE Factory owner authorization, for this command only:\n  " + "\n  ".join(shown),
-          file=sys.stderr)
+    head = shown[0] if len(shown[0]) <= 120 else shown[0][:117] + "..."
+    prompt = f"Owner authorization for `{head.replace('%', '%%')}`; password for %p: "
+    text = "SWE Factory owner authorization, for this command only:\n  " + "\n  ".join(shown) + "\n"
     try:
-        res = subprocess.run([OWNER_SUDO, "-k", "-p", "Password for %p: ", "-v"],
-                             stdout=subprocess.DEVNULL, env=env, timeout=OWNER_AUTH_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return refused(f"no answer within {OWNER_AUTH_TIMEOUT}s")
-    except KeyboardInterrupt:
-        return refused("cancelled")
+        tty = os.open(OWNER_TTY, os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        tty = None
+    saved = None
+    try:
+        if tty is not None:
+            try:
+                saved = termios.tcgetattr(tty)
+            except termios.error:
+                pass
+            os.write(tty, text.encode())
+        else:
+            print(text, end="", file=sys.stderr)
+        proc = subprocess.Popen([OWNER_SUDO, "-k", "-p", prompt, "-v"], stdout=subprocess.DEVNULL,
+                                env=env)
+        try:
+            code = proc.wait(timeout=OWNER_AUTH_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _owner_stop(proc)
+            return refused(f"no answer within {OWNER_AUTH_TIMEOUT}s")
+        except KeyboardInterrupt:
+            _owner_stop(proc)
+            die("owner authentication cancelled; nothing changed", 130)
     except OSError as e:
         return refused(f"sudo did not run ({e})")
-    if res.returncode != 0:
+    finally:
+        if saved is not None:
+            try:
+                termios.tcsetattr(tty, termios.TCSANOW, saved)
+            except termios.error:
+                pass
+        if tty is not None:
+            os.close(tty)
+    if code != 0:
         return refused("sudo did not authenticate you")
     return True
+
+
+def _owner_stop(proc) -> None:
+    """End the prompting sudo: SIGINT, then SIGTERM, a second each, then
+    SIGKILL."""
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            proc.send_signal(sig)
+            proc.wait(timeout=1)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            return
+    proc.kill()
+    proc.wait()
 
 
 def last_activity(d: dict) -> float:
@@ -639,6 +688,18 @@ def store_release(d: dict, *, force: bool = False, best_effort: bool = True) -> 
     _STORE_PENDING.pop(job, None)
 
 
+def store_lease_held(d: dict) -> bool:
+    """The lease store holds a live lease on the job that is not this
+    caller's and not a hand-off from this Mac: store_release keeps it unless
+    forced. Exit 5 when the store cannot be read."""
+    try:
+        with repo_ctx(job_repo(d)):
+            cur = store_read()[1]["leases"].get(d["id"])
+    except LeaseStoreError as e:
+        die(f"lease store unreachable ({e}); run again later", 5)
+    return _store_live(cur, now()) and not _store_mine(cur) and not _store_handed_here(cur, d["id"])
+
+
 def store_release_pending() -> None:
     """run(), as the process ends: drop from the store each lease this
     process took whose Linear save never landed (exit 3, 4 or 5 after the
@@ -1038,16 +1099,21 @@ def let_go(d: dict) -> None:
 def cmd_release(job: str) -> None:
     """F release <job>: clear the job's lease. The owner (a terminal, after
     is_owner) may force-clear any lease, including a live remote one. A
-    session, or a terminal that did not authenticate, may release
-    only a lease it holds or one that has lapsed; exit 3 when another live
+    session may release only a lease it holds or one that has lapsed, and a
+    terminal releases those with no prompt; exit 3 when another live
     session holds the lease here, or when the lease belongs to a session on
     the job's home Mac (release it there). With the lease store on, the store
     entry is dropped before the Linear write (GOO-883)."""
     d = load(job)
     st, holder = lease_state(d), (d.get("lease") or {}).get("session")
-    # GOO-907: a terminal releases as the owner only after authenticating
-    # (also a lease only the lease store holds: Linear shows none).
-    owner = not session_id() and is_owner(d)
+    owner = False
+    if not session_id():
+        # GOO-907: a terminal is asked for the owner only when the release
+        # clears a lease that is not free: a live one, one held on the job's
+        # home Mac, or one only the lease store holds (Linear shows none).
+        held = st == "other" or (st == "remote" and holder) or (
+            lease_store_on() and store_lease_held(d))
+        owner = bool(held) and is_owner(d)
     if st == "other" and not owner:
         die("the lease belongs to another live session", 3)
     if st == "remote" and holder and holder != session_id() and not owner:

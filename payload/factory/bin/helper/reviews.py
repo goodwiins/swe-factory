@@ -260,7 +260,7 @@ def cmd_authorize_rework(job: str, rounds: str) -> None:
         if int(rounds) <= len(grant["uses"]):
             die("the requested total leaves no unused repair rounds", 1)
     # GOO-907: the owner authenticates for this spec, once the grant can go on.
-    if not is_owner(d, spec_sha=sha):
+    if not is_owner(d, f"spec sha256 {sha}"):
         die(refusal, 1)
     if grant:
         grant.setdefault("renewals", []).append(

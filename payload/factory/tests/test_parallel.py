@@ -592,6 +592,7 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
         with monkeypatch.context() as m:
             if owner:
                 m.setattr(M, "is_owner", lambda *a, **k: True)
+                m.setattr(M, "owner_terminal", lambda: True, raising=False)   # GOO-907
             m.setattr(time, "time", lambda: T0)
             m.setattr(os, "urandom", urandom)
             m.setattr(sys, "argv", ["factory", *argv])

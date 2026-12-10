@@ -1190,10 +1190,16 @@ def decided_title(d: dict, title: str) -> str:
 
 def cmd_pr_create(job: str, argv: list[str]) -> None:
     if argv == ["--confirm-absent"]:
-        if not is_owner() or session_id():
-            die("only the owner at their own terminal can clear an unresolved draft", 1)
+        refusal = "only the owner at their own terminal can clear an unresolved draft"
+        if session_id() or not owner_terminal():
+            die(refusal, 1)
+        # GOO-907: the prompt names the job as read here; the clearing saves
+        # that state, so a write since then exits 5.
+        d = load(job)
+        if not is_owner(d):
+            die(refusal, 1)
         with job_writer_lock(job):
-            confirm_draft_absent(load(job))
+            confirm_draft_absent(d)
         return
     title = flag(argv, "--title")
     if not title:
@@ -1401,12 +1407,16 @@ def cmd_pr_comment(target: str, path: str) -> None:
     except (OSError, UnicodeError):
         refuse("COMMENT", ["comment must be readable UTF-8"])
     bad = scan(text, "comment") + secrets(text, "comment")
-    if any(owner_prefixed(line) for line in text.splitlines()) and not is_owner(
-            d, content_sha=hashlib.sha256(text.encode()).hexdigest()):
+    owner_lines = any(owner_prefixed(line) for line in text.splitlines())
+    if owner_lines and not owner_terminal():
         bad.append("only the owner writes a line that starts with `Owner:`: the loops read it "
                    "as their answer")
     if bad:
         refuse("COMMENT", bad)
+    if owner_lines:
+        # GOO-907: the owner, at their terminal, once nothing else refuses
+        # the comment; it posts the text the prompt named. Refused: exit 1.
+        is_owner(d, f"comment sha256 {hashlib.sha256(text.encode()).hexdigest()}")
     # GOO-868: a rerun (a cut call, an exit the caller could not read) posts
     # nothing twice. The body ends in a hidden marker of the job, its pushed
     # head and the text, which a run looks for on the PR first.

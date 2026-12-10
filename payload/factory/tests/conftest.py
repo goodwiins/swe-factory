@@ -114,22 +114,35 @@ def _factory_paths_off_the_live_home(request, tmp_path_factory):
 
 
 
+def owner_modules() -> list:
+    """Every loaded helper (a module with OWNER_SUDO) that a test module
+    holds in its globals, and _helper(), each once."""
+    seen, found = {}, [_helper()]
+    for t in list(sys.modules.values()):
+        f = getattr(t, "__file__", None)
+        if f and os.path.dirname(os.path.abspath(f)) == TESTS_DIR:
+            found += list(vars(t).values())
+    for m in found:
+        if isinstance(m, types.ModuleType) and hasattr(m, "OWNER_SUDO"):
+            seen.setdefault(id(m), m)
+    return list(seen.values())
+
+
 @pytest.fixture(autouse=True)
 def _no_real_owner_authentication():
     """Autouse (GOO-907): the helper's is_owner asks sudo for the owner's
-    password. No test runs sudo: every test starts with no sudo to run, so
-    the authentication refuses, and a test that needs the owner stubs it
-    (as_owner). Set directly, like the folders above; restored after."""
-    mod = _helper()
-    real = getattr(mod, "OWNER_SUDO", None)
-    if real is None:
-        yield
-        return
-    mod.OWNER_SUDO = "/nonexistent/sudo-in-tests"
+    password. No test runs sudo: in every loaded helper, every test starts
+    with no sudo to run, so the authentication refuses, and a test that
+    needs the owner stubs it (as_owner). Set directly, like the folders
+    above; restored after."""
+    saved = [(m, m.OWNER_SUDO) for m in owner_modules()]
+    for m, _ in saved:
+        m.OWNER_SUDO = "/nonexistent/sudo-in-tests"
     try:
         yield
     finally:
-        mod.OWNER_SUDO = real
+        for m, real in saved:
+            m.OWNER_SUDO = real
 
 
 @pytest.fixture(autouse=True)
