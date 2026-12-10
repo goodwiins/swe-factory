@@ -274,8 +274,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   so run it in the background and wait for its exit code. Read the printed
   stat: a scratch file, log, coverage report,
   screenshot or venv in it is a builder bug; send it back once as a rework.
-  - `COMMIT: REFUSED` with `authorized repair stopped` → escalate DEFECT
-    with that reason (step 7, reference.md). The approved spec or file scope needs the owner.
+  - `COMMIT: REFUSED` with `authorized repair stopped` or `automatic repair
+    stopped` → escalate DEFECT with that reason (step 7, reference.md). The
+    approved spec or file scope needs the owner.
   - Any other `COMMIT: REFUSED` → send the listed problems to the builder once
     as rework (it fixes the working tree, never history). A second refusal escalates.
   - In parallel mode `on` the stat is followed by a `FILES:` line and an

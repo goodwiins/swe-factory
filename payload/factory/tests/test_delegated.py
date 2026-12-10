@@ -1197,6 +1197,8 @@ SECOND = "   - Fix: refresh the list.\n"
 @pytest.mark.parametrize("case,why", [
     ("two defects", "more than one defect"),
     ("two files", "more than one file"),
+    ("two code findings", "code review names more than one finding"),
+    ("second file on a line", "names more than one file"),
     ("no fix", "no concrete `Fix:` line"),
     ("placeholder fix", "no concrete `Fix:` line"),
     ("unplaced", "names no path:line"),
@@ -1214,6 +1216,7 @@ SECOND = "   - Fix: refresh the list.\n"
     ("hold", "on hold"),
     ("sensitive spec", "SENSITIVE"),
     ("sensitive kind", "SENSITIVE"),
+    ("sensitive before", "escalated SENSITIVE"),
     ("provisional", "provisional decisions"),
     ("open decision", "open decisions or no explicit Files"),
     ("no files list", "open decisions or no explicit Files"),
@@ -1227,6 +1230,11 @@ def test_cap_escalates_as_before_unless_every_condition_holds(jobs, monkeypatch,
         xmodel = xmodel.replace(":646", ":900")
     if case == "two files":
         xmodel = xmodel.replace(STORE_TS, "frontend/src/store/projectStore.ts")
+    if case == "two code findings":  # two bugs 3 lines apart: two defects
+        code = (f"1. {STORE_TS}:640 a null project crashes the widget\n   Fix: guard it\n"
+                f"2. {STORE_TS}:643 the subscription leaks\n   Fix: unsubscribe on unmount\n")
+    if case == "second file on a line":
+        xmodel = xmodel.replace(":646 [P1]", ":644 and frontend/src/hooks/chat/useChatStreaming.ts:1061 [P1]")
     if case == "no fix":
         code = code.replace("   - Fix:", "   - Note:")
     if case == "placeholder fix":
@@ -1260,6 +1268,9 @@ def test_cap_escalates_as_before_unless_every_condition_holds(jobs, monkeypatch,
                                                "## Out of scope")
     if case == "sensitive kind":
         kw["kind"] = "SENSITIVE"
+    if case == "sensitive before":  # a reopen dropped the kind; the archived decision stays
+        (jobs / "j").mkdir(exist_ok=True)
+        (jobs / "j" / "decision-1.md").write_text("ESCALATE\nKIND: SENSITIVE\n\n## For the human\nx\n")
     if case == "provisional":
         kw["provisional"] = {"asked": ASKED}
     if case == "open decision":
@@ -1292,22 +1303,37 @@ def test_cap_escalates_as_before_unless_every_condition_holds(jobs, monkeypatch,
 
 
 def test_one_defect_reads_ranges_on_one_file():
-    def f(text):
-        return {"text": text}
-    one = F.one_defect
-    assert one([f("a/b.ts:642-648 x"), f("b.ts:646 [P1] y")])[0] == {"file": "a/b.ts", "lines": [642, 648]}
-    assert one([f("a/b.ts:10 x"), f("a/b.ts:13 y"), f("a/b.ts:16-20 z")])[0]["lines"] == [10, 20]
-    assert one([f("a/b.ts:10 x"), f("a/b.ts:14 y")])[0] is None  # 4 apart: two defects
-    assert one([f("a/b.ts:20-10 x"), f("a/b.ts:22 y")])[0]["lines"] == [10, 22]
-    assert one([f("a/b.ts:10\u201314 x"), f("a/b.ts:17 y")])[0]["lines"] == [10, 17]  # an en dash
-    assert one([f("a/b.ts:10 x"), f("c/b.ts:10 y")])[0] is None  # same name, two files
-    assert one([f("[P1] no place")])[0] is None and one([])[0] is None
+    def f(text, lens="code"):
+        return {"text": text, "lens": lens}
+
+    def one(*texts):  # one finding per lens
+        return F.one_defect([f(t, lens) for t, lens in zip(texts, ("code", "xmodel", "x3"))])[0]
+    assert one("a/b.ts:642-648 x", "b.ts:646 [P1] y") == {"file": "a/b.ts", "lines": [642, 648]}
+    assert one("a/b.ts:10 x", "a/b.ts:13 y", "a/b.ts:16-20 z")["lines"] == [10, 20]
+    assert one("a/b.ts:10 x", "a/b.ts:14 y") is None  # 4 apart: two defects
+    assert one("a/b.ts:20-10 x", "a/b.ts:22 y")["lines"] == [10, 22]
+    assert one("a/b.ts:10\u201314 x", "a/b.ts:17 y")["lines"] == [10, 17]  # an en dash
+    assert one("a/b.ts:10 x", "c/b.ts:10 y") is None  # same name, two files
+    assert one("[P1] no place") is None and F.one_defect([])[0] is None
+    # GOO-1047 review: two numbered findings of one lens are two defects,
+    # however close; a first line that names a second file is two files.
+    two = F.one_defect([f("a/b.ts:640 a null crash"), f("a/b.ts:643 a leak")])
+    assert two[0] is None and "code review names more than one finding" in two[1]
+    assert one("a/b.ts:644 and c/d.ts:1061 x", "a/b.ts:646 y") is None
+    assert one("a/b.ts:642-648, 1292-1298 and 1765-1773 x", "a/b.ts:646 y")["lines"] == [642, 648]
+    assert one("a/b.ts:640 x, also `a/b.ts:700`", "b.ts:641 y")["lines"] == [640, 641]
+    # Next.js folders: `(group)` and `[param]` are part of the path.
+    page = "frontend/app/(dashboard)/projects/[id]/page.tsx"
+    assert one(f"{page}:120 x", f"`{page}:121` y") == {"file": page, "lines": [120, 121]}
+    assert one("(see a/b.ts:3) x", "a/b.ts:4 y") == {"file": "a/b.ts", "lines": [3, 4]}
 
 
 @pytest.mark.parametrize("text,ok", [
     ("x\n   Fix: refresh each project", True),
     ("x\n   - Fix: refresh each project", True),
     ("x\n   * **Fix:** refresh each project", True),
+    ("x\n   fix: refresh each project", True),
+    ("x\n   - FIX: refresh each project", True),
     ("x\n   Fix: None", False),
     ("x\n   Fix: -", False),
     ("x\n   Fix: n/a.", False),
@@ -1345,3 +1371,170 @@ def test_the_automatic_round_commits_only_inside_the_spec_files(jobs, tmp_path, 
     (wt / STORE_TS).write_text("export const x = 2;\n")
     assert call(F.cmd_commit, "j", ["-m", "fix: again"]) == 1
     assert "the spec changed" in capsys.readouterr().out
+
+
+# The review of GOO-1047 (PR #107 at ae0dc54).
+
+@pytest.fixture
+def granted(jobs, tmp_path, monkeypatch, capsys):
+    """GOO-845's cap granted, with the job's worktree a real git repo."""
+    auto_job(jobs, monkeypatch)
+    assert cap_out(capsys, 0)["action"] == "auto-repair"
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "job_worktree", lambda d: wt)
+    monkeypatch.setattr(F, "staged_secrets", lambda *a, **kw: False)
+    return wt
+
+
+def commit(capsys, msg="fix: refresh every project"):
+    code = call(F.cmd_commit, "j", ["-m", msg])
+    return code, capsys.readouterr().out
+
+
+def test_the_commit_check_starts_at_the_grant(jobs, granted, capsys):
+    """Finding 6: a commit right after the grant, before `F set round=4`,
+    is the repair round's too."""
+    assert call(F.cmd_set, "j", ["phase=build"]) == 0
+    capsys.readouterr()
+    (granted / "README").write_text("Outside the repair scope\n")
+    code, out = commit(capsys)
+    assert code == 1 and "automatic repair stopped: outside the spec's Files list: README" in out
+    d = F.load("j")
+    assert (d["round"], d["max_rounds"], d["cap_auto_repair"]["reopens"]) == (3, 4, 0)
+    # Before the grant, or once the job's cap is not the granted one, no check.
+    assert F.auto_repair_scope_problem({**d, "max_rounds": 3}, ["README"]) is None
+    assert F.auto_repair_scope_problem({**d, "round": 5}, ["README"]) is None
+
+
+@pytest.mark.parametrize("to", ["spec", "build"])
+def test_a_reopen_ends_the_repair_rounds_commit_check_and_keeps_the_record(
+        jobs, granted, tmp_path, monkeypatch, capsys, to):
+    """Finding 1: the round's limits end when the job goes back to the owner.
+    `reopen --to spec` (a new spec, round 0 and later round 4 again) and an
+    owner `reopen --to build` after a BLOCKED round 4 (round 4 kept). The
+    record stays: a second automatic round never comes."""
+    monkeypatch.setattr(F, "ensure_worktree", lambda d: None)
+    monkeypatch.setattr(F, "sync_worktree", lambda d: None)
+    rec = F.load("j")["cap_auto_repair"]
+    # Round 4's build was BLOCKED: escalated DEFECT before any review.
+    d = F.load("j")
+    d.update(round=4, phase="escalated", kind="DEFECT", escalated_stage="build",
+             escalated_at=AFTER)
+    F.save(d)
+    assert F.auto_repair_scope_problem(F.load("j"), ["README"])  # on until the reopen
+    note = tmp_path / "answers.md"
+    note.write_text("## The factory asked\nx\n\n## The owner answered\nGo on.\n")
+    assert call(F.cmd_reopen, "j", ["--to", to, "--note", str(note)]) == 0
+    capsys.readouterr()
+    d = F.load("j")
+    assert d["cap_auto_repair"] == rec and d["max_rounds"] == 4
+    if to == "spec":
+        assert d["round"] == 0
+        with (jobs / "j" / "spec.md").open("a") as spec:
+            spec.write("\nRevised by the owner.\n")
+        d.update(phase="build", round=4)  # the new spec's rounds reach 4 again
+        F.save(d)
+    else:
+        assert (d["phase"], d["round"]) == ("build", 4)
+    assert F.auto_repair_scope_problem(F.load("j"), ["README"]) is None
+    (granted / STORE_TS).parent.mkdir(parents=True)
+    (granted / STORE_TS).write_text("export const x = 1;\n")
+    (granted / "README").write_text("Docs the owner asked for\n")
+    code, out = commit(capsys)
+    assert code == 0, out
+    assert F.auto_repair(F.load("j"), 4, 4, [], None, H, False, {})[1] == \
+        "the automatic repair round is used"
+
+
+def test_a_merge_of_the_base_answers_only_for_its_own_changes(jobs, granted, capsys):
+    """Finding 5: a merge of the base during the repair round stages the
+    base's changes; only what the merge changes beyond them is checked."""
+    wt = granted
+    assert call(F.cmd_set, "j", ["phase=build", "round=4"]) == 0
+    capsys.readouterr()
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    (wt / "other.txt").write_text("the base moved on\n")
+    sh("git", "add", "other.txt", cwd=wt)
+    sh("git", "commit", "-qm", "base change", cwd=wt)
+    sh("git", "push", "-q", "origin", "develop", cwd=wt)
+    sh("git", "checkout", "-q", "factory/j", cwd=wt)
+    (wt / STORE_TS).parent.mkdir(parents=True)
+    (wt / STORE_TS).write_text("export const x = 1;\n")
+    assert commit(capsys)[0] == 0
+    sh("git", "fetch", "-q", "origin", cwd=wt)
+    sh("git", "merge", "-q", "--no-ff", "--no-commit", "origin/develop", cwd=wt)
+    (wt / "README").write_text("an edit during the merge\n")
+    code, out = commit(capsys, "merge develop")
+    assert code == 1 and "outside the spec's Files list: README\n" in out + "\n"
+    assert "other.txt" not in out
+    sh("git", "checkout", "-q", "HEAD", "--", "README", cwd=wt)
+    code, out = commit(capsys, "merge develop")
+    assert code == 0, out
+    assert (wt / "other.txt").exists() and len(sh("git", "log", "-1", "--format=%P", cwd=wt).split()) == 2
+
+
+def test_the_files_the_entries_imply_are_in_scope(jobs, monkeypatch, capsys):
+    """Finding 5: a `package.json` entry brings the lock file (files_expand)."""
+    auto_job(jobs, monkeypatch, spec=SPEC_845.replace(
+        "- `frontend/src/store/projectStore.ts`\n", "- `frontend/src/store/projectStore.ts`\n"
+        "- `package.json` the scripts\n"))
+    assert cap_out(capsys, 0)["action"] == "auto-repair"
+    assert call(F.cmd_set, "j", ["round=4"]) == 0
+    d = F.load("j")
+    assert F.auto_repair_scope_problem(d, [STORE_TS, "package.json", "pnpm-lock.yaml"]) is None
+    assert "README" in F.auto_repair_scope_problem(d, ["pnpm-lock.yaml", "README"])
+
+
+def test_a_nextjs_route_folder_is_one_path(jobs, monkeypatch, capsys):
+    """Finding 4: `app/(dashboard)/projects/[id]/page.tsx` is read whole, in
+    this round and in the earlier ones, and a folder entry covers it."""
+    page = "frontend/app/(dashboard)/projects/[id]/page.tsx"
+    code = CODE_845.replace(f"{STORE_TS}:642-648", f"{page}:120-124")
+    xmodel = XMODEL_845.replace(f"{STORE_TS}:646", f"{page}:122")
+    spec = SPEC_845.replace("- `frontend/src/store/projectStore.ts`\n",
+                            "- `frontend/app/(dashboard)/projects/` the project page, [id]/page.tsx\n")
+    auto_job(jobs, monkeypatch, code=code, xmodel=xmodel, spec=spec, changed=(page, STORE_TS))
+    review_845(jobs, 2, "xmodel", "CHANGES", f"1. `{page}:88` [P1] the page drops the moved "
+               "documents.\n   Failure: x\n   Fix: refresh both projects.\n", XMODEL_NOTES)
+    assert cap_out(capsys, 0)["defect"] == {"file": page, "lines": [120, 124], "lenses": ["code", "xmodel"]}
+
+
+def test_the_code_lens_template_gives_each_finding_a_fix_line(jobs, monkeypatch, capsys):
+    """Finding 2: the code reviewer writes `Fix:` on its own indented line;
+    the count, F findings and the repair rule read that shape."""
+    agent = (F.BIN.parent.parent / "agents" / "factory-reviewer-code.md").read_text()
+    assert "## Findings\n1. <path:line> <the problem>\n   Fix: <the fix you want>\n" in agent
+    make_job(jobs, "t", phase="review", round=2)
+    write_review(jobs, 2, "code", [f"{STORE_TS}:640 a null project crashes\n   Fix: guard it",
+                                   f"{STORE_TS}:700 the list is stale\n   fix: refresh it"], jid="t")
+    assert F.count_findings("t", 2, ["code"]) == 2
+    found = F.round_findings("t", 2, ["code"])
+    assert [f["line"] for f in found] == [640, 700] and all(F.has_fix(f["text"]) for f in found)
+    # One finding in the template's shape gets the round.
+    auto_job(jobs, monkeypatch, code=f"1. {STORE_TS}:644 the widget keeps one project id\n"
+                                     "   Fix: collect every project id and refresh each\n")
+    assert cap_out(capsys, 0)["action"] == "auto-repair"
+
+
+def test_a_rebuild_escalation_says_why_there_is_no_automatic_round(jobs, monkeypatch, capsys):
+    """Finding 9: job.md quotes `no_auto_repair` for every escalation."""
+    auto_job(jobs, monkeypatch)
+    monkeypatch.setattr(F, "growth", lambda d, h=None: {"rebuild": True, "ratio": 3.0, "first_added": 10,
+                                                       "now_added": 30, "xmodel_only_streak": 2})
+    out = cap_out(capsys, 1)
+    assert out["action"] == "escalate" and out["no_auto_repair"] == "growth says rebuild"
+    assert "cap_auto_repair" not in F.load("j")
+
+
+def test_the_skill_and_policy_name_what_the_automatic_round_checks():
+    """Findings 7 to 9: job.md step 3 escalates either repair's refusal;
+    policy.md says what is checked, and what goes on at the next cap."""
+    root = F.BIN.parent
+    job = " ".join((root.parent / "skills" / "swe-factory" / "job.md").read_text().split())
+    assert ("`COMMIT: REFUSED` with `authorized repair stopped` or `automatic repair stopped` → "
+            "escalate DEFECT") in job
+    policy = " ".join((root / "policy.md").read_text().split())
+    assert "line 2 of decision.md, or of a decision-<k>.md that a reopen set aside" in policy
+    assert "two findings of one lens are two defects" in policy
+    assert ("At the next cap the cross-model dissent, and an active owner repair authorization's "
+            "adjudication, go on as above") in policy
