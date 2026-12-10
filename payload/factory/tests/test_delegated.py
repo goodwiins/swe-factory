@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from test_factory import (F, LINEAR_ME, as_owner, call, git_repo, jobs, make_job, answers_job,  # noqa: F401
-                          gh_comment, sh)
+                          gh_comment, gui_terminal, sh)
 
 H = "c" * 40
 B = "b" * 40
@@ -479,6 +479,22 @@ def confirmed_review(folder, monkeypatch, capsys, rnd, sha, finding, kind="DEFEC
 def cap_repair(rnd, capsys, expected=0):
     assert call(F.dispatch, ["cap", "j", str(rnd), "--repair"]) == expected
     return json.loads(capsys.readouterr().out)
+
+
+def test_a_repair_past_the_claim_gate_asks_the_owner(repair_job, monkeypatch, capsys):
+    """GOO-907: in parallel mode on, F cap --repair sends a job with no
+    current claim back to build only for the owner. From a terminal that
+    does not authenticate it asks once, exits 1 and changes nothing."""
+    grant_repair(monkeypatch, capsys)
+    confirmed_review(repair_job, monkeypatch, capsys, 4, H,
+                     "skills/factory.md:10 [P1] Discover a remote handoff")
+    assert call(F.cmd_release, "j") == 0   # the session that drove it lets go
+    capsys.readouterr()
+    F.PAR_MODE_FILE.write_text("on 2 2026-01-01\n")
+    before = dict(F.STORE.docs["j"])
+    asked = gui_terminal(monkeypatch)
+    assert call(F.dispatch, ["cap", "j", "4", "--repair"]) == 1 and len(asked) == 1
+    assert F.STORE.docs["j"] == before
 
 
 def test_one_grant_covers_successive_confirmed_defects_until_exhausted(repair_job, monkeypatch, capsys):
