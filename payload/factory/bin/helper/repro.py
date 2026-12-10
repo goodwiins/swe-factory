@@ -665,7 +665,9 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
             continue
         tid = _test_id(nodeid, row, rootdir)
         st = row.get("status")
-        line = ANSI.sub("", str(row.get("line") or ""))[:300] or None
+        # GOO-908: reporter text is scrubbed before it is cut (scrub_agent_value),
+        # because a cut could split a secret; a test id never is.
+        line = scrub_agent_value(ANSI.sub("", str(row.get("line") or "")))[:300] or None
         if st not in ("pass", "assert-fail", "wrong-fail", "skipped"):
             st, why = "wrong-fail", "did not run" if st == "not-run" else f"status {st!r}"
         else:
@@ -686,9 +688,10 @@ def classify_pytest(report: dict | None, exit_code: int | None, timed_out: bool,
         out["invalid"] = f"imports another worktree: {report['foreign_modules'][0]}"
     elif report.get("collect_errors"):
         ce = report["collect_errors"][0]
-        out["invalid"] = f"collection error: {ANSI.sub('', str(ce.get('line') or ''))[:200]}"
+        out["invalid"] = f"collection error: {scrub_agent_value(ANSI.sub('', str(ce.get('line') or '')))[:200]}"
     elif exit_code not in (0, 1):
-        skips = "; ".join(str(s.get("reason") or "")[:120] for s in report.get("collect_skipped") or [])
+        skips = "; ".join(scrub_agent_value(str(s.get("reason") or ""))[:120]
+                          for s in report.get("collect_skipped") or [])
         out["invalid"] = f"pytest exit {exit_code}" + (f": {skips}" if skips else "")
     elif exit_code == 0 and any(r["status"] == "assert-fail" for r in out["tests"].values()):
         # GOO-863 (1): the rows are written inside the test process, the
@@ -730,7 +733,7 @@ def pytest_env_blocked(report: dict) -> str | None:
                 or b.get("thread") != "main"):
             continue
         what = ANSI.sub("", f"{b.get('kind')} {b.get('host')}")
-        return re.sub(r"\s+", " ", what).strip()[:120] or None
+        return scrub_agent_value(re.sub(r"\s+", " ", what).strip())[:120] or None   # GOO-908
     return None
 
 
@@ -946,7 +949,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
         rows = [a for a in (ar if isinstance(ar, list) else []) if isinstance(a, dict)]
         if not rows and tr.get("status") == "failed":
             msg = ANSI.sub("", str(tr.get("message") or "")).strip().splitlines()[:1] or ["?"]
-            out["invalid"] = f"{f}: failed with no test rows: {msg[0][:200]}"
+            out["invalid"] = f"{f}: failed with no test rows: {scrub_agent_value(msg[0])[:200]}"   # GOO-908
             continue
         for a in rows:
             full = str(a.get("fullName") or a.get("title") or "?")
@@ -960,7 +963,10 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
             fm = a.get("failureMessages")
             msg = ANSI.sub("", str((fm if isinstance(fm, list) and fm else [""])[0] or ""))
             first = (msg.strip().splitlines() or [""])[0]
-            line = first[:300] or None
+            # GOO-908: the shown text is scrubbed before it is cut, because a
+            # cut could split a secret; the rules below read `first` itself.
+            shown = scrub_agent_value(first)
+            line = shown[:300] or None
             if st == "passed":
                 row = {"status": "pass", "why": None, "line": None}
             elif st in ("skipped", "pending", "todo", "disabled"):
@@ -977,7 +983,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
                         row = {"status": "wrong-fail", "line": line,
                                "why": f"an assertion outside the reproduction: {frame or '?'}"}
                 else:
-                    row = {"status": "wrong-fail", "why": first[:120] or "?", "line": line}
+                    row = {"status": "wrong-fail", "why": shown[:120] or "?", "line": line}
             else:
                 row = {"status": "wrong-fail", "why": f"status {st!r}", "line": line}
             if f not in targets:
@@ -1003,7 +1009,7 @@ def classify_vitest(report: dict | None, exit_code: int | None, timed_out: bool,
             # Section 4.5: a row that names no test of this invocation fails closed.
             out["invalid"] = out["invalid"] or f"blocked network outside a test: {_net_what(r)}"
             if vitest_env_row(r):   # spec 1.3 (F2): the runner's own process, not a worker
-                out.setdefault("env_blocked", re.sub(r"\s+", " ", _net_what(r))[:120])
+                out.setdefault("env_blocked", scrub_agent_value(re.sub(r"\s+", " ", _net_what(r)))[:120])
             continue
         for tid in hit:
             out["tests"][tid].update(status="wrong-fail", why=f"blocked network: {_net_what(r)}")
@@ -1046,9 +1052,10 @@ def parse_typecheck(output: str, targets: list[str], tree) -> tuple[dict, str | 
         elif raw[:1] in (" ", "\t") and diags:
             diags[-1].append(raw)
         elif raw.lstrip().startswith("error TS"):
-            soft = soft or f"type check failed: {_scrub_tree(raw.strip(), tree)[:200]}"
+            soft = soft or f"type check failed: {scrub_agent_value(_scrub_tree(raw.strip(), tree))[:200]}"
         else:
-            soft = soft or f"type check gave unparsable output: {_scrub_tree(raw.strip(), tree)[:200]}"
+            soft = soft or ("type check gave unparsable output: "
+                            f"{scrub_agent_value(_scrub_tree(raw.strip(), tree))[:200]}")
     for d in diags:
         m = TSC_DIAG.match(d[0])
         f, code, msg = "frontend/" + m.group(1).lstrip("./"), m.group(4), m.group(5)
@@ -1057,7 +1064,7 @@ def parse_typecheck(output: str, targets: list[str], tree) -> tuple[dict, str | 
         if code in VERIFY_TS_MISSING or (code == "TS2339" and "on type 'typeof import(" in msg) \
                 or (code == "TS2322" and len(d) > 1
                     and "does not exist on type 'IntrinsicAttributes" in d[1]):
-            out.setdefault(f, []).append(f"{code} {_scrub_tree(msg, tree)}"[:300])
+            out.setdefault(f, []).append(f"{code} {scrub_agent_value(_scrub_tree(msg, tree))}"[:300])
     return out, soft
 
 
@@ -1221,7 +1228,10 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
         if not isinstance(err, dict):
             err = {"message": str(err)}
         first = (ANSI.sub("", str(err.get("message") or "")).strip().splitlines() or [""])[0]
-        line = first[:300] or None
+        # GOO-908: the shown text is scrubbed before it is cut, because a cut
+        # could split a secret; the rules below read `first` itself.
+        shown = scrub_agent_value(first)
+        line = shown[:300] or None
         probs = health_problems(health.get((key, rep)), pin, side)
         if st == "passed":
             row = ({"status": "pass", "why": None, "line": None} if not probs else
@@ -1234,7 +1244,7 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
             where = err.get("location") if isinstance(err.get("location"), dict) else {}
             loc = _tree_rel(str(where.get("file") or ""), tree)
             if not (first.startswith("Error: expect(") or pw_custom_message_expect(err)):
-                row = {"status": "wrong-fail", "why": first[:120] or "?", "line": line}
+                row = {"status": "wrong-fail", "why": shown[:120] or "?", "line": line}
             elif loc not in targets:
                 row = {"status": "wrong-fail", "why": f"an assertion outside the reproduction: {loc or '?'}",
                        "line": line}
@@ -1244,7 +1254,7 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
                 row = {"status": "assert-fail", "why": None, "line": line}
             if build:
                 row.update(status="wrong-fail", why=f"compile error in the dev server log: "
-                                                    f"{build.group(0)[:150]}")
+                                                    f"{scrub_agent_value(build.group(0))[:150]}")
             elif net:
                 row.update(status="wrong-fail", why=f"blocked network: {_net_what(net[0])}")
         else:
@@ -1257,7 +1267,7 @@ def classify_playwright(report: dict | None, exit_code: int | None, timed_out: b
         if lis:
             r["invalid"] = f"blocked listener: {_net_what(lis[0])}"
         elif errs:
-            r["invalid"] = f"playwright error: {errs[0].splitlines()[0][:200]}"
+            r["invalid"] = f"playwright error: {scrub_agent_value(errs[0].splitlines()[0])[:200]}"
         elif exit_code not in (0, 1):
             r["invalid"] = f"playwright exit {exit_code}"
         elif not r["tests"]:

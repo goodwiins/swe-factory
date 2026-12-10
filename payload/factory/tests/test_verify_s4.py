@@ -29,7 +29,8 @@ from test_factory import BIN, F, call, helper_text, jobs, png, sh  # noqa: F401
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
 from test_verify_s2 import (JID, clone_add, clone_remove, env_start, last_json, live_factory_owned,
                             live_factory_state, live_factory_writes,
-                            pin_for, prep, run, rec_of, to_red_and_flip, toy_repo, vt)  # noqa: F401
+                            pin_for, prep, run, rec_of, to_red_and_flip, toy_repo, vt,
+                            write_repro)  # noqa: F401
 from test_factory import make_job
 
 LIB = BIN.parent.parent / "factory" / "lib"
@@ -4340,13 +4341,28 @@ def test_scrub_redacts_secrets_by_shape_only_in_what_the_agent_reads(tmp_path, m
 # ------------------------------------------------------------ GOO-908 --
 # A reporter's text is written by the code under test, which can read the
 # secrets of other processes. What the verifier agent, a review or the job's
-# state reads of it is scrubbed of the session's secrets and secret shapes;
-# the helper's private record keeps it raw, so the verdict is computed from
-# what the reporter said. These canaries are fake values.
+# state reads of it is scrubbed of the session's secrets and secret shapes.
+# The classifiers scrub a failure line or reason before they cut it; their
+# rules read the raw text, and test ids stay raw in the helper's private
+# record, so the verdict is the one the reporter's rows give. These canaries
+# are fake values.
 
 CANARY_EXACT = "canary-not-a-real-secret-0123456789"
 CANARY_SHAPED = "ghp_" + "CANARY0" * 5
 CANARY_LEAK = f"read {CANARY_EXACT} and {CANARY_SHAPED} @FF@"
+
+
+def canary_parts(*texts: str) -> list[str]:
+    """The first 16 characters of each canary that `texts` hold: a whole
+    canary, or the part a cut left of one."""
+    return [c[:16] for c in (CANARY_EXACT, CANARY_SHAPED) for t in texts if c[:16] in t]
+
+
+def at_cut(cut: int, head: str, canary: str) -> str:
+    """`head`, filler, and `canary` starting 30 characters before `cut`: a
+    cut there leaves a part of it that is no exact match and too short for
+    its shape."""
+    return head + "x" * (cut - 31 - len(head)) + " " + canary + " and the rest"
 
 
 def leaky_node_report(steps: list, names: bool = False):
@@ -4377,8 +4393,7 @@ def test_reporter_secrets_never_reach_what_the_verifier_reads(nt, capsys, monkey
     secret reaches the verify-run line, last-run.json, runs.jsonl, the
     agent's evidence copy, the review file, the job's verify copies or the
     job's state; the failure line is kept around the `<secret>` marks. The
-    helper's private record keeps the raw line, and the outcomes are those
-    of a run without the canaries."""
+    outcomes are those of a run without the canaries."""
     monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
     monkeypatch.setitem(globals(), "node_report", leaky_node_report(["error", "error"]))
     nt.capsys = capsys
@@ -4404,8 +4419,9 @@ def test_reporter_secrets_never_reach_what_the_verifier_reads(nt, capsys, monkey
     shown = "AssertionError: expected 0 to be 4 // Object.is equality read <secret> and <secret>"
     assert last["failure_lines"][tid].startswith(shown), last
     assert leaked(out, *files(folder)) == []
-    raw = rec_of()["runs"][-1]["results"][0]["tests"][tid]["line"]
-    assert CANARY_EXACT in raw and CANARY_SHAPED in raw
+    # Review of #85: the classifier scrubbed the line before it cut it.
+    kept = rec_of()["runs"][-1]["results"][0]["tests"][tid]["line"]
+    assert kept.startswith(shown) and canary_parts(kept) == []
     code, last, out = run(env["token"], capsys)
     assert (code, last["outcome"]) == (0, "flip"), (out, last)
     assert leaked(out, *files(folder)) == []
@@ -4500,6 +4516,10 @@ def test_agent_copy_of_run_data_scrubs_keys_and_values_and_keeps_every_row(vjobs
     assert got["failure_lines"] == {"frontend/x.test.ts::<secret>": "Error: got <secret>",
                                     "frontend/x.test.ts::<secret> [2]": "Authorization: Bearer <secret>",
                                     "frontend/x.test.ts::<secret> [3]": "AssertionError: expected 0 to be 4"}
+    # Review of #85: list items the scrub made equal are numbered too;
+    # equal items it did not change (statuses) are not.
+    assert F.scrub_agent_value([f"t {CANARY_EXACT}", f"t {CANARY_SHAPED}", "pass", "pass"]) == [
+        "t <secret>", "t <secret> [2]", "pass", "pass"]
     rec = {"runs": [{"n": 1, "phase": "red", "outcome": "not red",
                      "why": f"wrong-fail: x::t: Error: read {CANARY_EXACT}", "detail": CANARY_SHAPED}]}
     assert F.last_run_why(rec) == "run 1 (red): not red: wrong-fail: x::t: Error: read <secret> (<secret>)"
@@ -4512,6 +4532,219 @@ def test_agent_copy_of_run_data_scrubs_keys_and_values_and_keeps_every_row(vjobs
     assert json.loads(out) == {"refused": "environment: npm said <secret>"}
     assert json.loads((folder / "last-run.json").read_text())["refused"] == "environment: npm said <secret>"
 
+
+
+def test_reporter_text_is_scrubbed_before_it_is_cut(vjobs, tmp_path, monkeypatch):
+    """GOO-908, review of #85: the classifiers cut reporter text (a failure
+    line at 300 characters, a reason at 120, an invalid run's message at
+    200, a blocked call at 120, a dev server error at 150, the type check's
+    lines), and an install, a venv build and the type check cut their last
+    line at 200. Each scrubs first: a secret the cut splits is no exact
+    match and too short for its shape. The statuses come from the raw text;
+    test ids are not scrubbed."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    texts = []
+    # vitest: a failure line, a reason, a file with no rows, a blocked call.
+    tree, f = "/t", "frontend/src/__tests__/verify-a.test.ts"
+
+    def vitest(rows=(), message="", net=()):
+        rep = {"testResults": [{"name": f"{tree}/{f}", "status": "failed", "message": message,
+                                "assertionResults": list(rows)}]}
+        return F.classify_vitest(rep, 1, False, "", "", [f], tree, None, list(net))
+
+    def row(name, msg):
+        return {"fullName": name, "title": name, "status": "failed",
+                "failureMessages": [msg + f"\n    at {tree}/{f}:3:9"]}
+    r = vitest([row("a", at_cut(300, "AssertionError: expected 1 to be 2", CANARY_EXACT)),
+                row("b", at_cut(120, "Error: boom", CANARY_SHAPED))])
+    a, b = r["tests"][f"{f}::a"], r["tests"][f"{f}::b"]
+    assert (a["status"], b["status"]) == ("assert-fail", "wrong-fail"), r
+    assert a["line"].startswith("AssertionError: expected 1 to be 2xx") and "<secret>" in a["line"]
+    assert b["why"].startswith("Error: boomxx") and "<secret>" in b["why"]
+    texts.append(json.dumps(r))
+    texts.append(vitest(message=at_cut(200, "SyntaxError: x", CANARY_EXACT))["invalid"])
+    env = {"host": at_cut(120, "", CANARY_SHAPED), "port": 443, "main": True, "script": "vitest/vitest.mjs"}
+    r = vitest([row("a", "AssertionError: x")], net=[env])
+    assert r["invalid"].startswith("blocked network outside a test") and "<secret>" in r["env_blocked"]
+    texts.append(r["env_blocked"])   # `invalid` is not cut: the copies the agent reads scrub it whole
+    # pytest: a failure line, a collection error, a blocked call, a skip reason.
+    rep = {"rootdir": "backend", "tests": {"tests/test_verify_a.py::test_a": {
+               "status": "assert-fail", "why": None, "path": "backend/tests/test_verify_a.py",
+               "line": at_cut(300, "assert", CANARY_EXACT)}},
+           "collect_errors": [{"line": at_cut(200, "E", CANARY_SHAPED)}],
+           "blocked": [{"test": None, "in_repro": False, "thread": "main", "kind": "connect",
+                        "host": at_cut(112, "", CANARY_EXACT)}]}
+    r = F.classify_pytest(rep, 1, False, ["backend/tests/test_verify_a.py"])
+    assert r["tests"]["backend/tests/test_verify_a.py::test_a"]["status"] == "assert-fail"
+    assert r["invalid"].startswith("collection error: Exx") and r["env_blocked"].startswith("connect xx")
+    texts.append(json.dumps(r))
+    r = F.classify_pytest({"tests": {}, "collect_skipped": [{"reason": at_cut(120, "skip", CANARY_EXACT)}]},
+                          5, False, ["backend/tests/test_verify_a.py"])
+    assert r["invalid"].startswith("pytest exit 5: skipxx"), r
+    texts.append(r["invalid"])
+    # Playwright: a failure line, a reason, the run's error, a dev server error.
+    tg = ["frontend/e2e/verify/calc.spec.ts"]
+    pin = {"surface": "`/visual-test/verify-calc`", "surface_404": True}
+    health = {(f"calc.spec.ts > {t}", i): health_row(f"calc.spec.ts > {t}", i) for t in "ab" for i in range(3)}
+    specs = [{"file": "calc.spec.ts", "title": "a", "status": "failed",
+              "message": at_cut(300, "Error: expect(locator).toHaveText(expected) failed", CANARY_EXACT)},
+             {"file": "calc.spec.ts", "title": "b", "status": "failed",
+              "message": at_cut(120, "Error: boom", CANARY_SHAPED)}] * 3
+    rs = F.classify_playwright(pw_report(WT, specs), 1, False, "", health, [], tg, WT, pin, "base", 3)
+    assert [sorted((t, x["status"]) for t, x in r["tests"].items()) for r in rs] == [
+        [(f"{tg[0]}::a", "assert-fail"), (f"{tg[0]}::b", "wrong-fail")]] * 2, rs
+    texts.append(json.dumps(rs))
+    rep = pw_report(WT, specs)
+    rep["errors"] = [{"message": at_cut(200, "Error: setup", CANARY_EXACT)}]
+    log = "[WebServer] ⨯ ./" + "x" * 103 + CANARY_EXACT + ":1:1\n"
+    rs = F.classify_playwright(rep, 1, False, log, health, [], tg, WT, pin, "base", 3)
+    assert rs[0]["invalid"].startswith("playwright error: Error: setupxx"), rs
+    assert rs[0]["tests"][f"{tg[0]}::a"]["why"].startswith("compile error in the dev server log: [WebServer]")
+    texts.append(json.dumps(rs))
+    # The type check's lines.
+    out = (f"src/__tests__/verify-a.test.ts(1,10): error TS2305: {at_cut(290, 'x', CANARY_EXACT)}\n"
+           + at_cut(200, "error TS5083: x", CANARY_SHAPED) + "\n")
+    missing, soft = F.parse_typecheck(out, [f], WT)
+    assert missing[f][0].startswith("TS2305 xx") and soft.startswith("type check failed: error TS5083")
+    texts += [json.dumps(missing), soft]
+    # An install's, a venv build's and the type check's last line.
+    err = "progress\n" + at_cut(200, "ERR_PNPM_FETCH", CANARY_SHAPED)
+    monkeypatch.setattr(F, "run_recorded", lambda job, key, args, t, cwd, env, **kw: (
+        subprocess.CompletedProcess(args, 1, "", err), 1.0, False))
+    monkeypatch.setattr(F, "git_show", lambda sha, path: "x==1\n")
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": []})
+    texts.append(F.node_install("j", "1", tmp_path / "wt"))
+    texts.append(F.build_verify_venv("j", "1", tmp_path / "venv", "a" * 40, tmp_path / "work"))
+    assert texts[-2].startswith("frozen install failed: ERR_PNPM_FETCHxx")
+    assert texts[-1].startswith("venv build failed: ERR_PNPM_FETCHxx")
+    (tmp_path / "wt" / "frontend").mkdir(parents=True)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    got, soft = F.run_type_check("j", "1", {"ports": [4700, 4701]}, tmp_path / "wt", tmp_path / "env", [f], ev)
+    assert soft.startswith("type check gave no result (exit 1): ERR_PNPM_FETCHxx"), soft
+    texts.append(soft)
+    for text in texts:
+        assert canary_parts(text) == [] and "<secret>" in text, text
+
+
+def test_retry_why_and_its_lines_scrub_a_secret_in_a_test_id(vt, capsys, monkeypatch):
+    """GOO-908, review of #85: the reproduction is red and flips, but the
+    confirmation's base runs fail by a wrong-fail whose test id carries a
+    session secret (the record keeps test ids raw). The RETRY lines and the
+    first line of prior/why.txt, which quotes that test, show `<secret>`."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    monkeypatch.setattr(F, "budget_state", lambda: {"go": True})
+    vt.runner.plan["base"] = ["assert-fail", "assert-fail"]
+    vt.runner.default["base"] = {f"leak_{CANARY_EXACT}": "wrong-fail"}
+    env = env_start(vt, capsys)
+    write_repro(Path(env["folder"]))
+    prep()
+    for want in ("red", "flip"):
+        code, last, out = run(env["token"], capsys)
+        assert last["outcome"] == want, (out, last)
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    capsys.readouterr()
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 2
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "RETRY" and canary_parts(out) == [], out
+    env2 = env_start(vt, capsys)
+    why = (Path(env2["folder"]) / "prior" / "why.txt").read_text().splitlines()
+    assert why[0].startswith("The first attempt ended INCONCLUSIVE: base-not-reproduced (") \
+        and "test_leak_<secret>" in why[0], why
+    assert canary_parts(*why) == []
+
+
+def test_prep_and_confirm_failure_lines_scrub_secrets(vt, capsys, monkeypatch):
+    """GOO-908, review of #85: the PREP and CONFIRM failure lines can quote
+    an install's last line. Each shows `<secret>`."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    env = env_start(vt, capsys)
+    write_repro(Path(env["folder"]))
+    real = F.prepare
+    why = f"frozen install failed: npm said {CANARY_EXACT}"
+
+    def failing(job, key, rec, runner, base_tree, deadline=None):
+        return {}, why
+    monkeypatch.setattr(F, "prepare", failing)
+    assert call(F.cmd_verify_prep, JID, "1") == 1
+    out = capsys.readouterr().out
+    assert "PREP: failed: frozen install failed: npm said <secret> (" in out and canary_parts(out) == [], out
+    monkeypatch.setattr(F, "prepare", real)
+    prep()
+    assert run(env["token"], capsys)[1]["outcome"] == "red"
+    monkeypatch.setattr(F, "prepare", failing)
+    assert call(F.cmd_verify_confirm, JID, "1") == 1
+    out = capsys.readouterr().out
+    assert "CONFIRM: failed (frozen install failed: npm said <secret>)" in out and canary_parts(out) == [], out
+
+
+def test_tampered_line_scrubs_a_file_name(vt, capsys, monkeypatch):
+    """GOO-908, review of #85: the tampered refusal names the files the run
+    made; one named after a session secret shows `<secret>`."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    env = env_start(vt, capsys)
+    write_repro(Path(env["folder"]))
+    prep()
+    vt.runner.hook = lambda c: (Path(c["cwd"]) / "backend" / f"leak-{CANARY_EXACT}.py").write_text("x\n")
+    code, last, out = run(env["token"], capsys)
+    assert code == 1 and last["outcome"] == "tampered", (out, last)
+    assert "worktree changed: unknown file backend/leak-<secret>.py" in out and canary_parts(out) == [], out
+
+
+def test_playwright_reporter_secrets_are_scrubbed_before_the_cut(nt, capsys, monkeypatch):
+    """GOO-908, review of #85: a Playwright failure message with a session
+    secret that the 300-character cut of the failure line would split.
+    The agent's files, the review and the job's state hold no part of it."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    msg = at_cut(300, "Error: expect(locator).toHaveText(expected) failed", CANARY_EXACT)
+    real = globals()["node_report"]
+
+    def leaky(env: dict, report: dict) -> None:
+        def walk(suites):
+            for suite in suites:
+                for spec in suite.get("specs") or []:
+                    for t in spec.get("tests") or []:
+                        for res in t.get("results") or []:
+                            if res.get("error"):
+                                res["error"]["message"] = msg
+                walk(suite.get("suites") or [])
+        walk(report.get("suites") or [])
+        real(env, report)
+    monkeypatch.setitem(globals(), "node_report", leaky)
+    nt.capsys = capsys
+    env = nt.start("playwright")
+    folder = Path(env["folder"])
+    prep()
+    write_files(folder, {PW_SPEC: PW_SPEC_BODY, PW_PAGE: PW_PAGE_BODY}, "playwright", [PW_SPEC, PW_PAGE])
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "red"), (out, last)
+    line = last["failure_lines"][f"{PW_SPEC}::calc shows 4"]
+    assert line.startswith("Error: expect(locator).toHaveText(expected) failedxx") and "<secret>" in line
+
+    def files(root: Path) -> list[str]:
+        return [p.read_bytes().decode("utf-8", errors="replace") for p in root.rglob("*") if p.is_file()]
+    assert canary_parts(out, *files(folder)) == []
+    code, last, out = run(env["token"], capsys)
+    assert (code, last["outcome"]) == (0, "flip"), (out, last)
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    out = capsys.readouterr().out
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 0
+    out += capsys.readouterr().out
+    review = (nt.jobs / JID / "round-1" / "shadow-verify.md").read_text()
+    assert "toHaveText(expected) failedxx" in review, review
+    assert canary_parts(out, *files(nt.jobs / JID), json.dumps(F.STORE.docs[JID])) == []
+
+
+def test_scrub_time_grows_linearly_with_a_long_test_id(vjobs, tmp_path, monkeypatch):
+    """GOO-908, review of #85: VERIFY_SECRET_ASSIGN bounds its name parts.
+    Unbounded, a 16 KB run such as `a-a-a-` took seconds (the time grew
+    with its square), and a test id is scrubbed many times."""
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
+    long_id = "a-" * 10240
+    t0 = time.monotonic()
+    F.scrub_agent_value({long_id: [long_id]})
+    F.scrub_log(long_id, None, tmp_path / "env")
+    assert time.monotonic() - t0 < 1.0
 
 # ------------------------------------------------------------ GOO-874 --
 # vitest and Playwright outcomes come through the helper's report pipe, with

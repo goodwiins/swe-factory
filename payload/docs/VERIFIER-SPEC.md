@@ -1772,14 +1772,21 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    and the path of `change.diff`. Print one line: `RUN <n>: red`,
    `not red (<why>)`, `flip` or `no flip (<why>)`. Exit 0. The agent reads
    the file, because the RTK hook condenses shell output (brief:104).
-   GOO-908: a reporter's text is written by the code under test. Every
-   copy of it that the agent, a review or the job's state reads (this
-   line, both files, a refusal, the evidence copies, the review file,
-   `prior/why.txt`, a backtest row, the state entry) is scrubbed first:
-   the session's secret values and secret shapes become `<secret>`, in
-   keys and values (`scrub_agent_value`, `scrub_log`). Keys the scrub
-   makes equal all stay, numbered ` [2]`. The verdict is computed from
-   the private record, which keeps the raw text.
+   GOO-908: a reporter's text is written by the code under test. The
+   session's secret values and secret shapes become `<secret>`
+   (`scrub_agent_value`, `scrub_log`) in two places. First, where the
+   helper cuts reporter or tool text, it scrubs before the cut: a failure
+   line, a reason, an invalid run's message, a blocked call, and the last
+   line of an install, a venv build or the type check. A cut could split
+   a secret into a part no scrub recognizes. The classifiers' rules read
+   the raw text, and test ids are never scrubbed in the private record.
+   Second, every copy that the agent, a review or the job's state reads
+   is scrubbed, keys and test ids included: this line, both files, a
+   refusal, the `PREP:` and `CONFIRM:` lines, the evidence copies, the
+   review file, `prior/why.txt`, a backtest row and the state entry. Keys
+   and list items that the scrub makes equal all stay, numbered ` [2]`.
+   A cut the reporter makes itself (the pytest plugin cuts a line at 200
+   characters inside the sandbox) can still split a secret.
 
 #### `verify-confirm <job> <key>` (background, at most 25 minutes)
 

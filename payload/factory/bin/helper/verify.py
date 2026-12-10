@@ -252,8 +252,10 @@ VERIFY_SECRET_SHAPES = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
     r"|(?<=Bearer )[A-Za-z0-9._~+/-]{16,}=*", re.S)
 VERIFY_SECRET_ASSIGN = re.compile(
-    r"(?i)(\b[\w.-]*(?:TOKEN|SECRET|PASSW(?:OR)?D|PASS|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL)[\w.-]*"
-    r"[\"']?\s*(?:=|:(?!:))\s*[\"']?)([^\s\"'&,;]{8,})")   # `::` (a test id) is no assignment
+    r"(?i)(\b[\w.-]{0,64}(?:TOKEN|SECRET|PASSW(?:OR)?D|PASS|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL)"
+    r"[\w.-]{0,64}[\"']?\s*(?:=|:(?!:))\s*[\"']?)([^\s\"'&,;]{8,})")   # `::` (a test id) is no assignment
+# GOO-908: the name's parts are bounded; unbounded, a long run such as
+# `a-a-a-...` (a test id, a log line) took time that grows with its square.
 VERIFY_SECRET_URL = re.compile(r"(://[^/\s:@]*:)([^/\s@]+)(@)")
 VERIFY_CLEAN_CMDS = ("verify-env", "verify-prep", "verify-run", "verify-confirm")
 VERIFY_COMMITTED_FLIP = False   # D3: report a committed test's flip; gate on it later
@@ -1683,7 +1685,7 @@ def _verify_run(token: str) -> None:
         if entry["outcome"] == "red" and not last["shots"]:
             last["shots_note"] = VERIFY_NO_BASE_SHOT
     # GOO-908: what the agent reads of the run is a scrubbed copy; the
-    # record above keeps the reporter's text for the verdict.
+    # record above keeps the raw test ids for the verdict.
     last = scrub_agent_value(last)
     safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
     safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",

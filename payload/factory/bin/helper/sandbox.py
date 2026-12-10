@@ -1607,14 +1607,25 @@ def scrub_agent_value(value, values: list | None = None):
     string in it, keys included, through scrub_secrets and scrub_shapes. A
     reporter's text is written by the code under test, which can read the
     secrets of other processes. The verdict is computed from the private
-    record, which keeps the raw text. Keys the scrub makes equal all stay,
-    numbered ` [2]` as classify_vitest numbers equal test ids, so no result
-    row is lost."""
+    record, which keeps the raw test ids; its free text (a failure line, a
+    reason) is scrubbed where it is cut, so no cut splits a secret. Keys the
+    scrub makes equal all stay, numbered ` [2]` as classify_vitest numbers
+    equal test ids, so no result row is lost; so does a list item (a test id
+    in `flips`, `failing`) that the scrub changed into one already in the
+    list. Equal items the scrub did not change (statuses) stay as they are."""
     values = verify_secret_values() if values is None else values
     if isinstance(value, str):
         return scrub_shapes(scrub_secrets(value, values))
     if isinstance(value, (list, tuple)):
-        return [scrub_agent_value(v, values) for v in value]
+        items: list = []
+        for v in value:
+            got = scrub_agent_value(v, values)
+            n, base = 2, got
+            while isinstance(v, str) and got != v and got in items:
+                got = f"{base} [{n}]"
+                n += 1
+            items.append(got)
+        return items
     if isinstance(value, dict):
         out: dict = {}
         for k, v in value.items():
@@ -2003,7 +2014,7 @@ def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
             return f"venv build timed out after {round(t)}s"
         if res is None or res.returncode != 0:
             tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
-            return f"venv build failed: {tail[0][:200]}"
+            return f"venv build failed: {scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
     stamp_f.write_text(digest + "\n")
     return None
 
@@ -2105,7 +2116,7 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
         return f"frozen install timed out after {round(t)}s"
     if res is None or res.returncode != 0:
         tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
-        return f"frozen install failed: {tail[0][:200]}"
+        return f"frozen install failed: {scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
     return None
 
 
@@ -2182,7 +2193,7 @@ def cmd_verify_prep(job: str, key: str) -> None:
     prep = {"state": "failed" if why else "done", "why": why, "secs": secs, "runner": runner,
             "pid": os.getpid(), "pstart": self_start(), **got}
     rec_update(job, key, lambda r: r.update(prep=prep))
-    print(f"PREP: {'failed: ' + why if why else 'done'} ({secs}s)")
+    print(f"PREP: {'failed: ' + scrub_agent_value(why) if why else 'done'} ({secs}s)")   # GOO-908
     sys.exit(1 if why else 0)
 
 
@@ -2809,7 +2820,7 @@ def run_type_check(job: str, key: str, rec: dict, tree: Path, envdir: Path, targ
     if res.returncode != 0 and not any(TSC_DIAG.match(x) for x in ANSI.sub("", out).splitlines()):
         # GOO-863 (5): tsc failed with no diagnostic of a file (its config,
         # its install): it checked nothing, whatever parse_typecheck noted.
-        tail = (err.strip().splitlines() or ["?"])[-1][:200]
+        tail = scrub_agent_value((err.strip().splitlines() or ["?"])[-1])[:200]   # GOO-908: scrubbed, then cut
         soft = f"type check gave no result (exit {res.returncode}): {soft or tail}"
     return missing, soft
 
