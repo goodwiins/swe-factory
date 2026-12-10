@@ -68,20 +68,24 @@ def cmd_init(argv: list[str]) -> None:
     words = []
     it = iter(argv)
     for a in it:
-        if a == "--slug":
-            slug = next(it, None)
-        elif a == "--linear":
-            linear = next(it, None)
-        elif a == "--repo":
-            repo = next(it, None)
-            if not repo:
-                die("--repo needs a profile name")
+        if a in ("--slug", "--linear", "--repo"):
+            value = next(it, None)
+            if not value or value.startswith("-"):
+                # GOO-840: `--slug --help` named a job "help" as well.
+                die(f"init: {a} needs a value\n{INIT_USAGE}")
+            if a == "--slug":
+                slug = value
+            elif a == "--linear":
+                linear = value
+            else:
+                repo = value
         elif a == "--parallel":
             parallel = True
         elif a == "--autonomous":
             autonomous = True
         elif a in ("-h", "--help"):
             print(INIT_USAGE)
+            no_next()
             return
         elif a == "--":
             words.extend(it)  # the rest is the request, a leading dash included
@@ -96,6 +100,9 @@ def cmd_init(argv: list[str]) -> None:
     # The job's repo: --repo, else the one `F --repo` chose, else NOUS. A
     # profile that does not load refuses the init (use_repo dies).
     use_repo(repo or CTX.REPO_NAME)
+    why = codex_writers_problem()
+    if why:
+        die(why, 1)
     if linear and not re.fullmatch(rf"{re.escape(CTX.LINEAR_TEAM)}-\d+", linear):
         die(f"linear id must look like {CTX.LINEAR_TEAM}-123, got {linear!r}")
     if autonomous:
@@ -328,7 +335,9 @@ HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verd
                # recorded overlaps are the helper's (F files, F commit, F wake).
                "files", "waits_on", "waiting_since", "overlaps",
                # Rules the owner delegated (2026-11-29): F decisions, F cap.
-               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework")
+               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework",
+               # GOO-906: set through `writers_pin=off`.
+               "writers_off")
 # Fields that decide who may move an escalated job, how many rounds it gets,
 # and what the merge gate counts. A session never sets them.
 # verify_reproducible=no is stored as no:<pin spec_sha>, verify_none_ok=yes
@@ -433,6 +442,14 @@ def cmd_set(job: str, pairs: list[str]) -> None:
         elif k in HELPER_KEYS:
             die(f"{k} is kept by the helper" + ("; use adopt to move a job between Macs"
                                                 if k == "home" else ""))
+        elif k == "writers_pin":
+            # GOO-906: whether the writer check applies to the job, as its home
+            # Mac stored it. Every Mac follows it; only the owner changes it.
+            owner_only(f"{k} is the owner's to set, from their own terminal")
+            if v not in ("on", "off"):
+                die("writers_pin takes `on` or `off`")
+            # `off` is its own key: a 0.2.71 helper reads any writers_pin as on.
+            updates["writers_pin"], updates["writers_off"] = ("on", None) if v == "on" else (None, True)
         elif k == "verify_reproducible":
             # The owner accepts that the pinned plan cannot be reproduced. The
             # answer holds for that plan only: a spec reopen re-pins.
@@ -1807,8 +1824,12 @@ def cmd_adopt(job: str) -> None:
 
 def cmd_migrate(argv: list[str]) -> None:
     """Copy pre-Linear job.json files into Linear, once, from the Mac that
-    built them. Jobs already in Linear are left alone."""
+    built them. Jobs already in Linear are left alone. The upload is the
+    owner's (GOO-906: it uploads each job.json as it is): every file is
+    checked first, then the owner is asked once (is_owner, GOO-907) before
+    anything changes. `--dry-run` changes nothing and asks no one."""
     dry, skip_done = "--dry-run" in argv, "--skip-done" in argv
+    todo = []
     for jf in sorted(JOBS.glob("*/job.json")):
         try:
             old = json.loads(jf.read_text())
@@ -1829,9 +1850,16 @@ def cmd_migrate(argv: list[str]) -> None:
                 print(f"skip {jid}: already in Linear"); continue
         except StoreError as e:
             store_fail(e)
-        print(f"{'would migrate' if dry else 'migrate'} {jid} -> {old['linear']}")
         if dry:
-            continue
+            print(f"would migrate {jid} -> {old['linear']}")
+        todo.append((jf, old))
+    if dry or not todo:
+        return
+    if not is_owner(None, "uploads " + ", ".join(old["id"] for _, old in todo)):
+        die("migrate is the owner's, from their own terminal: it uploads job.json files "
+            "as they are", 1)
+    for jf, old in todo:
+        print(f"migrate {old['id']} -> {old['linear']}")
         backup = jf.with_name("job.pre-linear.json")
         if not backup.exists():
             backup.write_text(json.dumps(old, indent=2) + "\n")
