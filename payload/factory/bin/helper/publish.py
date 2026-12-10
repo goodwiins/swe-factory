@@ -656,6 +656,22 @@ def merges_the_base(wt: Path, merging: str, base: str) -> bool:
             and _git_run(["merge-base", "--is-ancestor", merging, "HEAD"], wt).returncode == 1)
 
 
+def merge_own_paths(wt: Path, merging: str, seen: list[str], mine: set[str]) -> list[str]:
+    """The paths a staged merge of the base changes beyond taking the base's
+    own changes as they are: of the worktree's changed paths (`seen`), every
+    one but those that equal the merged commit (not in `mine`) and that the
+    branch never changed since the merge base; and every path that differs
+    from the merged commit (`mine`) though the branch never changed it: the
+    merge dropped a base change there (kept HEAD's file, or restored one the
+    base deleted), which `seen` does not show. The repair rounds' scope
+    checks read these: the base's changes are not the repair's."""
+    mb = git("merge-base", "HEAD", merging, cwd=wt, check=False)
+    if not mb:  # git cannot tell: every changed path counts
+        return sorted(set(seen) | mine)
+    branch = set(git("diff", "--name-only", "--no-renames", "-z", mb, "HEAD", cwd=wt).split("\0"))
+    return sorted({p for p in seen if p in mine or p in branch} | (mine - branch))
+
+
 def check_commit_tests(job: str, wt: Path) -> str:
     """Run related tests with the worktree matching the index."""
     def snapshot() -> tuple[str, str, str]:
@@ -782,9 +798,15 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         if code[0] in "RC":  # rename/copy: next entry is the source, staged already
             seen.append(entries[i + 1]); i += 1
         i += 1
-    scope_problem = repair_scope_problem(d, seen)
-    if scope_problem:
-        refuse("COMMIT", [scope_problem])
+
+    def scope_problem(changed: list[str]) -> str | None:
+        return repair_scope_problem(d, changed) or auto_repair_scope_problem(d, changed)
+
+    # A merge of the base is checked below, once staged: its status also
+    # lists the base's own changes.
+    why = None if merging else scope_problem(seen)
+    if why:
+        refuse("COMMIT", [why])
     if not seen:
         # Gap N1: after `reopen --to spec` the branch keeps the first spec's
         # commits. Round 1 with nothing new but commits ahead of the base is
@@ -821,6 +843,9 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         mine = set(git("diff", "--cached", "--name-only", "--no-renames", "-z", merging,
                        cwd=wt).split("\0")) - {""}
         bad = [f"refusing secret-looking file: {p}" for p in sorted(mine) if SECRET_FILE.search(p)]
+        why = None if bad else scope_problem(merge_own_paths(wt, merging, seen, mine))
+        if why:
+            bad = [why]
         if bad:
             unstage()
             refuse("COMMIT", bad)

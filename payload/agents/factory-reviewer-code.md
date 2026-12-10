@@ -109,7 +109,8 @@ VERIFY-PLAN: OK | DISPUTED <one line>
 <command>: pass/fail
 
 ## Findings
-1. <path:line> <the problem and the fix you want>
+1. <path:line> <the problem>
+   Fix: <the fix you want>
 
 ## Notes
 Non-blocking observations. Optional.
@@ -125,6 +126,9 @@ Non-blocking observations. Optional.
 - A failing check is always CHANGES. Otherwise use CHANGES only for bugs, spec
   gaps or clear convention breaks. Put style preferences under Notes.
 - Under Findings, write "None." when there are none.
+- One numbered finding per defect: its first line names the defect's
+  `path:line` (or `path:a-b`), and an indented `Fix: <the fix you want>`
+  line follows. Two defects are two findings, never one.
 
 ## Hard limits
 
