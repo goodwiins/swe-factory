@@ -2040,7 +2040,7 @@ def test_a_sensitive_reopen_refuses_a_chat_only_note(chat, monkeypatch, capsys, 
     note = tmp_path / "answers.md"
     note.write_text("## The factory asked\nq\n\n## The owner answered\n"
                     "### Linear GOO-1 (from chat), 2026-11-24T11:00:00.000Z\nOwner: ship it\n")
-    monkeypatch.setattr(F, "is_owner", lambda: True)
+    monkeypatch.setattr(F, "is_owner", lambda *a, **k: True)
     code = call(F.cmd_reopen, JOB, ["--to", "approve", "--note", str(note)])
     err = capsys.readouterr().err
     assert code == 1 and "holds only answers given in chat" in err, err
@@ -2070,7 +2070,7 @@ def test_a_chat_answer_linear_stored_escaped_stays_chat_only(chat, monkeypatch, 
     assert code == 0 and [a["source"] for a in out["answers"]] == ["Linear GOO-1 (from chat)"], out
     note = chat["jobs"] / JOB / "answers.md"
     assert F.chat_only(note.read_text())
-    monkeypatch.setattr(F, "is_owner", lambda: True)
+    monkeypatch.setattr(F, "is_owner", lambda *a, **k: True)
     code = call(F.cmd_reopen, JOB, ["--to", "approve", "--note", str(note)])
     err = capsys.readouterr().err
     assert code == 1 and "holds only answers given in chat" in err, err

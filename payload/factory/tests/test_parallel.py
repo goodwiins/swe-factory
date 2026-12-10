@@ -591,7 +591,7 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
         nonlocal mark, pmark
         with monkeypatch.context() as m:
             if owner:
-                m.setattr(M, "is_owner", lambda: True)
+                m.setattr(M, "is_owner", lambda *a, **k: True)
             m.setattr(time, "time", lambda: T0)
             m.setattr(os, "urandom", urandom)
             m.setattr(sys, "argv", ["factory", *argv])

@@ -1041,8 +1041,9 @@ def cmd_release(job: str) -> None:
     entry is dropped before the Linear write (GOO-883)."""
     d = load(job)
     st, holder = lease_state(d), (d.get("lease") or {}).get("session")
-    # GOO-907: a terminal clears a held lease only after the owner authenticates.
-    owner = bool(holder) and not session_id() and is_owner(d)
+    # GOO-907: a terminal releases as the owner only after authenticating
+    # (also a lease only the lease store holds: Linear shows none).
+    owner = not session_id() and is_owner(d)
     if st == "other" and not owner:
         die("the lease belongs to another live session", 3)
     if st == "remote" and holder and holder != session_id() and not owner:

@@ -117,19 +117,19 @@ def _factory_paths_off_the_live_home(request, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _no_real_owner_authentication():
     """Autouse (GOO-907): the helper's is_owner asks sudo for the owner's
-    password. No test runs sudo: every test starts with an authentication
-    that refuses, and a test that needs the owner stubs it (as_owner). Set
-    directly, like the folders above; restored after the test."""
+    password. No test runs sudo: every test starts with no sudo to run, so
+    the authentication refuses, and a test that needs the owner stubs it
+    (as_owner). Set directly, like the folders above; restored after."""
     mod = _helper()
-    real = getattr(mod, "_owner_authenticate", None)
+    real = getattr(mod, "OWNER_SUDO", None)
     if real is None:
         yield
         return
-    mod._owner_authenticate = lambda request: False
+    mod.OWNER_SUDO = "/nonexistent/sudo-in-tests"
     try:
         yield
     finally:
-        mod._owner_authenticate = real
+        mod.OWNER_SUDO = real
 
 
 @pytest.fixture(autouse=True)

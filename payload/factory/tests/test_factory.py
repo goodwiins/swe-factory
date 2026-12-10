@@ -2629,12 +2629,12 @@ def test_a_sensitive_reopen_uses_the_note_read_before_the_prompt(jobs, monkeypat
 
 def test_sessions_and_read_commands_are_never_asked(jobs, monkeypatch, capsys):
     """GOO-907: a session is refused with no prompt, and a terminal's read
-    commands (show, who, active, claim, release of a free lease) ask
-    nothing. A terminal that does not authenticate holds no lease, as before."""
+    commands (show, who, active, claim) ask nothing. A terminal that does
+    not authenticate holds no lease, as before."""
     asked = gui_terminal(monkeypatch)
     make_job(jobs, "j")
     for fn, args in ((F.cmd_show, ("j",)), (F.cmd_who, ("j",)), (F.cmd_active, ([],)),
-                     (F.cmd_claim, ("j",)), (F.cmd_release, ("j",))):
+                     (F.cmd_claim, ("j",))):
         assert call(fn, *args) == 0, fn.__name__
     assert asked == []
     assert call(F.cmd_set, "j", ["round=2"]) == 0 and len(asked) == 1
