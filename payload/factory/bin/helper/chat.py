@@ -528,8 +528,9 @@ CHAT_CHAIN_MAX = 128
 # CHAT_LOGIN: sig None), and reads only the identifier and team of herdr and
 # the desktop session server (anchor None; the Claude count reads the
 # identifier). A signature it could not read in time is recorded with
-# "error": "timeout": it never matches, and the reason says so, since a
-# retry when the Mac is less busy can work.
+# "error": "timeout": it never matches and a chain holding one is never
+# accepted. Where reading it could change the verdict, the reason says it
+# ran out of time and that a retry when the Mac is less busy can work.
 CHAT_CC_SIG = ("developer", "com.anthropic.claude-code", "Q6L2SF6YDW")
 CHAT_SHELLS = ("/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash", "/bin/ksh", "/bin/tcsh",
                "/bin/csh")
@@ -601,15 +602,31 @@ def _chat_name(p: dict) -> str:
     return Path(p.get("path") or p.get("comm") or "").name or repr(p.get("comm"))
 
 
+def _chat_is_late(p) -> bool:
+    """GOO-1045: the hook could not read this process's signature in time."""
+    s = p.get("sig") if isinstance(p, dict) else None
+    return isinstance(s, dict) and s.get("error") == "timeout"
+
+
 def _chat_late(p: dict) -> str:
     """GOO-1045: the note for a signature the hook could not read in time,
-    else ''."""
-    s = p.get("sig")
-    if isinstance(s, dict) and s.get("error") == "timeout":
+    else ''. Added only where reading it could change the verdict."""
+    if _chat_is_late(p):
         return ("; reading its code signature ran out of time (the Mac was busy), and a check "
                 "that ran out of time never counts as signed: answer again when the Mac is less "
                 "busy, a retry can work")
     return ""
+
+
+def _chat_late_chain(chain) -> str | None:
+    """GOO-1045: why a chain with a signature the hook could not read in
+    time is not accepted, else None: an identifier it could not read may be
+    Claude Code's, so the count of Claude processes is not known."""
+    late = [p for p in chain if _chat_is_late(p)] if isinstance(chain, list) else []
+    if not late:
+        return None
+    return (f"the hook could not read the code signature of {_chat_name(late[0])!r} in time, so "
+            "it cannot tell how many Claude Code processes are above the session" + _chat_late(late[0]))
 
 
 def chat_host(rec: dict) -> tuple[str | None, str | None]:
@@ -638,7 +655,9 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
             and not _chat_claude_like(chain[i]):
         i += 1
     if n != 1:
-        return None, f"{n} Claude processes in the recorded process chain"
+        # More reads only add Claude processes: out of time matters for 0.
+        return None, ((n == 0 and _chat_late_chain(chain))
+                      or f"{n} Claude processes in the recorded process chain")
     if i == len(chain) or not _chat_claude_like(chain[i]):
         return None, ("the process that runs the hook's shell is not the session's Claude Code "
                       f"({_chat_name(chain[i]) if i < len(chain) else 'none'})")
@@ -660,9 +679,10 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
     if path == CHAT_DESKTOP_APP:
         if [p["path"] for p in mid] != [CHAT_DESKTOP_HELPER] or not _chat_sig_is(
                 mid[0], CHAT_HOST_SIGS[CHAT_DESKTOP_HELPER]):
+            at_helper = [p["path"] for p in mid] == [CHAT_DESKTOP_HELPER]
             return None, ("under the desktop app, but not started the way the app starts its "
                           "sessions (through Helpers/disclaimer)"
-                          + (_chat_late(mid[0]) if len(mid) == 1 else ""))
+                          + (_chat_late(mid[0]) if at_helper else ""))
         kind = "desktop"
     elif chat_desktop_server(path):
         if mid:
@@ -691,8 +711,15 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
             # another, matched by real path as when it is the top.
             if kind == "terminal" and p["path"] == chat_herdr():
                 continue
+            # Only a vendor team admits a signed process here: with none
+            # (Terminal), reading it in time would not change the verdict.
             return None, (f"a process the host does not start sessions through ({_chat_name(p)!r})"
-                          " between the session and its host" + _chat_late(p))
+                          " between the session and its host" + (_chat_late(p) if team else ""))
+    # GOO-1045: an identifier read out of time may be a second Claude Code
+    # (herdr and the session server are matched by path only).
+    late = _chat_late_chain(chain)
+    if late:
+        return None, late
     return kind, None
 
 
@@ -955,8 +982,9 @@ def chat_problem(r: dict, ident: str) -> str | None:
     if not isinstance(n, int) or isinstance(n, bool):
         return "the hook did not count the Claude processes above the session"
     if n != 1:
+        # GOO-1045: a count of 0 with a signature read out of time is not final.
         return (f"{n} Claude processes above the hook (a session started by a session)"
-                if n > 1 else "no Claude process above the hook")
+                if n > 1 else _chat_late_chain(rec.get("chain")) or "no Claude process above the hook")
     # Fix round 4.1: the chain above the session ends at a host the owner
     # types in, and the session's Claude process is not launchd's child.
     return chat_host(rec)[1]

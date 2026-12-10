@@ -47,6 +47,14 @@ needs_sys_py = pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin
 CODESIGN_OK = Path("/usr/bin/codesign").exists() and H.pidpath(os.getpid()) is not None
 
 
+@pytest.fixture(autouse=True)
+def _hook_run_starts_now(monkeypatch):
+    """GOO-1045: the hook's time budget counts from its import (T0). The
+    module is loaded once here, so each test starts that clock afresh, as
+    each hook run does."""
+    monkeypatch.setattr(H, "T0", H.time.monotonic(), raising=False)
+
+
 # ================================================================ the hook
 
 def run_hook(home: Path, payload, timeout=20):
@@ -2821,15 +2829,20 @@ DESK_SIGS = {90: KNOWN_SIGS["/bin/zsh"], 80: CC_SIG, 70: KNOWN_SIGS[F.CHAT_DESKT
 LATE_CC = {**CC_SIG, "anchor": None, "error": "timeout"}
 
 
-def _timed_walk(monkeypatch, rows, paths, sigs, cost=None):
+def _timed_walk(monkeypatch, rows, paths, sigs, cost=None, spent=0.0, later=None):
     """Run the hook's walk with ps, proc_pidpath, codesign and the clock
     faked. cost: {(pid or "ps", "-dv" | "-v" | "-axww"): seconds}; 0.05 s
-    otherwise. Returns (chain_info(), seconds the walk took, codesign calls
+    otherwise. spent: seconds of the run before the walk (from the hook's
+    import, T0). later: real paths proc_pidpath gives once the signatures
+    are read. Returns (chain_info(), seconds the walk took, codesign calls
     as (pid, "-dv" | "-v"))."""
     import time as real_time
     from types import SimpleNamespace
     cost, clock, calls = cost or {}, [1000.0], []
     fake = _ps(rows, sigs)
+
+    def pidpath(pid):
+        return (later if calls and later is not None else paths).get(pid)
 
     def run(argv, **kw):
         key = (int(argv[-1]), argv[1]) if argv[0] == H.CODESIGN else ("ps", argv[1])
@@ -2845,7 +2858,8 @@ def _timed_walk(monkeypatch, rows, paths, sigs, cost=None):
         m.setattr(subprocess, "run", run)
         m.setattr(H, "time", SimpleNamespace(monotonic=lambda: clock[0],
                                              strftime=real_time.strftime))
-        m.setattr(H, "pidpath", lambda pid: paths.get(pid))
+        m.setattr(H, "T0", clock[0] - spent, raising=False)
+        m.setattr(H, "pidpath", pidpath)
         m.setattr(H.os, "getppid", lambda: rows[0][0])
         n, chain = H.process_chain()
     return {"claude_ancestors": n, "chain": chain}, clock[0] - 1000.0, calls
@@ -2895,11 +2909,23 @@ def test_a_claude_code_check_past_the_budget_rejects_as_out_of_time(chat, monkey
     assert "ran out of time" in out["chat"]["rejected"][0]["why"]
 
 
-def test_the_preflight_says_out_of_time(monkeypatch, capsys, tmp_path):
-    chain = [_p("/bin/zsh", sig=None), _p(DESKTOP_CC, True, sig=LATE_CC),
-             _p(F.CHAT_DESKTOP_HELPER), _p(F.CHAT_DESKTOP_APP)]
+LATE = {"id": None, "team": None, "anchor": None, "error": "timeout"}
+SRV_ROWS = [(90, 80, "/bin/zsh"), (80, 70, CCD_CLI), (70, 1, SRV)]
+SRV_PATHS = {90: "/bin/zsh", 80: CCD_CLI, 70: SRV}
+SRV_SIGS = {90: KNOWN_SIGS["/bin/zsh"], 80: CC_SIG, 70: SRV_SIG}
+# The desktop server's Claude Code (~/.claude/remote/ccd-cli/<version>, no
+# claude in its name) whose `codesign -dv` ran out of time: counted by no one.
+SRV_LATE_CHAIN = [_p("/bin/zsh", sig=None), _p(CCD_CLI, False, sig=LATE), _p(SRV, sig=SRV_SIG)]
+
+
+@pytest.mark.parametrize("count,chain", [
+    (1, [_p("/bin/zsh", sig=None), _p(DESKTOP_CC, True, sig=LATE_CC),
+         _p(F.CHAT_DESKTOP_HELPER), _p(F.CHAT_DESKTOP_APP)]),
+    (0, SRV_LATE_CHAIN),
+])
+def test_the_preflight_says_out_of_time(monkeypatch, capsys, tmp_path, count, chain):
     monkeypatch.setattr(H, "CHAT_DIR", tmp_path / "owner-chat")
-    monkeypatch.setattr(H, "process_chain", lambda: (1, chain))
+    monkeypatch.setattr(H, "process_chain", lambda: (count, chain))
     data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
             "tool_input": {"questions": QUESTIONS}}
     monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
@@ -2909,17 +2935,77 @@ def test_the_preflight_says_out_of_time(monkeypatch, capsys, tmp_path):
     assert "ran out of time" in out["permissionDecisionReason"]
 
 
-@pytest.mark.parametrize("where", ["top", "disclaimer", "between"])
-def test_a_host_check_out_of_time_rejects_and_says_so(where):
-    late = {"id": None, "team": None, "anchor": None, "error": "timeout"}
-    if where == "between":
-        chain = [_p("/bin/sh"), _p("claude", True), _p(VSC_HELPER, sig=late),
-                 _p(F.CHAT_VSCODE[0])]
-    else:
-        chain = [dict(p) for p in DESKTOP_CHAIN]
-        chain[3 if where == "top" else 2]["sig"] = late
+@pytest.mark.parametrize("name,chain,retry", [
+    ("top", [*DESKTOP_CHAIN[:3], _p(F.CHAT_DESKTOP_APP, sig=LATE)], True),
+    ("disclaimer", [*DESKTOP_CHAIN[:2], _p(F.CHAT_DESKTOP_HELPER, sig=LATE), DESKTOP_CHAIN[3]],
+     True),
+    ("between, VS Code", [_p("/bin/sh"), _p("claude", True), _p(VSC_HELPER, sig=LATE),
+                          _p(F.CHAT_VSCODE[0])], True),
+    # Review of #105: where the path alone rejects, a retry cannot help.
+    ("not disclaimer", [_p("/bin/sh"), _p(DESKTOP_CC, True), _p("/tmp/evil", sig=LATE),
+                        _p(F.CHAT_DESKTOP_APP)], False),
+    ("between, Terminal", [_p("/bin/sh"), _p("claude", True), _p("tmux", sig=LATE),
+                           _p(F.CHAT_TERMINALS[0])], False),
+])
+def test_a_host_check_out_of_time_rejects_and_says_so(name, chain, retry):
+    """The retry note only where reading the signature could change the
+    verdict."""
+    host, why = F.chat_host({"chain": chain})
+    assert host is None, name
+    assert ("ran out of time" in why and "retry can work" in why) == retry, (name, why)
+
+
+@pytest.mark.parametrize("chain", [
+    [_p("/bin/sh"), _p("claude", True), _p("-zsh"), _p(HERDR, sig=LATE)],
+    [_p("/bin/zsh"), _p(CCD_CLI, True), _p(SRV, sig=LATE)],
+])
+def test_a_path_only_host_read_out_of_time_is_not_accepted(chain):
+    """herdr and the session server are matched by path only, but their
+    identifier was not read: either may be a second Claude Code."""
     host, why = F.chat_host({"chain": chain})
     assert host is None and "ran out of time" in why and "retry can work" in why, why
+
+
+def test_an_identifier_read_out_of_time_is_not_a_count(chat, monkeypatch, capsys):
+    """Review of #105: the session's `codesign -dv` ran out of time, so its
+    identifier is unknown and its name is a version number: the hook counts
+    0. chat_host and `F answers` say the check ran out of time, not "no
+    Claude process"."""
+    info, _, _ = _timed_walk(monkeypatch, SRV_ROWS, SRV_PATHS, SRV_SIGS, {(80, "-dv"): 30.0})
+    assert _sigs_of(info)[CCD_CLI] == LATE and info["claude_ancestors"] == 0
+    host, why = F.chat_host(info)
+    assert host is None and "ran out of time" in why and "retry can work" in why, why
+    set_chain(monkeypatch, 0, info["chain"])
+    write_transcript(chat["tp"], [user_entry(PROMPT, **DESKTOP_TYPED)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    code, out = answers(capsys)
+    assert code == 1 and chat["store"].posted == [], out
+    why = out["chat"]["rejected"][0]["why"]
+    assert "ran out of time" in why and "retry can work" in why, why
+    # Two or more stays final: more reads only add Claude processes.
+    two = [_p("/bin/zsh"), _p("claude", True), _p("claude", True), _p(SRV, sig=LATE)]
+    assert F.chat_host({"chain": two}) == (None, "2 Claude processes in the recorded process chain")
+
+
+def test_the_budget_counts_from_the_hooks_start(monkeypatch):
+    """Review of #105: the deadline is T0 (the hook's import, before stdin
+    is read) plus SIG_BUDGET, not the walk's start. With 3 s gone before the
+    walk, it ends within 5 s, and the host checks keep their reserve."""
+    info, took, _ = _timed_walk(monkeypatch, DESK_ROWS, DESK_PATHS, DESK_SIGS,
+                                {(80, "-v"): 30.0, (60, "-v"): 1.5}, spent=3.0)
+    assert took <= H.SIG_BUDGET - 3.0
+    assert _sigs_of(info)[DESKTOP_CC] == LATE_CC
+    assert _sigs_of(info)[F.CHAT_DESKTOP_APP] == KNOWN_SIGS[F.CHAT_DESKTOP_APP]
+
+
+def test_a_process_that_changed_executable_gets_no_signature(monkeypatch):
+    """The signatures are read after the walk: a pid that runs another
+    executable by then (exec, or a reused pid) is recorded with none."""
+    info, _, _ = _timed_walk(monkeypatch, DESK_ROWS, DESK_PATHS, DESK_SIGS,
+                             later={**DESK_PATHS, 80: "/tmp/x/other"})
+    assert _sigs_of(info)[DESKTOP_CC] is None
+    assert _sigs_of(info)[F.CHAT_DESKTOP_APP] == KNOWN_SIGS[F.CHAT_DESKTOP_APP]
+    assert F.chat_host(info)[0] is None
 
 
 def test_a_timeout_never_counts_as_signed():
@@ -3007,31 +3093,38 @@ def _stop(proc):
     proc.wait(timeout=30)
 
 
+def _copy_signed(src, dst, *codesign_args):
+    """Copy src to dst and run codesign on the copy (sign or strip it); skip
+    the test where codesign cannot (no Command Line Tools: codesign_allocate
+    is then the xcrun shim)."""
+    shutil.copyfile(src, dst)
+    dst.chmod(0o755)
+    if codesign_args:
+        try:
+            r = subprocess.run([H.CODESIGN, *codesign_args, str(dst)], capture_output=True,
+                               text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            pytest.skip(f"codesign cannot change a copy here ({type(e).__name__})")
+        if r.returncode != 0:
+            pytest.skip(f"codesign cannot change a copy here: {r.stderr.strip()[:200]}")
+    return dst
+
+
 @pytest.mark.skipif(not CODESIGN_OK, reason="needs codesign and libproc (macOS)")
-def test_signature_refuses_copies_that_are_not_the_signed_code(tmp_path):
+def test_signature_refuses_ad_hoc_and_unsigned_copies(tmp_path):
     """Real binaries (GOO-1045): the check the hook keeps refuses an ad hoc
-    copy that claims the identifier, an unsigned copy and, when bun is here
-    (a Developer ID binary, as Claude Code is), a copy re-signed ad hoc and a
-    copy changed after signing in a page the process has not loaded.
-    Security.framework's dynamic check of the pid passes that last one, which
-    is why the hook does not use it."""
+    copy of /bin/sleep that claims Apple's identifier, and an unsigned copy
+    (Apple silicon kills that one before it runs)."""
     import time
-    adhoc = tmp_path / "sleep-adhoc"
-    shutil.copyfile("/bin/sleep", adhoc)
-    adhoc.chmod(0o755)
-    subprocess.run([H.CODESIGN, "-s", "-", "-f", "-i", "com.apple.sleep", str(adhoc)],
-                   check=True, capture_output=True, timeout=60)
+    adhoc = _copy_signed("/bin/sleep", tmp_path / "sleep-adhoc", "-s", "-", "-f", "-i",
+                         "com.apple.sleep")
     proc = _start([str(adhoc), "30"])
     assert proc, "an ad hoc copy runs"
     try:
         assert H.signature(proc.pid, time.monotonic() + 30) == _sig("com.apple.sleep")
     finally:
         _stop(proc)
-    bare = tmp_path / "sleep-unsigned"
-    shutil.copyfile("/bin/sleep", bare)
-    bare.chmod(0o755)
-    subprocess.run([H.CODESIGN, "--remove-signature", str(bare)], check=True,
-                   capture_output=True, timeout=60)
+    bare = _copy_signed("/bin/sleep", tmp_path / "sleep-unsigned", "--remove-signature")
     proc = _start([str(bare), "30"])
     if proc:  # Apple silicon kills it before it runs
         try:
@@ -3039,6 +3132,15 @@ def test_signature_refuses_copies_that_are_not_the_signed_code(tmp_path):
         finally:
             _stop(proc)
 
+
+@pytest.mark.skipif(not CODESIGN_OK, reason="needs codesign and libproc (macOS)")
+def test_signature_refuses_changed_and_re_signed_developer_id_copies(tmp_path):
+    """Real binaries (GOO-1045), with bun (a Developer ID binary, as Claude
+    Code is): the check the hook keeps refuses a copy re-signed ad hoc with
+    bun's identifier and a copy changed after signing in a page the process
+    has not loaded. Security.framework's dynamic check of the pid passes that
+    last one, which is why the hook does not use it."""
+    import time
     bun = shutil.which("bun")
     if not bun:
         pytest.skip("no bun here for the Developer ID cases")
@@ -3054,11 +3156,7 @@ def test_signature_refuses_copies_that_are_not_the_signed_code(tmp_path):
     if not (good and good["anchor"] == "developer" and good["team"]):
         pytest.skip(f"bun is not Developer ID signed here ({good})")
     ident, team = good["id"], good["team"]
-    resigned = tmp_path / "bun-adhoc"
-    shutil.copyfile(bun, resigned)
-    resigned.chmod(0o755)
-    subprocess.run([H.CODESIGN, "-s", "-", "-f", "-i", ident, str(resigned)], check=True,
-                   capture_output=True, timeout=120)
+    resigned = _copy_signed(bun, tmp_path / "bun-adhoc", "-s", "-", "-f", "-i", ident)
     proc = _start([str(resigned), "-e", keep], 1.5)
     assert proc, "an ad hoc copy runs"
     try:
@@ -3069,9 +3167,7 @@ def test_signature_refuses_copies_that_are_not_the_signed_code(tmp_path):
     for k, off in enumerate((size // 3, size // 4, size // 2, size * 2 // 5)):
         # A fresh copy each time: once a page of a file fails, the kernel
         # kills later runs of that same file too.
-        changed = tmp_path / f"bun-changed-{k}"
-        shutil.copyfile(bun, changed)
-        changed.chmod(0o755)
+        changed = _copy_signed(bun, tmp_path / f"bun-changed-{k}")
         with open(changed, "r+b") as fh:
             fh.seek(off)
             byte = fh.read(1)
