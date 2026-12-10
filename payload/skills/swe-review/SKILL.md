@@ -632,9 +632,10 @@ answered. Run `F answers <id>`:
   (section 3).
   A spec change is a new job (GOO-827): an answer that adds, drops or
   changes a requirement or an acceptance criterion never reopens the job,
-  in any round. Don't reopen; report `#<pr>: the answer changes the spec;
-  a spec change is a new job (abandon for a narrow rebuild, or a new
-  issue)` under "Needs your decision". An answer that ships the head over a
+  in any round. Don't reopen; re-add the label, and report `#<pr>: the
+  answer changes the spec; a spec change is a new job (abandon for a
+  narrow rebuild, or a new issue)` under "Needs your decision". An answer
+  that ships the head over a
   CHANGES (it waives a review or a lens) is the owner's to apply, from
   their own terminal; `F resolve` acts only on an escalated job, not on a
   `pr-open` one. When `F show` already has the waiver on the PR head

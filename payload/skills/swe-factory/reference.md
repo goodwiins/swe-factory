@@ -311,7 +311,9 @@ show` → `round` equals `max_rounds`), PR or not: never reopen such a job
 the answer as Rebuild narrow (above), or, for work the old spec never
 held, file a new issue, comment `Factory: job <id> keeps its spec; the
 change you asked for is <new issue>.`, and put the label back on the old
-job (`F escalate <job> <KIND>`): its own question still waits. An answer
+job (an escalated job: `F escalate <job> <KIND>`; a `[needs decision]`
+PR: add the label again, since `F escalate` would park a `pr-open` job):
+its own question still waits. An answer
 that only settles a choice inside the spec reworks the job as before.
 
 An answer that ships the head as it is (it waives a review's or a lens's

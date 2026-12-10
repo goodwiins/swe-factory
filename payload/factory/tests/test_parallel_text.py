@@ -632,11 +632,15 @@ def test_owner_answers_that_ship_the_head_or_change_the_spec_are_not_reopened():
     answer = part(sf_file("reference.md"), "## The owner's answer", "## Unattended differences")
     assert "nor in the last round before the cap (`F show` → `round` equals `max_rounds`), PR or not" in answer
     assert "put it back with `F escalate <job> <KIND>`" in answer
+    # F escalate parks a pr-open job: a [needs decision] PR gets the label back by hand.
+    assert ("a `[needs decision]` PR: add the label again, since `F escalate` would park a "
+            "`pr-open` job") in answer
     assert "F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>" in answer
     decided = part(skill("swe-review"), "**Answered decisions.**", "- exit 1 (no answer after the question)")
     assert "`F resolve` acts only on an escalated job, not on a `pr-open` one" in decided
     assert "F set <id> pr_review=waived (the review) or F set <id> waive:<lens>=<head> (a lens)" in decided
     assert "F resolve <id>" not in decided
+    assert "in any round. Don't reopen; re-add the label, and report `#<pr>: the answer changes the spec" in decided
     # A lens waiver does not skip a Claude Code review's CHANGES (nit 1).
     step2 = part(skill("swe-review"), "2. **Findings not sent back yet.**", "Find the findings")
     assert "a job whose `pr_review` is not waived on the head is not skipped here" in step2
