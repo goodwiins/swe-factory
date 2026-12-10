@@ -580,6 +580,11 @@ def next_is(action: str) -> None:
     _NEXT["action"] = next_name(action)
 
 
+def no_next() -> None:
+    """The outcome is a help text, not a result: no `NEXT:` line (GOO-840)."""
+    _NEXT["sent"] = True
+
+
 def with_next(obj: dict, action: str) -> dict:
     """A JSON answer with its `next` key, last."""
     _NEXT["sent"] = True
@@ -596,12 +601,21 @@ def next_line(cmd: str, code) -> None:
     print("NEXT: " + json.dumps({"next": action}), flush=True)
 
 
+def asks_help(a: list) -> bool:
+    """Whether a command line asks for help: no command, `help`, `-h` or
+    `--help` as the command, or `-h` / `--help` among its words before `--`
+    (GOO-840: `F claim <job> --help` claimed the job)."""
+    words = a[1:a.index("--")] if "--" in a else a[1:]
+    return not a or a[0] in ("-h", "--help", "help") or bool({"-h", "--help"} & set(words))
+
+
 def dispatch_next(a: list) -> None:
     """dispatch(a); a command in NEXT_PLAN then gets its `next` line, unless
-    its JSON answer carried `next`. Help prints none, and an uncaught
-    exception (exit 6, a helper bug) none."""
-    words = a[1:a.index("--")] if "--" in a else a[1:]
-    if not a or a[0] not in NEXT_PLAN or {"-h", "--help"} & set(words):
+    its JSON answer carried `next`. A printed help text gets none, and an
+    uncaught exception (exit 6, a helper bug) none. `init` reads its own
+    help words (GOO-840): `init x --slug --help` is a usage error and ends
+    with `NEXT: fix_input` like any other."""
+    if not a or a[0] not in NEXT_PLAN or (asks_help(a) and a[0] != "init"):
         dispatch(a)
         return
     _NEXT.update(action=None, sent=False)
@@ -1180,7 +1194,9 @@ def repo_flag(a: list) -> list:
     if len(a) < 3:
         die("--repo needs a profile name and a command")
     name, a = a[1], a[2:]
-    if a[0] in JOB_COMMANDS and len(a) > 1:
+    # GOO-840: no Linear lookup for an option or a help request; dispatch
+    # refuses the one and prints the usage text for the other.
+    if a[0] in JOB_COMMANDS and len(a) > 1 and not a[1].startswith("-") and not asks_help(a):
         own = repo_of_job_known(a[1])
         if own != name:
             die(f"job {a[1]} belongs to repo {own!r}, not {name!r}", 2)
@@ -1215,8 +1231,7 @@ def main() -> None:
                 os.environ["GIT_OPTIONAL_LOCKS"] = locks
         return
     c = a[0] if a else ""
-    if c and c not in RO_COMMANDS and c not in ("-h", "--help", "help") \
-            and a[1:2] not in (["-h"], ["--help"]):
+    if c and c not in RO_COMMANDS and not asks_help(a):
         off = plugin_disabled()
         if off:
             die(f"the swe-factory plugin is disabled in {off}, so its hooks (the PR and Linear "
@@ -1228,12 +1243,15 @@ def main() -> None:
 
 def dispatch(a: list) -> None:
     # Help runs nothing: `<command> --help` must not reach a command that
-    # would read `--help` as a job id, a request or a default run.
-    if not a or a[0] in ("-h", "--help", "help") or (a[0] != "init" and a[1:2] in (["-h"], ["--help"])):
+    # would read `--help` as a job id, a request or a default run. init
+    # reads its own words (cmd_init prints its usage).
+    if asks_help(a) and a[:1] != ["init"]:
         print(__doc__); sys.exit(0)
     c, rest = a[0], a[1:]
     if (c in JOB_COMMANDS and rest) or (c == "pr-comment" and rest
                                         and not rest[0].lstrip("#").isdigit()):
+        if rest[0].startswith("-"):
+            bad_usage(a)   # GOO-840: an option is never a job id (a job id starts with a letter or digit)
         use_repo(repo_of_job(rest[0], pending=True))
     if c == "init": cmd_init(rest)
     elif c == "session" and not rest: print(json.dumps({"session": session_id()}))
@@ -1303,10 +1321,14 @@ def dispatch(a: list) -> None:
     elif c == "verify-confirm" and len(rest) == 2: cmd_verify_confirm(*rest)
     elif c == "verify-collect" and rest: cmd_verify_collect(rest[0], rest[1:])
     else:
-        # GOO-869: one usage line, not the whole 20 KB text (`--help` prints that).
-        line = usage_line(c)
-        die(f"bad usage: {' '.join(a)}\n" + (f"usage: factory {line}\n" if line else "")
-            + "`factory --help` lists every command")
+        bad_usage(a)
+
+
+def bad_usage(a: list) -> None:
+    # GOO-869: one usage line, not the whole 20 KB text (`--help` prints that).
+    line = usage_line(a[0])
+    die(f"bad usage: {' '.join(a)}\n" + (f"usage: factory {line}\n" if line else "")
+        + "`factory --help` lists every command")
 
 
 def usage_line(c: str) -> str | None:

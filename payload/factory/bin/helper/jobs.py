@@ -68,20 +68,24 @@ def cmd_init(argv: list[str]) -> None:
     words = []
     it = iter(argv)
     for a in it:
-        if a == "--slug":
-            slug = next(it, None)
-        elif a == "--linear":
-            linear = next(it, None)
-        elif a == "--repo":
-            repo = next(it, None)
-            if not repo:
-                die("--repo needs a profile name")
+        if a in ("--slug", "--linear", "--repo"):
+            value = next(it, None)
+            if not value or value.startswith("-"):
+                # GOO-840: `--slug --help` named a job "help" as well.
+                die(f"init: {a} needs a value\n{INIT_USAGE}")
+            if a == "--slug":
+                slug = value
+            elif a == "--linear":
+                linear = value
+            else:
+                repo = value
         elif a == "--parallel":
             parallel = True
         elif a == "--autonomous":
             autonomous = True
         elif a in ("-h", "--help"):
             print(INIT_USAGE)
+            no_next()
             return
         elif a == "--":
             words.extend(it)  # the rest is the request, a leading dash included

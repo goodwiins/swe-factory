@@ -5406,6 +5406,79 @@ def test_help_on_any_command_prints_usage_and_runs_nothing(jobs, monkeypatch, ca
     assert "Commands:" in capsys.readouterr().out
 
 
+def files_under(root: Path) -> dict:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+# getattr: ro_driver.py imports this module against factory.pre-ro, which has no JOB_COMMANDS.
+JOB_COMMAND_NAMES = sorted(getattr(F, "JOB_COMMANDS", ()))
+# A rename of JOB_COMMANDS must not shrink the tests over it to nothing.
+assert JOB_COMMAND_NAMES or os.environ.get("FACTORY_BIN"), "the helper under test has no JOB_COMMANDS"
+# pr-comment takes a job id too unless its first word is a PR number.
+HELP_ARGVS = ([["init", "fix", "it", "--help"], ["init", "fix", "it", "-h"]]
+              + [[c, "j", flag] for c in JOB_COMMAND_NAMES + ["pr-comment"] for flag in ("--help", "-h")])
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+@pytest.mark.parametrize("argv", HELP_ARGVS, ids=" ".join)
+def test_help_after_the_first_word_prints_usage_and_changes_nothing(jobs, tmp_path, monkeypatch,
+                                                                     capsys, argv, disabled):
+    """GOO-840: help after a job id ran the command (`F claim <job> --help`
+    claimed the job, `F canary <job> -h` ran a canary), and with the plugin
+    disabled `F init fix it --help` was refused instead of printing usage."""
+    make_job(jobs, "j")
+    monkeypatch.setattr(F, "plugin_disabled", lambda: "Claude Code" if disabled else None)
+    monkeypatch.setattr(F, "load", lambda *a, **k: pytest.fail("job loaded"))
+    monkeypatch.setattr(F, "_init_job", lambda *a, **k: pytest.fail("init ran"))
+    monkeypatch.setattr(F, "use_repo", lambda *a, **k: pytest.fail("repo switched"))
+    monkeypatch.setattr(F.sys, "argv", ["factory", *argv])
+    before, docs = files_under(tmp_path), json.dumps(F.STORE.docs, sort_keys=True)
+    assert call(F.main) == 0
+    assert ("init <request...>" if argv[0] == "init" else "Commands:") in capsys.readouterr().out
+    assert files_under(tmp_path) == before and json.dumps(F.STORE.docs, sort_keys=True) == docs
+
+
+@pytest.mark.parametrize("tail", [[], ["1"]])
+@pytest.mark.parametrize("word", ["-x", "--json"])
+@pytest.mark.parametrize("c", JOB_COMMAND_NAMES + ["pr-comment"])
+def test_an_option_is_never_a_job_id(jobs, monkeypatch, capsys, c, word, tail):
+    """GOO-840: an option in the job id's place was a job id: `F show -x`
+    looked up a job "-x" in Linear, `F files -x` exited 0."""
+    for name in ("load", "read_local", "use_repo"):
+        monkeypatch.setattr(F, name, lambda *a, name=name, **k: pytest.fail(f"{name} ran"))
+    assert call(F.dispatch, [c, word, *tail]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"factory: bad usage: {c} {word}") and "`factory --help` lists" in err
+
+
+@pytest.mark.parametrize("argv", [["show", "--help"], ["claim", "j", "-h"], ["show", "-x"]])
+def test_repo_flag_looks_up_no_job_for_help_or_an_option(jobs, monkeypatch, capsys, argv):
+    """GOO-840: `F --repo NAME show --help` looked up a job "--help" in
+    Linear and refused it as a job of another repo."""
+    monkeypatch.setattr(F, "plugin_disabled", lambda: None)
+    monkeypatch.setattr(F, "repo_of_job_known", lambda *a, **k: pytest.fail("job looked up"))
+    monkeypatch.setattr(F, "use_repo", lambda name: None)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "--repo", "swe-factory", *argv])
+    code = call(F.main)
+    out, err = capsys.readouterr()
+    if "-x" in argv:
+        assert code == 2 and err.startswith("factory: bad usage: show -x") and "`factory --help` lists" in err
+    else:
+        assert code == 0 and "Commands:" in out
+
+
+@pytest.mark.parametrize("argv", [["fix", "it", "--slug", "--help"], ["fix", "it", "--slug", "-h"],
+                                  ["--linear", "-x", "fix", "it"], ["fix", "it", "--repo", "--help"],
+                                  ["fix", "it", "--slug"]])
+def test_init_refuses_an_option_as_an_option_value(jobs, monkeypatch, capsys, argv):
+    """GOO-840: `F init fix it --slug --help` made a job named "help" too."""
+    monkeypatch.setattr(F, "_init_job", lambda *a, **k: pytest.fail("init ran"))
+    monkeypatch.setattr(F, "use_repo", lambda *a, **k: pytest.fail("repo switched"))
+    assert call(F.dispatch, ["init", *argv]) == 2
+    err = capsys.readouterr().err
+    assert "needs a value" in err and "init <request...>" in err and not list(jobs.glob("*"))
+
+
 @pytest.mark.parametrize("action", ["create", "edit", "comment"])
 def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
     make_job(jobs, "j", phase="pushed" if action == "create" else "pr-open",
