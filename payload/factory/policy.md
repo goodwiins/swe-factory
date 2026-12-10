@@ -78,7 +78,16 @@ records it in `~/.claude/factory/owner-chat/`, with the processes above
 it: how many are Claude Code, and the chain up to the one launchd started.
 Each process is recorded by the real path of its executable and the code
 signature of the code it runs, as the kernel and `/usr/bin/codesign` report
-them, not by its `ps` name (argv[0], which any process sets). `F answers`
+them, not by its `ps` name (argv[0], which any process sets). The hook
+reads the signatures within one time budget (GOO-1045): the session's
+Claude Code process first, with all of it but a reserve kept for the host
+checks. It does not read them for the system shells and `/usr/bin/login`
+(matched by path only, on the sealed system volume), and reads only the
+identifier of herdr and the desktop app's session server (matched by path
+only; the Claude count still reads their identifier). A signature the hook
+could not read in time is recorded as out of time, not as unsigned. It
+rejects like an unsigned one, and the reason says the check ran out of time
+and that answering again when the Mac is less busy can work. `F answers`
 uses a record only when:
 
 - the record store is as the hook writes it (fix round 5): `~/.claude`,

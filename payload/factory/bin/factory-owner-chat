@@ -85,7 +85,25 @@ DESKTOP_MAIN = re.compile(r"/Claude\.app/Contents/MacOS/Claude$")
 # copy loses the team and is not Claude Code to `F answers`.
 CC_SIG = ("com.anthropic.claude-code", "Q6L2SF6YDW")
 SIG_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
-SIG_BUDGET = 7.0  # seconds of codesign per hook run (the hook's timeout is 10)
+# GOO-1045: on a busy Mac (load 50 to 330) `codesign -v` on Claude Code (a
+# 300 MB binary it hashes in full) ran past the old 4 s cap per call, so the
+# session's process was recorded unsigned and the owner's answers rejected.
+# One budget now covers the whole walk (ps, then codesign; the hook's
+# timeout is 10 s). The session's Claude Code process is checked first and
+# may use all of it but SIG_RESERVE, which is kept for the other processes
+# (the desktop app, disclaimer, a terminal or VS Code: their checks take a
+# fraction of Claude Code's).
+SIG_BUDGET = 8.0
+SIG_RESERVE = 2.0
+# chat_host (bin/factory) matches these by path only and reads no anchor:
+# the system shells and /usr/bin/login (CHAT_SHELLS, CHAT_LOGIN), on the
+# sealed system volume, whose code is Apple's and never Claude Code's. No
+# codesign for them. herdr and the desktop app's session server are matched
+# by path only too, but at paths the user can write: their identifier is
+# still read (`codesign -dv`, fast), since the Claude count reads it (a
+# Claude Code binary put at such a path still counts); never the slow check.
+SIG_SKIP = ("/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash", "/bin/ksh", "/bin/tcsh",
+            "/bin/csh", "/usr/bin/login")
 
 
 def pidpath(pid: int):
@@ -101,19 +119,30 @@ def pidpath(pid: int):
     return buf.value.decode("utf-8", "replace") if n > 0 else None
 
 
-def signature(pid: int, deadline: float):
+def signature(pid: int, deadline: float, full: bool = True):
     """The running process's code signature as {"id", "team", "anchor"}, else
-    None (unsigned, gone, codesign failed or out of time). anchor is "apple"
+    None (unsigned, gone or codesign failed). anchor is "apple"
     (Apple's own code: `anchor apple`), "developer" (`anchor apple generic`
     with the leaf naming that team: a Developer ID or App Store signature) or
-    None (ad hoc, self-signed or invalid: id and team then prove nothing)."""
+    None (ad hoc, self-signed or invalid: id and team then prove nothing).
+    Out of time (GOO-1045): the same keys, anchor None, plus "error":
+    "timeout", so chat_host can say a retry can work; it never counts as
+    signed. full False reads the identifier and team only (anchor None).
+
+    `codesign -v` is kept on purpose (GOO-1045): it also hashes the file on
+    disk. Security.framework's dynamic check of a pid takes milliseconds,
+    but it passes a Developer ID binary changed after signing in a page the
+    process has not loaded yet; the kernel checks pages only as they load."""
     import subprocess
+    late = {"id": None, "team": None, "anchor": None, "error": "timeout"}
     left = deadline - time.monotonic()
     if left <= 0:
-        return None
+        return late
     try:
         r = subprocess.run([CODESIGN, "-dv", str(pid)], capture_output=True, text=True,
-                           errors="replace", timeout=min(left, 4))
+                           errors="replace", timeout=left)
+    except subprocess.TimeoutExpired:
+        return late
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
@@ -123,20 +152,50 @@ def signature(pid: int, deadline: float):
     team = f.get("TeamIdentifier", "").strip()
     team = None if team in ("", "not set") else team
     out = {"id": ident or None, "team": team, "anchor": None}
-    if not SIG_WORD.fullmatch(ident) or (team and not SIG_WORD.fullmatch(team)):
+    if not full or not SIG_WORD.fullmatch(ident) or (team and not SIG_WORD.fullmatch(team)):
         return out
     req = (f'anchor apple generic and identifier "{ident}" and certificate leaf[subject.OU] = '
            f'"{team}"' if team else f'anchor apple and identifier "{ident}"')
     left = deadline - time.monotonic()
     if left <= 0:
-        return None
+        return dict(out, error="timeout")
     try:
         v = subprocess.run([CODESIGN, "-v", f"-R={req}", str(pid)], capture_output=True,
-                           text=True, errors="replace", timeout=min(left, 4))
+                           text=True, errors="replace", timeout=left)
+    except subprocess.TimeoutExpired:
+        return dict(out, error="timeout")
     except (OSError, subprocess.SubprocessError):
         return None
     if v.returncode == 0:
         out["anchor"] = "developer" if team else "apple"
+    return out
+
+
+def sig_plan(path) -> str:
+    """How much of a process's signature the hook reads (GOO-1045): "none"
+    for SIG_SKIP, "id" for herdr and the desktop app's session server
+    (identifier and team only), else "full"."""
+    if path in SIG_SKIP:
+        return "none"
+    home = str(Path.home())
+    if path == home + "/.local/bin/herdr" or re.fullmatch(
+            re.escape(home + "/.claude/remote/srv") + r"/[0-9a-f]{40}/server", path or ""):
+        return "id"
+    return "full"
+
+
+def signatures(procs, deadline: float) -> dict:
+    """{pid: signature()} for the chain's processes [(pid, path)], read in
+    order: first the session's process (the first one above the hook that is
+    not a system shell: the one chat_host takes as the session's Claude
+    Code), with all the time left but SIG_RESERVE when others follow, then
+    the others in chain order with what is left."""
+    todo = [(pid, plan) for pid, plan in ((pid, sig_plan(path)) for pid, path in procs)
+            if plan != "none"]
+    out = {}
+    for k, (pid, plan) in enumerate(todo):
+        until = deadline - SIG_RESERVE if k == 0 and len(todo) > 1 else deadline
+        out[pid] = signature(pid, until, plan == "full")
     return out
 
 
@@ -179,6 +238,7 @@ def process_chain():
     answers` also reads the chain: the claude's parent and the host at its
     top. No arguments are kept."""
     import subprocess
+    deadline = time.monotonic() + SIG_BUDGET  # GOO-1045: ps counts too
     try:
         res = subprocess.run([PS, "-axww", "-o", "pid=,ppid=,comm="], capture_output=True,
                              text=True, errors="replace", timeout=5)
@@ -191,26 +251,32 @@ def process_chain():
         m = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)$", line)
         if m:
             rows[int(m.group(1))] = (int(m.group(2)), m.group(3))
-    pid, n, chain = os.getppid(), 0, []
+    pid, n, procs = os.getppid(), 0, []
     if pid not in rows:
         return None, None
-    deadline = time.monotonic() + SIG_BUDGET
-    while pid > 1 and pid in rows and len(chain) < 128:
+    while pid > 1 and pid in rows and len(procs) < 128:
         ppid, comm = rows[pid]
         path = pidpath(pid)
         args = ""
         if any(x.rsplit("/", 1)[-1].split()[:1] in (["node"], ["bun"]) for x in (comm, path or "")):
+            left = min(5, deadline - time.monotonic())
             try:
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(PS, 0)
                 args = subprocess.run([PS, "-ww", "-o", "args=", "-p", str(pid)],
                                       capture_output=True, text=True, errors="replace",
-                                      timeout=5).stdout
+                                      timeout=left).stdout
             except (OSError, subprocess.SubprocessError):
                 return None, None
-        sig = signature(pid, deadline)
+        procs.append((pid, comm, path, args))
+        pid = ppid
+    sigs = signatures([(p, path) for p, _, path, _ in procs], deadline)
+    chain = []
+    for p, comm, path, args in procs:
+        sig = sigs.get(p)
         cc = is_claude(comm, args, path, sig)
         n += cc
         chain.append({"comm": comm.strip(), "path": path, "sig": sig, "claude": cc})
-        pid = ppid
     return n, (chain if pid == 1 else None)
 
 

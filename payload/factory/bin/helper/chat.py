@@ -522,6 +522,14 @@ CHAT_CHAIN_MAX = 128
 # Cursor are not installed here: their team ids are pinned from the
 # vendors' published signatures and must be checked at install on the Mac
 # that uses them (a wrong pin rejects, it never accepts).
+# GOO-1045: the hook reads the signatures within one time budget, the
+# session's Claude Code process first. It does not read them for the
+# processes matched here by path only at system paths (CHAT_SHELLS,
+# CHAT_LOGIN: sig None), and reads only the identifier and team of herdr and
+# the desktop session server (anchor None; the Claude count reads the
+# identifier). A signature it could not read in time is recorded with
+# "error": "timeout": it never matches, and the reason says so, since a
+# retry when the Mac is less busy can work.
 CHAT_CC_SIG = ("developer", "com.anthropic.claude-code", "Q6L2SF6YDW")
 CHAT_SHELLS = ("/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash", "/bin/ksh", "/bin/tcsh",
                "/bin/csh")
@@ -569,7 +577,7 @@ def _chat_sig_is(p: dict, want) -> bool:
         return True
     anchor, ident, team = want
     s = p.get("sig")
-    return isinstance(s, dict) and s.get("anchor") == anchor \
+    return isinstance(s, dict) and s.get("anchor") == anchor and s.get("error") is None \
         and (ident is None or s.get("id") == ident) and s.get("team") == team
 
 
@@ -591,6 +599,17 @@ def _chat_claude_like(p: dict) -> bool:
 
 def _chat_name(p: dict) -> str:
     return Path(p.get("path") or p.get("comm") or "").name or repr(p.get("comm"))
+
+
+def _chat_late(p: dict) -> str:
+    """GOO-1045: the note for a signature the hook could not read in time,
+    else ''."""
+    s = p.get("sig")
+    if isinstance(s, dict) and s.get("error") == "timeout":
+        return ("; reading its code signature ran out of time (the Mac was busy), and a check "
+                "that ran out of time never counts as signed: answer again when the Mac is less "
+                "busy, a retry can work")
+    return ""
 
 
 def chat_host(rec: dict) -> tuple[str | None, str | None]:
@@ -626,6 +645,9 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
     s = chain[i]
     if not _chat_sig_is(s, CHAT_CC_SIG):
         sig = s.get("sig") or {}
+        if _chat_late(s):
+            return None, ("the hook could not check in time that the session's process is Claude "
+                          f"Code as Anthropic signs it (real path {_chat_name(s)!r})" + _chat_late(s))
         return None, ("the session's process is not Claude Code as Anthropic signs it (real "
                       f"path {_chat_name(s)!r}, signature {sig.get('id') or 'none'}/"
                       f"{sig.get('team') or 'no team'}/{sig.get('anchor') or 'not anchored'})")
@@ -639,7 +661,8 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
         if [p["path"] for p in mid] != [CHAT_DESKTOP_HELPER] or not _chat_sig_is(
                 mid[0], CHAT_HOST_SIGS[CHAT_DESKTOP_HELPER]):
             return None, ("under the desktop app, but not started the way the app starts its "
-                          "sessions (through Helpers/disclaimer)")
+                          "sessions (through Helpers/disclaimer)"
+                          + (_chat_late(mid[0]) if len(mid) == 1 else ""))
         kind = "desktop"
     elif chat_desktop_server(path):
         if mid:
@@ -656,7 +679,7 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
     want = CHAT_HOST_SIGS.get(path)
     if not _chat_sig_is(top, want):
         return None, (f"the top process runs {_chat_name(top)!r} from the listed path, but its "
-                      "code signature is not that host's vendor's")
+                      "code signature is not that host's vendor's" + _chat_late(top))
     if kind != "desktop":
         team = want[2] if want else None
         for p in mid:
@@ -669,7 +692,7 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
             if kind == "terminal" and p["path"] == chat_herdr():
                 continue
             return None, (f"a process the host does not start sessions through ({_chat_name(p)!r})"
-                          " between the session and its host")
+                          " between the session and its host" + _chat_late(p))
     return kind, None
 
 
