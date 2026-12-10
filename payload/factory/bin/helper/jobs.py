@@ -1060,17 +1060,35 @@ def resolve_order_problem(d: dict, to: str) -> str | None:
       escalates again. The waiver had to come first."""
     job, h = d["id"], d.get("pushed_head")
     rnd = str(d.get("round") or 0)
+    rec = d.get("resolve") or {}
+
+    def clear(held: list) -> str:
+        return " ".join(f"{x}=null" if x in WAIVABLE else f"waive:{x}=null" for x in held)
+
+    if (to != "approve" and h and rec.get("head") == h
+            and rec.get("escalated_at") == d.get("escalated_at")):
+        # M1 (review of #99): an F resolve of this escalation stopped part
+        # way. Its waivers may include screenshots or verify_ok, which the
+        # rule below does not see; while any of them stands, only the same
+        # F resolve finishes it (or the owner clears them to rework).
+        held = [w for w in rec.get("waive") or []
+                if (d.get(w) == f"waived:{h}" if w in WAIVABLE else lens_waived(d, w, h, rnd))]
+        if held:
+            return (f"job {job}: the owner's `F resolve {job} --waive {','.join(rec['waive'])} "
+                    f"--to approve` of this escalation stopped part way; a reopen --to {to} "
+                    f"drops its waiver of {', '.join(held)} and starts the next round. The owner "
+                    "runs the same F resolve again from their own terminal to finish it; to rework "
+                    f"the job instead, the owner clears the waiver first (F set {job} {clear(held)})")
     if to != "approve":
         held = (["pr_review"] if h and d.get("pr_review") == f"waived:{h}"
                 and d.get("pr_review_changes") == h else []) + sorted(lens_waivers(d))
         if not held:
             return None
-        clear = " ".join(f"{x}=null" if x in WAIVABLE else f"waive:{x}=null" for x in held)
         return (f"job {job} carries the owner's waiver of {', '.join(held)} on its head: a reopen "
                 f"--to {to} drops it and starts the next round. To ship this head, the owner runs "
                 f"`F resolve {job} --waive {','.join(held)} --to approve` from their own terminal "
                 f"(it reopens before the label comes off); to rework it instead, the owner clears "
-                f"the waiver first (F set {job} {clear})")
+                f"the waiver first (F set {job} {clear(held)})")
     unwaived = []
     if h and d.get("pr_review_changes") == h and d.get("pr_review") != f"waived:{h}":
         unwaived.append("pr_review")
@@ -1247,7 +1265,9 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
         steps[step] = resolve_comment(d, body, key, marker)
         step = RESOLVE_STEPS[2]
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            cmd_answers(job, posted=[body])
+            # M1 (review of #99): answers from chat are posted, and the label
+            # stays on until step 5.
+            cmd_answers(job, posted=[body], keep_label=True)
         steps[step] = json.loads(out.getvalue() or "{}").get("file") or "written"
         step = RESOLVE_STEPS[3]
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -1260,10 +1280,7 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
             done = [s for s in RESOLVE_STEPS if s in steps]
             print(f"factory: F resolve stopped at step `{step}` (exit {e.code}). Done: "
                   f"{', '.join(f'{s} ({steps[s]})' for s in done) or 'nothing'}. "
-                  + ("The job is reopened to approve; only the label is left. "
-                     if step == "label" else
-                     f"The job is still escalated and keeps {ESCALATED_LABEL}, so no loop resumes "
-                     "it. ")
+                  + resolve_left(d, step)
                   + "Fix the cause above and run the same F resolve again: it skips each step it "
                   "finds done.", file=sys.stderr)
         raise
@@ -1273,6 +1290,25 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
     print(f"factory: job {job} is in approve on head {h[:9]}. Its session runs the approver, which "
           "reads the answer and copies `## Waived` into decision.md, then pushes; pr-body.md "
           "needs the same `## Waived` section.", file=sys.stderr)
+
+
+def resolve_left(d: dict, step: str) -> str:
+    """M1 (review of #99): where a stopped F resolve left the job, from the
+    job and the label as Linear has them now, not as the run meant them."""
+    if step == "label":   # reached only once the reopen is done
+        return "The job is reopened to approve; only the label is left. "
+    try:
+        on = ESCALATED_LABEL in STORE.issue_labels(d["linear"])
+    except StoreError:
+        on = None
+    where = "The job is still escalated"
+    if on is True:
+        return f"{where} and keeps {ESCALATED_LABEL}, so no loop resumes it. "
+    if on is False:
+        return (f"{where}, and {ESCALATED_LABEL} is off: a loop may pick it up, and its reopen "
+                f"refuses until this F resolve finishes (or put the label back: F escalate "
+                f"{d['id']} {escalation_kind(d) or '<KIND>'}). ")
+    return f"{where}; Linear did not say whether {ESCALATED_LABEL} is still on {d['linear']}. "
 
 
 def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> None:

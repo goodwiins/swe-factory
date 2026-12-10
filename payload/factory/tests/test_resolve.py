@@ -200,6 +200,78 @@ def test_resolve_after_its_reopen_only_takes_the_label_off(esc, jobs, monkeypatc
     assert len(F.STORE.docs["j"]["reopens"]) == 1 and ESCALATED not in esc.tags["GOO-1"]
 
 
+def chat_record(monkeypatch) -> None:
+    """An accepted owner answer from chat on this Mac, not posted yet (the
+    records file itself is test_owner_chat's): F answers posts it."""
+    rec = {"used": None, "file": "f", "line": 1, "t": F.time.time(), "key": "a" * 64,
+           "ident": "id1", "entry": "e1", "rec": {"source": "prompt", "text": "ship it"}}
+    monkeypatch.setattr(F, "chat_answers",
+                        lambda d, asked, others=None: {"accepted": [dict(rec)], "rejected": []})
+    monkeypatch.setattr(F, "chat_mark", lambda ident, entry: None)
+
+
+def test_resolve_keeps_the_label_while_it_posts_an_answer_from_chat(esc, jobs, monkeypatch,
+                                                                     capsys):
+    """M1 (review of #99): an owner answer from chat waits to be posted. F
+    answers (step 3) posts it, and the label still comes off last, after
+    the reopen: never between the steps."""
+    prompts(monkeypatch)
+    chat_record(monkeypatch)
+    assert call(F.dispatch, ["resolve", "j", *RESOLVE]) == 0
+    assert esc.events == ["waive", "comment", "comment", "answers", "reopen", "label"]
+    assert len(esc.posted) == 2 and esc.posted[1].startswith("Owner: ship it")
+    assert F.STORE.docs["j"]["phase"] == "approve" and ESCALATED not in esc.tags["GOO-1"]
+
+
+def test_a_resolve_stopped_at_its_reopen_keeps_the_label_and_its_waivers(esc, jobs, monkeypatch,
+                                                                         capsys):
+    """M1 (review of #99): the reopen hits a concurrent write (exit 5) after
+    F answers posted an answer from chat. The label stays on, the message
+    says so, and a session's bare reopen (the next build round, which drops
+    the screenshots waiver) is refused; the same F resolve finishes it."""
+    prompts(monkeypatch)
+    chat_record(monkeypatch)
+    F.STORE.docs["j"]["pr_review_changes"] = None
+    real_sync = F.sync_worktree
+
+    def raced(d):
+        F.STORE.docs["j"]["rev"] = F.STORE.docs["j"].get("rev", 0) + 1   # another writer
+        monkeypatch.setattr(F, "sync_worktree", real_sync)
+        return real_sync(d)
+
+    monkeypatch.setattr(F, "sync_worktree", raced)
+    argv = ["--waive", "screenshots", "--to", "approve"]
+    assert call(F.dispatch, ["resolve", "j", *argv]) == 5
+    err = capsys.readouterr().err
+    assert "stopped at step `reopen`" in err and f"keeps {ESCALATED}" in err
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "escalated" and d["screenshots"] == f"waived:{H}"
+    assert ESCALATED in esc.tags["GOO-1"] and "label" not in esc.events
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    assert call(F.dispatch, ["reopen", "j", "--note", str(jobs / "j" / "answers.md")]) == 1
+    err = capsys.readouterr().err
+    assert "stopped part way" in err and "F set j screenshots=null" in err
+    assert F.STORE.docs["j"]["phase"] == "escalated" and F.STORE.docs["j"]["round"] == 3
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert call(F.dispatch, ["resolve", "j", *argv]) == 0
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "approve" and d["screenshots"] == f"waived:{H}"
+    assert ESCALATED not in esc.tags["GOO-1"] and len(esc.posted) == 2
+
+
+def test_the_label_off_message_follows_linear(esc, jobs, monkeypatch):
+    """M1 (review of #99): a stopped F resolve says what Linear has: the
+    label on, off (with the command that puts it back), or unknown."""
+    d = F.load("j")
+    assert f"keeps {ESCALATED}" in F.resolve_left(d, "reopen")
+    esc.tags["GOO-1"] = ["Feature"]
+    assert f"{ESCALATED} is off" in F.resolve_left(d, "reopen")
+    assert "F escalate j POLICY" in F.resolve_left(d, "reopen")
+    esc.failing.add("issue_labels")
+    assert "did not say" in F.resolve_left(d, "reopen")
+    assert "only the label is left" in F.resolve_left(d, "label")
+
+
 def test_a_second_escalation_of_the_same_head_gets_its_own_answer(esc, jobs, monkeypatch, capsys):
     """L1 (review of #99): the job escalates again on the same head after
     an F resolve. The owner's second F resolve posts a new answer (the old
