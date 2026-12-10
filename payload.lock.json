@@ -1,5 +1,5 @@
 {
-  "version": "0.2.73",
+  "version": "0.2.74",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1826,6 +1826,7 @@
     ".claude/factory/bin/helper/sandbox.py": [
       "2ea371cb4795161eb89a51b13e0b0a770cbb9c2c7a4eb9aa8e3c93bd015a4844",
       "355acf8444509a52a2db2083ea3666a2a858d30da0fafd88369c46c8d11ee61d",
+      "41b7ea48fe58bf0abc1255c98b0495c49dfd11874de720cdedd3d5259a1f3fb2",
       "800208264bee34b9767822e79a6b53ff0a387951c6f7eabd415e8ac2f2e0fbea",
       "9be226abc7fc2c509839a598d9c886ea0122be4f265ba9dcda5dc92017a9b45a",
       "ac77ac2e2bcf7c78991df4f98bed48e427ae45b3c12048eb5978182a35f6344f",
