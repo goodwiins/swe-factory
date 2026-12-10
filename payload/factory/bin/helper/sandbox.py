@@ -2099,6 +2099,45 @@ def host_node_env(base: dict) -> dict:
     return env
 
 
+# GOO-909: the only variables of the owner's environment the frozen install
+# sees, with every LC_* variable: what corepack and pnpm need to run and to
+# reach the registry (proxy and CA settings). A tree's .npmrc can name any
+# variable as ${VAR}, and pnpm sends the value where the tree says (an
+# _authToken for a registry host of the tree's choice), so no other variable
+# of the owner's (a token, an API key) is ever there to expand.
+INSTALL_ENV_KEEP = ("PATH", "HOME", "TMPDIR", "LANG", "TERM",
+                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
+
+
+def install_env(base: dict) -> dict:
+    """The environment of the frozen install (GOO-909): the allowlist above
+    from `base`, corepack's settings, then host_node_env. COREPACK_ENV_FILE=0:
+    corepack never reads a `.corepack.env` file (in the tree or a folder
+    above it), whose COREPACK_* lines would otherwise choose the pnpm it
+    runs (COREPACK_HOME, COREPACK_NPM_REGISTRY, COREPACK_INTEGRITY_KEYS).
+    COREPACK_HOME is the cache the sandboxed runners read."""
+    env = {k: v for k, v in base.items() if k in INSTALL_ENV_KEEP or k.startswith("LC_")}
+    env.update(COREPACK_ENV_FILE="0", COREPACK_HOME=_real(VERIFY_COREPACK_HOME))
+    return host_node_env(env)
+
+
+def install_refusal(res: subprocess.CompletedProcess | None) -> str:
+    """Why a frozen install failed: pnpm's ERR_PNPM_ line when it printed
+    one (the lines after it give advice that does not fit here), else the
+    last line. A lockfile that records a pnpmfile checksum fails the install
+    because the verifier does not load the tree's pnpmfile (GOO-909)."""
+    out = ((res.stdout or "") + "\n" + (res.stderr or "")) if res else ""
+    err = next((ln.strip() for ln in out.splitlines() if "ERR_PNPM_" in ln), None)
+    if err and "ERR_PNPM_LOCKFILE_CONFIG_MISMATCH" in err and "pnpmfileChecksum" in err:
+        return ("frozen install failed: ERR_PNPM_LOCKFILE_CONFIG_MISMATCH: the tree has a pnpmfile,"
+                " which the verifier does not load")
+    if not err:
+        tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
+        err = tail[0]
+    return f"frozen install failed: {scrub_agent_value(err)[:200]}"   # GOO-908: scrubbed, then cut
+
+
 def node_install(job: str, key: str, tree: Path, deadline: float | None = None) -> str | None:
     """A frozen install in the worktree: always an install, never a link
     (M1, M2, M3). Runs outside the sandbox with the real HOME.
@@ -2110,9 +2149,12 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
     `--ignore-pnpmfile` keeps pnpm from loading the tree's .pnpmfile.cjs (or
     a pnpmfile its settings or config dependencies name). A command-line
     flag wins over the tree's settings. A tree whose lockfile records a
-    pnpmfile checksum then fails the install, which is the safe end. NOUS
-    needs neither: no package of its workspace has a lifecycle script, and
-    pnpm 10.18.2 builds no dependency of its lockfile anyway (it does not
+    pnpmfile checksum then fails the install, which is the safe end. The
+    pnpm that runs is VERIFY_PNPM from the corepack cache: install_env turns
+    off corepack's `.corepack.env` file, which could name another one, and
+    keeps the owner's secrets out of the ${VAR} a tree's .npmrc expands. NOUS
+    needs none of this: no package of its workspace has a lifecycle script,
+    and pnpm 10.18.2 builds no dependency of its lockfile anyway (it does not
     know the `allowBuilds` setting of NOUS's pnpm-workspace.yaml)."""
     if str(tree) in ((rec_read(job, key) or {}).get("sandboxed") or []):
         # Fix round 2 of step 4: never outside the sandbox in a tree that
@@ -2123,12 +2165,11 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
         return "frozen install: no time left before the confirm wall"
     res, _, to = run_recorded(job, key, ["corepack", VERIFY_PNPM, "install", "--frozen-lockfile",
                                          "--prefer-offline", "--ignore-scripts", "--ignore-pnpmfile"],
-                              t, tree, host_node_env(dict(os.environ)))
+                              t, tree, install_env(dict(os.environ)))
     if to:
         return f"frozen install timed out after {round(t)}s"
     if res is None or res.returncode != 0:
-        tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
-        return f"frozen install failed: {scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
+        return install_refusal(res)
     return None
 
 
