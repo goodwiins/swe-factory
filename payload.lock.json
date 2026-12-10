@@ -1264,7 +1264,7 @@
     {
       "src": "ui/README.md",
       "dst": ".claude/factory/ui/README.md",
-      "sha256": "108e1ee5a556a73c18c8da93d26790f581c9eef60d66a2f7dd82c0d9524caaf8",
+      "sha256": "6a7ae855e85157dacadc115c4df4a33cec72ca9416bf0ce490617e42ca79200e",
       "mode": 420
     },
     {
@@ -1342,7 +1342,7 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "c2d2f21d9e6f438b4df86135d1c1cb33e1d0c4107137c84580429acbfb4e9ddb",
+      "sha256": "aa26f052adde214d0080ee3d3bd5e67b803378180e701b06129feeca2985ce8d",
       "mode": 420
     },
     {
