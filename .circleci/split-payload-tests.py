@@ -36,14 +36,22 @@ def selected(tests, ignore):
     return [name for name in names if name not in ignore]
 
 
-def shares(names, total):
+def shares(names, total, index):
+    """Every container's share; the splitter's notes for this container's
+    share (such as "No timing found") go to stderr once."""
+    split = []
     with tempfile.TemporaryDirectory() as scratch:
         listing = Path(scratch) / "test-files.txt"
         listing.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
-        return [subprocess.run(["circleci", "tests", "split", f"--index={index}", f"--total={total}",
-                                *SPLIT, str(listing)],
-                               stdout=subprocess.PIPE, text=True, check=True).stdout.split()
-                for index in range(total)]
+        for number in range(total):
+            run = subprocess.run(["circleci", "tests", "split", f"--index={number}", f"--total={total}",
+                                  *SPLIT, str(listing)], capture_output=True, text=True)
+            if run.returncode or number == index:
+                sys.stderr.write(run.stderr)
+            if run.returncode:
+                raise ValueError(f"circleci tests split exited {run.returncode} for share {number}.")
+            split.append(run.stdout.split())
+    return split
 
 
 def check(names, split):
@@ -72,9 +80,9 @@ def main():
         names = selected(args.tests, set(args.ignore))
         if not names:
             raise ValueError(f"No test files in {args.tests}.")
-        split = shares(names, total)
+        split = shares(names, total, index)
         check(names, split)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
     digest = hashlib.sha256("\n".join(" ".join(share) for share in split).encode()).hexdigest()
     print(f"{len(names)} test files in {total} shares (sha256 {digest[:12]}); "

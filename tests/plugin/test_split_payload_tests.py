@@ -9,8 +9,9 @@ import pytest
 SPLIT = Path(__file__).resolve().parents[2] / ".circleci" / "split-payload-tests.py"
 
 # Stands in for `circleci tests split`: deals the listed files round-robin
-# over --total shares and prints share --index. FAKE_SPLIT=drop loses the
-# last file; FAKE_SPLIT=dup puts the first file in every share.
+# over --total shares and prints share --index, with a note on stderr.
+# FAKE_SPLIT=drop loses the last file; FAKE_SPLIT=dup puts the first file in
+# every share; FAKE_SPLIT=fail exits 3.
 FAKE = """
 import json, os, sys
 args = sys.argv[1:]
@@ -21,6 +22,9 @@ flags = dict(a[2:].split("=", 1) for a in args[2:-1])
 names = open(args[-1]).read().split()
 index, total = int(flags["index"]), int(flags["total"])
 mode = os.environ.get("FAKE_SPLIT", "")
+print(f"note for share {index}", file=sys.stderr)
+if mode == "fail":
+    sys.exit(3)
 if mode == "drop":
     names = names[:-1]
 share = names[index::total]
@@ -71,6 +75,8 @@ def test_the_shares_run_each_selected_file_exactly_once(tests_dir, fake_circleci
         (f"--index={index}", "--total=2", "--split-by=timings", "--timings-type=filename",
          "--time-default=10s") for index in range(2)}
     assert "share 0:" in result.stderr and "share 1:" in result.stderr
+    # The splitter's notes appear for this container's share only.
+    assert "note for share 1" in result.stderr and "note for share 0" not in result.stderr
 
 
 def test_one_container_runs_every_selected_file(tests_dir, fake_circleci):
@@ -102,3 +108,11 @@ def test_an_index_outside_the_containers_fails(tests_dir, fake_circleci):
     result = split(tests_dir, fake_circleci, 2, 2)
     assert result.returncode == 1
     assert "CIRCLE_NODE_INDEX 2" in result.stderr
+
+
+def test_a_failed_split_fails(tests_dir, fake_circleci):
+    result = split(tests_dir, fake_circleci, 1, 2, mode="fail")
+    assert result.returncode == 1
+    assert "circleci tests split exited 3 for share 0" in result.stderr
+    assert "note for share 0" in result.stderr
+    assert result.stdout == ""
