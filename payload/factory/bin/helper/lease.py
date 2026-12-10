@@ -1024,6 +1024,11 @@ def cmd_claim(job: str) -> None:
     d = load(job)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; only active jobs take a lease", 1)
+    # GOO-906: after the home-Mac check (take_lease, exit 3) for a job
+    # homed elsewhere.
+    why = codex_writers_problem(d) if d.get("home") in (None, host()) else None
+    if why:
+        die(why, 1)
     mode, slots, _ = par_mode()
     if mode == "on" and session_id() and lease_state(d) in ("free", "stale"):
         with par_lock():
@@ -1200,6 +1205,10 @@ def cmd_active(argv: list[str] | None = None) -> None:
             let_go(d)
             skipped.append({"id": d["id"], "why": missing})
             continue
+        codex = lease_state(d) in ("free", "stale") and codex_writers_problem(d)
+        if codex:  # GOO-906: F claim would refuse it
+            skipped.append({"id": d["id"], "why": codex})
+            continue
         rows.append({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
                      "linear": d.get("linear"), "pr": d.get("pr"),
                      "lease": lease_state(d),
@@ -1286,6 +1295,10 @@ def _active_on(k: int) -> None:
         deferred = []
         for d in rows:
             if lease_state(d) not in ("free", "stale"):
+                continue
+            codex = codex_writers_problem(d)
+            if codex:  # GOO-906: F claim would refuse it
+                deferred.append({"id": d["id"], "why": codex})
                 continue
             ok, why = admit(d, jobs, False, slots, sid, cache=cache)
             if not ok:

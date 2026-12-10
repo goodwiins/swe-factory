@@ -180,6 +180,27 @@ def test_review_commands_name_the_jobs_repo_and_path():
     assert "`git -C <path from F profile <id>> worktree add --detach`" in s5
 
 
+def test_the_review_loop_records_only_the_pr_reviewer_s_file():
+    # GOO-906: F pr-review records a PASS only from the factory-pr-reviewer's
+    # own Write, so the loop runs Claude Code's review as the agent's draft,
+    # spawns the agent with the head and base it reads, and never writes the
+    # file itself.
+    s5 = part(skill("swe-review"), "## 5. Claude Code review of factory PRs",
+              "## 6. Owner answers and screenshots")
+    assert "--json headRefOid,baseRefOid" in s5
+    assert "the Skill `code-review` with args `medium <pr number>`" in s5
+    assert "Write it to `<job folder>/code-review-draft.md`" in s5
+    assert "5. Spawn `factory-pr-reviewer` with this prompt, and wait for it:" in s5
+    assert ("Base SHA: <baseRefOid from step 3> Head: <the PR head from step 3> "
+            "Draft: <job folder>/code-review-draft.md") in s5
+    assert "Never write, edit or copy this `pr-review.md` in this session" in s5
+    assert "`the PASS is not recorded: pr-review.md is not the factory-pr-reviewer's`" in s5
+    agent = flat((TREE / "agents" / "factory-pr-reviewer.md").read_text())
+    for field in ("Job folder:", "Head:", "Draft:"):
+        assert f"`{field}`" in agent, field
+    assert "First check that `git rev-parse HEAD` in the worktree is the `Head:`" in agent
+
+
 def test_review_comment_template_tells_findings_from_rounds():
     sr = skill("swe-review")
     s5 = part(sr, "## 5. Claude Code review of factory PRs", "## 6. Owner answers and screenshots")
