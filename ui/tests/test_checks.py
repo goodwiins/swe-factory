@@ -140,6 +140,29 @@ def test_run_checks_reports_gh_failures(tmp_path: Path) -> None:
     assert res["error"].startswith("could not start gh")
 
 
+GH_PATH_ERROR = "failed to read configuration: open /srv/example/home/.config/gh/hosts.yml: permission denied"
+
+
+def _failing_gh(tmp_path: Path) -> str:
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!/bin/sh\necho '{GH_PATH_ERROR}' >&2\necho 'second line /srv/example/x' >&2\nexit 1\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    return str(gh)
+
+
+def test_a_gh_error_names_no_path(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: gh's first stderr line reaches the page as the checks error;
+    it is scrubbed of file paths as the helper's stderr is."""
+    gh = _failing_gh(tmp_path)
+    want = "failed to read configuration: open <path> permission denied"
+    assert runner.run_checks(gh, NOUS, 10)["error"] == want
+    for running in start(factory, checks=runner.Checks(gh)):
+        res = running.get("/api/jobs")
+    assert b"/srv/example" not in res.body
+    assert res.json()["checks_status"][NOUS]["error"] == want
+    assert f"PR checks for {NOUS} not shown: {want}" in render("jobs", res.json(), tmp_path)["text"]
+
+
 class FakeChecks(runner.Checks):
     def __init__(self, answers: dict[str, dict]) -> None:
         super().__init__("gh", failures=runner.Failures(None))

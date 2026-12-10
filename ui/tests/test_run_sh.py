@@ -12,14 +12,18 @@ import pytest
 RUN_SH = Path(__file__).resolve().parent.parent / "run.sh"
 SANDBOX = Path("/usr/bin/sandbox-exec")
 
-# Stands in for python3: reports its arguments, then tries one write inside
-# the denied folders and one outside them.
+# Stands in for python3: reports its arguments and what it reads on stdin,
+# then tries one write inside the denied folders and one outside them.
 SHIM = """#!/bin/bash
 echo "args: $*"
+echo "stdin: $(head -c 64)"
 if echo x > "$HOME/.claude/probe" 2>/dev/null; then echo claude-write: ok; else echo claude-write: denied; fi
 if echo x > "$HOME/.config/probe" 2>/dev/null; then echo config-write: ok; else echo config-write: denied; fi
 if echo x > "$HOME/other/probe" 2>/dev/null; then echo other-write: ok; else echo other-write: denied; fi
 """
+
+
+TYPED = "typed-in-the-terminal\n"
 
 
 def _nested_sandbox_refused() -> bool:
@@ -54,6 +58,8 @@ def _run(tmp_path: Path, *args: str, home: Path | None = None) -> str:
         capture_output=True,
         text=True,
         env=env,
+        # What the owner would type in the terminal that started run.sh.
+        input=TYPED,
         timeout=60,
         check=False,
     )
@@ -81,6 +87,7 @@ def test_sandbox_denies_writes_under_claude_and_config(
     assert "claude-write: denied" in out
     assert "config-write: denied" in out
     assert "other-write: ok" in out
+    assert "stdin: \n" in out
 
 
 @needs_sandbox
@@ -131,6 +138,14 @@ def test_no_sandbox_runs_the_server_directly(tmp_path: Path) -> None:
     assert "args: -B -m factory_ui" in out
     assert "--no-sandbox" not in out
     assert "claude-write: ok" in out
+
+
+def test_the_server_reads_nothing_from_the_terminal(tmp_path: Path) -> None:
+    """GOO-828: run.sh gives the server /dev/null on stdin, so nothing the
+    server starts can read what the owner types in that terminal."""
+    out = _run(tmp_path, "--no-sandbox")
+    assert "stdin: \n" in out
+    assert TYPED.strip() not in out
 
 
 def test_run_sh_is_valid_bash() -> None:

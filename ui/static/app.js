@@ -122,18 +122,34 @@
     return Boolean(cmd) && cmd.status === "loading";
   }
 
-  function commandStatus(cmd) {
+  // The helper's stderr can hold a traceback, paths and values: the page
+  // never shows it, only names the command that prints it in a terminal.
+  function stderrNote(cmd, command) {
+    return cmd.stderr
+      ? h(
+          "p",
+          { class: "note" },
+          "The helper wrote more on stderr. It is not shown here: run ",
+          h("code", null, command),
+          " in a terminal to read it.",
+        )
+      : null;
+  }
+
+  function exitText(cmd) {
+    return cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : "";
+  }
+
+  // `command`: the helper command the view runs, as typed in a terminal.
+  function commandStatus(cmd, command) {
     if (cmd.status === "answer") return null;
     if (isLoading(cmd)) {
       return h("p", { class: "note loading" }, "Reading… this page fills in when the answer arrives.");
     }
-    return h(
-      "p",
-      { class: "error" },
-      cmd.status === "helper bug" ? "helper bug (exit 6)" : cmd.status,
-      cmd.error ? ": " + cmd.error : "",
-      cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
-    );
+    return [
+      h("p", { class: "error" }, command + ": " + (cmd.status || "no answer") + (cmd.error ? ": " + cmd.error : "") + exitText(cmd)),
+      stderrNote(cmd, command),
+    ];
   }
 
   function refreshButton(actions) {
@@ -391,9 +407,9 @@
       h(
         "p",
         { class: "error" },
-        "F --read-only list --json: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
-        cmd.stderr ? h("pre", { class: "raw" }, cmd.stderr) : null,
+        "F --read-only list --json: " + why + exitText(cmd),
       ),
+      stderrNote(cmd, "F --read-only list --json"),
     ];
   }
 
@@ -1057,7 +1073,7 @@
       "details",
       { class: "fold", open: Boolean(data.fieldsOpen) },
       h("summary", null, "job.json fields"),
-      h("p", { class: "note" }, "write_token, lease.session, full session ids and docs are not shown."),
+      h("p", { class: "note" }, "Only the fields the UI lists are shown: never write_token, lease.session, full session ids or docs."),
       h("h3", null, "This Mac's fields"),
       keyValues(d.summary.local),
       h("h3", null, "Cache (cache_at " + fmtTime(d.summary.cache_at) + ")"),
@@ -1175,7 +1191,7 @@
       h("h1", null, "Budget"),
       asOf(cmd),
       refreshButton(data.actions),
-      commandStatus(cmd),
+      commandStatus(cmd, "F --read-only budget"),
       a
         ? [
             h("p", { class: "go" }, h("span", { class: "badge " + (a.go ? "v-pass" : "v-changes") }, a.go ? "GO" : "WAIT")),
@@ -1246,7 +1262,7 @@
       h("h1", null, "Health"),
       asOf(cmd),
       refreshButton(data.actions),
-      commandStatus(cmd),
+      commandStatus(cmd, "F --read-only doctor"),
       h("h2", null, "Problems"),
       isLoading(cmd)
         ? h("p", { class: "note" }, "not known yet: F doctor has not answered")

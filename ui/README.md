@@ -58,7 +58,8 @@ stops it. There is no launch agent and no background mode.
 `run.sh` starts the server under `/usr/bin/sandbox-exec` with a profile that
 denies every file write under `$HOME/.claude` and `$HOME/.config` (built from
 `$HOME` at start), for the server and the helper commands it runs.
-`--no-sandbox` skips it.
+`--no-sandbox` skips it. Either way the server's stdin is `/dev/null`, not
+the terminal, so nothing it starts reads what the owner types there.
 
 The bind address is always `127.0.0.1`. The default port is 9417. `--port`
 refuses anything below 1024 or above 49151, and the ports the helper
@@ -248,11 +249,33 @@ from it leaves `listing` out (or keeps reading the rows from the file).
 - **Framing.** Every response carries `frame-ancestors 'none'` in its CSP
   and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
-  `~/.config/`. `write_token`, `lease.session`, `sessions[].session` and `docs` are never shown;
-  session ids show by their first 8 characters at most, and never more
+  `~/.config/`. The job page's job.json fields are an allowlist
+  (`readers/jobs.py`): the cache shows the fields `SUMMARY_CACHE` lists
+  and the `model_` fields; the top-level fields (all of the job, in a
+  job.json from before the cache) show those and `SUMMARY_LOCAL`. Within
+  them, `lease` shows only `LEASE_FIELDS` and each `sessions` row only
+  `SESSION_FIELDS`. A field these lists do not name is never sent: so
+  `write_token` and `docs` (`SUMMARY_NEVER`) are never shown, and nor is
+  `lease.session`, which `LEASE_FIELDS` leaves out. A test parses the
+  helper's source: its field lists (`HELPER_KEYS`, `OWNER_KEYS`,
+  `WAIVABLE`, `SESSION_KEYS`, `RESPEC_ARCHIVED`, `MODEL_KEY`,
+  `LOCAL_FIELDS`), the new-job document, and each key it writes into a job
+  document under a constant name (`d["k"] = ...`, `.update(k=...)`,
+  `.setdefault("k", ...)` or `dict(data, k=...)`, on the names the helper
+  gives a job document). It fails on a field found there that is in
+  neither `SUMMARY_CACHE` nor `SUMMARY_NEVER`. A field the helper writes
+  another way is not found, and stays off the page until it is listed.
+  Session ids show by their first 8 characters at most, and never more
   than half of the id. The helper's budget text fields are cleaned of the
   full session id and of file paths before they are shown. Environment values are
   never logged or returned.
+- **Errors.** The page never shows a helper's stderr: a failed run shows
+  the command, its status, the runner's own reason and the exit code, and a
+  fixed note that the helper wrote more on stderr, naming the command to
+  run in a terminal to read it. The stderr the JSON still carries is
+  cleaned of file paths (`budget.scrub`), for every command, and for
+  `budget` of the session id too. The first line of gh's stderr, which the
+  PR checks and failure reasons show, is cleaned of file paths the same way.
 - **`## Re-run`.** A verify file's `## Re-run` section prints the verify
   sandbox's environment. The server replaces its body with "hidden:
   environment values; open the file on disk" in both the rendered and the
