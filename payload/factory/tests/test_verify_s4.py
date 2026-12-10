@@ -6073,3 +6073,38 @@ def test_kill_groups_find_an_orphan_in_the_private_run_folder(tmp_path, monkeypa
         assert _wait_dead(pid)
     finally:
         _kill_pg(pid)
+
+
+# ------------------------------------------------- GOO-910 review r2 --
+
+def _case_blind_volume(root: Path) -> bool:
+    (root / "case-probe").write_text("x")
+    try:
+        return (root / "CASE-PROBE").exists()
+    finally:
+        (root / "case-probe").unlink()
+
+
+def test_clear_tree_output_keeps_tracked_paths_that_differ_only_in_case(tmp_path, monkeypatch):
+    """GOO-910 review r2 (1), probe J: the commit tracks `.Jules/palette.md`
+    and `.jules/sentinel.md`. On a volume that ignores case both land in one
+    folder; the clear keeps both, and the tree stays clean."""
+    if not _case_blind_volume(tmp_path):
+        pytest.skip("the volume tells case apart")
+    repo, base, _ = toy_repo(tmp_path / "toy")
+    for rel in (".Jules/palette.md", ".jules/sentinel.md"):
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=f"{rel}\n",
+                              capture_output=True, text=True, check=True).stdout.strip()
+        sh("git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}", cwd=repo)
+    sh("git", "commit", "-qm", "two cases", cwd=repo)
+    sha = sh("git", "rev-parse", "HEAD", cwd=repo)
+    monkeypatch.setattr(F, "REPO", repo)
+    wt = tmp_path / "wts" / "verify-0123456789-abcd"
+    clone_add(wt, sha)
+    on_disk = sorted(p.name for p in wt.iterdir() if p.name.lower() == ".jules")
+    assert len(on_disk) == 1 and sorted(p.name for p in (wt / on_disk[0]).iterdir()) == [
+        "palette.md", "sentinel.md"]
+    assert F.tree_problems(wt, sha) == []
+    assert F.clear_tree_output(wt, sha) == []
+    assert sorted(p.name for p in (wt / on_disk[0]).iterdir()) == ["palette.md", "sentinel.md"]
+    assert F.tree_problems(wt, sha) == []

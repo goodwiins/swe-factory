@@ -2483,6 +2483,19 @@ def _nfc(s: str) -> str:
     return unicodedata.normalize("NFC", s)
 
 
+def _case_blind(g, top: int) -> bool:
+    """GOO-910 review r2 (1): whether the tree's names match without regard
+    to case: git's core.ignorecase is true, or the volume finds the
+    worktree's `.git` as `.GIT` (APFS's default)."""
+    if g(["config", "--bool", "core.ignorecase"], text=True).stdout.strip() == "true":
+        return True
+    try:
+        return os.path.samestat(os.stat(".git", dir_fd=top, follow_symlinks=False),
+                                os.stat(".GIT", dir_fd=top, follow_symlinks=False))
+    except OSError:
+        return False
+
+
 def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> list[str] | None:
     """GOO-910 (1): every file and folder git does not track in a verify
     worktree (frontend/.next/, frontend/test-results/, __pycache__/,
@@ -2498,7 +2511,12 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
     stays, with all it holds, while it is a real folder. Only a verify
     worktree (another is left alone, []), and git only through tree_git.
     Returns the paths removed, or None when the tree could not be cleared
-    (git refused it, or a path was left): the caller then removes it."""
+    (git refused it, or a path was left): the caller then removes it.
+
+    Review r2 (1): on a volume that ignores case (or with core.ignorecase),
+    names are compared case-folded: two tracked paths that differ only in
+    case (`.Jules/a.md`, `.jules/b.md`) share one folder on disk, and both
+    files stay."""
     if not VERIFY_WT_NAME.fullmatch(Path(tree).name):
         return []
     g, why = tree_git(tree, sha)
@@ -2507,23 +2525,31 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
     ls = g(["ls-files", "--stage", "-z"], text=True, errors="surrogateescape")
     if ls.returncode != 0:
         return None
+    try:
+        top = _dir_chain(Path(tree), [])
+    except OSError:
+        return None
+    blind = _case_blind(g, top)
+
+    def key(p: str) -> str:
+        return _nfc(p).casefold() if blind else _nfc(p)
     files, links, dirs = set(), set(), set()
     for e in ls.stdout.split("\0"):
         meta, tab, path = e.partition("\t")
         if not tab:
             continue
-        path = _nfc(path)
+        path = key(path)
         (links if meta.startswith("160000 ") else files).add(path)
         parts = path.split("/")
         dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
-    kept = {_nfc(k) for k in keep}
+    kept = {key(k) for k in keep}
     removed: list[str] = []
     left = []
 
     def walk(fd: int, rel: str) -> None:
         for name in sorted(os.listdir(fd)):
             r = f"{rel}/{name}" if rel else name
-            n = _nfc(r)
+            n = key(r)
             if (not rel and name == ".git") or n in files:
                 continue
             try:
@@ -2546,13 +2572,11 @@ def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> lis
                 continue
             (removed if _rm_at(fd, name) else left).append(r)
     try:
-        top = _dir_chain(Path(tree), [])
-        try:
-            walk(top, "")
-        finally:
-            os.close(top)
+        walk(top, "")
     except (OSError, RecursionError):
         return None
+    finally:
+        os.close(top)
     return None if left else removed
 
 

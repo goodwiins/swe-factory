@@ -494,7 +494,10 @@ from the worktree the run used (`clear_tree_output`): `frontend/.next/`,
 `node_modules/` folder the run made. It walks the tree and compares it
 with `git ls-files`, so it also finds what git never lists: the files of a
 nested `.git/` folder and the contents of a submodule's folder (the clean
-check, `git status`, misses both). It keeps only the `node_modules/`
+check, `git status`, misses both). On a volume that ignores case (or
+with `core.ignorecase`) it compares names case-folded, so two tracked
+paths that differ only in case, which share one folder on disk, both stay
+(GOO-910 review r2). It keeps only the `node_modules/`
 folders the frozen install made, recorded right after it
 (`install_dirs`), and each only while it is a real folder.
 Every delete goes through an fd, never a path (`_rm_at`), so a folder
