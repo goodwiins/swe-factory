@@ -223,7 +223,11 @@ What `F answers` does not reject:
   parts too. `--read-only` commands, `doctor` and help still run. While
   `factory-sync` holds its lock (`.plugin-sync.lock`: it writes the files
   first and the record last), a mismatch waits a few seconds and is checked
-  again; a sync still writing then is exit 5, run again later. A sync cut
+  again; a sync still writing then is exit 5, run again later, in one line
+  that names what differs and the fix. A sync that replaced `bin/factory`
+  during the wait would leave the old core running the new parts: the
+  helper then runs itself again, once, on the same interpreter and flags
+  (a second replacement is exit 5). A sync cut
   off part way (a SessionStart timeout, a kill) after it wrote some of the
   helper's files leaves them unrecorded, and then every such command
   refuses until the next sync records them; while a job holds its lease the
@@ -240,7 +244,7 @@ What `F answers` does not reject:
   (`load_helper`, a `SourceFileLoader`) and `factory-owner-chat`
   (`runpy.run_path`) run the installed helper and its parts unchecked, and
   under `-IS` that `SourceFileLoader` loads a planted
-  `bin/__pycache__/factory.cpython-39.pyc` whose header matches the source
+  `bin/__pycache__/factorycpython-39.pyc` whose header matches the source
   in its place. Stage 2 of GOO-911 (a root-owned signer and verifier) is
   the follow-up for all of these.
 - The desktop app's session server (the owner's decision of 2026-11-30): a

@@ -1054,6 +1054,9 @@ SYNC_RECORD_MAX = 8 << 20
 # SyncLock and apply). A mismatch while it is held waits this long for it.
 SYNC_LOCK_NAME = ".plugin-sync.lock"
 SYNC_LOCK_WAIT = 3.0
+# Set (to "1") on the one re-exec of a run whose bin/factory a sync replaced
+# while it waited (load_parts); the re-exec'd run removes it at once.
+SELF_REEXEC_ENV = "FACTORY_SELF_CHECK_AGAIN"
 # The record's key for this file, whatever name it was started by (a link
 # such as ~/bin/F to it).
 SELF_DST = ".claude/factory/bin/factory"
@@ -1098,10 +1101,11 @@ def sync_record(root: Path) -> tuple[dict | None, str]:
     return (files, "") if isinstance(files, dict) else (None, "unreadable")
 
 
-def self_check(sources: list | None = None) -> list | None:
+def self_check(sources: list | None = None, core: bytes | None = None) -> list | None:
     """The helper's own files that are not what factory-sync recorded, as
     (path under the home, why); [] when all are; None when the helper is
     not installed. `sources`: (path, bytes) of each part as load_parts runs
+    them; None reads them. `core`: this file's bytes as load_parts read
     them; None reads them. Computed once per process."""
     if _SELF_CHECK:
         return _SELF_CHECK[0]
@@ -1114,7 +1118,7 @@ def self_check(sources: list | None = None) -> list | None:
             if sources is None:
                 sources = [(BIN / "helper" / f"{n}.py", None) for n in HELPER_PARTS]
             out = []
-            for dst, path, data in [(SELF_DST, Path(__file__), None),
+            for dst, path, data in [(SELF_DST, Path(__file__), core),
                                     *((f".claude/factory/bin/helper/{p.name}", p, d) for p, d in sources)]:
                 why = record_mismatch(files, dst, path, data)
                 if why:
@@ -1225,6 +1229,38 @@ def read_parts() -> list:
     return sources
 
 
+def read_core() -> bytes | None:
+    """This file's bytes on disk now; None when they cannot be read."""
+    try:
+        return Path(__file__).read_bytes()
+    except OSError:
+        return None
+
+
+def sync_busy(problems: list, why: str) -> None:
+    """Exit 5 (a concurrent write: run again later) while a sync writes the
+    helper's files, in one line that names what differs and the fix, should
+    the sync never finish."""
+    die(f"factory-sync is writing the helper's files ({why}): a concurrent write, run again "
+        f"later. If it stays so: {self_check_line(problems)}", 5)
+
+
+def reexec_self(problems: list) -> None:
+    """Run this file again in this process (execve: the same pid), on the
+    same interpreter with the same flags (-IS) and arguments, marked with
+    SELF_REEXEC_ENV so it happens once. Exit 5 when it cannot."""
+    try:
+        argv = [sys.executable, *subprocess._args_from_interpreter_flags(),
+                os.path.abspath(__file__), *sys.argv[1:]]
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, argv, {**os.environ, SELF_REEXEC_ENV: "1"})
+    except Exception as e:
+        sync_busy(problems or [(SELF_DST, "changed while this run waited")],
+                  f"it replaced bin/factory while this run waited, and the run could not start "
+                  f"again: {type(e).__name__}")
+
+
 def load_parts() -> None:
     """Run the parts. Run as a script, a part that cannot be read, compiled
     or run is a helper bug, as in run(): the INTERNAL ERROR line, the
@@ -1236,25 +1272,37 @@ def load_parts() -> None:
     writes the files first and its record last, under its lock: a mismatch
     while the lock is held waits for it (SYNC_LOCK_WAIT), then checks the
     files again under the lock taken shared; a sync still holding it then is
-    exit 5 (a concurrent write: run again later), never the exit 1."""
+    exit 5 (a concurrent write: run again later), never the exit 1. A sync
+    that replaced bin/factory during the wait leaves this process on the old
+    core: it runs itself again (reexec_self), once; a second time is exit 5."""
     sources = read_parts()
     if __name__ == "__main__":
-        problems, held = self_check(sources), False
+        again = os.environ.pop(SELF_REEXEC_ENV, None) is not None
+        core = read_core()
+        problems, held, moved = self_check(sources, core), False, False
         if problems:
             held, fd = sync_lock(install_root() or FACTORY)
             if fd is not None:
                 try:
                     _SELF_CHECK.clear()
+                    now = read_core()
                     sources = read_parts()
-                    problems = self_check(sources)
+                    problems = self_check(sources, now)
+                    moved = now is not None and now != core
                 finally:
                     os.close(fd)
+        if moved:
+            # The core that runs is not the one on disk: never run the parts
+            # with it (they may need names only the new core has).
+            if not again:
+                reexec_self(problems)
+            sync_busy(problems or [(SELF_DST, "changed again while this run waited")],
+                      "it replaced bin/factory twice while this run waited")
         if problems:
             line = self_check_line(problems)
             if not changes_nothing(sys.argv[1:]):
                 if held:
-                    die(f"factory-sync is writing the helper's files (it holds ~/.claude/factory/"
-                        f"{SYNC_LOCK_NAME}): a concurrent write, run again later", 5)
+                    sync_busy(problems, f"it holds ~/.claude/factory/{SYNC_LOCK_NAME}")
                 die(f"refused: {line}. --read-only commands and doctor still run. A sync cut off "
                     "part way (a SessionStart timeout, a kill) leaves the same mismatch, and the same "
                     "`factory-sync --force` fixes it, even where it says \"not a conflict, nothing "
