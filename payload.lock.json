@@ -1,5 +1,5 @@
 {
-  "version": "0.2.75",
+  "version": "0.2.76",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1120,7 +1120,7 @@
     {
       "src": "payload/factory/tests/test_guard.py",
       "dst": ".claude/factory/tests/test_guard.py",
-      "sha256": "450ff5dd8a436c4afed4a99c970e5d960cb71e2efac048fc30342fd72a817073",
+      "sha256": "85ceb9686d36a1bcf46c52ffb05205502f4af5b36dacf45d7941de1ee44d76ce",
       "mode": 420
     },
     {
@@ -1754,6 +1754,7 @@
       "c60449a9f004d440e97d37a1e734d7f26f17c91ff34d61ff1c528e83c05feaf1",
       "c7f1a7e5b6d243ee089d1c0217ae2e33355f3e9d3545ae92656b23fc5a16a9fc",
       "cd38cfd634b03f45de5358f046de166ed5b16d0852217c817c4b772208e9ff73",
+      "d4a526d5cd1a4be90d05d4f9db93dd004fd78b0f22f8905bc9bee1564fe250ae",
       "d945f1e63d6051846b5b9779117fdfc921af5adc0c1a4f46081014362211fc2f",
       "e17889621b8691b19a4627301ccecbb2f1c0f94bf445498540122e6d63ec340d",
       "e4f7892d6a6b2438dc70cf400476d11a14e268f8f9e8d34dc9cd21f1976bb038",
@@ -2433,6 +2434,7 @@
       "733f4f74d996c4323ab48f3586f65b599886518a7b003a9c9abb0455ed5988d8",
       "79a369b784681bb95e87306227797a3c17a87755df34cb3a2594c7ccb29e9428",
       "83e1cec1a1b366b5c17f130d1cbc6c0377d5cf5ed7b1f7a6da6c306f4a89e3e3",
+      "85ceb9686d36a1bcf46c52ffb05205502f4af5b36dacf45d7941de1ee44d76ce",
       "8b9ba690bbaca0d47188180c13b25250a2b109931363397629c4f1ee338dc015",
       "9d1f98ce40cdd61d10b63a22bc85e1a0d68b1e0e9f2399bd818dec1b08494078",
       "ae7a44a19bb818382754ab706cde9dfc0e5c81d41923e994d38259970d6e8f0e",
