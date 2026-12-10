@@ -174,15 +174,20 @@ def repo_relative(path) -> bool:
             and ".." not in path.split("/") and "\0" not in path and "\\" not in path)
 
 
+# factory-related-tests' DOC_SCRIPT_RE: its doc_snippets_of refuses what
+# doc_snippets_ok refuses, so a profile the helper loads never fails the gate
+DOC_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+
+
 def doc_snippets_ok(ds) -> bool:
     """GOO-841: `related_tests.doc_snippets` is {"script": a path in the
-    repo, "argv": a non-empty list of strings that holds it, "paths": a
-    non-empty list of repo path prefixes, "timeout": seconds, a finite number
-    more than 0 (optional)}."""
+    repo of DOC_SCRIPT_RE's characters, "argv": a non-empty list of strings
+    that holds it, "paths": a non-empty list of repo path prefixes,
+    "timeout": seconds, a finite number more than 0 (optional)}."""
     if not isinstance(ds, dict):
         return False
     script, argv, paths, timeout = ds.get("script"), ds.get("argv"), ds.get("paths"), ds.get("timeout", 600)
-    return (repo_relative(script) and not script.endswith("/")
+    return (isinstance(script, str) and bool(DOC_SCRIPT_RE.fullmatch(script)) and repo_relative(script)
             and isinstance(argv, list) and bool(argv) and all(isinstance(a, str) for a in argv) and script in argv
             and isinstance(paths, list) and bool(paths) and all(repo_relative(p) for p in paths)
             and isinstance(timeout, (int, float)) and not isinstance(timeout, bool)

@@ -35,7 +35,8 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   absent; `false`: manual-only, autonomous mode never picks, starts or resumes
   its jobs) and `sync_host` (the Mac, as `F host` names it, whose review loop
   syncs the repo's Linear issues). `related_tests.doc_snippets` (only `nous`
-  sets it) names a doc-snippet syntax check: `script` (its path in the repo),
+  sets it) names a doc-snippet syntax check: `script` (its path in the repo,
+  of letters, digits, `.`, `_`, `-` and `/`),
   `argv` (the command, `script` included), `paths` (path prefixes) and
   `timeout`. When a job changes a Markdown file under one of `paths`,
   factory-related-tests runs `argv` plus exactly those files in the worktree

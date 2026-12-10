@@ -484,7 +484,8 @@ def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
         return None, ""
     import math
 
-    # the helper's read_profile refuses the same (store.py doc_snippets_ok)
+    # the helper's read_profile refuses the same (store.py doc_snippets_ok
+    # and repo_relative): keep the two in step
     script = ds.get("script") if isinstance(ds, dict) else None
     timeout = ds.get("timeout", 600) if isinstance(ds, dict) else None
     ok = (isinstance(script, str) and DOC_SCRIPT_RE.fullmatch(script) and ".." not in script.split("/")
@@ -492,7 +493,7 @@ def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
           and script in ds["argv"]
           and isinstance(ds.get("paths"), list) and ds["paths"]
           and all(isinstance(x, str) and x and not x.startswith(("/", "~")) and ".." not in x.split("/")
-                  for x in ds["paths"])
+                  and "\0" not in x and "\\" not in x for x in ds["paths"])
           and isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
           and math.isfinite(timeout) and timeout > 0)
     if not ok:

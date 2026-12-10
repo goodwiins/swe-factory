@@ -212,10 +212,14 @@ GOOD_DOCS = {"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--
     {"paths": []}, {"paths": "docs/"}, {"paths": ["/etc/"]}, {"paths": ["docs/../x"]}, {"paths": [""]},
     {"timeout": 0}, {"timeout": -5}, {"timeout": float("nan")}, {"timeout": float("inf")},
     {"timeout": True}, {"timeout": "60"},
+    # review round 2, item 3: one of the two used to take these
+    {"script": "s/a b.py", "argv": ["python3", "s/a b.py"]}, {"script": "s/chéck.py", "argv": ["s/chéck.py"]},
+    {"paths": ["docs\\guides/"]}, {"paths": ["docs/\0x"]},
 ])
 def test_goo841_a_malformed_doc_check_is_refused(fx, monkeypatch, bad):
     """Review L2: related_tests.doc_snippets is checked where the profile is
-    read, as GOO-891 checks the lanes; factory-related-tests checks it again."""
+    read, as GOO-891 checks the lanes; factory-related-tests checks it again,
+    and the two refuse the same values."""
     d = fx / "repos"
     d.mkdir()
     prof = json.loads((REPOS / "nous.json").read_text())

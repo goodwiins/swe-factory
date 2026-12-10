@@ -142,7 +142,7 @@
     {
       "src": "payload/factory/bin/factory-related-tests",
       "dst": ".claude/factory/bin/factory-related-tests",
-      "sha256": "63a0d32eab618b2fffab07fd986c75a83eae1481fff36f226445d4b777346b91",
+      "sha256": "105c3e982b6ae70c3997f3d486735512fd671d8c7410ff1ea17fd476c53d60f2",
       "mode": 493
     },
     {
@@ -220,7 +220,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "f0197392fc28a47f2de12e9978adfae94aec474a71f73111206f5f68aa1e81b0",
+      "sha256": "920f61df679b84a79b07fc7cbe1d3b9298490cd94de32fb616d23ce7429fdedd",
       "mode": 420
     },
     {
@@ -1192,7 +1192,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "b23439038c38a2d978c5b50ac88c9d99a8cbb0ccdfc7ea77a8dcb974ae89a08d",
+      "sha256": "071b4bb4f7eefb78bde195d4558e5e1d548d70412ec4132037c79dbc8814bd48",
       "mode": 420
     },
     {
@@ -1480,7 +1480,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "90afba08ab7598ea335793c72cb74870a4a7d53865610aac6770685a5d92acdd",
+      "sha256": "5194e55d590033c36b90bdaedba04c5a9d85f053a293c88e3623567f047103ab",
       "mode": 420
     },
     {
