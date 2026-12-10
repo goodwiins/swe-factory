@@ -237,7 +237,7 @@ def test_a_failed_list_never_shows_its_stderr(factory: Factory, tmp_path: Path) 
     assert b"/srv/example" not in res.body
     text = render("jobs", res.json(), tmp_path)["text"]
     assert "F --read-only list --json: helper bug (exit 6)" in text
-    assert "It is not shown here" in text
+    assert "It is not shown here: run F --read-only list --json in a terminal to read it." in text
     assert "list-stderr-value-2b8f" not in text
 
 

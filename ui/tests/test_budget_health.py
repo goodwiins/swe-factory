@@ -207,8 +207,8 @@ def test_doctor_stderr_is_scrubbed_and_never_shown(factory: Factory, tmp_path: P
     data = res.json()
     assert data["command"]["stderr"].splitlines()[1] == '  File "<path>", line 9'
     out = render("health", data, tmp_path)
-    assert "helper bug (exit 6)" in out["text"]
-    assert "It is not shown here: run the same command in a terminal" in out["text"]
+    assert "F --read-only doctor: helper bug (exit 6)" in out["text"]
+    assert "It is not shown here: run <code>F --read-only doctor</code> in a terminal to read it." in out["html"]
     assert "stderr-value-7d3e" not in out["html"]
     assert "Traceback" not in out["html"]
 
@@ -218,9 +218,28 @@ def test_budget_stderr_is_never_shown(factory: Factory, tmp_path: Path) -> None:
     for running in start(factory):
         data = running.get("/api/budget").json()
     assert data["command"]["status"] == "error"
-    html = render("budget", data, tmp_path)["html"]
-    assert "stderr-value-7d3e" not in html
-    assert "It is not shown here" in html
+    out = render("budget", data, tmp_path)
+    assert "stderr-value-7d3e" not in out["html"]
+    assert "run <code>F --read-only budget</code> in a terminal" in out["html"]
+
+
+@pytest.mark.parametrize(
+    "spec,want",
+    [
+        ({"raw": "not json", "exit": 0}, "F --read-only doctor: error: output is not JSON (exit 0)"),
+        ({"out": {"x": 1}, "exit": 2}, "F --read-only doctor: error (exit 2)"),
+        ({"out": {"x": 1}, "exit": 6}, "F --read-only doctor: helper bug (exit 6)"),
+    ],
+)
+def test_a_failed_run_names_its_command_and_exit(
+    factory: Factory, tmp_path: Path, spec: dict, want: str
+) -> None:
+    """GOO-828: the error line names the command, as typed in a terminal,
+    and the helper's exit code."""
+    factory.set_control("doctor", **spec)
+    for running in start(factory):
+        data = running.get("/api/health").json()
+    assert want in render("health", data, tmp_path)["text"].split("Problems", 1)[0]
 
 
 @pytest.mark.parametrize(

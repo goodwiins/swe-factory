@@ -123,26 +123,32 @@
   }
 
   // The helper's stderr can hold a traceback, paths and values: the page
-  // never shows it, only says where to read it.
-  function stderrNote(cmd) {
+  // never shows it, only names the command that prints it in a terminal.
+  function stderrNote(cmd, command) {
     return cmd.stderr
-      ? h("p", { class: "note" }, "The helper wrote more on stderr. It is not shown here: run the same command in a terminal to read it.")
+      ? h(
+          "p",
+          { class: "note" },
+          "The helper wrote more on stderr. It is not shown here: run ",
+          h("code", null, command),
+          " in a terminal to read it.",
+        )
       : null;
   }
 
-  function commandStatus(cmd) {
+  function exitText(cmd) {
+    return cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : "";
+  }
+
+  // `command`: the helper command the view runs, as typed in a terminal.
+  function commandStatus(cmd, command) {
     if (cmd.status === "answer") return null;
     if (isLoading(cmd)) {
       return h("p", { class: "note loading" }, "Reading… this page fills in when the answer arrives.");
     }
     return [
-      h(
-        "p",
-        { class: "error" },
-        cmd.status === "helper bug" ? "helper bug (exit 6)" : cmd.status,
-        cmd.error ? ": " + cmd.error : "",
-      ),
-      stderrNote(cmd),
+      h("p", { class: "error" }, command + ": " + (cmd.status || "no answer") + (cmd.error ? ": " + cmd.error : "") + exitText(cmd)),
+      stderrNote(cmd, command),
     ];
   }
 
@@ -401,9 +407,9 @@
       h(
         "p",
         { class: "error" },
-        "F --read-only list --json: " + why + (cmd.exit !== null && cmd.exit !== undefined ? " (exit " + cmd.exit + ")" : ""),
+        "F --read-only list --json: " + why + exitText(cmd),
       ),
-      stderrNote(cmd),
+      stderrNote(cmd, "F --read-only list --json"),
     ];
   }
 
@@ -1185,7 +1191,7 @@
       h("h1", null, "Budget"),
       asOf(cmd),
       refreshButton(data.actions),
-      commandStatus(cmd),
+      commandStatus(cmd, "F --read-only budget"),
       a
         ? [
             h("p", { class: "go" }, h("span", { class: "badge " + (a.go ? "v-pass" : "v-changes") }, a.go ? "GO" : "WAIT")),
@@ -1256,7 +1262,7 @@
       h("h1", null, "Health"),
       asOf(cmd),
       refreshButton(data.actions),
-      commandStatus(cmd),
+      commandStatus(cmd, "F --read-only doctor"),
       h("h2", null, "Problems"),
       isLoading(cmd)
         ? h("p", { class: "note" }, "not known yet: F doctor has not answered")
