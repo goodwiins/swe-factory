@@ -395,6 +395,26 @@ def test_global_repo_flag_passes_init_its_repo(fx, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["repo"] == "swe-factory"
 
 
+@pytest.mark.parametrize("argv, request_text", [
+    (["init", "fix", "the", "flag"], "fix the flag"),
+    (["init", "--", "fix the -h flag"], "fix the -h flag"),
+    (["init", "--linear", "GOO-7", "--", "-x", "fix", "it"], "-x fix it"),
+    # GOO-912: after `--` the words `--repo x` are the request, not a repo.
+    (["init", "--", "fix", "--repo", "x"], "fix --repo x"),
+])
+def test_global_repo_flag_keeps_the_requests_words_and_sets_the_repo(
+        fx, monkeypatch, capsys, argv, request_text):
+    """GOO-912: `F --repo NAME init -- <request>` put `--repo NAME` after the
+    `--`: the job went to the default repo and its request ended in `--repo NAME`."""
+    stub_git(monkeypatch)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "--repo", "swe-factory", *argv])
+    assert call(F.main) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["repo"] == "swe-factory" and d["request"] == request_text
+    assert F.STORE.docs[d["id"]]["repo"] == "swe-factory"
+    assert F.STORE.docs[d["id"]]["request"] == request_text
+
+
 def test_init_refuses_an_unknown_repo_and_a_bad_linear_id(fx, monkeypatch):
     calls = stub_git(monkeypatch)
     assert call(F.cmd_init, ["x", "--repo", "nope"]) == 2
