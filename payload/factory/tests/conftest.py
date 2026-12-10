@@ -68,6 +68,11 @@ def pytest_configure(config):
     # Tests that run real pytest, sandbox-exec, processes or git worktrees;
     # they skip unless FACTORY_LIVE=1 (verifier build steps).
     config.addinivalue_line("markers", "live: real processes, sandbox or worktrees; needs FACTORY_LIVE=1")
+    # GOO-1036: tests that bound time (CPU time against a speed unit, or
+    # wall-clock for a deadline); a failure there may be load, so they can be
+    # selected (-m timing) and rerun alone.
+    config.addinivalue_line("markers", "timing: bounds time (CPU against a speed unit, or a "
+                                       "wall-clock deadline); sensitive to machine load")
 
 
 def under_real_factory(p) -> bool:
