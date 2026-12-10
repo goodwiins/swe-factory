@@ -808,7 +808,7 @@ def files_current(d: dict) -> bool:
 CLAIM_PHASES = ("build", "review", "approve", "pushed")
 
 
-def claim_problem(d: dict, before, after) -> str | None:
+def claim_problem(d: dict, before, after, owner: bool | None = None) -> str | None:
     """Mode on (spec 3.2, 4.4): the claim gate on every way into the build,
     review, approve and pushed phases (F set and F reopen). None when the
     move may go on: another mode, no move into those phases, or a current
@@ -822,7 +822,10 @@ def claim_problem(d: dict, before, after) -> str | None:
     `F set` reads as not built, so a session's reopen of it needs a current
     claim. A job that has built and is moved back to `spec` by hand keeps
     its round, so for an old job the date pass still covers its park and
-    reopen, as spec 10.3 allows."""
+    reopen, as spec 10.3 allows. `owner` (GOO-907): True or False decides
+    without asking (F set and F reopen compare both answers, and ask
+    is_owner() themselves); None asks is_owner() here, only when it
+    decides."""
     if after not in CLAIM_PHASES or after == before:
         return None
     mode, _, since = par_mode()
@@ -832,7 +835,8 @@ def claim_problem(d: dict, before, after) -> str | None:
         created = str(d.get("created") or "")[:10]
         rnd = str(d.get("round") or 0)
         built = rnd.isascii() and rnd.isdigit() and int(rnd) >= 1
-        if is_owner() or (built and valid_date(created) and created < str(since)):
+        if (built and valid_date(created) and created < str(since)) or (
+                is_owner(d) if owner is None else owner):
             return None
     jid, ph = d["id"], d.get("phase")
     why = f"job {jid} has no current claim: run F files {jid}"

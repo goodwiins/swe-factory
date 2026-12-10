@@ -1552,8 +1552,8 @@ VERIFY_SCRUB_PIPE_MAX = 8192     # bytes handed to the re-exec through a pipe; u
 def verify_secret_names(env) -> list[str]:
     """The variables of `env` whose value is a secret: a secret-like name
     (VERIFY_SECRET_NAME, except a path: VERIFY_SECRET_KEEP), or a URL with a
-    password under any name. CLAUDE_ENV names stay: is_owner() reads their
-    presence."""
+    password under any name. CLAUDE_ENV names stay: owner_terminal() reads
+    their presence."""
     out = []
     for k, v in env.items():
         if not v or k in CLAUDE_ENV:
