@@ -107,10 +107,12 @@ pieces it cannot see. GOO-903: a call that writes a file and runs it (a
 script, a makefile, a git hook) is denied when it pushes: a git push the
 guard reads, or in the text (the written text included) `git` and a push
 word in one command of a line, or `git` and a push word that is no method
-call. A written and a run file are the same when their names are (case
-folded), wherever they are, unless the call runs the name only before it
-writes the file, in text order (GOO-905). A file written in one call and
-run in a later one stays out of reach.
+call. A written and a run file are the same when their names are (NFD,
+then case folded, as macOS compares them), wherever they are, unless the
+call runs the name only before it writes the file, in text order (GOO-905;
+with a configured core.hooksPath, `make && cp -R build/* dist/ && git push`
+stays denied: the glob may be a hook there). A file written in one call
+and run in a later one stays out of reach.
 The privacy scan in `F push` and the owner check in the helper stay the
 real gates; for chat answers, `F answers`' own store and
 transcript checks (policy.md, residual risk).
@@ -5744,8 +5746,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
         # GOO-903: the files it runs, and those it writes, from the folder it
         # runs in (env -C, sudo -D: that folder; None when the guard cannot tell)
-        if "sudo" in names and re.search(r"(?:^|\s)-(?:-b|[A-Za-z]*b)", " ".join(argv)):
-            CALL_STATE["unordered"] = True  # GOO-905: sudo -b runs it in the background
+        # GOO-905: sudo -b runs it in the background (sudo's options, each with a value or not)
+        if "sudo" in names and re.match(r"(?:-(?!-(?: |$))\S+ (?:[^\s-]\S* )?)*-(?:-b|[A-Za-z]*b)",
+                                        " ".join(argv[names.index("sudo") + 1:])):
+            CALL_STATE["unordered"] = True
         runs = noted("r", run_files(argv))
         CALL_STATE.setdefault("ran", set()).update(runs)
         CALL_STATE.setdefault("scripts", set()).update(  # what a written glob may name:

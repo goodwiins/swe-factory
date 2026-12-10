@@ -4716,6 +4716,43 @@ def test_goo905_hook_of_a_local_repository_the_call_pushes_to_denied(order_git_o
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
+@pytest.mark.parametrize("target,denied", [("../plain", True), ("../../plain", False)])
+def test_goo905_push_path_resolved_from_the_top(order_git_origin, target, denied):
+    """GOO-905 review: git resolves a push path from the work tree's top, not
+    from the folder the call runs in. From sub/, `../plain` is the repository
+    whose hook the call writes; `../../plain` is no repository."""
+    repo, run, _ = order_git_origin
+    run("clone", "-q", "--bare", ".", "../plain")
+    cmd = f"cd sub && printf {HELPER} > ../../plain/hooks/pre-receive && git push {target} HEAD"
+    why = G.verdict(cmd, str(repo))
+    assert ("and runs it" in (why or "")) if denied else why is None, (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo905_push_targets_read_once(order_git_origin, monkeypatch):
+    """GOO-905 review: pushes to one target, named or not, cost one lookup of
+    its URL and hooks folder per call, not one per push. Three more pushes
+    cost only the git runs main ba8dc86's own push checks make (22 here); a
+    lookup per push took 33."""
+    repo, _, _ = order_git_origin
+    runs, real = [], G.subprocess.run
+
+    def counted(cmd, *a, **k):
+        runs.extend(cmd[:1] if cmd and cmd[0] == "git" else [])
+        return real(cmd, *a, **k)
+
+    def count(cmd: str) -> int:
+        runs.clear()
+        G.verdict(cmd, str(repo))
+        return len(runs)
+    monkeypatch.setattr(G.subprocess, "run", counted)
+    one = count("make > x.log && git push origin fix/z")
+    many = count("make > x.log && git push origin fix/z && git push origin fix/z && "
+                 "git push ../origin.git fix/z && git push")
+    assert many - one <= 26, (one, many)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
 @pytest.mark.parametrize("cmd", [
     "d=src; printf 'export const x = 1' > $d/hooks/useX.ts && git add src && "
     "git commit -qm x && git push origin fix/z",
@@ -4793,6 +4830,7 @@ def test_goo905_deny_names_the_written_word(order_git_origin):
     "node scripts/build.js && cp -R build/* gh-pages/ && git push",
     "make -C docs html && cp -r docs/_build/html/* site/ && git push",
     "./run-tests.sh && mv tmp/* . && git push",
+    "sudo ./build.sh --base x && cp -R build/* dist/ && git push",
 ])
 def test_goo905_glob_written_after_the_scripts_run_allowed(order_git_origin, cmd):
     """GOO-905 item 3: a glob the call writes after it runs a script or
@@ -4818,6 +4856,7 @@ def test_goo905_glob_written_after_the_scripts_run_allowed(order_git_origin, cmd
     "./run.sh | cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
     "trap './run.sh' EXIT; cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
     "sudo -b ./run.sh; cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
+    "sudo -u bob -b ./run.sh; cp /tmp/x/* .; git push origin HEAD:refs/heads/fix/z",
     "env -S './run.sh' true; cp /tmp/x/* .; env -S './run.sh' true; "
     "git push origin HEAD:refs/heads/fix/z",
     "git config core.editor ./run.sh; cp /tmp/x/* .; git commit -q --allow-empty; "
