@@ -397,7 +397,12 @@ def cmd_set(job: str, pairs: list[str]) -> None:
     with no lease (remote_abandon). Outputs the full updated document as JSON."""
     d = load(job)
     before = d.get("phase")
-    owner = is_owner()
+    # GOO-907: one authentication for the whole command, before any change,
+    # for every F set from a terminal (a session is never asked). A waiver
+    # names the PR head read before the prompt, the head the owner was shown.
+    waiver = any(p.partition("=")[0] in WAIVABLE and p.partition("=")[2] == "waived" for p in pairs)
+    waiver_head = pr_head(d) if waiver and d.get("pr") and owner_terminal() else None
+    owner = is_owner(d, head=waiver_head)
     updates, lens_updates = {}, {}
     for p in pairs:
         k, _, v = p.partition("=")
@@ -471,7 +476,7 @@ def cmd_set(job: str, pairs: list[str]) -> None:
                 die(f"only the owner waives {k}, from their own terminal", 1)
             if not d.get("pr"):
                 die("waive once the PR exists: a waiver names the PR head", 1)
-            updates[k] = f"waived:{pr_head(d)}"
+            updates[k] = f"waived:{waiver_head}"
         else:
             if not owner:
                 why = session_set_problem(d, k, v)
@@ -532,7 +537,7 @@ def cmd_set(job: str, pairs: list[str]) -> None:
         updates.update(abandoned_by="owner", abandoned_on=host(), abandoned_home=d.get("home"),
                        finished=dt.datetime.now().isoformat(timespec="seconds"))
     if before in ACTIVE:
-        take_lease(d)
+        take_lease(d, owner=owner)
     if after != before and not owner and is_waiting(d) and par_mode()[0] == "on":
         # Fix round m56 (Step 6 review 1, minor 3; spec 4.6): no session
         # moves a waiting job out of its wait, so `F set phase=pr-open`
@@ -542,7 +547,7 @@ def cmd_set(job: str, pairs: list[str]) -> None:
         # Build step 6 (spec 3.2, appendix 8): the build needs a held claim
         # on the spec as it is now. Fix round m56 (Step 6 review 1, minor
         # 2): so do review, approve and pushed, from any phase.
-        why = claim_problem(d, before, after)
+        why = claim_problem(d, before, after, owner=owner)
         if why:
             die(why, 1)
     if before == "approve" and after in ("build", "review"):
@@ -718,11 +723,21 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         die(f"job is {ph}; only pr-open, escalated or blocked jobs reopen", 1)
     if is_waiting(d) and par_mode()[0] == "on":
         die(f"job {job} waits: only F wake sends it back", 1)
+    # GOO-907: the note is read once, before the owner authenticates, and the
+    # reopen uses those bytes: a file changed during the prompt changes
+    # nothing. One authentication for the whole command, for every reopen
+    # from a terminal (a session is never asked).
+    if note and Path(note).exists() and not Path(note).is_file():
+        die(f"note file {note} is not a file")
+    note_raw = Path(note).read_bytes() if note and Path(note).is_file() else None
+    note_sha = hashlib.sha256(note_raw).hexdigest() if note_raw is not None else None
+    owner = is_owner(d, content_sha=note_sha)
     if to in CLAIM_PHASES:
         # Fix round m56: a reopen is a way into the gated phases too. An
         # escalation that stopped in the spec never claimed: it reads as a
         # move out of spec.
-        why = claim_problem(d, "spec" if ph == "escalated" and d.get("escalated_stage") == "spec" else ph, to)
+        why = claim_problem(d, "spec" if ph == "escalated" and d.get("escalated_stage") == "spec" else ph, to,
+                            owner=owner)
         if why:
             die(why, 1)
     if d.get("hold"):
@@ -734,11 +749,11 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         # Only the owner sends a SENSITIVE or unclassified escalation back,
         # from whatever parked phase it reached, and the approver needs their
         # decision in writing.
-        if not is_owner():
+        if not owner:
             die("SENSITIVE or unclassified escalations reopen only from the owner's own terminal", 1)
         if not note:
             die("write your decision to a file and pass it with --note: the approver reads it", 1)
-        if Path(note).is_file() and chat_only(Path(note).read_text(errors="replace")):
+        if note_raw is not None and chat_only(note_raw.decode(errors="replace")):
             # Fix round 4 (design review D-e): chat-tier answers never decide
             # a SENSITIVE escalation.
             die("that note holds only answers given in chat (`(from chat)`); a SENSITIVE "
@@ -760,11 +775,11 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         # with no reply) is capped: past ESCALATED_RESUMES of them a session's
         # reopen refuses, and the job waits for the owner.
         rec = d.get("answered") or {}
-        answered = (bool(note) and Path(note).is_file() and file_sha(Path(note)) == rec.get("sha")
+        answered = (note_sha is not None and note_sha == rec.get("sha")
                     and (epoch(rec.get("at")) or 0) > (epoch(d.get("escalated_at")) or 0))
         bare = sum(1 for r in d.get("reopens") or []
                    if r.get("from") == "escalated" and r.get("answered") is False)
-        if not answered and bare >= ESCALATED_RESUMES and not is_owner():
+        if not answered and bare >= ESCALATED_RESUMES and not owner:
             die(f"job {job} went back {bare} times after an escalation with no owner answer; it "
                 "waits for the owner: an answer in a comment that starts with \"Owner:\", or a "
                 "reopen from the owner's own terminal", 1)
@@ -777,8 +792,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     # Only the owner's answer opens it: the PR still asks (decision ESCALATE),
     # and the note is the answers.md whose answer F answers recorded.
     owner_round = (to == "build" and ph == "pr-open" and rnd >= cap and not d.get("answer_round")
-                   and waits_on_owner(d) and bool(note) and Path(note).is_file()
-                   and file_sha(Path(note)) == (d.get("answered") or {}).get("sha")
+                   and waits_on_owner(d) and note_sha is not None
+                   and note_sha == (d.get("answered") or {}).get("sha")
                    and (owner_answered_after(d, d.get("provisional"))
                         or (dis.get("head") == d.get("pushed_head")
                             and owner_answered_after(d, dis))))
@@ -826,16 +841,16 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         else:
             dest = folder / f"answers-{k}.md"
         if note and Path(note).resolve() != dest.resolve():
-            text = Path(note).read_text()
+            text = note_raw.decode()
             if to in ("build", "review") and unreviewed and dest.exists():
                 # GOO-868: a rerun after a failed save appends nothing twice.
                 old, block = dest.read_text().rstrip(), "\n\n## After the escalation\n\n" + text
                 text = old + "\n" if old.endswith(block.rstrip()) else old + block
             dest.write_text(text)
         ans = folder / f"answers-{k}.md"
-        if note and dest != ans and "## The owner answered" in Path(note).read_text():
+        if note and dest != ans and "## The owner answered" in note_raw.decode():
             # An `answers` file sent as rework: the approver reads answers-*.md.
-            ans.write_text(Path(note).read_text())
+            ans.write_text(note_raw.decode())
         archive_decision(folder, k)
         if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job
                for o in all_jobs()):
@@ -1705,10 +1720,12 @@ def ensure_worktree(d: dict) -> None:
 def cmd_adopt(job: str) -> None:
     """Move an active job to this Mac. Only the owner, from their own
     terminal; only when its lease lapsed or is free, and its pushed branch is
-    all there is: nothing unpushed is ever lost."""
-    if not is_owner():
-        die("only the owner moves a job between Macs, from their own terminal; drive it on "
-            "its home Mac", 1)
+    all there is: nothing unpushed is ever lost. The owner authenticates
+    once the move can go on (GOO-907)."""
+    refusal = ("only the owner moves a job between Macs, from their own terminal; drive it on "
+               "its home Mac")
+    if not owner_terminal():
+        die(refusal, 1)
     d = load(job)
     if d.get("draft_intent"):
         die("draft publication is unresolved; reconcile it on the job's home Mac before moving it", 5)
@@ -1737,6 +1754,8 @@ def cmd_adopt(job: str) -> None:
         if not is_ancestor(local, remote, CTX.REPO):
             die(f"this Mac's branch {d['branch']} holds commits that are not on GitHub "
                 f"({local[:9]}); settle it by hand before adopting", 1)
+    if not is_owner(d, head=remote):
+        die(refusal, 1)
     old = d.get("home")
     d["worktree"] = None
     d["lease"], d["home"] = None, host()

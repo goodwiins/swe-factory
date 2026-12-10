@@ -219,9 +219,11 @@ class TTY:
 
 
 def as_owner(monkeypatch):
-    """The owner at their own terminal: no session id, a terminal on stdin."""
+    """The owner at their own terminal: no session id, a terminal on stdin,
+    and the OS authenticates them for each owner-only step (GOO-907)."""
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setattr(F.sys, "stdin", TTY())
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: True, raising=False)
 
 
 # ------------------------------------------------------------ privacy --
@@ -382,7 +384,8 @@ def test_external_keeps_an_outside_review_in_the_job_folder(jobs, tmp_path, caps
 def test_human_at_terminal_is_never_refused(jobs, monkeypatch):
     d = make_job(jobs, "j", lease={"session": "A", "beat": int(time.time())})
     as_owner(monkeypatch)  # the owner at their terminal; without one see test_owner_*
-    assert call(F.take_lease, d) == 0
+    assert call(F.take_lease, d) == 3  # GOO-907: the terminal alone overrides no lease
+    assert call(F.take_lease, d, False, False, F.is_owner(d)) == 0  # the authenticated owner
 
 
 def test_parking_releases_the_lease(jobs, monkeypatch):
@@ -2508,6 +2511,51 @@ def test_owner_needs_no_claude_marks_and_no_claude_ancestor(jobs, monkeypatch):
     monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
     monkeypatch.setattr(F.sys, "stdin", open(os.devnull))  # no terminal, no session id
     assert F.session_id().startswith("anon-mini-") and call(F.take_lease, d) == 3
+
+
+# GOO-907 (Codex Security finding acf_77c516f01d8f039179ce9adf1a1378f2).
+REAL_OWNER_AUTH = getattr(F, "_owner_authenticate", None)
+
+
+def gui_terminal(monkeypatch, answer: bool = False) -> list:
+    """What a session gets when it writes a script and opens it a little
+    later in a new Terminal window (`open -a Terminal x.command`, osascript
+    `do script`): Terminal's shell with launchd's environment (no agent
+    marks), a terminal on stdin, no Claude or Codex process among its
+    ancestors (the jobs fixture). `answer`: whether the OS authenticates the
+    person at that terminal. Returns the requests shown, one per prompt."""
+    monkeypatch.setattr(F.sys, "stdin", TTY())
+    asked = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: asked.append(request) or answer,
+                        raising=False)
+    return asked
+
+
+def test_a_delayed_gui_terminal_is_not_the_owner(jobs, monkeypatch, tmp_path):
+    """GOO-907: such a terminal passed the owner check. A script run there set
+    owner fields, waived the review, reopened a SENSITIVE escalation, drove
+    another session's job and set this Mac's verify mode. Each owner-only
+    step now needs the OS to authenticate the person at the terminal."""
+    asked = gui_terminal(monkeypatch)
+    monkeypatch.setattr(F, "pr_head", lambda d: "a" * 40)
+    make_job(jobs, "j", phase="pr-open", pr=5)
+    for pair in ("kind=SENSITIVE", "pr_review=waived", "max_rounds=9"):
+        assert call(F.cmd_set, "j", [pair]) == 1, pair
+    doc = F.STORE.docs["j"]
+    assert (doc.get("kind"), doc.get("pr_review"), doc["max_rounds"]) == (None, None, 3)
+    make_job(jobs, "s", phase="blocked", kind="SENSITIVE", round=1)
+    note = tmp_path / "decision.md"
+    note.write_text("Ship it.\n")
+    assert call(F.cmd_reopen, "s", ["--to", "approve", "--note", str(note)]) == 1
+    assert F.STORE.docs["s"]["phase"] == "blocked"
+    t = time.time()
+    make_job(jobs, "k", lease={"session": "A", "host": "mini", "since": t, "beat": t,
+                               "expires": t + F.LEASE_STALE})
+    assert call(F.cmd_set, "k", ["round=2"]) == 3  # another session's live lease
+    assert call(F.cmd_release, "k") == 3
+    assert F.STORE.docs["k"]["round"] == 1 and F.STORE.docs["k"]["lease"]["session"] == "A"
+    assert call(F.cmd_verify_mode, ["gate"]) == 1 and not Path(F.VERIFY_MODE_FILE).exists()
+    assert len(asked) == 7  # each step asked first, and nothing was cached
 
 
 def test_claude_ancestor_walks_the_process_tree(monkeypatch):

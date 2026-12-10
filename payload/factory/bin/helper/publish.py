@@ -1401,7 +1401,8 @@ def cmd_pr_comment(target: str, path: str) -> None:
     except (OSError, UnicodeError):
         refuse("COMMENT", ["comment must be readable UTF-8"])
     bad = scan(text, "comment") + secrets(text, "comment")
-    if not is_owner() and any(owner_prefixed(line) for line in text.splitlines()):
+    if any(owner_prefixed(line) for line in text.splitlines()) and not is_owner(
+            d, content_sha=hashlib.sha256(text.encode()).hexdigest()):
         bad.append("only the owner writes a line that starts with `Owner:`: the loops read it "
                    "as their answer")
     if bad:

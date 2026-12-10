@@ -115,6 +115,24 @@ def _factory_paths_off_the_live_home(request, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_owner_authentication():
+    """Autouse (GOO-907): the helper's is_owner asks sudo for the owner's
+    password. No test runs sudo: every test starts with an authentication
+    that refuses, and a test that needs the owner stubs it (as_owner). Set
+    directly, like the folders above; restored after the test."""
+    mod = _helper()
+    real = getattr(mod, "_owner_authenticate", None)
+    if real is None:
+        yield
+        return
+    mod._owner_authenticate = lambda request: False
+    try:
+        yield
+    finally:
+        mod._owner_authenticate = real
+
+
+@pytest.fixture(autouse=True)
 def _guard_logs_off_the_live_home(tmp_path_factory):
     """Autouse, every test (live ones too): each guard LOG that still points
     under the real ~/.claude gets a scratch file. Set directly, like the

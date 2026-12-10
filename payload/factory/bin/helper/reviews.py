@@ -235,8 +235,9 @@ def rework_spec(job: str) -> tuple[str | None, set[str]]:
 
 
 def cmd_authorize_rework(job: str, rounds: str) -> None:
-    if not is_owner():
-        die("authorize-rework runs only from the owner's own terminal", 1)
+    refusal = "authorize-rework runs only from the owner's own terminal"
+    if not owner_terminal():
+        die(refusal, 1)
     if rounds not in tuple(str(n) for n in range(1, MAX_REPAIR_ROUNDS + 1)):
         die(f"authorize-rework takes a number of rounds from 1 to {MAX_REPAIR_ROUNDS}")
     d = load(job)
@@ -258,6 +259,10 @@ def cmd_authorize_rework(job: str, rounds: str) -> None:
             die("cannot renew a repair authorization for a different spec or source", 1)
         if int(rounds) <= len(grant["uses"]):
             die("the requested total leaves no unused repair rounds", 1)
+    # GOO-907: the owner authenticates for this spec, once the grant can go on.
+    if not is_owner(d, spec_sha=sha):
+        die(refusal, 1)
+    if grant:
         grant.setdefault("renewals", []).append(
             {key: grant[key] for key in ("at", "host", "rounds", "invalidated_at")})
         del grant["invalidated_at"]
