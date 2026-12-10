@@ -3103,9 +3103,10 @@ DOC_SCRIPT = "scripts/docs/check_doc_snippets.py"
 # `def f(:` when --strict is given, and prints the real script's failure lines
 # (`<path>:<line>: python: ...`) and summary.
 FAKE_DOC_CHECK = r'''
-import json, os, sys
+import json, os, sys, time
 args = sys.argv[1:]
 open(os.environ["FAKE_DLOG"], "a").write(json.dumps({"argv": sys.argv, "cwd": os.getcwd()}) + "\n")
+time.sleep(float(os.environ.get("FAKE_DOC_SLEEP", "0")))
 failed = 0
 for a in (a for a in args if a.endswith(".md")):
     for n, line in enumerate(open(a).read().split("\n"), 1):
@@ -3384,3 +3385,54 @@ def test_goo841_a_change_that_deletes_the_script_is_red(job):
     (job["wt"] / "scripts" / "docs" / "moved.py").write_text(FAKE_DOC_CHECK)
     r = run_check("--check", JOB, env=env)
     assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+
+
+# ---- review L3
+
+
+def test_goo841_an_unreadable_nous_profile_fails_the_gate(job):
+    """No nous.json is NOUS as before; one that cannot be read fails the
+    gate, as any unreadable profile does: the hook cannot tell whether the
+    doc check should run."""
+    env = doc_job(job)
+    change_foo(job)
+    (job["home"] / "repos" / "nous.json").write_text("{")
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "RELATED: SKIPPED repo profile nous cannot be read (JSONDecodeError)"
+    assert not job["log"].exists() and not doc_calls(job)
+
+
+def test_goo841_a_doc_check_past_its_timeout_fails_the_gate(job):
+    env = dict(doc_job(job), FAKE_DOC_SLEEP="30")
+    prof = json.loads((job["home"] / "repos" / "nous.json").read_text())
+    prof["related_tests"]["doc_snippets"]["timeout"] = 1
+    (job["home"] / "repos" / "nous.json").write_text(json.dumps(prof))
+    (job["wt"] / "README.md").write_text("# NOUS, edited\n")
+    t0 = time.monotonic()
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert time.monotonic() - t0 < 20
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == ("RELATED: SKIPPED no changed file maps to a test; "
+                                        "doc-snippets: timed out or did not start")
+    assert "## doc-snippets" in report(job) and "Exit: none (timed out or did not start)" in report(job)
+    assert len(doc_calls(job)) == 1  # it started, and was stopped
+    r = run_check("--check", JOB, env=env)
+    assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_goo841_a_deleted_doc_is_not_passed_to_the_check(job):
+    env = doc_job(job)
+    commit_base(job, {"docs/guides/old.md": OLD_BODY, "docs/api/gone.md": "x\n"})
+    git(job["wt"], "rm", "-q", "docs/guides/old.md")
+    (job["wt"] / "docs" / "api" / "gone.md").unlink()  # deleted, not staged
+    (job["wt"] / "README.md").write_text("# NOUS, edited\n")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    (call,) = doc_calls(job)
+    assert call["argv"] == [DOC_SCRIPT, "--strict", "README.md"]
+    # only deletions: nothing to check, no run
+    git(job["wt"], "checkout", "--", "README.md")
+    r = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
+    assert len(doc_calls(job)) == 1
