@@ -250,13 +250,22 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
   `~/.config/`. The job page's job.json fields are an allowlist
-  (`readers/jobs.py` `SUMMARY_LOCAL`, `SUMMARY_CACHE` with the `model_`
-  fields, and the `LEASE_FIELDS` and `SESSION_FIELDS` within them): a field
-  it does not list is never sent, so `write_token`, `lease.session` and
-  `docs` (`SUMMARY_NEVER`) are never shown. A test reads the helper's field
-  lists and fails on a field that is in neither `SUMMARY_CACHE` nor
-  `SUMMARY_NEVER`, so a field the helper adds is placed on purpose;
-  session ids show by their first 8 characters at most, and never more
+  (`readers/jobs.py`): the cache shows the fields `SUMMARY_CACHE` lists
+  and the `model_` fields; the top-level fields (all of the job, in a
+  job.json from before the cache) show those and `SUMMARY_LOCAL`. Within
+  them, `lease` shows only `LEASE_FIELDS` and each `sessions` row only
+  `SESSION_FIELDS`. A field these lists do not name is never sent: so
+  `write_token` and `docs` (`SUMMARY_NEVER`) are never shown, and nor is
+  `lease.session`, which `LEASE_FIELDS` leaves out. A test parses the
+  helper's source: its field lists (`HELPER_KEYS`, `OWNER_KEYS`,
+  `WAIVABLE`, `SESSION_KEYS`, `RESPEC_ARCHIVED`, `MODEL_KEY`,
+  `LOCAL_FIELDS`), the new-job document, and each key it writes into a job
+  document under a constant name (`d["k"] = ...`, `.update(k=...)`,
+  `.setdefault("k", ...)` or `dict(data, k=...)`, on the names the helper
+  gives a job document). It fails on a field found there that is in
+  neither `SUMMARY_CACHE` nor `SUMMARY_NEVER`. A field the helper writes
+  another way is not found, and stays off the page until it is listed.
+  Session ids show by their first 8 characters at most, and never more
   than half of the id. The helper's budget text fields are cleaned of the
   full session id and of file paths before they are shown. Environment values are
   never logged or returned.
