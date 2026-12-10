@@ -184,7 +184,7 @@
     {
       "src": "payload/factory/bin/helper/publish.py",
       "dst": ".claude/factory/bin/helper/publish.py",
-      "sha256": "990191d49c32c80ddd72d50569696647ab8957a568e4b39c1e983252aab0003e",
+      "sha256": "3ee7bbee23ebdad7a3618e59164db50d4d1cc297a2d66edac678eb6b037dcd0b",
       "mode": 420
     },
     {

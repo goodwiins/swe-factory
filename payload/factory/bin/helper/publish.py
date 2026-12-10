@@ -228,6 +228,10 @@ def publish_docs(d: dict) -> None:
 EMAIL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%+-]*[A-Za-z0-9_])?@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 EMAIL_LOCAL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
 EMAIL_FIRST = re.compile(r"[A-Za-z0-9_]")
+# No-reply senders and the reserved example and test domains. The whole
+# address must match: `jane@test-corp.com` is a real one.
+EMAIL_OK = re.compile(r"(?i)no-?reply@[a-z0-9.-]+|[^@\s]+@(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)"
+                      r"|test|invalid|localhost|users\.noreply\.github\.com)")
 
 
 def email_matches(text: str):
@@ -261,10 +265,8 @@ def email_sub(repl, text: str) -> str:
         out += [text[pos:m.start()], repl(m)]
         pos = m.end()
     return "".join(out) + text[pos:]
-# No-reply senders and the reserved example and test domains. The whole
-# address must match: `jane@test-corp.com` is a real one.
-EMAIL_OK = re.compile(r"(?i)no-?reply@[a-z0-9.-]+|[^@\s]+@(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)"
-                      r"|test|invalid|localhost|users\.noreply\.github\.com)")
+
+
 # A macOS home (/Users/<name>, with or without a trailing slash), a Linux one
 # (/home/<name>/), or a dash-encoded project path (-Users-<name>-...).
 HOME_PATH = re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|-Users-[A-Za-z0-9._]+-")
