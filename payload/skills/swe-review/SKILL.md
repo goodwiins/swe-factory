@@ -517,7 +517,8 @@ through the factory like any other issue.
 4. For each, `cd` into the job's worktree (it holds the PR head, so the review
    reads the right files; on a Mac without one, `F show` has no `worktree`:
    use a throwaway `git -C <path from F profile <id>> worktree add --detach` of the PR
-   head under `.claude/worktrees/` and remove it after step 6), then run Claude Code's built-in
+   head under `.claude/worktrees/` and remove it after step 6, or when step 5
+   skips it), then run Claude Code's built-in
    review: the Skill `code-review` with args `medium <pr number>`. Never pass
    `--comment` or `--fix`: NOUS is public, PR text goes only through
    `F pr-comment`, and this loop never edits code. The review runs in the

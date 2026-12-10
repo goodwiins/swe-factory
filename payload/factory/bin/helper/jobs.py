@@ -331,7 +331,9 @@ HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verd
                # recorded overlaps are the helper's (F files, F commit, F wake).
                "files", "waits_on", "waiting_since", "overlaps",
                # Rules the owner delegated (2026-11-29): F decisions, F cap.
-               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework")
+               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework",
+               # GOO-906: set through `writers_pin=off`.
+               "writers_off")
 # Fields that decide who may move an escalated job, how many rounds it gets,
 # and what the merge gate counts. A session never sets them.
 # verify_reproducible=no is stored as no:<pin spec_sha>, verify_none_ok=yes
@@ -428,7 +430,8 @@ def cmd_set(job: str, pairs: list[str]) -> None:
                 die(f"{k} is the owner's to set, from their own terminal", 1)
             if v not in ("on", "off"):
                 die("writers_pin takes `on` or `off`")
-            updates[k] = v
+            # `off` is its own key: a 0.2.71 helper reads any writers_pin as on.
+            updates["writers_pin"], updates["writers_off"] = ("on", None) if v == "on" else (None, True)
         elif k == "verify_reproducible":
             # The owner accepts that the pinned plan cannot be reproduced. The
             # answer holds for that plan only: a spec reopen re-pins.

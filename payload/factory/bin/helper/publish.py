@@ -109,13 +109,16 @@ def project_local(d: dict) -> None:
                                  d, "decision.md", hashlib.sha256(raw).hexdigest())[0]}
         # GOO-906: the home Mac decides once whether the writer check applies
         # to the job, from its writers.mode and the job's date, and stores it
-        # (`on` or `off`). Every Mac follows it; only the owner changes it
-        # (F set). An unreadable mode decides nothing.
-        if not d.get("writers_pin"):
+        # (writers_pin `on`, or writers_off: a 0.2.71 helper reads any
+        # writers_pin as on and ignores writers_off). Every Mac follows it;
+        # only the owner changes it (F set). An unreadable mode decides nothing.
+        if not d.get("writers_pin") and not d.get("writers_off"):
             mode, since = writers_mode()
             if mode != "unreadable":
-                d["writers_pin"] = ("on" if mode != "shadow"
-                                    and str(d.get("created") or "")[:10] >= since else "off")
+                if mode != "shadow" and str(d.get("created") or "")[:10] >= since:
+                    d["writers_pin"] = "on"
+                else:
+                    d["writers_off"] = True
     finally:
         os.close(fd)
 
@@ -796,7 +799,8 @@ def is_ancestor(a: str, b: str, wt: Path) -> bool:
 # shadow behavior. `shadow` reports a record without its writer (stderr and
 # logs/gate-writers.log) and lets it pass. GOO-906: the job's home Mac
 # decides once, from its own mode, and stores the decision on the job
-# (writers_pin `on` or `off`; an older helper stored a date, which is `on`).
+# (writers_pin `on`, or writers_off; an older helper stored a date in
+# writers_pin, which is `on`, and reads any writers_pin as on).
 # Every Mac follows the stored decision and ignores its own mode for that
 # job; only the owner changes it, from their own terminal (`F set <id>
 # writers_pin=off|on`). Anything else in the file checks every job that has
@@ -853,9 +857,10 @@ def writers_mode() -> tuple[str, str]:
 
 def writers_enforced(d: dict) -> bool:
     """The home Mac's stored decision (GOO-906), else this Mac's mode."""
-    pin = d.get("writers_pin")
-    if pin:
-        return pin != "off"
+    if d.get("writers_pin"):
+        return True
+    if d.get("writers_off"):
+        return False
     mode, since = writers_mode()
     return mode != "shadow" and str(d.get("created") or "")[:10] >= since
 
@@ -872,9 +877,13 @@ def codex_writers_problem(d: dict | None = None) -> str | None:
             return None
     elif not writers_enforced(d):
         return None
-    out = ("a Codex session writes no writer notes, so `F push` would refuse this job (GOO-906). "
-           "Only the owner, from their own terminal, writes `shadow` to "
-           f"~/.claude/factory/writers.mode on {host()} before starting Codex factory jobs")
+    out = "a Codex session writes no writer notes, so `F push` would refuse this job (GOO-906). "
+    if d is not None and d.get("writers_pin"):
+        # Stored: only the owner's F set changes it; a mode file does not.
+        return out + ("Only the owner, from their own terminal, turns the check off for this "
+                      f"job: `F set {d['id']} writers_pin=off` (its home Mac is {d.get('home')})")
+    out += ("Only the owner, from their own terminal, writes `shadow` to "
+            f"~/.claude/factory/writers.mode on {host()} before starting Codex factory jobs")
     if d is not None:
         out += f", or turns the check off for this job: `F set {d['id']} writers_pin=off`"
     return out

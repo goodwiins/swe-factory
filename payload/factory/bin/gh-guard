@@ -3752,7 +3752,9 @@ CHAT_HOOK = "factory-owner-chat"
 WRITERS_MODE = "~/.claude/factory/writers.mode"
 WRITERS_HINT = ("~/.claude/factory/writers.mode (the writer check, GOO-906) is the owner's: "
                 "only the owner, from their own terminal, writes it. A Bash call that names "
-                "it may only read it plainly; a refusal that needs it changed goes to the owner.")
+                "it may only read it plainly; a refusal that needs it changed goes to the owner. "
+                "Text that only names it (a note, a commit message, a PR body or comment): write "
+                "it with the Write tool, then `git commit -F <file>` or `--body-file <file>`.")
 
 
 def chat_hint(what) -> str:

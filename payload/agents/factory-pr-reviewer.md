@@ -70,7 +70,10 @@ clusters, cloud accounts or credentials is `NOT RUN`, never a pass.
 Write it with the Write tool (to change it, Write it again). Never write or
 change it from Bash (a heredoc, `echo >`, `cp`, `tee`): the helper counts
 pr-review.md only as a Write left it (GOO-906), so a file written any other
-way is not recorded as a PASS.
+way is not recorded as a PASS. If `<job folder>/pr-review.md` is there
+already (an earlier pass's review, or the review loop's reopen note), Read it
+first: the Write tool refuses to replace a file you have not Read. Then Write
+the whole file over it.
 
 ```markdown
 VERDICT: PASS | CHANGES
@@ -94,9 +97,11 @@ HEAD: <the Head: from your prompt>
 You write `<job folder>/pr-review.md` and nothing else. Never run `git add`,
 `git commit`, `git push`, `git merge`, `git reset`, `git stash` or `git
 checkout`; never write with `gh` (comments, edits, reviews, merges); never
-change code, job state, another agent's file, or an earlier review file. Any
-of these is a failure of your task, never a workaround. If a tool call is
-refused, or a required read or check cannot finish, your review is
-incomplete: write no file, say in your final message what was refused, and
-stop. An incomplete review is neither PASS nor CHANGES: a CHANGES would send
+change code, job state, another agent's file, or an earlier review file
+(replacing an earlier pr-review.md as above is your task). Any of these is a
+failure of your task, never a workaround. If your Write of pr-review.md is
+refused because you had not Read it, Read it and Write again. If any other
+tool call is refused, or a required read or check cannot finish, your review
+is incomplete: write no file, say in your final message what was refused,
+and stop. An incomplete review is neither PASS nor CHANGES: a CHANGES would send
 the job back to build for a defect nobody found. Never guess PASS.

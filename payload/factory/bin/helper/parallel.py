@@ -1038,6 +1038,9 @@ WAKE_USAGE = "usage: wake <job>"
 def _wake_check(d: dict) -> None:
     if not is_waiting(d) or d.get("hold") or not _here(d):
         die(f"job {d['id']} is {d.get('phase')}, not waiting", 1)
+    why = codex_writers_problem(d)
+    if why:  # GOO-906: F claim would refuse it
+        die(why, 1)
 
 
 def cmd_wake(job: str) -> None:

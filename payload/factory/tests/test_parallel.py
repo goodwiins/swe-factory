@@ -774,8 +774,11 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     push_call_delta = goo_868_delta = 0
     new = [without_next(b) for b in new]
     # GOO-880: the projected decision also notes its writer (none here).
+    # GOO-906: and the home Mac stores its writer-check decision (`off`
+    # here: the frozen date is before WRITERS_DEFAULT_SINCE).
     for b in new:
-        b["docs"] = b["docs"].replace(', "writer": null', "")
+        b["docs"] = b["docs"].replace(', "writer": null', "").replace(', "writers_off": true', "")
+        b["out"] = b["out"].replace('\n  "writers_off": true,', "")
     for a, b in zip(old, new):
         if a["argv"].startswith("init ") and a["code"] == 0:
             # Init now passes its recorded base SHA to worktree add. Compare
