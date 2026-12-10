@@ -361,7 +361,7 @@ Commands:
   doctor                          host name, Linear key present, Linear reachable;
                                   the verify mode, its tools and leftovers;
                                   `helper_files`: the self-check below
-  host                          this Mac's name as the helper uses it (homes,
+  host                            this Mac's name as the helper uses it (homes,
                                   leases; `mini` on the Mac mini):
                                   ~/.config/nous-factory/host, else the
                                   hostname; FACTORY_HOST overrides
@@ -383,11 +383,15 @@ The helper runs on /usr/bin/python3 -IS (its first line): no PYTHONPATH, no
 user or system site-packages, so no sitecustomize or .pth file runs in it.
 Installed (run from ~/.claude/factory/bin), it first checks its own files,
 this file and its parts, against the sha256 factory-sync recorded for each in
-~/.claude/factory/.plugin-sync.json. On a mismatch, or with no record, a
-state-changing command exits 1 with one line that names the files and the
-fix (`factory-sync --force <path>...` from the owner's terminal) before any
-part runs; --read-only commands, doctor and help still run and say so on
-stderr (GOO-911, stage 1).
+~/.claude/factory/.plugin-sync.json. On a mismatch, or with no record, every
+command but the --read-only ones, doctor and help exits 1 with one line that
+names the files and the fix (`factory-sync --force <path>...` from the
+owner's terminal) before any part runs: the commands that only read, such as
+constants, list, show, parallel and chat-pending, too, as they run the parts.
+--read-only commands, doctor and help still run and say so on stderr. While
+factory-sync holds its lock (~/.claude/factory/.plugin-sync.lock: it writes
+the files first and the record last), a mismatch waits for it a few seconds
+and is checked again; a sync still writing then is exit 5 (GOO-911, stage 1).
 """
 from __future__ import annotations
 
@@ -1045,6 +1049,14 @@ HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel"
 # GOO-911's signer).
 SYNC_RECORD_NAME = ".plugin-sync.json"
 SYNC_RECORD_MAX = 8 << 20
+# factory-sync's lock beside the record: it holds an exclusive flock on it
+# while it writes the files, and saves the record last (scripts/factory-sync,
+# SyncLock and apply). A mismatch while it is held waits this long for it.
+SYNC_LOCK_NAME = ".plugin-sync.lock"
+SYNC_LOCK_WAIT = 3.0
+# The record's key for this file, whatever name it was started by (a link
+# such as ~/bin/F to it).
+SELF_DST = ".claude/factory/bin/factory"
 _SELF_CHECK: list = []   # the answer, once per process
 
 
@@ -1102,19 +1114,74 @@ def self_check(sources: list | None = None) -> list | None:
             if sources is None:
                 sources = [(BIN / "helper" / f"{n}.py", None) for n in HELPER_PARTS]
             out = []
-            for path, data in [(Path(__file__), None), *sources]:
-                dst = ".claude/factory/bin/" + ("helper/" if path.parent.name == "helper" else "") + path.name
-                want = files.get(dst)
-                try:
-                    got = hashlib.sha256(path.read_bytes() if data is None else data).hexdigest()
-                except OSError:
-                    got = None
-                if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
-                    out.append((dst, "not in the record"))
-                elif got != want:
-                    out.append((dst, "changed" if got else "unreadable"))
+            for dst, path, data in [(SELF_DST, Path(__file__), None),
+                                    *((f".claude/factory/bin/helper/{p.name}", p, d) for p, d in sources)]:
+                why = record_mismatch(files, dst, path, data)
+                if why:
+                    out.append((dst, why))
     _SELF_CHECK.append(out)
     return out
+
+
+def record_mismatch(files: dict, dst: str, path: Path, data: bytes | None = None) -> str:
+    """Why the file at `path` (its bytes `data`, else read now) is not what
+    the record `files` holds for `dst`: "not in the record", "changed",
+    "unreadable"; "" when it is."""
+    want = files.get(dst)
+    try:
+        got = hashlib.sha256(path.read_bytes() if data is None else data).hexdigest()
+    except OSError:
+        got = None
+    if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
+        return "not in the record"
+    return "" if got == want else "changed" if got else "unreadable"
+
+
+def checked_bytes(dst: str, path: Path) -> tuple[bytes | None, str]:
+    """(bytes, "") of a file the helper loads besides its parts (GOO-911:
+    lib/gate_integrity.py), once they are what factory-sync recorded for
+    `dst`; (None, why) when not. A helper that is not installed has no
+    record: its bytes, unchecked. The caller runs these bytes, so no .pyc
+    is ever read in their place."""
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        return None, f"unreadable ({type(e).__name__})"
+    root = install_root()
+    if root is None:
+        return data, ""
+    files, why = sync_record(root)
+    if files is None:
+        return None, f"~/.claude/factory/{SYNC_RECORD_NAME} {why}: no record of what factory-sync installed"
+    why = record_mismatch(files, dst, path, data)
+    return (None, why) if why else (data, "")
+
+
+def sync_lock(root: Path, wait: float = SYNC_LOCK_WAIT) -> tuple[bool, int | None]:
+    """factory-sync's lock (<factory>/.plugin-sync.lock) taken shared:
+    (False, the fd that holds it) once no sync holds it, within `wait`
+    seconds; (True, None) when a sync still holds it then; (False, None)
+    when there is no lock to take (no file, a link, not a regular file)."""
+    try:
+        fd = os.open(root / SYNC_LOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False, None
+    deadline = time.monotonic() + wait
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return False, fd
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    return True, None
+                time.sleep(0.1)
+    except OSError:
+        os.close(fd)
+        return False, None
 
 
 def self_check_line(problems: list) -> str:
@@ -1143,14 +1210,9 @@ def part_error() -> None:
     sys.exit(6)
 
 
-def load_parts() -> None:
-    """Run the parts. Run as a script, a part that cannot be read, compiled
-    or run is a helper bug, as in run(): the INTERNAL ERROR line, the
-    traceback and exit 6, never exit 1, which callers read as an answer (a
-    call that starts while a sync writes the parts). Loaded by a test or
-    factory-bisect, the error is raised. Run as a script, the self-check
-    decides first, on the bytes that then run: a state-changing command
-    exits 1 before any part runs (GOO-911)."""
+def read_parts() -> list:
+    """(path, bytes) of each part. Run as a script, a part that cannot be
+    read is a helper bug (part_error); loaded, the error is raised."""
     sources = []
     for name in HELPER_PARTS:
         path = BIN / "helper" / f"{name}.py"
@@ -1160,12 +1222,43 @@ def load_parts() -> None:
             if __name__ != "__main__":
                 raise
             part_error()
+    return sources
+
+
+def load_parts() -> None:
+    """Run the parts. Run as a script, a part that cannot be read, compiled
+    or run is a helper bug, as in run(): the INTERNAL ERROR line, the
+    traceback and exit 6, never exit 1, which callers read as an answer (a
+    call that starts while a sync writes the parts). Loaded by a test or
+    factory-bisect, the error is raised. Run as a script, the self-check
+    decides first, on the bytes that then run: every command but --read-only
+    ones, doctor and help exits 1 before any part runs (GOO-911). A sync
+    writes the files first and its record last, under its lock: a mismatch
+    while the lock is held waits for it (SYNC_LOCK_WAIT), then checks the
+    files again under the lock taken shared; a sync still holding it then is
+    exit 5 (a concurrent write: run again later), never the exit 1."""
+    sources = read_parts()
     if __name__ == "__main__":
-        problems = self_check(sources)
+        problems, held = self_check(sources), False
+        if problems:
+            held, fd = sync_lock(install_root() or FACTORY)
+            if fd is not None:
+                try:
+                    _SELF_CHECK.clear()
+                    sources = read_parts()
+                    problems = self_check(sources)
+                finally:
+                    os.close(fd)
         if problems:
             line = self_check_line(problems)
             if not changes_nothing(sys.argv[1:]):
-                die(f"refused: {line}. --read-only commands and doctor still run.", 1)
+                if held:
+                    die(f"factory-sync is writing the helper's files (it holds ~/.claude/factory/"
+                        f"{SYNC_LOCK_NAME}): a concurrent write, run again later", 5)
+                die(f"refused: {line}. --read-only commands and doctor still run. A sync cut off "
+                    "part way (a SessionStart timeout, a kill) leaves the same mismatch, and the same "
+                    "`factory-sync --force` fixes it, even where it says \"not a conflict, nothing "
+                    "to force\".", 1)
             print(f"factory: warning: {line}. Until then only --read-only commands, doctor and "
                   "help run.", file=sys.stderr)
     for path, data in sources:

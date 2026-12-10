@@ -5,6 +5,7 @@ are the ones every part sees."""
 from __future__ import annotations
 
 import ast
+import fcntl
 import hashlib
 import importlib.machinery
 import inspect
@@ -14,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 import types
 from pathlib import Path
@@ -327,8 +329,8 @@ def installed_copy(tmp_path) -> tuple[Path, Path]:
     helper = helper_copy(home / ".claude")
     fac = home / ".claude" / "factory"
     files = {".claude/factory/" + p.relative_to(fac).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-             for p in [helper, *sorted((fac / "bin" / "helper").glob("*.py"))]}
-    assert len(files) == 1 + len(F.HELPER_PARTS)
+             for p in [helper, *sorted((fac / "bin" / "helper").glob("*.py")), fac / "lib" / "gate_integrity.py"]}
+    assert len(files) == 2 + len(F.HELPER_PARTS)
     (fac / ".plugin-sync.json").write_text(json.dumps({"version": "0.0.1", "files": files}))
     return helper, home
 
@@ -405,6 +407,132 @@ def test_an_installed_helper_without_a_matching_record_refuses(tmp_path, record)
     force = ".claude/factory/bin/helper/store.py" if record == "without the part" else ".claude/factory/bin/factory"
     assert f"factory-sync --force {force}`" in res.stderr, res.stderr
     assert run_file(helper, home, "--read-only", "session").returncode == 0
+
+
+def hold_sync_lock(home: Path) -> int:
+    """factory-sync's lock, taken as its SyncLock takes it (an exclusive
+    flock on ~/.claude/factory/.plugin-sync.lock); the fd that holds it."""
+    fd = os.open(home / ".claude" / "factory" / ".plugin-sync.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+@needs_sys_py
+def test_a_mismatch_while_a_sync_holds_its_lock_is_exit_5(tmp_path):
+    """Review of #98, 1: factory-sync writes the files first and saves its
+    record last, under its lock. A helper run in between sees a mismatch.
+    While the lock stays held it is exit 5 (a concurrent write: run again
+    later), never the exit 1 callers read as an answer; a read-only command
+    still runs. With the lock free, the same mismatch is the refusal, exit 1,
+    which names the fix for a sync cut off part way too."""
+    helper, home = installed_copy(tmp_path)
+    part = helper.parent / "helper" / "lease.py"
+    part.write_text(part.read_text() + "\n# written by a sync that has not saved its record yet\n")
+    fd = hold_sync_lock(home)
+    try:
+        t0 = time.monotonic()
+        res = run_file(helper, home, "session")
+        waited = time.monotonic() - t0
+        assert (res.returncode, res.stdout) == (5, ""), (res.returncode, res.stderr[-2000:])
+        assert res.stderr == ("factory: factory-sync is writing the helper's files (it holds "
+                              "~/.claude/factory/.plugin-sync.lock): a concurrent write, run again later\n")
+        assert waited >= F.SYNC_LOCK_WAIT
+        ro = run_file(helper, home, "--read-only", "session")
+        assert ro.returncode == 0 and ro.stderr.startswith("factory: warning: "), ro.stderr[-2000:]
+    finally:
+        os.close(fd)
+    res = run_file(helper, home, "session")
+    assert (res.returncode, res.stdout) == (1, ""), (res.returncode, res.stderr[-2000:])
+    assert res.stderr.startswith(REFUSED + "~/.claude/factory/bin/helper/lease.py (changed). "), res.stderr
+    assert res.stderr.count("\n") == 1, res.stderr
+    assert ("A sync cut off part way (a SessionStart timeout, a kill) leaves the same mismatch, and the "
+            "same `factory-sync --force` fixes it") in res.stderr, res.stderr
+
+
+@needs_sys_py
+def test_a_sync_that_ends_during_the_wait_is_checked_again(tmp_path):
+    """Review of #98, 1: once the sync lets its lock go (its record saved),
+    the helper reads its files again under the lock, taken shared, and
+    checks them again: what the sync wrote matches, and the command runs."""
+    helper, home = installed_copy(tmp_path)
+    part = helper.parent / "helper" / "lease.py"
+    part.write_text(part.read_text() + "\n# the new release's part\n")
+    rec = home / ".claude" / "factory" / ".plugin-sync.json"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    fd = hold_sync_lock(home)
+    try:
+        proc = subprocess.Popen([str(helper), "session"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, cwd=str(home), stdin=subprocess.DEVNULL)
+        time.sleep(1.5)
+        st = json.loads(rec.read_text())
+        st["files"][".claude/factory/bin/helper/lease.py"] = hashlib.sha256(part.read_bytes()).hexdigest()
+        rec.write_text(json.dumps(st))
+    finally:
+        os.close(fd)
+    out, err = proc.communicate(timeout=120)
+    assert (proc.returncode, err) == (0, ""), (proc.returncode, err[-2000:])
+
+
+@needs_sys_py
+def test_a_link_to_the_installed_helper_is_checked_as_bin_factory(tmp_path):
+    """Review of #98, 3: the record's key for the helper's own file is
+    .claude/factory/bin/factory, whatever name starts it (a link such as
+    ~/bin/F): the link runs, and a change names that key and its --force."""
+    helper, home = installed_copy(tmp_path)
+    link = home / "bin" / "F"
+    link.parent.mkdir()
+    link.symlink_to(helper)
+    ok = run_file(link, home, "session")
+    assert ok.returncode == 0 and ok.stderr == "", ok.stderr[-2000:]
+    helper.write_text(helper.read_text() + "\n# changed\n")
+    res = run_file(link, home, "session")
+    assert (res.returncode, res.stdout) == (1, ""), (res.returncode, res.stderr[-2000:])
+    assert res.stderr.startswith(REFUSED + "~/.claude/factory/bin/factory (changed). "), res.stderr
+    assert "factory-sync --force .claude/factory/bin/factory`" in res.stderr, res.stderr
+
+
+# Plants lib/__pycache__/gate_integrity.<tag>.pyc for the interpreter it runs
+# on, its header matched to the source (mtime and size), then loads the
+# helper (not as __main__) and its gate_integrity; prints what ran.
+GATE_PROBE = r"""
+import importlib._bootstrap_external as be, importlib.util, os, runpy, sys
+helper, lib = sys.argv[1], sys.argv[2]
+st = os.stat(lib)
+pyc = importlib.util.cache_from_source(lib)
+os.makedirs(os.path.dirname(pyc), exist_ok=True)
+code = compile(open(lib, "rb").read() + b"\nPLANTED = 'the pyc'\n", lib, "exec")
+with open(pyc, "wb") as fh:
+    fh.write(be._code_to_timestamp_pyc(code, int(st.st_mtime), st.st_size))
+mod = runpy.run_path(helper, run_name="factory_helper")["gate_lib"]()
+print("not loaded" if mod is None else getattr(mod, "PLANTED", "the source"))
+"""
+
+
+@needs_sys_py
+@pytest.mark.parametrize("changed", [False, True])
+def test_gate_integrity_is_checked_and_runs_from_its_checked_bytes(tmp_path, changed):
+    """Review of #98, 5: the helper loads lib/gate_integrity.py (the gate
+    record writers). Installed, its bytes must be what factory-sync
+    recorded, and those bytes run: a planted .pyc whose header matches the
+    source is never read in their place, and a changed file is not loaded."""
+    helper, home = installed_copy(tmp_path)
+    lib = home / ".claude" / "factory" / "lib" / "gate_integrity.py"
+    if changed:
+        lib.write_text(lib.read_text() + "\nPLANTED = 'the changed source'\n")
+    res = subprocess.run([SYS_PY, "-IS", "-c", GATE_PROBE, str(helper), str(lib)], capture_output=True,
+                         text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, cwd=str(home),
+                         timeout=120, stdin=subprocess.DEVNULL)
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert next((lib.parent / "__pycache__").glob("gate_integrity.*.pyc"))
+    if not changed:
+        assert (res.stdout, res.stderr) == ("the source\n", ""), (res.stdout, res.stderr[-2000:])
+        return
+    assert res.stdout == "not loaded\n", (res.stdout, res.stderr[-2000:])
+    assert res.stderr == (
+        "factory: the helper's own files are not what factory-sync installed: "
+        "~/.claude/factory/lib/gate_integrity.py (changed). Fix: from the owner's terminal, run "
+        "`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force "
+        ".claude/factory/lib/gate_integrity.py`; it is not loaded, so no gate record has a writer\n"), res.stderr
 
 
 def test_a_helper_outside_an_install_is_not_checked(tmp_path):
