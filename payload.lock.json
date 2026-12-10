@@ -136,7 +136,7 @@
     {
       "src": "payload/factory/bin/factory-owner-chat",
       "dst": ".claude/factory/bin/factory-owner-chat",
-      "sha256": "ff2faa7e4820061b9944c968c95efe7da9dd380d35b2c8dd7aea7f3e692e0e82",
+      "sha256": "b849d038280693a86eb85c2deaccfdac1b55d5cf92b295b6220a4af0b20ef4c5",
       "mode": 493
     },
     {
@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "37fd498e5180a22faa6ecb26cc10b34601e6ea7aa9addfb84086f20ec1ab9679",
+      "sha256": "a3658c50f9216af3ba73ad9590cef31759c08aa4d0d3d3af70976ed6311e220e",
       "mode": 420
     },
     {
@@ -310,7 +310,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "ac2cae6e4f66277bd2a8ad1254fe9f709f2caaad54b0bd5fd4bf0691f65efc25",
+      "sha256": "7fb6bba41be62efe779e5c0c1289789042855171eb3e564a9665afa38307eeea",
       "mode": 420
     },
     {
@@ -1162,7 +1162,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "f514e912f2e0f859600ce4bdf47537d7ee1ae277b2e7ffc3151af618e8973f81",
+      "sha256": "dd64f9f5a2b6a0f8dbc35169535fe3e275d5bdf43ce5bf24f063c01a30a5cf9a",
       "mode": 420
     },
     {
