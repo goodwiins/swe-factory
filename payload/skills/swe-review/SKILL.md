@@ -505,7 +505,7 @@ through the factory like any other issue.
    failed; `pr_review_doc_matches` is `false`): step 3 reviews that head
    again, and `F pr-review` records it and publishes the document.
 3. Pick the open factory PRs whose job is `pr-open` and whose PR head (`gh pr
-   view <n> --repo <gh_repo of the job> --json headRefOid`) is
+   view <n> --repo <gh_repo of the job> --json headRefOid,baseRefOid`) is
    neither its `pr_review`, nor `waived:<that head>` (the owner waived the
    review on it), nor its `pr_review_changes` (`F show <id>`): each head is
    reviewed once. The one exception is a head that step 2 found without
@@ -521,22 +521,42 @@ through the factory like any other issue.
    review: the Skill `code-review` with args `medium <pr number>`. Never pass
    `--comment` or `--fix`: NOUS is public, PR text goes only through
    `F pr-comment`, and this loop never edits code. The review runs in the
-   background; wait for its result.
-5. Write `<job folder>/pr-review.md`:
+   background; wait for its result. Write it to `<job folder>/code-review-draft.md`:
+   under `## Findings`, every finding it reports as a bug this change adds or
+   makes worse, verbatim; under `## Notes`, its pre-existing bugs and nits,
+   verbatim; `None.` for an empty one.
+5. Spawn `factory-pr-reviewer` with this prompt, and wait for it:
+
+   ```text
+   Job folder: <job folder>
+   Worktree: <the job's worktree, or the throwaway one>
+   Pull request: <pr number>
+   Repository: <gh_repo of the job>
+   Base SHA: <baseRefOid from step 3>
+   Head: <the PR head from step 3>
+   Draft: <job folder>/code-review-draft.md
+   ```
+
+   It checks each draft finding against the code, reviews the change itself,
+   and writes `<job folder>/pr-review.md`:
 
    ```markdown
    VERDICT: PASS | CHANGES
-   HEAD: <the head sha you reviewed>
+   HEAD: <the head it reviewed>
 
    ## Findings
-   <every finding the review reports as a bug this change adds or makes
-   worse, verbatim; or None.>
+   <every defect this change adds or makes worse; or None.>
 
    ## Notes
-   <pre-existing bugs and nits, verbatim; or None.>
+   <pre-existing bugs, nits, and draft findings that did not hold; or None.>
    ```
 
-   CHANGES if and only if Findings is not None.
+   CHANGES if and only if Findings is not None. Never write, edit or copy
+   this `pr-review.md` in this session (step 2's copy of recorded findings is
+   only a reopen note): `F pr-review` records a PASS only from the
+   factory-pr-reviewer's own file, unchanged since it wrote it (GOO-906). If
+   it left no file, or one for another head, report it under "Stale" and
+   review that head again next pass.
 6. `F pr-review <id>` (it also publishes the review to the Linear document
    `Factory <id> · pr-review`):
    - exit 0: PASS recorded. `F evidence` also needs the factory's own
@@ -560,7 +580,11 @@ through the factory like any other issue.
      PASS records and clears `pr_review_changes`; a CHANGES records,
      publishes the document and is sent back as above.
    - exit 2: the head moved or the file is malformed; review it again next
-     pass.
+     pass. Exit 2 with `the PASS is not recorded: pr-review.md is not the
+     factory-pr-reviewer's`: the file was written or changed outside that
+     agent's Write. Review the head again next pass through step 5; never
+     write the file here. Report the message under "Stale": it ends with the
+     owner's way on (`shadow` in `~/.claude/factory/writers.mode`).
    - exit 5: GitHub did not answer in time; nothing was recorded. Run
      `F pr-review <id>` again next pass.
 
