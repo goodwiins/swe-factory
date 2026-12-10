@@ -122,6 +122,45 @@ def test_a_test_file_in_a_subfolder_fails(tests_dir, fake_circleci):
     assert result.stdout == ""
 
 
+@pytest.mark.parametrize("name", ["test_notes.txt", "fixtures/testdata.txt"])
+def test_a_doctest_file_fails(tests_dir, fake_circleci, name):
+    (tests_dir / name).write_text("", encoding="utf-8")
+    result = split(tests_dir, fake_circleci, 0, 2)
+    assert result.returncode == 1
+    assert f"doctest files: {name}" in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(("where", "name", "text", "refused"), [
+    ("tests", "pytest.ini", "", True),
+    ("tests", ".pytest.toml", "", True),
+    ("factory", "pytest.toml", "", True),
+    ("repo", "pyproject.toml", "[tool.pytest.ini_options]\npython_files = ['check_*.py']\n", True),
+    ("repo", "pyproject.toml", "[project]\nname = 'x'\n", False),
+    ("payload", "tox.ini", "[pytest]\n", True),
+    ("payload", "tox.ini", "[tox]\n", False),
+    ("factory", "setup.cfg", "[tool:pytest]\n", True),
+    ("factory", "setup.cfg", "[metadata]\n", False),
+    ("above", "pytest.ini", "", False),
+])
+def test_a_pytest_config_file_fails(tests_dir, fake_circleci, where, name, text, refused):
+    folder = {"tests": tests_dir, "factory": tests_dir.parent, "payload": tests_dir.parents[1],
+              "repo": tests_dir.parents[2], "above": tests_dir.parents[3]}[where]
+    (folder / name).write_text(text, encoding="utf-8")
+    result = split(tests_dir, fake_circleci, 0, 2)
+    assert result.returncode == int(refused), result.stderr
+    assert (f"{folder / name} configures pytest" in result.stderr) == refused
+
+
+def test_a_tests_folder_outside_a_repository_fails(tmp_path, fake_circleci):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_a.py").write_text("", encoding="utf-8")
+    result = split(tests, fake_circleci, 0, 1)
+    assert result.returncode == 1
+    assert "No repository (.git) contains" in result.stderr
+
+
 def test_an_index_outside_the_containers_fails(tests_dir, fake_circleci):
     result = split(tests_dir, fake_circleci, 2, 2)
     assert result.returncode == 1

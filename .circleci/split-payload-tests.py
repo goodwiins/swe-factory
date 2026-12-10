@@ -26,11 +26,35 @@ import tempfile
 from pathlib import Path
 
 PATTERNS = ("test_*.py", "*_test.py")  # pytest's default python_files
+DOCTESTS = "test*.txt"  # pytest's default --doctest-glob
+# A pytest config file can change what pytest collects (python_files,
+# testpaths, ...). The lister knows only pytest's defaults.
+CONFIG_FILES = {"pytest.ini": None, ".pytest.ini": None, "pytest.toml": None, ".pytest.toml": None,
+                "pyproject.toml": "[tool.pytest", "tox.ini": "[pytest]", "setup.cfg": "[tool:pytest]"}
 TIME_DEFAULT = "10s"
 SPLIT = ("--split-by=timings", "--timings-type=filename", f"--time-default={TIME_DEFAULT}")
 
 
+def refuse_unlisted(tests):
+    """Fail on anything that would make pytest collect files the lister does not list."""
+    doctests = sorted(p.relative_to(tests).as_posix() for p in tests.rglob(DOCTESTS))
+    if doctests:
+        raise ValueError(f"doctest files: {', '.join(doctests)}. pytest collects them, the split does not.")
+    folder = tests.resolve()
+    chain = [folder, *folder.parents]
+    root = next((d for d in chain if (d / ".git").exists()), None)
+    if root is None:
+        raise ValueError(f"No repository (.git) contains {tests}.")
+    for d in chain[:chain.index(root) + 1]:
+        for name, section in CONFIG_FILES.items():
+            path = d / name
+            if path.is_file() and (section is None or section in path.read_text(encoding="utf-8")):
+                raise ValueError(f"{path} configures pytest; the split lists only pytest's default "
+                                 "test files. Teach .circleci/split-payload-tests.py about it.")
+
+
 def selected(tests, ignore):
+    refuse_unlisted(tests)
     nested = sorted(p.relative_to(tests).as_posix() for pattern in PATTERNS
                     for p in tests.rglob(pattern) if p.parent != tests)
     if nested:
