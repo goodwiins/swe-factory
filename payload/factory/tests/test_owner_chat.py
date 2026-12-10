@@ -3006,6 +3006,34 @@ def test_a_process_that_changed_executable_gets_no_signature(monkeypatch):
     assert _sigs_of(info)[DESKTOP_CC] is None
     assert _sigs_of(info)[F.CHAT_DESKTOP_APP] == KNOWN_SIGS[F.CHAT_DESKTOP_APP]
     assert F.chat_host(info)[0] is None
+    # Re-review of #105: the count still reads the identifier that was read.
+    # Claude Code at herdr's path (matched by path only) that execs after
+    # its `codesign -dv` still counts, so the chain is refused.
+    rows = [(90, 80, "/bin/sh"), (80, 70, "claude"), (70, 60, "/bin/zsh"), (60, 1, "herdr")]
+    paths = {90: "/bin/sh", 80: CC_PATH, 70: "/bin/zsh", 60: HERDR}
+    sigs = {90: KNOWN_SIGS["/bin/sh"], 80: CC_SIG, 70: KNOWN_SIGS["/bin/zsh"], 60: CC_SIG}
+    info, _, _ = _timed_walk(monkeypatch, rows, paths, sigs, later={**paths, 60: "/tmp/x/other"})
+    (top,) = [p for p in info["chain"] if p["path"] == HERDR]
+    assert top["sig"] is None and top["claude"] is True
+    assert info["claude_ancestors"] == 2
+    assert F.chat_host(info) == (None, "2 Claude processes in the recorded process chain")
+
+
+def test_a_count_of_0_with_every_identifier_read_is_final(chat, monkeypatch, capsys):
+    """Re-review of #105: the -v check of the top process ran out of time,
+    but its identifier was read: reading again cannot change the count, so
+    no retry note."""
+    late_known = {"id": "com.mitchellh.ghostty", "team": "24VZTF6M5V", "anchor": None,
+                  "error": "timeout"}
+    chain = [_p("/bin/sh"), _p("/tmp/fake", sig=None), _p(F.CHAT_TERMINALS[2], sig=late_known)]
+    host, why = F.chat_host({"chain": chain})
+    assert (host, why) == (None, "0 Claude processes in the recorded process chain")
+    set_chain(monkeypatch, 0, chain)
+    write_transcript(chat["tp"], [user_entry(PROMPT, **TYPED)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    code, out = answers(capsys)
+    assert code == 1 and chat["store"].posted == [], out
+    assert out["chat"]["rejected"][0]["why"] == "no Claude process above the hook"
 
 
 def test_a_timeout_never_counts_as_signed():

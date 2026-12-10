@@ -281,9 +281,11 @@ def process_chain():
     chain = []
     for p, comm, path, args in procs:
         # The signature is read after the walk: a process that now runs
-        # another executable (exec, or its pid reused) gets none.
-        sig = sigs.get(p) if p not in sigs or pidpath(p) == path else None
-        cc = is_claude(comm, args, path, sig)
+        # another executable (exec, or its pid reused) gets none recorded.
+        # The count still reads what was read: counting more is the safe side.
+        read = sigs.get(p)
+        sig = read if p not in sigs or pidpath(p) == path else None
+        cc = is_claude(comm, args, path, read)
         n += cc
         chain.append({"comm": comm.strip(), "path": path, "sig": sig, "claude": cc})
     return n, (chain if pid == 1 else None)

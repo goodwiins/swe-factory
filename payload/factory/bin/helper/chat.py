@@ -618,11 +618,14 @@ def _chat_late(p: dict) -> str:
     return ""
 
 
-def _chat_late_chain(chain) -> str | None:
+def _chat_late_chain(chain, unread: bool = False) -> str | None:
     """GOO-1045: why a chain with a signature the hook could not read in
     time is not accepted, else None: an identifier it could not read may be
-    Claude Code's, so the count of Claude processes is not known."""
-    late = [p for p in chain if _chat_is_late(p)] if isinstance(chain, list) else []
+    Claude Code's, so the count of Claude processes is not known. unread
+    (for a count): only entries whose identifier was not read either; one
+    that was read already counts, and reading again cannot change that."""
+    late = [p for p in chain if _chat_is_late(p) and not (unread and p["sig"].get("id"))] \
+        if isinstance(chain, list) else []
     if not late:
         return None
     return (f"the hook could not read the code signature of {_chat_name(late[0])!r} in time, so "
@@ -655,8 +658,9 @@ def chat_host(rec: dict) -> tuple[str | None, str | None]:
             and not _chat_claude_like(chain[i]):
         i += 1
     if n != 1:
-        # More reads only add Claude processes: out of time matters for 0.
-        return None, ((n == 0 and _chat_late_chain(chain))
+        # More reads only add Claude processes: out of time matters for 0,
+        # and only where an identifier was not read.
+        return None, ((n == 0 and _chat_late_chain(chain, unread=True))
                       or f"{n} Claude processes in the recorded process chain")
     if i == len(chain) or not _chat_claude_like(chain[i]):
         return None, ("the process that runs the hook's shell is not the session's Claude Code "
@@ -982,9 +986,10 @@ def chat_problem(r: dict, ident: str) -> str | None:
     if not isinstance(n, int) or isinstance(n, bool):
         return "the hook did not count the Claude processes above the session"
     if n != 1:
-        # GOO-1045: a count of 0 with a signature read out of time is not final.
+        # GOO-1045: a count of 0 with an identifier read out of time is not final.
         return (f"{n} Claude processes above the hook (a session started by a session)"
-                if n > 1 else _chat_late_chain(rec.get("chain")) or "no Claude process above the hook")
+                if n > 1 else _chat_late_chain(rec.get("chain"), unread=True)
+                or "no Claude process above the hook")
     # Fix round 4.1: the chain above the session ends at a host the owner
     # types in, and the session's Claude process is not launchd's child.
     return chat_host(rec)[1]
