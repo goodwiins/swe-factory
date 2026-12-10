@@ -480,13 +480,19 @@ def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
     ds = rt.get("doc_snippets") if isinstance(rt, dict) else None
     if ds is None:
         return None, ""
+    import math
+
+    # the helper's read_profile refuses the same (store.py doc_snippets_ok)
     script = ds.get("script") if isinstance(ds, dict) else None
+    timeout = ds.get("timeout", 600) if isinstance(ds, dict) else None
     ok = (isinstance(script, str) and DOC_SCRIPT_RE.fullmatch(script) and ".." not in script.split("/")
           and isinstance(ds.get("argv"), list) and all(isinstance(x, str) for x in ds["argv"])
           and script in ds["argv"]
           and isinstance(ds.get("paths"), list) and ds["paths"]
-          and all(isinstance(x, str) and x for x in ds["paths"])
-          and isinstance(ds.get("timeout", 600), (int, float)) and not isinstance(ds.get("timeout"), bool))
+          and all(isinstance(x, str) and x and not x.startswith(("/", "~")) and ".." not in x.split("/")
+                  for x in ds["paths"])
+          and isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+          and math.isfinite(timeout) and timeout > 0)
     if not ok:
         return None, f"repo profile {name} has a malformed related_tests doc_snippets"
     return ds, ""

@@ -198,6 +198,47 @@ def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     monkeypatch.setattr(F, "REPOS_DIR", d)
     with pytest.raises(F.ProfileError):
         F.read_profile("swe-factory")
+
+
+GOOD_DOCS = {"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--strict"],
+             "paths": ["README.md", "docs/guides/"], "timeout": 120}
+
+
+@pytest.mark.parametrize("bad", [
+    "x", [], {"script": None}, {"script": 5},
+    {"script": "/abs/check.py", "argv": ["python3", "/abs/check.py"]}, {"script": "../check.py"},
+    {"script": "~/check.py", "argv": ["python3", "~/check.py"]}, {"script": "s/", "argv": ["s/"]},
+    {"argv": ["python3", "-I"]}, {"argv": []}, {"argv": "python3 s/check.py"}, {"argv": ["s/check.py", 3]},
+    {"paths": []}, {"paths": "docs/"}, {"paths": ["/etc/"]}, {"paths": ["docs/../x"]}, {"paths": [""]},
+    {"timeout": 0}, {"timeout": -5}, {"timeout": float("nan")}, {"timeout": float("inf")},
+    {"timeout": True}, {"timeout": "60"},
+])
+def test_goo841_a_malformed_doc_check_is_refused(fx, monkeypatch, bad):
+    """Review L2: related_tests.doc_snippets is checked where the profile is
+    read, as GOO-891 checks the lanes; factory-related-tests checks it again."""
+    d = fx / "repos"
+    d.mkdir()
+    prof = json.loads((REPOS / "nous.json").read_text())
+    prof["related_tests"]["doc_snippets"] = dict(GOOD_DOCS, **bad) if isinstance(bad, dict) else bad
+    (d / "nous.json").write_text(json.dumps(prof))
+    monkeypatch.setattr(F, "REPOS_DIR", d)
+    with pytest.raises(F.ProfileError, match="doc_snippets"):
+        F.read_profile("nous")
+    if isinstance(bad, dict):  # the gate refuses it too: a failed gate, not an internal error
+        mod = load_module("related_goo841", BIN / "factory-related-tests")
+        got = mod.doc_snippets_of(str(fx), {}, prof)
+        assert got == (None, "repo profile nous has a malformed related_tests doc_snippets"), bad
+
+
+def test_goo841_a_good_doc_check_loads(fx, monkeypatch):
+    d = fx / "repos"
+    d.mkdir()
+    prof = json.loads((REPOS / "nous.json").read_text())
+    for ds in (GOOD_DOCS, {k: v for k, v in GOOD_DOCS.items() if k != "timeout"}, dict(GOOD_DOCS, timeout=0.5)):
+        prof["related_tests"]["doc_snippets"] = ds
+        (d / "nous.json").write_text(json.dumps(prof))
+        monkeypatch.setattr(F, "REPOS_DIR", d)
+        assert F.read_profile("nous")["related_tests"]["doc_snippets"] == ds
     assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
 
 
