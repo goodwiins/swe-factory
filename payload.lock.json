@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/lease.py",
       "dst": ".claude/factory/bin/helper/lease.py",
-      "sha256": "eb134ee5151c1194ed720166a920bd725887ecc6cff33517f142685eb29fe4da",
+      "sha256": "f50ef18af4de78e92a71f8f1d294475d8a54ecfe0761cb249e969a9e5c69696d",
       "mode": 420
     },
     {
@@ -1108,7 +1108,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "7097fa7f7f4bcee3b18712b70d756eb73b66cd27aae927f71ec6c4a0fb66b419",
+      "sha256": "03581dc3e44e428ad7b95e6fc0bb4efa3b625506f5abf776a2641289703cb4e1",
       "mode": 420
     },
     {
