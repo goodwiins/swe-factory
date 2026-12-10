@@ -304,22 +304,36 @@ an owner's answer this way.
 
 A spec change is a new job (GOO-827, the owner's decision of 2026-12-10).
 An answer that changes what the job must do (a requirement or an acceptance
-criterion added, dropped or changed) on a job that has a PR is never a
-spec amendment, in any round and above all in the last round before the
-cap: never reopen such a job `--to spec`, and never send it `--to build`
-to build the new spec. Treat the answer as Rebuild narrow (above), or, for
-work the old spec never held, file a new issue and comment `Factory: job
-<id> keeps its spec; the change you asked for is <new issue>.` An answer
+criterion added, dropped or changed) is never a spec amendment on a job
+that has a PR, in any round, nor in the last round before the cap (`F
+show` → `round` equals `max_rounds`), PR or not: never reopen such a job
+`--to spec`, and never send it `--to build` to build the new spec. Treat
+the answer as Rebuild narrow (above), or, for work the old spec never
+held, file a new issue, comment `Factory: job <id> keeps its spec; the
+change you asked for is <new issue>.`, and put the label back on the old
+job (`F escalate <job> <KIND>`): its own question still waits. An answer
 that only settles a choice inside the spec reworks the job as before.
 
 An answer that ships the head as it is (it waives a review's or a lens's
-CHANGES on the head) is the owner's to apply, from their own terminal:
-`F resolve <job> --waive WHAT[,WHAT...] --to approve` (WHAT: `pr_review`,
-`screenshots`, `verify_ok`, or a lens of the round). A session never runs
-it, never waives, and never removes `factory-escalated` to get there. When
-`F reopen` refuses an escalated job with a message that names `F resolve`,
-the owner's steps ran in the wrong order: re-escalate as A7 (`loop.md`) does
-and quote the message, which tells the owner the command to run.
+CHANGES on the head) is the owner's to apply, from their own terminal. A
+session never waives, never runs `F resolve`, and never reopens such a
+job itself:
+- An escalated job: `F answers` took `factory-escalated` off, so put it
+  back with `F escalate <job> <KIND>`, then comment `Factory: job <id>
+  waits for you to run F resolve <job> --waive <what> --to approve from
+  your own terminal.` (`<what>`: `pr_review`, `screenshots`, `verify_ok`,
+  or a lens of the round), and go on with the next id.
+- A `[needs decision]` PR (`pr-open`): `F resolve` acts only on an
+  escalated job. Put the label back as for an unanswered question and
+  comment `Factory: job <id> waits for your waiver from your own terminal:
+  F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>. Then
+  remove the label again.` The next pass reopens it `--to approve` with
+  the answer once `F show` has the waiver on the PR head.
+
+When `F reopen` refuses an escalated job with a message that names `F
+resolve`, the owner's steps ran in the wrong order, or an `F resolve`
+stopped part way: re-escalate as A7 (`loop.md`) does and quote the
+message, which tells the owner the command to run.
 
 ## Unattended differences
 

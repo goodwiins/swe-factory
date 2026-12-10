@@ -796,16 +796,23 @@ before showing a marked AskUserQuestion dialog.
    once per job; a second such refusal is reported to the owner.
    A job homed on the other Mac (`"here": false`): stop after `F answers`;
    its home Mac's loops resume it, since the label is gone.
-   Two answers are not reworks (GOO-827). An answer that changes the spec
-   (a requirement or criterion added, dropped or changed) on a job with a
-   PR, in any round: a spec change is a new job, so follow "The owner's
-   answer" in reference.md (Rebuild narrow, or a new issue); never reopen
-   it `--to spec`, and never build the new spec in the last round. An
-   answer that ships the head as it is over a CHANGES (waive the review or
-   a lens): tell the owner to run `F resolve <job> --waive <what> --to
-   approve` from their own terminal, and do not reopen; a session never
-   waives. When `F reopen` refuses with a message that names `F resolve`,
-   leave the job escalated and show the owner that message.
+   Two answers are not reworks (GOO-827); follow "The owner's answer" in
+   reference.md for both, and do not reopen. An answer that changes the
+   spec (a requirement or criterion added, dropped or changed) of a job
+   with a PR, in any round, or of a job in its last round before the cap
+   (`round` equals `max_rounds`), PR or not: a spec change is a new job
+   (Rebuild narrow, or a new issue); never reopen it `--to spec`, and
+   never send it `--to build` to build the new spec. An answer that ships
+   the head as it is over a CHANGES (waive the review or a lens): a
+   session never waives. Step 2 took `factory-escalated` off, so put it
+   back: an escalated job with `F escalate <job> <KIND>`, then tell the
+   owner to run `F resolve <job> --waive <what> --to approve` from their
+   own terminal; a `[needs decision]` PR (`pr-open`, which `F resolve`
+   refuses) by adding the label again, then tell the owner to run `F set
+   <job> pr_review=waived` or `F set <job> waive:<lens>=<head>` there and
+   take the label off; the next pass reopens it `--to approve`. When `F
+   reopen` refuses with a message that names `F resolve`, put the label
+   back the same way and show the owner that message.
 4. Only rejected records, or exit 1: tell the owner, with the reasons in
    `chat.rejected`, and leave the job escalated. Never answer a question
    yourself, never retry by writing a record, and never quote the owner with

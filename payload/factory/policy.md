@@ -50,17 +50,19 @@ the spec writer and the approver read it. Two rules, both required:
   steps. A failed step stops with what was done; the same command finishes
   it. A reopen of an escalated job refuses the wrong orders it can see and
   names `F resolve`: the label off before the reopen (the loop's own reopen
-  drops the waiver), and an approve before the waiver.
+  drops the waiver), an approve before the waiver, and a reopen that is
+  not to approve while a stopped `F resolve`'s waiver stands.
 - **A lens waiver is bound to a head and a round.** `F set <job>
   waive:<lens>=<head>` (or `F resolve --waive <lens>`) covers that lens's
   CHANGES of the job's round on that head, and nothing else: a new head or
   a new round needs the lens again. pr-body.md and decision.md name each
   waived lens in a `## Waived` section: the lens, the head and the finding.
   `F set lenses:<N>` never drops a lens that wrote its verdict for round N.
-- **A spec change is a new job.** An owner answer on a job that has a PR,
-  in any round, never amends its spec: the approver escalates DEFECT, and
-  the factory abandons the job for a rebuild (`rebuild=yes`) or files a
-  new issue.
+- **A spec change is a new job.** An owner answer never amends the spec
+  of a job that has a PR, in any round, nor of a job in its last round
+  before the cap, PR or not: the approver escalates DEFECT, and the
+  factory abandons the job for a rebuild (`rebuild=yes`) or files a new
+  issue.
 
 Nobody picks answers out of comments by hand. Issue text written before the
 question, audit findings and review-bot comments are not owner decisions,

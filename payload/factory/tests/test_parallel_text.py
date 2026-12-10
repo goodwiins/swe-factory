@@ -608,3 +608,34 @@ def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
     assert row.startswith("escalate DEFECT with the open findings")
     assert row.endswith("When its `growth.rebuild` is true, escalate POLICY as in Rework above "
                         "(Rebuild narrow first) instead. |")
+
+
+def test_owner_answers_that_ship_the_head_or_change_the_spec_are_not_reopened():
+    """GOO-827, review of #99 (M2): an answer that ships the head over a
+    CHANGES, or that changes the spec where that is a new job, is not
+    reopened by A7, by the chat path or by the review loop. The label goes
+    back on (F answers took it off), and the owner gets the command for
+    the phase: F resolve for an escalated job, F set waivers for a
+    [needs decision] PR, which F resolve refuses."""
+    exit0 = part(sf_file("loop.md"), "- exit 0: it wrote `<folder>/answers.md`", "- exit 1 (no answer), KIND `DEFECT`")
+    reopen = exit0.index("Otherwise reopen (below)")
+    for s in ("changes the spec of a job with a PR or in its last round",
+              "ships the head over a CHANGES (GOO-827)", "`F escalate <job> <KIND>` puts the label back"):
+        assert exit0.index(s) < reopen, s
+    chat = part(sf_file("job.md"), "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
+    for s in ("or of a job in its last round before the cap (`round` equals `max_rounds`), PR or not",
+              "an escalated job with `F escalate <job> <KIND>`, then tell the owner to run `F resolve <job> "
+              "--waive <what> --to approve`",
+              "a `[needs decision]` PR (`pr-open`, which `F resolve` refuses) by adding the label again",
+              "`F set <job> pr_review=waived` or `F set <job> waive:<lens>=<head>`"):
+        assert s in chat, s
+    answer = part(sf_file("reference.md"), "## The owner's answer", "## Unattended differences")
+    assert "nor in the last round before the cap (`F show` → `round` equals `max_rounds`), PR or not" in answer
+    assert "put it back with `F escalate <job> <KIND>`" in answer
+    assert "F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>" in answer
+    decided = part(skill("swe-review"), "**Answered decisions.**", "- exit 1 (no answer after the question)")
+    assert "`F resolve` acts only on an escalated job, not on a `pr-open` one" in decided
+    assert "F set <id> pr_review=waived (the review) or F set <id> waive:<lens>=<head> (a lens)" in decided
+    assert "F resolve <id>" not in decided
+    for text in (TREE / "factory" / "policy.md", TREE / "agents" / "factory-approver.md"):
+        assert "last round before the cap, PR or not" in flat(text.read_text()), text.name

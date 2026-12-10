@@ -633,8 +633,15 @@ answered. Run `F answers <id>`:
   in any round. Don't reopen; report `#<pr>: the answer changes the spec;
   a spec change is a new job (abandon for a narrow rebuild, or a new
   issue)` under "Needs your decision". An answer that ships the head over a
-  CHANGES (it waives a review or a lens) is the owner's `F resolve <id>
-  --waive <what> --to approve`: don't reopen; report that command.
+  CHANGES (it waives a review or a lens) is the owner's to apply, from
+  their own terminal; `F resolve` acts only on an escalated job, not on a
+  `pr-open` one. When `F show` already has the waiver on the PR head
+  (`pr_review` is `waived:<head>`, or `waived.<lens>.head` is the head),
+  reopen `--to approve` as above. Otherwise don't reopen: re-add the label,
+  comment `Review loop: #<pr> waits for your waiver from your own
+  terminal: F set <id> pr_review=waived (the review) or F set <id>
+  waive:<lens>=<head> (a lens). Then remove the label again.`, and report
+  the same under "Needs your decision".
   One exception, for a PR from "Rules the owner delegated" in policy.md
   (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
   when the answer picks an option other than the one built, asks to rework

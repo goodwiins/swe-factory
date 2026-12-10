@@ -178,8 +178,8 @@ delegated"):
   files each as an issue. Judge a dissent's findings by the same test: one
   that is not this change's goes under `## Follow-ups`, not to the owner.
 - **A spec change is a new job** (GOO-827, the owner's decision of
-  2026-12-10). The spec does not change on a job with a PR, in any round
-  and above all in the last round before the cap. When the only fix for a
+  2026-12-10). The spec does not change on a job with a PR, in any round,
+  nor in the last round before the cap, PR or not. When the only fix for a
   finding, or an `answers-*.md`, needs a requirement or an acceptance
   criterion added, dropped or changed, ESCALATE with `KIND: DEFECT` and
   lead `## For the human` with "This needs a spec change, which is a new
