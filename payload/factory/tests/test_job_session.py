@@ -83,6 +83,8 @@ class World:
         if argv[1:] == ["parallel"]:
             if self.mode == "broken":
                 return subprocess.CompletedProcess(argv, 6, "", "boom")
+            if self.mode == "refused":   # GOO-911: the helper's self-check refusal
+                return subprocess.CompletedProcess(argv, 1, "", REFUSAL + "\n")
             slots = 2 if self.mode == "on" else None
             return subprocess.CompletedProcess(argv, 0, json.dumps({"mode": self.mode, "slots": slots}), "")
         if argv[1:2] == ["handoff"] and len(argv) == 3:
@@ -578,7 +580,13 @@ def test_the_prompt_is_the_one_fixed_line(js):
 
 # ---------------------------------------------- one job at a time (mode off) --
 
-@pytest.mark.parametrize("mode", ["off", "shadow", "broken"])
+REFUSAL = ("factory: refused: the helper's own files are not what factory-sync installed: "
+           "~/.claude/factory/bin/helper/lease.py (changed). Fix: from the owner's terminal, run "
+           "`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force "
+           ".claude/factory/bin/helper/lease.py`. --read-only commands and doctor still run.")
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "broken", "refused"])
 def test_mode_not_on_sends_no_second_job_while_another_runs(js, monkeypatch, capsys, mode):
     """Parallel mode off (or shadow, or unreadable): one job at a time per
     Mac. A job whose lease another session holds keeps this one queued."""
@@ -591,6 +599,21 @@ def test_mode_not_on_sends_no_second_job_while_another_runs(js, monkeypatch, cap
                                 "2026-11-30-x": ("build", "remote"), "2026-11-30-y": ("spec", "stale")})
     code, got = opened(js, w2, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
+
+
+def test_a_refused_mode_read_is_logged(js, monkeypatch, capsys):
+    """GOO-911: `factory parallel` refused (the helper's files are not what
+    factory-sync installed) reads as off, as any failed read, and the
+    refusal is logged on stderr; stdout stays the one JSON line."""
+    w = World(mode="refused", jobs={JOB: ("build", "free")})
+    monkeypatch.setattr(js, "subprocess", w.ns())
+    capsys.readouterr()
+    assert js.room(JOB) == (True, 0, "")
+    out, err = capsys.readouterr()
+    assert out == "" and err == f"factory-job-session: factory parallel {REFUSAL[:300]}\n"
+    w = World(mode="broken", jobs={JOB: ("build", "free")})
+    monkeypatch.setattr(js, "subprocess", w.ns())
+    assert js.room(JOB) == (True, 0, "") and capsys.readouterr().err == ""
 
 
 def test_the_jobs_own_lease_never_blocks_it(js, monkeypatch, capsys):

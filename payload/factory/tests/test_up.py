@@ -110,14 +110,17 @@ class World:
             if p == "oserror":
                 raise OSError("no such file")
             if isinstance(p, tuple):
-                return subprocess.CompletedProcess(argv, p[1], p[2], "")
+                return subprocess.CompletedProcess(argv, p[1], p[2], p[3] if len(p) > 3 else "")
             return subprocess.CompletedProcess(argv, 0, json.dumps(p) + "\n", "")
         if h[0].endswith("/factory") and h[1] == "gc":
+            if self.gc_out == "no exec bit":   # GOO-911: the helper's file at 0644
+                raise PermissionError(13, "Permission denied")
             return subprocess.CompletedProcess(argv, 0, self.gc_out, "")
         if h[0].endswith("/factory") and h[1:] == ["chat-pending"]:
             if self.chat_pending == "timeout":
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
-            return subprocess.CompletedProcess(argv, self.chat_pending[0], self.chat_pending[1], "")
+            rc, out, *err = self.chat_pending
+            return subprocess.CompletedProcess(argv, rc, out, err[0] if err else "")
         if h[0].endswith("/factory") and h[1] == "answers" and len(h) == 3:
             got = self.answers[h[2]].pop(0)
             if got == "timeout":
@@ -729,6 +732,65 @@ def test_watchdog_keeps_a_jobs_rejections_over_a_failed_run(tmp_path, monkeypatc
         w = alive_world(chat_pending=_pending("j1"), answers={"j1": [ans]})
         lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
         assert [ln for ln in lines if ln.startswith("answers:")] == want
+
+
+# ===== GOO-911: the helper refuses (its files are not what factory-sync
+# installed). Its exit 1 then is no answer: each read logs the refusal.
+REFUSAL = ("factory: refused: the helper's own files are not what factory-sync installed: "
+           "~/.claude/factory/bin/helper/chat.py (changed). Fix: from the owner's terminal, run "
+           "`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force "
+           ".claude/factory/bin/helper/chat.py`. --read-only commands and doctor still run.")
+
+
+def test_a_refused_chat_pending_is_logged_and_keeps_the_rejections(tmp_path, monkeypatch, capsys):
+    """chat-pending exit 1 is "none pending" only without the refusal: a
+    refused one is logged, and up-answers.json (the logged rejections)
+    stays, so they are not logged again once the helper answers."""
+    why = "the answer is to an older question"
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(rejected=[why], rc=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert f"answers: j1: rejected 1: {why}" in lines
+    kept = (tmp_path / "new" / "up-answers.json").read_text()
+    w = alive_world(chat_pending=(1, "", REFUSAL + "\n"))
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert [ln for ln in lines if ln.startswith("answers:")] == [f"answers: chat-pending {REFUSAL}"]
+    assert (tmp_path / "new" / "up-answers.json").read_text() == kept
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(rejected=[why], rc=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert not [ln for ln in lines if ln.startswith("answers:")]
+
+
+def test_a_refused_answers_run_is_logged_and_keeps_the_jobs_rejections(tmp_path, monkeypatch, capsys):
+    why = "the answer is to an older question"
+    for ans, want in [
+            (_answers_out(rejected=[why], rc=1), [f"answers: j1: rejected 1: {why}"]),
+            ((1, "", REFUSAL + "\n"), [f"answers: j1: {REFUSAL}"]),
+            (_answers_out(rejected=[why], rc=1), [])]:
+        w = alive_world(chat_pending=_pending("j1"), answers={"j1": [ans]})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+        assert [ln for ln in lines if ln.startswith("answers:")] == want
+
+
+def test_a_refused_parallel_read_is_off_and_logged(tmp_path, monkeypatch, capsys):
+    mod = _load(UP_PATH)
+    w = World(parallel=("rc", 1, "", REFUSAL + "\n"))
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    capsys.readouterr()
+    assert mod.parallel_slots() == ("off", 0)
+    assert [ln.split(" ", 1)[1] for ln in capsys.readouterr().out.splitlines()] == [f"parallel: {REFUSAL}"]
+    w = World(parallel=("rc", 1, "", "factory: something else\n"))
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    assert mod.parallel_slots() == ("off", 0) and capsys.readouterr().out == ""
+
+
+def test_a_helper_without_its_exec_bit_is_one_gc_line(tmp_path, monkeypatch, capsys):
+    """GOO-911: the watchdog runs the helper's file itself; at 0644 that is
+    a PermissionError, logged as one line, and the run goes on."""
+    w = alive_world(gc_out="no exec bit", chat_pending=_pending("j1"), answers={"j1": [_answers_out(new=1)]})
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert [ln for ln in lines if ln.startswith("gc:")] == [
+        f"gc: cannot run {UP_HELPER}: PermissionError: Permission denied"]
+    assert "answers: j1: posted 1 to Linear" in lines and st is not None
 
 
 # ===== 2026-12-01 (the owner's decision): one session per job. The watchdog
