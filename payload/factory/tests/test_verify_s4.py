@@ -6280,3 +6280,18 @@ def test_a_red_run_whose_processes_were_all_reaped_reports_no_output_left(vt, ca
     code, last, out = run(env["token"], capsys)
     assert (code, last["outcome"]) == (0, "red"), (out, last)
     assert "output_left" not in last and "output_left" not in rec_of()["runs"][-1]
+
+
+def test_a_run_folder_the_clear_cannot_empty_ends_the_run_as_tampered(vt, capsys, monkeypatch):
+    """GOO-910 review r2 (3): when clear_run_folder cannot empty the env's
+    run folder (it returns False), the run counts as tampered, as for a
+    worktree the clear cannot clear, and the env's worktrees go."""
+    monkeypatch.setattr(F, "clear_run_folder", lambda envdir, token: False)
+    env = env_start(vt, capsys)
+    folder = Path(env["folder"])
+    write_repro(folder)
+    prep()
+    code, last, out = run(env["token"], capsys)
+    assert code == 1 and last["outcome"] == "tampered" and "worktree changed" in out, (out, last)
+    assert last["why"] == F.VERIFY_NOT_CLEARED and rec_of()["state"] == "tampered"
+    assert not Path(env["base_worktree"]).exists()

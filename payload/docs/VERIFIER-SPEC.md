@@ -517,8 +517,10 @@ nothing more in the worktrees. A tampered run (one that changed a tracked
 file or the worktree's `.git`, or replaced a folder it may write) ends the
 env; `verify-run` then removes the env's worktrees, as `verify-confirm`
 does for a tampered env, right after it writes the run entry, the record
-and `last-run.json` (so a removal that fails loses none of them), and a
-worktree whose output the clear cannot remove counts as tampered. When
+and `last-run.json` (so a removal that fails loses none of them). A
+worktree whose output the clear cannot remove counts as tampered, and so
+does a run folder `clear_run_folder` refuses or cannot empty (GOO-910
+review r2). When
 the run side raises instead, a worktree the clear could not clear is
 removed on that path too (GOO-910 review r2). The run folder of a tampered env
 is left for `verify_remove_env`. The agent needs only the worktrees' tracked files, and the agent file forbids
@@ -1949,8 +1951,8 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    only through fds (`_rm_at`), only in the env's own run folder, and
    nothing while a process of the run may still write (`output_left` in
    `last-run.json`) or after a tampered run (GOO-910 review). After a
-   tampered run, or a worktree it cannot clear (that run then counts as
-   tampered), it removes the env's worktrees instead, after it has written
+   tampered run, or a worktree or run folder it cannot clear (that run
+   then counts as tampered), it removes the env's worktrees instead, after it has written
    the run entry and `last-run.json`; when the run side raises, it removes
    them in the `finally` (GOO-910 review r2). The stray backstop
    (`verify_env_paths`, for `verify_kill_groups` and `F gc`) covers the

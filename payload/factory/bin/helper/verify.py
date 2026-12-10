@@ -204,7 +204,7 @@ VERIFY_REAP_QUIET = 0.3           # s: a pass ends after this long with no new m
 VERIFY_OUTPUT_LEFT = ("a process of this run outlived the helper's reap (sandbox reap limit, or "
                       "sandbox_check is not available), so nothing the run wrote was removed: read "
                       "nothing more in the worktrees")
-VERIFY_NOT_CLEARED = "the run's output could not be removed from the worktree"
+VERIFY_NOT_CLEARED = "the run's output could not be removed from the worktree or the run folder"
 # Targeted fix 1 (owner-approved, after review r3): /Library is no longer a
 # system root. On this Mac it holds owner data (589 owner-owned files, among
 # them an app's database with a user_tokens table, its logs, a game cache
@@ -1646,9 +1646,11 @@ def _verify_run(token: str) -> None:
         # a tampered run (below).
         unreaped = len(_UNREAPED) > reaps
         if not unreaped and not tampered:
-            clear_run_folder(envdir, rec["token"])
+            # Review r2 (3): a run folder that is not the env's own, or
+            # that could not be emptied, counts as the worktree's output.
+            cleared = clear_run_folder(envdir, rec["token"])
             if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"],
-                                 install_keep(rec_read(job, key) or rec, tree)) is None:
+                                 install_keep(rec_read(job, key) or rec, tree)) is None or not cleared:
                 tampered = VERIFY_NOT_CLEARED
         if tampered and not unreaped and not ran:
             drop_trees()   # review r2 (6): run_side raised, so no entry follows
