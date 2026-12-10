@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import _ctypes
 import ctypes
+import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-from conftest import ALL_ROUTES, Factory, start
+from conftest import ALL_ROUTES, PKG_ROOT, Factory, start
 
 WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # Each write event: the argument positions of a path it changes, each with
@@ -109,11 +112,24 @@ class Audit:
                 return full
         return None
 
+    # Lookups of a libc write function through ctypes, at any time once the
+    # hook is installed (the server uses no ctypes at all).
+    lookups: list[str] = []
+
     @classmethod
     def hook(cls, event: str, args: tuple) -> None:
+        if event in ("ctypes.dlsym", "ctypes.dlsym/handle"):
+            name = args[1] if len(args) > 1 else None
+            if isinstance(name, str) and name in CTYPES_WRITES:
+                cls.lookups.append(name)
+                if cls.active:
+                    cls.hits.append((event, name))
+            return
         if not cls.active:
             return
-        if event == "open":
+        if event == "ctypes.call_function":
+            cls.hits.append((event, "a foreign function call"))
+        elif event == "open":
             path, mode, flags = args
             writes = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
                 isinstance(flags, int) and flags & WRITE_FLAGS
@@ -128,10 +144,6 @@ class Audit:
                 hit = cls.place(args[i], args[fd_i] if fd_i is not None and fd_i < len(args) else None)
                 if hit:
                     cls.hits.append((event, hit))
-        elif event in ("ctypes.dlsym", "ctypes.dlsym/handle"):
-            name = args[1] if len(args) > 1 else None
-            if isinstance(name, str) and name in CTYPES_WRITES:
-                cls.hits.append((event, name))
 
 
 _installed = False
@@ -170,7 +182,41 @@ def test_no_route_changes_the_tree(factory: Factory) -> None:
     finally:
         Audit.active = False
     assert Audit.hits == []
+    assert Audit.lookups == []
     assert snapshot(factory.root) == before
+
+
+# Imports every factory_ui module under an audit hook installed first, so a
+# lookup made at import time (a module-level CDLL(None).openat) is seen too.
+IMPORT_ALL = """
+import importlib, json, pkgutil, sys
+names = set(json.loads(sys.argv[1]))
+sys.path.insert(0, sys.argv[2])
+seen = []
+def hook(event, args):
+    if event.startswith("ctypes.dlsym") and len(args) > 1 and args[1] in names:
+        seen.append(args[1])
+    elif event == "ctypes.call_function":
+        seen.append("a foreign function call")
+sys.addaudithook(hook)
+import factory_ui
+for m in pkgutil.walk_packages(factory_ui.__path__, "factory_ui."):
+    importlib.import_module(m.name)  # __main__ starts nothing on import
+print(json.dumps(seen))
+"""
+
+
+def test_no_module_looks_up_a_write_function_when_imported() -> None:
+    out = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", IMPORT_ALL, json.dumps(sorted(CTYPES_WRITES)), str(PKG_ROOT)],
+        cwd=PKG_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == []
 
 
 def test_audit_hook_sees_a_write(factory: Factory) -> None:
@@ -196,6 +242,7 @@ def test_audit_hook_sees_descriptor_relative_writes(factory: Factory) -> None:
     jobs = os.open(factory.root / "jobs", os.O_RDONLY | os.O_DIRECTORY)
     os.close(os.open("canary", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=jobs))
     Audit.hits = []
+    seen = len(Audit.lookups)
     Audit.active = True
     try:
         os.close(os.open("canary", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=jobs))
@@ -212,13 +259,20 @@ def test_audit_hook_sees_descriptor_relative_writes(factory: Factory) -> None:
         os.unlink("canary-moved", dir_fd=jobs)
         os.rmdir("canary-dir", dir_fd=jobs)
         ctypes.CDLL(None).openat  # noqa: B018 - the lookup is what the hook sees
+        # _ctypes.call_function (the event's only source: a call through a
+        # looked-up function raises none) is a hit whatever it calls.
+        _ctypes.call_function(ctypes.cast(ctypes.CDLL(None).getpid, ctypes.c_void_p).value, ())
     finally:
         Audit.active = False
         os.close(jobs)
+    # The lookup is recorded whether or not a route is running; this test's
+    # own is taken out so the route test still sees none.
+    assert Audit.lookups[seen:] == ["openat"]
+    del Audit.lookups[seen:]
     events = {e for e, _ in Audit.hits}
     assert events == {
         "open", "os.truncate", "os.mkdir", "os.rename", "os.symlink", "os.chmod",
-        "os.utime", "os.remove", "os.rmdir", "ctypes.dlsym",
+        "os.utime", "os.remove", "os.rmdir", "ctypes.dlsym", "ctypes.call_function",
     }
     jobs_dir = os.path.join(Audit.root, "jobs")
     assert ("os.mkdir", os.path.join(jobs_dir, "canary-dir")) in Audit.hits
