@@ -660,13 +660,16 @@ def merge_own_paths(wt: Path, merging: str, seen: list[str], mine: set[str]) -> 
     """The paths a staged merge of the base changes beyond taking the base's
     own changes as they are: of the worktree's changed paths (`seen`), every
     one but those that equal the merged commit (not in `mine`) and that the
-    branch never changed since the merge base. The repair rounds' scope
+    branch never changed since the merge base; and every path that differs
+    from the merged commit (`mine`) though the branch never changed it: the
+    merge dropped a base change there (kept HEAD's file, or restored one the
+    base deleted), which `seen` does not show. The repair rounds' scope
     checks read these: the base's changes are not the repair's."""
     mb = git("merge-base", "HEAD", merging, cwd=wt, check=False)
     if not mb:  # git cannot tell: every changed path counts
-        return sorted(set(seen))
+        return sorted(set(seen) | mine)
     branch = set(git("diff", "--name-only", "--no-renames", "-z", mb, "HEAD", cwd=wt).split("\0"))
-    return sorted({p for p in seen if p in mine or p in branch})
+    return sorted({p for p in seen if p in mine or p in branch} | (mine - branch))
 
 
 def check_commit_tests(job: str, wt: Path) -> str:

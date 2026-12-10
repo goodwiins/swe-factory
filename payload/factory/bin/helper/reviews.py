@@ -557,9 +557,12 @@ def auto_repair_spec(job: str) -> tuple[str | None, list[str], str]:
 
 
 def auto_repair_covers(d: dict, entries: list[str], path: str) -> bool:
-    """Whether the spec's `## Files` entries cover `path`, with the files
-    they imply (files_expand: a `package.json` brings the lock file)."""
-    return any(covers(e, path) for e in entries + files_expand(entries, d.get("worktree")))
+    """Whether the spec's `## Files` entries cover `path`, with the files its
+    file entries imply (files_expand: a listed `package.json` brings the
+    lock file). A folder entry implies nothing here: files_expand reads a
+    new, missing or very large folder as one that may hold a package.json."""
+    listed = [e for e in entries if not e.endswith("/")]
+    return any(covers(e, path) for e in entries + files_expand(listed, d.get("worktree")))
 
 
 def escalated_sensitive(d: dict) -> bool:
@@ -567,7 +570,10 @@ def escalated_sensitive(d: dict) -> bool:
     of decision.md or of a decision-<k>.md that a reopen set aside (reopen
     drops the kind; the archived decisions stay). A decision that cannot be
     read counts as SENSITIVE."""
-    if escalation_kind(d) == "SENSITIVE":
+    try:
+        if escalation_kind(d) == "SENSITIVE":
+            return True
+    except (OSError, UnicodeError):  # it reads decision.md
         return True
     folder = JOBS / d["id"]
     for f in [folder / "decision.md", *sorted(folder.glob("decision-*.md"))]:

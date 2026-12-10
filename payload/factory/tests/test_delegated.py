@@ -1538,3 +1538,55 @@ def test_the_skill_and_policy_name_what_the_automatic_round_checks():
     assert "two findings of one lens are two defects" in policy
     assert ("At the next cap the cross-model dissent, and an active owner repair authorization's "
             "adjudication, go on as above") in policy
+
+
+@pytest.mark.parametrize("drop", ["kept", "restored"])
+def test_a_merge_that_drops_a_base_change_is_refused(jobs, granted, capsys, drop):
+    """The re-review of 8562d79: a merge that keeps HEAD's file where the
+    base changed it, or restores one the base deleted, changes a file the
+    status does not list. It is outside `## Files`: refused."""
+    wt = granted
+    assert call(F.cmd_set, "j", ["phase=build", "round=4"]) == 0
+    capsys.readouterr()
+    sh("git", "checkout", "-q", "develop", cwd=wt)
+    if drop == "kept":
+        (wt / "README").write_text("the base rewrote it\n")
+    else:
+        sh("git", "rm", "-q", "README", cwd=wt)
+    (wt / "other.txt").write_text("the base moved on\n")
+    sh("git", "add", "-A", cwd=wt)
+    sh("git", "commit", "-qm", "base change", cwd=wt)
+    sh("git", "push", "-q", "origin", "develop", cwd=wt)
+    sh("git", "checkout", "-q", "factory/j", cwd=wt)
+    sh("git", "fetch", "-q", "origin", cwd=wt)
+    sh("git", "merge", "-q", "--no-ff", "--no-commit", "origin/develop", cwd=wt)
+    sh("git", "checkout", "HEAD", "--", "README", cwd=wt)  # the base's change dropped
+    assert "README" not in sh("git", "status", "--porcelain", cwd=wt)
+    code, out = commit(capsys, "merge develop")
+    assert code == 1 and "automatic repair stopped: outside the spec's Files list: README\n" in out + "\n"
+    assert sh("git", "rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt)  # nothing committed
+
+
+def test_a_folder_entry_implies_no_node_files(jobs, monkeypatch, capsys):
+    """The re-review of 8562d79: files_expand reads a new or missing folder
+    as one that may hold a package.json; the repair round takes only the
+    files a listed package.json implies."""
+    auto_job(jobs, monkeypatch, spec=SPEC_845.replace(
+        "- `frontend/src/store/projectStore.ts`\n", "- `frontend/src/store/projectStore.ts`\n"
+        "- `frontend/newpkg/` a new package\n"))
+    assert cap_out(capsys, 0)["action"] == "auto-repair"
+    assert call(F.cmd_set, "j", ["round=4"]) == 0
+    d = F.load("j")
+    assert F.auto_repair_scope_problem(d, [STORE_TS, "frontend/newpkg/index.ts"]) is None
+    for implied in (".npmrc", "pnpm-lock.yaml", "pnpm-workspace.yaml"):
+        assert F.auto_repair_scope_problem(d, [implied]).endswith(f"Files list: {implied}")
+
+
+def test_an_unreadable_decision_counts_as_sensitive(jobs, monkeypatch, capsys):
+    """The re-review of 8562d79: decision.md with bad bytes escalates (JSON,
+    exit 1), never a traceback."""
+    auto_job(jobs, monkeypatch)
+    (jobs / "j" / "decision.md").write_bytes(b"ESCALATE\nKIND: \xff\xfe\n")
+    out = cap_out(capsys, 1)
+    assert out["action"] == "escalate" and "escalated SENSITIVE" in out["no_auto_repair"]
+    assert "cap_auto_repair" not in F.load("j")
