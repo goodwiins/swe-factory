@@ -115,6 +115,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 _LIVE_GROUPS: list = []   # this process's running groups, for the signal handler
 _LIVE_MARKS: list = []    # review r2: this process's running sandboxes (their nonces), for the same
+_UNREAPED: list = []      # GOO-910 review (2): runs whose reap could not show their sandbox empty
 
 
 # --- records, tokens, locks
@@ -947,6 +948,10 @@ def run_recorded(job: str, key: str, args: list[str], timeout: float, cwd: Path,
             reaped, ok = verify_reap_sandbox(nonce)
             if partial is not None and (reaped or not ok):
                 partial["reaped"] = reaped if ok else None
+            if not ok or any(a.startswith(VERIFY_REAP_LIMIT) for a in reaped):
+                # GOO-910 review (2): a process of the run may still write;
+                # verify-run then removes nothing of what the run left.
+                _UNREAPED.append(nonce)
             if ok:
                 verify_mark_drop(nonce)
             if nonce in _LIVE_MARKS:
@@ -2389,52 +2394,105 @@ def remove_overlay(files: list[str], tree: Path) -> None:
         safe_unlink(tree, f, prune=True)
 
 
-def clear_run_folder(envdir: Path) -> None:
+def _rm_at(dfd: int, name: str) -> bool:
+    """Remove `name` in the folder open as `dfd`: a file or link is
+    unlinked; a folder is opened with O_NOFOLLOW (the same folder the
+    lstat saw), emptied through its fd and removed. Every step goes through
+    an fd, never a path string, so a folder swapped for a link meanwhile
+    cannot send the delete outside (GOO-910 review). A folder a run made
+    unreadable is opened up first (its own mode, never a link's target).
+    True when nothing is left."""
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(name, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
+    try:
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+        except PermissionError:
+            os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+    except (OSError, NotImplementedError):
+        return False
+    try:
+        if not os.path.samestat(st, os.fstat(fd)):
+            return False
+        try:
+            os.fchmod(fd, 0o700)
+        except OSError:
+            pass
+        for child in os.listdir(fd):
+            _rm_at(fd, child)
+    except (OSError, RecursionError):
+        return False
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=dfd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def clear_run_folder(envdir: Path, token: str) -> bool:
     """GOO-910 (1): what a run may have written in its run folder (the
     HOME, TMPDIR and upload folders of VERIFY_ENV_WRITABLE, and an out
     folder an interrupted invocation left), removed after each verify-run
     call, so nothing the code under test wrote waits there for the agent.
-    A link is removed, never followed. The sandbox profiles and the pycache
-    and tsc folders stay."""
+    The sandbox profiles and the pycache and tsc folders stay.
+
+    GOO-910 review (1): only the env's own private run folder,
+    VERIFY_PRIV/envs/<token>, opened from VERIFY_PRIV with O_NOFOLLOW, and
+    everything removed through fds (_rm_at): a run folder replaced by a
+    link, or any other folder, is refused, and nothing is followed. Returns
+    False when it refused or something was left."""
+    if not VERIFY_TOKEN_NAME.fullmatch(str(token)) or Path(envdir) != VERIFY_PRIV / "envs" / str(token):
+        return False
     try:
-        names = os.listdir(str(envdir))
+        fd = _dir_chain(VERIFY_PRIV, ["envs", str(token)])
     except OSError:
-        return
-    for name in names:
-        if name not in VERIFY_ENV_WRITABLE and not name.startswith("out-"):
-            continue
-        p = os.path.join(str(envdir), name)
-        try:
-            if stat.S_ISDIR(os.lstat(p).st_mode):
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                os.unlink(p)
-        except OSError:
-            pass
+        return False
+    ok = True
+    try:
+        for name in os.listdir(fd):
+            if name in VERIFY_ENV_WRITABLE or name.startswith("out-"):
+                ok = _rm_at(fd, name) and ok
+    except OSError:
+        ok = False
+    finally:
+        os.close(fd)
+    return ok
 
 
 def _remove_in_tree(tree: Path, rel: str) -> bool:
-    """Remove tree/rel, a file, a link or a whole folder, with no link
-    followed on the way (_dir_chain) or inside it (rmtree removes a link it
-    meets, never its target)."""
+    """Remove tree/rel, a file, a link or a whole folder: its folders are
+    opened with O_NOFOLLOW (_dir_chain) and it goes only through fds
+    (_rm_at), so nothing outside the tree is touched, also when a folder on
+    the way is swapped for a link meanwhile (GOO-910 review (2))."""
     parts = rel.split("/")
     try:
         fd = _dir_chain(Path(tree), parts[:-1])
     except OSError:
         return False
     try:
-        if stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
-            shutil.rmtree(os.path.join(str(tree), rel), ignore_errors=True)
-        else:
-            os.unlink(parts[-1], dir_fd=fd)
-        return True
-    except OSError:
-        return False
+        return _rm_at(fd, parts[-1])
     finally:
         os.close(fd)
 
 
-def clear_tree_output(tree: Path, sha: str) -> list[str]:
+def clear_tree_output(tree: Path, sha: str) -> list[str] | None:
     """GOO-910 (1): every file and folder git does not track in a verify
     worktree (frontend/.next/, frontend/test-results/, __pycache__/,
     .pytest_cache/, a node_modules/ folder the run made, ...), removed
@@ -2442,17 +2500,17 @@ def clear_tree_output(tree: Path, sha: str) -> list[str]:
     scrubs them; the agent reads only the worktree's tracked files. A
     node_modules/ folder beside a package.json of `sha` is the frozen
     install's and stays, with all it holds. Only a verify worktree, and git
-    only through tree_git: a tree it refuses is left as it is (its clean
-    check already ended the env). Returns the paths removed."""
+    only through tree_git. Returns the paths removed, or None when
+    the tree could not be cleared (git refused it, or a path was left)."""
     if not VERIFY_WT_NAME.fullmatch(Path(tree).name):
         return []
     g, why = tree_git(tree, sha)
     if why:
-        return []
+        return None
     st = g(["status", "--porcelain", "--ignored=matching", "--untracked-files=all",
             "--ignore-submodules=all", "-z"], text=True, errors="replace")
     if st.returncode != 0:
-        return []
+        return None
     packages: dict[str, bool] = {}
 
     def install(rel: str) -> bool:
@@ -2465,12 +2523,13 @@ def clear_tree_output(tree: Path, sha: str) -> list[str]:
                 if packages[pkg]:
                     return True
         return False
-    removed = []
+    removed: list[str] = []
+    left = []
     for e in st.stdout.split("\0"):
         rel = e[3:].rstrip("/")
-        if e[:2] in ("??", "!!") and rel and not install(rel) and _remove_in_tree(tree, rel):
-            removed.append(rel)
-    return removed
+        if e[:2] in ("??", "!!") and rel and not install(rel):
+            (removed if _remove_in_tree(tree, rel) else left).append(rel)
+    return None if left else removed
 
 
 def owner_answers(job: str) -> str:
@@ -2724,6 +2783,9 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
            imports: dict | None, deadline: float | None = None) -> dict:
     """One sandboxed test invocation, classified. `label` names its evidence
     files (never base or head). Returns a counted result."""
+    # GOO-910 review (1): the run folder is checked before the helper makes
+    # anything in it, so a run folder replaced by a link gets nothing.
+    verify_roots_ready(tree, envdir)
     out_dir = envdir / f"out-{os.urandom(4).hex()}"
     out_dir.mkdir(parents=True, exist_ok=True)
     report_f = out_dir / "report.json"
@@ -3140,6 +3202,9 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
     longer comes from there. The helper's reporter writes it to a pipe this
     process holds, with a nonce only the reporter was given, as the pytest
     plugin does (GOO-863); a report.json in out_dir is never read."""
+    # GOO-910 review (1): the run folder is checked before the helper makes
+    # anything in it, so a run folder replaced by a link gets nothing.
+    verify_roots_ready(tree, envdir)
     out_dir = envdir / f"out-{os.urandom(4).hex()}"
     out_dir.mkdir(parents=True, exist_ok=True)
     report_f = out_dir / "report.json"

@@ -199,6 +199,11 @@ VERIFY_MARKS = "marks"            # VERIFY_PRIV/marks/<nonce>.mark (JSON; never 
 VERIFY_REAP_PASSES = 10
 VERIFY_REAP_WALL = 20.0           # s: one reap in total
 VERIFY_REAP_QUIET = 0.3           # s: a pass ends after this long with no new match
+# GOO-910 review (2): what verify-run says when it removed nothing of what
+# the run left.
+VERIFY_OUTPUT_LEFT = ("a process of this run outlived the helper's reap (sandbox reap limit, or "
+                      "sandbox_check is not available), so nothing the run wrote was removed: read "
+                      "nothing more in the worktrees")
 # Targeted fix 1 (owner-approved, after review r3): /Library is no longer a
 # system root. On this Mac it holds owner data (589 owner-owned files, among
 # them an app's database with a user_tokens table, its logs, a game cache
@@ -1616,6 +1621,7 @@ def _verify_run(token: str) -> None:
             run_refuse(rec, install_refusal(why))
         rec = rec_read(job, key) or rec
     venv = Path(venvs[side]) if runner == "pytest" else None
+    reaps, tampered, left = len(_UNREAPED), None, False
     try:
         results, tampered, soft_check = run_side(job, key, rec, runner, side, tree, src, use_files,
                                                  use_targets, venv, envdir, ev, VERIFY_REPEAT, check,
@@ -1624,13 +1630,20 @@ def _verify_run(token: str) -> None:
         # GOO-910 (1): before the agent reads anything of this call, what
         # the run wrote outside the evidence (which is scrubbed) is gone:
         # the run folder's parts and the worktree's untracked files.
-        clear_run_folder(envdir)
-        clear_tree_output(tree, rec["base"] if side == "base" else rec["head"])
+        # Review (1), (2): not while a process of the run may still write
+        # (its reap stopped at the limit, or could not look), and not after
+        # a tampered run.
+        left = len(_UNREAPED) > reaps
+        if not left and not tampered:
+            clear_run_folder(envdir, rec["token"])
+            clear_tree_output(tree, rec["base"] if side == "base" else rec["head"])
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),
              "results": results, "secs": round(time.monotonic() - t0, 1), "at": now(),
              "soft": soft + ([soft_check] if soft_check else [])}
+    if left:
+        entry["output_left"] = True
     if tampered:
         entry.update(outcome="tampered", why=tampered)
         state = "tampered"
@@ -1694,6 +1707,8 @@ def _verify_run(token: str) -> None:
             "results": [{"exit": r.get("exit"), "secs": r.get("secs"), "invalid": r.get("invalid"),
                          "log": f"evidence/run-{n}/{r.get('log')}"} for r in results],
             "soft_flags": entry["soft"], **verify_limits(rec), **extra}
+    if left:
+        last["output_left"] = VERIFY_OUTPUT_LEFT
     if runner == "playwright":
         # Fix round 1 of step 4: the states this side's run took a picture
         # of. A red with none cannot PASS (flip rule 6), so it says so now.

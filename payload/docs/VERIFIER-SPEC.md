@@ -492,8 +492,16 @@ After each call it also removes every file git does not track from the
 worktree the run used (`clear_tree_output`): `frontend/.next/`,
 `frontend/test-results/`, `__pycache__/`, `.pytest_cache/`, a
 `node_modules/` folder the run made. It keeps the install's
-`node_modules/` folders, those beside a `package.json` of the commit. The
-agent needs only the worktrees' tracked files, and the agent file forbids
+`node_modules/` folders, those beside a `package.json` of the commit.
+Every delete goes through an fd, never a path (`_rm_at`), so a folder
+swapped for a link cannot send it outside the tree. The run folder is the
+env's own, opened from `VERIFY_PRIV` with no link followed
+(`clear_run_folder`); the helper checks it before it makes anything in it.
+Nothing is removed while a process of the run may still write: when the
+reap after an invocation stops at its limit, or `sandbox_check` is
+missing, `last-run.json` says so (`output_left`), and the agent reads
+nothing more in the worktrees. Nothing is removed after a tampered run
+either. The agent needs only the worktrees' tracked files, and the agent file forbids
 the rest, and any file that a run's output tells it to read. A run can
 still write inside the install's `node_modules/` folders that the profile
 leaves writable (outside the root's and `frontend/`'s); only the agent
@@ -1912,7 +1920,10 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    `finally` after the side's runs, `verify-run` removes the first three
    (`clear_run_folder`) and every file git does not track from the
    worktree it ran in, except the install's `node_modules/`
-   (`clear_tree_output`), before it writes `last-run.json`.
+   (`clear_tree_output`), before it writes `last-run.json`. It removes
+   only through fds (`_rm_at`), only in the env's own run folder, and
+   nothing while a process of the run may still write (`output_left` in
+   `last-run.json`) or after a tampered run (GOO-910 review).
 
 #### `verify-confirm <job> <key>` (background, at most 25 minutes)
 
