@@ -159,7 +159,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.swe-factory.up.pli
 ```
 
 Files the plugin added that the backup did not hold (for example
-`~/.claude/factory/ui/`) stay; they run only when called. Old copies that
+`~/.claude/factory/ui/`) stay; they run only when called. If
+`~/.claude/factory/bin/factory` is still the plugin's (GOO-911 on) after
+this, it refuses every command but its `--read-only` ones, `doctor` and
+help, because the `rm` above took its record (`.plugin-sync.json (missing)`):
+put the hand install's `bin/factory` back from `code.tgz`, or reinstall the
+plugin. Old copies that
 `--force` replaced are in `~/.claude/factory/.plugin-sync-bak/`.
 
 ## After the cutover

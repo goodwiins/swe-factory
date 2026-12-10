@@ -1770,10 +1770,33 @@ private record.
   `<venv>/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"`
   with `TIKTOKEN_CACHE_DIR` set, once, outside the sandbox. `F doctor`
   checks that the file exists.
-- vitest and playwright: `corepack pnpm@10.18.2 install --frozen-lockfile --prefer-offline`
+- vitest and playwright: `corepack pnpm@10.18.2 install --frozen-lockfile --prefer-offline --ignore-scripts --ignore-pnpmfile`
   in the base worktree. Always an install, never a link (M1, M2, M3): each
   side then loads its own `packages/*`, and a job worktree without
-  `node_modules` (17 of 22 today, M18) needs no special case.
+  `node_modules` (17 of 22 today, M18) needs no special case. The install
+  runs outside the sandbox with the real HOME, so no code of the tree runs
+  there (GOO-909): no lifecycle script (the tree's own, its workspace
+  packages', its dependencies' builds) and no pnpmfile. The pnpm that runs
+  is pnpm 10.18.2 from the corepack cache the sandboxed runners read:
+  `COREPACK_ENV_FILE=0` keeps corepack from reading a `.corepack.env` file
+  (corepack's env file, in the tree or a folder above it), whose
+  `COREPACK_HOME`, `COREPACK_NPM_REGISTRY` or `COREPACK_INTEGRITY_KEYS`
+  would choose another "pnpm". The install's environment is an allowlist
+  of the owner's (`PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_*`, `TERM`, the
+  proxy variables, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`) plus corepack's
+  two settings and Node's compile cache off, so a `${VAR}` in the tree's
+  `.npmrc` (a registry token for a host the tree chose) expands no other
+  variable of the owner's. A lockfile that records a pnpmfile checksum
+  fails the install; the refusal says the tree has a pnpmfile, which the
+  verifier does not load. Other refusals quote pnpm's `ERR_PNPM_` line.
+  NOUS needs none of the turned-off parts: its packages have no lifecycle
+  script, and pnpm 10.18.2 builds no dependency of its lockfile anyway (it
+  does not know the `allowBuilds` setting of NOUS's pnpm-workspace.yaml).
+  Still open (GOO-910): the tree's `.npmrc` can still make the install
+  write outside the tree (`modules-dir`, `store-dir`, `virtual-store-dir`)
+  or download a "node" it names (`use-node-version` with
+  `node-mirror:release`; the install does not run it), and `file:`
+  dependencies are installed as the tree names them.
 - playwright: Chromium must be in the Playwright cache. When it is not:
   `playwright chromium missing: the owner runs "pnpm --dir frontend exec playwright install chromium" once`.
 

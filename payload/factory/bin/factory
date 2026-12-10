@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -IS
 """SWE factory helper: the deterministic parts of the pipeline.
 
 The swe-factory skill owns the flow: ~/.claude/skills/swe-factory/SKILL.md
@@ -311,7 +311,8 @@ Commands:
                                   green, 1 otherwise; `next` says what to do
   pr-review <job>                 record the review loop's Claude Code review of
                                   the job's PR (gate for evidence; exit 1 on a
-                                  head the owner waived)
+                                  head the owner waived; a PASS counts only from
+                                  the factory-pr-reviewer agent's file, GOO-906)
   external <job> <file> [--source NAME]
                                   keep an outside review (independent agent,
                                   /code-review, Codex rescue) in the job folder's
@@ -359,7 +360,8 @@ Commands:
                                   state`; a write attempt is an internal
                                   error, exit 2
   doctor                          host name, Linear key present, Linear reachable;
-                                  the verify mode, its tools and leftovers
+                                  the verify mode, its tools and leftovers;
+                                  `helper_files`: the self-check below
   host                            this Mac's name as the helper uses it (homes,
                                   leases; `mini` on the Mac mini):
                                   ~/.config/nous-factory/host, else the
@@ -377,6 +379,20 @@ print this Mac's cache). Exit 5: a concurrent write, or GitHub unreachable
 (git ls-remote/fetch, gh pr list in pr-create); run again later. Exit 6: an
 internal error (a helper bug, traceback on stderr); stop and report it, never
 retry it or read it as a refusal.
+
+The helper runs on /usr/bin/python3 -IS (its first line): no PYTHONPATH, no
+user or system site-packages, so no sitecustomize or .pth file runs in it.
+Installed (run from ~/.claude/factory/bin), it first checks its own files,
+this file and its parts, against the sha256 factory-sync recorded for each in
+~/.claude/factory/.plugin-sync.json. On a mismatch, or with no record, every
+command but the --read-only ones, doctor and help exits 1 with one line that
+names the files and the fix (`factory-sync --force <path>...` from the
+owner's terminal) before any part runs: the commands that only read, such as
+constants, list, show, parallel and chat-pending, too, as they run the parts.
+--read-only commands, doctor and help still run and say so on stderr. While
+factory-sync holds its lock (~/.claude/factory/.plugin-sync.lock: it writes
+the files first and the record last), a mismatch waits for it a few seconds
+and is checked again; a sync still writing then is exit 5 (GOO-911, stage 1).
 """
 from __future__ import annotations
 
@@ -579,6 +595,11 @@ def next_is(action: str) -> None:
     _NEXT["action"] = next_name(action)
 
 
+def no_next() -> None:
+    """The outcome is a help text, not a result: no `NEXT:` line (GOO-840)."""
+    _NEXT["sent"] = True
+
+
 def with_next(obj: dict, action: str) -> dict:
     """A JSON answer with its `next` key, last."""
     _NEXT["sent"] = True
@@ -595,12 +616,21 @@ def next_line(cmd: str, code) -> None:
     print("NEXT: " + json.dumps({"next": action}), flush=True)
 
 
+def asks_help(a: list) -> bool:
+    """Whether a command line asks for help: no command, `help`, `-h` or
+    `--help` as the command, or `-h` / `--help` among its words before `--`
+    (GOO-840: `F claim <job> --help` claimed the job)."""
+    words = a[1:a.index("--")] if "--" in a else a[1:]
+    return not a or a[0] in ("-h", "--help", "help") or bool({"-h", "--help"} & set(words))
+
+
 def dispatch_next(a: list) -> None:
     """dispatch(a); a command in NEXT_PLAN then gets its `next` line, unless
-    its JSON answer carried `next`. Help prints none, and an uncaught
-    exception (exit 6, a helper bug) none."""
-    words = a[1:a.index("--")] if "--" in a else a[1:]
-    if not a or a[0] not in NEXT_PLAN or {"-h", "--help"} & set(words):
+    its JSON answer carried `next`. A printed help text gets none, and an
+    uncaught exception (exit 6, a helper bug) none. `init` reads its own
+    help words (GOO-840): `init x --slug --help` is a usage error and ends
+    with `NEXT: fix_input` like any other."""
+    if not a or a[0] not in NEXT_PLAN or (asks_help(a) and a[0] != "init"):
         dispatch(a)
         return
     _NEXT.update(action=None, sent=False)
@@ -1015,24 +1045,295 @@ HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel"
                 "sandbox", "repro", "publish", "chat")
 
 
+# ------------------------------------------------------ the self-check --
+# GOO-911, stage 1. Code that runs as the owner's user could change what
+# the helper runs. The first line pins the interpreter (/usr/bin/python3
+# -IS: no PYTHONPATH, no site-packages, so no sitecustomize or .pth file),
+# and this check covers the helper's own files: an installed helper (run
+# from <home>/.claude/factory/bin) compares this file and each part with the
+# sha256 factory-sync recorded when it wrote them ("files" in
+# .plugin-sync.json beside bin/: the record its SessionStart check reads to
+# report "N file(s) differ"). A part is hashed from the bytes load_parts
+# then runs, before any part runs, so a changed part cannot change the
+# answer. A missing or unreadable record, or a file it does not list, fails
+# the check (fail closed). A helper run from anywhere else (a source
+# checkout, the plugin's folder, a test's copy) has no record to compare:
+# not checked.
+# Stage 1 does not stop an edit of this file that also takes the check out,
+# nor a copy of the helper run from another folder (policy.md; stage 2 is
+# GOO-911's signer).
+SYNC_RECORD_NAME = ".plugin-sync.json"
+SYNC_RECORD_MAX = 8 << 20
+# factory-sync's lock beside the record: it holds an exclusive flock on it
+# while it writes the files, and saves the record last (scripts/factory-sync,
+# SyncLock and apply). A mismatch while it is held waits this long for it.
+SYNC_LOCK_NAME = ".plugin-sync.lock"
+SYNC_LOCK_WAIT = 3.0
+# Set (to "1") on the one re-exec of a run that waited for a sync and then
+# checked clean (load_parts); the re-exec'd run removes it at once.
+SELF_REEXEC_ENV = "FACTORY_SELF_CHECK_AGAIN"
+# The record's key for this file, whatever name it was started by (a link
+# such as ~/bin/F to it).
+SELF_DST = ".claude/factory/bin/factory"
+_SELF_CHECK: list = []   # the answer, once per process
+
+
+def install_root() -> Path | None:
+    """The factory folder of the install this helper runs from: the
+    <home>/.claude/factory above bin/ by the path it was started with or by
+    its real path, or this HOME's ~/.claude/factory. None for a source
+    checkout, the plugin's folder or a test's copy. A doubt counts as an
+    install (checked)."""
+    try:
+        for b in (Path(os.path.abspath(__file__)).parent, BIN):
+            if b.parts[-3:] == (".claude", "factory", "bin"):
+                return b.parent
+        return BIN.parent if BIN == (FACTORY / "bin").resolve() else None
+    except (OSError, RuntimeError, ValueError):
+        return FACTORY
+
+
+def sync_record(root: Path) -> tuple[dict | None, str]:
+    """({dst: sha256}, "") from factory-sync's record in the install's
+    factory folder, or (None, why): missing, not a regular file,
+    unreadable. A link is never followed."""
+    try:
+        fd = os.open(root / SYNC_RECORD_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "not a regular file"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SYNC_RECORD_MAX:
+            return None, "not a regular file"
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            files = json.loads(fh.read(SYNC_RECORD_MAX + 1)).get("files")
+    except (OSError, ValueError, AttributeError):
+        return None, "unreadable"
+    finally:
+        os.close(fd)
+    return (files, "") if isinstance(files, dict) else (None, "unreadable")
+
+
+def self_check(sources: list | None = None, core: bytes | None = None) -> list | None:
+    """The helper's own files that are not what factory-sync recorded, as
+    (path under the home, why); [] when all are; None when the helper is
+    not installed. `sources`: (path, bytes) of each part as load_parts runs
+    them; None reads them. `core`: this file's bytes as load_parts read
+    them; None reads them. Computed once per process."""
+    if _SELF_CHECK:
+        return _SELF_CHECK[0]
+    out, root = None, install_root()
+    if root is not None:
+        files, why = sync_record(root)
+        if files is None:
+            out = [(f".claude/factory/{SYNC_RECORD_NAME}", f"{why}: no record of what factory-sync installed")]
+        else:
+            if sources is None:
+                sources = [(BIN / "helper" / f"{n}.py", None) for n in HELPER_PARTS]
+            out = []
+            for dst, path, data in [(SELF_DST, Path(__file__), core),
+                                    *((f".claude/factory/bin/helper/{p.name}", p, d) for p, d in sources)]:
+                why = record_mismatch(files, dst, path, data)
+                if why:
+                    out.append((dst, why))
+    _SELF_CHECK.append(out)
+    return out
+
+
+def record_mismatch(files: dict, dst: str, path: Path, data: bytes | None = None) -> str:
+    """Why the file at `path` (its bytes `data`, else read now) is not what
+    the record `files` holds for `dst`: "not in the record", "changed",
+    "unreadable"; "" when it is."""
+    want = files.get(dst)
+    try:
+        got = hashlib.sha256(path.read_bytes() if data is None else data).hexdigest()
+    except OSError:
+        got = None
+    if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
+        return "not in the record"
+    return "" if got == want else "changed" if got else "unreadable"
+
+
+def checked_bytes(dst: str, path: Path) -> tuple[bytes | None, str]:
+    """(bytes, "") of a file the helper loads besides its parts (GOO-911:
+    lib/gate_integrity.py), once they are what factory-sync recorded for
+    `dst`; (None, why) when not. A helper that is not installed has no
+    record: its bytes, unchecked. The caller runs these bytes, so no .pyc
+    is ever read in their place."""
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        return None, f"unreadable ({type(e).__name__})"
+    root = install_root()
+    if root is None:
+        return data, ""
+    files, why = sync_record(root)
+    if files is None:
+        return None, f"~/.claude/factory/{SYNC_RECORD_NAME} {why}: no record of what factory-sync installed"
+    why = record_mismatch(files, dst, path, data)
+    return (None, why) if why else (data, "")
+
+
+def sync_lock(root: Path, wait: float = SYNC_LOCK_WAIT) -> tuple[bool, int | None]:
+    """factory-sync's lock (<factory>/.plugin-sync.lock) taken shared:
+    (False, the fd that holds it) once no sync holds it, within `wait`
+    seconds; (True, None) when a sync still holds it then; (False, None)
+    when there is no lock to take (no file, a link, not a regular file)."""
+    try:
+        fd = os.open(root / SYNC_LOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False, None
+    deadline = time.monotonic() + wait
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return False, fd
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    return True, None
+                time.sleep(0.1)
+    except OSError:
+        os.close(fd)
+        return False, None
+
+
+def self_check_line(problems: list) -> str:
+    """One line: what differs, and the owner's fix."""
+    paths = [d for d, _ in problems if not d.endswith(SYNC_RECORD_NAME)] or [".claude/factory/bin/factory"]
+    return (f"the helper's own files are not what factory-sync installed: "
+            f"{', '.join(f'~/{d} ({why})' for d, why in problems)}. Fix: from the owner's terminal, run "
+            f"`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force {' '.join(paths)}`")
+
+
+def changes_nothing(a: list) -> bool:
+    """Whether the command line `a` is one a failed self-check still runs:
+    --read-only <command>, doctor or help (as dispatch reads help)."""
+    if a[:1] == ["--repo"]:
+        a = a[2:]
+    return (not a or a[0] in ("--read-only", "doctor", "-h", "--help", "help")
+            or (a[0] != "init" and a[1:2] in (["-h"], ["--help"])))
+
+
+def part_error() -> None:
+    """In an except block of load_parts, run as a script: a helper bug."""
+    import traceback
+    print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
+          "read it as a refusal)", file=sys.stderr)
+    traceback.print_exc(file=sys.stderr)
+    sys.exit(6)
+
+
+def read_parts() -> list:
+    """(path, bytes) of each part. Run as a script, a part that cannot be
+    read is a helper bug (part_error); loaded, the error is raised."""
+    sources = []
+    for name in HELPER_PARTS:
+        path = BIN / "helper" / f"{name}.py"
+        try:
+            sources.append((path, path.read_bytes()))
+        except Exception:
+            if __name__ != "__main__":
+                raise
+            part_error()
+    return sources
+
+
+def read_core() -> bytes | None:
+    """This file's bytes on disk now; None when they cannot be read."""
+    try:
+        return Path(__file__).read_bytes()
+    except OSError:
+        return None
+
+
+def sync_busy(problems: list, why: str) -> None:
+    """Exit 5 (a concurrent write: run again later) while a sync writes the
+    helper's files, in one line that names what differs and the fix, should
+    the sync never finish."""
+    die(f"factory-sync is writing the helper's files ({why}): a concurrent write, run again "
+        f"later. If it stays so: {self_check_line(problems)}", 5)
+
+
+def reexec_self(problems: list) -> None:
+    """Run this file again in this process (execve: the same pid), on the
+    same interpreter with the same flags (-IS) and arguments, marked with
+    SELF_REEXEC_ENV so it happens once. Exit 5 when it cannot."""
+    try:
+        argv = [sys.executable, *subprocess._args_from_interpreter_flags(),
+                os.path.abspath(__file__), *sys.argv[1:]]
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, argv, {**os.environ, SELF_REEXEC_ENV: "1"})
+    except Exception as e:
+        sync_busy(problems or [(SELF_DST, "the running copy may be older")],
+                  f"it wrote them while this run waited, and the run could not start again: "
+                  f"{type(e).__name__}")
+
+
 def load_parts() -> None:
     """Run the parts. Run as a script, a part that cannot be read, compiled
     or run is a helper bug, as in run(): the INTERNAL ERROR line, the
     traceback and exit 6, never exit 1, which callers read as an answer (a
     call that starts while a sync writes the parts). Loaded by a test or
-    factory-bisect, the error is raised."""
-    for name in HELPER_PARTS:
-        path = BIN / "helper" / f"{name}.py"
+    factory-bisect, the error is raised. Run as a script, the self-check
+    decides first, on the bytes that then run: every command but --read-only
+    ones, doctor and help exits 1 before any part runs (GOO-911). A sync
+    writes the files first and its record last, under its lock: a mismatch
+    while the lock is held waits for it (SYNC_LOCK_WAIT), then checks the
+    files again under the lock taken shared; a sync still holding it then is
+    exit 5 (a concurrent write: run again later), never the exit 1. A run
+    that waited may run an old core: a sync writes bin/factory first, often
+    before this run reads it to check, so both reads can be the new core while
+    the old one runs. So a run that waited and then checks clean, or finds
+    bin/factory changed, runs itself again (reexec_self), once; a run that is
+    that re-exec and has to do so again exits 5."""
+    sources = read_parts()
+    if __name__ == "__main__":
+        again = os.environ.pop(SELF_REEXEC_ENV, None) is not None
+        core = read_core()
+        problems, held, restart = self_check(sources, core), False, False
+        if problems:
+            held, fd = sync_lock(install_root() or FACTORY)
+            if fd is not None:
+                try:
+                    _SELF_CHECK.clear()
+                    now = read_core()
+                    sources = read_parts()
+                    problems = self_check(sources, now)
+                    restart = not problems or (now is not None and now != core)
+                finally:
+                    os.close(fd)
+        if restart:
+            # The core that runs may not be the one on disk: never run the
+            # parts with it (they may need names only the new core has).
+            if not again:
+                reexec_self(problems)
+            sync_busy(problems or [(SELF_DST, "the running copy may be older")],
+                      "it wrote them again while this restarted run waited")
+        if problems:
+            line = self_check_line(problems)
+            if not changes_nothing(sys.argv[1:]):
+                if held:
+                    sync_busy(problems, f"it holds ~/.claude/factory/{SYNC_LOCK_NAME}")
+                die(f"refused: {line}. --read-only commands and doctor still run. A sync cut off "
+                    "part way (a SessionStart timeout, a kill) leaves the same mismatch, and the same "
+                    "`factory-sync --force` fixes it, even where it says \"not a conflict, nothing "
+                    "to force\".", 1)
+            print(f"factory: warning: {line}. Until then only --read-only commands, doctor and "
+                  "help run.", file=sys.stderr)
+    for path, data in sources:
         try:
-            exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), globals())
+            exec(compile(data, str(path), "exec", dont_inherit=True), globals())
         except Exception:
             if __name__ != "__main__":
                 raise
-            import traceback
-            print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
-                  "read it as a refusal)", file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
-            sys.exit(6)
+            part_error()
 
 
 load_parts()
@@ -1151,6 +1452,11 @@ def cmd_doctor() -> None:
         out["jobs_in_linear"] = len(jobs)
     except StoreError as e:
         out["linear"] = str(e)
+    # GOO-911: the self-check (load_parts); a mismatch is a failed doctor.
+    own = self_check()
+    out["helper_files"] = ("ok: as factory-sync installed them" if own == [] else
+                           f"not checked: the helper runs from {BIN}, not from ~/.claude/factory/bin"
+                           if own is None else f"CHANGED: {self_check_line(own)}")
     out["verify"] = verify_doctor()
     out["owner_chat"] = chat_shape_doctor()
     if out["owner_chat"].get("warning"):
@@ -1158,7 +1464,7 @@ def cmd_doctor() -> None:
     out["plugin"] = plugin_doctor()
     out["parallel"] = par_doctor(jobs)
     print(json.dumps(out, indent=2))
-    sys.exit(0 if out.get("linear") == "ok" else 1)
+    sys.exit(0 if out.get("linear") == "ok" and not own else 1)
 
 
 # Commands whose first argument is a job id: dispatch switches the repo
@@ -1179,7 +1485,9 @@ def repo_flag(a: list) -> list:
     if len(a) < 3:
         die("--repo needs a profile name and a command")
     name, a = a[1], a[2:]
-    if a[0] in JOB_COMMANDS and len(a) > 1:
+    # GOO-840: no Linear lookup for an option or a help request; dispatch
+    # refuses the one and prints the usage text for the other.
+    if a[0] in JOB_COMMANDS and len(a) > 1 and not a[1].startswith("-") and not asks_help(a):
         own = repo_of_job_known(a[1])
         if own != name:
             die(f"job {a[1]} belongs to repo {own!r}, not {name!r}", 2)
@@ -1214,8 +1522,7 @@ def main() -> None:
                 os.environ["GIT_OPTIONAL_LOCKS"] = locks
         return
     c = a[0] if a else ""
-    if c and c not in RO_COMMANDS and c not in ("-h", "--help", "help") \
-            and a[1:2] not in (["-h"], ["--help"]):
+    if c and c not in RO_COMMANDS and not asks_help(a):
         off = plugin_disabled()
         if off:
             die(f"the swe-factory plugin is disabled in {off}, so its hooks (the PR and Linear "
@@ -1227,12 +1534,15 @@ def main() -> None:
 
 def dispatch(a: list) -> None:
     # Help runs nothing: `<command> --help` must not reach a command that
-    # would read `--help` as a job id, a request or a default run.
-    if not a or a[0] in ("-h", "--help", "help") or (a[0] != "init" and a[1:2] in (["-h"], ["--help"])):
+    # would read `--help` as a job id, a request or a default run. init
+    # reads its own words (cmd_init prints its usage).
+    if asks_help(a) and a[:1] != ["init"]:
         print(__doc__); sys.exit(0)
     c, rest = a[0], a[1:]
     if (c in JOB_COMMANDS and rest) or (c == "pr-comment" and rest
                                         and not rest[0].lstrip("#").isdigit()):
+        if rest[0].startswith("-"):
+            bad_usage(a)   # GOO-840: an option is never a job id (a job id starts with a letter or digit)
         use_repo(repo_of_job(rest[0], pending=True))
     if c == "init": cmd_init(rest)
     elif c == "session" and not rest: print(json.dumps({"session": session_id()}))
@@ -1302,10 +1612,14 @@ def dispatch(a: list) -> None:
     elif c == "verify-confirm" and len(rest) == 2: cmd_verify_confirm(*rest)
     elif c == "verify-collect" and rest: cmd_verify_collect(rest[0], rest[1:])
     else:
-        # GOO-869: one usage line, not the whole 20 KB text (`--help` prints that).
-        line = usage_line(c)
-        die(f"bad usage: {' '.join(a)}\n" + (f"usage: factory {line}\n" if line else "")
-            + "`factory --help` lists every command")
+        bad_usage(a)
+
+
+def bad_usage(a: list) -> None:
+    # GOO-869: one usage line, not the whole 20 KB text (`--help` prints that).
+    line = usage_line(a[0])
+    die(f"bad usage: {' '.join(a)}\n" + (f"usage: factory {line}\n" if line else "")
+        + "`factory --help` lists every command")
 
 
 def usage_line(c: str) -> str | None:
