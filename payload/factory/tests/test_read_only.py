@@ -410,6 +410,8 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         assert got.pop("parallel")["mode"] == "off"
         # GOO-866: and the plugin block (the fake home enables it nowhere).
         assert got.pop("plugin")["claude"] == "not listed"
+        # GOO-911: and the self-check of the helper's own files.
+        assert got.pop("helper_files").startswith(("ok: ", "not checked: "))
         new["stdout"] = json.dumps(got, indent=2) + "\n"
     # A command that takes the lease now also notes the session on the job
     # (`sessions`, which the UI links to); everything else is unchanged.

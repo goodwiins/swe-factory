@@ -755,6 +755,8 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
         assert (blk["waiting"], blk["migration_holders"], blk["warnings"]) == ([], [], [])
         # GOO-866: and `plugin`, just before it.
         assert list(out)[-1] == "plugin" and set(out.pop("plugin")) >= {"claude", "codex"}
+        # GOO-911: and the self-check's `helper_files`, before `verify`.
+        assert out.pop("helper_files").startswith(("ok: ", "not checked: "))
         b["out"] = json.dumps(out, indent=2) + "\n"
     # Goal 3 row i (Step 3 fix round, item 8): the owner's overlap_ok. The
     # old helper stores any value as written (`123` as a number, an empty

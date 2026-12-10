@@ -25,7 +25,7 @@ from typing import IO, Any
 
 from . import config
 from .cache import CommandCache
-from .readers import checks, failures, live, loads, profiles
+from .readers import budget, checks, failures, live, loads, profiles
 
 # The arguments after the helper's path. Every one starts with --read-only:
 # the helper then refuses any write, so a command that would change state
@@ -240,8 +240,10 @@ def run_checks(gh: str, slug: str, timeout: float) -> dict[str, Any]:
         out["error"] = "output larger than 1 MB"
         return out
     if out["exit"] != 0:
+        # gh's first stderr line says why; it reaches the page, so it names
+        # no file path (as the helper's stderr).
         first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
-        out["error"] = first[:200]
+        out["error"] = budget.scrub(first, None)[:200]
         return out
     try:
         out["data"] = checks.summarize(loads(text))
@@ -280,7 +282,7 @@ def _gh_json(argv: tuple[str, ...], timeout: float) -> tuple[Any, str | None, bo
         return None, "output larger than 1 MB", False
     if out["exit"] != 0:
         first = (out["stderr"].strip().splitlines() or ["gh failed"])[0]
-        return None, failures.clean(first, 200), False
+        return None, failures.clean(budget.scrub(first, None), 200), False
     try:
         return loads(text), None, False
     except ValueError as e:

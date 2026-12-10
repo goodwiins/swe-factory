@@ -65,6 +65,10 @@ SESSIONS_TIMEOUT = 300
 # Owner answers from chat (post_answers): the helper's timeouts, in seconds.
 PENDING_TIMEOUT = 60
 ANSWERS_TIMEOUT = 300
+# GOO-911: the helper's own refusal prefix. Its files are not what
+# factory-sync installed, so it ran nothing: an exit 1 with this on stderr
+# is no answer ("none pending", "nothing new"), and each read logs it.
+REFUSED = "factory: refused: "
 
 DRY = "--dry-run" in sys.argv
 
@@ -132,7 +136,7 @@ def _parallel_read() -> tuple[str, int, str | None]:
     """(mode, slots, why) from `factory parallel`: ("on", n, None),
     ("shadow", 0, None) or ("off", 0, None); a failed read is
     ("off", 0, <why>). It never reads the mode file itself."""
-    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "parallel"]
+    args = [str(Path(__file__).resolve().parent / "factory"), "parallel"]
     try:
         res = subprocess.run(args, capture_output=True, text=True, timeout=PARALLEL_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -140,6 +144,9 @@ def _parallel_read() -> tuple[str, int, str | None]:
     except (OSError, subprocess.SubprocessError) as e:
         return ("off", 0, str(e) or type(e).__name__)
     if res.returncode != 0:
+        refused = _refused(res.stderr or "")
+        if refused:
+            log(f"parallel: {refused}")
         return ("off", 0, f"exit {res.returncode}")
     try:
         got = json.loads(res.stdout)
@@ -246,8 +253,12 @@ def main() -> None:
 
 def gc() -> None:
     """Sync finished PRs and free the disk they held (venvs, worktrees)."""
-    args = [sys.executable, str(Path(__file__).resolve().parent / "factory"), "gc"]
-    res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
+    args = [str(Path(__file__).resolve().parent / "factory"), "gc"]
+    try:
+        res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
+    except OSError as e:  # GOO-911: runs the file itself, so it needs its exec bit
+        log(f"gc: cannot run {args[0]}: {type(e).__name__}: {e.strerror or e}")
+        return
     # GOO-884: gc's last line `NEXT: {...}` is for the skills, never logged.
     out = "\n".join(ln for ln in (res.stdout or "").splitlines() if not ln.startswith("NEXT: "))
     lines = (out or res.stderr or "").strip().splitlines()
@@ -277,8 +288,11 @@ def close_job_sessions() -> None:
 
 
 def _helper(*args: str, timeout: float):
-    """Run the helper beside this file; (exit, stdout, stderr), or (None, "", why)."""
-    argv = [sys.executable, str(Path(__file__).resolve().parent / "factory"), *args]
+    """Run the helper beside this file; (exit, stdout, stderr), or (None, "", why).
+    GOO-911: its file is run itself, so its first line picks the interpreter
+    (/usr/bin/python3 -IS), never this script's python3; so do
+    _parallel_read and gc."""
+    argv = [str(Path(__file__).resolve().parent / "factory"), *args]
     try:
         res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -293,15 +307,25 @@ def _last(text: str) -> str:
     return lines[-1][-300:] if lines else ""
 
 
+def _refused(err: str) -> str | None:
+    """The helper's refusal line on its stderr `err` (REFUSED), or None."""
+    return next((ln.strip() for ln in err.splitlines() if ln.startswith(REFUSED)), None)
+
+
 def post_answers() -> None:
     """Post the owner's answers from chat that wait (the owner's decision of
-    2026-11-30). `factory chat-pending` lists the jobs (exit 1: none), then
+    2026-11-30). `factory chat-pending` lists the jobs (exit 1: none; the
+    helper's refusal, REFUSED, is logged and keeps up-answers.json), then
     `factory answers <job>` checks and posts each one's records, run again
     once on exit 5. Logs what it posted and any failure; a rejected record is
     logged once, and again only when a job's rejected records or their
     reasons change (the last ones are kept beside the state file)."""
     seen_file = STATE.with_name("up-answers.json")
     rc, out, err = _helper("chat-pending", timeout=PENDING_TIMEOUT)
+    refused = _refused(err) if rc == 1 else None
+    if refused:  # GOO-911: no answer, so the kept rejections stay
+        log(f"answers: chat-pending {refused}")
+        return
     if rc == 1:
         if not DRY and seen_file.exists():  # nothing waits: forget old rejections
             try:
@@ -335,9 +359,10 @@ def post_answers() -> None:
             tries.append(rc)
             if rc != 5:
                 break
-        if rc not in (0, 1):
-            log(f"answers: {job}: {'exit ' + str(rc) if rc is not None else 'failed'}: "
-                f"{_last(err) or _last(out)}")
+        refused = _refused(err) if rc == 1 else None
+        if refused or rc not in (0, 1):
+            log(f"answers: {job}: " + (refused or f"{'exit ' + str(rc) if rc is not None else 'failed'}: "
+                                       f"{_last(err) or _last(out)}"))
             if job in seen:  # a failed run says nothing about the rejections
                 now[job] = seen[job]
             continue
