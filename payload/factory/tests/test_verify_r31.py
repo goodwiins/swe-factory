@@ -456,10 +456,17 @@ def test_a_fence_that_never_closes_ends_at_the_next_heading():
     assert _flags(text) == ["diff-finding"]
     assert F.fenced_lines(["```", "## A", "x"], F.DRAFT_HEADING) == [True, False, False]
     assert F.fenced_lines(["```", "## A", "x"]) == [True, True, True]
-    # A `## ` line stays in a fence only when the next line that starts like
-    # a fence closes it; a later block's closing line never closes it.
+    # A `## ` line stays in a closed fence: the first later line that could
+    # close the fence does. A line that cannot close it (the other
+    # character, or fewer markers) does not count, as in CommonMark.
     assert F.fenced_lines(["~~~", "## A", "~~~~", "x"], F.DRAFT_HEADING) == [True] * 3 + [False]
-    assert F.fenced_lines(["~~~", "## A", "```", "~~~~", "x"], F.DRAFT_HEADING) == [True, False] + [True] * 3
+    assert F.fenced_lines(["~~~", "## A", "```", "~~~~", "x"], F.DRAFT_HEADING) == [True] * 4 + [False]
+    assert F.fenced_lines(["````", "## A", "```", "x", "```", "````", "x"], F.DRAFT_HEADING) == [True] * 6 + [False]
+    # A later code block's opening line (an info string) shows the fence
+    # was left open: its closing line never closes the fence.
+    assert F.fenced_lines(["~~~", "## A", "~~~~ sh", "x", "~~~~", "x"], F.DRAFT_HEADING) == (
+        [True, False, True, True, True, False])
+    assert F.fenced_lines(["````", "## A", "```", "x"], F.DRAFT_HEADING) == [True, False, True, True]
 
 
 def test_review_file_keeps_its_sections_with_a_fenced_heading_in_the_draft(vt, capsys):
@@ -510,6 +517,56 @@ def test_a_later_code_block_hides_no_section_and_no_flag(name):
     assert F.draft_diff_findings({"text": text}) == [R_LINE[len("DIFF-FINDING: "):]]
     notes = _notes(text)
     assert f"\n- {R_LINE}\n" in notes and "Flag `diff-finding`" in notes
+
+
+# GOO-824 review, round 3: a fence that quotes markdown holds a code block
+# that cannot close it (fewer backticks, or backticks in a tilde fence).
+# That block is no reason to end the fence at a `## ` line inside it: its
+# lines then flipped the fence state, and the finding after the fence read
+# as fenced in every reading.
+INNER_BLOCK = {
+    "longer fence": f"## Findings\nNone.\n````markdown\n## Example\n```python\ncode\n```\n````\n{R_LINE}\n",
+    "tilde fence": f"## Findings\nNone.\n~~~markdown\n## Example\n```\ncode\n```\n~~~\n{R_LINE}\n",
+    "before the first section": f"CLAIM: PASS\n````\n## Notes\n```\nx\n```\n````\n{R_LINE}\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(INNER_BLOCK))
+def test_a_code_block_inside_a_longer_fence_hides_no_finding(name):
+    text = INNER_BLOCK[name]
+    assert _flags(text) == ["diff-finding"]
+    assert F.draft_diff_findings({"text": text}) == [R_LINE[len("DIFF-FINDING: "):]]
+    assert [t for t, _ in F.draft_sections(text)[1]] == (["Findings"] if text.startswith("## ") else [])
+    lines = text.split("\n")
+    fenced = F.fenced_lines(lines, F.DRAFT_HEADING)
+    assert fenced == F.fenced_lines(lines)      # CommonMark's reading
+    assert fenced[lines.index(R_LINE)] is False and fenced.count(True) == 6
+
+
+def test_a_fenced_example_section_with_a_code_block_is_no_section():
+    """The fenced `## Findings` was read as the draft's Findings: the
+    Reproduction was cut short and the example copied as the Findings."""
+    text = f"## Reproduction\n````markdown\n## Findings\n```\nx\n```\n````\n## Notes\n{R_LINE}"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Reproduction", "Notes"]
+    assert F.draft_named({"text": text}, "Findings") is None
+    assert F.draft_named({"text": text}, "Reproduction") == "````markdown\n## Findings\n```\nx\n```\n````"
+    assert F.draft_named({"text": text}, "Notes") == R_LINE
+    notes = _notes(text)
+    assert "From the draft's Findings" not in notes and f"\n- {R_LINE}\n" in notes
+    assert _flags(text) == ["diff-finding"]
+
+
+def test_the_flag_read_keeps_the_first_whole_draft_reading():
+    """The section reading ends a fence left open at a `## ` line; the
+    block after it then reads as fenced. The first GOO-824 reading
+    (CommonMark's, when some later line closes the fence) flags the line,
+    and so the flag read keeps it as its own reading."""
+    text = f"## Findings\n```\nlog\n```sh\n## Notes\n```\n{R_LINE}\n"
+    lines = text.split("\n")
+    assert F.fenced_lines(lines, F.DRAFT_HEADING)[6] is True
+    assert F.fenced_lines(lines, F.DRAFT_HEADING, first=False)[6] is False
+    assert R_LINE not in [line for _, line in F._section_reading(text)]
+    assert _flags(text) == ["diff-finding"]
 
 
 def test_a_wrapping_fence_is_read_as_the_draft():

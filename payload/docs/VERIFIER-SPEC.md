@@ -838,24 +838,55 @@ value the same way. Neither is cut before the cleaning, so no cut splits a
 secret (GOO-910).
 
 Since 1.4.1 every `## ` line of the draft opens a section, as the helper's
-`section()` reads it. Since GOO-824 a `## ` line in a plain code block
-does not. The helper reads the fences once for the whole draft
+`section()` reads it. Since GOO-824 a `## ` line inside a closed code
+fence does not. The helper reads the fences once for the whole draft
 (`draft_parts`, `fenced_lines`: CommonMark's rules for a fence at the top
-level). A `## ` line inside a fence stays inside it only when the next
-line that starts like a fence (three or more backticks or tildes after at
-most three spaces, any info string) is that fence's closing line.
-Otherwise the fence ends at the `## ` line, as a fence that never closes
-does, and the line opens a section: a later code block's closing line never
-closes a fence left open before it. A draft wrapped whole in one fence (its
-first non-blank line opens the fence, and that fence first closes on its
-last non-blank line), as the agent file shows the template, is read inside
-the fence. So the sections are the ones 1.4.1 showed, except a `## ` line
-in a plain code block. A `DIFF-FINDING:` line flags when it is outside a fence
-in either of two readings: the whole draft's, or 1.4.1's, in which every
-`## ` line opens a section and each section reads its own fences, its lines
-split also at `\x0c` or U+2028 (`splitlines()`). The first flags a line
-after a fenced `## ` line and the fence's closing line; the second keeps
-every flag 1.4.1 gave. Every section titled exactly `Findings` (or `Notes`,
+level). Fences inside list items or block quotes are not tracked: a fence
+opened on a `- ` line, with an indented closing line, is read wrongly, and
+a `DIFF-FINDING:` line after it may give no flag. This is a known gap, and
+1.4.1 has it too.
+
+The section reading. Each fence is one of two kinds, decided once, at its
+opening line. A fence is *closed* when the first later line that could
+close it is a closing line. A line could close it when it starts like a
+fence of the same character with at least as many markers (after at most
+three spaces, any info string); it is a closing line when it has no info
+string. A closed fence is read as CommonMark reads it: every line up to
+its closing line is inside it, a `## ` line too, which opens no section.
+A line of the other character, or with fewer markers, cannot close the
+fence and does not count: it is a code block inside the fence (a
+four-backtick or tilde fence that quotes markdown). Any other fence was
+left open: no later line can close it, or the first that could has an info
+string and so opens a later code block. Such a fence ends at its closing
+line or at the next `## ` line, whichever comes first, and that `## ` line
+opens a section: a later code block's closing line never hides the
+sections before it. A draft wrapped whole in one fence (its first
+non-blank line opens the fence, and that fence first closes on its last
+non-blank line), as the agent file shows the template, is read inside the
+fence: the lines between the two fence lines are read as a draft of their
+own. So the sections are the ones 1.4.1 showed, except a `## ` line inside
+a closed fence. The read is one pass over the lines from the end and one
+from the start (`_fences_closed`): its time grows with the draft's size.
+
+The flag read. A `DIFF-FINDING:` line flags when it is outside a fence in
+any of three readings (`draft_diff_findings`). Each reading leaves out the
+sections it reads as `## Reproduction`. The three are kept side by side
+because none covers another: once two readings end one fence at different
+lines, the fence lines after it open in one and close in the other.
+1. The section reading above. It flags a line after a fenced `## ` line
+   and the fence's closing line.
+2. The first GOO-824 reading (`fenced_lines` with `first=False`):
+   CommonMark's, except that a fence no later line closes ends at the next
+   `## ` line. It flags a line after a fence that closes past a later code
+   block's opening line.
+3. 1.4.1's (`_section_reading`): every `## ` line opens a section and each
+   section reads its own fences, its lines split also at `\x0c` or U+2028
+   (`splitlines()`). It keeps every flag 1.4.1 gave.
+A missed flag hides a finding and a spare one costs a look, so a line that
+any reading shows is flagged. The notes copy the sections of the section
+reading only.
+
+Every section titled exactly `Findings` (or `Notes`,
 or `Reproduction`) is read, joined in draft order (an empty or `None.` one
 adds nothing). Any other `## ` section (a title such as `## Findings
 (diff)`, a lower-case `## findings`, an untitled `## `) is copied into the

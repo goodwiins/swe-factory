@@ -2389,43 +2389,42 @@ def _fence_closes(line: str, fence: tuple[str, int]) -> bool:
     return bool(m) and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]
 
 
-def fenced_lines(lines: list[str], heading: re.Pattern | None = None) -> list[bool]:
-    """GOO-824: for each line, whether it is in a code fence, the fence's
-    own opening and closing lines included (FENCE_OPEN, FENCE_CLOSE).
-
-    With `heading` (a draft's `## ` line), a fence hides no `## ` line
-    that spec 1.4.1 (every `## ` line a section) showed, except one in a
-    plain code block:
-    - a line `heading` matches inside a fence stays inside it only when the
-      next line that starts like a fence (FENCE_OPEN, any character, any
-      info string) is that fence's closing line: a plain code block that
-      holds the `## ` line. Otherwise the fence ends at that line, which is
-      then outside it, as for a fence that never closes. A later code
-      block's closing line never closes a fence left open before it.
-    - a draft wrapped whole in one fence (its first non-blank line opens
-      the fence, and that fence first closes on its last non-blank line),
-      as the agent file shows the template, is read inside the fence: the
-      two fence lines are fenced, the lines between them read as a draft."""
-    n = len(lines)
-    nxt = [n] * (n + 1)        # nxt[i]: the first line at i or after it that starts like a fence
-    wrap: tuple[int, int] | None = None
-    if heading is not None:
-        for i in range(n - 1, -1, -1):
-            nxt[i] = i if FENCE_OPEN.match(lines[i]) else nxt[i + 1]
-        filled = [i for i, x in enumerate(lines) if x.strip()]
-        first = _fence_opening(lines[filled[0]]) if filled else None
+def _fences_closed(lines: list[str], first: bool) -> list[bool]:
+    """For each line, whether a fence it opens is closed. With `first`: the
+    first later line that starts like a fence of its character with at
+    least as many markers (FENCE_OPEN, any info string) is a closing line
+    (FENCE_CLOSE). Without: some later line closes it. One pass from the
+    end, each line pushed and popped at most once."""
+    out = [False] * len(lines)
+    later: dict[str, list[tuple[int, bool]]] = {"`": [], "~": []}   # (markers, closing line), nearest last
+    longest = {"`": 0, "~": 0}                                      # the longest closing line so far
+    for i in range(len(lines) - 1, -1, -1):
+        m = FENCE_OPEN.match(lines[i])
+        if not m:
+            continue
+        c, k = m.group(1)[0], len(m.group(1))
+        closing = bool(FENCE_CLOSE.match(lines[i]))
         if first:
-            end = next((j for j in range(filled[0] + 1, n) if _fence_closes(lines[j], first)), None)
-            if end == filled[-1]:
-                wrap = (filled[0], end)
+            stack = later[c]
+            while stack and stack[-1][0] < k:   # too short for this line, so for any line before it
+                stack.pop()
+            out[i] = bool(stack) and stack[-1][1]
+            stack.append((k, closing))
+        else:
+            out[i] = longest[c] >= k
+            if closing:
+                longest[c] = max(longest[c], k)
+    return out
+
+
+def _fence_read(lines: list[str], heading: re.Pattern | None, first: bool) -> list[bool]:
+    """fenced_lines without the wrapper rule."""
+    closed = _fences_closed(lines, first) if heading is not None else None
     out: list[bool] = []
     fence: tuple[str, int] | None = None
+    held = True                 # the open fence keeps its `## ` lines inside it
     for i, line in enumerate(lines):
-        if wrap and i in wrap:
-            out.append(True)
-            continue
-        if fence and heading is not None and heading.match(line) and not (
-                nxt[i + 1] < n and _fence_closes(lines[nxt[i + 1]], fence)):
+        if fence and not held and heading.match(line):
             fence = None
         if fence:
             out.append(True)
@@ -2433,26 +2432,66 @@ def fenced_lines(lines: list[str], heading: re.Pattern | None = None) -> list[bo
                 fence = None
             continue
         fence = _fence_opening(line)
+        held = closed is None or closed[i]
         out.append(fence is not None)
     return out
 
 
-def draft_parts(text: str) -> list[tuple[str | None, list[tuple[str, bool, int]]]]:
+def fenced_lines(lines: list[str], heading: re.Pattern | None = None, first: bool = True) -> list[bool]:
+    """GOO-824: for each line, whether it is in a code fence, the fence's
+    own opening and closing lines included (FENCE_OPEN, FENCE_CLOSE).
+    Without `heading`: CommonMark's reading.
+
+    With `heading` (a draft's `## ` line), each fence is one of two kinds,
+    decided once, at its opening line (_fences_closed):
+    - a closed fence is read as CommonMark reads it: every line up to its
+      closing line is inside it, a line `heading` matches too;
+    - any other fence ends at its closing line or at the next line
+      `heading` matches, whichever comes first; that line is outside it.
+    `first` says which fences are closed:
+    - True, the section reading: the first later line that starts like a
+      fence of the same character with at least as many markers is a
+      closing line. A line of the other character, or with fewer markers
+      (a code block inside a longer or a tilde fence), cannot close the
+      fence and does not count. A line with an info string does: it opens a
+      later code block, so the fence was left open, and that block's
+      closing line must not close it.
+    - False, the first GOO-824 reading, kept for the flag read: some later
+      line closes it.
+    The section reading also reads a draft wrapped whole in one fence (its
+    first non-blank line opens the fence, and that fence first closes on
+    its last non-blank line), as the agent file shows the template, inside
+    the fence: the two fence lines are fenced, the lines between them are
+    read as a draft of their own."""
+    if heading is not None and first:
+        filled = [i for i, x in enumerate(lines) if x.strip()]
+        fence = _fence_opening(lines[filled[0]]) if filled else None
+        if fence:
+            a = filled[0]
+            end = next((j for j in range(a + 1, len(lines)) if _fence_closes(lines[j], fence)), None)
+            if end == filled[-1]:
+                return ([False] * a + [True] + _fence_read(lines[a + 1:end], heading, first)
+                        + [True] + [False] * (len(lines) - end - 1))
+    return _fence_read(lines, heading, first)
+
+
+def draft_parts(text: str, first: bool = True) -> list[tuple[str | None, list[tuple[str, bool, int]]]]:
     """The draft in one pass (GOO-824): split at each `## ` line outside a
     code fence, each line with whether it is fenced and where it starts in
     the text. The first part, titled None, holds the lines before the first
     section. Before GOO-824 every `## ` line split, a fenced one too, and
     each section read its fences on its own: a DIFF-FINDING line after a
     fenced `## ` line and the fence's closing line read as fenced, gave no
-    flag and still reached the notes. fenced_lines keeps every section that
-    reading showed, except a `## ` line in a plain code block."""
+    flag and still reached the notes. `first` picks the reading
+    (fenced_lines): the section reading, which the sections come from, or
+    the first GOO-824 one, which only the flag read still uses."""
     # Split at \n only, as section() and markdown do: splitlines() would also
     # break at \x0c or U+2028 and let such a character hide a `## ` line
     # from the flag read (1.4.1 review minor).
     lines = text.split("\n")
     parts: list[tuple[str | None, list[tuple[str, bool, int]]]] = [(None, [])]
     pos = 0
-    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
+    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING, first)):
         m = None if fenced else DRAFT_HEADING.match(line)
         if m:
             parts.append((m.group(1).strip(), []))
@@ -2511,29 +2550,36 @@ def draft_diff_findings(draft: dict) -> list[str]:
     form, nor a line inside a code fence (an example), nor the template
     line copied with its two `<...>` placeholders.
 
-    GOO-824: a line flags when it is outside a fence in either of two
-    readings: the whole draft's (draft_parts: the fences read once, a
-    `## ` line in a plain code block opens no section) or spec 1.4.1's
-    (_section_reading: every `## ` line opens a section, each section reads
-    its own fences). The first catches a finding after a fenced `## `
-    line; the second keeps every flag 1.4.1 gave. Listed in draft order."""
+    GOO-824: a line flags when it is outside a fence in any of three
+    readings, so no reading has to cover another:
+    - the section reading (draft_parts), which the sections come from: a
+      `## ` line inside a closed fence opens no section, so a finding after
+      a fenced `## ` line and the fence's closing line flags;
+    - the first GOO-824 reading (draft_parts, first=False): CommonMark's,
+      but a fence that no later line closes ends at the next `## ` line;
+    - spec 1.4.1's (_section_reading): every `## ` line opens a section,
+      each section reads its own fences.
+    Each reading leaves out its own `## Reproduction`. Listed in draft
+    order, a line once."""
     text = draft.get("text") or ""
     found: dict[int, str] = {}
     whole: list[tuple[int, str]] = []
-    for title, lines in draft_parts(text):
-        if title == "Reproduction":
-            continue
-        for line, fenced, pos in lines:
-            if fenced:
+    for first in (True, False):
+        for title, lines in draft_parts(text, first):
+            if title == "Reproduction":
                 continue
-            # The whole draft's fences are read at \n only, as markdown reads
-            # them: "```\x0cDIFF-FINDING: ..." is no closing line there and
-            # leaves the fence open. A \x0c or U+2028 still starts a line in
-            # the lines read here, and _section_reading reads fences at them
-            # as 1.4.1 did, so such a line flags as before.
-            for part in line.splitlines(True):
-                whole.append((pos, part.splitlines()[0]))
-                pos += len(part)
+            for line, fenced, pos in lines:
+                if fenced:
+                    continue
+                # The whole draft's fences are read at \n only, as markdown
+                # reads them: "```\x0cDIFF-FINDING: ..." is no closing line
+                # there and leaves the fence open. A \x0c or U+2028 still
+                # starts a line in the lines read here, and _section_reading
+                # reads fences at them as 1.4.1 did, so such a line flags as
+                # before.
+                for part in line.splitlines(True):
+                    whole.append((pos, part.splitlines()[0]))
+                    pos += len(part)
     for pos, line in whole + list(_section_reading(text)):
         m = VERIFY_DIFF_LINE.match(line)
         if not m or pos in found:
@@ -2549,7 +2595,7 @@ def draft_diff_findings(draft: dict) -> list[str]:
 
 
 def _section_reading(text: str):
-    """Spec 1.4.1's flag read, which GOO-824's whole-draft read adds to:
+    """Spec 1.4.1's flag read, which GOO-824's whole-draft reads add to:
     the draft split at every `## ` line (a fenced one too), each section
     but `## Reproduction` stripped and its fences read on their own
     (FENCE_LINE), its lines split by splitlines(). Yields (where the line
