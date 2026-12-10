@@ -971,21 +971,69 @@ OLD_CHAT_INJECT = re.compile(
     r"\bdo\s+script\b|\.keystroke\s*\(|\.keyCode\s*\(|\.doScript\s*\()")
 
 
-def assert_linear_time(cost):
-    """cost(size) times one guard call on a text of about `size` characters.
-    4x the text must cost well under the 16x a quadratic scan would, and
-    64 KB must take under half the guard's DEADLINE. Fixed wall-clock bounds
-    (1 s, 2 s) failed on CircleCI's slower Linux box, which runs these calls
-    about 7x slower than a Mac; the bound is the guard's own budget, not a
-    guess at the machine's speed, and the ratio is what catches a quadratic
-    scan."""
-    small, large = cost(16384), cost(65536)
-    if not (large < G.DEADLINE / 2 and large < 8 * max(small, 0.02)):
-        # One re-measure, keeping each size's faster time: a busy runner can
-        # stall a single call, but a quadratic scan is slow every time.
-        small, large = min(small, cost(16384)), min(large, cost(65536))
-    assert large < G.DEADLINE / 2, large
-    assert large < 8 * max(small, 0.02), (small, large)
+def cpu_seconds(work) -> float:
+    """CPU seconds this thread spends in work(). Not wall-clock time: a busy
+    runner takes the CPU away for whole seconds in the middle of a call, and
+    that wait is no part of what the guard costs."""
+    start = time.thread_time()
+    work()
+    return time.thread_time() - start
+
+
+def speed_unit() -> None:
+    """A fixed amount of plain Python work (calls, string cuts, sums): what
+    assert_linear_time measures this machine's speed with."""
+    total = 0
+    for i in range(150000):
+        total += len(("a/b%d" % (i & 7)).rsplit("/", 1)[-1])
+    assert total == 300000
+
+
+# A quadratic scan costs 16x for 4x the text and a linear one 4x; under 8x
+# passes.
+LINEAR_RATIO = 8
+# The dearest 64 KB call of these tests (`tmux; ` repeated: 10,922 commands)
+# costs about 23 to 24 speed units under Python 3.12 and 3.15 and 32 under
+# 3.9, on an arm64 Mac, and up to 30 under 3.12 inside a full pytest run; the
+# others cost 8 to 27. The limit leaves that about 3.1x to 4x. The limit is
+# one for all shapes, so a cheap shape can grow more than that before it fails.
+SPEED_UNITS_64K = 100
+LINEAR_ROUNDS = 5
+
+
+def assert_linear_time(call):
+    """call(size) runs one guard call on a text of about `size` characters.
+    Two bounds, neither a number of seconds:
+
+    - 64 KB costs under LINEAR_RATIO times what 16 KB costs;
+    - 64 KB costs under SPEED_UNITS_64K times speed_unit() on this machine,
+      so a guard that stays linear but grows several times dearer fails too.
+
+    Bounds in seconds failed on CircleCI: 1 s and 2 s, then half the guard's
+    DEADLINE (3.5 s) when a 64 KB call that takes 0.5 s on a Mac took 3.65 s
+    there. A slow runner slows the speed unit as much as it slows the guard.
+    Each cost is the least of up to LINEAR_ROUNDS measurements of CPU time:
+    what a loaded machine adds, it adds to some of them, and a quadratic
+    scan is slow in all of them."""
+    unit = small = large = float("inf")
+    for _ in range(LINEAR_ROUNDS):
+        unit = min(unit, cpu_seconds(speed_unit))
+        small = min(small, cpu_seconds(lambda: call(16384)))
+        large = min(large, cpu_seconds(lambda: call(65536)))
+        small = min(small, cpu_seconds(lambda: call(16384)))
+        if large < LINEAR_RATIO * small and large < SPEED_UNITS_64K * unit:
+            break
+    assert large < LINEAR_RATIO * small, (small, large)
+    assert large < SPEED_UNITS_64K * unit, (unit, large)
+
+
+def test_base_name_is_the_path_name():
+    """base_name() remembers Path(word).name and changes none."""
+    words = ["", ".", "..", "/", "//", "a", "a/", "a//", "/a", "./a", "a/.", "a/..", "a/b",
+             "/usr/bin/env", "~/x", "$HOME/bin/factory", "a b/c d", "x\ny/z", "a\\b",
+             "-C", "--git-dir=/r/.git", "C:\\x\\y", "\u00e9/\u00e9", "a/b/", "//a//b//"]
+    for w in words * 2:  # the second time from the cache
+        assert G.base_name(w) == Path(w).name, w
 
 
 @pytest.mark.parametrize("unit", ["{n} x ", "{n} agent pane x ", "{n} -X ", "{n} agent\n",
@@ -996,13 +1044,10 @@ def test_verdict_time_is_linear_on_padded_calls(g, name, unit):
     takes time linear in its length."""
     piece = unit.format(n=name)
 
-    def cost(size: int) -> float:
-        cmd = "echo " + piece * (size // len(piece))
-        start = time.monotonic()
-        assert G.verdict(cmd, "/repo") is None
-        return time.monotonic() - start
+    def call(size: int) -> None:
+        assert G.verdict("echo " + piece * (size // len(piece)), "/repo") is None
 
-    assert_linear_time(cost)
+    assert_linear_time(call)
 
 
 @pytest.mark.parametrize("name,inject", [
@@ -1491,14 +1536,11 @@ def test_substitution_levels_are_read_in_passes(g):
     assert not blocked(f"echo {ok}")
     assert blocked("echo $(echo $(gh pr comment 2352 -b x) y) $(date)")
     assert blocked("echo $(date) `gh pr comment 2352 -b x`")
-    def cost(size: int) -> float:
+    def call(size: int) -> None:
         unit = "$(date) `y` "
-        many = "echo " + unit * (size // len(unit))
-        start = time.monotonic()
-        assert not blocked(many)
-        return time.monotonic() - start
+        assert not blocked("echo " + unit * (size // len(unit)))
 
-    assert_linear_time(cost)
+    assert_linear_time(call)
 
 
 # ------------------ GOO-872 findings 2, 5, 13: what the guard reads as words --
@@ -2314,13 +2356,10 @@ def test_runner_folders_allowed(g, cmd, cwd):
 @pytest.mark.parametrize("piece", ["env -C x ", "sudo -D x env -C y ", "tmux -c ",
                                    "find x -execdir ", "uv run --directory "])
 def test_runner_folders_time_is_linear(g, piece):
-    def cost(size: int) -> float:
-        cmd = "echo " + piece * (size // len(piece))
-        start = time.monotonic()
-        G.verdict(cmd, "/repo")
-        return time.monotonic() - start
+    def call(size: int) -> None:
+        G.verdict("echo " + piece * (size // len(piece)), "/repo")
 
-    assert_linear_time(cost)
+    assert_linear_time(call)
 
 
 @pytest.mark.parametrize("cmd", [

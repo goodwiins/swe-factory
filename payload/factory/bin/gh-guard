@@ -149,6 +149,7 @@ from __future__ import annotations
 
 import codecs
 import fnmatch
+import functools
 import glob as _glob
 import io
 import json
@@ -753,6 +754,15 @@ def pr_head(n: str, repo: str | None, cwd: str | None) -> str | None:
     LOOKUP_BUDGET[0] -= time.monotonic() - start
     _HEADS[key] = out
     return out
+
+
+@functools.lru_cache(maxsize=4096)
+def base_name(word: str) -> str:
+    """Path(word).name, remembered. A call of many short commands asks for
+    the same few words' names about 24 times per command (command_word
+    alone is run 8 times on each); building a Path each time was a third of
+    the guard's time on such a call."""
+    return Path(word).name
 
 
 def split(seg: str) -> list[str]:
@@ -1702,7 +1712,7 @@ def command_word(argv: list[str]) -> int:
     `exec -a n`, `xargs -n1`, ...). len(argv) when there is none."""
     i = 0
     while i < len(argv):
-        a, n = argv[i], Path(argv[i]).name
+        a, n = argv[i], base_name(argv[i])
         if ASSIGN.match(a):
             i += 1
             continue
@@ -1970,7 +1980,7 @@ def old_helper(word: str, cur: str | None) -> bool:
         return True
     if not os.path.isabs(w):
         if cur is None:
-            return bool(OLD_HELPER_NAME.match(Path(w).name))
+            return bool(OLD_HELPER_NAME.match(base_name(w)))
         w = os.path.join(cur, w)
     w = os.path.normpath(w)
     if OLD_HELPER.search(w):
@@ -1997,8 +2007,8 @@ def program_word(argv: list[str]) -> int:
     """Index of the program a segment runs: command_word() past runners,
     then past project launchers (`uv run --with x`), repeatedly."""
     i = command_word(argv)
-    while i + 1 < len(argv) and (Path(argv[i]).name, argv[i + 1]) in LAUNCHERS:
-        flags = LAUNCHERS[(Path(argv[i]).name, argv[i + 1])]
+    while i + 1 < len(argv) and (base_name(argv[i]), argv[i + 1]) in LAUNCHERS:
+        flags = LAUNCHERS[(base_name(argv[i]), argv[i + 1])]
         i += 2
         while i < len(argv) and argv[i].startswith("-"):
             if argv[i] == "--":
@@ -2020,7 +2030,7 @@ def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
     process, which no hook sees."""
     c = program_word(argv)
     words = argv[c:c + 1]
-    n = Path(argv[c]).name if c < len(argv) else ""
+    n = base_name(argv[c]) if c < len(argv) else ""
     if n in SHELLS or INTERPRETERS.match(n):
         taken = 0
         for j in range(c + 1, len(argv)):
@@ -2057,7 +2067,7 @@ def owner_env_verdict(argv: list[str]) -> Reason | None:
     for k, a in enumerate(argv):
         if OWNER_ASSIGN.match(a):
             return deny(f"a command that sets {a.split('=')[0].rstrip('+')}", OWNER_HINT)
-        name = Path(a).name
+        name = base_name(a)
         if name == "env":
             j = k + 1
             while j < len(argv) and (argv[j].startswith("-") or "=" in argv[j]):
@@ -2384,7 +2394,7 @@ def git_dir_writes(command: str) -> bool:
             if GIT_PATH.search(words[k]):
                 return True
             k += 1
-        name = Path(words[k]).name if k < len(words) else ""
+        name = base_name(words[k]) if k < len(words) else ""
         args = words[k + 1:]
         if name not in GIT_READERS and any(GIT_PATH.search(w) for w in args):
             return True
@@ -2411,13 +2421,13 @@ def straight_line(command: str) -> bool:
             rest = rest[1:]
         if not rest:
             return not piped
-        names = {Path(w).name for w in rest}
+        names = {base_name(w) for w in rest}
         return not (rest[0] in RESERVED_FIRST or names & OUT_OF_ORDER or set(rest) & EXEC_WORDS
                     or ("rebase" in rest and any(re.match(r"-[a-zA-Z]*x|--ex", w) for w in rest))
                     or ("bisect" in rest and "run" in rest)
                     or (names & {"fd", "fdfind"} and any(re.match(r"-[a-zA-Z]*[xX]", w)
                                                          for w in rest))
-                    or (piped and Path(rest[0]).name not in PIPE_FILTERS))
+                    or (piped and base_name(rest[0]) not in PIPE_FILTERS))
     cmds = shell_commands(command)
     if cmds is None:
         return False
@@ -4595,12 +4605,12 @@ def chat_expand(tok: str, env: dict) -> str:
 def runs_chat_hook(argv: list[str], c: int) -> bool:
     if c >= len(argv):
         return False
-    word = _fold(Path(argv[c]).name)
+    word = _fold(base_name(argv[c]))
     if word == CHAT_HOOK:
         return True
     if word in SHELLS or INTERPRETERS.match(word) or word in ("source", ".", "exec"):
         args = argv[c + 1:]
-        hook_at = next((k for k, a in enumerate(args) if _fold(Path(a).name) == CHAT_HOOK), None)
+        hook_at = next((k for k, a in enumerate(args) if _fold(base_name(a)) == CHAT_HOOK), None)
         if hook_at is None:
             return False
         before = args[:hook_at]
@@ -4636,15 +4646,15 @@ def launches_claude(argv: list[str], c: int) -> bool:
         return False
     w = argv[c]
     # " ".join: an unquoted `command -v claude` splits into three words.
-    if _fold(Path(w).name) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(argv[c:]).strip()):
+    if _fold(base_name(w)) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(argv[c:]).strip()):
         return True
-    words = [_fold(Path(a).name) for a in argv[:c + 1]]
+    words = [_fold(base_name(a)) for a in argv[:c + 1]]
     if not any(x in CHAT_CLAUDE_WRAPPERS for x in words):
         return False
     rest = argv[c + 1:]
     # GOO-872: the join only where the anchored pattern can start (`$(`, a
     # backtick): one join per word made the call quadratic in its words.
-    return any(_fold(Path(a).name) == "claude" or (
+    return any(_fold(base_name(a)) == "claude" or (
         a.lstrip().startswith(("$(", "`"))
         and CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip()))
         or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
@@ -4760,7 +4770,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
             continue
         if runs_chat_hook(argv, c):
             return deny("running the factory-owner-chat hook by hand", OWNER_CHAT_HINT)
-        word = _fold(Path(argv[c]).name) if c < len(argv) else ""
+        word = _fold(base_name(argv[c])) if c < len(argv) else ""
         if launches_claude(argv, c) and (CHAT_OWNER_PROMPT.search(command)
                                          or CHAT_OWNER_PROMPT.search(raw)):
             # A new session whose prompt is an owner answer would write a real
@@ -5073,7 +5083,7 @@ def later_commands(argv: list[str]) -> list[str]:
     runs where it is called, so the call's order is not certain either."""
     c = command_word(argv)
     words = list(argv[:c])
-    if c < len(argv) and Path(argv[c]).name in CHAT_DECLARE:
+    if c < len(argv) and base_name(argv[c]) in CHAT_DECLARE:
         words += argv[c + 1:]
     out = [a.split("=", 1)[1] for a in words if RUN_VARS.match(a)]
     for a in argv:
@@ -5187,7 +5197,7 @@ def writer_words(words: list[str]) -> list[str]:
     files it writes (an option's value, like install's `-m 755`, is a word
     too, so it hides nothing)."""
     c = command_word(words)
-    name = Path(words[c]).name if c < len(words) else ""
+    name = base_name(words[c]) if c < len(words) else ""
     opts = words[c + 1:]
     args = [a for a in opts if not a.startswith("-")]
     args += [o.split("=", 1)[1] for o in opts if o.startswith("--target-directory=")]
@@ -5383,7 +5393,7 @@ def run_files(argv: list[str]) -> list[str]:
     c = program_word(argv)
     if c >= len(argv):
         return []
-    word, name = argv[c], Path(argv[c]).name
+    word, name = argv[c], base_name(argv[c])
     if name in SHELLS:
         kind, j = shell_operand(argv, c)
     elif INTERPRETERS.match(name):
@@ -5499,7 +5509,7 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
     brace group is expanded and read again. feed: the segment's (stdin,
     stdin_word, pipe_in)."""
     c = command_word(argv)
-    if c >= len(argv) or Path(argv[c]).name in CHAT_DECLARE:
+    if c >= len(argv) or base_name(argv[c]) in CHAT_DECLARE:
         for a in argv[:c] if c >= len(argv) else argv[c + 1:]:
             m = ASSIGN.match(a)
             if m:
@@ -5508,7 +5518,7 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
                     val = (env.get(name) or [""])[-1] + val
                 env.setdefault(name, []).append(val)
         return None
-    word, w0 = argv[c], Path(argv[c]).name
+    word, w0 = argv[c], base_name(argv[c])
     if w0 in VAR_SETTERS:
         rest = argv[c + 1:]
         if w0 == "for" and len(rest) > 2 and rest[1] == "in":
@@ -5682,7 +5692,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if elsewhere(cur):  # GOO-903: heredoc substitutions run in the shell's folder
             texts += [(k, r, b, cur) for k, r, b, _ in bodies if k == "subst"]
         if getattr(argv, "stdin", None) == "<<" and bodies:
-            where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
+            where = segment_dir(argv, [base_name(a) for a in argv], cur, env)
             name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
             if elsewhere(where):
                 texts += [(k, r, b, where) for k, r, b, d in bodies if k not in (
@@ -5768,7 +5778,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 if why:
                     return why
             continue
-        names = [Path(a).name for a in argv]
+        names = [base_name(a) for a in argv]
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
