@@ -275,6 +275,16 @@ def test_a_reopen_that_drops_the_owners_waiver_is_refused_naming_resolve(esc, jo
     assert d["phase"] == "escalated" and d["pr_review"] == f"waived:{H}" and d["round"] == 3
 
 
+def test_a_rework_answer_still_drops_a_waiver_that_answers_no_changes(esc, jobs, monkeypatch):
+    """A screenshots waiver answers no CHANGES: the owner's rework answer
+    reopens the job to build as before, and the waiver lapses with the head."""
+    F.STORE.docs["j"].update(screenshots=f"waived:{H}", pr_review_changes=None)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    assert call(F.dispatch, ["reopen", "j", "--note", str(answers_note(jobs))]) == 0
+    d = F.STORE.docs["j"]
+    assert d["phase"] == "build" and d["round"] == 4 and not d.get("screenshots")
+
+
 def test_an_approve_before_the_waiver_is_refused_naming_resolve(esc, jobs, monkeypatch, capsys):
     """A reopen --to approve while a CHANGES on the head stands that nothing
     waives would come back (the review loop reopens it, or F push refuses):

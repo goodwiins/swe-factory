@@ -1048,9 +1048,12 @@ def resolve_order_problem(d: dict, to: str) -> str | None:
     `F reopen --to approve`, and only then the label off. `F resolve` runs
     them so. Two wrong orders show in the job, and its reopen refuses them,
     naming `F resolve`:
-    - a waiver stands on the head, and the reopen goes anywhere but approve
-      (the label came off first, and the loop's own reopen, with no `--to`,
-      sends the job to the next build round, which drops the waiver);
+    - a waiver over the head's CHANGES stands (pr_review over the Claude
+      Code review's, or a lens waiver of the round), and the reopen goes
+      anywhere but approve (the label came off first, and the loop's own
+      reopen, with no `--to`, sends the job to the next build round, which
+      drops the waiver). A screenshots or verify_ok waiver answers no
+      CHANGES, so it does not count here;
     - the reopen goes to approve, and a CHANGES on the head that nothing
       waives would send it back (a Claude Code review's: the review loop
       reopens it to build at the cap; a lens's: F push refuses), so it
@@ -1058,7 +1061,8 @@ def resolve_order_problem(d: dict, to: str) -> str | None:
     job, h = d["id"], d.get("pushed_head")
     rnd = str(d.get("round") or 0)
     if to != "approve":
-        held = [k for k in WAIVABLE if h and d.get(k) == f"waived:{h}"] + sorted(lens_waivers(d))
+        held = (["pr_review"] if h and d.get("pr_review") == f"waived:{h}"
+                and d.get("pr_review_changes") == h else []) + sorted(lens_waivers(d))
         if not held:
             return None
         clear = " ".join(f"{x}=null" if x in WAIVABLE else f"waive:{x}=null" for x in held)
@@ -1146,7 +1150,8 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
     if d.get("phase") != "escalated":
         k = rec.get("reopen_k")
         reopens = d.get("reopens") or []
-        if (isinstance(k, int) and 0 < k <= len(reopens) and reopens[k - 1].get("from") == "escalated"
+        # Only while that reopen is the job's latest: a later one moved it on.
+        if (isinstance(k, int) and 1 <= k == len(reopens) and reopens[k - 1].get("from") == "escalated"
                 and reopens[k - 1].get("to") == "approve" and d.get("linear")):
             # A resolve that got through its reopen: only the label may be left.
             is_owner(d, f"remove {ESCALATED_LABEL} from {d['linear']} (the rest of an earlier F resolve)")
