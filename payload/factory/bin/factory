@@ -1518,7 +1518,10 @@ def repo_flag(a: list) -> list:
         if own != name:
             die(f"job {a[1]} belongs to repo {own!r}, not {name!r}", 2)
     if a[0] == "init":
-        a = a + ["--repo", name]
+        # cmd_init reads its own `--repo`; after a `--` that would be request
+        # text (GOO-912), so it goes before the first `--`.
+        i = a.index("--") if "--" in a else len(a)
+        a = a[:i] + ["--repo", name] + a[i:]
     else:
         use_repo(name)
     return a
