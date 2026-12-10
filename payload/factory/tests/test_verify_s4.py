@@ -5714,12 +5714,17 @@ def test_clear_tree_output_keeps_the_install_and_follows_no_link(tmp_path, monke
     """GOO-910 (1): clear_tree_output removes every untracked or ignored
     file and folder of a verify worktree, a node_modules/ folder with no
     package.json beside it included, and keeps the frozen install's
-    node_modules/ folders (beside a package.json of the commit) with all
-    they hold. A link is removed, never followed. A worktree that is not a
-    verify worktree is left alone."""
+    node_modules/ folders with all they hold. A link is removed, never
+    followed. A worktree that is not a verify worktree is left alone.
+
+    Review (5): only the node_modules/ folders the install recorded
+    (install_dirs) stay: a stray one beside another tracked package.json,
+    and a link named node_modules where the install made a folder, go."""
     repo, base, _ = toy_repo(tmp_path / "toy")
     for rel, text in ((".gitignore", "__pycache__/\nnode_modules/\n.next/\n"), ("package.json", "{}\n"),
-                      ("frontend/package.json", "{}\n")):
+                      ("frontend/package.json", "{}\n"), ("tools/package.json", "{}\n"),
+                      ("packages/x/package.json", "{}\n")):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text)
     sh("git", "add", "-A", cwd=repo)
     sh("git", "commit", "-qm", "packages", cwd=repo)
@@ -5733,26 +5738,36 @@ def test_clear_tree_output_keeps_the_install_and_follows_no_link(tmp_path, monke
         wt = tmp_path / "wts" / name
         clone_add(wt, sha)
         kept = ("node_modules/a/i.js", "frontend/node_modules/b/i.js", "node_modules/.vite-temp/c.mjs")
+        # What the install made, recorded before any run (record_install).
+        for rel in kept:
+            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wt / rel).write_text("installed\n")
+        (wt / "packages" / "x" / "node_modules").mkdir(parents=True)
+        wts[name] = F.install_dirs(wt)
+        shutil.rmtree(wt / "packages" / "x" / "node_modules")
         gone = ("frontend/.next/cache/a", "frontend/test-results/r.txt", "backend/node_modules/y.txt",
                 "frontend/src/node_modules/z.txt", "backend/__pycache__/x.pyc", ".hypothesis/e/1",
-                "uploads/f", "data/arxiv/x.pdf")
+                "uploads/f", "data/arxiv/x.pdf", "tools/node_modules/note.txt")
         for rel in kept + gone:
             (wt / rel).parent.mkdir(parents=True, exist_ok=True)
             (wt / rel).write_text(RUN_CANARY)
         (wt / "frontend" / ".next" / "out").symlink_to(victim)
         (wt / "leak").symlink_to(victim)
-        wts[name] = (wt, kept, gone)
-    wt, kept, gone = wts["verify-0123456789-abcd"]
-    removed = F.clear_tree_output(wt, sha)
-    assert sorted(removed) == sorted(["frontend/.next", "frontend/test-results/r.txt", "backend/node_modules",
-                                      "frontend/src/node_modules", "backend/__pycache__",
-                                      ".hypothesis/e/1", "uploads/f", "data/arxiv/x.pdf", "leak"]), removed
+        (wt / "packages" / "x" / "node_modules").symlink_to(victim)
+        wts[name] = (wt, kept, gone, wts[name])
+    wt, kept, gone, keep = wts["verify-0123456789-abcd"]
+    assert keep == ["frontend/node_modules", "node_modules", "packages/x/node_modules"]
+    removed = F.clear_tree_output(wt, sha, keep)
+    assert sorted(removed) == sorted(["frontend/.next", "frontend/test-results", "backend/node_modules",
+                                      "frontend/src", "backend/__pycache__", ".hypothesis", "uploads",
+                                      "data", "leak", "tools/node_modules",
+                                      "packages/x/node_modules"]), removed
     assert all((wt / rel).is_file() for rel in kept)
-    assert not any(os.path.lexists(wt / rel) for rel in gone + ("leak",))
+    assert not any(os.path.lexists(wt / rel) for rel in gone + ("leak", "packages/x/node_modules"))
     assert (victim / "keep.txt").read_text() == "the owner's file\n" and len(list(victim.iterdir())) == 1
     assert (wt / "backend" / "calc.py").is_file() and F.tree_problems(wt, sha) == []
-    other, kept, gone = wts["job-tree"]
-    assert F.clear_tree_output(other, sha) == []
+    other, kept, gone, keep = wts["job-tree"]
+    assert F.clear_tree_output(other, sha, keep) == []
     assert all((other / rel).is_file() for rel in kept + gone)
 
 
@@ -5993,3 +6008,26 @@ def test_a_run_that_changes_its_worktree_leaves_no_worktree(vt, capsys, how):
     assert not Path(env["base_worktree"]).exists()
     assert holding(folder, RUN_CANARY) == []
     assert rec_of()["state"] == "tampered"
+
+
+def test_clear_tree_output_finds_what_git_does_not_list(tmp_path, monkeypatch):
+    """GOO-910 review (4): output git never lists goes too. Files in a
+    nested `.git/` folder of a tracked folder, and files in a submodule's
+    folder (not initialized, so empty after the checkout), are removed; the
+    submodule's folder stays, and the tree is clean."""
+    repo, base, _ = toy_repo(tmp_path / "toy")
+    sh("git", "update-index", "--add", "--cacheinfo", f"160000,{base},vendor/sub", cwd=repo)
+    sh("git", "commit", "-qm", "submodule", cwd=repo)
+    sha = sh("git", "rev-parse", "HEAD", cwd=repo)
+    monkeypatch.setattr(F, "REPO", repo)
+    wt = tmp_path / "wts" / "verify-0123456789-abcd"
+    clone_add(wt, sha)
+    assert (wt / "vendor" / "sub").is_dir() and not list((wt / "vendor" / "sub").iterdir())
+    for rel in ("backend/.git/note.txt", "vendor/sub/note.txt", "vendor/sub/.git/x/note.txt"):
+        (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wt / rel).write_text(RUN_CANARY)
+    assert F.tree_problems(wt, sha) == []   # the clean check does not see them either
+    removed = F.clear_tree_output(wt, sha)
+    assert sorted(removed) == ["backend/.git", "vendor/sub/.git", "vendor/sub/note.txt"], removed
+    assert holding(wt, RUN_CANARY) == [] and (wt / "vendor" / "sub").is_dir()
+    assert (wt / ".git").is_file() and F.tree_problems(wt, sha) == []

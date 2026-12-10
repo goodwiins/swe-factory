@@ -488,11 +488,15 @@ GOO-908). The run's own folders are not in its folder: since GOO-910 the
 run's `HOME`, `TMPDIR`, upload folder and out folders are in the env's
 private run folder, `verify-private/envs/<token>/` (section 6.3,
 Environment), and `verify-run` removes the first three after each call.
-After each call it also removes every file git does not track from the
-worktree the run used (`clear_tree_output`): `frontend/.next/`,
+After each call it also removes every file and folder git does not track
+from the worktree the run used (`clear_tree_output`): `frontend/.next/`,
 `frontend/test-results/`, `__pycache__/`, `.pytest_cache/`, a
-`node_modules/` folder the run made. It keeps the install's
-`node_modules/` folders, those beside a `package.json` of the commit.
+`node_modules/` folder the run made. It walks the tree and compares it
+with `git ls-files`, so it also finds what git never lists: the files of a
+nested `.git/` folder and the contents of a submodule's folder (the clean
+check, `git status`, misses both). It keeps only the `node_modules/`
+folders the frozen install made, recorded right after it
+(`install_dirs`), and each only while it is a real folder.
 Every delete goes through an fd, never a path (`_rm_at`), so a folder
 swapped for a link cannot send it outside the tree. The run folder is the
 env's own, opened from `VERIFY_PRIV` with no link followed
@@ -1923,7 +1927,8 @@ groups. It enforces `VERIFY_CALL_MAX` by its own clock and returns before
    in the env's private run folder, not in the agent's folder. In a
    `finally` after the side's runs, `verify-run` removes the first three
    (`clear_run_folder`) and every file git does not track from the
-   worktree it ran in, except the install's `node_modules/`
+   worktree it ran in, found by a walk compared with `git ls-files`,
+   except the `node_modules/` folders the install recorded
    (`clear_tree_output`), before it writes `last-run.json`. It removes
    only through fds (`_rm_at`), only in the env's own run folder, and
    nothing while a process of the run may still write (`output_left` in

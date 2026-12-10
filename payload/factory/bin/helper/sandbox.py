@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 
@@ -2251,7 +2252,7 @@ def prepare(job: str, key: str, rec: dict, runner: str, base_tree: Path | None,
             why = node_install(job, key, base_tree, deadline)
             if why:
                 return out, why
-            rec_update(job, key, lambda r: r.setdefault("installs", []).append(str(base_tree)))
+            record_install(job, key, base_tree)
     return out, None
 
 
@@ -2476,60 +2477,115 @@ def clear_run_folder(envdir: Path, token: str) -> bool:
     return ok
 
 
-def _remove_in_tree(tree: Path, rel: str) -> bool:
-    """Remove tree/rel, a file, a link or a whole folder: its folders are
-    opened with O_NOFOLLOW (_dir_chain) and it goes only through fds
-    (_rm_at), so nothing outside the tree is touched, also when a folder on
-    the way is swapped for a link meanwhile (GOO-910 review (2))."""
-    parts = rel.split("/")
-    try:
-        fd = _dir_chain(Path(tree), parts[:-1])
-    except OSError:
-        return False
-    try:
-        return _rm_at(fd, parts[-1])
-    finally:
-        os.close(fd)
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
 
 
-def clear_tree_output(tree: Path, sha: str) -> list[str] | None:
+def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> list[str] | None:
     """GOO-910 (1): every file and folder git does not track in a verify
     worktree (frontend/.next/, frontend/test-results/, __pycache__/,
     .pytest_cache/, a node_modules/ folder the run made, ...), removed
     after each verify-run call. The code under test wrote them and nothing
-    scrubs them; the agent reads only the worktree's tracked files. A
-    node_modules/ folder beside a package.json of `sha` is the frozen
-    install's and stays, with all it holds. Only a verify worktree, and git
-    only through tree_git. Returns the paths removed, or None when
-    the tree could not be cleared (git refused it, or a path was left)."""
+    scrubs them; the agent reads only the worktree's tracked files.
+
+    GOO-910 review (2), (4), (5): the tree is walked through fds (no link
+    followed) and compared with `git ls-files`, so output git never lists
+    goes too: the files of a nested `.git/` folder, anything in a
+    submodule's folder. Every delete goes through an fd (_rm_at). `keep`
+    are the frozen install's node_modules/ folders (install_dirs); each
+    stays, with all it holds, while it is a real folder. Only a verify
+    worktree (another is left alone, []), and git only through tree_git.
+    Returns the paths removed, or None when the tree could not be cleared
+    (git refused it, or a path was left): the caller then removes it."""
     if not VERIFY_WT_NAME.fullmatch(Path(tree).name):
         return []
     g, why = tree_git(tree, sha)
     if why:
         return None
-    st = g(["status", "--porcelain", "--ignored=matching", "--untracked-files=all",
-            "--ignore-submodules=all", "-z"], text=True, errors="replace")
-    if st.returncode != 0:
+    ls = g(["ls-files", "--stage", "-z"], text=True, errors="surrogateescape")
+    if ls.returncode != 0:
         return None
-    packages: dict[str, bool] = {}
-
-    def install(rel: str) -> bool:
-        parts = rel.split("/")
-        for i, part in enumerate(parts):
-            if part == "node_modules":
-                pkg = "/".join(parts[:i] + ["package.json"])
-                if pkg not in packages:
-                    packages[pkg] = g(["cat-file", "-e", f"{sha}:{pkg}"]).returncode == 0
-                if packages[pkg]:
-                    return True
-        return False
+    files, links, dirs = set(), set(), set()
+    for e in ls.stdout.split("\0"):
+        meta, tab, path = e.partition("\t")
+        if not tab:
+            continue
+        path = _nfc(path)
+        (links if meta.startswith("160000 ") else files).add(path)
+        parts = path.split("/")
+        dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    kept = {_nfc(k) for k in keep}
     removed: list[str] = []
     left = []
-    for e in st.stdout.split("\0"):
-        rel = e[3:].rstrip("/")
-        if e[:2] in ("??", "!!") and rel and not install(rel):
-            (removed if _remove_in_tree(tree, rel) else left).append(rel)
+
+    def walk(fd: int, rel: str) -> None:
+        for name in sorted(os.listdir(fd)):
+            r = f"{rel}/{name}" if rel else name
+            n = _nfc(r)
+            if (not rel and name == ".git") or n in files:
+                continue
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and n in kept:
+                continue
+            if stat.S_ISDIR(st.st_mode) and (n in dirs or n in links):
+                # A tracked folder: its untracked entries go. A submodule's
+                # folder (a gitlink): everything in it goes, the folder stays.
+                sub = os.open(name, _DIR_FLAGS, dir_fd=fd)
+                try:
+                    if os.path.samestat(st, os.fstat(sub)):
+                        walk(sub, r)
+                    else:
+                        left.append(r)
+                finally:
+                    os.close(sub)
+                continue
+            (removed if _rm_at(fd, name) else left).append(r)
+    try:
+        top = _dir_chain(Path(tree), [])
+        try:
+            walk(top, "")
+        finally:
+            os.close(top)
+    except (OSError, RecursionError):
+        return None
     return None if left else removed
+
+
+def install_dirs(tree: Path) -> list[str]:
+    """GOO-910 review (5): the node_modules/ folders a frozen install made
+    in `tree`, recorded right after it (no sandboxed code has run there
+    yet): each real folder `node_modules` beside a package.json git tracks.
+    clear_tree_output keeps these and removes any other."""
+    g, why = tree_git(tree)
+    if why:
+        return []
+    ls = g(["ls-files", "-z", "--", "package.json", "*/package.json"], text=True,
+           errors="surrogateescape")
+    out = []
+    for p in ls.stdout.split("\0") if ls.returncode == 0 else []:
+        if p == "package.json" or p.endswith("/package.json"):
+            rel = p[:-len("package.json")] + "node_modules"
+            try:
+                fd = _dir_chain(Path(tree), rel.split("/"))
+            except OSError:
+                continue
+            os.close(fd)
+            out.append(rel)
+    return sorted(out)
+
+
+def install_keep(rec: dict, tree: Path) -> list[str]:
+    """The node_modules/ folders clear_tree_output keeps in `tree`: those
+    its install recorded; for an install recorded before GOO-910's review,
+    the root's and frontend/'s, the two the profile keeps the run from
+    writing."""
+    got = (rec.get("install_dirs") or {}).get(str(tree))
+    if got is None and str(tree) in (rec.get("installs") or []):
+        return ["node_modules", "frontend/node_modules"]
+    return list(got or [])
 
 
 def owner_answers(job: str) -> str:
@@ -2989,8 +3045,20 @@ def ensure_install(job: str, key: str, tree: Path, deadline: float | None,
         tree = fresh
     why = node_install(job, key, tree, deadline)
     if not why:
-        rec_update(job, key, lambda r: r.setdefault("installs", []).append(str(tree)))
+        record_install(job, key, tree)
     return tree, why
+
+
+def record_install(job: str, key: str, tree: Path) -> None:
+    """A tree's frozen install is done: the record lists the tree, and
+    (GOO-910 review (5)) the node_modules/ folders the install made, which
+    clear_tree_output keeps."""
+    dirs = install_dirs(tree)
+
+    def f(r: dict) -> None:
+        r.setdefault("installs", []).append(str(tree))
+        r.setdefault("install_dirs", {})[str(tree)] = dirs
+    rec_update(job, key, f)
 
 
 def install_refusal(why: str) -> str:

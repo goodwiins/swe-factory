@@ -1637,7 +1637,8 @@ def _verify_run(token: str) -> None:
         left = len(_UNREAPED) > reaps
         if not left and not tampered:
             clear_run_folder(envdir, rec["token"])
-            if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"]) is None:
+            if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"],
+                                 install_keep(rec_read(job, key) or rec, tree)) is None:
                 tampered = VERIFY_NOT_CLEARED
     if tampered and not left:
         # GOO-910 review (3): the run changed what the agent would read in
