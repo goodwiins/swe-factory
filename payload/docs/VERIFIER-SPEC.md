@@ -1064,6 +1064,8 @@ required held-out test, are v2 (section 11).
    "The change has no committed regression test. Add one to the repo that
    fails without the fix and passes with it. The verifier's reproduction is
    `verify/round-<N>/repro/<path>`; it asserts: `<OBSERVES>`."
+   `<OBSERVES>` is repro.json's `observes`, cleaned and cut as the
+   header's `OBSERVES:` value is (`observes_line`, on one line; GOO-910).
 2. **Flip of a committed test (reported first, gates later).**
    `F verify-confirm` copies the head's version of each added or modified
    test file onto its base worktree and runs them once per side, with the
