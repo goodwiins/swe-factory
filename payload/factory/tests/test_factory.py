@@ -5397,11 +5397,17 @@ def files_under(root: Path) -> dict:
     return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+# getattr: ro_driver.py imports this module against factory.pre-ro, which has no JOB_COMMANDS.
+JOB_COMMAND_NAMES = sorted(getattr(F, "JOB_COMMANDS", ()))
+# A rename of JOB_COMMANDS must not shrink the tests over it to nothing.
+assert JOB_COMMAND_NAMES or os.environ.get("FACTORY_BIN"), "the helper under test has no JOB_COMMANDS"
+# pr-comment takes a job id too unless its first word is a PR number.
+HELP_ARGVS = ([["init", "fix", "it", "--help"], ["init", "fix", "it", "-h"]]
+              + [[c, "j", flag] for c in JOB_COMMAND_NAMES + ["pr-comment"] for flag in ("--help", "-h")])
+
+
 @pytest.mark.parametrize("disabled", [False, True])
-@pytest.mark.parametrize("argv", [["init", "fix", "it", "--help"], ["init", "fix", "it", "-h"],
-                                  ["claim", "j", "--help"], ["release", "j", "-h"],
-                                  ["publish", "j", "--help"], ["commit", "j", "--help"],
-                                  ["canary", "j", "-h"], ["set", "j", "-h"]])
+@pytest.mark.parametrize("argv", HELP_ARGVS, ids=" ".join)
 def test_help_after_the_first_word_prints_usage_and_changes_nothing(jobs, tmp_path, monkeypatch,
                                                                      capsys, argv, disabled):
     """GOO-840: help after a job id ran the command (`F claim <job> --help`
@@ -5421,8 +5427,7 @@ def test_help_after_the_first_word_prints_usage_and_changes_nothing(jobs, tmp_pa
 
 @pytest.mark.parametrize("tail", [[], ["1"]])
 @pytest.mark.parametrize("word", ["-x", "--json"])
-# getattr: ro_driver.py imports this module against factory.pre-ro, which has no JOB_COMMANDS.
-@pytest.mark.parametrize("c", sorted(getattr(F, "JOB_COMMANDS", ())) + ["pr-comment"])
+@pytest.mark.parametrize("c", JOB_COMMAND_NAMES + ["pr-comment"])
 def test_an_option_is_never_a_job_id(jobs, monkeypatch, capsys, c, word, tail):
     """GOO-840: an option in the job id's place was a job id: `F show -x`
     looked up a job "-x" in Linear, `F files -x` exited 0."""
@@ -5441,8 +5446,12 @@ def test_repo_flag_looks_up_no_job_for_help_or_an_option(jobs, monkeypatch, caps
     monkeypatch.setattr(F, "repo_of_job_known", lambda *a, **k: pytest.fail("job looked up"))
     monkeypatch.setattr(F, "use_repo", lambda name: None)
     monkeypatch.setattr(F.sys, "argv", ["factory", "--repo", "swe-factory", *argv])
-    assert call(F.main) == (2 if "-x" in argv else 0)
-    assert "Commands:" in capsys.readouterr().out or "-x" in argv
+    code = call(F.main)
+    out, err = capsys.readouterr()
+    if "-x" in argv:
+        assert code == 2 and err.startswith("factory: bad usage: show -x") and "`factory --help` lists" in err
+    else:
+        assert code == 0 and "Commands:" in out
 
 
 @pytest.mark.parametrize("argv", [["fix", "it", "--slug", "--help"], ["fix", "it", "--slug", "-h"],

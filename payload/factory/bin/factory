@@ -579,6 +579,11 @@ def next_is(action: str) -> None:
     _NEXT["action"] = next_name(action)
 
 
+def no_next() -> None:
+    """The outcome is a help text, not a result: no `NEXT:` line (GOO-840)."""
+    _NEXT["sent"] = True
+
+
 def with_next(obj: dict, action: str) -> dict:
     """A JSON answer with its `next` key, last."""
     _NEXT["sent"] = True
@@ -605,9 +610,11 @@ def asks_help(a: list) -> bool:
 
 def dispatch_next(a: list) -> None:
     """dispatch(a); a command in NEXT_PLAN then gets its `next` line, unless
-    its JSON answer carried `next`. Help prints none, and an uncaught
-    exception (exit 6, a helper bug) none."""
-    if not a or a[0] not in NEXT_PLAN or asks_help(a):
+    its JSON answer carried `next`. A printed help text gets none, and an
+    uncaught exception (exit 6, a helper bug) none. `init` reads its own
+    help words (GOO-840): `init x --slug --help` is a usage error and ends
+    with `NEXT: fix_input` like any other."""
+    if not a or a[0] not in NEXT_PLAN or (asks_help(a) and a[0] != "init"):
         dispatch(a)
         return
     _NEXT.update(action=None, sent=False)

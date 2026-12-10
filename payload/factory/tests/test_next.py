@@ -116,6 +116,23 @@ def test_help_and_uncovered_commands_print_no_next(jobs, monkeypatch, capsys):
     assert code == 0 and out == "mini\n"
 
 
+@pytest.mark.parametrize("argv", [["fix", "it", "--slug", "--help"], ["fix", "it", "--linear", "-h"],
+                                  ["fix", "it", "--slug", "-x"], ["--halp", "--help"]])
+def test_init_usage_error_with_a_help_word_still_ends_with_fix_input(jobs, monkeypatch, capsys, argv):
+    """GOO-840: a help word where an option value belongs is a usage error,
+    not a help request: exit 2, and the NEXT line init always ends with."""
+    monkeypatch.setattr(F, "_init_job", lambda *a, **k: pytest.fail("init ran"))
+    code, out, err = run(monkeypatch, capsys, "init", *argv)
+    assert code == 2 and "init <request...>" in err and out == 'NEXT: {"next": "fix_input"}\n'
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"], ["fix", "it", "--help"], ["fix", "it", "--slug", "x", "-h"]])
+def test_init_help_prints_usage_and_no_next(jobs, monkeypatch, capsys, argv):
+    monkeypatch.setattr(F, "_init_job", lambda *a, **k: pytest.fail("init ran"))
+    code, out, _ = run(monkeypatch, capsys, "init", *argv)
+    assert code == 0 and out.startswith("usage: init <request...>") and "NEXT" not in out
+
+
 def test_a_usage_error_is_fix_input(jobs, monkeypatch, capsys):
     code, out, err = run(monkeypatch, capsys, "evidence")
     assert code == 2 and "bad usage" in err and out == 'NEXT: {"next": "fix_input"}\n'

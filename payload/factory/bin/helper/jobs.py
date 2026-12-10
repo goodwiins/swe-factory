@@ -85,6 +85,7 @@ def cmd_init(argv: list[str]) -> None:
             autonomous = True
         elif a in ("-h", "--help"):
             print(INIT_USAGE)
+            no_next()
             return
         elif a == "--":
             words.extend(it)  # the rest is the request, a leading dash included
