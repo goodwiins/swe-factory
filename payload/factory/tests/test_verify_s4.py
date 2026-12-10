@@ -1716,12 +1716,10 @@ def test_link_planted_by_a_run_ends_the_env_as_tampered(nt, capsys, monkeypatch)
 
 
 def test_install_never_runs_in_a_tree_that_ran_sandboxed_code(nt, capsys):
-    """Fix round 2, major 2 (9.1 test 36): the frozen install runs outside
-    the sandbox, so it never runs in a worktree that ran sandboxed code. A
-    pytest pin whose agent then switches repro.json to vitest is that case:
-    the base tree ran pytest and has no install. The red call replaces it
-    with a fresh worktree of the same commit, installs that one, and runs
-    there; the old tree is removed."""
+    """Fix round 2, major 2 (9.1 test 36): preparation never consumes paths
+    planted by an earlier sandboxed run. A pytest pin whose agent then switches
+    repro.json to vitest gets a fresh worktree of the same commit before its
+    sandboxed install; the old tree is removed."""
     nt.capsys = capsys
     env = nt.start("vitest")
     folder = Path(env["folder"])
@@ -2868,23 +2866,33 @@ def select_ready(fd) -> bool:
     return bool(select.select([fd], [], [], 0)[0])
 
 
-def test_unsandboxed_node_calls_never_load_a_compile_cache(vjobs, tmp_path, monkeypatch):
-    """Final review, blocker 2 (the reader side): the frozen install and
-    `node --version` run outside the sandbox with Node's compile cache off
-    and TMPDIR a helper folder no sandboxed run can write; an inherited
-    NODE_COMPILE_CACHE is dropped."""
+def test_host_node_calls_never_load_candidate_code(vjobs, tmp_path, monkeypatch):
+    """The frozen install is sandboxed with scripts, pnpmfiles and ambient
+    config disabled; the trusted `node --version` call disables compile caches."""
     monkeypatch.setenv("NODE_COMPILE_CACHE", str(tmp_path / "planted"))
     monkeypatch.setenv("TMPDIR", (DARWIN_T or "/tmp") + "/")
     seen = {}
 
     def fake_recorded(job, key, argv, timeout, cwd, env, partial=None):
-        seen["install"] = env
+        seen["install"] = (argv, env)
         return subprocess.CompletedProcess(argv, 0, "", ""), 0.1, False
     monkeypatch.setattr(F, "run_recorded", fake_recorded)
     monkeypatch.setattr(F, "rec_read", lambda job, key: {})
     tree = tmp_path / "wt"
     tree.mkdir()
     assert F.node_install("j", "1", tree) is None
+    wrapped, install_env = seen["install"]
+    inner = wrapped[wrapped.index("corepack"):]
+    assert inner[-2:] == ["--ignore-scripts", "--ignore-pnpmfile"]
+    assert wrapped[:2] == [F.VERIFY_SANDBOX, "-f"]
+    profile = Path(wrapped[2]).read_text()
+    assert "(deny file-write*)" in profile and str(tree) in profile
+    assert install_env["HOME"].startswith(str(F.VERIFY_PRIV))
+    assert install_env["HOME"] != str(F.HOME) and install_env["NPM_CONFIG_USERCONFIG"] == "/dev/null"
+    assert install_env["COREPACK_HOME"].startswith(install_env["HOME"] + "/")
+    assert install_env["COREPACK_ENABLE_NETWORK"] == "1"
+    assert install_env["NPM_CONFIG_IGNORE_SCRIPTS"] == "true"
+    assert "NODE_OPTIONS" not in install_env and "NODE_COMPILE_CACHE" not in install_env
     real = subprocess.run
 
     def fake_run(args, **kw):
@@ -2894,11 +2902,11 @@ def test_unsandboxed_node_calls_never_load_a_compile_cache(vjobs, tmp_path, monk
         return real(args, **kw)
     monkeypatch.setattr(F.subprocess, "run", fake_run)
     assert REAL_NODE_VERSION() == "24.1.0"
-    for k in ("install", "version"):
-        env = seen[k]
-        assert env["NODE_DISABLE_COMPILE_CACHE"] == "1" and "NODE_COMPILE_CACHE" not in env, k
-        assert env["TMPDIR"] == str(F.VERIFY_PRIV / "host-tmp") + "/", k
-        assert (F.VERIFY_PRIV / "host-tmp").is_dir()
+    assert install_env["NODE_DISABLE_COMPILE_CACHE"] == "1"
+    env = seen["version"]
+    assert env["NODE_DISABLE_COMPILE_CACHE"] == "1" and "NODE_COMPILE_CACHE" not in env
+    assert env["TMPDIR"] == str(F.VERIFY_PRIV / "host-tmp") + "/"
+    assert (F.VERIFY_PRIV / "host-tmp").is_dir()
     # No sandboxed run may write that TMPDIR: it is not one of the write roots.
     envdir = F.VERIFY_DIR / "abcdef0123"
     envdir.mkdir(parents=True)

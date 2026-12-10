@@ -77,9 +77,10 @@ VERIFY_DENY_EXEC = ("/usr/bin/open", "/usr/bin/osascript", "/usr/bin/osacompile"
                     "/bin/launchctl")   # the tools of those routes; a copy still meets the denies above
 # Fix round 1 of the final review (blocker 2): /private/var/folders is no
 # longer writable. The owner's DARWIN_USER_TEMP_DIR holds node-compile-cache,
-# which unsandboxed Node (corepack, pnpm) loads as code. Measured under a
+# which a host Node call can load as code. Measured under a
 # deny-by-default trial (live vitest, Playwright and pytest): with TMPDIR
-# and HOME set to the env's own folders no runner writes there.
+# and HOME set to the env's own folders no runner writes there. Preparation
+# now uses the same synthetic TMPDIR and disables Node's compile cache.
 VERIFY_ALLOW_WRITE = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper",
                       "/dev/tty", "/dev/fd")   # all other writes are denied (M24); no tty but the run's own
 VERIFY_DENY_WRITE_TEMP = ("node-compile-cache",)   # under DARWIN_USER_TEMP_DIR: denied by name as well

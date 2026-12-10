@@ -13,6 +13,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -23,6 +24,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 
@@ -79,7 +82,10 @@ VERIFY_PYTEST_ENV = {   # repo:scripts/ci/run_local_ci.sh backend_pytest, plus c
     "LANGSMITH_TRACING": "false",
     "LANGCHAIN_TRACING_V2": "false",
 }
-VERIFY_TIKTOKEN_FILE = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"   # cl100k_base
+VERIFY_TIKTOKEN_FILE = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"   # sha1 of VERIFY_TIKTOKEN_URL
+VERIFY_TIKTOKEN_URL = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
+VERIFY_TIKTOKEN_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+VERIFY_TIKTOKEN_MAX = 4 * 1024 * 1024
 VERIFY_PNPM = "pnpm@10.18.2"
 # GOO-874: the Node runners' CLI files under node_modules, which node runs
 # itself (section 6.3). `corepack pnpm exec` cannot start them: on macOS a
@@ -1016,7 +1022,8 @@ def _mkroot(p: Path) -> None:
         pass
 
 
-def verify_roots_ready(tree: Path, envdir: Path, out: Path | None = None) -> None:
+def verify_roots_ready(tree: Path, envdir: Path, out: Path | None = None,
+                       extra: tuple[Path, ...] = ()) -> None:
     """Before each invocation (fix round 3 of step 4): every folder the
     run may write is a real folder, not a link and not a file. Missing ones
     are made here, as the profile denies writes to the folders' own entries
@@ -1027,7 +1034,7 @@ def verify_roots_ready(tree: Path, envdir: Path, out: Path | None = None) -> Non
         base.mkdir(parents=True, exist_ok=True)
         if not stat.S_ISDIR(os.lstat(str(base)).st_mode):
             raise VerifyTampered(f"a folder of the env was replaced: {base.name}")
-    for p in verify_write_roots(tree, envdir, out):
+    for p in [*verify_write_roots(tree, envdir, out), *extra]:
         if p != Path(tree):
             _mkroot(p)
         try:
@@ -1232,7 +1239,8 @@ def verify_listen_rules() -> list[str]:
 
 
 def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int],
-                   runner: str = "pytest", out: Path | None = None, busy=None) -> str:
+                   runner: str = "pytest", out: Path | None = None, busy=None,
+                   prep: bool = False, extra_writes: tuple[Path, ...] = ()) -> str:
     """The sandbox profile of one invocation, rules in the order of 6.3:
     network, reads (nothing under the home but the allow list), and writes
     (only the allow list, the worktree, and since fix round 2 of step 4 the
@@ -1257,6 +1265,13 @@ def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int]
     port outside the list (other envs, jobs, 3000, 5432, 6379, 8080,
     54321-54322 and 40 random ports below 49152) got EPERM, and an ephemeral
     listener connected. The section's deny-list form is not used.
+
+    Dependency preparation uses this boundary too. Its trusted, fixed-version
+    package managers may use the network, but their candidate-selected build
+    backends, lifecycle scripts and pnpmfile hooks are disabled by the caller.
+    The profile still confines package-manager reads, writes, process signals,
+    service access and descendants, and `verify_wrap` gives the invocation a
+    mark so `run_recorded` reaps processes that leave its process group.
 
     Fix round 3 of step 4: the folders a run may write are named by the
     real path of their parent (which the helper owns) plus their own name,
@@ -1304,11 +1319,13 @@ def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int]
     (VERIFY_READ_LIBRARY, VERIFY_READ_LIBRARY_FILES). Fix 2a: under
     Playwright only Node may bind or listen, and nothing on IPv6
     (verify_listen_rules); the SBPL cannot name 127.0.0.1."""
-    verify_roots_ready(tree, envdir, out)
+    verify_roots_ready(tree, envdir, out, extra_writes)
     home = _real(HOME)
-    lines = ["(version 1)", "(allow default)", "(deny network-outbound)"]
-    lines += [f'(allow network-outbound (remote ip "localhost:{p}"))'
-              for a, b in verify_runner_loopback(runner, ports, busy) for p in range(a, b + 1)]
+    lines = ["(version 1)", "(allow default)"]
+    if not prep:
+        lines.append("(deny network-outbound)")
+        lines += [f'(allow network-outbound (remote ip "localhost:{p}"))'
+                  for a, b in verify_runner_loopback(runner, ports, busy) for p in range(a, b + 1)]
     if runner in VERIFY_NO_LISTEN:
         lines.append('(deny network-inbound (local ip "*:*"))')
     else:
@@ -1359,7 +1376,8 @@ def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int]
     # not the private folder's profiles, which the helper writes outside
     # the sandbox: a link planted there would turn the helper's write into
     # a write anywhere.
-    roots = list(dict.fromkeys(_real_under(p) for p in verify_write_roots(tree, envdir, out)))
+    roots = list(dict.fromkeys(_real_under(p) for p in
+                              [*verify_write_roots(tree, envdir, out), *extra_writes]))
     writes = [_real(p) for p in VERIFY_ALLOW_WRITE] + roots
     lines.append("(deny file-write*)")
     lines.append("(allow file-write* " + " ".join(f"(subpath {_sb(p)})"
@@ -1372,9 +1390,10 @@ def verify_profile(tree: Path, envdir: Path, venv: Path | None, ports: list[int]
     # (.vite-temp, written anew and imported once per load) and vitest's
     # results cache (.vite/vitest, a write vitest ignores when it fails).
     nm = [tree_r + "/node_modules", tree_r + "/frontend/node_modules"]
-    lines.append("(deny file-write* " + " ".join(f"(subpath {_sb(p)})" for p in nm) + ")")
-    lines.append("(allow file-write* " + " ".join(f"(subpath {_sb(p + sub)})" for p in nm
-                                                 for sub in VERIFY_NODE_MODULES_WRITE) + ")")
+    if not prep:
+        lines.append("(deny file-write* " + " ".join(f"(subpath {_sb(p)})" for p in nm) + ")")
+        lines.append("(allow file-write* " + " ".join(f"(subpath {_sb(p + sub)})" for p in nm
+                                                     for sub in VERIFY_NODE_MODULES_WRITE) + ")")
     # Fix round 3 of step 4: the roots' own entries and the worktree's .git.
     # Fix round 1 of the final review (blocker 2): the owner's Node compile
     # cache, by name, even though no allow above covers it.
@@ -1911,8 +1930,8 @@ def tree_problems(tree: Path, sha: str, overlay: list[str] | tuple = (),
         code, path = e[:2], e[3:]
         if code in ("??", "!!") and os.path.islink(str(tree / path.rstrip("/"))):
             # Fix round 2 of step 4: a link a run planted, even on an allowed
-            # path (node_modules, tsconfig.verify.json), would make a later
-            # unsandboxed write or install land outside the tree.
+            # path (node_modules, tsconfig.verify.json), must not be consumed
+            # by a later helper write or package-manager invocation.
             probs.append(f"a link the run made: {path.rstrip('/')}")
             continue
         if code in ("??", "!!"):
@@ -1946,6 +1965,85 @@ def reqs_digest(sha: str) -> str:
     return h.hexdigest()
 
 
+VERIFY_REQ_UNSAFE_OPTION = re.compile(
+    r"(?:^|\s)(?:-[erc]\S*|--(?:editable|requirement|constraint|no-binary|only-binary"
+    r"|config-settings|no-build-isolation))(?=$|\s|=)", re.I)
+VERIFY_REQ_LOCAL = re.compile(
+    r"^(?:[./~\\]|[A-Za-z]:[\\/]|[A-Za-z][A-Za-z0-9+.-]*:)"
+    r"|(?:[\\/]|\.(?:whl|zip|tar(?:\.gz|\.bz2|\.xz)?))$", re.I)
+
+
+def requirement_problem(text: str) -> str | None:
+    """Why a requirements file could make uv run revision-selected code.
+
+    Wheels from indexes are data during installation; source distributions,
+    editable/local/VCS/direct requirements and nested files can select a build
+    backend or override the command's binary-only policy, so they are refused.
+    Index and hash directives remain supported for ordinary locked installs.
+    """
+    logical: list[tuple[int, str]] = []
+    start, continued = 1, ""
+    for n, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if not continued:
+            start = n
+        if stripped.endswith("\\"):
+            continued += stripped[:-1]
+        else:
+            logical.append((start, continued + stripped))
+            continued = ""
+    if continued:
+        logical.append((start, continued))
+    for n, line in logical:
+        if not line or line.startswith("#") or line.startswith("--hash"):
+            continue
+        line = re.split(r"\s+#", line, maxsplit=1)[0].strip()
+        if not line:
+            continue
+        if VERIFY_REQ_UNSAFE_OPTION.search(line):
+            return f"line {n} can select a build or nested requirement"
+        if "@" in line:
+            return f"line {n} is a direct requirement"
+        if not line.startswith("-") and VERIFY_REQ_LOCAL.search(line):
+            return f"line {n} is a URL, VCS, archive or local-path requirement"
+    return None
+
+
+def verify_prep_dir(job: str, key: str, purpose: str) -> Path:
+    """A private, purpose-specific HOME/TMPDIR for one preparation input."""
+    tag = hashlib.sha256(f"{job}\0{key}\0{purpose}".encode()).hexdigest()[:16]
+    path = verify_store(job, key) / f"prep-{tag}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def verify_prep_env(envdir: Path, node: bool = False) -> dict:
+    """A package-manager environment built from nothing, with no host HOME,
+    credentials, config, interpreter hooks, proxies or executable overrides."""
+    home, tmp = envdir / "home", envdir / "tmp"
+    for p in (home, tmp):
+        _mkroot(p)
+    env = {
+        "PATH": VERIFY_PATH, "LANG": VERIFY_LANG, "HOME": str(home), "TMPDIR": str(tmp) + "/",
+        "XDG_CONFIG_HOME": str(home / "config"), "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_DATA_HOME": str(home / "data"), "NO_COLOR": "1",
+        "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
+        "AWS_EC2_METADATA_DISABLED": "true", "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false",
+        "SSH_ASKPASS": "/usr/bin/false",
+    }
+    if node:
+        env.update(COREPACK_HOME=str(home / "corepack"), COREPACK_ENABLE_NETWORK="1",
+                   PNPM_HOME=str(home / "pnpm"), NPM_CONFIG_USERCONFIG="/dev/null",
+                   NPM_CONFIG_GLOBALCONFIG="/dev/null", NPM_CONFIG_IGNORE_SCRIPTS="true",
+                   NODE_DISABLE_COMPILE_CACHE="1")
+    else:
+        env.update(PIP_CONFIG_FILE="/dev/null", PIP_DISABLE_PIP_VERSION_CHECK="1",
+                   UV_CACHE_DIR=str(home / "cache" / "uv"), UV_KEYRING_PROVIDER="disabled",
+                   UV_NO_CONFIG="1", UV_PYTHON_DOWNLOADS="never")
+    return env
+
+
 def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
                       deadline: float | None = None) -> str | None:
     """The builder's recipe with the CI extras, from the side's requirement
@@ -1959,21 +2057,30 @@ def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
     ci = git_show(sha, VERIFY_REQ_FILES[1])
     if lock is None:
         return f"{VERIFY_REQ_FILES[0]} missing at {sha[:9]}"
+    lock = re.sub(r"(?m)^torch\s*@\s*https?://\S+.*$", "torch==2.6.0", lock)
+    for path, body in ((VERIFY_REQ_FILES[0], lock), (VERIFY_REQ_FILES[1], ci or "")):
+        problem = requirement_problem(body)
+        if problem:
+            return f"venv build refused: {path} {problem}"
     workdir.mkdir(parents=True, exist_ok=True)
     lock_f, ci_f = workdir / f"lock-{sha[:9]}.txt", workdir / f"ci-{sha[:9]}.txt"
-    lock_f.write_text(re.sub(r"(?m)^torch\s*@\s*https?://\S+.*$", "torch==2.6.0", lock))
+    lock_f.write_text(lock)
     ci_f.write_text(ci or "")
     if venv.exists():
         shutil.rmtree(venv, ignore_errors=True)
-    venv.parent.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)  # installs run with the real HOME for their caches
+    venv.mkdir(parents=True, exist_ok=True)
+    envdir = verify_prep_dir(job, key, f"python:{sha}")
+    env = verify_prep_env(envdir)
     for args in (["uv", "venv", "--quiet", "--python", "3.11", str(venv)],
                  ["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python"),
-                  "-r", str(lock_f), "-r", str(ci_f), *VERIFY_VENV_EXTRAS]):
+                  "-r", str(lock_f), "-r", str(ci_f), *VERIFY_VENV_EXTRAS,
+                  "--only-binary=:all:", "--no-build"]):
         t = prep_budget(VERIFY_PREP_TIMEOUT["venv"], deadline)
         if t < 5:
             return "venv build: no time left before the confirm wall"
-        res, secs, to = run_recorded(job, key, args, t, workdir, env)
+        full = verify_wrap(args, verify_profile(workdir, envdir, venv, [], prep=True,
+                                                extra_writes=(venv,)), envdir)
+        res, secs, to = run_recorded(job, key, full, t, workdir, env)
         if to:
             return f"venv build timed out after {round(t)}s"
         if res is None or res.returncode != 0:
@@ -2010,26 +2117,44 @@ def choose_venvs(job: str, key: str, rec: dict,
     return {"base": out["base"], "head": out["head"]}, None
 
 
+def tiktoken_cache_ready(path: Path) -> bool:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() == VERIFY_TIKTOKEN_SHA256
+    except OSError:
+        return False
+
+
+def _download_tiktoken(timeout: float) -> bytes:
+    """Fetch only the immutable cl100k_base blob, without proxies, redirects
+    or ambient authentication, and return it only when its digest matches."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    req = urllib.request.Request(VERIFY_TIKTOKEN_URL, headers={"User-Agent": "swe-factory-verifier"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(req, timeout=max(1, timeout)) as response:
+        data = response.read(VERIFY_TIKTOKEN_MAX + 1)
+    if len(data) > VERIFY_TIKTOKEN_MAX:
+        raise ValueError("tiktoken cache response exceeds its size cap")
+    if hashlib.sha256(data).hexdigest() != VERIFY_TIKTOKEN_SHA256:
+        raise ValueError("tiktoken cache response has the wrong digest")
+    return data
+
+
 def seed_tiktoken(job: str, key: str, venv: Path, deadline: float | None = None) -> str | None:
-    if (VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE).exists():
+    """Seed a fixed data blob without starting the revision-selected venv."""
+    cache = VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE
+    if tiktoken_cache_ready(cache):
         return None
     t = prep_budget(300, deadline)
     if t < 5:
         return "tiktoken cache: no time left before the confirm wall"
     VERIFY_TIKTOKEN_CACHE.mkdir(parents=True, exist_ok=True)
-    if par_mode()[0] != "off":
-        return _seed_tiktoken_atomic(job, key, venv, t)
-    env = {**os.environ, "TIKTOKEN_CACHE_DIR": str(VERIFY_TIKTOKEN_CACHE)}
-    res, _, to = run_recorded(job, key, [str(venv / "bin" / "python"), "-c",
-                                         "import tiktoken; tiktoken.get_encoding('cl100k_base')"],
-                              t, VERIFY_TIKTOKEN_CACHE, env)
-    if to or res is None or res.returncode != 0 \
-            or not (VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE).exists():
-        return "tiktoken cache could not be seeded"
-    return None
+    return _seed_tiktoken_atomic(t)
 
 
-def _seed_tiktoken_atomic(job: str, key: str, venv: Path, t: float) -> str | None:
+def _seed_tiktoken_atomic(t: float) -> str | None:
     """Parallel modes shadow and on (spec 7): two sessions may seed at once,
     so each seeds into cache/tiktoken.<pid>.tmp/ and renames the file into
     place; a reader never sees half a file. The temp folder is removed."""
@@ -2037,15 +2162,13 @@ def _seed_tiktoken_atomic(job: str, key: str, venv: Path, t: float) -> str | Non
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
-        env = {**os.environ, "TIKTOKEN_CACHE_DIR": str(tmp)}
-        res, _, to = run_recorded(job, key, [str(venv / "bin" / "python"), "-c",
-                                             "import tiktoken; tiktoken.get_encoding('cl100k_base')"],
-                                  t, tmp, env)
-        if not to and res is not None and res.returncode == 0 and (tmp / VERIFY_TIKTOKEN_FILE).exists():
-            os.replace(tmp / VERIFY_TIKTOKEN_FILE, VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE)
+        (tmp / VERIFY_TIKTOKEN_FILE).write_bytes(_download_tiktoken(t))
+        os.replace(tmp / VERIFY_TIKTOKEN_FILE, VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE)
+    except (OSError, TimeoutError, urllib.error.URLError, http.client.HTTPException, ValueError):
+        pass
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    if not (VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE).exists():
+    if not tiktoken_cache_ready(VERIFY_TIKTOKEN_CACHE / VERIFY_TIKTOKEN_FILE):
         return "tiktoken cache could not be seeded"
     return None
 
@@ -2065,17 +2188,21 @@ def host_node_env(base: dict) -> dict:
 
 def node_install(job: str, key: str, tree: Path, deadline: float | None = None) -> str | None:
     """A frozen install in the worktree: always an install, never a link
-    (M1, M2, M3). Runs outside the sandbox with the real HOME."""
+    (M1, M2, M3). The install runs in the preparation sandbox with an empty
+    HOME; lifecycle scripts and repository pnpmfile hooks never execute."""
     if str(tree) in ((rec_read(job, key) or {}).get("sandboxed") or []):
-        # Fix round 2 of step 4: never outside the sandbox in a tree that
-        # ran sandboxed code (see ensure_install).
+        # A prior run could have planted install paths in the writable tree;
+        # use a fresh worktree instead (see ensure_install).
         return "frozen install: the worktree has run sandboxed code"
     t = prep_budget(VERIFY_PREP_TIMEOUT["install"], deadline)
     if t < 5:
         return "frozen install: no time left before the confirm wall"
-    res, _, to = run_recorded(job, key, ["corepack", VERIFY_PNPM, "install", "--frozen-lockfile",
-                                         "--prefer-offline"],
-                              t, tree, host_node_env(dict(os.environ)))
+    envdir = verify_prep_dir(job, key, f"node:{_real_under(tree)}")
+    env = verify_prep_env(envdir, node=True)
+    args = ["corepack", VERIFY_PNPM, "install", "--frozen-lockfile", "--prefer-offline",
+            "--ignore-scripts", "--ignore-pnpmfile"]
+    full = verify_wrap(args, verify_profile(tree, envdir, None, [], prep=True), envdir)
+    res, _, to = run_recorded(job, key, full, t, tree, env)
     if to:
         return f"frozen install timed out after {round(t)}s"
     if res is None or res.returncode != 0:
@@ -2686,13 +2813,10 @@ def ensure_install(job: str, key: str, tree: Path, deadline: float | None,
     repro.json runner that differs from the pin, or the head worktree, is
     installed here). Returns (the tree to run in, why it failed or None).
 
-    Fix round 2 of step 4: the install runs outside the sandbox with the
-    real HOME, so it never runs in a tree that has run sandboxed code (the
-    record's `sandboxed` list): a test there could have planted
-    `node_modules` as a link to any folder, and pnpm would write into it or
-    remove it. Such a tree (a pytest pin's base, then a vitest repro.json)
-    is replaced by a fresh worktree of the same commit first; `role` names
-    it in the record's worktrees."""
+    A test that already ran in the tree could have planted `node_modules` or
+    package-manager state. Such a tree (a pytest pin's base, then a vitest
+    repro.json) is replaced by a fresh worktree of the same commit before the
+    preparation sandbox writes it; `role` names it in the record's worktrees."""
     rec = rec_read(job, key) or {}
     if str(tree) in (rec.get("installs") or []):
         return tree, None
@@ -3048,7 +3172,7 @@ def run_side(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, 
     result of an earlier base run of the same files."""
     sha = rec["head"] if side == "head" else rec["base"]
     # Fix round 2 of step 4: the tree has run sandboxed code from now on, so
-    # no unsandboxed install may run in it again (ensure_install).
+    # no later install may consume paths a run planted (ensure_install).
     cur = rec_read(job, key)
     if cur is not None and str(tree) not in (cur.get("sandboxed") or []):
         rec_update(job, key, lambda r: r.setdefault("sandboxed", []).append(str(tree)))

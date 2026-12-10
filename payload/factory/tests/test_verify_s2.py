@@ -1090,7 +1090,7 @@ def test_classify_pytest_rules():
 
 def test_one_shared_verify_venv_when_requirements_are_equal(vjobs, tmp_path, monkeypatch):
     """9.1 test 37; a job venv without respx is not reused; the tiktoken
-    cache is seeded once."""
+    cache is seeded once without starting the revision-selected venv."""
     built = []
     monkeypatch.setattr(F, "build_verify_venv",
                         lambda job, key, venv, sha, work, deadline=None: built.append((venv.name, sha)) or None)
@@ -1119,30 +1119,29 @@ def test_one_shared_verify_venv_when_requirements_are_equal(vjobs, tmp_path, mon
     assert built == [("j-verify-same", "h" * 40), ("j-verify-other123", "b" * 40)]
     assert not any(w in v for v in venvs.values() for w in ("-base", "-head"))
     seeds = []
-
-    def fake_seed(job, key, args, timeout, cwd, env):
-        seeds.append(env["TIKTOKEN_CACHE_DIR"])
-        (Path(env["TIKTOKEN_CACHE_DIR"]) / F.VERIFY_TIKTOKEN_FILE).write_text("x")
-        return subprocess.CompletedProcess(args, 0, "", ""), 1.0, False
-
-    monkeypatch.setattr(F, "run_recorded", fake_seed)
+    data = b"fixed tiktoken data"
+    monkeypatch.setattr(F, "VERIFY_TIKTOKEN_SHA256", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(F, "_download_tiktoken", lambda timeout: seeds.append(timeout) or data)
+    monkeypatch.setattr(F, "run_recorded",
+                        lambda *a, **k: pytest.fail("cache seeding started the candidate venv"))
     assert F.seed_tiktoken("j", "1", jv) is None
     assert F.seed_tiktoken("j", "1", jv) is None
-    assert seeds == [str(F.VERIFY_TIKTOKEN_CACHE)]
+    assert len(seeds) == 1
 
 
 def test_venv_recipe_swaps_the_torch_url(vjobs, tmp_path, monkeypatch):
     """verify-prep's recipe: the lock's torch URL becomes torch==2.6.0, with
-    the CI extras; the real HOME is kept for the caches."""
+    CI extras installed as wheels in the preparation sandbox and private HOME."""
     lock = "numpy==2.0\ntorch @ https://download.pytorch.org/whl/cpu/torch-2.6.0.whl\n"
     monkeypatch.setattr(F, "git_show", lambda sha, path: lock if "lock" in path else "pytest\n")
-    cmds = []
+    calls = []
 
     def fake(job, key, args, timeout, cwd, env):
-        cmds.append(args)
-        if args[1] == "venv":
-            v = Path(args[-1])
-            (v / "bin").mkdir(parents=True)
+        inner = args[args.index("uv"):]
+        calls.append((args, inner, env))
+        if inner[1] == "venv":
+            v = Path(inner[-1])
+            (v / "bin").mkdir(parents=True, exist_ok=True)
             (v / "bin" / "python").write_text("")
             for n in F.VERIFY_VENV_NEEDS:
                 (v / "lib" / "python3.11" / "site-packages" / n).mkdir(parents=True)
@@ -1151,14 +1150,54 @@ def test_venv_recipe_swaps_the_torch_url(vjobs, tmp_path, monkeypatch):
     monkeypatch.setattr(F, "run_recorded", fake)
     v = tmp_path / "venvs" / "j-verify"
     assert F.build_verify_venv("j", "1", v, "a" * 40, tmp_path / "work") is None
-    assert cmds[0][:5] == ["uv", "venv", "--quiet", "--python", "3.11"]
-    install = cmds[1]
+    assert calls[0][1][:5] == ["uv", "venv", "--quiet", "--python", "3.11"]
+    install = calls[1][1]
     lock_copy = Path(install[install.index("-r") + 1]).read_text()
     assert "torch==2.6.0" in lock_copy and "download.pytorch.org" not in lock_copy
     assert "respx>=0.22.0,<0.23" in install and "hypothesis==6.112.2" in install
-    cmds.clear()
+    assert "--only-binary=:all:" in install and "--no-build" in install
+    for wrapped, _, env in calls:
+        assert wrapped[:2] == [F.VERIFY_SANDBOX, "-f"]
+        assert env["HOME"].startswith(str(F.VERIFY_PRIV)) and env["HOME"] != str(F.HOME)
+        assert env["PIP_CONFIG_FILE"] == "/dev/null" and env["UV_PYTHON_DOWNLOADS"] == "never"
+        profile = Path(wrapped[2]).read_text()
+        assert "(deny file-write*)" in profile and str(v) in profile
+    calls.clear()
     assert F.build_verify_venv("j", "1", v, "a" * 40, tmp_path / "work") is None
-    assert cmds == []  # reused: same requirement files
+    assert calls == []  # reused: same requirement files
+
+
+@pytest.mark.parametrize("unsafe", [
+    "evil @ https://example.invalid/evil.whl\n",
+    "git+https://example.invalid/evil.git\n",
+    "../evil\n",
+    "--editable ./evil\n",
+    "--requirement nested.txt\n",
+    "--no-binary=:all:\nevil==1\n",
+    "--no-\\\nbinary=:all:\nevil==1\n",
+    "\\\\server\\share\\evil.whl\n",
+])
+def test_venv_recipe_refuses_executable_requirements(vjobs, tmp_path, monkeypatch, unsafe):
+    """Revision requirements cannot select build backends, nested files,
+    editable projects, VCS sources, direct artifacts or local paths."""
+    monkeypatch.setattr(F, "git_show", lambda sha, path: unsafe if "lock" in path else "pytest\n")
+    monkeypatch.setattr(F, "run_recorded",
+                        lambda *a, **k: pytest.fail("unsafe requirements reached uv"))
+    why = F.build_verify_venv("j", "1", tmp_path / "venv", "a" * 40, tmp_path / "work")
+    assert why.startswith("venv build refused:")
+
+
+def test_venv_recipe_keeps_locked_index_requirements():
+    """Ordinary index pins, hashes, markers and repository options remain valid."""
+    safe = "\n".join((
+        "--index-url https://pypi.org/simple",
+        "--require-hashes",
+        "numpy==2.0.0 \\",
+        "    --hash=sha256:0123456789abcdef \\",
+        "    --hash=sha256:fedcba9876543210",
+        "pytest==8.3.5 ; python_version >= '3.11'",
+    )) + "\n"
+    assert F.requirement_problem(safe) is None
 
 
 # ------------------------------------------------- confirm and verdict --
