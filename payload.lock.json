@@ -1,10 +1,10 @@
 {
-  "version": "0.2.88",
+  "version": "0.2.89",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
       "dst": ".claude/agents/factory-approver.md",
-      "sha256": "28bf6eb556e0270c490e08e662327740c241bdfa338c05f47ebf0fe454e94ec9",
+      "sha256": "19a7b00bd40463a697847a5c283153ce86b1b03f0d87b28f4687ac2934f3a17d",
       "mode": 420
     },
     {
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "bb69b9ccfd4ab31f9de9453b6400a3e3479f8239af1063399445fd871c1a7b84",
+      "sha256": "2d3d10eb21b34cc785d319d6d35f75be93c5f861480b28b1609eb2ab0070d92b",
       "mode": 493
     },
     {
@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "e10cf805f71a0d00cfebf7954d11fcb1159f374940270b0e5691aaad82df9a8a",
+      "sha256": "09b93d6b49d255734ae6f30c5f2faaf0a435a99c2ca5411a13136a2ab97462d8",
       "mode": 420
     },
     {
@@ -190,7 +190,7 @@
     {
       "src": "payload/factory/bin/helper/publish.py",
       "dst": ".claude/factory/bin/helper/publish.py",
-      "sha256": "26b9828d71f0dbfbe23d1f6611f98e7db5f551a6a7f545aebd05a54c27438bdc",
+      "sha256": "05cb1027a1570cd3f2339ff7f30b6cff776f50734d87a87f91c9eaab4a66a313",
       "mode": 420
     },
     {
@@ -208,7 +208,7 @@
     {
       "src": "payload/factory/bin/helper/reviews.py",
       "dst": ".claude/factory/bin/helper/reviews.py",
-      "sha256": "d7641338c97128043b2e5901bc6f7de49c3337ff21f7918fffa9910d63682c8b",
+      "sha256": "5dd0017ca110aedc2e0a2ad7984db197e98beb2a3805f68cdea4b9f1bc3bb293",
       "mode": 420
     },
     {
@@ -310,7 +310,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "d6689d6f7919efc474cdadb3ba50dfe86e38dc6d05d0b22843c74fdb4206c796",
+      "sha256": "2f461c5b892edbf105506003895d70e5085f4e0c622057771dfeb38dd10ed389",
       "mode": 420
     },
     {
@@ -1108,7 +1108,7 @@
     {
       "src": "payload/factory/tests/test_delegated.py",
       "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "45d2f6c1174747220b60a776fd94b5b3c74ebf7246a6731cb0b035229929ea20",
+      "sha256": "1b4ce8fb1d31aea6d9e2347e4e999826001813f243bff6e634c1af0e9091a5c6",
       "mode": 420
     },
     {
@@ -1354,7 +1354,7 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "af37e6d51d18cf254bdc541276dbe903f5104cdf51f1237b7fb0dabe528366bb",
+      "sha256": "2e7f6d358e22df05b17d452e8ec26790bc77d17e6dc0d592a9af1a68887bd031",
       "mode": 420
     },
     {
@@ -1468,7 +1468,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "c28a94a6188dd33cc943e4260754f4f85098ea323c49e4ac7f7455a071c30139",
+      "sha256": "ff71124909bde6d740bb8d146f47ee1a7b9999a6aaab4a8287d0b0c01eb0dfac",
       "mode": 420
     },
     {
@@ -1480,7 +1480,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "7b54bb566b0fb5b8aaa778729ad03e07693dca220af9708daacf03fc6b805c71",
+      "sha256": "d9a091bfc073e919413a07b3f5188e8a3c7efe15b74992506567663104cb392a",
       "mode": 420
     },
     {
@@ -1750,6 +1750,7 @@
       "3f9164eb60761c02e683ff657c4dcbaad8c5e019efc5af7c56746c8807c4c815",
       "5c1fdfbf2a8ef54d96619c27d925bf4dc1f95caf1cb743920d96fc0f0888ed12",
       "63a0d32eab618b2fffab07fd986c75a83eae1481fff36f226445d4b777346b91",
+      "712735b57b75cc32c8218f1589f5da9d1186090220422a984c50c220cee8e460",
       "7650c55f545b5dd84e4ae6a6d6b5025e5769da667131daab1ab62be21d07f03a",
       "7e22b04de7564fda788e44b672bcaa86925fedab3386aa6190a2da68394c87ff",
       "85912b1859bbb2bd97a8c88836a26d41485a318fc4996d62e44f71e840c93d66",
@@ -2775,6 +2776,7 @@
       "0ea738668ffb08b7e457935dc1dc79478a059d04a42841c4c6b9cae4d60cd187",
       "0f87d2b9282fe5b54604df0c8efe5d766bf7d48aa7f833478e9c60c06267634e",
       "11d7c3d08ed98c8835d8876cdd4ea7b57d412ba627135bdbf6f03e899630aa6e",
+      "1bc18952d038a2b3b1f21fe3859bd5482f765498a16a0cfd67605963072c1238",
       "1fc4c6397e35765513cd343db9aaa34b674b6fda08ff4d9c625febd3b3a182b9",
       "22dc7237913e3f970b5882bacaf1fdec1caab3192ad35735bea0ceb075fff7a5",
       "336483d624938d744bdfceda6ded227aa8fbd6265bad36b0d38d410bbef224ae",

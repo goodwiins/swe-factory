@@ -334,8 +334,10 @@ HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verd
                # Parallel jobs (spec 8.3): the claim, the park state and the
                # recorded overlaps are the helper's (F files, F commit, F wake).
                "files", "waits_on", "waiting_since", "overlaps",
-               # Rules the owner delegated (2026-11-29): F decisions, F cap.
+               # Rules the owner delegated (2026-11-29): F decisions, F cap;
+               # cap_auto_repair: F cap's automatic repair round (GOO-1047).
                "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework",
+               "cap_auto_repair",
                # GOO-906: set through `writers_pin=off`.
                "writers_off",
                # GOO-827: the owner's lens waivers (set through

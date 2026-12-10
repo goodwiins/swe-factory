@@ -89,6 +89,7 @@ SUMMARY_CACHE = (
     "overlaps",
     "provisional",
     "cap_extended",
+    "cap_auto_repair",
     "xmodel_dissent",
     "answer_round",
     "answered",

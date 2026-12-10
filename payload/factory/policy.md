@@ -444,7 +444,7 @@ the cross-model dissent until `F answers` has found an owner answer
 such an answer opens the round past the cap: the `answers.md` that
 `F answers` wrote, passed to `F reopen --to build` while the PR still asks. A session cannot set the
 records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
-`answer_round`, `answered`).
+`answer_round`, `answered`, `cap_auto_repair`).
 
 - **Provisional decisions (P1, P3).** A spec-stage question does not park the
   job when every rule it cites is P1 or P3 (`PROVISIONAL_RULES` in
@@ -474,7 +474,34 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   approver judges it: a finding it holds real is a DEFECT; otherwise it
   escalates POLICY and the owner decides on the draft PR whether to merge as
   is or rework (one round past the cap, once per job). Anything else
-  escalates DEFECT as before.
+  escalates DEFECT as before, unless the automatic repair round below
+  applies.
+- **One automatic repair round (GOO-1047, the owner's decision of
+  2026-12-10).** At the cap, a round that would escalate DEFECT gets one
+  more round instead, with no owner step, when all of these hold. Only the
+  code lens, or code and the cross-model lens, ask for changes, and every
+  other lens is PASS on the head. There is no verification-plan dispute, no
+  rebuild (scope growth), and the round is converging. The job has had no
+  round past its cap by any route: no extension, no earlier automatic
+  round, no owner repair authorization, no round an owner answer opened,
+  and `max_rounds` still at most 3. It has no hold. The spec is agreed, with
+  an explicit `## Files` list and no open or unanswered provisional
+  decision, and it cites no SENSITIVE rule (S1-S3); the job was not
+  escalated SENSITIVE. The round's findings, read from every `## Findings`
+  section of its reviews, name one defect: the first `path:line` of each is
+  on one file, their line ranges (`path:a-b`) overlap or lie within three
+  lines of each other, none is P0, and each has a `Fix:` line with a
+  concrete fix. An earlier round's findings named that file, the branch
+  changes it, and the spec's `## Files` covers it. `F cap` then raises
+  `max_rounds` by one and records `cap_auto_repair`, once per job. The
+  round keeps the same spec and the same `## Files`: `F commit` refuses
+  any other file, and any commit after the spec changed. The repaired head
+  goes through the full review and approval. At the next cap only the
+  cross-model dissent goes on as above; anything else escalates DEFECT
+  ("the automatic repair round is used"). A cross-model finding with no
+  code finding keeps the dissent route: the approver judges it first. An
+  owner repair authorization, the owner's answers and every SENSITIVE,
+  POLICY or scope decision stay the owner's.
 - **Job-specific review repairs.** After the spec is agreed, the owner may
   grant one allowance of one to four rounds from their own terminal with
   `F authorize-rework <job> <rounds>`. At the cap the approver marks

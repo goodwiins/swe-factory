@@ -442,7 +442,8 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
 | exit 0, `"action": "adjudicate"` | the owner's repair allowance may cover open code and cross-model findings. Skip the canary and go to step 5 for the approver to judge them |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7, reference.md). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
+| exit 0, `"action": "auto-repair"` | the open code findings (alone, or with the cross-model lens's) name one defect with a fix, in `defect.file` (GOO-1047): `max_rounds` went up by one, the job's one automatic repair round. Keep the issue In Progress, skip step 7 (reference.md) and leave `factory-escalated` off. Rework as below, with the repair-round line in the message: `F commit` refuses a file outside the spec's `## Files` this round. The next cap escalates `the automatic repair round is used` unless only the cross-model lens dissents |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7, reference.md). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. Its `no_auto_repair` says why the automatic repair round did not apply; quote it under `## For the human`. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
 
@@ -462,6 +463,13 @@ rewrite build.md for round <N+1>. Answer each finding: fixed, or why not.
 The same findings as one list, deduplicated across lenses:
 <the output of `F findings <id> <N>`, verbatim>
 ```
+
+After `"action": "auto-repair"`, add this line to that message, and to
+`rework-<N+1>.md` when you write one: `This is the automatic repair round
+for <defect.file>. Stay inside the spec's ## Files: F commit refuses any
+other file. If the fix needs another file or a spec change, write STATUS:
+BLOCKED.` A BLOCKED build or a refused `F commit` escalates DEFECT (step 7,
+reference.md).
 
 `F findings <id> <N>` (read-only) merges findings that two lenses made on
 the same file within three lines, keeps every lens that saw each one, and

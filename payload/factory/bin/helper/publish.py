@@ -782,7 +782,7 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         if code[0] in "RC":  # rename/copy: next entry is the source, staged already
             seen.append(entries[i + 1]); i += 1
         i += 1
-    scope_problem = repair_scope_problem(d, seen)
+    scope_problem = repair_scope_problem(d, seen) or auto_repair_scope_problem(d, seen)
     if scope_problem:
         refuse("COMMIT", [scope_problem])
     if not seen:

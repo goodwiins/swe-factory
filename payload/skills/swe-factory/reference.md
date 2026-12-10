@@ -406,7 +406,9 @@ a dispatched job session, which is where a job's steps now run):
   list for the builder, each marked new or with the round that first named
   its file. Read-only.
 - `F cap <id> <N>`: at the round cap, extend once, record a cross-model
-  dissent, send code findings for adjudication, or escalate. `F cap <id> <N> --repair` spends
+  dissent, send code findings for adjudication, grant the job's one
+  automatic repair round when the open code findings name one defect with a
+  fix (`auto-repair`, GOO-1047, job.md step 4), or escalate. `F cap <id> <N> --repair` spends
   one owner-authorized repair round after the approver confirms a defect (step 5).
 - `F growth <id>`: added lines at the round-1 head and now, their ratio, the
   run of xmodel-only rounds, and `rebuild`. Run before every rework round

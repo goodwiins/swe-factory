@@ -4,6 +4,7 @@ round-cap rule (F cap, with the push, evidence and reopen gates). Both rest
 on `answered`, the owner answer F answers found, given after F push put the
 question on a [needs decision] draft PR (`asked`)."""
 import json
+import re
 import subprocess
 
 import pytest
@@ -1041,3 +1042,306 @@ def test_legacy_grant_renewal_preserves_spent_round_and_rejected_head(repair_job
     assert grant["uses"] == d["review_rework"]["uses"]
     assert grant["renewals"][0]["invalidated_at"] == d["review_rework"]["invalidated_at"]
     assert F.repair_head_problem(renewed, H)
+
+
+# ------------------------------- automatic repair round (GOO-1047) --
+# The owner, 2026-12-10: at the cap, one repair round with no owner step when
+# the open code (or code and cross-model) findings name one defect with a fix.
+
+STORE_TS = "frontend/src/store/agentChatStore.ts"
+LENSES_845 = ["code", "security", "ui", "ux", "verify", "xmodel"]
+SPEC_845 = ("# Move project documents\n\n## Acceptance criteria\n"
+            "1. Moving documents refreshes every affected project.\n\n"
+            f"## Files\n- `{STORE_TS}` the agent store\n- `frontend/src/store/projectStore.ts`\n"
+            "- `frontend/src/store/__tests__/` the store tests\n\n"
+            "## Decisions needed\nNone.\n\n## Out of scope\nx\n")
+# Round 3 of GOO-845's job, synthetic text in the same shape.
+CODE_845 = (f"1. {STORE_TS}:642-648, 1292-1298 and 1765-1773 (`PROJECT_TARGETED_TOOLS` "
+            "aggregation in the global widget). The widget keeps one project id per turn.\n"
+            "   - Example: a turn that moves the documents of two projects refreshes the last.\n"
+            "   - Example: the first project's document list stays stale until a reload.\n"
+            "   - Fix: in the widget, collect a set of the project ids the turn touched and "
+            "refresh each of them.\n")
+XMODEL_845 = (f"1. {STORE_TS}:646 [P1] The global agent retains only the last project ID "
+              "written in a turn.\n"
+              "   Failure: a turn changes two projects; the first project's list stays stale.\n"
+              "   Fix: Collect every affected project ID, then refresh each project's documents.\n")
+XMODEL_NOTES = "".join(f"{i}. frontend/src/{n}.ts:{i}0 [P2] note {n}\n   Failure: x\n   Fix: y\n"
+                       for i, n in ((1, "a"), (2, "b"), (3, "c")))
+ROUND2_XMODEL = (f"1. {STORE_TS}:266 [P1] The store drops the moved documents' project; also "
+                 f"`{STORE_TS}:634` and frontend/src/store/projectStore.ts:88.\n"
+                 "   Failure: x\n   Fix: refresh both projects.\n")
+
+
+def review_845(jobs, rnd, lens, verdict, findings="None.", notes="None.", head=H, doubled=False):
+    """A review file in the shape the lenses wrote on GOO-845: code with a
+    VERIFY-PLAN line, xmodel with `## Checks` and (doubled) its `## Findings`
+    heading twice in a row."""
+    folder = jobs / "j" / f"round-{rnd}"
+    folder.mkdir(exist_ok=True)
+    plan = "VERIFY-PLAN: OK\n" if lens == "code" else ""
+    heading = "## Findings\n\n## Findings\n\n" if doubled else "## Findings\n"
+    path = folder / f"review-{lens}.md"
+    path.write_text(f"VERDICT: {verdict}\nHEAD: {head}\nBASE: {B}\n{plan}\n## Checks\nran\n\n"
+                    f"{heading}{findings}\n\n## Notes\n{notes}\n")
+    return path
+
+
+def auto_job(jobs, monkeypatch, rnd=3, cap=3, doubled=True, code=CODE_845, xmodel=XMODEL_845,
+             spec=SPEC_845, changed=(STORE_TS, "frontend/src/store/projectStore.ts"), **kw):
+    """GOO-845's cap: round 3 of cap 3 on head H. security, ui, ux PASS,
+    verify PASS (shadow), code and xmodel CHANGES on one defect; in round
+    2 only xmodel asked for changes, naming the store file among others."""
+    lenses = {str(r): list(LENSES_845) for r in range(1, rnd + 1)}
+    make_job(jobs, "j", phase="review", round=rnd, max_rounds=cap, lenses_round=lenses, **kw)
+    monkeypatch.setattr(F, "head", lambda d: H)
+    monkeypatch.setattr(F, "changed_files", lambda d, **k: list(changed))
+    F.VERIFY_MODE_FILE.write_text("shadow\n")
+    if spec is not None:
+        (jobs / "j" / "spec.md").write_text(spec)
+    runs = {}
+    for r in (rnd - 1, rnd):
+        for lens in LENSES_845:
+            if lens == "code" and r == rnd and code is not None:
+                review_845(jobs, r, lens, "CHANGES", code)
+            elif lens == "xmodel":
+                review_845(jobs, r, lens, "CHANGES", xmodel if r == rnd else ROUND2_XMODEL,
+                           XMODEL_NOTES, doubled=doubled and r == rnd)
+            else:
+                path = review_845(jobs, r, lens, "PASS")
+                if lens == "verify":
+                    runs[str(r)] = {"head": H, "verdict": "PASS", "review_sha": F.file_sha(path)}
+    F.STORE.docs["j"]["verify_runs"] = runs
+
+
+def cap_out(capsys, code):
+    assert call(F.cmd_cap, "j", str(F.load("j")["round"])) == code
+    out = json.loads(capsys.readouterr().out)
+    out.pop("growth")
+    return out
+
+
+@pytest.mark.parametrize("doubled", [True, False])
+def test_cap_grants_one_automatic_repair_for_the_goo845_shape(jobs, monkeypatch, capsys, doubled):
+    auto_job(jobs, monkeypatch, doubled=doubled)
+    assert call(F.cmd_verdicts, "j", "3") == 1
+    capsys.readouterr()
+    assert cap_out(capsys, 0) == {"action": "auto-repair", "max_rounds": 4, "defect": {
+        "file": STORE_TS, "lines": [642, 648], "lenses": ["code", "xmodel"]}}
+    # The doubled heading: section() reads the first, empty `## Findings`, so
+    # the count (and the extend rule) see no xmodel finding; the repair rule
+    # reads every Findings section, and never the `## Notes` items.
+    assert F.count_findings("j", 3, ["xmodel"]) == (0 if doubled else 1)
+    assert [f["line"] for f in F.round_findings("j", 3, ["xmodel"], every=True)] == [646]
+    d = F.load("j")
+    rec = d["cap_auto_repair"]
+    assert d["max_rounds"] == 4 and (rec["round"], rec["from"], rec["head"]) == (3, 3, H)
+    assert rec["spec_sha"] == F.rework_spec("j")[0] and F.epoch(rec["at"]) is not None
+    assert not any(k in d for k in ("cap_extended", "xmodel_dissent", "review_rework"))
+    assert call(F.cmd_set, "j", ["cap_auto_repair=x"]) == 2  # kept by the helper
+    assert call(F.cmd_set, "j", ["round=4"]) == 0  # the repair round is allowed now
+    capsys.readouterr()
+    # Round 4, the repaired head, is reviewed in full. Still CHANGES at the new
+    # cap, with fewer findings than round 3 (2 when counted, without the
+    # doubled heading): no extension and no second automatic round.
+    fresh = "d" * 40
+    monkeypatch.setattr(F, "head", lambda d: fresh)
+    F.STORE.docs["j"]["lenses_round"]["4"] = ["code", "security", "xmodel"]
+    review_845(jobs, 4, "code", "CHANGES", CODE_845, head=fresh)
+    for lens in ("security", "xmodel"):
+        review_845(jobs, 4, lens, "PASS", head=fresh)
+    out = cap_out(capsys, 1)
+    assert out["action"] == "escalate" and out["changes"] == ["code"]
+    assert out["why"] == "the automatic repair round is used (granted at round 3)"
+    d = F.load("j")
+    assert d["max_rounds"] == 4 and d["cap_auto_repair"] == rec and "cap_extended" not in d
+
+
+def test_after_the_automatic_round_only_xmodel_still_dissents(jobs, monkeypatch, capsys):
+    auto_job(jobs, monkeypatch)
+    assert cap_out(capsys, 0)["action"] == "auto-repair"
+    assert call(F.cmd_set, "j", ["round=4"]) == 0
+    capsys.readouterr()
+    F.STORE.docs["j"]["lenses_round"]["4"] = ["code", "security", "xmodel"]
+    for lens in ("code", "security"):
+        review_845(jobs, 4, lens, "PASS")
+    review_845(jobs, 4, "xmodel", "CHANGES", XMODEL_845)
+    assert cap_out(capsys, 0)["action"] == "dissent"  # as after an extension
+    assert F.load("j")["max_rounds"] == 4
+
+
+def test_code_alone_naming_one_defect_gets_the_round(jobs, monkeypatch, capsys):
+    auto_job(jobs, monkeypatch)
+    review_845(jobs, 3, "xmodel", "PASS")
+    assert cap_out(capsys, 0)["defect"] == {"file": STORE_TS, "lines": [642, 648], "lenses": ["code"]}
+
+
+def test_xmodel_alone_naming_one_defect_keeps_the_dissent(jobs, monkeypatch, capsys):
+    auto_job(jobs, monkeypatch, code=None)
+    review_845(jobs, 3, "code", "PASS")
+    assert cap_out(capsys, 0)["action"] == "dissent"
+    d = F.load("j")
+    assert d["max_rounds"] == 3 and "cap_auto_repair" not in d
+
+
+def test_an_active_owner_grant_still_goes_to_adjudication(jobs, monkeypatch, capsys):
+    auto_job(jobs, monkeypatch, review_rework={"source": "owner-terminal", "rounds": 2, "uses": [],
+                                               "spec_sha": "x", "at": AFTER, "host": "mini"})
+    assert cap_out(capsys, 0) == {"action": "adjudicate", "round": 3}
+    assert "cap_auto_repair" not in F.load("j")
+
+
+SECOND = "   - Fix: refresh the list.\n"
+
+
+@pytest.mark.parametrize("case,why", [
+    ("two defects", "more than one defect"),
+    ("two files", "more than one file"),
+    ("no fix", "no concrete `Fix:` line"),
+    ("placeholder fix", "no concrete `Fix:` line"),
+    ("unplaced", "names no path:line"),
+    ("P0", "P0"),
+    ("new file", "not converging"),
+    ("same name elsewhere", "no earlier round's findings named"),
+    ("ux changes", "only code, or code and xmodel"),
+    ("verify not pass", "every other lens must PASS"),
+    ("plan dispute", "disputes the verification plan"),
+    ("used", "automatic repair round is used"),
+    ("extended", "the one extra round is used"),
+    ("spent grant", "owner's repair authorization"),
+    ("answer round", "owner answer already opened"),
+    ("raised cap", "cap was raised"),
+    ("hold", "on hold"),
+    ("sensitive spec", "SENSITIVE"),
+    ("sensitive kind", "SENSITIVE"),
+    ("provisional", "provisional decisions"),
+    ("open decision", "open decisions or no explicit Files"),
+    ("no files list", "open decisions or no explicit Files"),
+    ("outside files", "outside the spec's Files list"),
+    ("not changed", "not one file this branch changes"),
+])
+def test_cap_escalates_as_before_unless_every_condition_holds(jobs, monkeypatch, capsys, case, why):
+    kw, code, xmodel, spec = {}, CODE_845, XMODEL_845, SPEC_845
+    changed = (STORE_TS, "frontend/src/store/projectStore.ts")
+    if case == "two defects":
+        xmodel = xmodel.replace(":646", ":900")
+    if case == "two files":
+        xmodel = xmodel.replace(STORE_TS, "frontend/src/store/projectStore.ts")
+    if case == "no fix":
+        code = code.replace("   - Fix:", "   - Note:")
+    if case == "placeholder fix":
+        xmodel = re.sub(r"Fix: .*", "Fix: None", xmodel)
+    if case == "unplaced":
+        xmodel = xmodel.replace(f"{STORE_TS}:646 ", "")
+    if case == "P0":
+        xmodel = xmodel.replace("[P1]", "[P0]")
+    if case in ("new file", "same name elsewhere"):
+        moved = "frontend/src/widget/agentChatStore.ts"
+        code, xmodel = code.replace(STORE_TS, moved), xmodel.replace(STORE_TS, moved)
+        changed = (moved,)
+        if case == "new file":
+            code, xmodel = code.replace(moved, "frontend/src/widget/other.ts"), \
+                xmodel.replace(moved, "frontend/src/widget/other.ts")
+    if case == "used":
+        kw["cap_auto_repair"] = {"round": 1}
+    if case == "extended":
+        kw.update(cap_extended={"round": 3}, round=4, cap=4)
+    if case == "spent grant":
+        kw["review_rework"] = {"source": "owner-terminal", "rounds": 1, "uses": [{"round": 1}],
+                               "spec_sha": "x", "at": AFTER, "host": "mini"}
+    if case == "answer round":
+        kw["answer_round"] = 2
+    if case == "raised cap":
+        kw.update(round=4, cap=4)
+    if case == "hold":
+        kw["hold"] = "owner hold"
+    if case == "sensitive spec":
+        spec = spec.replace("## Out of scope", "## Decisions made\n- S1: the owner allows it.\n\n"
+                                               "## Out of scope")
+    if case == "sensitive kind":
+        kw["kind"] = "SENSITIVE"
+    if case == "provisional":
+        kw["provisional"] = {"asked": ASKED}
+    if case == "open decision":
+        spec = spec.replace("## Decisions needed\nNone.", "## Decisions needed\n1. Move them? P6.")
+    if case == "no files list":
+        spec = re.sub(r"(?s)## Files\n.*?\n\n", "", spec)
+    if case == "outside files":
+        spec = spec.replace(f"- `{STORE_TS}` the agent store\n", "")
+    if case == "not changed":
+        changed = ("frontend/src/store/projectStore.ts",)
+    rnd = kw.pop("round", 3)
+    auto_job(jobs, monkeypatch, rnd=rnd, cap=kw.pop("cap", 3), code=code, xmodel=xmodel, spec=spec,
+             changed=changed, **kw)
+    if case == "ux changes":
+        review_845(jobs, rnd, "ux", "CHANGES", f"1. {STORE_TS}:646 the list flickers\n{SECOND}")
+    if case == "verify not pass":  # allowed by design: exit 0 on its own, not a PASS
+        path = review_845(jobs, rnd, "verify", "INCONCLUSIVE")
+        F.STORE.docs["j"]["verify_runs"][str(rnd)] = {
+            "head": H, "verdict": "INCONCLUSIVE", "mode": "by-design", "review_sha": F.file_sha(path)}
+    if case == "plan dispute":
+        path = jobs / "j" / f"round-{rnd}" / "review-code.md"
+        path.write_text(path.read_text().replace("VERIFY-PLAN: OK", "VERIFY-PLAN: DISPUTED the plan"))
+    out = cap_out(capsys, 1)
+    assert out["action"] == "escalate" and why in out["no_auto_repair"], out
+    d = F.load("j")
+    assert d["max_rounds"] == (4 if case in ("extended", "raised cap") else 3)
+    assert "cap_auto_repair" not in d or case == "used"
+    if case == "new file":
+        assert out["why"].startswith("not converging")
+
+
+def test_one_defect_reads_ranges_on_one_file():
+    def f(text):
+        return {"text": text}
+    one = F.one_defect
+    assert one([f("a/b.ts:642-648 x"), f("b.ts:646 [P1] y")])[0] == {"file": "a/b.ts", "lines": [642, 648]}
+    assert one([f("a/b.ts:10 x"), f("a/b.ts:13 y"), f("a/b.ts:16-20 z")])[0]["lines"] == [10, 20]
+    assert one([f("a/b.ts:10 x"), f("a/b.ts:14 y")])[0] is None  # 4 apart: two defects
+    assert one([f("a/b.ts:20-10 x"), f("a/b.ts:22 y")])[0]["lines"] == [10, 22]
+    assert one([f("a/b.ts:10\u201314 x"), f("a/b.ts:17 y")])[0]["lines"] == [10, 17]  # an en dash
+    assert one([f("a/b.ts:10 x"), f("c/b.ts:10 y")])[0] is None  # same name, two files
+    assert one([f("[P1] no place")])[0] is None and one([])[0] is None
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("x\n   Fix: refresh each project", True),
+    ("x\n   - Fix: refresh each project", True),
+    ("x\n   * **Fix:** refresh each project", True),
+    ("x\n   Fix: None", False),
+    ("x\n   Fix: -", False),
+    ("x\n   Fix: n/a.", False),
+    ("x\n   Fix:", False),
+    ("x, and the fix you want is to refresh", False),
+    ("x\n   Fixes: refresh", False),
+    ("x. Fix: refresh inline", False),
+])
+def test_a_fix_is_a_labelled_line_with_text(text, ok):
+    assert F.has_fix(text) is ok
+
+
+def test_the_automatic_round_commits_only_inside_the_spec_files(jobs, tmp_path, monkeypatch, capsys):
+    auto_job(jobs, monkeypatch)
+    assert cap_out(capsys, 0)["action"] == "auto-repair"
+    assert call(F.cmd_set, "j", ["phase=build", "round=4"]) == 0
+    capsys.readouterr()
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "job_worktree", lambda d: wt)
+    monkeypatch.setattr(F, "staged_secrets", lambda *a, **kw: False)
+    (wt / "README").write_text("Outside the repair scope\n")
+    assert call(F.cmd_commit, "j", ["-m", "fix: refresh every project"]) == 1
+    assert "outside the spec's Files list: README" in capsys.readouterr().out
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "base"
+    sh("git", "restore", "README", cwd=wt)
+    tests = wt / "frontend" / "src" / "store" / "__tests__"
+    tests.mkdir(parents=True)
+    (wt / STORE_TS).write_text("export const x = 1;\n")
+    (tests / "agentChatStore.test.ts").write_text("test('x', () => {});\n")
+    assert call(F.cmd_commit, "j", ["-m", "fix: refresh every project"]) == 0
+    capsys.readouterr()
+    # A changed spec stops the round's commits.
+    with (jobs / "j" / "spec.md").open("a") as spec:
+        spec.write("\nRevised.\n")
+    (wt / STORE_TS).write_text("export const x = 2;\n")
+    assert call(F.cmd_commit, "j", ["-m", "fix: again"]) == 1
+    assert "the spec changed" in capsys.readouterr().out
