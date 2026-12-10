@@ -197,6 +197,9 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
     (tmp_path / "jobs").mkdir()
+    # GOO-906: no writers.mode now checks who wrote each gate record. These
+    # tests test other gates; test_gate_writers removes or rewrites the file.
+    (tmp_path / "writers.mode").write_text("shadow\n")
     return tmp_path / "jobs"
 
 

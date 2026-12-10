@@ -1,7 +1,10 @@
 """GOO-880: F push and F evidence take an approval or a lens review only from
 its own writer, as the PostToolUse hook noted it (lib/gate_integrity.py),
-once this Mac's writers mode is on. In shadow (the default) a record without
-its writer is reported and passes."""
+once this Mac's writers mode is on. In shadow a record without its writer is
+reported and passes. GOO-906: no writers.mode is on from
+WRITERS_DEFAULT_SINCE, and a PR review PASS counts only from the
+factory-pr-reviewer. The jobs fixture writes `shadow`; a test of the default
+removes it."""
 
 import hashlib
 import json
@@ -331,3 +334,107 @@ def test_missing_mode_refuses_a_pr_review_pass_without_its_reviewer(jobs, monkey
     note(jobs, "pr-review.md", "swe-factory:factory-pr-reviewer", session="other-mac-loop")
     assert call(F.cmd_pr_review, "j") == 0
     assert F.load("j")["pr_review"] == H
+
+
+def test_missing_mode_spares_jobs_in_flight_before_its_date(jobs, monkeypatch, capsys):
+    # Records written before the writer notes, or by a Codex session, keep
+    # the shadow behavior on a job created before the default went on.
+    no_mode(jobs)
+    assert F.WRITERS_DEFAULT_SINCE > OLD[:10] and F.WRITERS_DEFAULT_SINCE <= NEW[:10]
+    push_job(jobs, monkeypatch, created=OLD)
+    capsys.readouterr()
+    assert writer_problems() == []
+    assert "GOO-880 shadow, not enforced: decision.md" in capsys.readouterr().err
+    F.save(F.load("j"))
+    assert "writers_pin" not in F.STORE.docs["j"]
+
+
+def test_a_refusal_says_how_to_go_on(jobs, monkeypatch, capsys):
+    no_mode(jobs)
+    push_job(jobs, monkeypatch, created=NEW)
+    probs = F.approval_problems(F.load("j"))
+    way = probs[-1]
+    assert way.startswith("to go on, run the reviews and the approval again through their agents "
+                          "in Claude Code, each writing its own file with the Write tool; or the "
+                          "owner writes `shadow` to ~/.claude/factory/writers.mode on this Mac"), way
+    assert "writers_pin" not in way  # not pinned yet: `shadow` alone releases it
+    assert sum(p == way for p in probs) == 1
+    # F evidence prints one line: the first problem and the way on.
+    evidence_job(jobs, monkeypatch, H)
+    F.STORE.docs["j"].update(pr_review=H, created=NEW, sessions=[{"session": SID, "host": "mini"}])
+    monkeypatch.setattr(F, "ci_check", lambda *a: None)
+    F.save(F.load("j"))  # the home Mac projects, and pins the job
+    capsys.readouterr()
+    assert call(F.cmd_evidence, "7") == 1
+    out = capsys.readouterr().out
+    assert "EVIDENCE: NONE the approval is not the factory-approver's" in out
+    assert "; to go on, run the reviews and the approval again" in out
+    assert out.rstrip().endswith("`F set j writers_pin=null`"), out
+
+
+def test_the_default_pins_and_only_the_owner_releases(jobs, monkeypatch, capsys):
+    no_mode(jobs)
+    push_job(jobs, monkeypatch, created=NEW)
+    F.save(F.load("j"))  # the home Mac projects, and pins the job
+    assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
+    mode(jobs, "shadow")  # a session that writes `shadow` does not release it
+    probs = F.approval_problems(F.load("j"))
+    assert len(writer_problems()) == 3
+    assert probs[-1].endswith(", then releases the job from their own terminal: "
+                              "`F set j writers_pin=null`"), probs[-1]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    assert call(F.cmd_set, "j", ["writers_pin=null"]) == 1
+    assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
+    from test_factory import as_owner
+    as_owner(monkeypatch)
+    assert call(F.cmd_set, "j", ["writers_pin=null"]) == 0
+    assert not F.STORE.docs["j"].get("writers_pin")
+    capsys.readouterr()
+    assert writer_problems() == []  # shadow: reported, and passes
+    F.save(F.load("j"))
+    assert not F.STORE.docs["j"].get("writers_pin")
+    no_mode(jobs)  # the default again: the next save pins it again
+    F.save(F.load("j"))
+    assert F.STORE.docs["j"]["writers_pin"] == F.WRITERS_DEFAULT_SINCE
+
+
+def test_a_codex_job_is_refused_by_default_and_told_how_to_go_on(jobs, monkeypatch):
+    no_mode(jobs)
+    push_job(jobs, monkeypatch, created=NEW)
+    F.STORE.docs["j"]["sessions"] = [{"session": "codex-019a", "host": "mini"}]
+    probs = F.approval_problems(F.load("j"))
+    assert len(writer_problems()) == 3
+    assert all("a Codex session writes no notes" in p for p in writer_problems())
+    assert "or the owner writes `shadow`" in probs[-1]
+
+
+def test_a_pr_review_changes_needs_no_writer(jobs, monkeypatch):
+    # The loop skips a head it asked changes on; a CHANGES from any writer
+    # is recorded, as before.
+    no_mode(jobs)
+    pr_review_job(jobs, monkeypatch, verdict="CHANGES")
+    assert call(F.cmd_pr_review, "j") == 1
+    assert F.load("j")["pr_review_changes"] == H
+
+
+def test_a_pr_review_pass_in_explicit_shadow_is_reported_and_recorded(jobs, monkeypatch, capsys):
+    mode(jobs, "shadow")
+    pr_review_job(jobs, monkeypatch)
+    note(jobs, "pr-review.md", None)
+    capsys.readouterr()
+    assert call(F.cmd_pr_review, "j") == 0
+    assert "GOO-880 shadow, not enforced: pr-review.md is not the factory-pr-reviewer's: " \
+        "written by session" in capsys.readouterr().err
+    assert F.load("j")["pr_review"] == H
+
+
+def test_a_pr_review_pass_from_codex_is_refused_and_says_why(jobs, monkeypatch, capsys):
+    no_mode(jobs)
+    pr_review_job(jobs, monkeypatch)
+    monkeypatch.setenv("CODEX_THREAD_ID", "019a0b1c-2d3e-4f50-8a6b-7c8d9e0f1a2b")
+    capsys.readouterr()
+    assert call(F.cmd_pr_review, "j") == 2
+    err = capsys.readouterr().err
+    assert "a Codex session writes no notes" in err
+    assert "to go on, review the head again through the factory-pr-reviewer agent (the review " \
+        "loop in Claude Code)" in err
