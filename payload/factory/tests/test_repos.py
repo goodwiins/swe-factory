@@ -201,7 +201,7 @@ def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
 
 
-GOOD_DOCS ={"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--strict"],
+GOOD_DOCS = {"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--strict"],
              "paths": ["README.md", "docs/guides/"], "timeout": 120}
 
 

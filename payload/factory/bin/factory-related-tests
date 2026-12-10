@@ -532,7 +532,10 @@ def doc_lines(text: str) -> list:
 def fenced_blocks(text: str) -> list:
     """[(opening fence line, closing fence line)], 1-based, of the fenced
     blocks of a Markdown text, found and numbered as the NOUS check finds
-    them (an unclosed block runs to the end of the file)."""
+    them (an unclosed block runs to the end of the file). It mirrors
+    `iter_blocks` and `_FENCE_OPEN_RE` in NOUS's
+    scripts/docs/check_doc_snippets.py: if NOUS changes how that finds
+    blocks, change this too, or the old-or-new split goes wrong."""
     lines = doc_lines(text)
     out, i = [], 0
     while i < len(lines):
