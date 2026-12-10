@@ -4,6 +4,8 @@ once this Mac's writers mode is on. In shadow (the default) a record without
 its writer is reported and passes."""
 
 import hashlib
+import json
+import subprocess
 
 import pytest
 from test_factory import F, call, evidence_job, jobs, make_job  # noqa: F401
@@ -252,3 +254,80 @@ def test_a_malformed_note_never_crashes_push_or_save(jobs, monkeypatch, capsys, 
     F.save(F.load("j"))
     assert F.STORE.docs["j"]["decision"]["writer"] is None
     assert F.record_writer(F.load("j"), "decision.md")[0] is None
+
+
+# ---------------------------------------------------------------- GOO-906 --
+# Codex Security finding acf_096db9759fc600cea75cce35bd282323: with no
+# writers.mode, a record without its writer was only reported, so a main
+# session could write the approval and the lens reviews for its own head, and
+# `F pr-review` recorded a PASS with no check of who wrote it.
+
+NEW = "2026-12-20T10:00:00"  # created after the default's date
+OLD = "2026-12-01T10:00:00"  # in flight before it
+
+
+def no_mode(jobs):
+    (jobs.parent / "writers.mode").unlink(missing_ok=True)
+
+
+def note_by_session(jobs):
+    """The main session (no agent type) writes the gate records itself."""
+    for rel in ("decision.md", "round-1/review-code.md", "round-1/review-security.md"):
+        note(jobs, rel, None)
+
+
+def test_missing_mode_refuses_a_session_written_approval_at_push(jobs, monkeypatch):
+    no_mode(jobs)
+    push_job(jobs, monkeypatch, created=NEW)
+    note_by_session(jobs)
+    probs = writer_problems()
+    assert sum("written by session" in p for p in probs) == 3, probs
+    note_all(jobs)
+    assert writer_problems() == []
+
+
+def test_missing_mode_refuses_session_written_records_at_evidence(jobs, monkeypatch, capsys):
+    no_mode(jobs)
+    evidence_job(jobs, monkeypatch, H)
+    F.STORE.docs["j"].update(pr_review=H, created=NEW, sessions=[{"session": SID, "host": "mini"}])
+    monkeypatch.setattr(F, "ci_check", lambda *a: None)
+    for rel in ("decision.md", "round-1/review-code.md", "round-1/review-security.md"):
+        note(jobs, rel, None)
+    F.save(F.load("j"))
+    capsys.readouterr()
+    assert call(F.cmd_evidence, "7") == 1
+    assert "the approval is not the factory-approver's (its writer: session)" in capsys.readouterr().out
+
+
+def pr_review_job(jobs, monkeypatch, created=NEW, verdict="PASS"):
+    make_job(jobs, "j", phase="pr-open", pr=9, created=created,
+             sessions=[{"session": SID, "host": "mini"}])
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"headRefOid": H}), ""))
+    review = jobs / "j" / "pr-review.md"
+    review.write_text(f"VERDICT: {verdict}\nHEAD: {H}\n\n## Findings\nNone.\n")
+    return review
+
+
+def test_missing_mode_refuses_a_pr_review_pass_without_its_reviewer(jobs, monkeypatch, capsys):
+    no_mode(jobs)
+    review = pr_review_job(jobs, monkeypatch)
+    assert call(F.cmd_pr_review, "j") == 2  # no note
+    note(jobs, "pr-review.md", None)  # the review loop's own session wrote it
+    capsys.readouterr()
+    assert call(F.cmd_pr_review, "j") == 2
+    err = capsys.readouterr().err
+    assert "pr-review.md is not the factory-pr-reviewer's: written by session" in err
+    note(jobs, "pr-review.md", "factory-builder")
+    assert call(F.cmd_pr_review, "j") == 2
+    assert "pr_review" not in F.STORE.docs["j"]
+    # The reviewer's own file, edited afterwards.
+    note(jobs, "pr-review.md", "factory-pr-reviewer", session="review-loop")
+    review.write_text(review.read_text() + "\n")
+    assert call(F.cmd_pr_review, "j") == 2
+    assert "changed after its noted write" in capsys.readouterr().err
+    # The reviewer, run by the review loop on another Mac: its session never
+    # drove the job, and that is how the review loop runs.
+    note(jobs, "pr-review.md", "swe-factory:factory-pr-reviewer", session="other-mac-loop")
+    assert call(F.cmd_pr_review, "j") == 0
+    assert F.load("j")["pr_review"] == H
