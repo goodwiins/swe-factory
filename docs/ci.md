@@ -11,6 +11,13 @@ The artifact identifies the tested head and tree, the fetched base SHA,
 and whether changed paths require macOS tests. A candidate that falls
 behind `main` must be updated and tested again.
 
+The `checkout-base` job runs the same base and version check first, on its
+own. The other three jobs require it, so a head that does not contain `main`
+fails in seconds and the long jobs do not start. `factory-payload-linux`
+runs in four containers. `.circleci/split-payload-tests.py` gives each
+container whole test files, picked by the file timings of earlier runs, and
+fails the container if the shares do not cover every file exactly once.
+
 The helper's first line pins its interpreter to `/usr/bin/python3 -IS`
 (GOO-911). The Linux image (`cimg/python:3.12.16-node`, Ubuntu 22.04) has
 `/usr/bin/python3` 3.10.12, so the payload tests that run the helper as its

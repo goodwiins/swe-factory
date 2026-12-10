@@ -10,24 +10,8 @@ commands:
             python -m pip install --disable-pip-version-check pytest
             python -m pytest tests/plugin -q --junitxml=test-results/packaging.xml
 
-jobs:
-  packaging-python39:
-    docker:
-      - image: cimg/python:3.9.25
-    resource_class: medium
+  verify-checkout-base:
     steps:
-      - checkout
-      - test-package
-      - store_test_results:
-          path: test-results
-
-  packaging-and-dashboard-python312:
-    docker:
-      - image: cimg/python:3.12.16-node
-    resource_class: medium
-    steps:
-      - checkout:
-          method: full
       - run:
           name: Verify the checkout base and plugin version
           command: |
@@ -46,6 +30,39 @@ jobs:
               --branch "$CIRCLE_BRANCH" --job-number "$CIRCLE_BUILD_NUM" \
               --output evidence/checkout-evidence.json
             python -I .circleci/check-release-version.py "$base_sha"
+
+jobs:
+  # GOO-1035: the same check as packaging-and-dashboard-python312, run first
+  # on its own. A head that does not contain main, or a shipped change with no
+  # new version, fails here in seconds and the other jobs do not start. The
+  # evidence artifact still comes from packaging-and-dashboard-python312.
+  checkout-base:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: small
+    steps:
+      - checkout:
+          method: full
+      - verify-checkout-base
+
+  packaging-python39:
+    docker:
+      - image: cimg/python:3.9.25
+    resource_class: medium
+    steps:
+      - checkout
+      - test-package
+      - store_test_results:
+          path: test-results
+
+  packaging-and-dashboard-python312:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: medium
+    steps:
+      - checkout:
+          method: full
+      - verify-checkout-base
       - test-package
       - run:
           name: Test the offline eval grader
@@ -65,6 +82,10 @@ jobs:
     docker:
       - image: cimg/python:3.12.16-node
     resource_class: medium
+    # GOO-1037: four containers, each running whole test files picked by file
+    # timings. test_bisect.py alone takes about a quarter of the suite's time,
+    # so a fifth container would not shorten the job.
+    parallelism: 4
     environment:
       UV_PYTHON: "3.12"
     steps:
@@ -103,18 +124,36 @@ jobs:
             # some guard tests run from /tmp, and the guard never looks up /home.
             export TMPDIR=/var/tmp/factory-tests UV_OFFLINE=1 FACTORY_UVX="$(command -v uvx)"
             mkdir -p "$TMPDIR" test-results
-            ./run-tests.sh \
-              --ignore=test_verify_min.py --ignore=test_verify_r31.py \
-              --ignore=test_verify_s2.py --ignore=test_verify_s3.py \
-              --ignore=test_verify_s4.py --ignore=test_verify_s5.py \
-              --ignore=test_verify_vfix.py \
-              -rs --durations=10 --junitxml="$PWD/test-results/factory-payload.xml"
+            ignore=(
+              --ignore=test_verify_min.py --ignore=test_verify_r31.py
+              --ignore=test_verify_s2.py --ignore=test_verify_s3.py
+              --ignore=test_verify_s4.py --ignore=test_verify_s5.py
+              --ignore=test_verify_vfix.py
+            )
+            # GOO-1037: this container runs its share of the test files. The
+            # script checks that the shares cover every file exactly once.
+            # junit_family=legacy writes the file attribute that the split
+            # matches timings by.
+            python -I .circleci/split-payload-tests.py "${ignore[@]}" \
+              payload/factory/tests > "$TMPDIR/share"
+            mapfile -t share < "$TMPDIR/share"
+            if [ "${#share[@]}" = 0 ]; then
+              echo "No test files in this container's share."
+              exit 0
+            fi
+            ./run-tests.sh "${ignore[@]}" -o junit_family=legacy \
+              -rs --durations=10 --junitxml="$PWD/test-results/factory-payload.xml" \
+              "${share[@]}"
       - store_test_results:
           path: test-results
 
 workflows:
   linux:
     jobs:
-      - packaging-python39
-      - packaging-and-dashboard-python312
-      - factory-payload-linux
+      - checkout-base
+      - packaging-python39:
+          requires: [checkout-base]
+      - packaging-and-dashboard-python312:
+          requires: [checkout-base]
+      - factory-payload-linux:
+          requires: [checkout-base]
