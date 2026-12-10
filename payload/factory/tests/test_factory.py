@@ -198,6 +198,9 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
     (tmp_path / "jobs").mkdir()
+    # GOO-906: no writers.mode now checks who wrote each gate record. These
+    # tests test other gates; test_gate_writers removes or rewrites the file.
+    (tmp_path / "writers.mode").write_text("shadow\n")
     return tmp_path / "jobs"
 
 
@@ -2558,6 +2561,14 @@ def owner_step(name: str, jobs, monkeypatch, tmp_path):
     if name == "an owner field with its own value check":
         make_job(jobs, "j")
         return F.cmd_set, "j", ["verify_review=real"]
+    if name == "the writer check's stored decision":  # GOO-906
+        make_job(jobs, "j", writers_pin="on")
+        return F.cmd_set, "j", ["writers_pin=off"]
+    if name == "migrate":  # GOO-906: uploads a job.json as it is
+        (jobs / "old").mkdir()
+        (jobs / "old" / "job.json").write_text(json.dumps({"id": "old", "linear": "GOO-1",
+                                                           "phase": "build"}))
+        return F.cmd_migrate, []
     if name == "waiver":
         make_job(jobs, "j", phase="pr-open", pr=5)
         return F.cmd_set, "j", ["pr_review=waived"]
@@ -2640,7 +2651,8 @@ OWNER_STEPS = ["owner field", "an owner field with its own value check", "waiver
                "reopen past the bare-resume cap",
                "release another session's lease", "adopt", "authorize-rework",
                "clear an unresolved draft", "an owner answer in a PR comment", "lease-store on",
-               "lease-store off", "lease-store reset", "verify-mode", "parallel", "ci-stale"]
+               "lease-store off", "lease-store reset", "verify-mode", "parallel", "ci-stale",
+               "the writer check's stored decision", "migrate"]
 
 
 @pytest.mark.parametrize("name", OWNER_STEPS)
@@ -5346,8 +5358,9 @@ def test_reopen_rerun_after_a_failed_save_appends_the_answer_once(jobs, tmp_path
     assert text.startswith("Fix the flaky test.\n")
 
 
-def test_migrate_names_a_corrupt_job_file(jobs, capsys):
+def test_migrate_names_a_corrupt_job_file(jobs, capsys, monkeypatch):
     """GOO-868 (13): one corrupt job.json crashed `F migrate` (exit 6)."""
+    as_owner(monkeypatch)
     (jobs / "bad").mkdir()
     (jobs / "bad" / "job.json").write_text("{oops")
     assert call(F.cmd_migrate, ["--dry-run"]) == 2
