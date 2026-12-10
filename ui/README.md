@@ -250,19 +250,23 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
   `~/.config/`. The job page's job.json fields are an allowlist
-  (`readers/jobs.py` `SUMMARY_LOCAL`, `SUMMARY_CACHE`, and the
-  `LEASE_FIELDS` and `SESSION_FIELDS` within them): a field it does not
-  list is never sent, so `write_token`, `lease.session`, `docs` and any
-  field the helper adds later are never shown;
+  (`readers/jobs.py` `SUMMARY_LOCAL`, `SUMMARY_CACHE` with the `model_`
+  fields, and the `LEASE_FIELDS` and `SESSION_FIELDS` within them): a field
+  it does not list is never sent, so `write_token`, `lease.session` and
+  `docs` (`SUMMARY_NEVER`) are never shown. A test reads the helper's field
+  lists and fails on a field that is in neither `SUMMARY_CACHE` nor
+  `SUMMARY_NEVER`, so a field the helper adds is placed on purpose;
   session ids show by their first 8 characters at most, and never more
   than half of the id. The helper's budget text fields are cleaned of the
   full session id and of file paths before they are shown. Environment values are
   never logged or returned.
 - **Errors.** The page never shows a helper's stderr: a failed run shows
-  its status and the runner's own reason, and a fixed note that the helper
-  wrote more on stderr, to read in a terminal. The stderr the JSON still
-  carries is cleaned of file paths (`budget.scrub`), for every command, and
-  for `budget` of the session id too.
+  the command, its status, the runner's own reason and the exit code, and a
+  fixed note that the helper wrote more on stderr, naming the command to
+  run in a terminal to read it. The stderr the JSON still carries is
+  cleaned of file paths (`budget.scrub`), for every command, and for
+  `budget` of the session id too. The first line of gh's stderr, which the
+  PR checks and failure reasons show, is cleaned of file paths the same way.
 - **`## Re-run`.** A verify file's `## Re-run` section prints the verify
   sandbox's environment. The server replaces its body with "hidden:
   environment values; open the file on disk" in both the rendered and the
