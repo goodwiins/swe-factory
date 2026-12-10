@@ -198,9 +198,10 @@ def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     monkeypatch.setattr(F, "REPOS_DIR", d)
     with pytest.raises(F.ProfileError):
         F.read_profile("swe-factory")
+    assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
 
 
-GOOD_DOCS = {"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--strict"],
+GOOD_DOCS ={"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--strict"],
              "paths": ["README.md", "docs/guides/"], "timeout": 120}
 
 
@@ -243,7 +244,9 @@ def test_goo841_a_good_doc_check_loads(fx, monkeypatch):
         (d / "nous.json").write_text(json.dumps(prof))
         monkeypatch.setattr(F, "REPOS_DIR", d)
         assert F.read_profile("nous")["related_tests"]["doc_snippets"] == ds
-    assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
+        # the gate takes what the helper loads
+        mod = load_module("related_goo841_good", BIN / "factory-related-tests")
+        assert mod.doc_snippets_of(str(fx), {}, prof) == (ds, "")
 
 
 def test_a_profile_owner_is_compared_in_lower_case(fx, monkeypatch):
