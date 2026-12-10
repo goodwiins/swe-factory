@@ -46,7 +46,14 @@ when the worktrees folder or any folder above it (on its path and on its
 real path) holds a node_modules, a package.json, a pnpm-workspace.yaml or an
 .npmrc (except the user's own ~/.npmrc), it exits 1, "Node package files
 above the bisect worktrees: <paths>", before it builds anything (an attempt,
-never stored).
+never stored). Node also loads packages from its global folders,
+~/.node_modules, ~/.node_libraries and $PREFIX/lib/node (PREFIX: the folder
+above the bin folder of the real path of the node the run uses); when one of
+them holds packages, or is there but cannot be listed, it exits 1, "Node's
+global folders hold packages: <paths>", the same way. NODE_PATH is dropped
+instead (below).
+Homebrew's global npm folder, $PREFIX/lib/node_modules, is not one: Node does
+not search it.
 
 The test, installs and `git bisect run` never get the caller's PYTHONPATH,
 PYTHONHOME, PYTHONSTARTUP, PYTHONUSERBASE, PYTHONWARNINGS, NODE_PATH or any
@@ -1048,6 +1055,45 @@ def node_modules_above(folder: Path) -> list[Path]:
     return out
 
 
+# GOO-899: Node's global folders (`require('module').globalPaths` with no
+# NODE_PATH, which base_env drops): Node loads a package from them when no
+# node_modules above a file has it. Almost no install has one.
+NODE_GLOBAL = (".node_modules", ".node_libraries")
+
+
+def node_global_folders(node: str | None) -> list[str]:
+    """Node's global folders that hold packages: ~/.node_modules,
+    ~/.node_libraries, and $PREFIX/lib/node of `node`, the binary the run
+    would use (PREFIX: the folder above its bin folder, on its real path, as
+    Node's process.execPath has it). A missing or empty folder is not
+    listed, nor one with only dot entries: no npm package name starts with
+    a dot. A folder that is there but cannot be listed is listed, marked
+    "(cannot be listed)": Node needs only to reach a package in it, not to
+    list it. One that cannot even be checked (a folder above it is closed)
+    is not: Node cannot reach it either. $PREFIX/lib/node_modules, npm's
+    global folder, is not searched by Node and not checked."""
+    try:
+        home = Path.home()
+    except (RuntimeError, OSError, KeyError):
+        home = None
+    folders = [home / name for name in NODE_GLOBAL] if home else []
+    if node:
+        folders.append(Path(os.path.realpath(node)).parent.parent / "lib" / "node")
+    out: list[str] = []
+    for f in folders:
+        try:
+            if not f.is_dir():
+                continue
+        except OSError:
+            continue
+        try:
+            if any(not e.name.startswith(".") for e in f.iterdir()):
+                out.append(str(f))
+        except OSError:
+            out.append(f"{f} (cannot be listed)")
+    return out
+
+
 def remove_worktree(repo: Path, wt: Path) -> None:
     if wt.exists():
         git("worktree", "remove", "--force", str(wt), cwd=repo, check=False)
@@ -1267,6 +1313,16 @@ def bisect(args: dict, c: dict, result: dict) -> int:
                       f"{', '.join(map(str, above))}; Node, pnpm and Vite look for packages, package.json, the workspace file "
                       "and .npmrc in every folder above a worktree, so the test could load "
                       "these instead of the commit's own. Move or remove them, then run again")
+    # GOO-899: the node this run uses: the frontend's node_bin first, as for its test.
+    node_path = os.environ.get("PATH", "")
+    if args["side"] == "frontend" and c["node_bin"]:
+        node_path = c["node_bin"] + os.pathsep + node_path
+    held = node_global_folders(shutil.which("node", path=node_path))
+    if held:
+        raise Fail(1, "Node's global folders hold packages: "
+                      f"{', '.join(held)}; Node loads a package from them when no "
+                      "node_modules has it, so the test could load code from outside the "
+                      "worktree. Move or remove them, then run again")
     prev, attempts = history_find(c["history"], bad, good, test_s)
     result["previous_attempts"] = attempts
     if prev is not None and not args["force"]:

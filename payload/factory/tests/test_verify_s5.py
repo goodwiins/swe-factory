@@ -637,6 +637,36 @@ def test_backtest_retries_once_then_appends_inconclusive(v5, capsys, monkeypatch
         "INCONCLUSIVE", "base-not-reproduced", 2, False)
 
 
+def test_backtest_row_and_review_scrub_a_secret_in_a_test_id(v5, capsys, monkeypatch):
+    """GOO-908, review of #85: a test whose id carries a session secret (the
+    record keeps test ids raw) still fails on the head. The backtest row's
+    failing test, its VERIFY line and the review file show `<secret>`. The
+    canary is a fake value."""
+    canary = "canary-not-a-real-secret-0123456789"
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [canary])
+    parked(v5, monkeypatch, {"phase": "merged", "base_sha": v5.base, "pushed_head": v5.head, "pr": None})
+    step = {f"leak_{canary}": "assert-fail"}
+    v5.runner.default = {"base": step, "head": step}
+    v5.runner.mutant = None
+    assert call(F.cmd_verify_env, JID, [BT, "--proof", "pytest", "--expect", "CHANGES"]) == 0
+    env = last_json(capsys)
+    write_repro(Path(env["folder"]))
+    assert call(F.cmd_verify_prep, JID, BT) == 0
+    for want in ("red", "no flip"):
+        assert run(env["token"], capsys)[1]["outcome"] == want
+    assert call(F.cmd_verify_confirm, JID, BT) == 0
+    capsys.readouterr()
+    assert call(F.cmd_verify_collect, JID, [BT]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("VERIFY: CHANGES (backtest, still-fails"), out
+    row_text = F.VERIFY_BACKTEST.read_text()
+    r = json.loads(row_text)
+    assert r["failing"] == ["test_leak_<secret>"], r
+    review = (F.VERIFY_BACKTEST.parent / r["review"]).read_text()
+    assert "test_leak_<secret>" in review
+    for text in (out, row_text, review):
+        assert canary not in text, text
+
 def test_backtest_usage_spec_head_and_budget(v5, capsys, monkeypatch):
     """The backtest's refusals: usage errors (exit 2, stderr, never RETRY),
     no head, no spec, and the budget's WAIT (exit 1, nothing made)."""

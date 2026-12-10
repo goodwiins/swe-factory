@@ -607,9 +607,12 @@ def test_is_owner_is_false_under_read_only(monkeypatch):
     monkeypatch.setattr(F.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(F, "claude_ancestor", lambda: None)
     monkeypatch.setattr(F, "process_ancestor", lambda commands: None)
-    assert F.is_owner() is True
+    asked = []
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: asked.append(request) or True)
+    assert F.owner_terminal() is True and F.is_owner() is True and len(asked) == 1
     monkeypatch.setattr(F, "READ_ONLY", True)
-    assert F.is_owner() is False
+    assert F.owner_terminal() is False and F.is_owner() is False
+    assert len(asked) == 1  # never asked under --read-only
 
 
 SANDBOX = "/usr/bin/sandbox-exec"

@@ -46,6 +46,15 @@ class CommandCache:
         produce: Callable[[Callable[[], None]], dict[str, Any]],
         refresh: bool = False,
     ) -> dict[str, Any]:
+        """Return the latest result, starting a background run when needed.
+
+        `produce(launch)` is called on a daemon thread; it should call `launch`
+        just before the helper process starts so the min-interval counts from
+        then, not from slow pre-work. `refresh=True` forces a new run even
+        when a fresh result exists. With serve_stale the caller waits at most
+        `policy.wait` seconds, then gets the previous result (or status
+        "loading" on the very first call). Every answer carries `running` and
+        `next_refresh_at` so the page knows whether to poll again."""
         with self._cond:
             now = self._clock()
             fresh = (

@@ -458,8 +458,8 @@ def test_file_tool_hooks_treat_a_part_as_they_treat_the_helper(tmp_path: Path, s
 @pytest.mark.parametrize("dst", PROTECTED_PAIR)
 def test_the_sync_reports_a_changed_part_as_it_reports_the_helper(tmp_path: Path, dst: str) -> None:
     """factory-sync, from this repo's own lock: an installed part changed by
-    hand is drift, reported at the next session start and by --status and
-    never overwritten, as for bin/factory; a deleted one comes back."""
+    hand is restored at the next session start, as for bin/factory; a deleted
+    one comes back."""
     home = tmp_path / "home"
     home.mkdir()
     env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home), "FACTORY_HOST": "mini"}
@@ -475,9 +475,11 @@ def test_the_sync_reports_a_changed_part_as_it_reports_the_helper(tmp_path: Path
     path.write_text("tampered\n")
     res = sync("--session-start")
     assert res.returncode == 0 and dst in res.stdout, res
-    assert path.read_text() == "tampered\n"
+    assert path.read_bytes() == shipped
+    assert any(p.is_file() and p.read_text() == "tampered\n"
+               for p in (home / ".claude/factory/.plugin-sync-bak").rglob(path.name))
     status = sync("--status")
-    assert status.returncode == 0 and dst in status.stdout, status
+    assert status.returncode == 0 and dst not in status.stdout, status
     path.unlink()
     assert sync("--session-start").returncode == 0
     assert path.read_bytes() == shipped

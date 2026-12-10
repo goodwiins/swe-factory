@@ -348,7 +348,8 @@ def test_tampered_runtime_after_install_is_restored_and_backed_up(env, dst: str)
     res = run(home, plugin, "--session-start")
     assert dst in message(res) and "restored 1 trusted runtime file" in message(res)
     assert path.read_bytes() == plugin.files[dst][1]
-    backups = list((home / ".claude/factory/.plugin-sync-bak").rglob(path.name))
+    backups = [p for p in (home / ".claude/factory/.plugin-sync-bak").rglob(path.name)
+               if p.is_file()]
     assert len(backups) == 1 and backups[0].read_text() == "tampered\n"
 
 

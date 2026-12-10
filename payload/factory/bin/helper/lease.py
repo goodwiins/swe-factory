@@ -14,9 +14,11 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
@@ -39,7 +41,9 @@ CODEX_COMM = ("codex", "codex-app-server")
 
 
 def process_ancestor(commands: tuple[str, ...]) -> int | None:
-    """The nearest ancestor with one of these executable names, or None."""
+    """The PID of the nearest ancestor process whose `ps` command name
+    (comm) is in `commands`, walking up the tree at most 64 levels.
+    Returns None when the walk fails or reaches init (pid 1)."""
     pid, seen = os.getppid(), 0
     while pid > 1 and seen < 64:
         seen += 1
@@ -58,15 +62,18 @@ def process_ancestor(commands: tuple[str, ...]) -> int | None:
 
 
 def claude_ancestor() -> int | None:
-    # A session that drops environment variables or allocates a terminal
-    # still has the CLI in its process tree.
+    """The PID of the nearest Claude Code CLI ancestor, or None.
+    Used even when the session drops its env vars or allocates a terminal,
+    since the CLI always remains in the process tree."""
     return process_ancestor(CLAUDE_COMM)
 
 
 def session_id() -> str | None:
-    """The calling Factory session. None means the owner at their own
-    terminal: the owner is never refused by a lease. A caller that is not the
-    owner but carries no session id (it removed it, or launchd) gets a
+    """The calling Factory session. None means a terminal that looks like the
+    owner's (owner_terminal): it holds no lease, and only after the owner
+    authenticates (is_owner) does it override another session's lease or the
+    job's home Mac (take_lease, F release). A caller that is not such a
+    terminal but carries no session id (it removed it, or launchd) gets a
     synthetic id, so leases and the home-Mac check still apply to it."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     thread = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID") or ""
@@ -83,23 +90,149 @@ def session_id() -> str | None:
         return "codex-" + thread.lower()
     if sid:
         return sid
-    if is_owner():
+    if owner_terminal():
         return None
     return f"anon-{host()}-{claude_ancestor() or os.getppid()}"
 
 
-def is_owner() -> bool:
-    """The owner at their own terminal, for the owner-only steps (reopening a
-    SENSITIVE escalation, waivers, escalation fields): no agent session
-    marker in the environment, even an empty one, no Claude or Codex process
-    among the ancestors, and a terminal on stdin. Background processes
-    have no terminal. Over ssh, use `ssh -t`. Never under --read-only (fix
-    round 4, design review D-g): a read-only run takes no owner step."""
+def owner_terminal() -> bool:
+    """A terminal that looks like the owner's: no agent session marker in
+    the environment, even an empty one, no Claude or Codex process among the
+    ancestors, and a terminal on stdin. Background processes have no
+    terminal. Over ssh, use `ssh -t`. Never under --read-only (fix round 4,
+    design review D-g): a read-only run takes no owner step.
+    GOO-907: this is not the owner. A session can open a new Terminal window
+    (`open -a Terminal`, osascript `do script`) that runs a command a little
+    later and passes every one of these checks. Owner-only steps use
+    is_owner, which also has the OS authenticate the person."""
     if READ_ONLY:
         return False
     if any(k in os.environ for k in CLAUDE_ENV + CODEX_ENV) or not sys.stdin.isatty():
         return False
     return claude_ancestor() is None and process_ancestor(CODEX_COMM) is None
+
+
+OWNER_SUDO = "/usr/bin/sudo"
+OWNER_TTY = "/dev/tty"
+OWNER_AUTH_TIMEOUT = 60   # seconds the owner has to answer one prompt
+
+
+def is_owner(d: dict | None = None, *lines: str) -> bool:
+    """The owner, for one owner-only step (reopening a SENSITIVE escalation,
+    waivers, owner fields, adopt, the per-Mac modes, overriding a lease):
+    owner_terminal() and, right now, an OS authentication of the person at
+    that terminal for this command (GOO-907). Call it only once the command
+    knows that it needs the owner: at such a terminal a refused, failed or
+    unanswered authentication exits 1, and Ctrl-C exits 130, before the
+    command changes anything. Sessions and other callers get False with no
+    prompt, and their own refusals apply. Nothing is cached or written: the
+    next command asks again. The prompt names the command (this process's
+    arguments), the job `d` as this command read it (phase, revision, head)
+    and `lines`: what else the step acts on, each read before the prompt
+    (the PR head a waiver names, the note a reopen records). The command
+    acts on exactly that state: save() refuses (exit 5) when Linear changed
+    since."""
+    if not owner_terminal():
+        return False
+    request = ["factory " + shlex.join(sys.argv[1:])]
+    if d:
+        state = f"job {d.get('id')}: phase {d.get('phase')}, revision {d.get('rev', 0)}"
+        if d.get("pushed_head"):
+            state += f", pushed head {d['pushed_head']}"
+        request.append(state)
+    request += [line for line in lines if line]
+    if not _owner_authenticate(request):
+        die("this step is the owner's, and the OS did not authenticate you; nothing changed", 1)
+    return True
+
+
+def _owner_authenticate(request: list[str]) -> bool:
+    """Have the OS authenticate the person at this terminal for one request
+    (GOO-907): sudo validates the user's password (or Touch ID, when the
+    owner enabled it for sudo) and runs no command. `-k` ignores any cached
+    sudo credential and caches none, so no earlier sudo counts and nothing
+    is left for another process. The request goes to the terminal, where
+    sudo asks, and its first line into sudo's prompt. Refused, with the
+    reason on stderr: no sudo, a root caller, sudo that validates with no
+    person (NOPASSWD), no answer within OWNER_AUTH_TIMEOUT, or a failed
+    authentication. Ctrl-C exits 130. The terminal's settings (echo) are
+    restored however sudo ends."""
+    def refused(why: str) -> bool:
+        print(f"factory: owner authentication refused: {why}", file=sys.stderr)
+        return False
+    if os.geteuid() == 0:
+        return refused("the helper runs as root; run it as yourself")
+    if not os.access(OWNER_SUDO, os.X_OK):
+        return refused(f"{OWNER_SUDO} is missing")
+    env = {k: v for k, v in os.environ.items() if k not in ("SUDO_ASKPASS", "SUDO_PROMPT")}
+    try:
+        probe = subprocess.run([OWNER_SUDO, "-n", "-k", "-v"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                               timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return refused(f"sudo did not answer ({type(e).__name__})")
+    if probe.returncode == 0:
+        return refused("sudo validates this user without a password (NOPASSWD), so it cannot "
+                       "tell a person from a program")
+    # Control characters are shown escaped: no argument or job field redraws
+    # the request the owner reads. sudo expands % escapes in its prompt.
+    shown = ["".join(c if c.isprintable() else repr(c)[1:-1] for c in line) for line in request]
+    head = shown[0] if len(shown[0]) <= 120 else shown[0][:117] + "..."
+    prompt = f"Owner authorization for `{head.replace('%', '%%')}`; password for %p: "
+    text = "SWE Factory owner authorization, for this command only:\n  " + "\n  ".join(shown) + "\n"
+    try:
+        tty = os.open(OWNER_TTY, os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        tty = None
+    saved = None
+    try:
+        if tty is not None:
+            try:
+                saved = termios.tcgetattr(tty)
+            except termios.error:
+                pass
+            os.write(tty, text.encode())
+        else:
+            print(text, end="", file=sys.stderr)
+        proc = subprocess.Popen([OWNER_SUDO, "-k", "-p", prompt, "-v"], stdout=subprocess.DEVNULL,
+                                env=env)
+        try:
+            code = proc.wait(timeout=OWNER_AUTH_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _owner_stop(proc)
+            return refused(f"no answer within {OWNER_AUTH_TIMEOUT}s")
+        except KeyboardInterrupt:
+            _owner_stop(proc)
+            die("owner authentication cancelled; nothing changed", 130)
+    except OSError as e:
+        return refused(f"sudo did not run ({e})")
+    finally:
+        if saved is not None:
+            try:
+                termios.tcsetattr(tty, termios.TCSANOW, saved)
+            except termios.error:
+                pass
+        if tty is not None:
+            os.close(tty)
+    if code != 0:
+        return refused("sudo did not authenticate you")
+    return True
+
+
+def _owner_stop(proc) -> None:
+    """End the prompting sudo: SIGINT, then SIGTERM, a second each, then
+    SIGKILL."""
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            proc.send_signal(sig)
+            proc.wait(timeout=1)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError:
+            return
+    proc.kill()
+    proc.wait()
 
 
 def last_activity(d: dict) -> float:
@@ -130,6 +263,10 @@ def last_activity(d: dict) -> float:
 
 
 def lease_expiry(d: dict) -> float:
+    """The Unix timestamp at which the job's lease lapses.
+    On this Mac the lease is extended by file activity in the job folder or
+    worktree, up to LEASE_ACTIVITY_MAX past the last heartbeat beat.
+    A handed-off lease counts only its recorded `expires` field."""
     lease = d.get("lease") or {}
     if lease.get("handoff"):
         # Nobody works under a handed-over lease: only its own clock counts.
@@ -551,6 +688,19 @@ def store_release(d: dict, *, force: bool = False, best_effort: bool = True) -> 
     _STORE_PENDING.pop(job, None)
 
 
+def store_lease_held(d: dict) -> bool:
+    """The lease store holds a live lease on the job that is not this
+    caller's and not a hand-off from this Mac: store_release keeps it unless
+    forced. Exit 5 when the store cannot be read."""
+    try:
+        with repo_ctx(job_repo(d)):
+            cur = store_read()[1]["leases"].get(d["id"])
+        return (_store_live(cur, now()) and not _store_mine(cur)
+                and not _store_handed_here(cur, d["id"]))   # reads the store key
+    except LeaseStoreError as e:
+        die(f"lease store unreachable ({e}); run again later", 5)
+
+
 def store_release_pending() -> None:
     """run(), as the process ends: drop from the store each lease this
     process took whose Linear save never landed (exit 3, 4 or 5 after the
@@ -765,7 +915,7 @@ def cmd_lease_store(argv: list[str]) -> None:
                       "host": host()}))
 
 
-def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
+def take_lease(d: dict, acquire: bool = False, handoff: bool = False, owner: bool = False) -> None:
     """Claim or refresh this session's lease. Exit 3 when another live session
     holds it, or when the job lives on another Mac: one job, one driver.
     `handoff` (F claim only): a lease handed over on this Mac (F handoff) is
@@ -774,9 +924,18 @@ def take_lease(d: dict, acquire: bool = False, handoff: bool = False) -> None:
     Parallel mode on (build step 6, spec 5.1): only F init, F active,
     F claim and F wake acquire a lease (`acquire`, after admit under
     parallel.lock); any other caller that finds it free or stale exits 3.
-    The owner (no session id) holds none and is never refused."""
+    A terminal (no session id) holds none. `owner`, for a terminal only
+    (GOO-907): another session's live lease, or the job's home on another
+    Mac, is no refusal for it. Callers pass is_owner()'s answer, or (F set)
+    owner_terminal() when they ask is_owner() themselves before anything
+    changes. Without it a terminal exits 3 there."""
     sid = session_id()
     if not sid:
+        st = lease_state(d)
+        if not owner and st in ("other", "remote"):
+            die(f"job {d['id']} is driven by another session or lives on another Mac "
+                f"({d.get('home')}); only the owner overrides that, after authenticating: "
+                f"F release {d['id']}, or F adopt {d['id']} on this Mac", 3)
         return
     st = lease_state(d)
     if st in ("free", "stale") and not acquire and par_mode()[0] == "on":
@@ -924,18 +1083,49 @@ def cmd_handoff(job: str) -> None:
     print(json.dumps({"id": job, "lease": "handoff", "expires_in_s": HANDOFF_TTL}))
 
 
+def let_go(d: dict) -> None:
+    """GOO-899: drop this session's own live lease on job `d`, a job the
+    loop now skips (its repo folder is not on this Mac): it would rank
+    first again on every pass, and in mode on fill a slot, until it lapsed.
+    `d["lease"]` is cleared too, for the caller's list."""
+    if not session_id() or lease_state(d) != "mine":
+        return
+    cur = load(d["id"])
+    if lease_state(cur) == "mine":
+        if lease_store_on():
+            store_release(cur)
+        cur["lease"] = None
+        save(cur)
+    d["lease"] = None
+
+
 def cmd_release(job: str) -> None:
+    """F release <job>: clear the job's lease. The owner (a terminal, after
+    is_owner) may force-clear any lease, including a live remote one. A
+    session may release only a lease it holds or one that has lapsed, and a
+    terminal releases those with no prompt; exit 3 when another live
+    session holds the lease here, or when the lease belongs to a session on
+    the job's home Mac (release it there). With the lease store on, the store
+    entry is dropped before the Linear write (GOO-883)."""
     d = load(job)
     st, holder = lease_state(d), (d.get("lease") or {}).get("session")
-    if st == "other" and session_id():
+    owner = False
+    if not session_id():
+        # GOO-907: a terminal is asked for the owner only when the release
+        # clears a lease that is not free: a live one, one held on the job's
+        # home Mac, or one only the lease store holds (Linear shows none).
+        held = st == "other" or (st == "remote" and holder) or (
+            lease_store_on() and store_lease_held(d))
+        owner = bool(held) and is_owner(d)
+    if st == "other" and not owner:
         die("the lease belongs to another live session", 3)
-    if st == "remote" and holder and holder != session_id() and session_id():
+    if st == "remote" and holder and holder != session_id() and not owner:
         # This Mac sees only `expires`; on the job's home Mac its holder's
         # file activity may still keep the lease live. The owner may clear it.
         die(f"the lease belongs to a session on {d.get('home')}, where the job lives: "
             "release it there", 3)
     if lease_store_on():
-        store_release(d, force=not session_id(), best_effort=False)   # GOO-883
+        store_release(d, force=owner, best_effort=False)   # GOO-883
     d["lease"] = None
     save(d)
     print(json.dumps({"id": job, "lease": "free"}))
@@ -991,7 +1181,7 @@ def cmd_active(argv: list[str] | None = None) -> None:
     if k >= 2:
         _active_extra(k)
         return
-    rows, elsewhere, manual = [], [], []
+    rows, elsewhere, manual, skipped = [], [], [], []
     for d in all_jobs():
         if d.get("phase") not in ACTIVE:
             continue
@@ -1003,13 +1193,21 @@ def cmd_active(argv: list[str] | None = None) -> None:
             # still holds this Mac (below), as any job does.
             manual.append(d["id"])
             continue
+        missing = folder_skip(d)
+        if missing:
+            # GOO-899: its session cannot open here; never handed out, and
+            # this session's own lease on it is let go.
+            let_go(d)
+            skipped.append({"id": d["id"], "why": missing})
+            continue
         rows.append({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
                      "linear": d.get("linear"), "pr": d.get("pr"),
                      "lease": lease_state(d),
                      "idle_s": int(time.time() - last_activity(d))})
     if not rows:
         print(json.dumps(with_next({**({"elsewhere": elsewhere} if elsewhere else {}),
-                                    **({"manual": manual} if manual else {})}, "none")))
+                                    **({"manual": manual} if manual else {}),
+                                    **({"skipped": skipped} if skipped else {})}, "none")))
         sys.exit(1)
     rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
     rows.sort(key=lambda r: (rank[r["lease"]], r["id"]))
@@ -1027,12 +1225,15 @@ def cmd_active(argv: list[str] | None = None) -> None:
         save(d)
         top["lease"] = "mine"
     print(json.dumps(with_next({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere,
-                                **({"manual": manual} if manual else {})},
+                                **({"manual": manual} if manual else {}),
+                                **({"skipped": skipped} if skipped else {})},
                                "hold" if top["lease"] == "other" else "continue")))
     sys.exit(3 if top["lease"] == "other" else 0)
 
 
 def _active_row(d: dict, lease: str | None = None) -> dict:
+    """The JSON row for a job returned by cmd_active and _active_on. `lease`
+    overrides the computed lease state (passed as "mine" after take_lease)."""
     return {"id": d["id"], "phase": d["phase"], "round": d.get("round"), "linear": d.get("linear"),
             "pr": d.get("pr"), "lease": lease or lease_state(d), "idle_s": int(time.time() - last_activity(d))}
 
@@ -1049,14 +1250,21 @@ def _active_on(k: int) -> None:
     sid = session_id()
     with par_lock():
         jobs = all_jobs(store=True)
-        rows, elsewhere = [], []
+        rows, elsewhere, skipped = [], [], []
         for d in jobs:
             if d.get("phase") not in ACTIVE:
                 continue
             if not _here(d):
                 elsewhere.append(f"{d['id']} ({d.get('home')})")
                 continue
-            if not autonomous_ok(job_repo(d)):
+            missing = loop_skip(d)  # GOO-904: admit's `drive <job> first` uses it too
+            if missing:
+                if autonomous_ok(job_repo(d)):
+                    # GOO-899 (folder_skip, not one another session drives):
+                    # its session cannot open here: never handed out, and
+                    # this session's own lease on it is let go.
+                    let_go(d)
+                    skipped.append({"id": d["id"], "why": missing})
                 continue  # GOO-879: never handed out; running, it still fills a slot
             rows.append(d)
         rank = {"mine": 0, "free": 1, "stale": 2, "other": 3}
@@ -1068,7 +1276,8 @@ def _active_on(k: int) -> None:
             save(d)
             print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
                                         "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
-                                        "deferred": []}, "continue")))
+                                        "deferred": [], **({"skipped": skipped} if skipped else {})},
+                                       "continue")))
             return
         if k > max(slots, 1):
             print(json.dumps(with_next({"idle": "no such slot"}, "none")))
@@ -1088,10 +1297,12 @@ def _active_on(k: int) -> None:
             save(d)
             print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
                                         "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
-                                        "deferred": deferred}, "continue")))
+                                        "deferred": deferred, **({"skipped": skipped} if skipped else {})},
+                                       "continue")))
             return
         run = running_here(jobs)
-        out = {"running": [r["id"] for r in run], "deferred": deferred, "elsewhere": elsewhere}
+        out = {"running": [r["id"] for r in run], "deferred": deferred, "elsewhere": elsewhere,
+               **({"skipped": skipped} if skipped else {})}
         if run:
             out = {**_active_row(run[0]), **out}
         print(json.dumps(with_next(out, "hold" if len(run) >= max(slots, 1) else "none")))
@@ -1105,6 +1316,13 @@ def _active_extra(k: int) -> None:
     mine = sorted((d for d in all_jobs() if d.get("phase") in ACTIVE and _here(d)
                    and session_id() and lease_state(d) == "mine" and autonomous_ok(job_repo(d))),
                   key=lambda d: d["id"])
+    skipped = []
+    for d in mine:
+        missing = folder_skip(d)
+        if missing:
+            let_go(d)   # GOO-899: its session cannot open here
+            skipped.append({"id": d["id"], "why": missing})
+    mine = [d for d in mine if d["id"] not in {x["id"] for x in skipped}]
     if mine:
         d = load(mine[0]["id"])
         take_lease(d)  # exits 3 if another session took it meanwhile
@@ -1117,5 +1335,5 @@ def _active_extra(k: int) -> None:
     # Modes off and shadow only: mode on with a session is _active_on, and
     # the owner (no session) holds no job of their own.
     why = "parallel off" if mode != "on" else ("no such slot" if k > max(slots, 1) else "the owner holds no job")
-    print(json.dumps(with_next({"idle": why}, "none")))
+    print(json.dumps(with_next({"idle": why, **({"skipped": skipped} if skipped else {})}, "none")))
     sys.exit(1)
