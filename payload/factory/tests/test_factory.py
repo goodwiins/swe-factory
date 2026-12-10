@@ -2559,6 +2559,19 @@ def test_a_delayed_gui_terminal_is_not_the_owner(jobs, monkeypatch, tmp_path):
     assert len(asked) == 7  # each step asked first, and nothing was cached
 
 
+def test_a_gui_terminal_adopts_a_job_only_after_authenticating(jobs, tmp_path, monkeypatch):
+    """GOO-907: `F adopt` from such a terminal moved another Mac's job here."""
+    make_job(jobs, "j", phase="build", pushed_head="a" * 40, home="mini")
+    as_host(monkeypatch, tmp_path, "mbp")
+    asked = gui_terminal(monkeypatch)
+    monkeypatch.setattr(F, "git", lambda *a, **k: ("a" * 40 + "\trefs/heads/factory/j")
+                        if a[0] == "ls-remote" else "")
+    assert call(F.cmd_adopt, "j") == 1 and F.load("j")["home"] == "mini"
+    assert asked[0][-1] == "PR head " + "a" * 40
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: True)
+    assert call(F.cmd_adopt, "j") == 0 and F.load("j")["home"] == "mbp"
+
+
 def test_the_owner_authenticates_once_for_each_owner_step(jobs, monkeypatch, tmp_path):
     """GOO-907: the same steps pass when the OS authenticates the person, one
     prompt per command. The prompt names the command and the job state it
