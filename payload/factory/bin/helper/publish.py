@@ -239,10 +239,47 @@ def publish_docs(d: dict) -> None:
 # `a+@pytest.fixture` (a quoted diff line in a commit message or a PR body)
 # are decorators, and `+jane@corp.com` still reports jane@corp.com.
 EMAIL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%+-]*[A-Za-z0-9_])?@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+EMAIL_LOCAL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+EMAIL_FIRST = re.compile(r"[A-Za-z0-9_]")
 # No-reply senders and the reserved example and test domains. The whole
 # address must match: `jane@test-corp.com` is a real one.
 EMAIL_OK = re.compile(r"(?i)no-?reply@[a-z0-9.-]+|[^@\s]+@(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)"
                       r"|test|invalid|localhost|users\.noreply\.github\.com)")
+
+
+def email_matches(text: str):
+    """EMAIL.finditer(text), in time linear in the text (GOO-910 (5)).
+    re's own search tries every start in a run of local-part characters,
+    each to the run's end: a 100,000-letter line took 45 s. A match ends
+    its local part at the first `@` after its start, so whether a start
+    matches depends only on that `@`: the first possible start before each
+    `@` is the only one to try."""
+    pos = 0
+    while True:
+        at = text.find("@", pos)
+        if at < 0:
+            return
+        lo = at
+        while lo > pos and text[lo - 1] in EMAIL_LOCAL:
+            lo -= 1
+        first = EMAIL_FIRST.search(text, lo, at)
+        m = EMAIL.match(text, first.start()) if first else None
+        if m:
+            yield m
+            pos = m.end()
+        else:
+            pos = at + 1
+
+
+def email_sub(repl, text: str) -> str:
+    """EMAIL.sub(repl, text) through email_matches."""
+    out, pos = [], 0
+    for m in email_matches(text):
+        out += [text[pos:m.start()], repl(m)]
+        pos = m.end()
+    return "".join(out) + text[pos:]
+
+
 # A macOS home (/Users/<name>, with or without a trailing slash), a Linux one
 # (/home/<name>/), or a dash-encoded project path (-Users-<name>-...).
 HOME_PATH = re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|-Users-[A-Za-z0-9._]+-")
@@ -273,7 +310,7 @@ def scan(text: str, where: str, *, me: str = "", models: bool = True,
         bad.append(f"the owner's account name in {where}")
     if sessions and SESSION_LINK.search(text):
         bad.append(f"session link in {where}: never publish session ids")
-    for m in EMAIL.findall(text):
+    for m in (x.group(0) for x in email_matches(text)):
         if (me and m.lower() == me) or not EMAIL_OK.fullmatch(m):
             bad.append(f"email address in {where}: {m}")
     if models:

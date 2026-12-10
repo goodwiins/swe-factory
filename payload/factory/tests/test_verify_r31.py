@@ -27,7 +27,8 @@ import pytest  # noqa: F401
 
 from test_factory import F, call, jobs, make_job  # noqa: F401
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
-from test_verify_s2 import JID, last_json, rec_of, run, to_red_and_flip, vt, write_repro  # noqa: F401
+from test_verify_s2 import (JID, env_start, last_json, prep, rec_of, run, to_red_and_flip,  # noqa: F401
+                            vt, write_repro)
 from test_verify_s3 import (H, evidence, gated, job, pr_job, publish, review, row,  # noqa: F401
                             verdicts, verify_result)
 from test_verify_s5 import BT, parked, v5  # noqa: F401
@@ -393,3 +394,296 @@ def test_owner_decision_is_the_approvers_one_exit():
     verifier = " ".join((AGENTS / "factory-verifier.md").read_text().split())
     assert ("Never use it for a behaviour that `answers.md` or the spec's `## Decisions made` "
             "explicitly allows") in verifier
+
+
+# ------------------------------------------------------------ GOO-824 --
+# A `## ` line inside a plain code block opens no section of the draft:
+# the fences are read once for the whole draft. Before, each section read
+# its own fences, so a fenced `## ` line flipped them: the DIFF-FINDING line
+# after the fence read as fenced, gave no flag and still reached the notes.
+# A line flags when it is outside a fence in either reading, 1.4.1's per
+# section or the whole draft's, so no flag 1.4.1 gave is lost.
+
+def _flags(text: str) -> list:
+    return F.verify_flags({"verdict": "PASS"}, {"text": text})
+
+
+def _notes(text: str) -> str:
+    return "\n".join(F.verifier_notes({"text": text}, {"verdict": "PASS"}))
+
+
+def test_a_fenced_heading_opens_no_section_and_the_finding_after_it_flags():
+    text = "## Findings\nNone.\n```\n## Example\n```\nDIFF-FINDING: R1: bypass\n"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Findings"]
+    assert _flags(text) == ["diff-finding"]
+    notes = _notes(text)
+    assert "\n- DIFF-FINDING: R1: bypass" in notes and "Flag `diff-finding`" in notes
+    assert "> ## Example" in notes and 'section "Example"' not in notes
+    # A fenced `## Reproduction` line hides nothing from the flag read.
+    text = "## Findings\n~~~\n## Reproduction\n~~~\nDIFF-FINDING: R1: bypass\n"
+    assert _flags(text) == ["diff-finding"] and F.draft_named({"text": text}, "Reproduction") is None
+    # The same in the lines before the first section.
+    assert _flags("CLAIM: PASS\n```\n## Notes\n```\nDIFF-FINDING: R1: bypass\n") == ["diff-finding"]
+    # A line inside the fence is copied; it still flags, as in 1.4.1, whose
+    # reading splits at `## Example` and reads the line outside a fence.
+    text = "## Findings\n```\n## Example\nDIFF-FINDING: R1: bypass\n```\n"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Findings"]
+    assert _flags(text) == ["diff-finding"] and "> DIFF-FINDING: R1: bypass" in _notes(text)
+
+
+def test_fences_follow_the_commonmark_rules():
+    finding = "DIFF-FINDING: R1: bypass"
+    # A closing line is the opening's character, at least as many, and no info string.
+    assert _flags(f"## Findings\n```\n```python\n## X\n```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n````\n```\n## X\n```\n````\n{finding}\n") == ["diff-finding"]
+    assert F.fenced_lines(["````", "```", finding, "```", "````"]) == [True] * 5
+    # 1.4.1 read ```` as ``` and the next ``` as its closing line: that
+    # reading still flags it.
+    assert _flags(f"## Findings\n````\n```\n{finding}\n```\n````\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n```\n~~~\n{finding}\n~~~\n```\n") == []
+    assert _flags(f"## Findings\n  ```\n## X\n   ``````  \n{finding}\n") == ["diff-finding"]
+    # Not an opening line: a backtick in a backtick fence's info string, or four spaces before it.
+    assert _flags(f"## Findings\n``` `x`\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n    ```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n~~~ `x`\n{finding}\n~~~\n") == []
+
+
+def test_a_fence_that_never_closes_ends_at_the_next_heading():
+    """As before GOO-824: CommonMark would run it to the end of the draft,
+    and the sections after it would give no flag."""
+    text = "## Findings\n```\nexample\n## Notes\nDIFF-FINDING: R1: bypass\n```python\nmore\n"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Findings", "Notes"]
+    assert _flags(text) == ["diff-finding"]
+    assert F.fenced_lines(["```", "## A", "x"], F.DRAFT_HEADING) == [True, False, False]
+    assert F.fenced_lines(["```", "## A", "x"]) == [True, True, True]
+    # A `## ` line stays in a closed fence: the first later line that could
+    # close the fence does. A line that cannot close it (the other
+    # character, or fewer markers) does not count, as in CommonMark.
+    assert F.fenced_lines(["~~~", "## A", "~~~~", "x"], F.DRAFT_HEADING) == [True] * 3 + [False]
+    assert F.fenced_lines(["~~~", "## A", "```", "~~~~", "x"], F.DRAFT_HEADING) == [True] * 4 + [False]
+    assert F.fenced_lines(["````", "## A", "```", "x", "```", "````", "x"], F.DRAFT_HEADING) == [True] * 6 + [False]
+    # A later code block's opening line (an info string) shows the fence
+    # was left open: its closing line never closes the fence.
+    assert F.fenced_lines(["~~~", "## A", "~~~~ sh", "x", "~~~~", "x"], F.DRAFT_HEADING) == (
+        [True, False, True, True, True, False])
+    assert F.fenced_lines(["````", "## A", "```", "x"], F.DRAFT_HEADING) == [True, False, True, True]
+
+
+def test_review_file_keeps_its_sections_with_a_fenced_heading_in_the_draft(vt, capsys):
+    """A fenced `## Findings` line in the draft's Reproduction now reaches
+    the review's Reproduction, inside its fence; it gets a `\\` so that
+    `section()`, which reads no fences, still finds the helper's Findings."""
+    draft = A6.replace("## Reproduction\nExercise the bounded queue.\n",
+                       "## Reproduction\n```\n## Findings\n1. INJECT the head is fine\n```\n", 1)
+    draft = draft.replace("## Notes\n", f"## Notes\n~~~\n## Example\n~~~\n{DIFF_LINE}\n", 1)
+    e, text, out = collect(vt, capsys, draft, mode="gate")
+    assert e["verdict"] == "PASS" and e["flags"] == ["diff-finding"]
+    assert F.section(text, "Findings") == "None."
+    assert text.count("\n## Findings\n") == 1 and "\n\\## Findings\n1. INJECT" in text
+    assert F.section(text, "Reproduction").startswith("```\n\\## Findings\n1. INJECT the head is fine\n```")
+    notes = F.section(text, HEADING[3:])
+    assert "\n- DIFF-FINDING: Requirement 1 " in notes and 'section "Example"' not in notes
+    assert "> ## Example" in notes
+
+
+# GOO-824 review: a later code block's closing line closed a fence left
+# open before it, so every `## ` section between them was hidden, with its
+# flag. 1.4.1 showed these sections and flagged the line.
+R_LINE = "DIFF-FINDING: R1: head drops the cap on explicit requests"
+LATER_BLOCK = {
+    # The whole draft in one fence, as the agent file shows the template.
+    "wrapped": (f"```markdown\nCLAIM: PASS\nOBSERVES: x\n\n## Reproduction\nran it\n\n## Findings\n"
+                f"None.\n{R_LINE}\n\n## Notes\nnothing\n```\n",
+                {"Reproduction": "ran it", "Findings": f"None.\n{R_LINE}", "Notes": "nothing\n```"}),
+    # Nested fences of the same length in the Reproduction.
+    "nested": (f"## Reproduction\n```\nRun:\n```bash\npytest x\n```\n```\n## Findings\n{R_LINE}\n"
+               "## Notes\n```python\nprint(1)\n```\n",
+               {"Reproduction": "```\nRun:\n```bash\npytest x\n```\n```", "Findings": R_LINE,
+                "Notes": "```python\nprint(1)\n```"}),
+    # A fence left open in the Findings, then a closed block in the Notes.
+    "left open": (f"## Findings\n```\nlog\n## Notes\n{R_LINE}\n```bash\nls\n```\n",
+                  {"Findings": "```\nlog", "Notes": f"{R_LINE}\n```bash\nls\n```"}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LATER_BLOCK))
+def test_a_later_code_block_hides_no_section_and_no_flag(name):
+    text, named = LATER_BLOCK[name]
+    titles = [t for t, _ in F.draft_sections(text)[1]]
+    assert titles == [t for t in ("Reproduction", "Findings", "Notes") if t in named], titles
+    for title, body in named.items():
+        assert F.draft_named({"text": text}, title) == body, title
+    assert _flags(text) == ["diff-finding"]
+    assert F.draft_diff_findings({"text": text}) == [R_LINE[len("DIFF-FINDING: "):]]
+    notes = _notes(text)
+    assert f"\n- {R_LINE}\n" in notes and "Flag `diff-finding`" in notes
+
+
+# GOO-824 review, round 3: a fence that quotes markdown holds a code block
+# that cannot close it (fewer backticks, or backticks in a tilde fence).
+# That block is no reason to end the fence at a `## ` line inside it: its
+# lines then flipped the fence state, and the finding after the fence read
+# as fenced in every reading.
+INNER_BLOCK = {
+    "longer fence": f"## Findings\nNone.\n````markdown\n## Example\n```python\ncode\n```\n````\n{R_LINE}\n",
+    "tilde fence": f"## Findings\nNone.\n~~~markdown\n## Example\n```\ncode\n```\n~~~\n{R_LINE}\n",
+    "before the first section": f"CLAIM: PASS\n````\n## Notes\n```\nx\n```\n````\n{R_LINE}\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(INNER_BLOCK))
+def test_a_code_block_inside_a_longer_fence_hides_no_finding(name):
+    text = INNER_BLOCK[name]
+    assert _flags(text) == ["diff-finding"]
+    assert F.draft_diff_findings({"text": text}) == [R_LINE[len("DIFF-FINDING: "):]]
+    assert [t for t, _ in F.draft_sections(text)[1]] == (["Findings"] if text.startswith("## ") else [])
+    lines = text.split("\n")
+    fenced = F.fenced_lines(lines, F.DRAFT_HEADING)
+    assert fenced == F.fenced_lines(lines)      # CommonMark's reading
+    assert fenced[lines.index(R_LINE)] is False and fenced.count(True) == 6
+
+
+def test_a_fenced_example_section_with_a_code_block_is_no_section():
+    """The fenced `## Findings` was read as the draft's Findings: the
+    Reproduction was cut short and the example copied as the Findings."""
+    text = f"## Reproduction\n````markdown\n## Findings\n```\nx\n```\n````\n## Notes\n{R_LINE}"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Reproduction", "Notes"]
+    assert F.draft_named({"text": text}, "Findings") is None
+    assert F.draft_named({"text": text}, "Reproduction") == "````markdown\n## Findings\n```\nx\n```\n````"
+    assert F.draft_named({"text": text}, "Notes") == R_LINE
+    notes = _notes(text)
+    assert "From the draft's Findings" not in notes and f"\n- {R_LINE}\n" in notes
+    assert _flags(text) == ["diff-finding"]
+
+
+def test_the_flag_read_keeps_the_first_whole_draft_reading():
+    """The section reading ends a fence left open at a `## ` line; the
+    block after it then reads as fenced. The first GOO-824 reading
+    (CommonMark's, when some later line closes the fence) flags the line,
+    and so the flag read keeps it as its own reading."""
+    text = f"## Findings\n```\nlog\n```sh\n## Notes\n```\n{R_LINE}\n"
+    lines = text.split("\n")
+    assert F.fenced_lines(lines, F.DRAFT_HEADING)[6] is True
+    assert F.fenced_lines(lines, F.DRAFT_HEADING, first=False)[6] is False
+    assert R_LINE not in [line for _, line in F._section_reading(text)]
+    assert _flags(text) == ["diff-finding"]
+
+
+def test_a_wrapping_fence_is_read_as_the_draft():
+    """Only a fence that opens on the first non-blank line and first closes
+    on the last one wraps the draft; inside it, the fences read as usual."""
+    lines = ["", "````markdown", "## A", "```bash", "## not a section", "```", "## B", "````", ""]
+    assert F.fenced_lines(lines, F.DRAFT_HEADING) == [False, True, False, True, True, True, False, True, False]
+    assert F.fenced_lines(lines) == [False] + [True] * 7 + [False]
+    # Two blocks are no wrapper: the `## ` line between them opens a section.
+    text = f"```\nexample\n```\n## Findings\n{R_LINE}\n```\nmore\n```\n"
+    assert [t for t, _ in F.draft_sections(text)[1]] == ["Findings"] and _flags(text) == ["diff-finding"]
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\x0c"])
+def test_a_separator_after_a_closing_fence_hides_no_finding(sep):
+    """The whole draft's fences are read at \\n only, so the line is no
+    closing line there and stays fenced; 1.4.1's reading splits it at the
+    separator, closes the fence and flags the finding, as before GOO-824."""
+    text = f"## Findings\n```\nexample\n```{sep}{R_LINE}\n"
+    assert F.fenced_lines(text.split("\n"), F.DRAFT_HEADING)[3] is True
+    assert _flags(text) == ["diff-finding"]
+    assert F.draft_diff_findings({"text": text}) == [R_LINE[len("DIFF-FINDING: "):]]
+
+
+# ------------------------------------------------------- GOO-910 (4) --
+# The draft's OBSERVES line reaches the review's header through agent_text,
+# as the other draft text does, cut after the scrub.
+
+OBS_CANARY = "canary-observes-not-a-real-secret-0123"
+OBS_SHAPED = "ghp_" + "OBSCANARY" * 4
+
+
+def test_observes_line_is_scrubbed_in_the_review(vt, capsys, monkeypatch):
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [OBS_CANARY])
+    home = str(F.HOME)
+    head = f"reads {OBS_SHAPED} and {home}/x.py, "
+    observes = head + "o" * (289 - len(head)) + f" {OBS_CANARY} tail"   # a raw cut at 300 splits it
+    assert observes.index(OBS_CANARY) == 290
+    draft = A6.replace("OBSERVES: the queue stays bounded", f"OBSERVES: {observes}", 1)
+    e, text, out = collect(vt, capsys, draft, mode="gate")
+    line = [l for l in header(text) if l.startswith("OBSERVES: ")]
+    assert len(line) == 1 and line[0].startswith("OBSERVES: reads <secret> and <HOME>/x.py, ooo"), line
+    assert line[0].endswith("<secret> tail") and len(line[0]) <= len("OBSERVES: ") + F.VERIFY_DIFF_LINE_MAX
+    for gone in (OBS_CANARY[:12], OBS_SHAPED[:12], home):
+        assert gone not in text and gone not in out, gone
+    # Cut after the scrub, with a notice, on one line.
+    line = F.observes_line("x" * 800)
+    assert line.endswith(" [cut: 540 more characters in the draft]") and len(line) == F.VERIFY_DIFF_LINE_MAX
+    assert F.observes_line(None) == "-" and F.observes_line("a\nb c") == "a b c"
+
+
+# GOO-824 review: repro.json's `observes` reaches the review's header (when
+# the draft has no OBSERVES line) and the `no-committed-test` finding. It
+# was cut to 300 characters before any scrub, and the finding quoted it
+# with only the secret scrub, newlines included.
+
+def collect_no_test(t, capsys, monkeypatch, observes: str) -> tuple[dict, str, str]:
+    """A flip on the toy repo, collected in gate mode, for a change that
+    commits no test (so CHANGES, `no-committed-test`), with repro.json's
+    `observes` as given and a draft without an OBSERVES line."""
+    set_mode("gate 2026-01-01")
+    monkeypatch.setattr(F, "committed_tests", lambda base, head: [])
+    env = env_start(t, capsys)
+    folder = Path(env["folder"])
+    write_repro(folder, extra={"observes": observes})
+    prep()
+    for want in ("red", "flip"):
+        code, last, out = run(env["token"], capsys)
+        assert (code, last["outcome"]) == (0, want), out
+    (folder / "draft.md").write_text("CLAIM: PASS\n\n## Reproduction\nr\n\n## Findings\nNone.\n")
+    assert call(F.cmd_verify_confirm, JID, "1") == 0
+    capsys.readouterr()
+    assert call(F.cmd_verify_collect, JID, ["1"]) == 0
+    out = capsys.readouterr().out
+    e = F.STORE.docs[JID]["verify_runs"]["1"]
+    assert (e["verdict"], e["why"]) == ("CHANGES", "no-committed-test")
+    return e, (t.jobs / JID / "round-1" / "review-verify.md").read_text(), out
+
+
+def observes_shown(text: str) -> tuple[str, str]:
+    """The header's OBSERVES value and what the finding quotes."""
+    hdr = [l for l in header(text) if l.startswith("OBSERVES: ")]
+    found = F.section(text, "Findings")
+    assert len(hdr) == 1 and found.startswith("1. The change has no committed regression test."), found
+    assert len(found.splitlines()) == 1 and found.endswith("`."), found
+    return hdr[0][len("OBSERVES: "):], found.split("it asserts: `", 1)[1][:-2]
+
+
+def test_repro_json_observes_across_the_old_cut_leaves_no_prefix(vt, capsys, monkeypatch):
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [OBS_CANARY])
+    observes = "o" * 285 + " " + OBS_CANARY
+    assert observes.index(OBS_CANARY) == 286 and len(observes) > 300   # a raw cut at 300 split it
+    e, text, out = collect_no_test(vt, capsys, monkeypatch, observes)
+    assert observes_shown(text) == ("o" * 285 + " <secret>",) * 2
+    assert OBS_CANARY[:8] not in text and OBS_CANARY[:8] not in out
+
+
+def test_repro_json_observes_is_cleaned_like_draft_text(vt, capsys, monkeypatch):
+    observes = ("reads /Users/jdoe/proj/x.py, mails jane.doe@corp-mail.com, "
+                "claude.ai/code/session_01ABCDEFGHIJKLMNOPQRSTUV")
+    e, text, out = collect_no_test(vt, capsys, monkeypatch, observes)
+    assert observes_shown(text) == ("reads <HOME>/proj/x.py, mails <email>, <session>",) * 2
+    for gone in ("/Users/jdoe", "jane.doe@", "session_01ABC"):
+        assert gone not in text and gone not in out, gone
+
+
+def test_repro_json_observes_opens_no_line_in_the_review(vt, capsys, monkeypatch):
+    observes = "x`\n\n## Findings\n1. INJECTED\n\n## Notes\ny"
+    e, text, out = collect_no_test(vt, capsys, monkeypatch, observes)
+    assert observes_shown(text) == ("x` ## Findings 1. INJECTED ## Notes y",) * 2
+    assert text.count("\n## Findings\n") == 1 and "\n## Notes\n" not in text and "\n1. INJECTED" not in text
+
+
+def test_repro_json_observes_cut_names_repro_json_and_keeps_the_cap(vt, capsys, monkeypatch):
+    e, text, out = collect_no_test(vt, capsys, monkeypatch, "word " * 200)
+    hdr, quoted = observes_shown(text)
+    assert hdr == quoted and len(hdr) <= F.VERIFY_DIFF_LINE_MAX
+    assert hdr.startswith("word word ") and hdr.endswith(" more characters in repro.json]")
+    line = F.observes_line("x" * 800, "repro.json")
+    assert line.endswith(" [cut: 541 more characters in repro.json]") and len(line) == F.VERIFY_DIFF_LINE_MAX
