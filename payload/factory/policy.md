@@ -38,6 +38,30 @@ the spec writer and the approver read it. Two rules, both required:
   the repository owner (`authorAssociation` OWNER) and it starts with
   `Owner:`. Linear is private, so there the prefix is enough.
 
+**Owner steps on an escalated job** (GOO-827, the owner's decisions of
+2026-12-10):
+
+- **Ship the head as it is with `F resolve`.** The owner runs `F resolve
+  <job> --waive WHAT[,WHAT...] --to approve [--note FILE]` from their own
+  terminal (WHAT: `pr_review`, `screenshots`, `verify_ok`, or a lens of the
+  round). After one authentication it waives each WHAT on the head, posts
+  the `Owner:` answer, runs `F answers` and `F reopen --to approve`, and
+  takes `factory-escalated` off last, so no loop resumes the job between
+  steps. A failed step stops with what was done; the same command finishes
+  it. A reopen of an escalated job refuses the wrong orders it can see and
+  names `F resolve`: the label off before the reopen (the loop's own reopen
+  drops the waiver), and an approve before the waiver.
+- **A lens waiver is bound to a head and a round.** `F set <job>
+  waive:<lens>=<head>` (or `F resolve --waive <lens>`) covers that lens's
+  CHANGES of the job's round on that head, and nothing else: a new head or
+  a new round needs the lens again. pr-body.md and decision.md name each
+  waived lens in a `## Waived` section: the lens, the head and the finding.
+  `F set lenses:<N>` never drops a lens that wrote its verdict for round N.
+- **A spec change is a new job.** An owner answer on a job that has a PR,
+  in any round, never amends its spec: the approver escalates DEFECT, and
+  the factory abandons the job for a rebuild (`rebuild=yes`) or files a
+  new issue.
+
 Nobody picks answers out of comments by hand. Issue text written before the
 question, audit findings and review-bot comments are not owner decisions,
 even when they recommend the change.
@@ -205,9 +229,11 @@ What `F answers` does not reject:
   mode-on round and wait checks, another session's lease or the job's home
   Mac (`F set`, `F release`), `F adopt`, `F authorize-rework`, a per-Mac mode
   (`verify-mode`, `parallel`, `ci-stale`, `lease-store`),
-  `F pr-create --confirm-absent`, an `Owner:` line in `F pr-comment`, and
+  `F pr-create --confirm-absent`, an `Owner:` line in `F pr-comment`,
   (GOO-906) the writer check's stored decision (`F set <id>
-  writers_pin=on|off`) and `F migrate` other than `--dry-run`.
+  writers_pin=on|off`) and `F migrate` other than `--dry-run`, and
+  (GOO-827) a lens waiver (`F set <id> waive:<lens>=<head>`) and
+  `F resolve`, which asks once for all its steps.
   Other `F` commands ask nothing. From a terminal, one of them on a job
   that another live session drives, or that lives on another Mac, exits 3
   and names `F release` or `F adopt`. The sudo check stops only a session
@@ -513,7 +539,8 @@ answer on GOO-815), and any lowered floor or threshold.
 
 Any failed APPROVE check: an acceptance criterion not met, a review not PASS on
 the branch head (except the recorded cross-model dissent, "Rules the owner
-delegated"), a merge conflict, a gate the helper refused.
+delegated", and a lens the owner waived on that head, GOO-827), a merge
+conflict, a gate the helper refused.
 ## Draft recovery pilot
 
 A repository profile can enable `features.draft_recovery` after all writers

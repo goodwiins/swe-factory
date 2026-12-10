@@ -261,7 +261,10 @@ its last line, `NEXT: {"next": ...}`:
   problem): run `F set <id> "hold=review loop: reopen refused on <short head>:
   <message>"` and report `#<pr>: reopen refused: <message>` under "Stale".
   The hold stops every later pass from retrying it; the owner settles the job
-  and clears the hold.
+  and clears the hold. A message that names `F resolve` (GOO-827: the
+  owner's steps on an escalated job ran in the wrong order) is reported
+  under "Needs your decision" with the `F resolve ...` command it gives:
+  only the owner runs it, from their own terminal.
 
 **Escalate** (`"here": true` only):
 
@@ -491,7 +494,10 @@ through the factory like any other issue.
    a review asked for changes and no rework started (another Mac reviewed
    it, or a pass died after the review). A job whose `pr_review` is
    `waived:<PR head>` is skipped here and in step 3: the owner's waiver
-   stands over the CHANGES, and a reopen would wipe it. Find the findings
+   stands over the CHANGES, and a reopen would wipe it. That includes a job
+   the owner shipped with `F resolve` (GOO-827), and a lens's CHANGES the
+   owner waived on the head (`F show` → `waived.<lens>` with that head):
+   neither goes back to build. Find the findings
    for that head:
    - `<job folder>/pr-review-<first 9 of the head>.md`, if it exists;
    - else, when `F show` gives `"pr_review_doc_matches": true`, the job's
@@ -622,6 +628,13 @@ answered. Run `F answers <id>`:
   the approver reads). The factory re-runs the approver with the answer; on
   APPROVE the merge loop can merge. A refusal follows "Reopen refusals"
   (section 3).
+  A spec change is a new job (GOO-827): an answer that adds, drops or
+  changes a requirement or an acceptance criterion never reopens the job,
+  in any round. Don't reopen; report `#<pr>: the answer changes the spec;
+  a spec change is a new job (abandon for a narrow rebuild, or a new
+  issue)` under "Needs your decision". An answer that ships the head over a
+  CHANGES (it waives a review or a lens) is the owner's `F resolve <id>
+  --waive <what> --to approve`: don't reopen; report that command.
   One exception, for a PR from "Rules the owner delegated" in policy.md
   (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
   when the answer picks an option other than the one built, asks to rework

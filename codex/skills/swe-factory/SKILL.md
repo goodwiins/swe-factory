@@ -54,7 +54,9 @@ instructions below apply wherever the shared workflow uses Claude tools.
   answer with `F answers` before following "The owner's answer" in
   `reference.md` and the reopen in step 3 of "Owner answers from chat" in
   `job.md`.
-  A SENSITIVE decision belongs in the owner's terminal on the job's home Mac.
+  A SENSITIVE decision belongs in the owner's terminal on the job's home Mac,
+  and so does shipping a head over a CHANGES (`F resolve <id> --waive
+  <what> --to approve`); a spec change is a new job, never a reopen.
   Codex chat replies are outside the Factory's authenticated answer channels.
 
 ## Run the roles

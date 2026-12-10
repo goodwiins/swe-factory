@@ -99,9 +99,13 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   states>`, `verify_shots=<number of states>`, `hold`, `model_<role>` and
   `rebuild=yes` (only in the same call as `phase=abandoned`: the job was
   abandoned for a narrow rebuild, so `F claimable` lists its issue as free).
+  `lenses:<N>` never drops a lens that already wrote its verdict for round
+  N (exit 2, "use the waiver"): a CHANGES stays on record.
   Every other key, and every `waived` value, is the owner's (exit 1):
   `verify_ok` (the waiver of a by-design verify result or of a PASS
-  flagged diff-finding),
+  flagged diff-finding), the lens waiver `waive:<lens>=<head>` (GOO-827:
+  that lens's CHANGES of the job's round, on that head only; `<head>` is
+  the job's head, its first 7 or more hex; `waive:<lens>=null` clears it),
   `verify_reproducible` and `verify_review` among them. A session may set a
   hold, and changes or clears only a hold a session set; the owner's holds
   are cleared only by the owner. The loops never clear a hold.
@@ -297,6 +301,25 @@ an owner's answer this way.
        do not add `factory-skip`. `F claimable` then lists the issue as free,
        and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.
        If the job has a PR, leave it; the owner closes it.
+
+A spec change is a new job (GOO-827, the owner's decision of 2026-12-10).
+An answer that changes what the job must do (a requirement or an acceptance
+criterion added, dropped or changed) on a job that has a PR is never a
+spec amendment, in any round and above all in the last round before the
+cap: never reopen such a job `--to spec`, and never send it `--to build`
+to build the new spec. Treat the answer as Rebuild narrow (above), or, for
+work the old spec never held, file a new issue and comment `Factory: job
+<id> keeps its spec; the change you asked for is <new issue>.` An answer
+that only settles a choice inside the spec reworks the job as before.
+
+An answer that ships the head as it is (it waives a review's or a lens's
+CHANGES on the head) is the owner's to apply, from their own terminal:
+`F resolve <job> --waive WHAT[,WHAT...] --to approve` (WHAT: `pr_review`,
+`screenshots`, `verify_ok`, or a lens of the round). A session never runs
+it, never waives, and never removes `factory-escalated` to get there. When
+`F reopen` refuses an escalated job with a message that names `F resolve`,
+the owner's steps ran in the wrong order: re-escalate as A7 does and quote
+the message, which tells the owner the command to run.
 
 ## Unattended differences
 

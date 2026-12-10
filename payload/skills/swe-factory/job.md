@@ -598,8 +598,13 @@ or head, or a finding count greater than at the first authorized repair.
    ## Review
    Rounds: <N>. Lenses: <list>. All PASS on <short head>.
    <with a recorded cross-model dissent instead: "All PASS on <short head> except the cross-model review (CHANGES, <n> findings): see 'Needs your decision'.">
+   <with a lens the owner waived instead: "All PASS on <short head> except <lens>, which the owner waived: see 'Waived'.">
    <"Cross-model review skipped." when xmodel_skipped is set; no reason here>
    <the line `F show` gives as verify_runs.<N>.pr_line, verbatim, on a line of its own; only when round N recorded the verify lens>
+
+   ## Waived                      ← only when `F show` has `waived.<lens>` for round N
+   - <lens> review, round <N>, head <first 7 of waived.<lens>.head>: "<the finding it waives, quoted from round-N/review-<lens>.md>"
+   <one line per waived lens; the approver's decision.md has the same section. Push, pr-create and pr-edit refuse a pr-body.md that lacks a waived lens or its head here>
 
    ## Provenance
    Built by the SWE factory, job `<id>`.
@@ -791,6 +796,16 @@ before showing a marked AskUserQuestion dialog.
    once per job; a second such refusal is reported to the owner.
    A job homed on the other Mac (`"here": false`): stop after `F answers`;
    its home Mac's loops resume it, since the label is gone.
+   Two answers are not reworks (GOO-827). An answer that changes the spec
+   (a requirement or criterion added, dropped or changed) on a job with a
+   PR, in any round: a spec change is a new job, so follow "The owner's
+   answer" in reference.md (Rebuild narrow, or a new issue); never reopen
+   it `--to spec`, and never build the new spec in the last round. An
+   answer that ships the head as it is over a CHANGES (waive the review or
+   a lens): tell the owner to run `F resolve <job> --waive <what> --to
+   approve` from their own terminal, and do not reopen; a session never
+   waives. When `F reopen` refuses with a message that names `F resolve`,
+   leave the job escalated and show the owner that message.
 4. Only rejected records, or exit 1: tell the owner, with the reasons in
    `chat.rejected`, and leave the job escalated. Never answer a question
    yourself, never retry by writing a record, and never quote the owner with
@@ -925,3 +940,7 @@ After an approve that follows the owner's answer to a `[needs decision]` PR
 `## Needs your decision` and with `## Owner decisions`, run
 `F pr-edit <id>` (it drops the `[needs decision]` prefix, since decision.md
 is `APPROVE`), then `F set <id> phase=pr-open`. The head did not change, so nothing is pushed.
+The same holds after the owner's `F resolve` (GOO-827): the job comes back
+in `approve` on the same head with the waivers set. Run the approver; its
+decision.md carries `## Waived`, and pr-body.md gets the same section
+(step 6.1) before `F push` or `F pr-edit`.
