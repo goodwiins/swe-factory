@@ -3373,6 +3373,23 @@ def test_goo841_lines_inserted_above_an_old_block_leave_it_old(job):
         assert r.stdout.splitlines()[0].endswith(f"did not touch: {OLD_DOC}:10"), r.stdout
 
 
+def test_goo841_an_old_failure_in_a_doc_named_with_a_semicolon_is_red(job):
+    """Review round 2, item 6: line 1's reasons are split on "; ", so the
+    commit gate could not read an old failure in such a doc and refused it
+    while the hook and --check passed it. Every gate now agrees: RED."""
+    env = doc_job(job)
+    odd = "docs/api/a; b.md"
+    commit_base(job, {odd: OLD_BODY})
+    (job["wt"] / odd).write_text(OLD_BODY + "\nA new sentence.\n")
+    r = run_hook(RELATED, stop_payload(job), env)
+    out = json.loads(r.stdout)
+    assert out["decision"] == "block" and f"- doc-snippets: {odd}:4: python: invalid syntax" in out["reason"]
+    for mode in ("--check", "--check-staged"):
+        bump_build_md(job)
+        r = run_check(mode, JOB, env=env, cwd=job["wt"])
+        assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", mode + r.stdout + r.stderr
+
+
 def test_goo841_failure_in_a_block_the_job_changed_is_red(job):
     env = doc_job(job)
     commit_base(job, {OLD_DOC: OLD_BODY})

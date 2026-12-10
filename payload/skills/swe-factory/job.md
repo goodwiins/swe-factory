@@ -208,7 +208,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   did not touch: <path>:<line>, ...`, a pass (a block counts as untouched
   only when it is, fence to fence, also a block of the base doc: a fence the
   change adds, deletes or rewrites around or above an old block makes its
-  failures the job's); a docs-only change whose check
+  failures the job's); a renamed doc counts as new (the diff runs with
+  `--no-renames`), so renaming a doc that already fails is RED, as is an old
+  failure in a doc whose path holds `; `; a docs-only change whose check
   passed reads `RELATED: SKIPPED no changed file maps to a test;
   doc-snippets passed on <n> file(s)`); and the
   lint backstop (the CI changed-file gate's pinned ruff/black/isort over every

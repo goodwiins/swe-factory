@@ -43,7 +43,10 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   root; a failure fails the gate as a red test does. A `script` that neither
   the checkout nor the job's base has (a base older than the check) is a
   SKIPPED line that passes; one the base has but the checkout lacks (the
-  change deleted or moved it) is RED. NOUS's `argv` runs `python3`, the first
+  change deleted or moved it) is RED. Two more line 1 reasons pass every
+  gate: `doc-snippets: failed only in blocks this change did not touch:
+  <path>:<line>, ...` (old failures, see job.md) and, on a docs-only change,
+  `doc-snippets passed on <n> file(s)`. NOUS's `argv` runs `python3`, the first
   one on the builder sandbox's PATH: Homebrew's newest on a Mac with
   Homebrew, else `/usr/local/bin`'s, else the system's 3.9 (NOUS CI uses
   3.11). The default is `nous`

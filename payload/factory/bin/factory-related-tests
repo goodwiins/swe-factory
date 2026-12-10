@@ -2114,7 +2114,10 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         theirs, old = [], []
         for path in dict.fromkeys(f[0] for f in fails):
             touched = blocks = None
-            if new is not None and path not in new:
+            # a path holding "; " would split line 1's reasons where the
+            # commit gate reads them (staged_skip_ok): its failures are the
+            # job's, in every gate alike
+            if new is not None and path not in new and "; " not in path:
                 diff = git(wt, "diff", "-U0", "--text", "--no-color", "--no-renames", base, "--",
                            ":(literal)" + path)
                 touched = touched_lines(diff) if diff is not None else None
