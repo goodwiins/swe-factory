@@ -466,3 +466,29 @@ def test_review_file_keeps_its_sections_with_a_fenced_heading_in_the_draft(vt, c
     notes = F.section(text, HEADING[3:])
     assert "\n- DIFF-FINDING: Requirement 1 " in notes and 'section "Example"' not in notes
     assert "> ## Example" in notes
+
+
+# ------------------------------------------------------- GOO-910 (4) --
+# The draft's OBSERVES line reaches the review's header through agent_text,
+# as the other draft text does, cut after the scrub.
+
+OBS_CANARY = "canary-observes-not-a-real-secret-0123"
+OBS_SHAPED = "ghp_" + "OBSCANARY" * 4
+
+
+def test_observes_line_is_scrubbed_in_the_review(vt, capsys, monkeypatch):
+    monkeypatch.setattr(F, "VERIFY_SECRETS", [OBS_CANARY])
+    home = str(F.HOME)
+    head = f"reads {OBS_SHAPED} and {home}/x.py, "
+    observes = head + "o" * (289 - len(head)) + f" {OBS_CANARY} tail"   # a raw cut at 300 splits it
+    assert observes.index(OBS_CANARY) == 290
+    draft = A6.replace("OBSERVES: the queue stays bounded", f"OBSERVES: {observes}", 1)
+    e, text, out = collect(vt, capsys, draft, mode="gate")
+    line = [l for l in header(text) if l.startswith("OBSERVES: ")]
+    assert len(line) == 1 and line[0].startswith("OBSERVES: reads <secret> and <HOME>/x.py, ooo"), line
+    assert line[0].endswith("<secret> tail") and len(line[0]) <= len("OBSERVES: ") + F.VERIFY_DIFF_LINE_MAX
+    for gone in (OBS_CANARY[:12], OBS_SHAPED[:12], home):
+        assert gone not in text and gone not in out, gone
+    # Cut after the scrub, with a notice, on one line.
+    assert F.observes_line("x" * 800).endswith("[cut: 500 more characters in the draft]")
+    assert F.observes_line(None) == "-" and F.observes_line("a\nb c") == "a b c"

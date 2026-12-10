@@ -2275,8 +2275,18 @@ def read_draft(folder: Path) -> dict:
         return {"claim": None, "observes": None, "text": ""}
     m = re.search(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b", text)
     o = re.search(r"(?m)^OBSERVES:\s*(.+)$", text)
-    return {"claim": m.group(1) if m else None, "observes": o.group(1).strip()[:300] if o else None,
+    # GOO-910 (4): kept whole; the review cuts it after the scrub
+    # (observes_line), so no cut splits a secret.
+    return {"claim": m.group(1) if m else None, "observes": o.group(1).strip() if o else None,
             "text": text}
+
+
+def observes_line(text: str | None) -> str:
+    """GOO-910 (4): the review's `OBSERVES:` value, the draft's or
+    repro.json's, cleaned as agent_text cleans other draft text, cut to
+    VERIFY_DIFF_LINE_MAX and on one line. Before, the draft's was copied
+    raw, cut first."""
+    return " ".join(agent_text(text or "-", VERIFY_DIFF_LINE_MAX).split()) or "-"
 
 
 # Spec 1.4 (R3-1): the draft's `## Findings` and `## Notes` reach the review
@@ -2732,7 +2742,7 @@ def render_verify_review(rec: dict, v: dict, draft: dict, d: dict, mode_line: st
              f"MODE: {mode_line}", f"PROOF: {pin.get('proof') or 'none'}",
              f"REPRO-SHA: {rec.get('red_sha') or 'none'}", f"WHY: {v['why']}",
              f"CLAIMED: {draft.get('claim') or '-'}",
-             f"OBSERVES: {draft.get('observes') or rec.get('observes') or '-'}",
+             f"OBSERVES: {observes_line(draft.get('observes') or rec.get('observes'))}",
              *[f"FLAG: {f}" for f in verify_flags(v, draft)], "",
              "## Runs", *runs_table(rec), ""]
     if v.get("flips"):
