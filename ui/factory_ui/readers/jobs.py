@@ -16,10 +16,49 @@ from typing import Any
 from .. import config, paths
 from . import as_dict, as_list, is_round, loads, natural, profiles, reviews, sessions
 
-# Never shown: a credential-like token, the session that holds a lease (and
-# the full ids in `sessions`), and the Linear document links of the owner's
-# workspace.
-HIDDEN_TOP = ("write_token", "docs")
+# The job.json fields the job page's "job.json fields" fold shows: an
+# allowlist (GOO-828), so a field the helper adds later stays off the page
+# until it is listed here. Never listed: write_token (a credential-like
+# token) and docs (the Linear document links of the owner's workspace).
+SUMMARY_LOCAL = ("id", "worktree", "port")
+SUMMARY_CACHE = (
+    "id",
+    "linear",
+    "repo",
+    "request",
+    "kind",
+    "phase",
+    "round",
+    "max_rounds",
+    "hold",
+    "hold_by",
+    "pr",
+    "pr_title",
+    "branch",
+    "base",
+    "base_sha",
+    "pushed_head",
+    "home",
+    "lease",
+    "sessions",
+    "created",
+    "finished",
+    "rev",
+    "verdicts",
+    "verify_runs",
+    "verify_shadow",
+    "pre_respec",
+    "waits_on",
+    "decision",
+    "provisional",
+    "xmodel_dissent",
+    "cap_extended",
+    "reopens",
+)
+# Within `lease` and each `sessions` row: never the session that holds the
+# lease; a row's session id is shown shortened (sessions.short).
+LEASE_FIELDS = ("host", "since", "beat", "expires")
+SESSION_FIELDS = ("host", "since", "rc")
 FINISHED_PHASES = ("merged", "closed", "abandoned")
 STANDARD_KEYS = ("spec", "build", "decision", "pr-body", "related-tests")
 # Cache fields the Jobs view prints as text. One that is an object or an
@@ -177,16 +216,17 @@ def read_jobs(root: Path, now: float | None = None) -> list[dict[str, Any]]:
     return rows
 
 
-def _sanitize(doc: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in doc.items() if k not in HIDDEN_TOP and k != "cache"}
+def _sanitize(doc: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    """The fields of `doc` that `fields` lists, in the document's order."""
+    out = {k: v for k, v in doc.items() if k in fields}
     if isinstance(out.get("lease"), dict):
-        out["lease"] = {k: v for k, v in out["lease"].items() if k != "session"}
+        out["lease"] = {k: v for k, v in out["lease"].items() if k in LEASE_FIELDS}
     if isinstance(out.get("sessions"), list):
         out["sessions"] = [
-            {**{k: v for k, v in r.items() if k != "session"},
+            {**{k: v for k, v in r.items() if k in SESSION_FIELDS},
              **({"session": sessions.short(r["session"])} if isinstance(r.get("session"), str) else {})}
-            if isinstance(r, dict) else r
             for r in out["sessions"]
+            if isinstance(r, dict)
         ]
     return out
 
@@ -333,8 +373,8 @@ def job_detail(root: Path, job: str, now: float | None = None) -> dict[str, Any]
         "id": job,
         "row": row,
         "summary": {
-            "local": _sanitize(local),
-            "cache": _sanitize(cache),
+            "local": _sanitize(local, SUMMARY_LOCAL),
+            "cache": _sanitize(cache, SUMMARY_CACHE),
             "cache_at": (doc or {}).get("cache_at"),
         },
         "artifacts": artifacts,

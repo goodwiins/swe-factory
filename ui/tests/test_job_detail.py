@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ from conftest import (
     start,
 )
 from dom import render
-from factory_ui.readers import reviews
+from factory_ui.readers import jobs, reviews
 
 
 def test_each_artifact_is_returned(running: Running) -> None:
@@ -132,6 +133,32 @@ def test_summary_omits_secret_fields(running: Running) -> None:
     assert "docs" not in summary["cache"]
     assert "session" not in summary["cache"]["lease"]
     assert summary["cache"]["lease"]["host"] == "mac-a"
+
+
+def test_summary_shows_only_listed_fields(factory: Factory) -> None:
+    """GOO-828: the job.json fields fold is an allowlist. A field the helper
+    adds later, or one the UI does not list, never reaches the page."""
+    path = factory.root / "jobs" / ACTIVE / "job.json"
+    doc = json.loads(path.read_text())
+    doc["unlisted_local"] = "local-unlisted-5e1a"
+    doc["cache"]["unlisted_shared"] = {"note": "shared-unlisted-9c4b"}
+    doc["cache"]["lease"]["token"] = "lease-unlisted-3f7d"
+    doc["cache"]["sessions"] = [
+        {"session": "f" * 36, "host": "mac-a", "since": 1, "extra": "row-unlisted-8a2c"},
+        "g" * 36,
+    ]
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        res = running.get(f"/api/jobs/{ACTIVE}")
+    for value in ("local-unlisted-5e1a", "shared-unlisted-9c4b", "lease-unlisted-3f7d", "row-unlisted-8a2c", "g" * 36):
+        assert value.encode() not in res.body, value
+    summary = res.json()["summary"]
+    assert set(summary["local"]) <= set(jobs.SUMMARY_LOCAL)
+    assert set(summary["cache"]) <= set(jobs.SUMMARY_CACHE)
+    assert summary["local"] == {"id": ACTIVE, "worktree": "/srv/example/worktree", "port": 4100}
+    assert summary["cache"]["phase"] == "review" and summary["cache"]["verify_runs"]["1"]["verdict"] == "CHANGES"
+    assert summary["cache"]["lease"] == {k: doc["cache"]["lease"][k] for k in ("host", "since", "beat", "expires")}
+    assert summary["cache"]["sessions"] == [{"host": "mac-a", "since": 1, "session": "ffffffff"}]
 
 
 def test_file_only_verify_round_uses_the_file_header(

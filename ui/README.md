@@ -248,11 +248,20 @@ from it leaves `listing` out (or keeps reading the rows from the file).
 - **Framing.** Every response carries `frame-ancestors 'none'` in its CSP
   and `X-Frame-Options: DENY`, so no other site can frame the UI.
 - **Secrets.** The server never opens the Linear key file or anything under
-  `~/.config/`. `write_token`, `lease.session`, `sessions[].session` and `docs` are never shown;
+  `~/.config/`. The job page's job.json fields are an allowlist
+  (`readers/jobs.py` `SUMMARY_LOCAL`, `SUMMARY_CACHE`, and the
+  `LEASE_FIELDS` and `SESSION_FIELDS` within them): a field it does not
+  list is never sent, so `write_token`, `lease.session`, `docs` and any
+  field the helper adds later are never shown;
   session ids show by their first 8 characters at most, and never more
   than half of the id. The helper's budget text fields are cleaned of the
   full session id and of file paths before they are shown. Environment values are
   never logged or returned.
+- **Errors.** The page never shows a helper's stderr: a failed run shows
+  its status and the runner's own reason, and a fixed note that the helper
+  wrote more on stderr, to read in a terminal. The stderr the JSON still
+  carries is cleaned of file paths (`budget.scrub`), for every command, and
+  for `budget` of the session id too.
 - **`## Re-run`.** A verify file's `## Re-run` section prints the verify
   sandbox's environment. The server replaces its body with "hidden:
   environment values; open the file on disk" in both the rendered and the

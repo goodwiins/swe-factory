@@ -1067,7 +1067,7 @@
       "details",
       { class: "fold", open: Boolean(data.fieldsOpen) },
       h("summary", null, "job.json fields"),
-      h("p", { class: "note" }, "write_token, lease.session, full session ids and docs are not shown."),
+      h("p", { class: "note" }, "Only the fields the UI lists are shown: never write_token, lease.session, full session ids or docs."),
       h("h3", null, "This Mac's fields"),
       keyValues(d.summary.local),
       h("h3", null, "Cache (cache_at " + fmtTime(d.summary.cache_at) + ")"),
