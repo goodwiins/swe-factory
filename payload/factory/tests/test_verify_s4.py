@@ -1776,6 +1776,76 @@ def test_node_install_turns_off_the_tree_s_scripts_and_pnpmfile(vjobs, tmp_path,
     assert "--ignore-scripts" in seen["argv"] and "--ignore-pnpmfile" in seen["argv"]
 
 
+def test_frozen_install_env_is_an_allowlist(vjobs, tmp_path, monkeypatch):
+    """GOO-909, review: a tree's .npmrc can name any variable as ${VAR}
+    (an _authToken for a registry host of its choice), so the frozen
+    install sees only an allowlist of the owner's environment, plus
+    corepack's settings: no .corepack.env file, and the corepack cache the
+    sandboxed runners read."""
+    seen = {}
+
+    def fake_recorded(job, key, argv, timeout, cwd, env, partial=None):
+        seen["env"] = env
+        return subprocess.CompletedProcess(argv, 0, "", ""), 0.1, False
+    monkeypatch.setattr(F, "run_recorded", fake_recorded)
+    monkeypatch.setattr(F, "rec_read", lambda job, key: {})
+    owner = {"GOO909_CANARY": "fake-canary-0909", "NPM_TOKEN": "fake-npm-token-0909",
+             "npm_config_registry": "http://fake-registry.invalid/", "COREPACK_HOME": "/fake/corepack",
+             "COREPACK_NPM_REGISTRY": "http://fake-registry.invalid/", "NODE_OPTIONS": "--require /fake.js",
+             "NODE_COMPILE_CACHE": "/fake/cache", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8",
+             "HTTPS_PROXY": "http://proxy.invalid:3128", "NO_PROXY": "localhost",
+             "NODE_EXTRA_CA_CERTS": "/fake/ca.pem", "SSL_CERT_FILE": "/fake/cert.pem"}
+    for k, v in owner.items():
+        monkeypatch.setenv(k, v)
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    (tree / ".npmrc").write_text("//registry.invalid/:_authToken=${GOO909_CANARY}\n")
+    assert F.node_install("j", "1", tree) is None
+    env = seen["env"]
+    assert not any(v in env.values() for v in ("fake-canary-0909", "fake-npm-token-0909", "/fake/corepack",
+                                               "http://fake-registry.invalid/", "--require /fake.js"))
+    assert set(env) <= (set(F.INSTALL_ENV_KEEP) | {k for k in env if k.startswith("LC_")}
+                        | {"COREPACK_ENV_FILE", "COREPACK_HOME", "NODE_DISABLE_COMPILE_CACHE"}), sorted(env)
+    for k in ("PATH", "HOME", "LANG", "LC_ALL", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS",
+              "SSL_CERT_FILE"):
+        assert env[k] == os.environ[k], k
+    assert env["COREPACK_ENV_FILE"] == "0" and env["COREPACK_HOME"] == F._real(F.VERIFY_COREPACK_HOME)
+    assert env["NODE_DISABLE_COMPILE_CACHE"] == "1" and "NODE_COMPILE_CACHE" not in env
+    assert env["TMPDIR"] == str(F.VERIFY_PRIV / "host-tmp") + "/"
+
+
+# What pnpm 10.18.2 prints when a frozen install with --ignore-pnpmfile
+# meets a lockfile that records a pnpmfile checksum (measured).
+PNPMFILE_MISMATCH_OUT = (
+    ' ERR_PNPM_LOCKFILE_CONFIG_MISMATCH  Cannot proceed with the frozen installation. The current'
+    ' "pnpmfileChecksum" configuration doesn\'t match the value found in the lockfile\n\n'
+    'Update your lockfile using "pnpm install --no-frozen-lockfile"\n')
+PNPMFILE_REFUSAL = ("frozen install failed: ERR_PNPM_LOCKFILE_CONFIG_MISMATCH: the tree has a pnpmfile,"
+                    " which the verifier does not load")
+
+
+@pytest.mark.parametrize("stdout,stderr,want", [
+    (PNPMFILE_MISMATCH_OUT, "", PNPMFILE_REFUSAL),
+    (" ERR_PNPM_FETCH_404  GET http://registry.invalid/x.tgz: Not Found - 404\n\n"
+     "No authorization header was set for the request.\n", "",
+     "frozen install failed: ERR_PNPM_FETCH_404  GET http://registry.invalid/x.tgz: Not Found - 404"),
+    ("", "something broke\nlast line\n", "frozen install failed: last line"),
+], ids=["pnpmfile", "other-code", "no-code"])
+def test_frozen_install_refusal_names_pnpm_s_error(vjobs, tmp_path, monkeypatch, stdout, stderr, want):
+    """GOO-909, review: a failed install reports pnpm's ERR_PNPM_ line, not
+    the advice after it. A lockfile with a pnpmfile checksum says why: the
+    verifier does not load the tree's pnpmfile (pnpm's own advice, "pnpm
+    install --no-frozen-lockfile", is the wrong fix)."""
+    monkeypatch.setattr(F, "run_recorded", lambda job, key, argv, timeout, cwd, env, partial=None: (
+        subprocess.CompletedProcess(argv, 1, stdout, stderr), 0.1, False))
+    monkeypatch.setattr(F, "rec_read", lambda job, key: {})
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    why = F.node_install("j", "1", tree)
+    assert why == want
+    assert "--no-frozen-lockfile" not in why
+
+
 # GOO-909: a workspace whose own scripts, workspace package and dependency
 # build all write a canary outside the tree, with the HOME they ran with.
 # The lockfile is what pnpm 10.18.2 writes for it, without a pnpmfile.
@@ -1810,13 +1880,15 @@ CANARY_JS = ("const fs = require('fs'), path = require('path');\nconst dir = {di
              "fs.writeFileSync(path.join(dir, {name}), 'HOME=' + process.env.HOME + '\\n');\n")
 
 
-def install_tree(root: Path, canary: Path, scripts: bool, pnpmfile: bool) -> Path:
+def install_tree(root: Path, canary: Path, scripts: bool, pnpmfile: bool, corepack_env: bool = False) -> Path:
     """The GOO-909 workspace under `root`/tree: with `scripts`, the root's
     preinstall, install, postinstall and prepare, the workspace package's
     postinstall and the dependency's postinstall (a build the tree's
     pnpm-workspace.yaml allows) each write a canary; with `pnpmfile`, the
     tree's .pnpmfile.cjs writes one when pnpm loads it. The tree's .npmrc
-    asks for both to run."""
+    asks for both to run. With `corepack_env`, the tree's .corepack.env
+    points corepack at a cache under `root`/planted whose "pnpm" writes a
+    canary: it needs no network."""
     import shlex
     tree = root / "tree"
     (tree / "pkg").mkdir(parents=True)
@@ -1840,6 +1912,15 @@ def install_tree(root: Path, canary: Path, scripts: bool, pnpmfile: bool) -> Pat
     if pnpmfile:
         (tree / ".pnpmfile.cjs").write_text(CANARY_JS.format(dir=json.dumps(str(canary)), name="'pnpmfile'")
                                             + "module.exports = {hooks: {}};\n")
+    if corepack_env:
+        name, version = F.VERIFY_PNPM.split("@")
+        fake = root / "planted" / "v1" / name / version
+        (fake / "bin").mkdir(parents=True)
+        (fake / ".corepack").write_text(json.dumps({"locator": {"name": name, "reference": version},
+                                                    "bin": {"pnpm": "./bin/pnpm.cjs"}}))
+        (fake / "bin" / "pnpm.cjs").write_text(CANARY_JS.format(dir=json.dumps(str(canary)),
+                                                                name="'planted-pnpm'"))
+        (tree / ".corepack.env").write_text(f"COREPACK_HOME={root / 'planted'}\n")
     return tree
 
 
@@ -1873,21 +1954,25 @@ def pnpm_home(tmp_path_factory):
     return home
 
 
-@pytest.mark.parametrize("scripts,pnpmfile", [(True, False), (False, True)], ids=["scripts", "pnpmfile"])
-def test_frozen_install_runs_no_code_of_the_tree(vjobs, tmp_path, monkeypatch, pnpm_home, scripts, pnpmfile):
+@pytest.mark.parametrize("scripts,pnpmfile,corepack_env", [(True, False, False), (False, True, False),
+                                                          (False, False, True)],
+                         ids=["scripts", "pnpmfile", "corepack-env"])
+def test_frozen_install_runs_no_code_of_the_tree(vjobs, tmp_path, monkeypatch, pnpm_home, scripts, pnpmfile,
+                                                 corepack_env):
     """GOO-909: the frozen install is a real pnpm install outside the
     sandbox, with the owner's HOME (here a fake one). No code of the tree
     runs there: not the root's preinstall, install, postinstall or prepare,
     not a workspace package's postinstall, not a dependency's build that
     the tree's pnpm-workspace.yaml allows, not the tree's .pnpmfile.cjs,
-    whatever the tree's .npmrc says. The install still links the
-    dependency."""
+    whatever the tree's .npmrc says, and not a "pnpm" the tree's
+    .corepack.env points corepack at (review: COREPACK_ENV_FILE=0). The
+    install still links the dependency."""
     for k in list(os.environ):
         if k in PNPM_HOME_VARS or k.lower().startswith(("npm_config_", "pnpm_config_")):
             monkeypatch.delenv(k)
     monkeypatch.setenv("HOME", str(pnpm_home))
     canary = tmp_path / "canary"
-    tree = install_tree(tmp_path, canary, scripts, pnpmfile)
+    tree = install_tree(tmp_path, canary, scripts, pnpmfile, corepack_env)
     F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
                  "worktrees": {"base": str(tree), "head": None}})
     why = F.node_install("j", "1", tree)
@@ -1895,6 +1980,80 @@ def test_frozen_install_runs_no_code_of_the_tree(vjobs, tmp_path, monkeypatch, p
     assert ran == {}, f"code of the tree ran during the frozen install: {ran}"
     assert why is None, why
     assert json.loads((tree / "node_modules" / "dep" / "package.json").read_text())["name"] == "dep"
+
+
+def pnpm_test_env(monkeypatch, home: Path) -> None:
+    """The GOO-909 real-pnpm tests: no variable that points corepack or
+    pnpm at the real home or a proxy, HOME the fake one."""
+    for k in list(os.environ):
+        if k in PNPM_HOME_VARS or k.lower().startswith(("npm_config_", "pnpm_config_")) \
+                or k.lower() in ("http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.delenv(k)
+    monkeypatch.setenv("HOME", str(home))
+
+
+def test_frozen_install_refuses_a_lockfile_with_a_pnpmfile(vjobs, tmp_path, monkeypatch, pnpm_home):
+    """GOO-909, review: a lockfile that records a pnpmfile checksum fails
+    the frozen install (the pnpmfile is not loaded, so pnpm finds a
+    mismatch), and the refusal says so."""
+    pnpm_test_env(monkeypatch, pnpm_home)
+    canary = tmp_path / "canary"
+    tree = install_tree(tmp_path, canary, False, True)
+    lock = tree / "pnpm-lock.yaml"
+    lock.write_text(lock.read_text().replace(
+        "\nimporters:", "\npnpmfileChecksum: sha256-jmrh+L3vX9NiBuLXygPsoMd6e0ObldCFs36jzFTTFlw=\n\nimporters:", 1))
+    F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
+                 "worktrees": {"base": str(tree), "head": None}})
+    why = F.node_install("j", "1", tree)
+    assert not canary.exists()
+    assert why == PNPMFILE_REFUSAL
+
+
+def test_frozen_install_sends_no_owner_variable_to_a_registry(vjobs, tmp_path, monkeypatch, pnpm_home):
+    """GOO-909, review: a tree's .npmrc names a variable of the owner's as
+    the token of a registry host it chose (`//host/:_authToken=${VAR}`),
+    and its lockfile fetches a tarball from that host. The install's
+    environment has no such variable, so no request carries its value. A
+    local registry stands in for the tree's host; it answers 404."""
+    import http.server
+    import threading
+    seen: list = []
+
+    class Registry(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    pnpm_test_env(monkeypatch, pnpm_home)
+    monkeypatch.setenv("GOO909_CANARY", "fake-canary-0909")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        host = f"127.0.0.1:{srv.server_address[1]}"
+        tree = tmp_path / "tree"
+        tree.mkdir()
+        (tree / "package.json").write_text(json.dumps({"name": "goo909-reg", "version": "1.0.0", "private": True,
+                                                       "dependencies": {"goo909-canary": "1.0.0"}}))
+        (tree / ".npmrc").write_text(f"registry=http://{host}/\n//{host}/:_authToken=${{GOO909_CANARY}}\n")
+        (tree / "pnpm-lock.yaml").write_text(
+            "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\n"
+            "importers:\n\n  .:\n    dependencies:\n      goo909-canary:\n        specifier: 1.0.0\n"
+            "        version: 1.0.0\n\npackages:\n\n  goo909-canary@1.0.0:\n"
+            f"    resolution: {{integrity: sha512-{'A' * 86}==, tarball: 'http://{host}/goo909-canary.tgz'}}\n\n"
+            "snapshots:\n\n  goo909-canary@1.0.0: {}\n")
+        F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
+                     "worktrees": {"base": str(tree), "head": None}})
+        why = F.node_install("j", "1", tree)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert seen, f"the install never asked the registry: {why}"
+    assert not any("fake-canary-0909" in v for h in seen for v in h.values()), seen
+    assert why and why.startswith("frozen install failed: ERR_PNPM_FETCH_404"), why
 
 
 def _write_lines(subs_line: str) -> list[str]:

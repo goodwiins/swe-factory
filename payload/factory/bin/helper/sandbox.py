@@ -2122,7 +2122,7 @@ def install_env(base: dict) -> dict:
     return host_node_env(env)
 
 
-def install_refusal(res: subprocess.CompletedProcess | None) -> str:
+def pnpm_failure(res: subprocess.CompletedProcess | None) -> str:
     """Why a frozen install failed: pnpm's ERR_PNPM_ line when it printed
     one (the lines after it give advice that does not fit here), else the
     last line. A lockfile that records a pnpmfile checksum fails the install
@@ -2169,7 +2169,7 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
     if to:
         return f"frozen install timed out after {round(t)}s"
     if res is None or res.returncode != 0:
-        return install_refusal(res)
+        return pnpm_failure(res)
     return None
 
 
