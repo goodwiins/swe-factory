@@ -5777,9 +5777,12 @@ SHOT_SHAPED = "sk-ant-" + "canary0" * 2
 def test_shot_names_scrub_a_name_and_keep_the_others(monkeypatch):
     """GOO-910 (2): a screenshot name the scrub leaves as it is stays; one
     that carries a session secret or a secret shape gets the scrub's form
-    with `<secret>` written `secret`, numbered when that name is taken.
-    Every name is one VERIFY_SHOT_STATE accepts, and the same names give the
-    same result (so base and head pictures pair)."""
+    with `<secret>` written `secret`, then 8 hex characters of a keyed hash
+    of the name. Every name is one VERIFY_SHOT_STATE accepts, and the same
+    names give the same result.
+
+    Review (7): a name's new name depends on that name alone, so base and
+    head pictures pair when the two sides took different sets of names."""
     monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
     stems = sorted(["calc", "secret", CANARY_EXACT, f"open-{CANARY_EXACT}", SHOT_SHAPED,
                     "a" * 20 + "-" + CANARY_EXACT, "a" * 20 + "-" + SHOT_SHAPED, CANARY_EXACT[:20]])
@@ -5787,24 +5790,32 @@ def test_shot_names_scrub_a_name_and_keep_the_others(monkeypatch):
     assert got == F.shot_names(stems)
     assert got["calc"] == "calc" and got["secret"] == "secret"
     assert got[CANARY_EXACT[:20]] == CANARY_EXACT[:20]   # a part is no match: the scrub leaves it
-    assert got[f"open-{CANARY_EXACT}"] == "open-secret"
-    assert {got[CANARY_EXACT], got[SHOT_SHAPED]} == {"secret-2", "secret-3"}
-    assert {got["a" * 20 + "-" + CANARY_EXACT], got["a" * 20 + "-" + SHOT_SHAPED]} == {
-        "a" * 20 + "-secret", "a" * 20 + "-secret-2"}
+    tag = "-[0-9a-f]{8}"
+    assert re.fullmatch("open-secret" + tag, got[f"open-{CANARY_EXACT}"])
+    for s, form in ((CANARY_EXACT, "secret"), (SHOT_SHAPED, "secret"),
+                    ("a" * 20 + "-" + CANARY_EXACT, "a" * 20 + "-secret"),
+                    ("a" * 20 + "-" + SHOT_SHAPED, "a" * 20 + "-secret")):
+        assert re.fullmatch(form + tag, got[s]), (s, got[s])
     assert len(set(got.values())) == len(stems)
     assert all(F.VERIFY_SHOT_STATE.fullmatch(v) for v in got.values())
     assert not [v for v in got.values() if CANARY_EXACT in v or SHOT_SHAPED in v]
+    # Each name alone, or with another set, gets the same new name.
+    assert all(F.shot_names([s]) == {s: got[s]} for s in stems)
+    assert F.shot_names([SHOT_SHAPED])[SHOT_SHAPED] == F.shot_names([CANARY_EXACT, SHOT_SHAPED])[SHOT_SHAPED]
     long = "a" * 55 + "-" + "b" * 5
-    names = F.shot_names([long, CANARY_EXACT, "a" * 8 + CANARY_EXACT])
-    assert names[long] == long and names[CANARY_EXACT] == "secret"
-    assert F.VERIFY_SHOT_STATE.fullmatch(names["a" * 8 + CANARY_EXACT])
+    names = F.shot_names([long, CANARY_EXACT, "a" * 50 + CANARY_EXACT])
+    assert names[long] == long and names[CANARY_EXACT] == got[CANARY_EXACT]
+    assert all(F.VERIFY_SHOT_STATE.fullmatch(v) for v in names.values())
+    # A clash, here with a name the run itself used, is numbered.
+    clash = F.shot_names([got[CANARY_EXACT], CANARY_EXACT])
+    assert clash == {got[CANARY_EXACT]: got[CANARY_EXACT], CANARY_EXACT: got[CANARY_EXACT] + "-2"}
 
 
 def test_screenshot_names_carry_no_secret_into_the_evidence_or_the_job(nt, capsys, monkeypatch):
     """GOO-910 (2): the code under test writes a second picture into the
     run's shots/ folder, named after a session secret, on both sides. The
     agent's evidence copy, last-run.json, the job's verify/screenshots/,
-    its evidence copies and the review name it `secret`, never the secret;
+    its evidence copies and the review name it `secret-<8 hex>`, never the secret;
     the base and head pictures of that state still pair. The agent's own
     state (`calc`) keeps its name."""
     monkeypatch.setattr(F, "VERIFY_SECRETS", [CANARY_EXACT])
@@ -5824,23 +5835,24 @@ def test_screenshot_names_carry_no_secret_into_the_evidence_or_the_job(nt, capsy
     write_files(folder, {PW_SPEC: PW_SPEC_BODY, PW_PAGE: PW_PAGE_BODY}, "playwright", [PW_SPEC, PW_PAGE])
     code, last, out = run(env["token"], capsys)
     assert (code, last["outcome"]) == (0, "red"), (out, last)
-    assert last["shots"] == ["calc", "secret"]
+    shown = F.shot_names([CANARY_EXACT])[CANARY_EXACT]
+    assert shown.startswith("secret-") and last["shots"] == ["calc", shown]
     names = sorted(p.name for p in (folder / "evidence" / "run-1").glob("*.shots/*.png"))
-    assert names == ["calc.png", "secret.png"], names
+    assert names == ["calc.png", f"{shown}.png"], names
     code, last, out = run(env["token"], capsys)
     assert (code, last["outcome"]) == (0, "flip"), (out, last)
     assert holding(folder, CANARY_EXACT) == []
     assert call(F.cmd_verify_confirm, JID, "1") == 0, capsys.readouterr()
     capsys.readouterr()
-    assert sorted(rec_of()["confirm"]["shots"]) == ["calc", "secret"]
+    assert sorted(rec_of()["confirm"]["shots"]) == ["calc", shown]
     assert call(F.cmd_verify_collect, JID, ["1"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("VERIFY: PASS (shadow, flip"), out
     shots_dir = nt.jobs / JID / "verify" / "screenshots"
     assert sorted(p.name for p in shots_dir.glob("*.png")) == [
-        "calc-after.png", "calc-before.png", "secret-after.png", "secret-before.png"]
+        "calc-after.png", "calc-before.png", f"{shown}-after.png", f"{shown}-before.png"]
     review = (nt.jobs / JID / "round-1" / "shadow-verify.md").read_text()
-    assert "verify/screenshots/secret-before.png, verify/screenshots/secret-after.png" in review
+    assert f"verify/screenshots/{shown}-before.png, verify/screenshots/{shown}-after.png" in review
     assert holding(nt.jobs / JID, CANARY_EXACT) == [] and CANARY_EXACT not in out
 
 

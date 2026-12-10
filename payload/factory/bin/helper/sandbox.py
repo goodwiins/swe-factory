@@ -3234,14 +3234,19 @@ def shot_diffs(pairs: list[tuple[str, Path, Path]],
 def shot_names(stems: list[str]) -> dict[str, str]:
     """GOO-910 (2): the name each screenshot keeps in the evidence, the
     agent's folder, the job's verify/screenshots/ and the review, for each
-    name of `stems` (in order). A run writes its out folder, so the code
-    under test can name a picture there too. A name the scrub leaves as it
-    is (scrub_agent_value) stays. A name it changes (a session secret, a
+    name of `stems`. A run writes its out folder, so the code under test
+    can name a picture there too. A name the scrub leaves as it is
+    (scrub_agent_value) stays. A name it changes (a session secret, a
     secret shape) becomes the scrub's form with each `<secret>` written
-    `secret`, numbered `-2`, `-3`, ... when that name is taken: no file
-    name carries a secret. The same names give the same result, so a
-    state's base and head pictures still pair."""
+    `secret`, then `-` and 8 hex characters of a hash of the name keyed by
+    the session's secrets: no file name carries a secret.
+
+    GOO-910 review (7): the new name depends on that name alone, not on the
+    other names, so a state's base and head pictures pair even when the two
+    sides took different sets. Only a clash (two names with the same new
+    name, or a new name the run itself used) is numbered `-2`, `-3`, ..."""
     values = verify_secret_values()
+    key = "\0".join(sorted(values)).encode()
     shown = {s: scrub_agent_value(s, values) for s in stems}
     out = {s: s for s in stems if shown[s] == s}
     used = set(out.values())
@@ -3251,9 +3256,10 @@ def shot_names(stems: list[str]) -> dict[str, str]:
         base = shown[s].replace("<secret>", "secret")
         if not VERIFY_SHOT_STATE.fullmatch(base):
             base = "secret"
-        name, n = base, 2
+        tag = "-" + hmac.new(key, s.encode(), hashlib.sha256).hexdigest()[:8]
+        name, n = base[:VERIFY_SHOT_NAME_MAX - len(tag)] + tag, 2
         while name in used:
-            tail = f"-{n}"
+            tail = f"{tag}-{n}"
             name = base[:VERIFY_SHOT_NAME_MAX - len(tail)] + tail
             n += 1
         out[s] = name

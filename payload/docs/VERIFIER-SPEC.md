@@ -2395,8 +2395,11 @@ worktree. Add tests to `tests/test_guard.py`.
   writes the out folder, so the code under test can name a picture too. A
   name the scrub leaves as it is stays; a name it changes (a session
   secret, a secret shape) becomes the scrub's form with `<secret>` written
-  `secret`, numbered `-2`, `-3` when taken. The same names give the same
-  result on both sides, so the pairs still match. `verify-collect` copies each state
+  `secret`, then `-` and 8 hex characters of a hash of the name keyed by
+  the session's secrets. The new name depends on that name alone, so a
+  state's base and head pictures pair even when the two sides took
+  different sets of pictures (GOO-910 review); only a clash is numbered
+  `-2`, `-3`. `verify-collect` copies each state
   that has both sides to `<job folder>/verify/screenshots/<state>-before.png`
   (base) and `<state>-after.png` (head). `F sheets <id> --verify` builds the same
   side-by-side sheets as for the builder's pairs (factory:2162-2182). The
