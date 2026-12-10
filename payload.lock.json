@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "483a4b379c1b17445e9665fd314a1532b40178e24f19568fe71c7136296ec4cf",
+      "sha256": "13bbc670800df8ce61005f0d3a275f7b008bb6d6f363bca8231172628717d525",
       "mode": 493
     },
     {
@@ -1480,7 +1480,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "0bc6f56359e22edc8076244a47a58f5f8b765def06a7a629c4efcae07230c480",
+      "sha256": "886a0387683ea9384dd59dee42f2cc68cf905b67ea8ea1582263e70ac72c5c17",
       "mode": 420
     },
     {

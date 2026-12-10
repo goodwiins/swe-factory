@@ -204,8 +204,9 @@ Commands:
                                   only F wake sends back)
                                   (GOO-827: an escalated job refuses, naming
                                   F resolve, a reopen other than --to approve
-                                  while an owner waiver stands on its head,
-                                  and a reopen --to approve while a CHANGES on
+                                  while the owner's waiver of a CHANGES on its
+                                  head stands (pr_review or a lens), and a
+                                  reopen --to approve while a CHANGES on
                                   its head stands that nothing waives)
   resolve <job> --to approve --waive WHAT[,WHAT...] [--note FILE]
                                   the owner ships an escalated job's head as

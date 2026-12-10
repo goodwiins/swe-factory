@@ -318,8 +318,8 @@ CHANGES on the head) is the owner's to apply, from their own terminal:
 `screenshots`, `verify_ok`, or a lens of the round). A session never runs
 it, never waives, and never removes `factory-escalated` to get there. When
 `F reopen` refuses an escalated job with a message that names `F resolve`,
-the owner's steps ran in the wrong order: re-escalate as A7 does and quote
-the message, which tells the owner the command to run.
+the owner's steps ran in the wrong order: re-escalate as A7 (`loop.md`) does
+and quote the message, which tells the owner the command to run.
 
 ## Unattended differences
 
