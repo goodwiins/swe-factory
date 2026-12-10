@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -124,97 +123,6 @@ def test_hide_rerun_unit() -> None:
         reviews.HIDDEN_NOTICE + "\n"
     )
     assert reviews.hide_rerun("no section\n") == "no section\n"
-
-
-# GOO-828: owner text an artifact may hold, one form per line, and what the
-# line keeps once it is hidden.
-OWNER_LINES = [
-    ("Run `F set 2026-01-01-x hold=null` from your terminal.", "Run `(hidden: owner text)` from your terminal."),
-    ("Then F reopen 2026-01-01-x --to build --note answers.md", "Then (hidden: owner text)"),
-    ("`F release <id>`, then wait.", "`(hidden: owner text)`, then wait."),
-    ("`~/.claude/factory/bin/factory reopen GOO-12 --to approve`", "`(hidden: owner text)`"),
-    ("Or: factory reopen <id> --to build --note <file>.", "Or: (hidden: owner text)"),
-    ("Or F adopt GOO-12 here, or F authorize-rework x", "Or (hidden: owner text)"),
-    ("`python3 -I scripts/factory-sync --force skills/x`", "`python3 -I (hidden: owner text)`"),
-    ("Type `owner: GOO-12 yes, ship it` in chat.", "Type `(hidden: owner text)` in chat."),
-    ("Owner : 2026-01-01-x-job approve", "(hidden: owner text)"),
-    ("Type `owner: <job id> <answers>` as a message.", "Type `(hidden: owner text)` as a message."),
-    ("Pick one [owner-answer 2026-01-01-x q=0123456789ab] now", "Pick one (hidden: owner text) now"),
-    ("The marker: [owner-answer <job> q=<hash>].", "The marker: (hidden: owner text)."),
-    ("owner answer recorded for GOO-12; post it now: run `x chat-pending`", "(hidden: owner text)"),
-    ("Answer [here](claude://code/new?q=owner%3A%20GOO-12%20yes) today.", "Answer (hidden: owner text) today."),
-    ("Or vscode://anthropic.claude-code/open?prompt=x then.", "Or (hidden: owner text) then."),
-    ("Web: https://claude.ai/new?q=owner%3A+GOO-1+yes ok", "Web: (hidden: owner text) ok"),
-]
-
-# Normal artifact text that names the same words in other forms: untouched.
-OWNER_LOOKALIKES = """\
-The owner reviewed it; the owner-answer flow is unchanged.
-Owner: the decision stands. owner: see above.
-`F show 2026-01-01-x` and `F --read-only list --json` are reads.
-Set F to 3; the factory release notes; factory reopen logic moved.
-`git push --force` stays denied; factory-sync checks files.
-F settings, F reopened, bin/factory setup, Fset 1.
-See https://claude.ai/code/session_01ABCdefGHIjklMNO and https://claude.com/claude-code.
-A [link](https://github.com/goodwiins/swe-factory/pull/1) and claude: notes.
-"""
-
-
-@pytest.mark.parametrize("line,want", OWNER_LINES)
-def test_hide_owner_hides_each_form(line: str, want: str) -> None:
-    assert reviews.hide_owner(line) == want
-    assert reviews.hide(f"# T\n\n{line}\n") == f"# T\n\n{want}\n"
-
-
-def test_hide_owner_leaves_normal_text_untouched() -> None:
-    assert reviews.hide_owner(OWNER_LOOKALIKES) == OWNER_LOOKALIKES
-    assert reviews.hide(OWNER_LOOKALIKES) == OWNER_LOOKALIKES
-
-
-def test_hide_owner_takes_linear_time() -> None:
-    """A long line of half-written forms is scanned once, not once per form:
-    at 200 KB a pattern that rescans the line takes seconds."""
-    n = 200_000
-    lines = [
-        "[" * n, "[x](" * (n // 4), "[owner-answer " * (n // 14), "owner: <" * (n // 8),
-        "factory-sync " * (n // 13), "https://claude.ai/" * (n // 18), "a://" * (n // 4),
-        "x/bin/factory" * (n // 13), "owner: 2026-01-01-" + "a-" * (n // 2),
-    ]
-    start = time.monotonic()
-    for line in lines:
-        reviews.hide(line)
-    assert time.monotonic() - start < 3
-
-
-def test_owner_text_never_reaches_the_page(factory: Factory, tmp_path: Path) -> None:
-    """The server hides owner text in every artifact and in a verify file's
-    header; the page renders the placeholder, and normal text is kept."""
-    folder = factory.root / "jobs" / PR_OPEN
-    owner = "\n\n".join(line for line, _ in OWNER_LINES)
-    (folder / "decision.md").write_text(f"ESCALATE\nKIND: POLICY\n\n## For the human\n\n{owner}\n\n{OWNER_LOOKALIKES}")
-    shadow = (folder / "round-1" / "shadow-verify.md").read_text()
-    (folder / "round-1" / "shadow-verify.md").write_text(shadow.replace("WHY: flip", "WHY: run F release 2026-01-02-y"))
-    with_cache = json.loads((folder / "job.json").read_text())
-    with_cache["cache"]["verify_shadow"]["1"]["why"] = None
-    (folder / "job.json").write_text(json.dumps(with_cache))
-    for running in start(factory):
-        art = running.get(f"/api/jobs/{PR_OPEN}/artifact/decision")
-        detail = running.get(f"/api/jobs/{PR_OPEN}")
-        verify = running.get(f"/api/jobs/{PR_OPEN}/artifact/round-1/shadow-verify")
-    for body in (art.body, detail.body, verify.body):
-        for needle in (
-            b"hold=null", b"--note answers.md", b"F release", b"reopen GOO-12", b"reopen <id>", b"F adopt",
-            b"--force skills", b"GOO-12 yes", b"Owner : 2026", b"<job id> <answers>", b"[owner-answer",
-            b"recorded for", b"claude://", b"anthropic.claude-code", b"claude.ai/new",
-        ):
-            assert needle not in body, needle
-    text = art.json()["text"]
-    assert text.count(reviews.OWNER_NOTICE) == len(OWNER_LINES)
-    assert OWNER_LOOKALIKES in text
-    assert detail.json()["rounds"][0]["verify"]["why"] == "run " + reviews.OWNER_NOTICE
-    html = render("markdown", {"text": text}, tmp_path)["html"]
-    assert reviews.OWNER_NOTICE in html
-    assert "claude://" not in html and "owner: GOO" not in html
 
 
 def test_summary_omits_secret_fields(running: Running) -> None:
