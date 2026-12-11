@@ -1166,7 +1166,7 @@ def alarm_left(path: Path) -> float:
 ])
 def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload, tmp_path):
     """A check that runs past the deadline ends in a deny with exit 0, well
-    inside the hook's 10 s timeout, also when the check catches Exception
+    inside the hook's timeout, also when the check catches Exception
     (the deadline is a BaseException). The alarm handler is put back.
     GOO-1036 review: with LATE in the bound, an alarm set a few seconds late
     passed; the check now reads, in the child, the alarm it runs under."""
@@ -1434,7 +1434,9 @@ def test_hook_stopped_kills_the_child_at_once_on_a_fake_clock(g, monkeypatch, ca
 # from spawn to exit, while the guard's own part ended at most DEADLINE +
 # GRACE + REAP_WAIT (8.5 s) after START, then read after the imports: 6.1 s
 # or more ran outside it. The hook's timeout leaves at least that after the
-# guard's end.
+# guard's end. 6.1 s is the worst of those two samples (load 89 or below),
+# not a bound: the 20 s timeout keeps a deliberate margin over the 14.6 s
+# seen, and onFailure "block" refuses the call when a start-up takes longer.
 UNCOUNTED = 6.1
 
 
@@ -1478,11 +1480,12 @@ def guard_with_slow_start(monkeypatch, tmp_path, startup: float):
 @pytest.mark.parametrize("startup", [0.0, 3.0, 9.0])
 def test_goo1049_slow_start_is_denied_before_the_hook_timeout(monkeypatch, capsys, tmp_path,
                                                               startup):
-    """GOO-1049: START was read after the imports, so their time on a loaded
-    Mac counted nowhere, and the hook (then 10 s) timed out before the
-    guard's own deadline: the call ran. START is now the script's first
-    line. On a fake clock, with a start-up of `startup` s and a child that
-    never answers, the hook kills the child DEADLINE + GRACE after the first
+    """GOO-1049: START was read after the imports, and the hook's timeout
+    (then 10 s) left 1.5 s after the guard's end for all it did not count:
+    on a loaded Mac the hook timed out first and the call ran. START now
+    comes before the other imports. On a fake clock, with a start-up of
+    `startup` s and a child that never answers, the hook kills the child
+    DEADLINE + GRACE after the first
     line, or at once when the start-up took longer, and denies (exit 2). The
     hook's timeout, read from settings, leaves UNCOUNTED after the guard's
     end, and onFailure "block" refuses a call whose hook times out anyway."""

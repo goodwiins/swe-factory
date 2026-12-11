@@ -156,10 +156,10 @@ import time
 
 # GOO-872: when the hook started, read once. Every deadline counts from here,
 # so a check that runs before main() spends the same budget: time_left().
-# GOO-1049: read on the script's first line, before the other imports and the
-# module's patterns. On a loaded Mac those took seconds that were counted
-# nowhere, and the hook (then 10 s) timed out before the guard's own deadline,
-# which let the call run.
+# GOO-1049: now read before the other imports, which were outside it (about
+# 40 ms on an idle Mac); the module's patterns already came after it. What
+# runs before this line (the interpreter's start, compiling the script) and
+# the exit stay outside it: the hook's timeout leaves them room (see DEADLINE).
 START = time.monotonic()
 
 import codecs
