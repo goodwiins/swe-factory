@@ -1260,12 +1260,16 @@ def assert_killed(pid: int) -> None:
 
 
 def kill_children(kids: list) -> None:
-    """Leave no child of a test behind, whatever the test found."""
+    """Leave no child of a test behind, whatever the test found. A pid that
+    was already reaped is skipped (PR #106 re-review): it is no longer this
+    process's child, and another process may have it now."""
     for pid in kids:
         try:
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                continue  # it had exited: reaped now
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
-        except OSError:
+        except OSError:  # ChildProcessError: reaped already, not ours
             pass
 
 
@@ -1322,6 +1326,7 @@ class FakeClock:
 
 
 NO_PID = 2**31 - 1  # no process has it: a kill sent to it by mistake finds none
+WAIT_CAP = 10_000  # selects in one fake-clock run; the guard makes 1 to 3
 
 
 def main_on_a_fake_clock(monkeypatch, stop_at=None):
@@ -1330,22 +1335,32 @@ def main_on_a_fake_clock(monkeypatch, stop_at=None):
     finds nothing to read, and the kills are recorded, not sent. stop_at: a
     SIGTERM reaches the hook that many seconds after START. Returns main()'s
     code, the kills as (pid, signal, seconds after START), the select
-    timeouts, when the stop was sent, and the seconds main() took."""
+    timeouts, when the stop was sent, and the seconds main() took.
+    PR #106 re-review: a hook that keeps waiting past its deadline (a loop
+    with no end, or a time_left() that does not run down) spun here for
+    ever, with no test failing: select(timeout=0) does not move the clock.
+    The select now stops the wait after WAIT_CAP calls, or once the clock
+    is past the latest moment the hook can still be waiting; main() drops
+    the error and denies, and this helper fails the test."""
     import threading
     clock = FakeClock()
     monkeypatch.setattr(G, "time", clock)
     monkeypatch.setattr(G, "DEADLINE", 7.0)  # the hook's own values: 8 s of its 10
     monkeypatch.setattr(G, "GRACE", 1.0)
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
-    kills, waits, sent = [], [], []
+    kills, waits, sent, spun = [], [], [], []
     monkeypatch.setattr(G.os, "fork", lambda: NO_PID)
     monkeypatch.setattr(G.os, "killpg", lambda pid, sig: kills.append((pid, sig, clock.now - G.START)))
     monkeypatch.setattr(G.os, "kill", lambda pid, sig: kills.append((pid, sig, clock.now - G.START)))
+    latest = G.DEADLINE + G.GRACE + G.REAP_WAIT + 1  # seconds after START
 
     def select(rlist, wlist, xlist, timeout=None):
         waits.append(timeout)
         if timeout is None:  # a real one would wait for the child for ever
             raise AssertionError("the hook waits for its child with no timeout")
+        if len(waits) > WAIT_CAP or clock.now - G.START > latest:
+            spun.append((len(waits), clock.now - G.START))
+            raise AssertionError("the hook still waits for its child", spun[-1])
         if stop_at is not None and not sent:
             if clock.now - G.START >= stop_at:
                 sent.append(clock.now - G.START)
@@ -1368,6 +1383,9 @@ def main_on_a_fake_clock(monkeypatch, stop_at=None):
     finally:
         signal.signal(signal.SIGTERM, before)
     assert missed == [], "the hook had no handler for SIGTERM"
+    # (selects so far, seconds after START): a spin at the deadline itself
+    # kills on time once stopped, so the kill times alone would not catch it
+    assert spun == [], ("the hook kept waiting past DEADLINE + GRACE", spun)
     return code, kills, waits, sent, took
 
 
