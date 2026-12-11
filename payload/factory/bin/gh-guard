@@ -5977,8 +5977,9 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
 # whatever it is doing, and denies with exit 2, after at most REAP_WAIT more.
 # GOO-1049: the hook's timeout (20 s, settings/factory-hooks.json) leaves
 # 11.5 s after that for what START cannot count, the interpreter's start
-# before the first line and the exit; on 2026-12-10, at load 49 to 89, those
-# took up to 6.1 s. onFailure "block" there refuses a call whose hook times
+# before the first line and the exit; on 2026-12-10, at load 49 to 89, the
+# time outside START + 8.5 s was 6.1 s or more (with the imports, then
+# outside START too). onFailure "block" there refuses a call whose hook times
 # out all the same. A command longer than MAX_COMMAND
 # with a risky shape (risky()) is denied without reading it. PR #58 review:
 # GOO-880's gate check (lib/gate_integrity.py) runs first in the same child,

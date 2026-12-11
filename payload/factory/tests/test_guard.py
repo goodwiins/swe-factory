@@ -1433,7 +1433,8 @@ def test_hook_stopped_kills_the_child_at_once_on_a_fake_clock(g, monkeypatch, ca
 # test_long_angle_body_on_factory_pr_denied_quickly took 12.5 s and 14.6 s
 # from spawn to exit, while the guard's own part ended at most DEADLINE +
 # GRACE + REAP_WAIT (8.5 s) after START, then read after the imports: 6.1 s
-# ran outside it. The hook's timeout leaves at least that after the guard's end.
+# or more ran outside it. The hook's timeout leaves at least that after the
+# guard's end.
 UNCOUNTED = 6.1
 
 
