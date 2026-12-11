@@ -773,6 +773,8 @@ def test_runner_environment(vt, capsys, monkeypatch):
     env = env_start(vt, capsys)
     write_repro(Path(env["folder"]))
     prep()
+    seen_home = []
+    vt.runner.hook = lambda c: seen_home.append(os.listdir(c["env"]["HOME"]))
     run(env["token"], capsys)
     calls = vt.runner.pytest_calls()
     assert len(calls) == 2
@@ -781,7 +783,11 @@ def test_runner_environment(vt, capsys, monkeypatch):
     assert "FAKE_SECRET_TOKEN" not in child and "sk-test-not-real" not in json.dumps(child)
     assert child["PATH"] == F.VERIFY_PATH
     home = Path(child["HOME"])
-    assert home.is_dir() and os.listdir(home) == [] and str(home).startswith(env["folder"])
+    # GOO-910 (1): an empty HOME in the env's private run folder, never in
+    # the agent's folder, and gone once the call ends.
+    assert seen_home == [[], []]
+    assert str(home).startswith(str(F.verify_private_dir(Path(env["folder"]))) + "/")
+    assert not str(home).startswith(env["folder"]) and not home.exists()
     assert child["TIKTOKEN_CACHE_DIR"] == str(F.VERIFY_TIKTOKEN_CACHE)
     # Fix round 1: the pycache mirror and the profile (both name the venv,
     # so the job) sit in the private run folder, not in the agent's folder.
