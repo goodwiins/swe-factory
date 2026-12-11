@@ -98,7 +98,7 @@ MAX_SIBLINGS = 32
 # guard() decides within this, under its own timer, which it clears before
 # the guard's main() runs. main() keeps its own limits after it
 # (LOOKUP_BUDGET, 7 s of gh lookups; LOOKUP_SECONDS, 3 s; 5 s git timeouts);
-# the hook's timeout is 10 s. PR #58 review: gh-guard runs guard() in its
+# the hook's timeout is 20 s (GOO-1049). PR #58 review: gh-guard runs guard() in its
 # checking child with its time_left(), so the timer is at most what is left
 # of gh-guard's one deadline, which also kills the child at its end.
 DEADLINE = 1.0

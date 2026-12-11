@@ -54,6 +54,18 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     for name in ("gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests",
                  "factory-owner-chat"):
         assert f"/factory/bin/{name}" in text, name
+    # GOO-1049: the gh-guard entries keep the source's timeout and onFailure
+    # "block" (a hook that times out refuses the call): a plugin update
+    # brings both to an installed Mac.
+    for event, entries in src.items():
+        for e in entries:
+            for k in e["hooks"]:
+                if "gh-guard" in k["command"]:
+                    built = [b for b in hooks[event] if b.get("matcher") == e.get("matcher")]
+                    assert len(built) == 1 and len(built[0]["hooks"]) == 1, built
+                    b = built[0]["hooks"][0]
+                    assert k["onFailure"] == b["onFailure"] == "block", (k, b)
+                    assert b["timeout"] == k["timeout"], (k, b)
     guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
               if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
     assert len(guards) == 3

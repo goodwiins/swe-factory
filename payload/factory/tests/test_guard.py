@@ -1329,7 +1329,7 @@ NO_PID = 2**31 - 1  # no process has it: a kill sent to it by mistake finds none
 WAIT_CAP = 10_000  # selects in one fake-clock run; the guard makes 1 to 3
 
 
-def main_on_a_fake_clock(monkeypatch, stop_at=None):
+def main_on_a_fake_clock(monkeypatch, stop_at=None, mod=None):
     """main() on a FakeClock, with a child that never answers. No process
     runs: fork returns NO_PID, select advances the clock by its timeout and
     finds nothing to read, and the kills are recorded, not sent. stop_at: a
@@ -1341,35 +1341,40 @@ def main_on_a_fake_clock(monkeypatch, stop_at=None):
     ever, with no test failing: select(timeout=0) does not move the clock.
     The select now stops the wait after WAIT_CAP calls, or once the clock
     is past the latest moment the hook can still be waiting; main() drops
-    the error and denies, and this helper fails the test."""
+    the error and denies, and this helper fails the test.
+    GOO-1049: mod, a copy of the guard loaded on its own FakeClock
+    (guard_with_slow_start), runs with its own clock, START and values."""
     import threading
-    clock = FakeClock()
-    monkeypatch.setattr(G, "time", clock)
-    monkeypatch.setattr(G, "DEADLINE", 7.0)  # the hook's own values: 8 s of its 10
-    monkeypatch.setattr(G, "GRACE", 1.0)
+    if mod is None:
+        mod, clock = G, FakeClock()
+        monkeypatch.setattr(G, "time", clock)
+        monkeypatch.setattr(G, "DEADLINE", 7.0)  # the hook's own values
+        monkeypatch.setattr(G, "GRACE", 1.0)
+    else:
+        clock = mod.time
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"tool_input": {"command": "ls"}})))
     kills, waits, sent, spun = [], [], [], []
-    monkeypatch.setattr(G.os, "fork", lambda: NO_PID)
-    monkeypatch.setattr(G.os, "killpg", lambda pid, sig: kills.append((pid, sig, clock.now - G.START)))
-    monkeypatch.setattr(G.os, "kill", lambda pid, sig: kills.append((pid, sig, clock.now - G.START)))
-    latest = G.DEADLINE + G.GRACE + G.REAP_WAIT + 1  # seconds after START
+    monkeypatch.setattr(mod.os, "fork", lambda: NO_PID)
+    monkeypatch.setattr(mod.os, "killpg", lambda pid, sig: kills.append((pid, sig, clock.now - mod.START)))
+    monkeypatch.setattr(mod.os, "kill", lambda pid, sig: kills.append((pid, sig, clock.now - mod.START)))
+    latest = mod.DEADLINE + mod.GRACE + mod.REAP_WAIT + 1  # seconds after START
 
     def select(rlist, wlist, xlist, timeout=None):
         waits.append(timeout)
         if timeout is None:  # a real one would wait for the child for ever
             raise AssertionError("the hook waits for its child with no timeout")
-        if len(waits) > WAIT_CAP or clock.now - G.START > latest:
-            spun.append((len(waits), clock.now - G.START))
+        if len(waits) > WAIT_CAP or clock.now - mod.START > latest:
+            spun.append((len(waits), clock.now - mod.START))
             raise AssertionError("the hook still waits for its child", spun[-1])
         if stop_at is not None and not sent:
-            if clock.now - G.START >= stop_at:
-                sent.append(clock.now - G.START)
+            if clock.now - mod.START >= stop_at:
+                sent.append(clock.now - mod.START)
                 signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
                 return [], [], []  # the handler runs here or at the next call
-            timeout = min(timeout, stop_at - (clock.now - G.START))
+            timeout = min(timeout, stop_at - (clock.now - mod.START))
         clock.sleep(timeout)
         return [], [], []
-    monkeypatch.setattr(G, "select", type("S", (), {"select": staticmethod(select)}))
+    monkeypatch.setattr(mod, "select", type("S", (), {"select": staticmethod(select)}))
     missed = []
 
     def early(signum, frame):  # stands for the default, which ends the hook
@@ -1378,7 +1383,7 @@ def main_on_a_fake_clock(monkeypatch, stop_at=None):
     before = signal.signal(signal.SIGTERM, early)
     try:
         start = clock.now
-        code = G.main()
+        code = mod.main()
         took = clock.now - start
     finally:
         signal.signal(signal.SIGTERM, before)
@@ -1419,6 +1424,84 @@ def test_hook_stopped_kills_the_child_at_once_on_a_fake_clock(g, monkeypatch, ca
     assert [(pid, sig) for pid, sig, _ in kills] == [(NO_PID, signal.SIGKILL)] * 2, kills
     for _, _, at in kills:
         assert at == pytest.approx(sent[0], abs=1e-6), kills
+
+
+# GOO-1049: seconds of a hook's run the guard's clock cannot see: the hook's
+# shell, the interpreter's start before the guard's first line (the
+# /usr/bin/python3 stub, compiling the 6000-line script) and the exit after
+# main(). On 2026-12-10, at load 49 to 89,
+# test_long_angle_body_on_factory_pr_denied_quickly took 12.5 s and 14.6 s
+# from spawn to exit, while the guard's own part ended at most DEADLINE +
+# GRACE + REAP_WAIT (8.5 s) after START, then read after the imports: 6.1 s
+# ran outside it. The hook's timeout leaves at least that after the guard's end.
+UNCOUNTED = 6.1
+
+
+def guard_hooks() -> list:
+    """GOO-1049: the hook entries that run gh-guard (the Bash one and the
+    file tools' one), as settings.json has them."""
+    return [h for e in settings()["hooks"]["PreToolUse"] for h in e["hooks"]
+            if "gh-guard" in h["command"]]
+
+
+def guard_with_slow_start(monkeypatch, tmp_path, startup: float):
+    """GOO-1049: a fresh copy of gh-guard (GH_GUARD) on a FakeClock of its
+    own, loaded as the hook loads the script, whose start-up takes `startup`
+    seconds: the first import other than `time` takes them (a loaded Mac
+    slow to load the modules). Returns the module and the clock's reading at
+    the script's first line. Its main() keeps the START the load set, as
+    when the script runs as the hook (__name__ "__main__")."""
+    import builtins
+    clock = FakeClock()
+    first_line = clock.now
+    real_import, slowed = builtins.__import__, []
+
+    def slow_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "time":
+            return clock
+        if name != "__future__" and not slowed:
+            slowed.append(name)
+            clock.sleep(startup)
+        return real_import(name, globals, locals, fromlist, level)
+    loader = importlib.machinery.SourceFileLoader("gh_guard_slow_start", str(GH_GUARD))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    mod.__dict__["__builtins__"] = {**vars(builtins), "__import__": slow_import}
+    loader.exec_module(mod)
+    assert slowed, "the script imported nothing but time"
+    monkeypatch.setattr(mod, "__name__", "__main__")
+    monkeypatch.setattr(mod, "LOG", tmp_path / "gh-guard.log")
+    return mod, first_line
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize("startup", [0.0, 3.0, 9.0])
+def test_goo1049_slow_start_is_denied_before_the_hook_timeout(monkeypatch, capsys, tmp_path,
+                                                              startup):
+    """GOO-1049: START was read after the imports, so their time on a loaded
+    Mac counted nowhere, and the hook (then 10 s) timed out before the
+    guard's own deadline: the call ran. START is now the script's first
+    line. On a fake clock, with a start-up of `startup` s and a child that
+    never answers, the hook kills the child DEADLINE + GRACE after the first
+    line, or at once when the start-up took longer, and denies (exit 2). The
+    hook's timeout, read from settings, leaves UNCOUNTED after the guard's
+    end, and onFailure "block" refuses a call whose hook times out anyway."""
+    mod, first_line = guard_with_slow_start(monkeypatch, tmp_path, startup)
+    assert mod.START == first_line, ("START is not the script's first line",
+                                     mod.START - first_line)
+    code, kills, waits, sent, took = main_on_a_fake_clock(monkeypatch, mod=mod)
+    budget = mod.DEADLINE + mod.GRACE
+    assert code == 2
+    assert f"could not check within {budget:g} s" in capsys.readouterr().err
+    assert [(pid, sig) for pid, sig, _ in kills] == [(NO_PID, signal.SIGKILL)] * 2, kills
+    for _, _, at in kills:  # seconds after START, the first line
+        assert at == pytest.approx(max(startup, budget), abs=1e-6), kills
+    end = startup + took  # when main() returned, in seconds after the first line
+    assert end <= max(startup, budget) + mod.REAP_WAIT, end
+    hooks = guard_hooks()
+    assert len(hooks) == 2, hooks
+    for h in hooks:
+        assert h.get("onFailure") == "block", h
+        assert end + UNCOUNTED <= h["timeout"], (end, h["timeout"])
 
 
 def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):
@@ -1796,7 +1879,8 @@ def test_time_left_counts_from_the_hook_start(monkeypatch):
     after = time.monotonic()
     # the difference is GRACE plus the time between the two reads
     assert G.GRACE - 1e-9 <= with_grace - plain <= G.GRACE + (after - before) + 1e-9
-    assert G.DEADLINE + G.GRACE <= 8.0  # 2 s of the hook's 10 for start and exit
+    for h in guard_hooks():  # GOO-1049: UNCOUNTED of the hook's timeout for start and exit
+        assert G.DEADLINE + G.GRACE + G.REAP_WAIT + UNCOUNTED <= h["timeout"], h
 
 
 @pytest.mark.timing
@@ -1822,14 +1906,16 @@ def test_owner_prefix_is_linear_in_every_copy():
 @pytest.mark.skipif(not Path(SYS_PY).exists(), reason="no /usr/bin/python3")
 def test_long_angle_body_on_factory_pr_denied_quickly(tmp_path):
     """The review's case, run as the hook runs: a factory PR is denied well
-    inside the hook's 10 s. On this Mac the PR rule denies it (the PR is read
+    inside the hook's timeout. On this Mac the PR rule denies it (the PR is read
     before the text) in about 3 s; a box a few times slower reaches the
     guard's deadline first, which denies too (exit 0 with the deny JSON at
     DEADLINE, or exit 2 at DEADLINE + GRACE). Either way the call never runs.
     GOO-1036: the bound is the hook's own timeout (settings.json), which
-    leaves the interpreter's start and exit the 2 s the guard leaves them,
+    leaves the interpreter's start and exit what the guard leaves them,
     no longer 1 s. At load averages of 50 and 130 on this Mac the run took
-    7.2 s and 9.3 s: it reached the deadline."""
+    7.2 s and 9.3 s: it reached the deadline. GOO-1049: at load 49 to 89 it
+    took 12.5 s and 14.6 s, past the 10 s timeout of then; the timeout is
+    20 s now (test_goo1049_slow_start_is_denied_before_the_hook_timeout)."""
     timeout = next(h["timeout"] for e in settings()["hooks"]["PreToolUse"]
                    if e.get("matcher") == "Bash" for h in e["hooks"] if "gh-guard" in h["command"])
     assert G.DEADLINE + G.GRACE < timeout
