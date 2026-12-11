@@ -160,6 +160,11 @@ delegated"):
   `"rebuild": true`, lead `## For the human` with the option "Rebuild narrow:
   abandon this job and start a fresh one from base on the spec's Requirements
   only", with its numbers, before any "merge as is" or "more rounds".
+- **The automatic repair round.** `F cap` may grant a job one round past the
+  cap by itself, when its code findings name one defect (`cap_auto_repair`
+  in `F show`, GOO-1047). It is no exception at the gate: judge the
+  repaired head like any other, and a SENSITIVE or POLICY rule still
+  escalates.
 - **Review repairs at the cap.** After `F cap` sends ordinary code or
   cross-model findings for adjudication, use `ESCALATE` with `KIND: DEFECT`
   for confirmed findings. Add `REWORK: REVIEW` on line 4, just after `HEAD:`,

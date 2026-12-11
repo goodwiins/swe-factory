@@ -161,7 +161,9 @@ Commands:
   cap <job> <round>               at the round cap with CHANGES: extend (one more
                                   round, once, when findings fell), dissent (only
                                   xmodel CHANGES), adjudicate (authorized
-                                  code review rework), or exit 1 escalate
+                                  code review rework), auto-repair (one more
+                                  round, once, when code findings name one
+                                  defect with a fix), or exit 1 escalate
                                   (no extension when not converging: every finding
                                   is in a file no earlier round named)
   cap <job> <round> --repair      use one authorized round for a confirmed review
