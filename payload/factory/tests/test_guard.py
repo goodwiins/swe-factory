@@ -1493,8 +1493,9 @@ def test_goo1049_slow_start_is_denied_before_the_hook_timeout(monkeypatch, capsy
     assert code == 2
     assert f"could not check within {budget:g} s" in capsys.readouterr().err
     assert [(pid, sig) for pid, sig, _ in kills] == [(NO_PID, signal.SIGKILL)] * 2, kills
-    for _, _, at in kills:  # seconds after START, the first line
-        assert at == pytest.approx(max(startup, budget), abs=1e-6), kills
+    for _, _, at in kills:  # seconds after START, then after the first line
+        at += mod.START - first_line
+        assert at == pytest.approx(max(startup, budget), abs=1e-6), (at, kills)
     end = startup + took  # when main() returned, in seconds after the first line
     assert end <= max(startup, budget) + mod.REAP_WAIT, end
     hooks = guard_hooks()
