@@ -351,6 +351,21 @@ def sandbox_profile(tree: str, scratch: str, reads: tuple) -> str:
     ])
 
 
+def tiktoken_cache() -> str | None:
+    """<factory home>/cache/tiktoken, the cache the verifier's verify-prep
+    seeds, when it is a real folder; a link anywhere under the factory home
+    would widen the sandbox's reads, so it is None then. factory-related-tests
+    grants it to NOUS backend test runs only (GOO-1033)."""
+    home = os.path.realpath(factory_home())
+    path = os.path.join(home, "cache", "tiktoken")
+    try:
+        if os.path.realpath(path) != path or not os.path.isdir(path):
+            return None
+    except OSError:
+        return None
+    return path
+
+
 def builder_env(scratch: str, *, git_only: bool = False) -> dict:
     env = {"HOME": scratch, "TMPDIR": scratch, "XDG_CONFIG_HOME": scratch, "XDG_CACHE_HOME": scratch,
            "PATH": SYSTEM_PATH, "LANG": "en_US.UTF-8", "CI": "1", "NO_COLOR": "1",
@@ -483,7 +498,10 @@ class Procs:
         os._exit(self.exit_code)
 
     def run_worktree(self, cmd: list, root: str, cwd: str, timeout: float, *,
-                     reads: tuple = (), merge_stderr: bool = False, git_only: bool = False, node: bool = False):
+                     reads: tuple = (), merge_stderr: bool = False, git_only: bool = False, node: bool = False,
+                     env_extra: dict | None = None):
+        """Run cmd in the builder sandbox. env_extra adds variables to the
+        sandbox's fixed environment and may not replace one of them."""
         import tempfile
 
         if not sandbox_available():
@@ -495,6 +513,10 @@ class Procs:
         with tempfile.TemporaryDirectory(prefix="factory-builder-") as temp:
             scratch = os.path.realpath(temp)
             env = builder_env(scratch, git_only=git_only)
+            for key, value in (env_extra or {}).items():
+                if key in env:
+                    return None, "", f"builder command env may not override {key}"
+                env[key] = value
             cmd, tool_roots = developer_runtime(env, cmd, developer_directory())
             reads += tool_roots
             node_bin = os.environ.get("FACTORY_NODE_BIN") if node else None
@@ -779,6 +801,52 @@ def run_python_lint(procs: Procs, cmd: list, root: str, timeout: float):
     return procs.run_worktree(cmd, root, root, timeout, reads=(prefix, python_runtimes()))
 
 
+def black_each(procs: Procs, prefix: list, root: str, rels: list, deadline: float) -> tuple:
+    """`black --check --diff --quiet`, one file per run: over two or more
+    files `--diff` starts a multiprocessing Manager, whose AF_UNIX socket the
+    sandbox refuses (GOO-575), so a batch run exits 1 with no diff on clean
+    files. ([(rel, rc, stdout, stderr) per file run], why the runs stopped
+    early or "")."""
+    runs = []
+    for rel in rels:
+        if left(deadline) < 0.5:
+            return runs, "black: no time left in the hook deadline"
+        rc, out, err = run_python_lint(procs, prefix + ["--check", "--diff", "--quiet", rel], root,
+                                       min(TOOL_TIMEOUT, left(deadline)))
+        if rc is None:
+            return runs, (err or "").strip().splitlines()[-1] if (err or "").strip() else "black did not run"
+        runs.append((rel, rc, out or "", err or ""))
+    return runs, ""
+
+
+def black_findings(runs: list, stopped: str, root: str, fix: str) -> tuple[list, list]:
+    """(finding lines, notes) from black_each's per-file runs. A file black
+    would reformat is a finding with the diff head; exit 1 with no diff is
+    black failing on that file, a finding of its own, so it is never shown
+    as "would reformat" nor hidden behind another file's diff; any other
+    exit (123: unparsable file, config error) is a note."""
+    findings, notes = [], []
+
+    def tail(text: str) -> str:
+        lines = text.strip().splitlines()
+        return lines[-1] if lines else "no output"
+
+    diffs = [(rel, out) for rel, rc, out, _err in runs if rc == 1 and re.search(r"^--- \S", out, re.M)]
+    if diffs:
+        bad = sorted({path for _rel, out in diffs for path in re.findall(r"^--- (\S+)", out, re.M)})
+        findings.append("black: would reformat " + ", ".join(bad) + ". Diff head:")
+        findings += ["  " + ln for ln in clip("".join(out for _rel, out in diffs), 8)]
+        findings.append(f"  fix: cd {root} && {fix} {' '.join(rel for rel, _out in diffs)}")
+    for rel, rc, out, err in runs:
+        if rc == 1 and not re.search(r"^--- \S", out, re.M):
+            findings.append(f"black: {rel} exited 1 without a diff: {tail(err or out)}")
+        elif rc not in (0, 1):
+            notes.append(f"black exited {rc} on {rel}: {tail(err or out)}")
+    if stopped:
+        notes.append(stopped)
+    return findings, notes
+
+
 def clip(text: str, n: int) -> list:
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if len(lines) > n:
@@ -806,7 +874,7 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float) -> tuple[
         if tool == "ruff":
             cmd = prefix + ["check", "--no-cache", "--output-format=concise", *rels]
         elif tool == "black":
-            cmd = prefix + ["--check", "--diff", "--quiet", *rels]
+            return tool, black_each(procs, prefix, root, rels, deadline), ""  # one file per run
         else:
             cmd = prefix + ["--check-only", "--diff", *rels]
         return tool, run_python_lint(procs, cmd, root, min(TOOL_TIMEOUT, left(deadline))), ""
@@ -820,9 +888,14 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float) -> tuple[
         if res is None:
             notes.append(why)
             continue
-        rc, out, err = res
         # the check itself ran from the uv cache (offline), so the fix does too
         fix = f"uvx --offline --from {tool}=={pins[tool]} {tool}"
+        if tool == "black":
+            more, why = black_findings(*res, root, fix)
+            findings += more
+            notes += why
+            continue
+        rc, out, err = res
         if rc is None:
             notes.append(err.strip().splitlines()[-1] if err.strip() else f"{tool} did not run")
         elif rc == 0:
@@ -835,17 +908,12 @@ def check_python(procs: Procs, root: str, rels: list, deadline: float) -> tuple[
                 findings.append(f"  fix: cd {root} && {fix} check --fix {files}  ([*] = auto-fixable)")
             else:
                 findings.append("  fix: edit the lines above (rule code after line:col)")
-        elif tool == "black" and rc == 1:
-            bad = sorted(set(re.findall(r"^--- (\S+)", out, re.M)))
-            findings.append("black: would reformat " + (", ".join(bad) if bad else files) + ". Diff head:")
-            findings += ["  " + ln for ln in clip(out, 8)]
-            findings.append(f"  fix: cd {root} && {fix} {' '.join(bad) if bad else files}")
         elif tool == "isort" and rc == 1:
             findings.append("isort: imports are not sorted (profile black). Diff head:")
             findings += ["  " + ln for ln in clip(out or err, 6)]
             findings.append(f"  fix: cd {root} && {fix} {files}")
         else:
-            # ruff 2 / black 123: config error or unparsable file; ruff reports
+            # ruff 2: config error or unparsable file; ruff reports
             # syntax errors as findings, so this never blocks on its own.
             tail = (err or out).strip().splitlines()
             notes.append(f"{tool} exited {rc}: {tail[-1] if tail else 'no output'}")
