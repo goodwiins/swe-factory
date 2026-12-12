@@ -64,7 +64,11 @@ class World:
         self.profile_rc = 2           # `factory profile <job>`'s exit when `profile` is None
         self.profile_err = "factory: no repo profile 'gone' (/x/repos/gone.json)"
         self.calls: list[list[str]] = []
+        self.timeouts: list = []      # each call's timeout, in `calls` order
         self.n = 0
+        self.meta: dict = {}          # workspace id -> the tokens last reported
+        self.prs: dict = {}           # job id -> PR number, for the list
+        self.linear: dict = {}        # job id -> Linear issue id, for the list
 
     def ns(self):
         return types.SimpleNamespace(run=self.run, TimeoutExpired=subprocess.TimeoutExpired,
@@ -78,6 +82,7 @@ class World:
     def run(self, argv, **kw):
         argv = [str(a) for a in argv]
         self.calls.append(argv)
+        self.timeouts.append(kw.get("timeout"))
         assert kw.get("timeout"), f"no timeout on {argv}"
         if argv[0] == "herdr":
             return self.herdr(argv[1:])
@@ -102,7 +107,8 @@ class World:
         if argv[1:] == ["--read-only", "list", "--json"]:
             # GOO-891: the JSON form, as cmd_list prints it.
             out = json.dumps({"offline": "test" if self.list_rc == 4 else None, "jobs": [
-                {"id": j, "phase": ph, "round": 1, "pr": None, "home": "mini",
+                {"id": j, "phase": ph, "round": 1, "pr": self.prs.get(j), "home": "mini",
+                 "linear": self.linear.get(j),
                  "lease": None if lease in ("-", None) else lease}
                 for j, (ph, lease) in sorted(self.jobs.items())]})
             if self.list_out is not None:
@@ -156,6 +162,13 @@ class World:
             self.workspaces = [w for w in self.workspaces if w["workspace_id"] != a[2]]
             self.agents = {k: v for k, v in self.agents.items() if v.get("workspace_id") != a[2]}
             self.unnamed = [u for u in self.unnamed if u.get("workspace_id") != a[2]]
+            return self._ok({"result": {}})
+        if a[:2] == ["workspace", "report-metadata"]:
+            assert a[3:5] == ["--source", "swe-factory"] and a[-2:] == ["--ttl-ms", "7200000"], a
+            assert any(w["workspace_id"] == a[2] for w in self.workspaces), a
+            toks = a[5:-2]
+            assert toks[0::2] == ["--token"] * (len(toks) // 2), a
+            self.meta[a[2]] = dict(t.split("=", 1) for t in toks[1::2])
             return self._ok({"result": {}})
         raise AssertionError(f"unexpected herdr call {a}")
 
@@ -321,7 +334,9 @@ def test_open_hands_the_lease_over_just_before_the_prompt(js, monkeypatch, capsy
                                 ["--read-only", "profile", JOB], ["handoff", JOB]]
     i = next(i for i, c in enumerate(w.calls) if c[1:2] == ["handoff"])
     later = [c[1:] for c in w.calls[i + 1:] if c[0] == "herdr"]
-    assert later == [["agent", "prompt", name_of(js), PROMPT]]
+    assert later == [["agent", "prompt", name_of(js), PROMPT],
+                     ["workspace", "report-metadata", "w1", "--source", "swe-factory",
+                      "--token", "phase=dispatched", "--ttl-ms", "7200000"]]
     w.agents[name_of(js)]["agent_status"] = "idle"
     w.calls.clear()
     opened(js, w, monkeypatch, capsys, JOB, "--dry-run")
@@ -687,6 +702,131 @@ def test_close_finished_keeps_the_sessions_of_unfinished_jobs(js, monkeypatch, c
     assert code == 0 and out == "" and w.acts() == [] and len(record(js)) == 2
 
 
+@pytest.mark.parametrize("phase", ["pr-open", "escalated", "blocked"])
+def test_close_finished_closes_a_parked_session_after_the_grace(js, monkeypatch, capsys, phase):
+    """The first pass that sees the job parked stamps the record; the
+    session is closed once PARKED_GRACE has passed, never before."""
+    w, (n1, n2) = finished_world(js, monkeypatch, capsys, {JOB: (phase, "-"), JOB2: ("build", "free")})
+    t0 = CLOCK[0]
+    try:
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert code == 0 and out == "" and w.acts() == []
+        assert record(js)[JOB]["parked_since"] == t0 and "parked_since" not in record(js)[JOB2]
+        CLOCK[0] = t0 + js.PARKED_GRACE - 1
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert code == 0 and out == "" and w.acts() == [] and record(js)[JOB]["parked_since"] == t0
+        CLOCK[0] = t0 + js.PARKED_GRACE
+        code, out = run(js, w, monkeypatch, capsys, "close-finished", "--dry-run")
+        assert out.splitlines() == [f"would close {n1} (job {JOB}, {phase})"] and w.acts() == []
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert code == 0 and out.splitlines() == [f"closed {n1} (job {JOB}, {phase})"]
+        assert w.acts() == [["agent", "prompt", n1, "/exit"], ["workspace", "close", "w1"]]
+        assert list(record(js)) == [JOB2]
+    finally:
+        CLOCK[0] = t0
+
+
+def test_a_job_that_leaves_parked_starts_its_grace_afresh(js, monkeypatch, capsys):
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("escalated", "-")})
+    t0 = CLOCK[0]
+    try:
+        run(js, w, monkeypatch, capsys, "close-finished")
+        assert "parked_since" in record(js)[JOB]
+        w.jobs = {JOB: ("build", "other")}
+        CLOCK[0] = t0 + js.PARKED_GRACE
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert out == "" and w.acts() == [] and "parked_since" not in record(js)[JOB]
+        w.jobs = {JOB: ("pr-open", "-")}
+        run(js, w, monkeypatch, capsys, "close-finished")
+        assert w.acts() == [] and record(js)[JOB]["parked_since"] == CLOCK[0]
+    finally:
+        CLOCK[0] = t0
+
+
+@pytest.mark.parametrize("status", ["working", "blocked", "unknown"])
+def test_a_parked_session_whose_agent_is_busy_stays(js, monkeypatch, capsys, status):
+    w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("escalated", "-")})
+    t0 = CLOCK[0]
+    try:
+        run(js, w, monkeypatch, capsys, "close-finished")
+        w.agents[n1]["agent_status"] = status
+        CLOCK[0] = t0 + js.PARKED_GRACE
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert out.splitlines() == [f"left alone {n1} (job {JOB}, escalated): the agent is {status}"]
+        assert w.acts() == [] and JOB in record(js)
+    finally:
+        CLOCK[0] = t0
+
+
+def test_a_dry_run_never_stamps_a_parked_job(js, monkeypatch, capsys):
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("pr-open", "-")})
+    before = js.STATE.read_text()
+    code, out = run(js, w, monkeypatch, capsys, "close-finished", "--dry-run")
+    assert code == 0 and out == "" and js.STATE.read_text() == before
+
+
+def stamp_parked(js, value, job=JOB):
+    """Write `value` as the job's `parked_since` in the record."""
+    jobs = js.read_state()
+    jobs[job]["parked_since"] = value
+    js.write_state(jobs)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "future", True, "2026-12-01"])
+def test_an_unusable_parked_since_is_stamped_again(js, monkeypatch, capsys, bad):
+    """A stamp that is not a finite time in the past (NaN, inf, a future
+    time, a bool, a string) counts as none: the pass stamps it again and
+    closes nothing."""
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("escalated", "-")})
+    t0 = CLOCK[0]
+    try:
+        CLOCK[0] = t0 + js.PARKED_GRACE
+        stamp_parked(js, CLOCK[0] + 3600 if bad == "future" else bad)
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert code == 0 and out == "" and w.acts() == []
+        assert record(js)[JOB]["parked_since"] == CLOCK[0]
+        before = js.STATE.read_text()
+        stamp_parked(js, CLOCK[0] + 3600 if bad == "future" else bad)
+        dry = js.STATE.read_text()
+        run(js, w, monkeypatch, capsys, "close-finished", "--dry-run")
+        assert js.STATE.read_text() == dry != before
+    finally:
+        CLOCK[0] = t0
+
+
+def test_open_drops_parked_since(js, monkeypatch, capsys):
+    """A job dispatched again starts its grace afresh: `open` rewrites the
+    record without the stamp, whether it prompts the job's agent or makes
+    a new workspace."""
+    w = World()
+    with_session(js, w, monkeypatch, capsys)
+    stamp_parked(js, CLOCK[0])
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "prompted" and "parked_since" not in record(js)[JOB]
+    stamp_parked(js, CLOCK[0])
+    w.agents.clear()
+    w.workspaces.clear()
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started" and "parked_since" not in record(js)[JOB]
+
+
+def test_a_parked_job_whose_workspace_is_gone_is_forgotten(js, monkeypatch, capsys):
+    """Past its grace, a parked job whose recorded workspace is gone is
+    dropped from the record, as a finished job's is, and nothing is asked
+    of herdr."""
+    w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("pr-open", "-")})
+    t0 = CLOCK[0]
+    try:
+        run(js, w, monkeypatch, capsys, "close-finished")
+        del w.agents[n1]
+        w.workspaces = [x for x in w.workspaces if x["workspace_id"] != "w1"]
+        CLOCK[0] = t0 + js.PARKED_GRACE
+        code, out = run(js, w, monkeypatch, capsys, "close-finished")
+        assert code == 0 and out == "" and w.acts() == [] and JOB not in record(js)
+    finally:
+        CLOCK[0] = t0
+
+
 def test_close_finished_never_touches_agents_it_did_not_record(js, monkeypatch, capsys):
     """Only the record decides. Other agents stay, whatever they are called:
     the loops, the owner's own `job-712`, and an agent that carries the
@@ -791,13 +931,16 @@ def test_close_finished_keeps_a_job_the_list_does_not_have(js, monkeypatch, caps
     assert code == 0 and out == "" and w.acts() == [] and len(record(js)) == 2
 
 
-def test_close_finished_with_no_record_calls_nothing(js, monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("cmd", [["close-finished"], ["label"], ["status", "--strays"]],
+                         ids=["close-finished", "label", "strays"])
+def test_close_finished_with_no_record_calls_nothing(js, monkeypatch, capsys, tmp_path, cmd):
     """No job session was ever opened: no herdr call, no helper call and no
     file (the watchdog's differential against the old watchdog relies on
-    it)."""
+    it). The same holds for `label` and `status --strays`, which the
+    watchdog runs next."""
     w = World(agents={"job-712": {"agent_status": "idle", "workspace_id": "wF"}},
               workspaces=[{"workspace_id": "wF", "label": "factory", "panes": []}])
-    code, out = run(js, w, monkeypatch, capsys, "close-finished")
+    code, out = run(js, w, monkeypatch, capsys, *cmd)
     assert code == 0 and out == "" and w.calls == []
     assert sorted(p.name for p in tmp_path.iterdir()) == []
 
@@ -832,8 +975,146 @@ def test_status_only_reads(js, monkeypatch, capsys):
     assert code == 4 and "herdr is not reachable" in out
 
 
+def test_strays_reports_drift_and_changes_nothing(js, monkeypatch, capsys):
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    before = js.STATE.read_text()
+    assert run(js, w, monkeypatch, capsys, "status", "--strays") == (0, "")
+    w.workspaces += [{"workspace_id": "w7", "label": "merge", "pane_count": 2},
+                     {"workspace_id": "w8", "label": "merge", "pane_count": 1},
+                     {"workspace_id": "w9", "label": "fjob-old-job-0000", "pane_count": 1}]
+    code, out = run(js, w, monkeypatch, capsys, "status", "--strays")
+    assert code == 0 and out.splitlines() == [
+        "stray workspace fjob-old-job-0000 (w9): no job session record names it",
+        "duplicate label merge: w7, w8"]
+    w.workspaces = [x for x in w.workspaces if x["workspace_id"] != "w1"]
+    code, out = run(js, w, monkeypatch, capsys, "status", "--strays")
+    assert out.splitlines()[-1] == f"stray record {name} (job {JOB}): its workspace is gone"
+    assert w.acts() == [] and w.helper_calls() == [] and js.STATE.read_text() == before
+    w.down = True
+    code, out = run(js, w, monkeypatch, capsys, "status", "--strays")
+    assert code == 4 and "herdr is not reachable" in out
+
+
+@pytest.mark.parametrize("label, want", [("renamed", "is labelled 'renamed'"),
+                                         (None, "has no label")], ids=["relabelled", "no-label"])
+def test_strays_tells_a_relabelled_workspace_from_a_gone_one(js, monkeypatch, capsys, label, want):
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    ws = next(x for x in w.workspaces if x["workspace_id"] == "w1")
+    ws.pop("label")
+    if label is not None:
+        ws["label"] = label
+    code, out = run(js, w, monkeypatch, capsys, "status", "--strays")
+    assert code == 0 and out.splitlines() == [f"stray record {name} (job {JOB}): its workspace w1 {want}"]
+
+
+def test_strays_reports_a_record_with_an_unusable_workspace_id_as_gone(js, monkeypatch, capsys):
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    got = json.loads(js.STATE.read_text())
+    got["jobs"][JOB]["workspace_id"] = ["w1"]      # a hand-edited record
+    js.STATE.write_text(json.dumps(got))
+    code, out = run(js, w, monkeypatch, capsys, "status", "--strays")
+    assert code == 0 and out.splitlines() == [
+        f"stray workspace {name} (w1): no job session record names it",
+        f"stray record {name} (job {JOB}): its workspace is gone"]
+
+
+def test_strays_names_only_the_unrecorded_copy_of_a_duplicate_job_label(js, monkeypatch, capsys):
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    w.workspaces.append({"workspace_id": "w9", "label": name, "pane_count": 1})
+    code, out = run(js, w, monkeypatch, capsys, "status", "--strays")
+    assert code == 0 and out.splitlines() == [
+        f"duplicate label {name}: w1, w9",
+        f"stray workspace {name} (w9): no job session record names it"]
+
+
+# ------------------------------------------------------------------- label --
+
+def test_open_labels_the_workspace_as_dispatched(js, monkeypatch, capsys):
+    w = World()
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and w.meta == {"w1": {"phase": "dispatched"}}
+    w.agents[got["agent"]]["agent_status"] = "idle"
+    w.meta.clear()
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert got["action"] == "prompted" and w.meta == {"w1": {"phase": "dispatched"}}
+
+
+def test_a_failed_label_never_fails_open(js, monkeypatch, capsys):
+    w = World(fail={"workspace report-metadata"})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started" and w.meta == {}
+
+
+def test_a_report_waits_at_most_report_timeout(js, monkeypatch, capsys):
+    """A display-only report holds the lock briefly: its herdr call has its
+    own short timeout, and the calls that act keep HERDR_TIMEOUT."""
+    w = World()
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and js.REPORT_TIMEOUT == 10
+    assert [t for c, t in zip(w.calls, w.timeouts) if c[1:3] == ["workspace", "report-metadata"]] == [10]
+    assert {t for c, t in zip(w.calls, w.timeouts)
+            if c[0] == "herdr" and c[1:3] != ["workspace", "report-metadata"]} == {js.HERDR_TIMEOUT}
+
+
+def test_open_labels_no_workspace_that_is_not_the_jobs_own(js, monkeypatch, capsys):
+    """The owner relabelled the job's workspace: the agent is still prompted,
+    but the workspace gets no token."""
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    w.workspaces[0]["label"] = "mine now"
+    w.meta.clear()
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "prompted" and got["agent"] == name
+    assert w.meta == {}
+
+
+def test_label_reports_issue_phase_and_pr(js, monkeypatch, capsys):
+    w, (n1, n2) = finished_world(js, monkeypatch, capsys, {JOB: ("pr-open", "-"), JOB2: ("build", "free")})
+    w.prs, w.linear = {JOB: 2437}, {JOB: "GOO-609"}
+    before = js.STATE.read_text()
+    code, out = run(js, w, monkeypatch, capsys, "label")
+    assert code == 0 and out == "" and w.acts() == [] and js.STATE.read_text() == before
+    assert w.meta == {"w1": {"issue": "GOO-609", "phase": "pr-open", "pr": "#2437"},
+                      "w2": {"issue": "-", "phase": "build", "pr": "-"}}
+
+
+def test_label_dry_run_reports_nothing(js, monkeypatch, capsys):
+    w, (n1, n2) = finished_world(js, monkeypatch, capsys, {JOB: ("build", "free")})
+    w.meta.clear()
+    code, out = run(js, w, monkeypatch, capsys, "label", "--dry-run")
+    assert code == 0 and w.meta == {}
+    assert out.splitlines() == [f"would label {n1}: issue=- phase=build pr=-"]
+
+
+def test_label_skips_a_workspace_that_is_not_the_jobs_own(js, monkeypatch, capsys):
+    """A relabelled or closed workspace gets no token; a failed report is one line."""
+    w, (n1, n2) = finished_world(js, monkeypatch, capsys, {JOB: ("build", "free"), JOB2: ("build", "free")})
+    w.workspaces[0]["label"] = "mine now"
+    w.meta.clear()
+    w.fail = {"workspace report-metadata"}
+    code, out = run(js, w, monkeypatch, capsys, "label")
+    assert code == 0 and w.meta == {}
+    assert out.splitlines() == [f"not labelled {n2} (job {JOB2}): herdr workspace report-metadata failed"]
+
+
+def test_label_with_herdr_down_or_no_list_reports_nothing(js, monkeypatch, capsys):
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("build", "free")})
+    w.meta.clear()
+    w.list_rc = 4
+    code, out = run(js, w, monkeypatch, capsys, "label")
+    assert code == 4 and "factory list failed" in out and w.meta == {}
+    w.down = True
+    code, out = run(js, w, monkeypatch, capsys, "label")
+    assert code == 4 and "herdr is not reachable" in out
+
+
 @pytest.mark.parametrize("argv", [[], ["open"], ["open", "a", "b"], ["close"], ["status", "a", "b"],
-                                  ["close-finished", "x"], ["status", "--dry-run"]])
+                                  ["close-finished", "x"], ["status", "--dry-run"], ["label", "x"],
+                                  ["status", "--strays", "--dry-run"], ["status", "--strays", "x"]])
 def test_usage(js, monkeypatch, capsys, argv):
     w = World()
     code, out = run(js, w, monkeypatch, capsys, *argv)
@@ -851,7 +1132,7 @@ def test_script_parses_with_python_3_9_grammar_and_uses_only_the_standard_librar
             mods |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             mods.add((node.module or "").split(".")[0])
-    assert mods <= {"__future__", "datetime", "fcntl", "hashlib", "json", "os", "re", "subprocess",
+    assert mods <= {"__future__", "datetime", "fcntl", "hashlib", "json", "math", "os", "re", "subprocess",
                     "sys", "time", "pathlib"}
     assert os.access(JS_PATH, os.X_OK)
 
@@ -860,7 +1141,7 @@ def test_the_watchdog_states_its_one_exception():
     """factory-up's own rule, updated to the one exception: it closes the
     sessions of finished jobs, through this script only."""
     doc = " ".join(ast.get_docstring(ast.parse(UP_PATH.read_text())).split())
-    assert "It never kills anything, and it closes nothing, with one exception: the sessions of finished jobs." in doc
+    assert "It never kills anything, and it closes nothing, with one exception: the sessions of finished and long-parked jobs." in doc
     assert "`factory-job-session close-finished`" in doc and "`herdr workspace close`" in doc
     assert "no agent or workspace that the record does not name is ever closed" in doc
     src = UP_PATH.read_text()
@@ -934,11 +1215,12 @@ def test_real_process_with_no_record_is_silent_and_writes_nothing(tmp_path):
     (home / ".claude" / "factory").mkdir(parents=True)
     env = sandbox_guard.env_with(fake, {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"})
     assert sandbox_guard.problems(env) == []
-    r = subprocess.run([sys.executable, str(JS_PATH), "close-finished"], env=env,
-                       capture_output=True, text=True, timeout=60)
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    assert (fake / "calls.log").read_text() == ""
-    assert sorted(str(p.relative_to(home)) for p in home.rglob("*")) == [".claude", ".claude/factory"]
+    for cmd in (["close-finished"], ["label"], ["status", "--strays"]):
+        r = subprocess.run([sys.executable, str(JS_PATH), *cmd], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), cmd
+        assert (fake / "calls.log").read_text() == "", cmd
+        assert sorted(str(p.relative_to(home)) for p in home.rglob("*")) == [".claude", ".claude/factory"]
     # herdr down (the fake exits 1): open reports it, exit 4, and writes only its lock
     r = subprocess.run([sys.executable, str(JS_PATH), "open", JOB], env=env,
                        capture_output=True, text=True, timeout=60)

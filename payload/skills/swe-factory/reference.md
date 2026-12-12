@@ -395,7 +395,14 @@ a dispatched job session, which is where a job's steps now run):
 - `~/.claude/factory/bin/factory-job-session status [<id>]`: each job's own
   session (agent name `fjob-...`, its state, whether its workspace is still
   there). Read-only. Run `factory-job-session status` to find the session
-  of a job you want to read.
+  of a job you want to read. A session closed after its job parked is not
+  listed; the job gets a new one when it is dispatched again.
+- `factory-job-session status --strays`: read-only; lists a label two
+  workspaces carry, an `fjob-` workspace no record names, and a record
+  whose workspace is gone or carries another label. The watchdog logs its
+  lines in `~/.claude/factory/logs/up.log` as `job-sessions: ...`.
+- `factory-job-session label`: the watchdog's; reports each session's
+  `issue`, `phase` and `pr` to herdr's sidebar. Display only.
 - `F external <id> <file> --source <name>`: keep an outside review in the
   job folder's `external/` (Outside reviews, in job.md).
 - `F parallel`: this Mac's parallel mode and slots (the owner sets it from
