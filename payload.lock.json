@@ -1,5 +1,5 @@
 {
-  "version": "0.2.93",
+  "version": "0.2.95",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1853,6 +1853,7 @@
       "e947ff6c86534233ee1f6b53a44b6c3b03e3b3be728de72808e0dd6d202e6418",
       "e95b0a45cf8f87ffa4ac1bc167442820c69b90c6c901ba694fccb2aa4bbca783",
       "eb91210f2840f93e29ce2948526ec8715650286b7bb2984a1b4977e3ca625fa3",
+      "efc31c59345b0eef0e930bf2f37f49ce49f2876bbe29856e343362d559d843f1",
       "f0b4798c2d94a9fc6b24da3082ebfc4e0cfc9a4f9f1eecd49dc1097b554c3e4c",
       "fa3bf9df72c4fdfb3d58209e926a8ddb27488b6220da045e49bceb40d1a338ff",
       "fdb54afcc98ca679a86dc81b6037451ead71b71cc8695a3520b687be616fa453",
@@ -2056,6 +2057,7 @@
       "b9a3e6ffd099dc6d47bb4787886455c4417cf3d28aa741ed09038412cff8dbe6",
       "cacb26ba2c17bac55ae747a3d033a2e9e8fc918ca232599f7b8bd7f6762302c2",
       "e92334524769a71f7400e1d760da3286fa73f586d92018ff6fb9fbefcd0df7ff",
+      "eab5020aa6f57e4c85a7916751d1e5d90288857d185139140dc31b978f019eea",
       "eac2a8ef78244f7e9003cc940691fd726913cbc4799ec0f63fe4f80951bb20fa"
     ],
     ".claude/factory/lib/verify-templates/MANIFEST.json": [
@@ -2610,6 +2612,7 @@
     ],
     ".claude/factory/tests/test_guard.py": [
       "014ec61f8f8e598da0677868a378c093808212a2a37d12cd50f56b9dc0252197",
+      "03598b2ed6d4aa2cb4b80d8235f2838b743f76ee5627f3ffc64e65e4e468e4ca",
       "0488f5c6a6b868429a9107c6a7d70a10e5cafa4a6aedeb7e97ec0021b57813d2",
       "0c4b7b9b6d23ce0e41fbcc60638b036c2035d11f953c435778b71042e2a510e3",
       "152062006aa4d3abc69e586d6cafc7308129c064c1a0e53629ab30a6121c9733",

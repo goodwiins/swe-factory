@@ -16,10 +16,9 @@ files are touched.
 - Merge the plugin branch and tag the release (`v0.1.0`).
 - On the Mac: `gh auth status` works and `gh auth setup-git` is done (the
   repo is private; Claude Code clones it with your git credentials).
-- Any change made under `~/.claude/factory` by hand is in the repo (the
-  drift check, `export.py --check`, was retired in 0.2.33: the conflicts
-  step 3 lists are now the check). A file that differs is reported as a
-  conflict and left alone.
+- Save local changes to runtime files in the repo before cutover. The
+  first sync backs up local edits and restores the shipped runtime. It
+  leaves edited policy, agent and skill documents in place as conflicts.
 
 ## 1. Pause the loops, back up
 
@@ -62,11 +61,12 @@ job, review or merge loop by hand until step 5 is done.
 
 Start Claude Code. The SessionStart hook installs the payload and prints
 `swe-factory: installed 0.1.0 (...)`. Files already identical are adopted
-without a write. Expected conflicts on a Mac that ran the hand install:
+without a write. The sync restores the packaged tests automatically,
+including the redacted copies of `test_factory.py` and `test_verify_s4.py`.
+These documents may still need attention after a hand install.
 
 | Path | Why | Fix |
 | --- | --- | --- |
-| `factory/tests/test_factory.py`, `factory/tests/test_verify_s4.py` | the repo copies are redacted (synthetic session id, env-based path) | `--force` both |
 | `skills/nous-merge-loop/SKILL.md` | the repo copy writes `~` for the home folder | `--force` |
 | `skills/swe-factory/SKILL.md` (and `job.md`, `loop.md`, `reference.md` beside it), `skills/swe-review/SKILL.md` | the folders are symlinks into `~/claude-shared` | step 4 |
 
@@ -76,7 +76,7 @@ In your own terminal (`--force` backs up each file it replaces under
 ```bash
 plugin="$(ls -d ~/.claude/plugins/cache/*/swe-factory/*/ | sort -V | tail -1)"
 /usr/bin/python3 -I "${plugin}scripts/factory-sync" --status
-/usr/bin/python3 -I "${plugin}scripts/factory-sync" --force .claude/factory/tests/test_factory.py .claude/factory/tests/test_verify_s4.py .claude/skills/nous-merge-loop/SKILL.md
+/usr/bin/python3 -I "${plugin}scripts/factory-sync" --force .claude/skills/nous-merge-loop/SKILL.md
 ```
 
 ## 4. Replace the shared skill links
@@ -169,10 +169,9 @@ plugin. Old copies that
 
 ## After the cutover
 
-- `export.py` is retired (deleted in 0.2.33): nothing copies from
-  `~/.claude` into the repo any more. A file someone changes by hand under
-  `~/.claude/factory` shows as a conflict at every session start until it
-  goes through a PR.
+- Since the retirement of `export.py` in 0.2.33, nothing copies from
+  `~/.claude` into the repo. Make changes in the repo and send a PR.
+  Session sync restores the shipped runtime and reports document conflicts.
 - With the plugin disabled or uninstalled, its hooks (the guards and gates)
   stop but the files under `~/.claude` stay. `factory doctor` reports the
   plugin's state, and the helper refuses state-changing commands from a

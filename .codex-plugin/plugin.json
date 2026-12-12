@@ -1,6 +1,6 @@
 {
   "name": "swe-factory",
-  "version": "0.2.93",
+  "version": "0.2.95",
   "description": "Run a Factory job from a feature request or Linear issue to a reviewed draft PR.",
   "author": { "name": "goodwiins" },
   "skills": "./codex/skills/",

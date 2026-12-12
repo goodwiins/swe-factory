@@ -36,6 +36,12 @@ def test_factory_is_disabled_in_its_own_development_checkout():
     assert codex["plugins"][codex_id]["enabled"] is False
 
 
+def test_codex_workspace_write_excludes_the_installed_runtime():
+    readme = (ROOT / "README.md").read_text()
+    assert 'codex --add-dir "$HOME/.claude/factory/jobs"' in readme
+    assert 'codex --add-dir "$HOME/.claude/factory"' not in readme
+
+
 def hook(tmp_path, event, name, args):
     groups = json.loads((ROOT / "codex/hooks.json").read_text())["hooks"][event]
     group, = [g for g in groups if re.fullmatch(g["matcher"], name)]
