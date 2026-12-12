@@ -26,7 +26,14 @@
     "verify"
   ],
   "related_tests": {
-    "mapping": "nous"
+    "mapping": "nous",
+    "doc_snippets": {
+      "script": "scripts/docs/check_doc_snippets.py",
+      "argv": ["python3", "-I", "scripts/docs/check_doc_snippets.py", "--strict"],
+      "paths": ["README.md", "docs/guides/", "docs/api/", "docs/engineering/"],
+      "timeout": 120,
+      "note": "GOO-831's check: python blocks through ast.parse, bash/sh/shell blocks through bash -n; a block marked notest is skipped. The paths are the script's own scope."
+    }
   },
   "lint": {
     "mapping": "nous"

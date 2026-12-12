@@ -29,14 +29,11 @@ Rules:
   .plugin-sync.json). A document that differs any other way was changed by
   hand: it is left alone and reported as a conflict at every session start
   until the owner resolves it.
-- Runtime files (TRUSTED_RUNTIME) and the guards and gates (REQUIRED) are not
-  customizable. One that differs from the plugin is backed up and replaced,
-  because code the model can later invoke must not survive a session start.
-  A runtime file that is a symlink or a hard link is replaced by a regular
-  file: the link itself is replaced (atomically, never followed) and what it
-  pointed to is left alone, so it needs no backup. Whatever replaces a regular
-  file whose content is not in the history is backed up first (the state file
-  is not trusted to say what is safe to lose).
+- The sync restores shipped runtime files, including guards and gates.
+  It replaces a symlink or hard link with a regular file and leaves the
+  other name or target alone. Before replacing a regular file whose content
+  is absent from the release history, it backs it up regardless of what
+  the state file says.
 - The REQUIRED files must be in the lock, or nothing is installed.
 - A file the plugin no longer ships is removed only when the lock lists it
   under "retired" (build-plugin derives that list from the history) and it
@@ -58,11 +55,10 @@ Rules:
 - --force and --reinstall back up each file they replace under
   ~/.claude/factory/.plugin-sync-bak/<time>/. Their terminal check is
   advisory: it stops an agent's plain Bash call, nothing more.
-- Nothing is written through a symlink: a symlinked target (the guards
-  excepted, see above; --reinstall replaces the link too) or folder below
-  ~/.claude is a conflict. ~/.claude itself may be a link (dotfiles) to a
-  directory this user owns: it is resolved once, and links below it are
-  still refused.
+- The sync never writes through a symlink. A symlinked folder below ~/.claude
+  is a conflict. A link at the destination itself is a conflict unless it
+  names a runtime file or the owner runs --reinstall. ~/.claude itself may
+  be a link (dotfiles) to a directory this user owns.
 - Every payload file must match its lock checksum, and every destination
   must be a canonical relative path under ~/.claude/factory/,
   ~/.claude/agents/ or ~/.claude/skills/; otherwise nothing at all is
@@ -123,10 +119,8 @@ VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 # ever removed as an orphan.
 REQUIRED = tuple(".claude/factory/bin/" + n for n in (
     "gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests", "factory-owner-chat"))
-# Installed code and machine-readable runtime configuration. These files are
-# invoked or loaded with the developer's authority, so a model-written copy is
-# restored just like a guard. Shipped Markdown remains customizable and keeps
-# the ordinary conflict behavior.
+# Restore installed code and its configuration. Keep the ordinary conflict
+# behavior for policy, agent and skill documents.
 TRUSTED_RUNTIME = (".claude/factory/bin/", ".claude/factory/lib/",
                    ".claude/factory/tests/", ".claude/factory/ui/",
                    ".claude/factory/repos/")
@@ -587,9 +581,7 @@ def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
         elif kind == "other":
             out["errors"][dst] = "not a regular file"
         elif kind == "link" or (trusted and links > 1):
-            # Trusted runtime reached through a link can be changed through its other
-            # name: the link itself is replaced by the plugin's copy, and what
-            # it points to stays as it is.
+            # Replace the directory entry and leave the other name or target alone.
             if trusted or reinstall:
                 out["write"].append(e)
                 if trusted:
@@ -605,8 +597,7 @@ def plan(h: Path, lock: dict, st: dict, reinstall: bool = False) -> dict:
         elif cur in shipped_before(lock, dst) or recorded.get(dst) == cur or trusted or reinstall:
             out["write"].append(e)
             if trusted and cur not in shipped_before(lock, dst) and recorded.get(dst) != cur:
-                # Runtime that differs could execute a write: put the
-                # plugin's copy back and keep the old one as a backup.
+                # Report a local edit separately from a normal version upgrade.
                 out["restore"].append(dst)
         else:
             out["conflicts"][dst] = "changed by hand, or not written by this plugin"
@@ -1182,11 +1173,11 @@ def force(paths: list[str]) -> int:
     except (Refused, OSError) as e:
         print(f"factory-sync: {e}", file=sys.stderr)
         return 2
-    replaced = [p for p in paths if p in res["forced"]]
+    replaced = [p for p in paths if p in res["forced"] or p in res["restored"]]
     left = [p for p in paths if p in res["conflicts"] or p in res["errors"]]
     other = [p for p in paths if p not in replaced and p not in left]
     print(f"replaced {len(replaced)}: {', '.join(replaced) or 'none'}")
-    if replaced:
+    if any(p in res["backed_up"] for p in replaced):
         print(f"old copies: ~/.claude/factory/{BACKUP_NAME}/")
     if other:
         print(f"not a conflict, nothing to force: {', '.join(other)}")

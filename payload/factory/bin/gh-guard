@@ -135,20 +135,36 @@ code that runs a command, are denied in a call with a gh write, git push or
 API shape.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
-GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
-deadline, counted from the hook's start (START): the checks (GOO-880's gate
+GOO-872: a hook that times out lets the call run, so the guard has its own
+deadline, counted from the hook's start (START; GOO-1049: the script's first
+line, before its imports): the checks (GOO-880's gate
 check first, then the guard's own) run in a child
 process, which denies any call it has not decided at DEADLINE (7 s); at
 DEADLINE + GRACE (8 s) the hook kills the child, whatever it is doing, and
-denies with exit 2. A command over MAX_COMMAND with such a shape is denied
+denies with exit 2. GOO-1049: the hooks that run the guard
+(settings/factory-hooks.json) time out at 20 s, with onFailure "block": what
+START cannot count (the interpreter's start before the first line, the exit)
+has the 11.5 s after the guard's own end, and a hook that times out all the
+same refuses the call. A command over MAX_COMMAND with such a shape is denied
 unread, and the patterns run in time linear in the call's length. Hook wiring turns a crash (any exit
 other than 0) into exit 2, a refusal.
 Runs under /usr/bin/python3 (3.9).
 """
 from __future__ import annotations
 
+import time
+
+# GOO-872: when the hook started, read once. Every deadline counts from here,
+# so a check that runs before main() spends the same budget: time_left().
+# GOO-1049: now read before the other imports, which were outside it (about
+# 40 ms on an idle Mac); the module's patterns already came after it. What
+# runs before this line (the interpreter's start, compiling the script) and
+# the exit stay outside it: the hook's timeout leaves them room (see DEADLINE).
+START = time.monotonic()
+
 import codecs
 import fnmatch
+import functools
 import glob as _glob
 import io
 import json
@@ -161,14 +177,9 @@ import signal
 import stat as _st
 import subprocess
 import sys
-import time
 import unicodedata
 import urllib.parse
 from pathlib import Path
-
-# GOO-872: when the hook started, read once. Every deadline counts from here,
-# so a check that runs before main() spends the same budget: time_left().
-START = time.monotonic()
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "gh-guard.log"  # tests patch this
@@ -721,7 +732,7 @@ def detached(cwd: str) -> bool:
 
 
 _HEADS: dict = {}
-LOOKUP_BUDGET = [7.0]  # seconds of gh lookups per hook call; the hook times out at 10
+LOOKUP_BUDGET = [7.0]  # seconds of gh lookups per hook call; DEADLINE bounds them too
 
 
 def pr_head(n: str, repo: str | None, cwd: str | None) -> str | None:
@@ -753,6 +764,15 @@ def pr_head(n: str, repo: str | None, cwd: str | None) -> str | None:
     LOOKUP_BUDGET[0] -= time.monotonic() - start
     _HEADS[key] = out
     return out
+
+
+@functools.lru_cache(maxsize=4096)
+def base_name(word: str) -> str:
+    """Path(word).name, remembered. A call of many short commands asks for
+    the same few words' names about 24 times per command (command_word
+    alone is run 8 times on each); building a Path each time was a third of
+    the guard's time on such a call."""
+    return Path(word).name
 
 
 def split(seg: str) -> list[str]:
@@ -1702,7 +1722,7 @@ def command_word(argv: list[str]) -> int:
     `exec -a n`, `xargs -n1`, ...). len(argv) when there is none."""
     i = 0
     while i < len(argv):
-        a, n = argv[i], Path(argv[i]).name
+        a, n = argv[i], base_name(argv[i])
         if ASSIGN.match(a):
             i += 1
             continue
@@ -1970,7 +1990,7 @@ def old_helper(word: str, cur: str | None) -> bool:
         return True
     if not os.path.isabs(w):
         if cur is None:
-            return bool(OLD_HELPER_NAME.match(Path(w).name))
+            return bool(OLD_HELPER_NAME.match(base_name(w)))
         w = os.path.join(cur, w)
     w = os.path.normpath(w)
     if OLD_HELPER.search(w):
@@ -1997,8 +2017,8 @@ def program_word(argv: list[str]) -> int:
     """Index of the program a segment runs: command_word() past runners,
     then past project launchers (`uv run --with x`), repeatedly."""
     i = command_word(argv)
-    while i + 1 < len(argv) and (Path(argv[i]).name, argv[i + 1]) in LAUNCHERS:
-        flags = LAUNCHERS[(Path(argv[i]).name, argv[i + 1])]
+    while i + 1 < len(argv) and (base_name(argv[i]), argv[i + 1]) in LAUNCHERS:
+        flags = LAUNCHERS[(base_name(argv[i]), argv[i + 1])]
         i += 2
         while i < len(argv) and argv[i].startswith("-"):
             if argv[i] == "--":
@@ -2020,7 +2040,7 @@ def old_helper_verdict(argv: list[str], cur: str | None) -> Reason | None:
     process, which no hook sees."""
     c = program_word(argv)
     words = argv[c:c + 1]
-    n = Path(argv[c]).name if c < len(argv) else ""
+    n = base_name(argv[c]) if c < len(argv) else ""
     if n in SHELLS or INTERPRETERS.match(n):
         taken = 0
         for j in range(c + 1, len(argv)):
@@ -2057,7 +2077,7 @@ def owner_env_verdict(argv: list[str]) -> Reason | None:
     for k, a in enumerate(argv):
         if OWNER_ASSIGN.match(a):
             return deny(f"a command that sets {a.split('=')[0].rstrip('+')}", OWNER_HINT)
-        name = Path(a).name
+        name = base_name(a)
         if name == "env":
             j = k + 1
             while j < len(argv) and (argv[j].startswith("-") or "=" in argv[j]):
@@ -2384,7 +2404,7 @@ def git_dir_writes(command: str) -> bool:
             if GIT_PATH.search(words[k]):
                 return True
             k += 1
-        name = Path(words[k]).name if k < len(words) else ""
+        name = base_name(words[k]) if k < len(words) else ""
         args = words[k + 1:]
         if name not in GIT_READERS and any(GIT_PATH.search(w) for w in args):
             return True
@@ -2411,13 +2431,13 @@ def straight_line(command: str) -> bool:
             rest = rest[1:]
         if not rest:
             return not piped
-        names = {Path(w).name for w in rest}
+        names = {base_name(w) for w in rest}
         return not (rest[0] in RESERVED_FIRST or names & OUT_OF_ORDER or set(rest) & EXEC_WORDS
                     or ("rebase" in rest and any(re.match(r"-[a-zA-Z]*x|--ex", w) for w in rest))
                     or ("bisect" in rest and "run" in rest)
                     or (names & {"fd", "fdfind"} and any(re.match(r"-[a-zA-Z]*[xX]", w)
                                                          for w in rest))
-                    or (piped and Path(rest[0]).name not in PIPE_FILTERS))
+                    or (piped and base_name(rest[0]) not in PIPE_FILTERS))
     cmds = shell_commands(command)
     if cmds is None:
         return False
@@ -3751,10 +3771,25 @@ OWNER_CHAT_HINT = ("owner answers from chat are recorded only by the factory-own
                    "substitution, heredoc or glob there); write notes and commit messages "
                    "that name them with the Write tool and `git commit -F <file>`.")
 CHAT_HOOK = "factory-owner-chat"
+# GOO-906: the writer check's mode is the owner's, one per Mac. It is in the
+# protected set the same way (named only in a plain read, never a file edit).
+WRITERS_MODE = "~/.claude/factory/writers.mode"
+WRITERS_HINT = ("~/.claude/factory/writers.mode (the writer check, GOO-906) is the owner's: "
+                "only the owner, from their own terminal, writes it. A Bash call that names "
+                "it may only read it plainly; a refusal that needs it changed goes to the owner. "
+                "Text that only names it (a note, a commit message, a PR body or comment): write "
+                "it with the Write tool, then `git commit -F <file>` or `--body-file <file>`.")
+
+
+def chat_hint(what) -> str:
+    """The hint for a denial on the protected set: what it names."""
+    return WRITERS_HINT if what == WRITERS_MODE else OWNER_CHAT_HINT
+
+
 FIRMLINK = "/System/Volumes/Data"
 # The bare tokens, on the folded, normalised text. The hook's own name
 # (factory-owner-chat, a file in bin/) is not the store.
-CHAT_TOKEN = re.compile(r"(?<!factory-)owner-chat|\.claude/projects")
+CHAT_TOKEN = re.compile(r"(?<!factory-)owner-chat|\.claude/projects|writers\.mode")
 # Where one word holds several paths: assignments, options (--out=P),
 # lists (tar -s ',^,P,'), program text (awk '{print > "P"}', system("..P")).
 CHAT_SEP = re.compile(r"[\s=:,;|&<>(){}`\"'\\]+")
@@ -3960,7 +3995,8 @@ class Protected:
     (st_dev, st_ino) of the home, ~/.claude, ~/.claude/factory and the
     protected folders, and (on demand) the transcripts' and records' own."""
     TAILS = (([".claude", "factory", "owner-chat"], "~/.claude/factory/owner-chat/"),
-             ([".claude", "projects"], "~/.claude/projects/"))
+             ([".claude", "projects"], "~/.claude/projects/"),
+             ([".claude", "factory", "writers.mode"], WRITERS_MODE))
 
     def __init__(self) -> None:
         h = os.path.normpath(str(Path.home()))
@@ -3982,9 +4018,9 @@ class Protected:
         self._inodes: set | None = None
         self._forms: dict = {}
         self._dirs: dict = {}
-        # Lookups (realpath and stat) per hook call: a 10 s hook timeout lets
-        # the call run, so a huge call (a long heredoc) or a slow mount must
-        # not reach it. Past the budget, words get the string checks only
+        # Lookups (realpath and stat) per hook call: a hook that times out
+        # lets the call run, so a huge call (a long heredoc) or a slow mount
+        # must not reach the timeout. Past the budget, words get the string checks only
         # and a call that is not a plain read is denied (chat_verdict).
         self.budget, self.deadline = LOOKUP_STATS, time.monotonic() + LOOKUP_SECONDS
         self.exhausted = False
@@ -4091,6 +4127,11 @@ class Protected:
                             continue
                 except OSError:
                     continue
+            try:  # GOO-906: and the writer check's mode file
+                st = os.stat(os.path.join(self.home, ".claude", "factory", "writers.mode"))
+                self._inodes.add((st.st_dev, st.st_ino))
+            except OSError:
+                pass
         return self._inodes
 
     def linked(self, p: str) -> bool:
@@ -4574,12 +4615,12 @@ def chat_expand(tok: str, env: dict) -> str:
 def runs_chat_hook(argv: list[str], c: int) -> bool:
     if c >= len(argv):
         return False
-    word = _fold(Path(argv[c]).name)
+    word = _fold(base_name(argv[c]))
     if word == CHAT_HOOK:
         return True
     if word in SHELLS or INTERPRETERS.match(word) or word in ("source", ".", "exec"):
         args = argv[c + 1:]
-        hook_at = next((k for k, a in enumerate(args) if _fold(Path(a).name) == CHAT_HOOK), None)
+        hook_at = next((k for k, a in enumerate(args) if _fold(base_name(a)) == CHAT_HOOK), None)
         if hook_at is None:
             return False
         before = args[:hook_at]
@@ -4615,15 +4656,15 @@ def launches_claude(argv: list[str], c: int) -> bool:
         return False
     w = argv[c]
     # " ".join: an unquoted `command -v claude` splits into three words.
-    if _fold(Path(w).name) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(argv[c:]).strip()):
+    if _fold(base_name(w)) == "claude" or CHAT_CLAUDE_WHICH.match(" ".join(argv[c:]).strip()):
         return True
-    words = [_fold(Path(a).name) for a in argv[:c + 1]]
+    words = [_fold(base_name(a)) for a in argv[:c + 1]]
     if not any(x in CHAT_CLAUDE_WRAPPERS for x in words):
         return False
     rest = argv[c + 1:]
     # GOO-872: the join only where the anchored pattern can start (`$(`, a
     # backtick): one join per word made the call quadratic in its words.
-    return any(_fold(Path(a).name) == "claude" or (
+    return any(_fold(base_name(a)) == "claude" or (
         a.lstrip().startswith(("$(", "`"))
         and CHAT_CLAUDE_WHICH.match(" ".join(rest[i:]).strip()))
         or CHAT_CLAUDE_WORD.search(a) for i, a in enumerate(rest))
@@ -4666,6 +4707,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
     prot.dotglob = dotglob or bool(DOTGLOB.search(raw))
     token = CHAT_TOKEN.search(chat_norm_text(raw))
     mention = ("~/.claude/factory/owner-chat/" if token and token.group(0) == "owner-chat"
+               else WRITERS_MODE if token and token.group(0) == "writers.mode"
                else "~/.claude/projects/" if token else None)
     # A plain read has no heredoc, here-string or substitution anywhere.
     plain = not bodies and "<<" not in command and not re.search(r"\$\(|`|[<>]\(", raw)
@@ -4676,7 +4718,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
     except ValueError:
         if mention or re.search(r"\.jsonl", raw, re.I):
             return deny("a command the guard cannot parse that names owner-chat or a transcript",
-                        OWNER_CHAT_HINT)
+                        chat_hint(mention))
         return None
     cwds: list = [cwd or None]
     env: dict[str, str] = {}
@@ -4738,7 +4780,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
             continue
         if runs_chat_hook(argv, c):
             return deny("running the factory-owner-chat hook by hand", OWNER_CHAT_HINT)
-        word = _fold(Path(argv[c]).name) if c < len(argv) else ""
+        word = _fold(base_name(argv[c])) if c < len(argv) else ""
         if launches_claude(argv, c) and (CHAT_OWNER_PROMPT.search(command)
                                          or CHAT_OWNER_PROMPT.search(raw)):
             # A new session whose prompt is an owner answer would write a real
@@ -4767,7 +4809,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
             if mention:
                 break
     if mention and not plain:
-        return deny(MENTION_WHY.format(what=mention), OWNER_CHAT_HINT)
+        return deny(MENTION_WHY.format(what=mention), chat_hint(mention))
     if prot.exhausted and not plain:
         # Past the lookup budget some words got the string checks only: a
         # link's name could hide the protected set, so fail closed.
@@ -4825,15 +4867,21 @@ def file_path_verdict(p: str, cwd: str, prot: Protected) -> Reason | None:
         if not cwd:
             f = _fold(t)
             return deny("a file edit of a relative path the guard cannot place",
-                        OWNER_CHAT_HINT) if f.endswith(".jsonl") or "owner-chat" in f else None
+                        chat_hint(WRITERS_MODE if "writers.mode" in f else None)) \
+                if f.endswith(".jsonl") or "owner-chat" in f or "writers.mode" in f else None
         t = os.path.join(_norm_paths(cwd), t)
     for f in prot.forms(t):
         what = _file_rule(prot, prot.rel(f))
         if what:
-            return deny(f"a file edit of {what}", OWNER_CHAT_HINT)
+            return deny(f"a file edit of {what}", chat_hint(what))
     if prot.linked(t):
-        return deny("a file edit of a second name (hard link) of a transcript or record",
-                    OWNER_CHAT_HINT)
+        try:  # GOO-906: a second name of the writer check's mode file
+            what = WRITERS_MODE if os.path.samefile(
+                t, os.path.join(prot.home, ".claude", "factory", "writers.mode")) else None
+        except OSError:
+            what = None
+        return deny(f"a file edit of a second name (hard link) of {what or 'a transcript or record'}",
+                    chat_hint(what))
     return None
 
 
@@ -5045,7 +5093,7 @@ def later_commands(argv: list[str]) -> list[str]:
     runs where it is called, so the call's order is not certain either."""
     c = command_word(argv)
     words = list(argv[:c])
-    if c < len(argv) and Path(argv[c]).name in CHAT_DECLARE:
+    if c < len(argv) and base_name(argv[c]) in CHAT_DECLARE:
         words += argv[c + 1:]
     out = [a.split("=", 1)[1] for a in words if RUN_VARS.match(a)]
     for a in argv:
@@ -5159,7 +5207,7 @@ def writer_words(words: list[str]) -> list[str]:
     files it writes (an option's value, like install's `-m 755`, is a word
     too, so it hides nothing)."""
     c = command_word(words)
-    name = Path(words[c]).name if c < len(words) else ""
+    name = base_name(words[c]) if c < len(words) else ""
     opts = words[c + 1:]
     args = [a for a in opts if not a.startswith("-")]
     args += [o.split("=", 1)[1] for o in opts if o.startswith("--target-directory=")]
@@ -5355,7 +5403,7 @@ def run_files(argv: list[str]) -> list[str]:
     c = program_word(argv)
     if c >= len(argv):
         return []
-    word, name = argv[c], Path(argv[c]).name
+    word, name = argv[c], base_name(argv[c])
     if name in SHELLS:
         kind, j = shell_operand(argv, c)
     elif INTERPRETERS.match(name):
@@ -5471,7 +5519,7 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
     brace group is expanded and read again. feed: the segment's (stdin,
     stdin_word, pipe_in)."""
     c = command_word(argv)
-    if c >= len(argv) or Path(argv[c]).name in CHAT_DECLARE:
+    if c >= len(argv) or base_name(argv[c]) in CHAT_DECLARE:
         for a in argv[:c] if c >= len(argv) else argv[c + 1:]:
             m = ASSIGN.match(a)
             if m:
@@ -5480,7 +5528,7 @@ def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, d
                     val = (env.get(name) or [""])[-1] + val
                 env.setdefault(name, []).append(val)
         return None
-    word, w0 = argv[c], Path(argv[c]).name
+    word, w0 = argv[c], base_name(argv[c])
     if w0 in VAR_SETTERS:
         rest = argv[c + 1:]
         if w0 == "for" and len(rest) > 2 and rest[1] == "in":
@@ -5654,7 +5702,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if elsewhere(cur):  # GOO-903: heredoc substitutions run in the shell's folder
             texts += [(k, r, b, cur) for k, r, b, _ in bodies if k == "subst"]
         if getattr(argv, "stdin", None) == "<<" and bodies:
-            where = segment_dir(argv, [Path(a).name for a in argv], cur, env)
+            where = segment_dir(argv, [base_name(a) for a in argv], cur, env)
             name = (getattr(argv, "stdin_word", None) or "").lstrip("-")
             if elsewhere(where):
                 texts += [(k, r, b, where) for k, r, b, d in bodies if k not in (
@@ -5740,7 +5788,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                 if why:
                     return why
             continue
-        names = [Path(a).name for a in argv]
+        names = [base_name(a) for a in argv]
         joined = " ".join(argv)
         http_seen, interp = False, None
         here = segment_dir(argv, names, cur, env)  # PR #58 review: env -C DIR, find -execdir
@@ -5920,18 +5968,30 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
         return deny(why, GENERIC_HINT)
 
 
-# GOO-872: one deadline for the whole hook, counted from START. The hook's
-# 10 s timeout lets the call run, and a call can be made slow on purpose (a
+# GOO-872: one deadline for the whole hook, counted from START. A hook that
+# times out lets the call run, and a call can be made slow on purpose (a
 # long command, slow gh or path lookups, a pattern that holds the interpreter
 # in C code, where no signal handler runs). So the checks run in a child
 # process. At DEADLINE an alarm there stops them and the call is denied: the
 # guard could not decide. At DEADLINE + GRACE the hook kills the child,
-# whatever it is doing, and denies with exit 2; 2 s are left of the 10 for
-# the interpreter's start and the exit. A command longer than MAX_COMMAND
+# whatever it is doing, and denies with exit 2, after at most REAP_WAIT more.
+# GOO-1049: the hook's timeout (20 s, settings/factory-hooks.json) leaves
+# 11.5 s after that for what START cannot count, the interpreter's start
+# before the first line and the exit; on 2026-12-10, at load 49 to 89, the
+# time outside START + 8.5 s was 6.1 s or more (with the imports, then
+# outside START too). onFailure "block" there refuses a call whose hook times
+# out all the same. A command longer than MAX_COMMAND
 # with a risky shape (risky()) is denied without reading it. PR #58 review:
 # GOO-880's gate check (lib/gate_integrity.py) runs first in the same child,
 # under the same deadline (hook_checks()); its own share of it is at most
-# its DEADLINE.
+# its DEADLINE. GOO-1049: the checks' inner limits stay fixed (5 s per git
+# or gh call, LOOKUP_BUDGET of gh lookups, LOOKUP_SECONDS of path lookups),
+# not taken from time_left(): DEADLINE bounds them all the same (the alarm
+# ends a git or gh call in progress, and subprocess.run kills it), each
+# fails closed when it runs out on a stalled machine (the branch, remote or
+# PR is unknown; past LOOKUP_SECONDS only the string rules read the words
+# and a call that is not a plain read is denied), and a fixed cap leaves
+# the later checks their share of what is left.
 DEADLINE = 7.0
 GRACE = 1.0
 MAX_COMMAND = 256 * 1024

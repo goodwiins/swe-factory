@@ -248,7 +248,7 @@ def test_a_guard_without_its_lib_refuses_helper_calls(tmp_path):
 
 
 def test_the_check_is_cheap(tmp_path):
-    # It runs on every helper call: well under the hook's 10 s, here with
+    # It runs on every helper call: well under the gh-guard hook's 20 s, here with
     # the real 1 MB helper in place.
     root, home = make_plugin(tmp_path)
     data = (REPO / "payload/factory/bin/factory").read_bytes()
@@ -454,7 +454,7 @@ def test_the_check_stops_at_its_own_deadline(monkeypatch, capsys):
 @pytest.mark.parametrize("agent, record", [
     ("factory-approver", "decision.md"), ("factory-reviewer-code", "review-code.md"),
     ("factory-reviewer-security", "review-security.md"), ("factory-reviewer-ui", "review-ui.md"),
-    ("factory-reviewer-ux", "review-ux.md")])
+    ("factory-reviewer-ux", "review-ux.md"), ("factory-pr-reviewer", "pr-review.md")])
 def test_each_role_is_told_to_write_its_record_with_the_write_tool(agent, record):
     # Review of #55, item 11: a record written from Bash has no writer.
     text = " ".join((REPO / "payload/agents" / f"{agent}.md").read_text().split())

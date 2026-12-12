@@ -113,13 +113,12 @@ codex plugin add swe-factory@swe-factory
 Open Codex in the target repository, review the SWE Factory hooks in `/hooks`,
 then start a fresh session. The startup hook installs the shared helper, roles
 and policy under `~/.claude` using the existing checksum and conflict checks.
-Codex needs access to the job worktree and the mutable
-`~/.claude/factory/jobs` state, the configured Factory Linear credentials and
-Linear tools, and the same GitHub access as the Claude workflow. For a
-workspace-write session, `codex --add-dir "$HOME/.claude/factory/jobs"` adds
-only the shared job folders to the workspace. Never add the parent
-`~/.claude/factory`: it also contains the installed helper and modules, which
-must stay outside every model-writable workspace root.
+Codex needs access to the job worktree, shared job state, the configured
+Factory Linear credentials and Linear tools, and the same GitHub access as
+the Claude workflow. For a workspace-write session, use
+`codex --add-dir "$HOME/.claude/factory/jobs"` to add only the job folders.
+Keep the parent `~/.claude/factory` outside the writable workspace because
+it contains the installed helper and its modules.
 
 ```text
 $swe-factory:swe-factory doctor
@@ -209,7 +208,8 @@ A plugin cannot edit these; add them by hand:
 ~/.claude/factory/bin/factory doctor
 ```
 
-It checks the host, the Linear key file and its mode, a Linear ping, the
+It checks the host, the Linear key file and its mode, a Linear ping, whether
+the helper's own files are what `factory-sync` installed (`helper_files`), the
 verifier's tools, owner answers from chat and the parallel mode. It does not
 check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
 `/swe-factory:factory-setup` covers those.
@@ -234,13 +234,26 @@ claude plugin install swe-factory@swe-factory
 The factory's guards, allow rules and docs name fixed paths under `~/.claude`,
 so the plugin does not run code from its versioned cache folder. Its
 SessionStart hook (`scripts/factory-sync`) installs `payload/` at the live
-paths, as `payload.lock.json` lists them. A document that differs from what it
-last installed or from what any release shipped is reported as a conflict and
-left alone. Runtime files are not customizable: a changed or linked file under
-`bin/`, `lib/`, `tests/`, `ui/` or `repos/`, and the runtime schema, is backed
-up and restored before it can be trusted again. In your own terminal,
-`factory-sync --reinstall` backs up and replaces every file the plugin ships;
-it is also the rollback (see [CUTOVER.md](CUTOVER.md)).
+paths listed in `payload.lock.json`. The sync reports hand-edited policy,
+agent and skill documents as conflicts and leaves them in place. Under
+`~/.claude/factory/` it restores shipped files in `bin/`, `lib/`, `tests/`,
+`ui/` and `repos/`, plus `xreview-schema.json`. It backs up local edits under
+`~/.claude/factory/.plugin-sync-bak/` before replacing a regular file. If
+the runtime file is a link, the sync replaces the link and leaves its target
+alone. For a full reinstall or rollback, run `factory-sync --reinstall` in
+your own terminal (see [CUTOVER.md](CUTOVER.md)).
+
+Run the helper directly so its first line selects the Command Line Tools'
+Python with `/usr/bin/python3 -IS`. This excludes `PYTHONPATH` and
+site-packages, including their `sitecustomize` and `.pth` files. The installed
+helper checks `bin/factory` and `bin/helper/*.py` against the SHA-256 hashes in
+`~/.claude/factory/.plugin-sync.json`. On a mismatch, only `--read-only`
+commands, `doctor` and help can run. Other commands exit 1. The next
+successful session sync restores changed files and updates the record.
+The owner can also run `factory-sync --force <path>` in a terminal. If a sync
+holds the lock, the helper waits and exits 5 if the sync is still writing.
+See `policy.md` for the limits of GOO-911 stage 1.
+
 The plugin itself adds the hooks (`hooks/hooks.json`) and two skills:
 `/swe-factory:factory-ui` (start the web UI) and `/swe-factory:factory-setup`
 (check the install). A Mac that ran the hand install moves over with

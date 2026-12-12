@@ -10,7 +10,6 @@ the helper's source (an installed copy).
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import re
 import shutil
@@ -125,10 +124,6 @@ def test_the_builtin_nous_repo_is_the_helpers(tmp_path: Path) -> None:
     bin_.mkdir(parents=True)
     shutil.copy2(REPO_HELPER, bin_ / "factory")
     shutil.copytree(REPO_HELPER.parent / "helper", bin_ / "helper")
-    (bin_.parent / ".plugin-sync.json").write_text(json.dumps({"files": {
-        f".claude/factory/bin/helper/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in (bin_ / "helper").glob("*.py")
-    }}))
     assert not (bin_.parent / "repos").exists()
     out = subprocess.run(
         [sys.executable, "-I", str(bin_ / "factory"), "--read-only", "profile", "--repo", "nous"],

@@ -107,9 +107,22 @@ def project_local(d: dict) -> None:
                              "round": d.get("round"), "head": decision_head(lines),
                              "writer": record_writer(
                                  d, "decision.md", hashlib.sha256(raw).hexdigest())[0]}
-        mode, since = writers_mode()
-        if mode == "on" and not d.get("writers_pin") and str(d.get("created") or "")[:10] >= since:
-            d["writers_pin"] = since  # GOO-880: a later mode change does not release the job
+        # GOO-906: the home Mac decides once whether the writer check applies
+        # to the job, from its writers.mode and the job's date, and stores it
+        # (writers_pin `on`, or writers_off: a 0.2.71 helper reads any
+        # writers_pin as on and ignores writers_off). Every Mac follows it;
+        # only the owner changes it (F set). An unreadable mode decides nothing.
+        # A 0.2.71 Mac reads both forms as this one does only with no
+        # writers.mode or `shadow`: with `on <date>` its own save pins the
+        # job again (writers_pin=<date>) over an `off`. So a Mac with an
+        # explicit `on` mode upgrades before the owner releases a job.
+        if not d.get("writers_pin") and not d.get("writers_off"):
+            mode, since = writers_mode()
+            if mode != "unreadable":
+                if mode != "shadow" and str(d.get("created") or "")[:10] >= since:
+                    d["writers_pin"] = "on"
+                else:
+                    d["writers_off"] = True
     finally:
         os.close(fd)
 
@@ -226,10 +239,47 @@ def publish_docs(d: dict) -> None:
 # `a+@pytest.fixture` (a quoted diff line in a commit message or a PR body)
 # are decorators, and `+jane@corp.com` still reports jane@corp.com.
 EMAIL = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%+-]*[A-Za-z0-9_])?@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+EMAIL_LOCAL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+EMAIL_FIRST = re.compile(r"[A-Za-z0-9_]")
 # No-reply senders and the reserved example and test domains. The whole
 # address must match: `jane@test-corp.com` is a real one.
 EMAIL_OK = re.compile(r"(?i)no-?reply@[a-z0-9.-]+|[^@\s]+@(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)"
                       r"|test|invalid|localhost|users\.noreply\.github\.com)")
+
+
+def email_matches(text: str):
+    """EMAIL.finditer(text), in time linear in the text (GOO-910 (5)).
+    re's own search tries every start in a run of local-part characters,
+    each to the run's end: a 100,000-letter line took 45 s. A match ends
+    its local part at the first `@` after its start, so whether a start
+    matches depends only on that `@`: the first possible start before each
+    `@` is the only one to try."""
+    pos = 0
+    while True:
+        at = text.find("@", pos)
+        if at < 0:
+            return
+        lo = at
+        while lo > pos and text[lo - 1] in EMAIL_LOCAL:
+            lo -= 1
+        first = EMAIL_FIRST.search(text, lo, at)
+        m = EMAIL.match(text, first.start()) if first else None
+        if m:
+            yield m
+            pos = m.end()
+        else:
+            pos = at + 1
+
+
+def email_sub(repl, text: str) -> str:
+    """EMAIL.sub(repl, text) through email_matches."""
+    out, pos = [], 0
+    for m in email_matches(text):
+        out += [text[pos:m.start()], repl(m)]
+        pos = m.end()
+    return "".join(out) + text[pos:]
+
+
 # A macOS home (/Users/<name>, with or without a trailing slash), a Linux one
 # (/home/<name>/), or a dash-encoded project path (-Users-<name>-...).
 HOME_PATH = re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|-Users-[A-Za-z0-9._]+-")
@@ -260,7 +310,7 @@ def scan(text: str, where: str, *, me: str = "", models: bool = True,
         bad.append(f"the owner's account name in {where}")
     if sessions and SESSION_LINK.search(text):
         bad.append(f"session link in {where}: never publish session ids")
-    for m in EMAIL.findall(text):
+    for m in (x.group(0) for x in email_matches(text)):
         if (me and m.lower() == me) or not EMAIL_OK.fullmatch(m):
             bad.append(f"email address in {where}: {m}")
     if models:
@@ -336,7 +386,55 @@ def checked_pr_body(job: str, d: dict | None) -> tuple[str, list[str]]:
         return "", ["pr-body.md must be readable UTF-8"]
     return text, (scan(text, "pr-body.md", provenance_ok=True) + secrets(text, "pr-body.md")
                   + (verify_pr_line_problems(d, text) if d is not None else [])
+                  + (waived_section_problems(d, text, "pr-body.md", list(lens_waivers(d)))
+                     if d is not None else [])
                   + ci_skip_problems(text, "pr-body.md"))
+
+
+# GOO-827: the owner's waiver of one lens verdict, bound to a head. Stored
+# as waived.<lens> = {head, round, at, by: "owner"} by `F set <job>
+# waive:<lens>=<head>` or `F resolve`, from the owner's terminal only. It
+# lets approval_problems, F push and F evidence accept that lens's CHANGES
+# of that round on that head, and nothing else: a new head or a new round
+# needs the lens again. A rework (`F reopen` other than --to approve)
+# clears it. pr-body.md and decision.md must say so, in a `## Waived`
+# section that names the lens and the head (and quotes the finding).
+WAIVED_SECTION = "Waived"
+
+
+def lens_waivers(d: dict, rnd=None) -> dict:
+    """{lens: waiver} of the owner's lens waivers for round `rnd` (the job's
+    round by default)."""
+    rnd = str(d.get("round") if rnd is None else rnd)
+    out = {}
+    for lens, w in (d.get("waived") or {}).items():
+        if (isinstance(w, dict) and w.get("by") == "owner" and str(w.get("round")) == rnd
+                and isinstance(w.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}", w["head"])):
+            out[lens] = w
+    return out
+
+
+def lens_waived(d: dict, lens: str, head_sha: str | None, rnd=None) -> bool:
+    """Has the owner waived `lens`'s verdict of round `rnd` on exactly this head?"""
+    w = lens_waivers(d, rnd).get(lens)
+    return bool(w and head_sha and w["head"] == head_sha)
+
+
+def waived_section_problems(d: dict, text: str, where: str, lenses: list) -> list[str]:
+    """Each waived lens must be named, with the first 7 of its head, in a
+    `## Waived` section of `text` (pr-body.md, decision.md)."""
+    body = section(text or "", WAIVED_SECTION) or ""
+    probs = []
+    for lens in lenses:
+        w = lens_waivers(d).get(lens)
+        if not w:
+            continue
+        h7 = w["head"][:7]
+        if not (re.search(rf"(?<![\w-]){re.escape(lens)}(?![\w-])", body) and h7 in body):
+            probs.append(f"{where} lacks a `## {WAIVED_SECTION}` section naming the {lens} review "
+                         f"and head {h7} (the owner waived it): add the lens, the head and the "
+                         "finding it waives")
+    return probs
 
 
 def run_gitleaks(*args: str, text: str | None = None, wt: Path | None = None,
@@ -558,6 +656,22 @@ def merges_the_base(wt: Path, merging: str, base: str) -> bool:
             and _git_run(["merge-base", "--is-ancestor", merging, "HEAD"], wt).returncode == 1)
 
 
+def merge_own_paths(wt: Path, merging: str, seen: list[str], mine: set[str]) -> list[str]:
+    """The paths a staged merge of the base changes beyond taking the base's
+    own changes as they are: of the worktree's changed paths (`seen`), every
+    one but those that equal the merged commit (not in `mine`) and that the
+    branch never changed since the merge base; and every path that differs
+    from the merged commit (`mine`) though the branch never changed it: the
+    merge dropped a base change there (kept HEAD's file, or restored one the
+    base deleted), which `seen` does not show. The repair rounds' scope
+    checks read these: the base's changes are not the repair's."""
+    mb = git("merge-base", "HEAD", merging, cwd=wt, check=False)
+    if not mb:  # git cannot tell: every changed path counts
+        return sorted(set(seen) | mine)
+    branch = set(git("diff", "--name-only", "--no-renames", "-z", mb, "HEAD", cwd=wt).split("\0"))
+    return sorted({p for p in seen if p in mine or p in branch} | (mine - branch))
+
+
 def check_commit_tests(job: str, wt: Path) -> str:
     """Run related tests with the worktree matching the index."""
     def snapshot() -> tuple[str, str, str]:
@@ -684,9 +798,15 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         if code[0] in "RC":  # rename/copy: next entry is the source, staged already
             seen.append(entries[i + 1]); i += 1
         i += 1
-    scope_problem = repair_scope_problem(d, seen)
-    if scope_problem:
-        refuse("COMMIT", [scope_problem])
+
+    def scope_problem(changed: list[str]) -> str | None:
+        return repair_scope_problem(d, changed) or auto_repair_scope_problem(d, changed)
+
+    # A merge of the base is checked below, once staged: its status also
+    # lists the base's own changes.
+    why = None if merging else scope_problem(seen)
+    if why:
+        refuse("COMMIT", [why])
     if not seen:
         # Gap N1: after `reopen --to spec` the branch keeps the first spec's
         # commits. Round 1 with nothing new but commits ahead of the base is
@@ -723,6 +843,9 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         mine = set(git("diff", "--cached", "--name-only", "--no-renames", "-z", merging,
                        cwd=wt).split("\0")) - {""}
         bad = [f"refusing secret-looking file: {p}" for p in sorted(mine) if SECRET_FILE.search(p)]
+        why = None if bad else scope_problem(merge_own_paths(wt, merging, seen, mine))
+        if why:
+            bad = [why]
         if bad:
             unstage()
             refuse("COMMIT", bad)
@@ -782,45 +905,71 @@ def is_ancestor(a: str, b: str, wt: Path) -> bool:
 # agent type that wrote decision.md or a review (lib/gate_integrity.py); the
 # helper notes its own (the cross-model review). A record counts as its
 # writer's while the note's signature holds, the file is unchanged since, and
-# the note's session drove the job. writers.mode is this Mac's: absent or
-# `shadow` reports a record without its writer (stderr and
-# logs/gate-writers.log) and lets it pass; `on <YYYY-MM-DD>` refuses it in
-# F push and F evidence for jobs created on or after that date, and pins the
-# job (writers_pin, set on its home Mac), so a later mode change does not
-# release it. Anything else in the file refuses it for every job, without
-# pinning any: fixing the file releases them. The verify review is the
-# helper's already (review_sha). A Codex session writes no notes (its roles
-# have no agent type, and apply_patch has no recorder).
+# the note's session drove the job. writers.mode is the owner's, one per
+# Mac (gh-guard refuses a session's write of it): `on <YYYY-MM-DD>` refuses
+# it in F push and F evidence for jobs created on or after that date. Absent
+# (GOO-906) is the same as `on WRITERS_DEFAULT_SINCE`: deleting the file does
+# not turn the check off, and jobs in flight before that date keep the
+# shadow behavior. `shadow` reports a record without its writer (stderr and
+# logs/gate-writers.log) and lets it pass. GOO-906: the job's home Mac
+# decides once, from its own mode, and stores the decision on the job
+# (writers_pin `on`, or writers_off; an older helper stored a date in
+# writers_pin, which is `on`, and reads any writers_pin as on).
+# Every Mac follows the stored decision and ignores its own mode for that
+# job; only the owner changes it, from their own terminal (`F set <id>
+# writers_pin=off|on`). Anything else in the file checks every job that has
+# no stored decision, and stores none: fixing the file releases them. The
+# verify review is the helper's already (review_sha). A Codex session writes
+# no notes (its roles have no agent type, and apply_patch has no recorder),
+# so F init and F claim refuse it where the check applies. A PR review PASS
+# (F pr-review) counts only from the factory-pr-reviewer, from any session:
+# the review loop that runs it never drove the job, and may run on the
+# other Mac.
 APPROVER = "factory-approver"
+PR_REVIEWER = "factory-pr-reviewer"
+# GOO-906: the date the check went on where writers.mode is absent.
+WRITERS_DEFAULT_SINCE = "2026-12-10"
 LENS_WRITERS = {"code": "factory-reviewer-code", "security": "factory-reviewer-security",
                 "ui": "factory-reviewer-ui", "ux": "factory-reviewer-ux", "xmodel": "helper"}
 _GATE_LIB: list = []
+GATE_LIB_DST = ".claude/factory/lib/gate_integrity.py"
 
 
 def gate_lib():
     """lib/gate_integrity.py beside this helper, loaded once; None when it
-    cannot be loaded (every record then has no writer)."""
+    cannot be loaded (every record then has no writer). GOO-911: installed,
+    its bytes must be what factory-sync recorded (checked_bytes), and they
+    run as the parts do, compiled from those bytes into a fresh module, so
+    no lib/__pycache__ file is read in their place."""
     if not _GATE_LIB:
-        try:
-            import importlib.util
-            spec = importlib.util.spec_from_file_location(
-                "gate_integrity", Path(__file__).resolve().parent.parent / "lib" / "gate_integrity.py")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        except Exception:
-            mod = None
+        path = BIN.parent / "lib" / "gate_integrity.py"
+        data, why = checked_bytes(GATE_LIB_DST, path)
+        mod = None
+        if data is None:
+            print(f"factory: {self_check_line([(GATE_LIB_DST, why)])}; it is not loaded, so no gate "
+                  "record has a writer", file=sys.stderr)
+        else:
+            try:
+                import types
+                mod = types.ModuleType("gate_integrity")
+                mod.__file__ = str(path)
+                exec(compile(data, str(path), "exec", dont_inherit=True), vars(mod))
+            except Exception:
+                mod = None
         _GATE_LIB.append(mod)
     return _GATE_LIB[0]
 
 
 def writers_mode() -> tuple[str, str]:
-    """("shadow", ""), ("on", since), or ("unreadable", "0000-00-00") for a
-    file that holds anything else: enforced for every job (fail closed) but
-    never pinned, so fixing the file releases them."""
+    """("shadow", ""), ("on", since), ("default", WRITERS_DEFAULT_SINCE) for
+    no file (GOO-906: on, from the date this release made it the default),
+    or ("unreadable", "0000-00-00") for a file that holds anything else:
+    enforced for every job (fail closed) but never pinned, so fixing the file
+    releases them."""
     try:
         words = (JOBS.parent / "writers.mode").read_text().split()
     except FileNotFoundError:
-        return "shadow", ""
+        return "default", WRITERS_DEFAULT_SINCE
     except (OSError, ValueError):
         words = ["?"]
     if words == ["shadow"]:
@@ -831,21 +980,54 @@ def writers_mode() -> tuple[str, str]:
 
 
 def writers_enforced(d: dict) -> bool:
+    """The home Mac's stored decision (GOO-906), else this Mac's mode."""
+    if d.get("writers_pin"):
+        return True
+    if d.get("writers_off"):
+        return False
     mode, since = writers_mode()
-    return bool(d.get("writers_pin")) or (mode != "shadow" and str(d.get("created") or "")[:10] >= since)
+    return mode != "shadow" and str(d.get("created") or "")[:10] >= since
 
 
-def record_writer(d: dict, rel: str, sha: str | None = None) -> tuple[str | None, str]:
+def codex_writers_problem(d: dict | None = None) -> str | None:
+    """GOO-906: why a Codex session may not start (d None: F init) or claim
+    this job: it writes no writer notes, so F push would refuse the job after
+    a full build. None for any other caller, or where the check is off."""
+    if not (session_id() or "").startswith("codex-"):
+        return None
+    if d is None:
+        mode, since = writers_mode()
+        if mode == "shadow" or dt.datetime.now().isoformat()[:10] < since:
+            return None
+    elif not writers_enforced(d):
+        return None
+    out = "a Codex session writes no writer notes, so `F push` would refuse this job (GOO-906). "
+    if d is not None and d.get("writers_pin"):
+        # Stored: only the owner's F set changes it; a mode file does not.
+        return out + ("Only the owner, from their own terminal, turns the check off for this "
+                      f"job: `F set {d['id']} writers_pin=off` (its home Mac is {d.get('home')})")
+    out += ("Only the owner, from their own terminal, writes `shadow` to "
+            f"~/.claude/factory/writers.mode on {host()} before starting Codex factory jobs")
+    if d is not None:
+        out += f", or turns the check off for this job: `F set {d['id']} writers_pin=off`"
+    return out
+
+
+def record_writer(d: dict, rel: str, sha: str | None = None, *,
+                  any_session: bool = False) -> tuple[str | None, str]:
     """(the writer of the job's record `rel`, "") or (None, why it has none).
     `sha`: the sha256 of the bytes the caller judged (else the file now).
-    Never raises: a note that cannot be read is no writer."""
+    `any_session`: the writer's session need not have driven the job (the PR
+    review, which the review loop runs from any Mac). Never raises: a note
+    that cannot be read is no writer."""
     try:
-        return _record_writer(d, rel, sha)
+        return _record_writer(d, rel, sha, any_session)
     except Exception as e:
         return None, f"its writer note cannot be read ({type(e).__name__})"
 
 
-def _record_writer(d: dict, rel: str, sha: str | None) -> tuple[str | None, str]:
+def _record_writer(d: dict, rel: str, sha: str | None,
+                   any_session: bool = False) -> tuple[str | None, str]:
     lib = gate_lib()
     if lib is None:
         return None, "lib/gate_integrity.py cannot be loaded"
@@ -854,7 +1036,7 @@ def _record_writer(d: dict, rel: str, sha: str | None) -> tuple[str | None, str]
         return None, why
     writer = note.get("writer")
     sessions = {r.get("session") for r in d.get("sessions") or [] if isinstance(r, dict)}
-    if writer != "helper" and note.get("session") not in sessions:
+    if writer != "helper" and not any_session and note.get("session") not in sessions:
         return None, (f"its writer ({writer}) worked in session {str(note.get('session'))[:12]}, "
                       "which never drove this job")
     return writer, ""
@@ -867,19 +1049,27 @@ def bind_record(job: str, rel: str) -> None:
         print(f"factory: could not note the helper as the writer of {rel}", file=sys.stderr)
 
 
-def writers_gate(d: dict, probs: list[str]) -> list[str]:
+def writers_gate(d: dict, probs: list[str],
+                 redo: str = "run the reviews and the approval again through their agents "
+                             "in Claude Code") -> list[str]:
     """The writer problems that refuse (the job needs its records from their
-    writers), else [] after reporting each one (shadow)."""
+    writers), then what to do about them (GOO-906: `redo`, or the owner's
+    `shadow`), else [] after reporting each one (shadow)."""
     if not probs:
         return []
     if writers_enforced(d):
         why = "this job's gate records count only from their own writers"
         if writers_mode()[0] == "unreadable" and not d.get("writers_pin"):
-            why += "; writers.mode cannot be read, so every job is checked until it is fixed"
+            why += ("; writers.mode cannot be read, so every job is checked until the owner "
+                    "fixes it")
         if any(str(r.get("session") or "").startswith("codex-")
-               for r in d.get("sessions") or [] if isinstance(r, dict)):
+               for r in d.get("sessions") or [] if isinstance(r, dict)) \
+                or (session_id() or "").startswith("codex-"):
             why += "; a Codex session writes no notes"
-        return [f"{p} (GOO-880: {why})" for p in probs]
+        way = (f"to go on, {redo}, each writing its own file with the Write tool; or only the "
+               "owner, from their own terminal, turns the check off for this job on every Mac: "
+               f"`F set {d.get('id')} writers_pin=off` (its home Mac is {d.get('home')})")
+        return [f"{p} (GOO-880: {why})" for p in probs] + [way]
     log = JOBS.parent / "logs" / "gate-writers.log"
     try:
         if not READ_ONLY:
@@ -892,6 +1082,20 @@ def writers_gate(d: dict, probs: list[str]) -> list[str]:
     for p in probs:
         print(f"factory: GOO-880 shadow, not enforced: {p}", file=sys.stderr)
     return []
+
+
+def pr_review_writer_problem(d: dict, sha: str) -> str | None:
+    """GOO-906: why a PR review PASS (the bytes with sha256 `sha`) does not
+    count: it is not the factory-pr-reviewer's file, unchanged since its
+    write. The same rollout as the other records (writers_gate)."""
+    got, why = record_writer(d, "pr-review.md", sha, any_session=True)
+    if got == PR_REVIEWER:
+        return None
+    probs = writers_gate(d, [f"pr-review.md is not the {PR_REVIEWER}'s: "
+                             f"{why or 'written by ' + str(got)}"],
+                         redo=f"review the head again through the {PR_REVIEWER} agent "
+                              "(the review loop in Claude Code)")
+    return "; ".join(probs) if probs else None
 
 
 def writer_problems(d: dict, first: str, kind: str, lenses: list, rnd: str,
@@ -924,7 +1128,7 @@ def writers_evidence_problem(job: dict, lenses: list, recorded: dict) -> str | N
             probs.append(f"the {lens} review is not the {LENS_WRITERS[lens]}'s "
                          f"(its writer: {writer or 'none noted'})")
     probs = writers_gate(job, probs)
-    return probs[0] if probs else None
+    return f"{probs[0]}; {probs[-1]}" if probs else None
 
 
 def record_bytes(path: Path) -> bytes | None:
@@ -982,6 +1186,7 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
     none_problem = verify_none_problem(d, files)
     if none_problem:
         probs.append(none_problem)
+    waived_used = []
     for lens in lenses:
         raw = record_bytes(folder / f"round-{rnd}" / f"review-{lens}.md")
         v, h, b = _review_header_lines(raw.decode().splitlines() if raw is not None else [])
@@ -1001,8 +1206,13 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
         if (lens == "xmodel" and v == "VERDICT: CHANGES" and h == current
                 and dissent_ok(d, rnd, current, first, kind.removeprefix("KIND: ").strip())):
             continue  # the recorded dissent at the cap (F cap), carried by the decision
+        if v == "VERDICT: CHANGES" and h == current and lens_waived(d, lens, current, rnd):
+            waived_used.append(lens)   # GOO-827: the owner's waiver for this head
+            continue
         if v != "VERDICT: PASS" or h != current:
             probs.append(f"{lens} review is not PASS on head {current[:9]}")
+    if waived_used:
+        probs += waived_section_problems(d, verdict, "decision.md", waived_used)
     return probs + writer_problems(d, first, kind, lenses, rnd, shas)
 
 

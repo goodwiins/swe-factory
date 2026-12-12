@@ -633,7 +633,9 @@ def read_repro_json(folder: Path) -> tuple[dict | None, str | None]:
         if runner in VERIFY_PLACES and not VERIFY_PLACES[runner].match(t):
             return None, f"target {t!r} is not a {runner} reproduction file (section 4.3)"
     return {"runner": runner, "targets": list(dict.fromkeys(targets)),
-            "observes": str(data.get("observes") or "")[:300]}, None
+            # GOO-910 (4): kept whole; observes_line cleans and cuts it where
+            # the review shows it, so no cut splits a secret.
+            "observes": str(data.get("observes") or "")}, None
 
 
 # --- the pytest classifier (section 4.5)

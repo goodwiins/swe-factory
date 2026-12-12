@@ -755,6 +755,8 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
         assert (blk["waiting"], blk["migration_holders"], blk["warnings"]) == ([], [], [])
         # GOO-866: and `plugin`, just before it.
         assert list(out)[-1] == "plugin" and set(out.pop("plugin")) >= {"claude", "codex"}
+        # GOO-911: and the self-check's `helper_files`, before `verify`.
+        assert out.pop("helper_files").startswith(("ok: ", "not checked: "))
         b["out"] = json.dumps(out, indent=2) + "\n"
     # Goal 3 row i (Step 3 fix round, item 8): the owner's overlap_ok. The
     # old helper stores any value as written (`123` as a number, an empty
@@ -775,8 +777,11 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     push_call_delta = goo_868_delta = 0
     new = [without_next(b) for b in new]
     # GOO-880: the projected decision also notes its writer (none here).
+    # GOO-906: and the home Mac stores its writer-check decision (`off`
+    # here: the frozen date is before WRITERS_DEFAULT_SINCE).
     for b in new:
-        b["docs"] = b["docs"].replace(', "writer": null', "")
+        b["docs"] = b["docs"].replace(', "writer": null', "").replace(', "writers_off": true', "")
+        b["out"] = b["out"].replace('\n  "writers_off": true,', "")
     for a, b in zip(old, new):
         if a["argv"].startswith("init ") and a["code"] == 0:
             # Init now passes its recorded base SHA to worktree add. Compare

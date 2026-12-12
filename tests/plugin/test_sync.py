@@ -460,6 +460,17 @@ def test_force_on_a_file_that_is_no_conflict_replaces_nothing(env) -> None:
     assert not (home / ".claude/factory/.plugin-sync-bak").exists()
 
 
+def test_force_reports_a_restored_helper_part(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    dst = ".claude/factory/bin/helper/store.py"
+    (home / dst).write_text("# edited locally\n")
+    res = run(home, plugin, "--force", dst, tty=True)
+    assert res.returncode == 0 and f"replaced 1: {dst}" in res.stdout, res
+    assert "old copies:" in res.stdout and "nothing to force" not in res.stdout
+    assert (home / dst).read_bytes() == plugin.files[dst][1]
+
+
 # -------------------------------------------------------------- guards --
 
 

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 
@@ -54,6 +55,7 @@ VERIFY_PW_DROP = 1   # Playwright: the first repeat warms the dev server and is 
 VERIFY_NEXT_REGISTRY = ("registry.npmjs.org", "server/lib/start-server.js")   # Next's version check (4.5)
 VERIFY_TS_MISSING = ("TS2305", "TS2307", "TS2459", "TS2460", "TS2614", "TS2724")   # 4.5 type check
 VERIFY_SHOT_STATE = re.compile(r"^[a-z0-9][a-z0-9-]{0,60}$")   # the template's shot() names
+VERIFY_SHOT_NAME_MAX = 61   # characters of a name VERIFY_SHOT_STATE accepts
 VERIFY_VITEST_ENV = {   # fix round 1 of step 4: as the Playwright webServer (closed port 9)
     "NEXT_PUBLIC_SUPABASE_URL": "http://127.0.0.1:9",
     "NEXT_PUBLIC_API_BASE_URL": "http://127.0.0.1:9/api/v1",
@@ -114,6 +116,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 _LIVE_GROUPS: list = []   # this process's running groups, for the signal handler
 _LIVE_MARKS: list = []    # review r2: this process's running sandboxes (their nonces), for the same
+_UNREAPED: list = []      # GOO-910 review (2): runs whose reap could not show their sandbox empty
 
 
 # --- records, tokens, locks
@@ -884,10 +887,12 @@ def verify_kill_groups(job: str, key: str, spare: str | None = "prep") -> list[s
 def verify_env_paths(rec: dict) -> list[str]:
     """The worktrees and folders of an env whose processes are its own: the
     agent's base and head worktrees, the confirm worktrees and env folder,
-    and (fix round 2 of step 4) the agent's folder, which holds the runs'
-    HOME and TMPDIR."""
+    the agent's folder (fix round 2 of step 4), and its private run folder,
+    which holds the agent's runs' HOME and TMPDIR (GOO-910)."""
+    folder = rec.get("folder")
     return [str(p) for p in list((rec.get("worktrees") or {}).values())
-            + list((rec.get("confirm_env") or {}).values()) + [rec.get("folder")] if p]
+            + list((rec.get("confirm_env") or {}).values())
+            + [folder, folder and verify_private_dir(Path(folder))] if p]
 
 
 def _on_signal(signum, frame) -> None:
@@ -946,6 +951,10 @@ def run_recorded(job: str, key: str, args: list[str], timeout: float, cwd: Path,
             reaped, ok = verify_reap_sandbox(nonce)
             if partial is not None and (reaped or not ok):
                 partial["reaped"] = reaped if ok else None
+            if not ok or any(a.startswith(VERIFY_REAP_LIMIT) for a in reaped):
+                # GOO-910 review (2): a process of the run may still write;
+                # verify-run then removes nothing of what the run left.
+                _UNREAPED.append(nonce)
             if ok:
                 verify_mark_drop(nonce)
             if nonce in _LIVE_MARKS:
@@ -1595,9 +1604,49 @@ def scrub_shapes(text: str) -> str:
     through procargs). Only on what the agent reads (logs, evidence
     copies), never on a report the helper parses: a test id such as
     `test_api_key.py::test_rotation_works` would read as an assignment."""
-    text = VERIFY_SECRET_SHAPES.sub("<secret>", text)
+    text = shapes_sub(text)
     text = VERIFY_SECRET_ASSIGN.sub(lambda m: m.group(1) + "<secret>", text)
     return VERIFY_SECRET_URL.sub(lambda m: m.group(1) + "<secret>" + m.group(3), text)
+
+
+def jwt_first(text: str, pos: int, limit: int) -> tuple:
+    """(the first VERIFY_SECRET_JWT match that starts at pos to limit, or
+    None; a position before which no start matches). GOO-910 (5): when a
+    start fails, every later start in the same run of [A-Za-z0-9_-] fails
+    too (its first part ends where this one's does, shorter), so the
+    search goes on after that run. re's own search tried every start of a
+    run such as `eyJa-eyJa-...`, each to the run's end: time that grew with
+    the square of the run."""
+    while True:
+        s = VERIFY_SECRET_JWT_START.search(text, pos, limit + 3)
+        if s is None:
+            return None, pos
+        m = VERIFY_SECRET_JWT.match(text, s.start())
+        if m:
+            return m, pos
+        pos = VERIFY_SECRET_JWT_RUN.match(text, s.end()).end()
+
+
+def shapes_sub(text: str) -> str:
+    """What one re.sub with VERIFY_SECRET_JWT as the third alternative of
+    VERIFY_SECRET_SHAPES gave (GOO-910 (5)): each match, leftmost first,
+    becomes `<secret>`. At one start the JWT shape comes before every
+    shape after it; the two before it start with `s`, never `e`. The JWT
+    shape is tried only up to the next other match, and never twice in
+    the same failed run, so the time is linear in the text."""
+    out, pos, dead = [], 0, 0
+    other = VERIFY_SECRET_SHAPES.search(text)
+    while True:
+        if other is not None and other.start() < pos:
+            other = VERIFY_SECRET_SHAPES.search(text, pos)
+        limit = other.start() if other is not None else len(text)
+        jwt, dead = jwt_first(text, max(pos, dead), limit)
+        m = jwt or other
+        if m is None:
+            break
+        out += [text[pos:m.start()], "<secret>"]
+        pos = m.end()
+    return "".join(out) + text[pos:]
 
 
 def scrub_agent_value(value, values: list | None = None):
@@ -2099,9 +2148,63 @@ def host_node_env(base: dict) -> dict:
     return env
 
 
+# GOO-909: the only variables of the owner's environment the frozen install
+# sees, with every LC_* variable: what corepack and pnpm need to run and to
+# reach the registry (proxy and CA settings). A tree's .npmrc can name any
+# variable as ${VAR}, and pnpm sends the value where the tree says (an
+# _authToken for a registry host of the tree's choice), so no other variable
+# of the owner's (a token, an API key) is ever there to expand.
+INSTALL_ENV_KEEP = ("PATH", "HOME", "TMPDIR", "LANG", "TERM",
+                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
+
+
+def install_env(base: dict) -> dict:
+    """The environment of the frozen install (GOO-909): the allowlist above
+    from `base`, corepack's settings, then host_node_env. COREPACK_ENV_FILE=0:
+    corepack never reads a `.corepack.env` file (in the tree or a folder
+    above it), whose COREPACK_* lines would otherwise choose the pnpm it
+    runs (COREPACK_HOME, COREPACK_NPM_REGISTRY, COREPACK_INTEGRITY_KEYS).
+    COREPACK_HOME is the cache the sandboxed runners read."""
+    env = {k: v for k, v in base.items() if k in INSTALL_ENV_KEEP or k.startswith("LC_")}
+    env.update(COREPACK_ENV_FILE="0", COREPACK_HOME=_real(VERIFY_COREPACK_HOME))
+    return host_node_env(env)
+
+
+def pnpm_failure(res: subprocess.CompletedProcess | None) -> str:
+    """Why a frozen install failed: pnpm's ERR_PNPM_ line when it printed
+    one (the lines after it give advice that does not fit here), else the
+    last line. A lockfile that records a pnpmfile checksum fails the install
+    because the verifier does not load the tree's pnpmfile (GOO-909)."""
+    out = ((res.stdout or "") + "\n" + (res.stderr or "")) if res else ""
+    err = next((ln.strip() for ln in out.splitlines() if "ERR_PNPM_" in ln), None)
+    if err and "ERR_PNPM_LOCKFILE_CONFIG_MISMATCH" in err and "pnpmfileChecksum" in err:
+        return ("frozen install failed: ERR_PNPM_LOCKFILE_CONFIG_MISMATCH: the tree has a pnpmfile,"
+                " which the verifier does not load")
+    if not err:
+        tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
+        err = tail[0]
+    return f"frozen install failed: {scrub_agent_value(err)[:200]}"   # GOO-908: scrubbed, then cut
+
+
 def node_install(job: str, key: str, tree: Path, deadline: float | None = None) -> str | None:
     """A frozen install in the worktree: always an install, never a link
-    (M1, M2, M3). Runs outside the sandbox with the real HOME."""
+    (M1, M2, M3). Runs outside the sandbox with the real HOME.
+
+    GOO-909: so no code of the tree runs there. `--ignore-scripts` turns
+    off every lifecycle script: the tree's own preinstall, install,
+    postinstall and prepare, its workspace packages' and its dependencies'
+    builds, whatever the tree's .npmrc or pnpm-workspace.yaml allow.
+    `--ignore-pnpmfile` keeps pnpm from loading the tree's .pnpmfile.cjs (or
+    a pnpmfile its settings or config dependencies name). A command-line
+    flag wins over the tree's settings. A tree whose lockfile records a
+    pnpmfile checksum then fails the install, which is the safe end. The
+    pnpm that runs is VERIFY_PNPM from the corepack cache: install_env turns
+    off corepack's `.corepack.env` file, which could name another one, and
+    keeps the owner's secrets out of the ${VAR} a tree's .npmrc expands. NOUS
+    needs none of this: no package of its workspace has a lifecycle script,
+    and pnpm 10.18.2 builds no dependency of its lockfile anyway (it does not
+    know the `allowBuilds` setting of NOUS's pnpm-workspace.yaml)."""
     if str(tree) in ((rec_read(job, key) or {}).get("sandboxed") or []):
         # Fix round 2 of step 4: never outside the sandbox in a tree that
         # ran sandboxed code (see ensure_install).
@@ -2110,13 +2213,12 @@ def node_install(job: str, key: str, tree: Path, deadline: float | None = None) 
     if t < 5:
         return "frozen install: no time left before the confirm wall"
     res, _, to = run_recorded(job, key, ["corepack", VERIFY_PNPM, "install", "--frozen-lockfile",
-                                         "--prefer-offline"],
-                              t, tree, host_node_env(dict(os.environ)))
+                                         "--prefer-offline", "--ignore-scripts", "--ignore-pnpmfile"],
+                              t, tree, install_env(dict(os.environ)))
     if to:
         return f"frozen install timed out after {round(t)}s"
     if res is None or res.returncode != 0:
-        tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
-        return f"frozen install failed: {scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
+        return pnpm_failure(res)
     return None
 
 
@@ -2152,7 +2254,7 @@ def prepare(job: str, key: str, rec: dict, runner: str, base_tree: Path | None,
             why = node_install(job, key, base_tree, deadline)
             if why:
                 return out, why
-            rec_update(job, key, lambda r: r.setdefault("installs", []).append(str(base_tree)))
+            record_install(job, key, base_tree)
     return out, None
 
 
@@ -2260,11 +2362,14 @@ def verify_worktree_remove(path: str | Path | None) -> bool:
     try:
         if p.exists():
             git("worktree", "remove", "--force", str(p), cwd=CTX.REPO, check=False)
-        if p.exists():
-            shutil.rmtree(p, ignore_errors=True)
+        if os.path.lexists(str(p)):
+            # GOO-910 review r2 (2): through fds, at any depth (remove_tree).
+            remove_tree(p)
         git("worktree", "prune", cwd=CTX.REPO, check=False)
     except GitLockBusy:
         return False
+    except Exception:
+        pass   # GOO-910 review r2 (2): what is left stays for gc; the command goes on
     return True
 
 
@@ -2293,6 +2398,353 @@ def remove_overlay(files: list[str], tree: Path) -> None:
     never through a link a sandboxed run planted (fix round 2 of step 4)."""
     for f in files:
         safe_unlink(tree, f, prune=True)
+
+
+VERIFY_RM_OPEN = 24   # GOO-910 review r2 (2): folders _rm_at holds open at once
+
+
+def _open_dir(dfd: int, name: str, st) -> int | None:
+    """`name` in the folder open as `dfd`, opened with O_NOFOLLOW as the
+    same folder `st` (its lstat) saw, and made writable for its owner so its
+    entries can go. A folder a run made unreadable is opened up first (its
+    own mode, never a link's target). None when that fails."""
+    try:
+        try:
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+        except PermissionError:
+            os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+    except (OSError, NotImplementedError):
+        return None
+    try:
+        if os.path.samestat(st, os.fstat(fd)):
+            try:
+                os.fchmod(fd, 0o700)
+            except OSError:
+                pass
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _empty_dir(top: int) -> bool:
+    """Empty the folder open as `top`. GOO-910 review r2 (2): no recursion,
+    and at most VERIFY_RM_OPEN folders open at once: a folder met deeper is
+    first moved up into `top` under a new name (a rename between two fds of
+    the same tree) and emptied from there, so no depth is too deep. Each
+    folder is listed once, and once more when that list is done (for what
+    was moved into it). True when `top` is empty."""
+    stack: list = [[top, "", None]]   # [fd, its name in the folder below it, names left]
+    moved = 0
+    try:
+        while stack:
+            frame = stack[-1]
+            fd = frame[0]
+            if not frame[2]:
+                frame[2] = os.listdir(fd)
+                if not frame[2]:
+                    stack.pop()
+                    if stack:
+                        os.close(fd)
+                        os.rmdir(frame[1], dir_fd=stack[-1][0])
+                    continue
+            child = frame[2].pop()
+            try:
+                cst = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(cst.st_mode):
+                    os.unlink(child, dir_fd=fd)
+                    continue
+            except FileNotFoundError:
+                continue
+            if len(stack) >= VERIFY_RM_OPEN:
+                while True:
+                    new = f".verify-rm-{moved}"
+                    moved += 1
+                    try:
+                        os.stat(new, dir_fd=top, follow_symlinks=False)
+                    except FileNotFoundError:
+                        break
+                try:
+                    os.rename(child, new, src_dir_fd=fd, dst_dir_fd=top)
+                except PermissionError:
+                    # a folder moved to another parent may need its own write bit
+                    os.chmod(child, 0o700, dir_fd=fd, follow_symlinks=False)
+                    os.rename(child, new, src_dir_fd=fd, dst_dir_fd=top)
+                continue
+            cfd = _open_dir(fd, child, cst)
+            if cfd is None:
+                return False
+            stack.append([cfd, child, None])
+    except (OSError, NotImplementedError):
+        return False
+    finally:
+        for frame in stack[1:]:
+            os.close(frame[0])
+    return True
+
+
+def _rm_at(dfd: int, name: str) -> bool:
+    """Remove `name` in the folder open as `dfd`: a file or link is
+    unlinked; a folder is opened with O_NOFOLLOW (the same folder the
+    lstat saw), emptied through fds (_empty_dir) and removed. Every step
+    goes through an fd, never a path string, so a folder swapped for a link
+    meanwhile cannot send the delete outside (GOO-910 review). True when
+    nothing is left."""
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(name, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
+    fd = _open_dir(dfd, name, st)
+    if fd is None:
+        return False
+    try:
+        ok = _empty_dir(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=dfd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return ok
+
+
+def remove_tree(path) -> bool:
+    """Remove the folder, file or link `path` through fds from its parent
+    (_rm_at): no link at or under it is followed, no depth is too deep, and
+    nothing raises (GOO-910 review r2 (2): shutil.rmtree's recursion ends a
+    command on a tree a run made deep). True when nothing is left."""
+    p = Path(path)
+    try:
+        fd = os.open(str(p.parent), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return not os.path.lexists(str(p))
+    try:
+        return _rm_at(fd, p.name)
+    except Exception:
+        return False
+    finally:
+        os.close(fd)
+
+
+def clear_run_folder(envdir: Path, token: str) -> bool:
+    """GOO-910 (1): what a run may have written in its run folder (the
+    HOME, TMPDIR and upload folders of VERIFY_ENV_WRITABLE, and an out
+    folder an interrupted invocation left), removed after each verify-run
+    call, so nothing the code under test wrote waits there for the agent.
+    The sandbox profiles and the pycache and tsc folders stay.
+
+    GOO-910 review (1): only the env's own private run folder,
+    VERIFY_PRIV/envs/<token>, opened from VERIFY_PRIV with O_NOFOLLOW, and
+    everything removed through fds (_rm_at): a run folder replaced by a
+    link, or any other folder, is refused, and nothing is followed. Returns
+    False when it refused or something was left."""
+    if not VERIFY_TOKEN_NAME.fullmatch(str(token)) or Path(envdir) != VERIFY_PRIV / "envs" / str(token):
+        return False
+    try:
+        fd = _dir_chain(VERIFY_PRIV, ["envs", str(token)])
+    except OSError:
+        return False
+    ok = True
+    try:
+        for name in os.listdir(fd):
+            if name in VERIFY_ENV_WRITABLE or name.startswith("out-"):
+                ok = _rm_at(fd, name) and ok
+    except OSError:
+        ok = False
+    finally:
+        os.close(fd)
+    return ok
+
+
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
+
+
+def _case_blind(top: int) -> bool:
+    """GOO-910 review r2 (1): whether the tree's names match without regard
+    to case: the volume finds the worktree's `.git` as `.GIT` (APFS's
+    default). Review r3 (2): the volume alone decides, not git's
+    core.ignorecase: set to true on a volume that tells case apart, it would
+    keep run output (`AGENTS.MD`) beside a tracked file (`AGENTS.md`)."""
+    try:
+        return os.path.samestat(os.stat(".git", dir_fd=top, follow_symlinks=False),
+                                os.stat(".GIT", dir_fd=top, follow_symlinks=False))
+    except OSError:
+        return False
+
+
+def clear_tree_output(tree: Path, sha: str, keep: list[str] | tuple = ()) -> list[str] | None:
+    """GOO-910 (1): every file and folder git does not track in a verify
+    worktree (frontend/.next/, frontend/test-results/, __pycache__/,
+    .pytest_cache/, a node_modules/ folder the run made, ...), removed
+    after each verify-run call. The code under test wrote them and nothing
+    scrubs them; the agent reads only the worktree's tracked files.
+
+    GOO-910 review (2), (4), (5): the tree is walked through fds (no link
+    followed) and compared with `git ls-files`, so output git never lists
+    goes too: the files of a nested `.git/` folder, anything in a
+    submodule's folder. Every delete goes through an fd (_rm_at). `keep`
+    are the frozen install's node_modules/ folders (install_dirs); each
+    stays while it is a real folder, with all it holds but the caches a
+    run may write there (review r2 (5), _clear_caches). Only a verify
+    worktree (another is left alone, []), and git only through tree_git.
+    Returns the paths removed, or None when the tree could not be cleared
+    (git refused it, or a path was left): the caller then removes it.
+
+    Review r2 (1): on a volume that ignores case (r3 (2): the volume alone
+    decides, not core.ignorecase), names are compared case-folded: two
+    tracked paths that differ only in case (`.Jules/a.md`, `.jules/b.md`)
+    share one folder on disk, and both files stay."""
+    if not VERIFY_WT_NAME.fullmatch(Path(tree).name):
+        return []
+    g, why = tree_git(tree, sha)
+    if why:
+        return None
+    ls = g(["ls-files", "--stage", "-z"], text=True, errors="surrogateescape")
+    if ls.returncode != 0:
+        return None
+    try:
+        top = _dir_chain(Path(tree), [])
+    except OSError:
+        return None
+    blind = _case_blind(top)
+
+    def key(p: str) -> str:
+        return _nfc(p).casefold() if blind else _nfc(p)
+    files, links, dirs = set(), set(), set()
+    for e in ls.stdout.split("\0"):
+        meta, tab, path = e.partition("\t")
+        if not tab:
+            continue
+        path = key(path)
+        (links if meta.startswith("160000 ") else files).add(path)
+        parts = path.split("/")
+        dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    kept = {key(k) for k in keep}
+    removed: list[str] = []
+    left = []
+
+    def walk(fd: int, rel: str) -> None:
+        for name in sorted(os.listdir(fd)):
+            r = f"{rel}/{name}" if rel else name
+            n = key(r)
+            if (not rel and name == ".git") or n in files:
+                continue
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and n in kept:
+                # Review r2 (5): the install's folder stays, but not the
+                # caches the profile lets a run write in it.
+                _clear_caches(fd, name, st, r, removed, left)
+                continue
+            if stat.S_ISDIR(st.st_mode) and (n in dirs or n in links):
+                # A tracked folder: its untracked entries go. A submodule's
+                # folder (a gitlink): everything in it goes, the folder stays.
+                sub = os.open(name, _DIR_FLAGS, dir_fd=fd)
+                try:
+                    if os.path.samestat(st, os.fstat(sub)):
+                        walk(sub, r)
+                    else:
+                        left.append(r)
+                finally:
+                    os.close(sub)
+                continue
+            (removed if _rm_at(fd, name) else left).append(r)
+    try:
+        walk(top, "")
+    except (OSError, RecursionError):
+        return None
+    finally:
+        os.close(top)
+    return None if left else removed
+
+
+def _clear_caches(dfd: int, name: str, st, rel: str, removed: list, left: list) -> None:
+    """GOO-910 review r2 (5): in the install's node_modules folder `name`
+    (in the folder open as `dfd`, `st` its lstat), the folders the profile
+    lets a run write (VERIFY_NODE_MODULES_WRITE: `.vite-temp`,
+    `.vite/vitest`) go, through fds (_rm_at); the folder and the rest of it
+    stay. A cache that is not there is fine; one that cannot be reached or
+    removed goes into `left`."""
+    try:
+        nm = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+    except OSError:
+        left.append(rel)
+        return
+    try:
+        if not os.path.samestat(st, os.fstat(nm)):
+            left.append(rel)
+            return
+        for w in VERIFY_NODE_MODULES_WRITE:
+            parts = w.strip("/").split("/")
+            opened: list[int] = []
+            try:
+                cur = nm
+                for part in parts[:-1]:
+                    cur = os.open(part, _DIR_FLAGS, dir_fd=cur)
+                    opened.append(cur)
+                os.stat(parts[-1], dir_fd=cur, follow_symlinks=False)
+                ok = _rm_at(cur, parts[-1])
+            except FileNotFoundError:
+                continue
+            except OSError:
+                ok = False
+            finally:
+                for fd in opened:
+                    os.close(fd)
+            (removed if ok else left).append(f"{rel}/{'/'.join(parts)}")
+    finally:
+        os.close(nm)
+
+
+def install_dirs(tree: Path) -> list[str]:
+    """GOO-910 review (5): the node_modules/ folders a frozen install made
+    in `tree`, recorded right after it (no sandboxed code has run there
+    yet): each real folder `node_modules` beside a package.json git tracks.
+    clear_tree_output keeps these and removes any other."""
+    g, why = tree_git(tree)
+    if why:
+        return []
+    ls = g(["ls-files", "-z", "--", "package.json", "*/package.json"], text=True,
+           errors="surrogateescape")
+    out = []
+    for p in ls.stdout.split("\0") if ls.returncode == 0 else []:
+        if p == "package.json" or p.endswith("/package.json"):
+            rel = p[:-len("package.json")] + "node_modules"
+            try:
+                fd = _dir_chain(Path(tree), rel.split("/"))
+            except OSError:
+                continue
+            os.close(fd)
+            out.append(rel)
+    return sorted(out)
+
+
+def install_keep(rec: dict, tree: Path) -> list[str]:
+    """The node_modules/ folders clear_tree_output keeps in `tree`: those
+    its install recorded; for an install recorded before GOO-910's review,
+    the root's and frontend/'s, the two the profile keeps the run from
+    writing."""
+    got = (rec.get("install_dirs") or {}).get(str(tree))
+    if got is None and str(tree) in (rec.get("installs") or []):
+        return ["node_modules", "frontend/node_modules"]
+    return list(got or [])
 
 
 def owner_answers(job: str) -> str:
@@ -2336,6 +2788,9 @@ def run_import_check(job: str, key: str, rec: dict, venv: Path, tree: Path, envd
                      deadline: float | None = None) -> tuple[dict, str | None]:
     """verify_imports.py in the side's venv, same env and sandbox as pytest.
     Returns ({file: [missing names]}, soft flag or None)."""
+    # GOO-910 review r2 (4): the run folder and the folders a run may write
+    # are checked before verify_child_env makes HOME and TMPDIR in them.
+    verify_roots_ready(tree, envdir)
     env = verify_child_env("pytest", envdir, envdir / "imports.json", tree, targets,
                            ports=rec.get("ports"))
     argv = [str(venv / "bin" / "python"), "-P", str(VERIFY_LIB / "verify_imports.py"),
@@ -2546,6 +3001,9 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
            imports: dict | None, deadline: float | None = None) -> dict:
     """One sandboxed test invocation, classified. `label` names its evidence
     files (never base or head). Returns a counted result."""
+    # GOO-910 review (1): the run folder is checked before the helper makes
+    # anything in it, so a run folder replaced by a link gets nothing.
+    verify_roots_ready(tree, envdir)
     out_dir = envdir / f"out-{os.urandom(4).hex()}"
     out_dir.mkdir(parents=True, exist_ok=True)
     report_f = out_dir / "report.json"
@@ -2580,7 +3038,7 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
     if data is not None:
         (ev / f"{label}.partial.json").write_text(scrub_log(data.decode("utf-8", errors="replace"),
                                                             venv, envdir))
-    shutil.rmtree(out_dir, ignore_errors=True)
+    remove_tree(out_dir)   # the run writes it (GOO-910 review r2 (2))
     if not isinstance(report, dict):
         report = None
     try:
@@ -2749,8 +3207,20 @@ def ensure_install(job: str, key: str, tree: Path, deadline: float | None,
         tree = fresh
     why = node_install(job, key, tree, deadline)
     if not why:
-        rec_update(job, key, lambda r: r.setdefault("installs", []).append(str(tree)))
+        record_install(job, key, tree)
     return tree, why
+
+
+def record_install(job: str, key: str, tree: Path) -> None:
+    """A tree's frozen install is done: the record lists the tree, and
+    (GOO-910 review (5)) the node_modules/ folders the install made, which
+    clear_tree_output keeps."""
+    dirs = install_dirs(tree)
+
+    def f(r: dict) -> None:
+        r.setdefault("installs", []).append(str(tree))
+        r.setdefault("install_dirs", {})[str(tree)] = dirs
+    rec_update(job, key, f)
 
 
 def install_refusal(why: str) -> str:
@@ -2776,6 +3246,7 @@ def run_type_check(job: str, key: str, rec: dict, tree: Path, envdir: Path, targ
     `frontend/tsconfig.verify.json` (removed after), tsc in the sandbox.
     Returns ({repo path: ["<code> <message>"]}, soft flag or None). Every
     reproduction file is checked and counted, not only the targets."""
+    verify_roots_ready(tree, envdir)   # GOO-910 review r2 (4): before anything is made in them
     counted = typecheck_files(targets, files)
     fe = tree / "frontend"
     priv = verify_private_dir(envdir)
@@ -2921,6 +3392,42 @@ def shot_diffs(pairs: list[tuple[str, Path, Path]],
         return {}, f"screenshot comparison failed: {type(e).__name__}"
 
 
+def shot_names(stems: list[str]) -> dict[str, str]:
+    """GOO-910 (2): the name each screenshot keeps in the evidence, the
+    agent's folder, the job's verify/screenshots/ and the review, for each
+    name of `stems`. A run writes its out folder, so the code under test
+    can name a picture there too. A name the scrub leaves as it is
+    (scrub_agent_value) stays. A name it changes (a session secret, a
+    secret shape) becomes the scrub's form with each `<secret>` written
+    `secret`, then `-` and 8 hex characters of a hash of the name keyed by
+    the session's secrets: no file name carries a secret.
+
+    GOO-910 review (7): the new name depends on that name alone, not on the
+    other names, so a state's base and head pictures pair even when the two
+    sides took different sets. Only a clash (two names with the same new
+    name, or a new name the run itself used) is numbered `-2`, `-3`, ..."""
+    values = verify_secret_values()
+    key = "\0".join(sorted(values)).encode()
+    shown = {s: scrub_agent_value(s, values) for s in stems}
+    out = {s: s for s in stems if shown[s] == s}
+    used = set(out.values())
+    for s in stems:
+        if s in out:
+            continue
+        base = shown[s].replace("<secret>", "secret")
+        if not VERIFY_SHOT_STATE.fullmatch(base):
+            base = "secret"
+        tag = "-" + hmac.new(key, s.encode(), hashlib.sha256).hexdigest()[:8]
+        name, n = base[:VERIFY_SHOT_NAME_MAX - len(tag)] + tag, 2
+        while name in used:
+            tail = f"{tag}-{n}"
+            name = base[:VERIFY_SHOT_NAME_MAX - len(tail)] + tail
+            n += 1
+        out[s] = name
+        used.add(name)
+    return out
+
+
 def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, envdir: Path,
                 targets: list[str], ev: Path, label: str, typecheck: dict | None,
                 deadline: float | None, repeat: int) -> list[dict]:
@@ -2932,6 +3439,9 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
     longer comes from there. The helper's reporter writes it to a pipe this
     process holds, with a nonce only the reporter was given, as the pytest
     plugin does (GOO-863); a report.json in out_dir is never read."""
+    # GOO-910 review (1): the run folder is checked before the helper makes
+    # anything in it, so a run folder replaced by a link gets nothing.
+    verify_roots_ready(tree, envdir)
     out_dir = envdir / f"out-{os.urandom(4).hex()}"
     out_dir.mkdir(parents=True, exist_ok=True)
     report_f = out_dir / "report.json"
@@ -2958,7 +3468,7 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             safe_write(tree, VERIFY_VITEST_REPORTER, (VERIFY_LIB / "verify_vitest_reporter.mjs").read_bytes())
         except OSError as e:
             safe_unlink(tree, VERIFY_VITEST_REPORTER)
-            shutil.rmtree(out_dir, ignore_errors=True)
+            remove_tree(out_dir)
             why = f"the vitest reporter could not be written ({e.strerror or e})"
             (ev / f"{label}.log").write_text(why + "\n")
             return [{"exit": None, "tests": {}, "invalid": why, "secs": 0, "side": side,
@@ -3037,13 +3547,19 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             # Fix round 2 of step 4: at most VERIFY_SHOTS_MAX pictures of at
             # most VERIFY_SHOT_MAX bytes each, and only real PNG files reach
             # the unsandboxed Pillow.
-            for p in sorted(sdir.glob("*.png"))[:VERIFY_SHOTS_MAX]:
+            pngs = sorted(sdir.glob("*.png"))[:VERIFY_SHOTS_MAX]
+            # GOO-910 (2): the run writes this folder, so the code under
+            # test can name a picture too; each keeps the name shot_names
+            # gives it, never one the scrub would change.
+            names = shot_names([p.stem for p in pngs if VERIFY_SHOT_STATE.fullmatch(p.stem)])
+            for p in pngs:
                 data = (out_file(p, out_real, VERIFY_SHOT_MAX, scrub=False)
-                        if VERIFY_SHOT_STATE.fullmatch(p.stem) else None)
+                        if p.stem in names else None)
                 if data is not None and data.startswith(PNG_MAGIC):
                     dest.mkdir(parents=True, exist_ok=True)
-                    (dest / p.name).write_bytes(data)
-                    shots[p.stem] = file_sha(dest / p.name)
+                    name = names[p.stem]
+                    (dest / f"{name}.png").write_bytes(data)
+                    shots[name] = file_sha(dest / f"{name}.png")
         if results:
             results[-1].update(shots=shots, shots_dir=f"{label}.shots" if shots else None,
                                shots_clean=clean)
@@ -3060,7 +3576,7 @@ def invoke_node(job: str, key: str, rec: dict, runner: str, side: str, tree: Pat
             r["invalid"] = r.get("invalid") or f"unusable run output: {unusable[0]}"
     for r in results:
         r.update(secs=secs, side=side, log=f"{label}.log", versions=versions)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    remove_tree(out_dir)   # the run writes it (GOO-910 review r2 (2))
     return results
 
 

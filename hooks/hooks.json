@@ -8,7 +8,8 @@
           {
             "type": "command",
             "command": "f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; /usr/bin/python3 -I \"$f\" || { s=$?; echo \"swe-factory: gh-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/gh-guard.log)\" >&2; exit 2; }",
-            "timeout": 10,
+            "timeout": 20,
+            "onFailure": "block",
             "statusMessage": "Checking factory PR write"
           }
         ]
@@ -18,8 +19,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ] && [ -z \"$(find \"$p\" -prune -type f -links +1 2>/dev/null)\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || { s=$?; echo \"swe-factory: gh-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/gh-guard.log)\" >&2; exit 2; }",
-            "timeout": 10,
+            "command": "input=$(cat); p=$(printf \"%s\" \"$input\" | sed -nE 's/.*\"(file_path|notebook_path)\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\2/p' | head -n 1); run=1; case \"$p\" in \"\"|*\\\\*|[!/]*) ;; *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*|*.[Jj][Ss][Oo][Nn][Ll]*|*[Ww][Rr][Ii][Tt][Ee][Rr][Ss].[Mm][Oo][Dd][Ee]*) ;; *) d=${p%/*}; while [ -n \"$d\" ] && [ ! -d \"$d\" ]; do d=${d%/*}; done; r=$(cd -P -- \"${d:-/}\" 2>/dev/null && pwd -P) || r=\"\"; if [ -n \"$r\" ] && [ ! -L \"$p\" ] && [ -z \"$(find \"$p\" -prune -type f -links +1 2>/dev/null)\" ]; then case \"$r/\" in *[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Aa][Tt]*|*[Pp][Rr][Oo][Jj][Ee][Cc][Tt][Ss]*) ;; *) run=0;; esac; fi;; esac; case \"$input\" in *'\"file_path\"'*'\"file_path\"'*|*'\"file_path\"'*'\"notebook_path\"'*|*'\"notebook_path\"'*'\"file_path\"'*|*'\"notebook_path\"'*'\"notebook_path\"'*) run=1;; esac; [ \"$run\" = 1 ] || exit 0; f=\"${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/gh-guard\"; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || { s=$?; echo \"swe-factory: gh-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/gh-guard.log)\" >&2; exit 2; }",
+            "timeout": 20,
+            "onFailure": "block",
             "statusMessage": "Checking owner-chat and transcript write"
           }
         ]

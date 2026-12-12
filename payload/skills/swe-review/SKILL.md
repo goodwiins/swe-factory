@@ -261,7 +261,10 @@ its last line, `NEXT: {"next": ...}`:
   problem): run `F set <id> "hold=review loop: reopen refused on <short head>:
   <message>"` and report `#<pr>: reopen refused: <message>` under "Stale".
   The hold stops every later pass from retrying it; the owner settles the job
-  and clears the hold.
+  and clears the hold. A message that names `F resolve` (GOO-827: the
+  owner's steps on an escalated job ran in the wrong order) is reported
+  under "Needs your decision" with the `F resolve ...` command it gives:
+  only the owner runs it, from their own terminal.
 
 **Escalate** (`"here": true` only):
 
@@ -491,7 +494,12 @@ through the factory like any other issue.
    a review asked for changes and no rework started (another Mac reviewed
    it, or a pass died after the review). A job whose `pr_review` is
    `waived:<PR head>` is skipped here and in step 3: the owner's waiver
-   stands over the CHANGES, and a reopen would wipe it. Find the findings
+   stands over the CHANGES, and a reopen would wipe it. That includes a job
+   the owner shipped with `F resolve --waive pr_review` (GOO-827), which
+   sets that waiver. A lens waiver (`F show` → `waived.<lens>`) covers only
+   that lens's CHANGES of the factory round, not a Claude Code review's: a
+   job whose `pr_review` is not waived on the head is not skipped here.
+   Find the findings
    for that head:
    - `<job folder>/pr-review-<first 9 of the head>.md`, if it exists;
    - else, when `F show` gives `"pr_review_doc_matches": true`, the job's
@@ -505,7 +513,7 @@ through the factory like any other issue.
    failed; `pr_review_doc_matches` is `false`): step 3 reviews that head
    again, and `F pr-review` records it and publishes the document.
 3. Pick the open factory PRs whose job is `pr-open` and whose PR head (`gh pr
-   view <n> --repo <gh_repo of the job> --json headRefOid`) is
+   view <n> --repo <gh_repo of the job> --json headRefOid,baseRefOid`) is
    neither its `pr_review`, nor `waived:<that head>` (the owner waived the
    review on it), nor its `pr_review_changes` (`F show <id>`): each head is
    reviewed once. The one exception is a head that step 2 found without
@@ -517,26 +525,49 @@ through the factory like any other issue.
 4. For each, `cd` into the job's worktree (it holds the PR head, so the review
    reads the right files; on a Mac without one, `F show` has no `worktree`:
    use a throwaway `git -C <path from F profile <id>> worktree add --detach` of the PR
-   head under `.claude/worktrees/` and remove it after), then run Claude Code's built-in
+   head under `.claude/worktrees/` and remove it after step 6, or when step 5
+   skips it), then run Claude Code's built-in
    review: the Skill `code-review` with args `medium <pr number>`. Never pass
    `--comment` or `--fix`: NOUS is public, PR text goes only through
    `F pr-comment`, and this loop never edits code. The review runs in the
-   background; wait for its result.
-5. Write `<job folder>/pr-review.md`:
+   background; wait for its result. Write it to `<job folder>/code-review-draft.md`:
+   under `## Findings`, every finding it reports as a bug this change adds or
+   makes worse, verbatim; under `## Notes`, its pre-existing bugs and nits,
+   verbatim; `None.` for an empty one.
+5. Spawn `factory-pr-reviewer` with this prompt, and wait for it:
+
+   ```text
+   Job folder: <job folder>
+   Worktree: <the job's worktree, or the throwaway one>
+   Pull request: <pr number>
+   Repository: <gh_repo of the job>
+   Base SHA: <baseRefOid from step 3>
+   Head: <the PR head from step 3>
+   Draft: <job folder>/code-review-draft.md
+   ```
+
+   It checks each draft finding against the code, reviews the change itself,
+   and writes `<job folder>/pr-review.md`:
 
    ```markdown
    VERDICT: PASS | CHANGES
-   HEAD: <the head sha you reviewed>
+   HEAD: <the head it reviewed>
 
    ## Findings
-   <every finding the review reports as a bug this change adds or makes
-   worse, verbatim; or None.>
+   <every defect this change adds or makes worse; or None.>
 
    ## Notes
-   <pre-existing bugs and nits, verbatim; or None.>
+   <pre-existing bugs, nits, and draft findings that did not hold; or None.>
    ```
 
-   CHANGES if and only if Findings is not None.
+   CHANGES if and only if Findings is not None. Never write, edit or copy
+   this `pr-review.md` in this session (step 2's copy of recorded findings is
+   only a reopen note): `F pr-review` records a PASS only from the
+   factory-pr-reviewer's own file, unchanged since it wrote it (GOO-906). An
+   incomplete review (the worktree not at the head, a refused read or check)
+   leaves no file. If it left no file, or one for another head, skip step 6
+   for that PR, report the agent's reason under "Stale", and review that
+   head again next pass.
 6. `F pr-review <id>` (it also publishes the review to the Linear document
    `Factory <id> · pr-review`):
    - exit 0: PASS recorded. `F evidence` also needs the factory's own
@@ -560,7 +591,12 @@ through the factory like any other issue.
      PASS records and clears `pr_review_changes`; a CHANGES records,
      publishes the document and is sent back as above.
    - exit 2: the head moved or the file is malformed; review it again next
-     pass.
+     pass. Exit 2 with `the PASS is not recorded: pr-review.md is not the
+     factory-pr-reviewer's`: the file was written or changed outside that
+     agent's Write. Review the head again next pass through step 5; never
+     write the file here. Report the message under "Stale": only the owner,
+     from their own terminal, turns the check off for a job (`F set <id>
+     writers_pin=off`, as the message says).
    - exit 5: GitHub did not answer in time; nothing was recorded. Run
      `F pr-review <id>` again next pass.
 
@@ -594,6 +630,21 @@ answered. Run `F answers <id>`:
   the approver reads). The factory re-runs the approver with the answer; on
   APPROVE the merge loop can merge. A refusal follows "Reopen refusals"
   (section 3).
+  A spec change is a new job (GOO-827): an answer that adds, drops or
+  changes a requirement or an acceptance criterion never reopens the job,
+  in any round. Don't reopen; re-add the label, and report `#<pr>: the
+  answer changes the spec; a spec change is a new job (abandon for a
+  narrow rebuild, or a new issue)` under "Needs your decision". An answer
+  that ships the head over a
+  CHANGES (it waives a review or a lens) is the owner's to apply, from
+  their own terminal; `F resolve` acts only on an escalated job, not on a
+  `pr-open` one. When `F show` already has the waiver on the PR head
+  (`pr_review` is `waived:<head>`, or `waived.<lens>.head` is the head),
+  reopen `--to approve` as above. Otherwise don't reopen: re-add the label,
+  comment `Review loop: #<pr> waits for your waiver from your own
+  terminal: F set <id> pr_review=waived (the review) or F set <id>
+  waive:<lens>=<head> (a lens). Then remove the label again.`, and report
+  the same under "Needs your decision".
   One exception, for a PR from "Rules the owner delegated" in policy.md
   (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
   when the answer picks an option other than the one built, asks to rework

@@ -780,7 +780,10 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     screenshots in front of the human, and every PR needs a Claude Code
     review that passed on its current head (`pr-review`, run by the review
     loop). The owner may waive either, for the current PR head only, with
-    `set <job> screenshots=waived` or `pr_review=waived` at their terminal."""
+    `set <job> screenshots=waived` or `pr_review=waived` at their terminal.
+    GOO-827: a lens's CHANGES of the final round counts when the owner
+    waived that lens on the PR head (`set <job> waive:<lens>=<head>`, or
+    `F resolve`); the OK line names it (`waived=<lens>@<sha7>`)."""
     # PR numbers repeat across repos: only the current repo's jobs (F --repo).
     job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME),
                None)
@@ -834,6 +837,7 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
               + (" (the waiver covers an older head)" if shots.startswith("waived") else ""))
         sys.exit(1)
     recorded = (job.get("verdicts") or {}).get(rnd) or {}
+    waived_here = []
     for lens in lenses:
         v = recorded.get(lens) or {}
         if repair and lens == "xmodel" and v.get("base") != job["base_sha"]:
@@ -850,6 +854,10 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
                 and dissent_ok(job, rnd, head_sha, "APPROVE" if dec.get("verdict") == "APPROVE"
                                else "", None)):
             continue  # cross-model dissent at the cap, approved after the owner answered
+        if (v.get("verdict") == "CHANGES" and v.get("head") == head_sha
+                and lens_waived(job, lens, head_sha, rnd)):
+            waived_here.append(lens)   # GOO-827: the owner waived it on this head
+            continue
         if v.get("verdict") != "PASS" or v.get("head") != head_sha:
             print(f"EVIDENCE: NONE {lens} review does not PASS on PR head {head_sha[:9]}")
             sys.exit(1)
@@ -867,7 +875,8 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
         sys.exit(1)
     ci_check(job, pr, head_sha)   # ci-stale mode off: returns at once, no call
     print(f"EVIDENCE: OK job={job['id']} round={rnd} lenses={','.join(lenses)} head={head_sha}"
-          f" pr_review={job['pr_review'][:16]}")
+          f" pr_review={job['pr_review'][:16]}"
+          + (f" waived={','.join(f'{x}@{head_sha[:7]}' for x in waived_here)}" if waived_here else ""))
     return job, head_sha   # for F merge / F ready (GOO-872)
 
 
@@ -1082,24 +1091,29 @@ def cmd_external(job: str, argv: list[str]) -> None:
 
 
 def cmd_pr_review(job: str) -> None:
-    """Record the Claude Code review of a factory PR, which the review loop
-    writes to <job folder>/pr-review.md: `VERDICT: PASS|CHANGES`, `HEAD: <sha>`,
-    then the findings. A PASS on the PR's current head sets pr_review, which
-    `evidence` requires. Exit 0: PASS recorded. 1: CHANGES. 2: malformed, or
-    not the PR's current head. 5: GitHub did not answer in time (GOO-876)."""
+    """Record the Claude Code review of a factory PR, which the review loop's
+    factory-pr-reviewer agent writes to <job folder>/pr-review.md:
+    `VERDICT: PASS|CHANGES`, `HEAD: <sha>`, then the findings. A PASS on the
+    PR's current head sets pr_review, which `evidence` requires. Exit 0: PASS
+    recorded. 1: CHANGES. 2: malformed, not the PR's current head, or a PASS
+    that is not the factory-pr-reviewer's file, unchanged since its write,
+    where the writer check is on (GOO-906). 5: GitHub did not answer in time
+    (GOO-876)."""
     d = load(job)
     if d.get("phase") != "pr-open" or not d.get("pr"):
         die(f"job is {d.get('phase')}; only a pr-open job with a PR gets a PR review", 2)
-    review = None
+    raw = None
     try:
         fd = _artifact_job_fd(job)
     except (OSError, ValueError):
         pass
     else:
         try:
-            review = _artifact_text(fd, "pr-review.md")
+            raw = _artifact_raw(fd, "pr-review.md")
         finally:
             os.close(fd)
+    # GOO-906: read once; the verdict and the writer check are on these bytes.
+    review = None if raw is None else _artifact_decode(raw)
     verdict, h, _ = _review_header_lines((review or "").splitlines())
     if review is None or verdict not in ("VERDICT: PASS", "VERDICT: CHANGES"):
         die("pr-review.md must start with `VERDICT: PASS|CHANGES` then `HEAD: <sha>`", 2)
@@ -1114,6 +1128,10 @@ def cmd_pr_review(job: str) -> None:
         die(f"review HEAD {h[:9] or '-'} is not the PR head {pr_head[:9]}; review again", 2)
     if d.get("pr_review") == f"waived:{h}":
         die(f"the owner waived the review on {h[:9]}; nothing is recorded on that head", 1)
+    if verdict == "VERDICT: PASS":
+        why = pr_review_writer_problem(d, hashlib.sha256(raw).hexdigest())
+        if why:
+            die(f"the PASS is not recorded: {why}", 2)
     # A CHANGES recorded before reviews were published to Linear left no
     # findings to rework from: that head may be reviewed again.
     legacy = ((d.get("docs") or {}).get("pr-review") or {}).get("head") != h

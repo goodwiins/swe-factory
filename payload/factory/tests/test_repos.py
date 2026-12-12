@@ -201,6 +201,54 @@ def test_a_malformed_profile_is_refused(fx, monkeypatch, bad):
     assert call(F.use_repo, "swe-factory") == 2 and F.REPO_NAME == "nous"
 
 
+GOOD_DOCS = {"script": "s/check.py", "argv": ["python3", "-I", "s/check.py", "--strict"],
+             "paths": ["README.md", "docs/guides/"], "timeout": 120}
+
+
+@pytest.mark.parametrize("bad", [
+    "x", [], {"script": None}, {"script": 5},
+    {"script": "/abs/check.py", "argv": ["python3", "/abs/check.py"]}, {"script": "../check.py"},
+    {"script": "~/check.py", "argv": ["python3", "~/check.py"]}, {"script": "s/", "argv": ["s/"]},
+    {"argv": ["python3", "-I"]}, {"argv": []}, {"argv": "python3 s/check.py"}, {"argv": ["s/check.py", 3]},
+    {"paths": []}, {"paths": "docs/"}, {"paths": ["/etc/"]}, {"paths": ["docs/../x"]}, {"paths": [""]},
+    {"timeout": 0}, {"timeout": -5}, {"timeout": float("nan")}, {"timeout": float("inf")},
+    {"timeout": True}, {"timeout": "60"},
+    # review round 2, item 3: one of the two used to take these
+    {"script": "s/a b.py", "argv": ["python3", "s/a b.py"]}, {"script": "s/chéck.py", "argv": ["s/chéck.py"]},
+    {"paths": ["docs\\guides/"]}, {"paths": ["docs/\0x"]},
+])
+def test_goo841_a_malformed_doc_check_is_refused(fx, monkeypatch, bad):
+    """Review L2: related_tests.doc_snippets is checked where the profile is
+    read, as GOO-891 checks the lanes; factory-related-tests checks it again,
+    and the two refuse the same values."""
+    d = fx / "repos"
+    d.mkdir()
+    prof = json.loads((REPOS / "nous.json").read_text())
+    prof["related_tests"]["doc_snippets"] = dict(GOOD_DOCS, **bad) if isinstance(bad, dict) else bad
+    (d / "nous.json").write_text(json.dumps(prof))
+    monkeypatch.setattr(F, "REPOS_DIR", d)
+    with pytest.raises(F.ProfileError, match="doc_snippets"):
+        F.read_profile("nous")
+    if isinstance(bad, dict):  # the gate refuses it too: a failed gate, not an internal error
+        mod = load_module("related_goo841", BIN / "factory-related-tests")
+        got = mod.doc_snippets_of(str(fx), {}, prof)
+        assert got == (None, "repo profile nous has a malformed related_tests doc_snippets"), bad
+
+
+def test_goo841_a_good_doc_check_loads(fx, monkeypatch):
+    d = fx / "repos"
+    d.mkdir()
+    prof = json.loads((REPOS / "nous.json").read_text())
+    for ds in (GOOD_DOCS, {k: v for k, v in GOOD_DOCS.items() if k != "timeout"}, dict(GOOD_DOCS, timeout=0.5)):
+        prof["related_tests"]["doc_snippets"] = ds
+        (d / "nous.json").write_text(json.dumps(prof))
+        monkeypatch.setattr(F, "REPOS_DIR", d)
+        assert F.read_profile("nous")["related_tests"]["doc_snippets"] == ds
+        # the gate takes what the helper loads
+        mod = load_module("related_goo841_good", BIN / "factory-related-tests")
+        assert mod.doc_snippets_of(str(fx), {}, prof) == (ds, "")
+
+
 def test_a_profile_owner_is_compared_in_lower_case(fx, monkeypatch):
     """GOO-868 (9): GitHub logins are case-insensitive; a profile writing
     the owner `GoodWiins` made every owner check fail."""
@@ -345,6 +393,26 @@ def test_global_repo_flag_passes_init_its_repo(fx, monkeypatch, capsys):
     monkeypatch.setattr(F.sys, "argv", ["factory", "--repo", "swe-factory", "init", "x", "--linear", "GOO-7"])
     assert call(F.main) == 0
     assert json.loads(capsys.readouterr().out)["repo"] == "swe-factory"
+
+
+@pytest.mark.parametrize("argv, request_text", [
+    (["init", "fix", "the", "flag"], "fix the flag"),
+    (["init", "--", "fix the -h flag"], "fix the -h flag"),
+    (["init", "--linear", "GOO-7", "--", "-x", "fix", "it"], "-x fix it"),
+    # GOO-912: after `--` the words `--repo x` are the request, not a repo.
+    (["init", "--", "fix", "--repo", "x"], "fix --repo x"),
+])
+def test_global_repo_flag_keeps_the_requests_words_and_sets_the_repo(
+        fx, monkeypatch, capsys, argv, request_text):
+    """GOO-912: `F --repo NAME init -- <request>` put `--repo NAME` after the
+    `--`: the job went to the default repo and its request ended in `--repo NAME`."""
+    stub_git(monkeypatch)
+    monkeypatch.setattr(F.sys, "argv", ["factory", "--repo", "swe-factory", *argv])
+    assert call(F.main) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d["repo"] == "swe-factory" and d["request"] == request_text
+    assert F.STORE.docs[d["id"]]["repo"] == "swe-factory"
+    assert F.STORE.docs[d["id"]]["request"] == request_text
 
 
 def test_init_refuses_an_unknown_repo_and_a_bad_linear_id(fx, monkeypatch):

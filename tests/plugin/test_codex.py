@@ -84,6 +84,18 @@ def test_guard_hooks_turn_a_crash_into_exit_2(tmp_path, name, guard, body, code)
             assert f"{guard} failed (exit {code}), so this tool call is refused" in res.stderr
 
 
+def test_codex_gh_guard_timeout_matches_claude_code():
+    # GOO-1049: the gh-guard hook's timeout leaves the guard's start and exit
+    # room after its own deadline; Codex lets the tool run on a hook timeout
+    # (it has no onFailure), so its gh-guard hook gets the same timeout as
+    # the Claude Code entries in payload/settings/factory-hooks.json.
+    src = json.loads((ROOT / "payload/settings/factory-hooks.json").read_text())["hooks"]
+    claude = {k["timeout"] for e in src["PreToolUse"] for k in e["hooks"] if "gh-guard" in k["command"]}
+    groups = json.loads((ROOT / "codex/hooks.json").read_text())["hooks"]["PreToolUse"]
+    codex = {k["timeout"] for g in groups for k in g["hooks"] if "gh-guard" in k["command"]}
+    assert len(claude) == 1 and codex == claude, (codex, claude)
+
+
 @pytest.mark.parametrize("prefix", ["mcp__linear__", "mcp__codex_apps__linear_", "mcp__codex_apps__linear__"])
 def test_native_linear_guard(tmp_path, prefix):
     for body, denied in (("Factory job started.", False), ("Owner: approve it", True)):

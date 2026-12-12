@@ -54,7 +54,11 @@ instructions below apply wherever the shared workflow uses Claude tools.
   answer with `F answers` before following "The owner's answer" in
   `reference.md` and the reopen in step 3 of "Owner answers from chat" in
   `job.md`.
-  A SENSITIVE decision belongs in the owner's terminal on the job's home Mac.
+  A SENSITIVE decision belongs in the owner's terminal on the job's home Mac,
+  and so does shipping a head over a CHANGES (`F resolve <id> --waive
+  <what> --to approve` for an escalated job; `F set <id> pr_review=waived`
+  or `F set <id> waive:<lens>=<head>` for a `[needs decision]` PR); a spec
+  change is a new job, never a reopen.
   Codex chat replies are outside the Factory's authenticated answer channels.
 
 ## Run the roles
@@ -69,8 +73,16 @@ own verify folder and base worktree. Use the shell's working-directory
 argument and Codex's patch tool for file operations. For long helper runs,
 keep the command session ID and poll it through exit before collecting results.
 The coordinator owns job state changes. Each worker writes only the artifacts
-and code its role allows. If independent workers are unavailable, report the
-blocked stage before starting work that requires them.
+and code its role allows.
+Codex writes no writer notes, so where the writer check applies (GOO-906)
+`F init`, `F claim` and `F wake` refuse the job, and `F active` skips or
+defers it: report the refusal. Only the owner, from their own terminal,
+writes `shadow` to `~/.claude/factory/writers.mode` before Codex factory jobs
+start there; never write that file. For a job with a stored decision,
+`shadow` releases nothing: the only release is the owner's
+`F set <id> writers_pin=off`, from their own terminal.
+If independent workers are unavailable, report the blocked stage before
+starting work that requires them.
 
 1. Run the spec writer, then `F decisions` and `F files`. Run the builder
    with the exact build prompt from `F profile <id>`. At every READY handback

@@ -132,7 +132,10 @@ rule. It puts the label `factory-escalated` on the Linear issue and sets the
 state to **Todo** itself, before it parks the job; never write that label or
 state yourself. Its exit 4 means Linear did not confirm them and the job is
 unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <kind>`), which also carries the `## For the human` section. With a
+<id> <kind>`), which also carries the `## For the human` section. The one
+exception is a `[needs decision]` PR (`pr-open`) that still waits on the
+owner after a chat answer: `F escalate` would park it, so the label goes
+back by hand (step 3 of "Owner answers from chat"). With a
 Linear issue and kind POLICY: comment `Factory question (job
 <id>): <the For the human section>` and end it with `Answer in a comment that
 starts with "Owner:", then remove the factory-escalated label; the factory
@@ -194,7 +197,22 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   `related_tests` and `lint` say. NOUS repo (profile `nous`): vitest related
   for changed frontend files, the mapped pytest files in the job venv, the
   tests that import a deleted backend module or a deleted frontend/src or
-  frontend/app source, and tests/unit/scripts when scripts/ changed; and the
+  frontend/app source, tests/unit/scripts when scripts/ changed, and
+  `scripts/docs/check_doc_snippets.py --strict` on the changed README.md and
+  docs/guides, docs/api and docs/engineering Markdown files (the profile's
+  `related_tests.doc_snippets`; a base without the script gives
+  `RELATED: SKIPPED doc-snippets: <script> is not on the job's base`, a pass,
+  and a change that deletes or moves it is RED;
+  failures only in blocks the change did not touch, in docs that were already
+  there, are not the job's: `doc-snippets: failed only in blocks this change
+  did not touch: <path>:<line>, ...`, a pass (a block counts as untouched
+  only when it is, fence to fence, also a block of the base doc: a fence the
+  change adds, deletes or rewrites around or above an old block makes its
+  failures the job's); a renamed doc counts as new (the diff runs with
+  `--no-renames`), so renaming a doc that already fails is RED, as is an old
+  failure in a doc whose path holds `; `; a docs-only change whose check
+  passed reads `RELATED: SKIPPED no changed file maps to a test;
+  doc-snippets passed on <n> file(s)`); and the
   lint backstop (the CI changed-file gate's pinned ruff/black/isort over every
   changed .py file, tests included, mypy over every added .py file, bandit
   over changed backend/src files against the repo's baseline, and eslint over
@@ -256,8 +274,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   so run it in the background and wait for its exit code. Read the printed
   stat: a scratch file, log, coverage report,
   screenshot or venv in it is a builder bug; send it back once as a rework.
-  - `COMMIT: REFUSED` with `authorized repair stopped` → escalate DEFECT
-    with that reason (step 7, reference.md). The approved spec or file scope needs the owner.
+  - `COMMIT: REFUSED` with `authorized repair stopped` or `automatic repair
+    stopped` → escalate DEFECT with that reason (step 7, reference.md). The
+    approved spec or file scope needs the owner.
   - Any other `COMMIT: REFUSED` → send the listed problems to the builder once
     as rework (it fixes the working tree, never history). A second refusal escalates.
   - In parallel mode `on` the stat is followed by a `FILES:` line and an
@@ -297,6 +316,9 @@ printed (never `ui` and `ux` for a profile without `ui_path`, never `verify`
 when its `features.verify` is off): `set` refuses a list without
 `code,security`, without `ui,ux` when rendered frontend source changed, and
 without `verify` when the job's pinned plan needs it in gate mode.
+On a resumed round, `set` exits 2 when the list "drops <lens>", a lens
+that already wrote its verdict (`F lenses` no longer lists `xmodel`, say):
+run it again with that lens added, and never delete its review file.
 
 Then decide the verify lens of the round, in every mode:
 
@@ -421,7 +443,8 @@ reopened job may have more than 3), run `F cap <id> <N>` and follow it:
 | exit 0, `"action": "extend"` | the findings fell: `max_rounds` went up by one (once per job). Rework as below |
 | exit 0, `"action": "dissent"` | only the cross-model lens asks for changes: skip the canary and go to step 5. The approver judges the dissent; a POLICY decision becomes a `[needs decision]` draft PR (step 6) |
 | exit 0, `"action": "adjudicate"` | the owner's repair allowance may cover open code and cross-model findings. Skip the canary and go to step 5 for the approver to judge them |
-| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7, reference.md). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
+| exit 0, `"action": "auto-repair"` | the open code findings (alone, or with the cross-model lens's) name one defect with a fix, in `defect.file` (GOO-1047): `max_rounds` went up by one, the job's one automatic repair round. Keep the issue In Progress, skip step 7 (reference.md) and leave `factory-escalated` off. Rework as below, with the repair-round line in the message: `F commit` refuses a file outside the spec's `## Files` this round. The next cap escalates `the automatic repair round is used` unless only the cross-model lens dissents |
+| exit 1, `"action": "escalate"` | escalate DEFECT with the open findings and its `why` (step 7, reference.md). A `why` of `not converging: ...` means every finding of this round is in a file no earlier round named: the fixes keep uncovering new defects, so another round would not settle it; say so in the escalation. Its `no_auto_repair` says why the automatic repair round did not apply; quote it under `## For the human`. When its `growth.rebuild` is true, escalate POLICY as in Rework above (Rebuild narrow first) instead. |
 | exit 2 | escalate DEFECT with the message |
 | 3, 4, 5, 6 | as for every `F` command |
 
@@ -441,6 +464,13 @@ rewrite build.md for round <N+1>. Answer each finding: fixed, or why not.
 The same findings as one list, deduplicated across lenses:
 <the output of `F findings <id> <N>`, verbatim>
 ```
+
+After `"action": "auto-repair"`, add this line to that message, and to
+`rework-<N+1>.md` when you write one: `This is the automatic repair round
+for <defect.file>. Stay inside the spec's ## Files: F commit refuses any
+other file. If the fix needs another file or a spec change, write STATUS:
+BLOCKED.` A BLOCKED build or a refused `F commit` escalates DEFECT (step 7,
+reference.md).
 
 `F findings <id> <N>` (read-only) merges findings that two lenses made on
 the same file within three lines, keeps every lens that saw each one, and
@@ -598,8 +628,13 @@ or head, or a finding count greater than at the first authorized repair.
    ## Review
    Rounds: <N>. Lenses: <list>. All PASS on <short head>.
    <with a recorded cross-model dissent instead: "All PASS on <short head> except the cross-model review (CHANGES, <n> findings): see 'Needs your decision'.">
+   <with a lens the owner waived instead: "All PASS on <short head> except <lens>, which the owner waived: see 'Waived'.">
    <"Cross-model review skipped." when xmodel_skipped is set; no reason here>
    <the line `F show` gives as verify_runs.<N>.pr_line, verbatim, on a line of its own; only when round N recorded the verify lens>
+
+   ## Waived                      ← only when `F show` has `waived.<lens>` for round N
+   - <lens> review, round <N>, head <first 7 of waived.<lens>.head>: "<the finding it waives, quoted from round-N/review-<lens>.md>"
+   <one line per waived lens; the approver's decision.md has the same section. Push, pr-create and pr-edit refuse a pr-body.md that lacks a waived lens or its head here>
 
    ## Provenance
    Built by the SWE factory, job `<id>`.
@@ -791,6 +826,23 @@ before showing a marked AskUserQuestion dialog.
    once per job; a second such refusal is reported to the owner.
    A job homed on the other Mac (`"here": false`): stop after `F answers`;
    its home Mac's loops resume it, since the label is gone.
+   Two answers are not reworks (GOO-827); follow "The owner's answer" in
+   reference.md for both, and do not reopen. An answer that changes the
+   spec (a requirement or criterion added, dropped or changed) of a job
+   with a PR, in any round, or of a job in its last round before the cap
+   (`round` equals `max_rounds`), PR or not: a spec change is a new job
+   (Rebuild narrow, or a new issue); never reopen it `--to spec`, and
+   never send it `--to build` to build the new spec. An answer that ships
+   the head as it is over a CHANGES (waive the review or a lens): a
+   session never waives. Step 2 took `factory-escalated` off, so put it
+   back: an escalated job with `F escalate <job> <KIND>`, then tell the
+   owner to run `F resolve <job> --waive <what> --to approve` from their
+   own terminal; a `[needs decision]` PR (`pr-open`, which `F resolve`
+   refuses) by adding the label again, then tell the owner to run `F set
+   <job> pr_review=waived` or `F set <job> waive:<lens>=<head>` there and
+   take the label off; the next pass reopens it `--to approve`. When `F
+   reopen` refuses with a message that names `F resolve`, put the label
+   back the same way and show the owner that message.
 4. Only rejected records, or exit 1: tell the owner, with the reasons in
    `chat.rejected`, and leave the job escalated. Never answer a question
    yourself, never retry by writing a record, and never quote the owner with
@@ -925,3 +977,7 @@ After an approve that follows the owner's answer to a `[needs decision]` PR
 `## Needs your decision` and with `## Owner decisions`, run
 `F pr-edit <id>` (it drops the `[needs decision]` prefix, since decision.md
 is `APPROVE`), then `F set <id> phase=pr-open`. The head did not change, so nothing is pushed.
+The same holds after the owner's `F resolve` (GOO-827): the job comes back
+in `approve` on the same head with the waivers set. Run the approver; its
+decision.md carries `## Waived`, and pr-body.md gets the same section
+(step 6.1) before `F push` or `F pr-edit`.

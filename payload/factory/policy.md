@@ -38,6 +38,32 @@ the spec writer and the approver read it. Two rules, both required:
   the repository owner (`authorAssociation` OWNER) and it starts with
   `Owner:`. Linear is private, so there the prefix is enough.
 
+**Owner steps on an escalated job** (GOO-827, the owner's decisions of
+2026-12-10):
+
+- **Ship the head as it is with `F resolve`.** The owner runs `F resolve
+  <job> --waive WHAT[,WHAT...] --to approve [--note FILE]` from their own
+  terminal (WHAT: `pr_review`, `screenshots`, `verify_ok`, or a lens of the
+  round). After one authentication it waives each WHAT on the head, posts
+  the `Owner:` answer, runs `F answers` and `F reopen --to approve`, and
+  takes `factory-escalated` off last, so no loop resumes the job between
+  steps. A failed step stops with what was done; the same command finishes
+  it. A reopen of an escalated job refuses the wrong orders it can see and
+  names `F resolve`: the label off before the reopen (the loop's own reopen
+  drops the waiver), an approve before the waiver, and a reopen that is
+  not to approve while a stopped `F resolve`'s waiver stands.
+- **A lens waiver is bound to a head and a round.** `F set <job>
+  waive:<lens>=<head>` (or `F resolve --waive <lens>`) covers that lens's
+  CHANGES of the job's round on that head, and nothing else: a new head or
+  a new round needs the lens again. pr-body.md and decision.md name each
+  waived lens in a `## Waived` section: the lens, the head and the finding.
+  `F set lenses:<N>` never drops a lens that wrote its verdict for round N.
+- **A spec change is a new job.** An owner answer never amends the spec
+  of a job that has a PR, in any round, nor of a job in its last round
+  before the cap, PR or not: the approver escalates DEFECT, and the
+  factory abandons the job for a rebuild (`rebuild=yes`) or files a new
+  issue.
+
 Nobody picks answers out of comments by hand. Issue text written before the
 question, audit findings and review-bot comments are not owner decisions,
 even when they recommend the change.
@@ -52,8 +78,18 @@ records it in `~/.claude/factory/owner-chat/`, with the processes above
 it: how many are Claude Code, and the chain up to the one launchd started.
 Each process is recorded by the real path of its executable and the code
 signature of the code it runs, as the kernel and `/usr/bin/codesign` report
-them, not by its `ps` name (argv[0], which any process sets). `F answers`
-uses a record only when:
+them, not by its `ps` name (argv[0], which any process sets). The hook
+reads the signatures within one time budget that counts from the hook's
+start (GOO-1045): the session's Claude Code process first, with all of it
+but a reserve kept for the host checks. It does not read them for the
+system shells and `/usr/bin/login` (matched by path only, on the sealed
+system volume), and reads only the identifier of herdr and the desktop
+app's session server (matched by path only; the Claude count still reads
+their identifier). A signature the hook could not read in time is recorded
+as out of time, not as unsigned. It never counts as signed, and a chain
+that holds one is never accepted. Where reading it could change the
+verdict, the reason says the check ran out of time and that answering again
+when the Mac is less busy can work. `F answers` uses a record only when:
 
 - the record store is as the hook writes it (fix round 5): `~/.claude`,
   `~/.claude/factory` and `owner-chat/` are real folders, not links, opened
@@ -205,15 +241,55 @@ What `F answers` does not reject:
   mode-on round and wait checks, another session's lease or the job's home
   Mac (`F set`, `F release`), `F adopt`, `F authorize-rework`, a per-Mac mode
   (`verify-mode`, `parallel`, `ci-stale`, `lease-store`),
-  `F pr-create --confirm-absent` and an `Owner:` line in `F pr-comment`.
+  `F pr-create --confirm-absent`, an `Owner:` line in `F pr-comment`,
+  (GOO-906) the writer check's stored decision (`F set <id>
+  writers_pin=on|off`) and `F migrate` other than `--dry-run`, and
+  (GOO-827) a lens waiver (`F set <id> waive:<lens>=<head>`) and
+  `F resolve`, which asks once for all its steps.
   Other `F` commands ask nothing. From a terminal, one of them on a job
   that another live session drives, or that lives on another Mac, exits 3
   and names `F release` or `F adopt`. The sudo check stops only a session
-  that runs the shipped helper unmodified. Code that runs as the owner's
-  user needs no window to get past it: it can change what the helper runs
-  (a `sitecustomize` or `.pth` file in a user-writable site-packages of the
-  `python3` the helper starts with, or the helper's files, which that user
-  owns), or write to Linear directly with the key file (follow-up: GOO-911).
+  that runs the shipped helper unmodified. Since GOO-911 (stage 1) the
+  helper starts as `/usr/bin/python3 -IS` (its first line; the watchdog,
+  `factory-job-session` and the UI run its file itself), so no
+  `PYTHONPATH`, `sitecustomize`, `usercustomize` or `.pth` file runs in it,
+  and an installed helper checks its own files (`bin/factory` and
+  `bin/helper/*.py`) against the sha256 `factory-sync` recorded when it
+  wrote them (`~/.claude/factory/.plugin-sync.json`). On a mismatch, or with
+  no record, every command but the `--read-only` ones, `doctor` and help
+  exits 1 and names the files and the fix (`factory-sync --force <path>`
+  from the owner's terminal). That includes the commands that only read
+  (`constants`, `list`, `show`, `parallel`, `chat-pending`): they run the
+  parts too. `--read-only` commands, `doctor` and help still run. While
+  `factory-sync` holds its lock (`.plugin-sync.lock`: it writes the files
+  first and the record last), a mismatch waits a few seconds and is checked
+  again; a sync still writing then is exit 5, run again later, in one line
+  that names what differs and the fix. A run that waited may hold an old
+  core in memory: the sync writes `bin/factory` first, often before the run
+  reads it to check, so the check sees the new core either way. The new
+  parts must never run on the old core, so a run that waited and then
+  checks clean (or finds `bin/factory` changed) runs itself again, once, on
+  the same interpreter and flags; a run that is that re-exec and waits again
+  is exit 5. A sync cut
+  off part way (a SessionStart timeout, a kill) after it wrote some of the
+  helper's files leaves them unrecorded, and then every such command
+  refuses until the next sync records them; while a job holds its lease the
+  sync waits (up to the lease's 2 h), so the fix is `factory-sync --force`
+  from the owner's terminal, which records them even where it says "not a
+  conflict, nothing to force". The helper loads `lib/gate_integrity.py`
+  (the gate record writers) only once its bytes match the record too, and
+  runs those bytes, never a `.pyc`. Stage 1 does not stop code that runs as
+  the owner's user from editing the helper itself (`bin/factory` together
+  with the check, or the record), from running a copy of the helper from
+  another folder, from reading the Linear key file, or from writing to
+  Linear or GitHub directly. Nor does it check every load of the helper's
+  code: only a run of `bin/factory` as a script checks. `factory-bisect`
+  (`load_helper`, a `SourceFileLoader`) and `factory-owner-chat`
+  (`runpy.run_path`) run the installed helper and its parts unchecked, and
+  under `-IS` that `SourceFileLoader` loads a planted
+  `bin/__pycache__/factorycpython-39.pyc` whose header matches the source
+  in its place. Stage 2 of GOO-911 (a root-owned signer and verifier) is
+  the follow-up for all of these.
 - The desktop app's session server (the owner's decision of 2026-11-30): a
   session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
   session, matched by path only, because the server is ad hoc signed. A
@@ -256,8 +332,10 @@ What `F answers` does not reject:
 - A deliberate transcript append: a session that writes a record and a
   matching transcript entry by a path the Bash guard cannot see. Since fix
   round 6 the guard lists no writer forms. It denies any Bash call that names
-  the protected set (the `owner-chat` store, or anything under
-  `~/.claude/projects`) in a spelling it recognises, unless the whole call
+  the protected set (the `owner-chat` store, anything under
+  `~/.claude/projects`, and since GOO-906 the writer check's mode file
+  `~/.claude/factory/writers.mode`, which only the owner writes, from their
+  own terminal) in a spelling it recognises, unless the whole call
   is a plain read: cat, head, tail, wc, ls, stat, grep, rg (no `--pre`), jq,
   sed that only prints, find without actions, and a few other readers,
   joined by pipes, `;`, `&`, `&&`, `||` or a newline, and perhaps grouped in
@@ -267,7 +345,8 @@ What `F answers` does not reject:
   in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin; the guard trusts
   the reader program itself. The recognised spellings are:
   - the bare words `owner-chat` (other than the hook's own name,
-    `factory-owner-chat`) and `.claude/projects` anywhere in the call,
+    `factory-owner-chat`), `.claude/projects` and `writers.mode` anywhere
+    in the call,
     including quotes, comments, program text and heredoc bodies, in any
     letter case, after quotes and backslashes are dropped, `$'..'` is
     decoded, the APFS firmlink `/System/Volumes/Data`, `~`, `~user`,
@@ -375,7 +454,7 @@ the cross-model dissent until `F answers` has found an owner answer
 such an answer opens the round past the cap: the `answers.md` that
 `F answers` wrote, passed to `F reopen --to build` while the PR still asks. A session cannot set the
 records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
-`answer_round`, `answered`).
+`answer_round`, `answered`, `cap_auto_repair`).
 
 - **Provisional decisions (P1, P3).** A spec-stage question does not park the
   job when every rule it cites is P1 or P3 (`PROVISIONAL_RULES` in
@@ -405,7 +484,42 @@ records they write (`provisional`, `cap_extended`, `xmodel_dissent`,
   approver judges it: a finding it holds real is a DEFECT; otherwise it
   escalates POLICY and the owner decides on the draft PR whether to merge as
   is or rework (one round past the cap, once per job). Anything else
-  escalates DEFECT as before.
+  escalates DEFECT as before, unless the automatic repair round below
+  applies.
+- **One automatic repair round (GOO-1047, the owner's decision of
+  2026-12-10).** At the cap, a round that would escalate DEFECT gets one
+  more round instead, with no owner step, when all of these hold. Only the
+  code lens, or code and the cross-model lens, ask for changes, and every
+  other lens is PASS on the head. There is no verification-plan dispute, no
+  rebuild (scope growth), and the round is converging. The job has had no
+  round past its cap by any route: no extension, no earlier automatic
+  round, no owner repair authorization, no round an owner answer opened,
+  and `max_rounds` still at most 3. It has no hold. The spec is agreed, with
+  an explicit `## Files` list and no open or unanswered provisional
+  decision, and its text cites no SENSITIVE rule (S1-S3, read in any case,
+  so a stray `s1` also escalates). The job was never escalated SENSITIVE:
+  neither its kind nor line 2 of decision.md, or of a decision-<k>.md that
+  a reopen set aside, says so. Each lens that asks for changes names one
+  numbered finding, read from every `## Findings` section of its review;
+  two findings of one lens are two defects. Together they name one defect:
+  the first line of each places it by its first `path:line` and names no
+  other file, all are on one file, their line ranges (`path:a-b`) overlap
+  or lie within three lines of each other, none is P0, and each has a
+  `Fix:` line (any case) with a concrete fix. An earlier round's findings
+  named that file, the branch changes it, and the spec's `## Files` covers
+  it. `F cap` then raises `max_rounds` by one and records
+  `cap_auto_repair`, once per job: a reopen or a re-spec never grants a
+  second one. From the grant to the end of the next round, and until a
+  reopen, `F commit` refuses any commit after the spec changed and any
+  file outside the spec's `## Files` (with the files the entries imply,
+  such as a lock file); a merge of the base answers only for what it
+  changes beyond taking the base's changes. The repaired head goes through
+  the full review and approval. At the next cap the cross-model dissent,
+  and an active owner repair authorization's adjudication, go on as above;
+  anything else escalates DEFECT ("the automatic repair round is used").
+  A cross-model finding with no code finding keeps the dissent route: the
+  approver judges it first. An owner repair authorization, the owner's
+  answers and every SENSITIVE, POLICY or scope decision stay the owner's.
 - **Job-specific review repairs.** After the spec is agreed, the owner may
   grant one allowance of one to four rounds from their own terminal with
   `F authorize-rework <job> <rounds>`. At the cap the approver marks
@@ -508,7 +622,8 @@ answer on GOO-815), and any lowered floor or threshold.
 
 Any failed APPROVE check: an acceptance criterion not met, a review not PASS on
 the branch head (except the recorded cross-model dissent, "Rules the owner
-delegated"), a merge conflict, a gate the helper refused.
+delegated", and a lens the owner waived on that head, GOO-827), a merge
+conflict, a gate the helper refused.
 ## Draft recovery pilot
 
 A repository profile can enable `features.draft_recovery` after all writers

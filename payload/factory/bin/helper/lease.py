@@ -115,6 +115,10 @@ def owner_terminal() -> bool:
 OWNER_SUDO = "/usr/bin/sudo"
 OWNER_TTY = "/dev/tty"
 OWNER_AUTH_TIMEOUT = 60   # seconds the owner has to answer one prompt
+# GOO-827: the job whose owner-only steps this process may run with no new
+# prompt. Set only by `F resolve`, after is_owner authenticated the owner for
+# that command, and cleared when it ends; nothing is written or cached.
+_OWNER_GRANT: dict = {"job": None}
 
 
 def is_owner(d: dict | None = None, *lines: str) -> bool:
@@ -131,9 +135,13 @@ def is_owner(d: dict | None = None, *lines: str) -> bool:
     and `lines`: what else the step acts on, each read before the prompt
     (the PR head a waiver names, the note a reopen records). The command
     acts on exactly that state: save() refuses (exit 5) when Linear changed
-    since."""
+    since. GOO-827: inside `F resolve`, which authenticated the owner once
+    for its whole run, the owner-only steps it runs on that job (its
+    reopen) ask nothing more (_OWNER_GRANT, held only for that run)."""
     if not owner_terminal():
         return False
+    if d and _OWNER_GRANT["job"] is not None and d.get("id") == _OWNER_GRANT["job"]:
+        return True
     request = ["factory " + shlex.join(sys.argv[1:])]
     if d:
         state = f"job {d.get('id')}: phase {d.get('phase')}, revision {d.get('rev', 0)}"
@@ -1024,6 +1032,11 @@ def cmd_claim(job: str) -> None:
     d = load(job)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; only active jobs take a lease", 1)
+    # GOO-906: after the home-Mac check (take_lease, exit 3) for a job
+    # homed elsewhere.
+    why = codex_writers_problem(d) if d.get("home") in (None, host()) else None
+    if why:
+        die(why, 1)
     mode, slots, _ = par_mode()
     if mode == "on" and session_id() and lease_state(d) in ("free", "stale"):
         with par_lock():
@@ -1200,6 +1213,10 @@ def cmd_active(argv: list[str] | None = None) -> None:
             let_go(d)
             skipped.append({"id": d["id"], "why": missing})
             continue
+        codex = lease_state(d) in ("free", "stale") and codex_writers_problem(d)
+        if codex:  # GOO-906: F claim would refuse it
+            skipped.append({"id": d["id"], "why": codex})
+            continue
         rows.append({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
                      "linear": d.get("linear"), "pr": d.get("pr"),
                      "lease": lease_state(d),
@@ -1286,6 +1303,10 @@ def _active_on(k: int) -> None:
         deferred = []
         for d in rows:
             if lease_state(d) not in ("free", "stale"):
+                continue
+            codex = codex_writers_problem(d)
+            if codex:  # GOO-906: F claim would refuse it
+                deferred.append({"id": d["id"], "why": codex})
                 continue
             ok, why = admit(d, jobs, False, slots, sid, cache=cache)
             if not ok:

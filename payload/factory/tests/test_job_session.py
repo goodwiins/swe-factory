@@ -44,11 +44,15 @@ class World:
     {"agent_status", "workspace_id"}; `workspaces` is herdr's list (each
     with `workspace_id`, `label`, and for `pane list` its `panes`). `jobs`
     maps a job id to (phase, lease) for the list. `fail` names herdr calls
-    that fail (their first two words, joined by a space)."""
+    that fail (their first two words, joined by a space). `unnamed` is a
+    list of agents herdr lists without a string `name` (GOO-1027: a pane the
+    owner opened by hand): each is the raw dict, so a test can leave the key
+    out or give it a value that is not a string."""
 
     def __init__(self, agents=None, workspaces=None, down=False, mode="off", jobs=None,
-                 list_rc=0, fail=(), exits=True, handoff_rc=0, profile=NOUS_PATH):
+                 list_rc=0, fail=(), exits=True, handoff_rc=0, profile=NOUS_PATH, unnamed=()):
         self.agents = {k: dict(v) for k, v in (agents or {}).items()}
+        self.unnamed = [dict(u) for u in unnamed]
         self.workspaces = [dict(w) for w in (workspaces or [])]
         self.down, self.mode, self.list_rc = down, mode, list_rc
         self.list_out = None   # GOO-891: raw list --json output, when a test sets it
@@ -77,21 +81,25 @@ class World:
         assert kw.get("timeout"), f"no timeout on {argv}"
         if argv[0] == "herdr":
             return self.herdr(argv[1:])
-        assert argv[0] == sys.executable and argv[1] == str(JS_PATH.resolve().parent / "factory"), argv
-        if argv[2:] == ["parallel"]:
+        # GOO-911: the helper's file is run itself (its first line pins the
+        # interpreter), never with this script's python.
+        assert argv[0] == str(JS_PATH.resolve().parent / "factory"), argv
+        if argv[1:] == ["parallel"]:
             if self.mode == "broken":
                 return subprocess.CompletedProcess(argv, 6, "", "boom")
+            if self.mode == "refused":   # GOO-911: the helper's self-check refusal
+                return subprocess.CompletedProcess(argv, 1, "", REFUSAL + "\n")
             slots = 2 if self.mode == "on" else None
             return subprocess.CompletedProcess(argv, 0, json.dumps({"mode": self.mode, "slots": slots}), "")
-        if argv[2:3] == ["handoff"] and len(argv) == 4:
+        if argv[1:2] == ["handoff"] and len(argv) == 3:
             return subprocess.CompletedProcess(argv, self.handoff_rc, "{}", "")
-        if argv[2:3] == ["claim"] and len(argv) == 4:
+        if argv[1:2] == ["claim"] and len(argv) == 3:
             return subprocess.CompletedProcess(argv, 0, "{}", "")
-        if argv[2:4] == ["--read-only", "profile"] and len(argv) == 5:
+        if argv[1:3] == ["--read-only", "profile"] and len(argv) == 4:
             if self.profile is None:
                 return subprocess.CompletedProcess(argv, self.profile_rc, "", self.profile_err + "\n")
             return subprocess.CompletedProcess(argv, 0, json.dumps({"path": self.profile}), "")
-        if argv[2:] == ["--read-only", "list", "--json"]:
+        if argv[1:] == ["--read-only", "list", "--json"]:
             # GOO-891: the JSON form, as cmd_list prints it.
             out = json.dumps({"offline": "test" if self.list_rc == 4 else None, "jobs": [
                 {"id": j, "phase": ph, "round": 1, "pr": None, "home": "mini",
@@ -109,7 +117,8 @@ class World:
             return self._ok({"result": {"workspaces": [
                 {k: v for k, v in w.items() if k != "panes"} for w in self.workspaces]}})
         if a == ["agent", "list"]:
-            return self._ok({"result": {"agents": [{"name": n, **v} for n, v in self.agents.items()]}})
+            return self._ok({"result": {"agents": [
+                {"name": n, **v} for n, v in self.agents.items()] + [dict(u) for u in self.unnamed]}})
         if a[:2] == ["agent", "get"] and len(a) == 3:
             got = self.agents.get(a[2])
             return self._ok({"result": {"agent": got}}) if got else self._ok(None, 1)
@@ -146,6 +155,7 @@ class World:
             assert any(w["workspace_id"] == a[2] for w in self.workspaces), a
             self.workspaces = [w for w in self.workspaces if w["workspace_id"] != a[2]]
             self.agents = {k: v for k, v in self.agents.items() if v.get("workspace_id") != a[2]}
+            self.unnamed = [u for u in self.unnamed if u.get("workspace_id") != a[2]]
             return self._ok({"result": {}})
         raise AssertionError(f"unexpected herdr call {a}")
 
@@ -158,7 +168,7 @@ class World:
             ["workspace", "create"], ["workspace", "close"], ["agent", "start"], ["agent", "prompt"])]
 
     def helper_calls(self):
-        return [c[2:] for c in self.calls if c[0] != "herdr"]
+        return [c[1:] for c in self.calls if c[0] != "herdr"]
 
     def prompts(self):
         return [c[2:] for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
@@ -309,7 +319,7 @@ def test_open_hands_the_lease_over_just_before_the_prompt(js, monkeypatch, capsy
     opened(js, w, monkeypatch, capsys)
     assert w.helper_calls() == [["parallel"], ["--read-only", "list", "--json"],
                                 ["--read-only", "profile", JOB], ["handoff", JOB]]
-    i = next(i for i, c in enumerate(w.calls) if c[2:3] == ["handoff"])
+    i = next(i for i, c in enumerate(w.calls) if c[1:2] == ["handoff"])
     later = [c[1:] for c in w.calls[i + 1:] if c[0] == "herdr"]
     assert later == [["agent", "prompt", name_of(js), PROMPT]]
     w.agents[name_of(js)]["agent_status"] = "idle"
@@ -393,7 +403,7 @@ def test_a_profile_the_helper_cannot_answer_is_exit_4(js, monkeypatch, capsys, r
         real = w.run
 
         def run(argv, **kw):
-            if argv[2:4] == ["--read-only", "profile"]:
+            if argv[1:3] == ["--read-only", "profile"]:
                 w.calls.append([str(a) for a in argv])
                 raise subprocess.TimeoutExpired(argv, kw["timeout"])
             return real(argv, **kw)
@@ -576,7 +586,13 @@ def test_the_prompt_is_the_one_fixed_line(js):
 
 # ---------------------------------------------- one job at a time (mode off) --
 
-@pytest.mark.parametrize("mode", ["off", "shadow", "broken"])
+REFUSAL = ("factory: refused: the helper's own files are not what factory-sync installed: "
+           "~/.claude/factory/bin/helper/lease.py (changed). Fix: from the owner's terminal, run "
+           "`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force "
+           ".claude/factory/bin/helper/lease.py`. --read-only commands and doctor still run.")
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "broken", "refused"])
 def test_mode_not_on_sends_no_second_job_while_another_runs(js, monkeypatch, capsys, mode):
     """Parallel mode off (or shadow, or unreadable): one job at a time per
     Mac. A job whose lease another session holds keeps this one queued."""
@@ -589,6 +605,21 @@ def test_mode_not_on_sends_no_second_job_while_another_runs(js, monkeypatch, cap
                                 "2026-11-30-x": ("build", "remote"), "2026-11-30-y": ("spec", "stale")})
     code, got = opened(js, w2, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
+
+
+def test_a_refused_mode_read_is_logged(js, monkeypatch, capsys):
+    """GOO-911: `factory parallel` refused (the helper's files are not what
+    factory-sync installed) reads as off, as any failed read, and the
+    refusal is logged on stderr; stdout stays the one JSON line."""
+    w = World(mode="refused", jobs={JOB: ("build", "free")})
+    monkeypatch.setattr(js, "subprocess", w.ns())
+    capsys.readouterr()
+    assert js.room(JOB) == (True, 0, "")
+    out, err = capsys.readouterr()
+    assert out == "" and err == f"factory-job-session: factory parallel {REFUSAL[:300]}\n"
+    w = World(mode="broken", jobs={JOB: ("build", "free")})
+    monkeypatch.setattr(js, "subprocess", w.ns())
+    assert js.room(JOB) == (True, 0, "") and capsys.readouterr().err == ""
 
 
 def test_the_jobs_own_lease_never_blocks_it(js, monkeypatch, capsys):
@@ -929,3 +960,205 @@ def test_close_finished_requires_valid_inventory_after_exit(js, monkeypatch, cap
     run(js, w, monkeypatch, capsys, "close-finished")
     assert w.acts() == [["agent", "prompt", name, "/exit"]]
     assert JOB in record(js)
+
+
+# ------------------------------------------- unnamed panes (GOO-1027) --
+# A pane the owner opens by hand has no `name`: herdr's `agent list` leaves
+# the key out (2026-12-10: 16 of 49 agents). The opener used to read that as
+# "herdr is not reachable" and opened and closed nothing, on every run.
+
+UNNAMED_SHAPES = {
+    "key left out": {"agent_status": "idle", "workspace_id": "wU"},
+    "name is null": {"name": None, "agent_status": "working", "workspace_id": "wU"},
+    "name is a number": {"name": 7, "agent_status": "blocked", "workspace_id": "wU"},
+    "no workspace either": {"agent_status": "idle"},
+}
+
+
+def unnamed_panes():
+    """Four hand-opened panes in a workspace of their own, `wU`, as herdr lists them."""
+    return list(UNNAMED_SHAPES.values())
+
+
+def owner_workspace():
+    """The workspace `wU` those panes live in: not a job's."""
+    return {"workspace_id": "wU", "label": "scratch", "pane_count": 4, "panes": []}
+
+
+@pytest.mark.parametrize("shape", sorted(UNNAMED_SHAPES))
+def test_open_starts_a_session_when_an_unnamed_pane_is_listed(js, monkeypatch, capsys, shape):
+    """The reported failure: one unnamed agent in the list, and `open` said
+    `herdr is not reachable` and did nothing. It starts the job's agent as
+    it would without that pane, and sends it nothing else."""
+    w = World(workspaces=[owner_workspace()], unnamed=[UNNAMED_SHAPES[shape]])
+    code, got = opened(js, w, monkeypatch, capsys)
+    name = name_of(js)
+    assert code == 0 and got == {"job": JOB, "agent": name, "action": "started", "prompt": PROMPT}
+    assert w.acts() == [
+        ["workspace", "create", "--label", name, "--cwd", nous_dir(js), "--no-focus"],
+        ["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000"],
+        ["agent", "prompt", name, PROMPT]]
+    assert record(js)[JOB]["agent"] == name
+
+
+def test_open_prompts_the_jobs_own_agent_among_unnamed_panes(js, monkeypatch, capsys):
+    """A job's agent already there, and unnamed panes listed beside it
+    (in the owner's workspace, and in the job's own): the job's agent, found
+    by its name, is prompted once, and no unnamed pane is."""
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    w.workspaces.append(owner_workspace())
+    w.unnamed = unnamed_panes() + [{"agent_status": "idle", "workspace_id": "w1"}]
+    for status in ("idle", "done"):
+        w.agents[name]["agent_status"] = status
+        w.calls.clear()
+        code, got = opened(js, w, monkeypatch, capsys)
+        assert code == 0 and got["action"] == "prompted" and got["agent"] == name
+        assert w.acts() == [["agent", "prompt", name, PROMPT]]
+    assert len(w.workspaces) == 2 and list(w.agents) == [name]
+
+
+def test_an_unnamed_pane_is_never_taken_for_the_jobs_agent(js, monkeypatch, capsys):
+    """A busy unnamed pane does not make the job's agent look busy, and an
+    idle one is not prompted in its place: with no agent of the job's
+    name, `open` starts one. It never starts it in, or prompts, an
+    unnamed pane (here the one in the workspace that carries the job's
+    label)."""
+    name = name_of(js)
+    mine = {"workspace_id": "wJ", "label": name, "pane_count": 1,
+            "panes": [{"pane_id": "wJ:p1", "agent": "claude", "agent_status": "working"}]}
+    w = World(workspaces=[mine, owner_workspace()],
+              unnamed=[{"agent_status": "working", "workspace_id": "wJ"}] + unnamed_panes())
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started" and got["agent"] == name
+    assert all(c[:2] != ["agent", "start"] or c[5] != "wJ:p1" for c in w.acts())
+    assert [p[0] for p in w.prompts()] == [name]
+    assert all(c[2] == name for c in w.acts() if c[:2] == ["agent", "prompt"])
+
+
+def test_close_finished_closes_a_finished_jobs_session_among_unnamed_panes(js, monkeypatch, capsys):
+    """The other half of the reported failure. The finished job's session
+    is closed as before, through `/exit` and `workspace close` (which asks
+    herdr for the list again while it waits); the owner's panes, and the
+    unfinished job's session, stay."""
+    w, (n1, n2) = finished_world(js, monkeypatch, capsys,
+                                 {JOB: ("merged", "-"), JOB2: ("pr-open", "-")})
+    w.workspaces.append(owner_workspace())
+    w.unnamed = unnamed_panes()
+    code, out = run(js, w, monkeypatch, capsys, "close-finished")
+    assert code == 0 and out.splitlines() == [f"closed {n1} (job {JOB}, merged)"]
+    assert w.acts() == [["agent", "prompt", n1, "/exit"], ["workspace", "close", "w1"]]
+    assert list(w.agents) == [n2] and list(record(js)) == [JOB2]
+    assert [x["workspace_id"] for x in w.workspaces] == ["w2", "wU"]
+    assert w.unnamed == unnamed_panes()
+
+
+def test_close_finished_dry_run_among_unnamed_panes(js, monkeypatch, capsys):
+    w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    w.unnamed = unnamed_panes()
+    before = js.STATE.read_text()
+    code, out = run(js, w, monkeypatch, capsys, "close-finished", "--dry-run")
+    assert code == 0 and out.splitlines() == [f"would close {n1} (job {JOB}, merged)"]
+    assert w.acts() == [] and js.STATE.read_text() == before
+
+
+@pytest.mark.parametrize("agent_there", [True, False])
+def test_close_finished_never_closes_a_workspace_that_holds_an_unnamed_pane(js, monkeypatch, capsys,
+                                                                           agent_there):
+    """The owner opened a pane in a finished job's workspace. It is not
+    the job's agent and is never prompted, and closing the workspace would
+    end it: the session is left open, the job's agent there or not (with
+    the agent gone, the pane count alone would not stop the close)."""
+    w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    w.unnamed = [{"agent_status": "idle", "workspace_id": "w1"}]
+    if agent_there:
+        w.workspaces[0]["pane_count"] = 2
+    else:
+        del w.agents[n1]
+    code, out = run(js, w, monkeypatch, capsys, "close-finished")
+    assert code == 0
+    assert out.splitlines() == [f"left alone {n1} (job {JOB}, merged): "
+                                "another agent runs in its workspace"]
+    assert w.acts() == [] and len(w.workspaces) == 2 and JOB in record(js)
+
+
+@pytest.mark.parametrize("status", ["idle", "done", "working", "blocked", None])
+def test_close_finished_ignores_the_state_of_an_unnamed_pane(js, monkeypatch, capsys, status):
+    """An unnamed pane, ready or busy, is never prompted and never makes the
+    closer wait on it: it is in the job's workspace, so the workspace stays."""
+    w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    del w.agents[n1]
+    w.unnamed = [{"agent_status": status, "workspace_id": "w1"}]
+    code, out = run(js, w, monkeypatch, capsys, "close-finished")
+    assert code == 0 and w.acts() == [] and len(w.workspaces) == 2
+
+
+def test_status_reports_the_recorded_sessions_among_unnamed_panes(js, monkeypatch, capsys):
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    w.workspaces.append(owner_workspace())
+    w.unnamed = unnamed_panes()
+    code, out = run(js, w, monkeypatch, capsys, "status")
+    rows = json.loads(out)["sessions"]
+    assert code == 0 and [(r["job"], r["agent"], r["state"], r["workspace"]) for r in rows] == \
+        [(JOB, name, "idle", True)]
+    assert w.acts() == []
+
+
+def test_the_snapshot_keeps_an_unnamed_pane_and_still_refuses_what_it_cannot_read(js, monkeypatch):
+    """An unnamed pane stays in the list, unchanged, so the closer sees who
+    is in a workspace. The answers that stay None, as `herdr is not
+    reachable`: herdr fails, the output is not JSON, a list is not one, an
+    entry is not an object, a named agent has no string `workspace_id`."""
+    ws = [{"workspace_id": "w1", "label": "a"}]
+    real_herdr = js.herdr
+
+    def snap(agents, spaces=ws):
+        def fake(*args):
+            return {"result": {"agents": agents}} if args[0] == "agent" else {"result": {"workspaces": spaces}}
+        monkeypatch.setattr(js, "herdr", fake)
+        return js.snapshot()
+
+    named = {"name": "fjob-x-0000", "agent_status": "idle", "workspace_id": "w1"}
+    got = snap([named] + unnamed_panes())
+    assert got is not None and got[0] == [named] + unnamed_panes() and got[1] == ws
+    assert snap(unnamed_panes()) is not None and snap([]) is not None
+    assert snap([{**named, "workspace_id": None}]) is None
+    assert snap([{**named, "workspace_id": 3}]) is None
+    assert snap([{k: v for k, v in named.items() if k != "workspace_id"}]) is None
+    assert snap([named, "pane"]) is None
+    assert snap([named, None]) is None
+    assert snap({"not": "a list"}) is None
+    assert snap([named], spaces={"not": "a list"}) is None
+    assert snap([named], spaces=[{"label": "no id"}]) is None
+    # herdr itself failing, or printing something that is not JSON
+    monkeypatch.setattr(js, "herdr", real_herdr)
+    for rc, out in ((1, ""), (0, "not json"), (0, "[1, 2]")):
+        stub = types.SimpleNamespace(
+            run=lambda argv, **kw: subprocess.CompletedProcess(argv, rc, out, ""),
+            TimeoutExpired=subprocess.TimeoutExpired, SubprocessError=subprocess.SubprocessError)
+        monkeypatch.setattr(js, "subprocess", stub)
+        assert js.snapshot() is None, (rc, out)
+
+
+@pytest.mark.parametrize("how", ["named agent without workspace_id", "agents is not a list",
+                                 "workspaces is not a list"])
+def test_open_with_an_unreadable_list_is_still_herdr_not_reachable(js, monkeypatch, capsys, how):
+    """An answer this script cannot read is not an answer about the unnamed
+    panes: `open` changes nothing and says herdr is not reachable, exit 4."""
+    w = World()
+    real = w.herdr
+
+    def bad(a):
+        if how == "named agent without workspace_id" and a == ["agent", "list"]:
+            return w._ok({"result": {"agents": [{"name": "fjob-x-0000", "agent_status": "idle"}]}})
+        if how == "agents is not a list" and a == ["agent", "list"]:
+            return w._ok({"result": {"agents": {"a": 1}}})
+        if how == "workspaces is not a list" and a == ["workspace", "list"]:
+            return w._ok({"result": {"workspaces": "none"}})
+        return real(a)
+
+    monkeypatch.setattr(w, "herdr", bad)
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 4 and got == {"job": JOB, "action": "none", "why": "herdr is not reachable"}
+    assert w.acts() == [] and not js.STATE.exists()

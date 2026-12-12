@@ -29,6 +29,9 @@ from test_factory import BIN, load_module
 
 UP_PATH = BIN / os.environ.get("FACTORY_UP_BIN", "factory-up")
 UP0_PATH = BIN.parent / "tests" / "reference" / "factory-up.pre-parallel"
+# GOO-911: the watchdog runs the helper's file itself (its first line pins
+# the interpreter); the reference watchdog ran it with its own python.
+UP_HELPER = str(UP_PATH.resolve().parent / "factory")
 REAL_FACTORY = os.path.realpath(os.path.expanduser("~/.claude/factory"))
 EXTRA_PROMPT = "/loop /swe-factory next --slot 2"
 OLD_LOOPS = ("factory", "merge", "review")
@@ -99,23 +102,27 @@ class World:
                 raise OSError("no such file")
             rc, out, *err = self.job_sessions
             return subprocess.CompletedProcess(argv, rc, out, err[0] if err else "")
-        if argv[1].endswith("/factory") and argv[2:] == ["parallel"]:
+        h = argv[1:] if argv[0] == sys.executable else argv   # the reference's form
+        if h[0].endswith("/factory") and h[1:] == ["parallel"]:
             p = self.parallel
             if p == "timeout":
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
             if p == "oserror":
                 raise OSError("no such file")
             if isinstance(p, tuple):
-                return subprocess.CompletedProcess(argv, p[1], p[2], "")
+                return subprocess.CompletedProcess(argv, p[1], p[2], p[3] if len(p) > 3 else "")
             return subprocess.CompletedProcess(argv, 0, json.dumps(p) + "\n", "")
-        if argv[1].endswith("/factory") and argv[2] == "gc":
+        if h[0].endswith("/factory") and h[1] == "gc":
+            if self.gc_out == "no exec bit":   # GOO-911: the helper's file at 0644
+                raise PermissionError(13, "Permission denied")
             return subprocess.CompletedProcess(argv, 0, self.gc_out, "")
-        if argv[1].endswith("/factory") and argv[2:] == ["chat-pending"]:
+        if h[0].endswith("/factory") and h[1:] == ["chat-pending"]:
             if self.chat_pending == "timeout":
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
-            return subprocess.CompletedProcess(argv, self.chat_pending[0], self.chat_pending[1], "")
-        if argv[1].endswith("/factory") and argv[2] == "answers" and len(argv) == 4:
-            got = self.answers[argv[3]].pop(0)
+            rc, out, *err = self.chat_pending
+            return subprocess.CompletedProcess(argv, rc, out, err[0] if err else "")
+        if h[0].endswith("/factory") and h[1] == "answers" and len(h) == 3:
+            got = self.answers[h[2]].pop(0)
             if got == "timeout":
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
             rc, out, *err = got
@@ -342,15 +349,15 @@ def test_the_parallel_read_comes_after_herdr_is_reachable(tmp_path, monkeypatch,
     w = World(down=True, parallel=MODES["on 2"])
     lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
     assert lines == ["herdr server not reachable; nothing to do until it runs"]
-    assert [c[2:] for c in w.calls if c[0] != "herdr"] == [["chat-pending"]] and st is None
+    assert [c[1:] for c in w.calls if c[0] != "herdr"] == [["chat-pending"]] and st is None
 
 
-def test_parallel_read_runs_the_sibling_helper_with_this_python(tmp_path, monkeypatch):
+def test_parallel_read_runs_the_sibling_helper_file_itself(tmp_path, monkeypatch):
     mod = _load(UP_PATH)
     w = World(parallel=MODES["on 2"])
     monkeypatch.setattr(mod, "subprocess", w.ns())
     assert mod.parallel_slots() == ("on", 2)
-    assert w.calls == [[sys.executable, str(UP_PATH.resolve().parent / "factory"), "parallel"]]
+    assert w.calls == [[UP_HELPER, "parallel"]]
 
 
 @pytest.mark.parametrize("text, want", [
@@ -473,16 +480,18 @@ def test_mode_off_watchdog_is_todays(tmp_path, monkeypatch, capsys, mode, dry, n
         s0n.pop("factory-2", None)   # the old watchdog never wrote it; a leftover is dropped
     assert norm(s1) == s0n
     assert w1.acts() == w0.acts()
-    new = [c for c in w1.calls if c not in w0.calls]
-    assert [c for c in w0.calls if c not in w1.calls] == []
-    helper = str(UP_PATH.resolve().parent / "factory")
+    helper = UP_HELPER
+    # GOO-911: the same helper calls, now without the watchdog's python.
+    old_calls = [c[1:] if c[:2] == [sys.executable, helper] else c for c in w0.calls]
+    new = [c for c in w1.calls if c not in old_calls]
+    assert [c for c in old_calls if c not in w1.calls] == []
     assert sorted(map(tuple, new)) == sorted(
-        [("herdr", "agent", "get", "factory-2"), (sys.executable, helper, "parallel"),
+        [("herdr", "agent", "get", "factory-2"), (helper, "parallel"),
          # 2026-11-30: the owner's answers from chat (nothing waits here)
-         (sys.executable, helper, "chat-pending"),
+         (helper, "chat-pending"),
          # 2026-12-01: the sessions of finished jobs (none recorded here)
          (sys.executable, helper + "-job-session", "close-finished") + (("--dry-run",) if dry else ())])
-    assert [c for c in w1.calls if c not in new] == w0.calls
+    assert [c for c in w1.calls if c not in new] == old_calls
     old_lines = [ln for ln in l1 if not ln.startswith("factory-2:")]
     assert old_lines == l0
     f2 = [ln for ln in l1 if ln.startswith("factory-2:")]
@@ -537,7 +546,7 @@ def _answers_out(new=0, rejected=(), rc=0, accepted=None):
 
 
 def _answer_calls(w):
-    return [c[2:] for c in w.calls if c[0] == sys.executable and c[2] in ("chat-pending", "answers")]
+    return [c[1:] for c in w.calls if c[0] == UP_HELPER and c[1] in ("chat-pending", "answers")]
 
 
 def test_watchdog_posts_nothing_when_nothing_waits(tmp_path, monkeypatch, capsys):
@@ -554,7 +563,7 @@ def test_watchdog_posts_each_waiting_job_and_logs_what_it_posted(tmp_path, monke
     assert _answer_calls(w) == [["chat-pending"], ["answers", "j1"], ["answers", "j2"]]
     assert [ln for ln in lines if ln.startswith("answers:")] == ["answers: j1: posted 2 to Linear"]
     # the answers step runs after gc, each with its own timeout
-    helper_calls = [c[2] for c in w.calls if c[0] == sys.executable]
+    helper_calls = [c[1] for c in w.calls if c[0] == UP_HELPER]
     assert helper_calls.index("chat-pending") > helper_calls.index("gc")
 
 
@@ -614,8 +623,8 @@ def test_watchdog_logs_answer_failures_and_goes_on(tmp_path, monkeypatch, capsys
     assert any(ln.startswith(want) for ln in lines), lines
     assert st is not None  # the loops' state was still written
     # each helper run has its own timeout: 60 s to list, 300 s per job
-    got = [(c[2], t) for c, t in zip(w.calls, w.timeouts)
-           if c[0] == sys.executable and c[2] in ("chat-pending", "answers")]
+    got = [(c[1], t) for c, t in zip(w.calls, w.timeouts)
+           if c[0] == UP_HELPER and c[1] in ("chat-pending", "answers")]
     assert got == [("chat-pending", 60)] + [("answers", 300)] * len(answers.get("j1", []))
 
 
@@ -725,6 +734,65 @@ def test_watchdog_keeps_a_jobs_rejections_over_a_failed_run(tmp_path, monkeypatc
         assert [ln for ln in lines if ln.startswith("answers:")] == want
 
 
+# ===== GOO-911: the helper refuses (its files are not what factory-sync
+# installed). Its exit 1 then is no answer: each read logs the refusal.
+REFUSAL = ("factory: refused: the helper's own files are not what factory-sync installed: "
+           "~/.claude/factory/bin/helper/chat.py (changed). Fix: from the owner's terminal, run "
+           "`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force "
+           ".claude/factory/bin/helper/chat.py`. --read-only commands and doctor still run.")
+
+
+def test_a_refused_chat_pending_is_logged_and_keeps_the_rejections(tmp_path, monkeypatch, capsys):
+    """chat-pending exit 1 is "none pending" only without the refusal: a
+    refused one is logged, and up-answers.json (the logged rejections)
+    stays, so they are not logged again once the helper answers."""
+    why = "the answer is to an older question"
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(rejected=[why], rc=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert f"answers: j1: rejected 1: {why}" in lines
+    kept = (tmp_path / "new" / "up-answers.json").read_text()
+    w = alive_world(chat_pending=(1, "", REFUSAL + "\n"))
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert [ln for ln in lines if ln.startswith("answers:")] == [f"answers: chat-pending {REFUSAL}"]
+    assert (tmp_path / "new" / "up-answers.json").read_text() == kept
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(rejected=[why], rc=1)]})
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert not [ln for ln in lines if ln.startswith("answers:")]
+
+
+def test_a_refused_answers_run_is_logged_and_keeps_the_jobs_rejections(tmp_path, monkeypatch, capsys):
+    why = "the answer is to an older question"
+    for ans, want in [
+            (_answers_out(rejected=[why], rc=1), [f"answers: j1: rejected 1: {why}"]),
+            ((1, "", REFUSAL + "\n"), [f"answers: j1: {REFUSAL}"]),
+            (_answers_out(rejected=[why], rc=1), [])]:
+        w = alive_world(chat_pending=_pending("j1"), answers={"j1": [ans]})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+        assert [ln for ln in lines if ln.startswith("answers:")] == want
+
+
+def test_a_refused_parallel_read_is_off_and_logged(tmp_path, monkeypatch, capsys):
+    mod = _load(UP_PATH)
+    w = World(parallel=("rc", 1, "", REFUSAL + "\n"))
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    capsys.readouterr()
+    assert mod.parallel_slots() == ("off", 0)
+    assert [ln.split(" ", 1)[1] for ln in capsys.readouterr().out.splitlines()] == [f"parallel: {REFUSAL}"]
+    w = World(parallel=("rc", 1, "", "factory: something else\n"))
+    monkeypatch.setattr(mod, "subprocess", w.ns())
+    assert mod.parallel_slots() == ("off", 0) and capsys.readouterr().out == ""
+
+
+def test_a_helper_without_its_exec_bit_is_one_gc_line(tmp_path, monkeypatch, capsys):
+    """GOO-911: the watchdog runs the helper's file itself; at 0644 that is
+    a PermissionError, logged as one line, and the run goes on."""
+    w = alive_world(gc_out="no exec bit", chat_pending=_pending("j1"), answers={"j1": [_answers_out(new=1)]})
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert [ln for ln in lines if ln.startswith("gc:")] == [
+        f"gc: cannot run {UP_HELPER}: PermissionError: Permission denied"]
+    assert "answers: j1: posted 1 to Linear" in lines and st is not None
+
+
 # ===== 2026-12-01 (the owner's decision): one session per job. The watchdog
 # closes the sessions of finished jobs through `factory-job-session
 # close-finished`, after gc; the script's own rules are in test_job_session.py.
@@ -738,7 +806,7 @@ def test_watchdog_closes_finished_job_sessions_after_gc(tmp_path, monkeypatch, c
     lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
     assert _session_calls(w) == [["close-finished"]]
     assert "job-sessions: closed fjob-a-1234 (job 2026-12-01-a, merged)" in lines
-    ran = [c[2] for c in w.calls if c[0] == sys.executable]
+    ran = [c[1] if c[0] == UP_HELPER else c[2] for c in w.calls if c[0] in (UP_HELPER, sys.executable)]
     assert ran.index("gc") < ran.index("close-finished") < ran.index("chat-pending")
     script = [c[1] for c in w.calls if c[0] == sys.executable and c[2] == "close-finished"]
     assert script == [str(UP_PATH.resolve().parent / "factory-job-session")]

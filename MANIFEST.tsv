@@ -1,6 +1,7 @@
 source	repo_path	action	reason
 ~/.claude/agents/factory-approver.md	agents/factory-approver.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-builder.md	agents/factory-builder.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
+~/.claude/agents/factory-pr-reviewer.md	agents/factory-pr-reviewer.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-reviewer-code.md	agents/factory-reviewer-code.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-reviewer-security.md	agents/factory-reviewer-security.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
 ~/.claude/agents/factory-reviewer-ui.md	agents/factory-reviewer-ui.md	scrub	doc/agent; clean (only ~ and <name> placeholders)
@@ -276,3 +277,4 @@ source	repo_path	action	reason
 ~/.claude/factory/job-sessions.json	-	exclude	factory-job-session runtime state
 ~/.claude/factory/.job-sessions.lock	-	exclude	state file
 ~/.claude/factory/tests/test_next.py	factory/tests/test_next.py	copy	code; added 2026-12-08 (GOO-884: the next field and F checks; synthetic test values only)
+~/.claude/factory/tests/test_resolve.py	factory/tests/test_resolve.py	copy	code; added 2026-12-10 (GOO-827: F resolve and the lens waiver; synthetic test values only)

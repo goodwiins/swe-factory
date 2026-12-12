@@ -35,7 +35,7 @@ cp -R "$repo/payload/factory" "$repo/payload/agents" "$repo/payload/skills" "$st
 # Docs live under docs/ here but at their MANIFEST paths in ~/.claude (for
 # example factory/PARALLEL-SPEC.md); some tests read them there.
 "${pytest_python:-/usr/bin/python3}" -I - "$repo" "$stage" <<'PY'
-import csv, json, shutil, sys
+import csv, shutil, sys
 from pathlib import Path
 repo, stage = Path(sys.argv[1]), Path(sys.argv[2])
 with open(repo / "MANIFEST.tsv", newline="") as fh:
@@ -45,12 +45,22 @@ with open(repo / "MANIFEST.tsv", newline="") as fh:
             dst = stage / row["source"][len("~/.claude/"):]
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(repo / "payload" / row["repo_path"], dst)
-# The staged helper uses the same installed-file hashes that factory-sync
-# records. Without this state, an integrity refusal would hide test results.
-lock = json.loads((repo / "payload.lock.json").read_text())
-(stage / "factory" / ".plugin-sync.json").write_text(json.dumps({
-    "files": {e["dst"]: e["sha256"] for e in lock["files"]}
-}))
+PY
+# GOO-911: run from ~/.claude/factory/bin, the helper checks its own files
+# (and lib/gate_integrity.py, which it loads) against the sha256 factory-sync
+# records for each in ~/.claude/factory/.plugin-sync.json, and refuses its
+# commands (all but --read-only ones, doctor and help) without that record.
+# The copy above is this test home's install, so it gets the record a sync
+# would write for those files.
+"${pytest_python:-/usr/bin/python3}" -I - "$stage" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+fac = Path(sys.argv[1]) / "factory"
+own = [fac / "bin" / "factory", *sorted((fac / "bin" / "helper").glob("*.py")),
+       fac / "lib" / "gate_integrity.py"]
+files = {".claude/factory/" + p.relative_to(fac).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+         for p in own}
+(fac / ".plugin-sync.json").write_text(json.dumps({"version": None, "files": files}, indent=2) + "\n")
 PY
 # Tests read ~/.claude/settings.json for the hook entries.
 cp "$repo/payload/settings/factory-hooks.json" "$stage/settings.json"

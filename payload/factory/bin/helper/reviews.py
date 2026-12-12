@@ -137,11 +137,22 @@ def finding_start(lens: str) -> re.Pattern:
                       else r"^\d+[.)][ \t]+(?=.*(?:\S:\d|\[P\d\]))\S")
 
 
-def round_findings(job: str, rnd: int, lenses: list[str] | None = None) -> list[dict] | None:
+def findings_sections(text: str) -> str:
+    """The bodies of every `## Findings` section of a review, joined. A
+    review that repeats the heading (an empty `## Findings` straight before
+    the real one) keeps its findings here; section() reads the first, empty
+    one only."""
+    return "\n".join(m.group(1).strip() for m in re.finditer(
+        r"(?ms)^##[ \t]+Findings[ \t]*\n(.*?)(?=^##[ \t]|\Z)", text))
+
+
+def round_findings(job: str, rnd: int, lenses: list[str] | None = None,
+                   every: bool = False) -> list[dict] | None:
     """Every finding under `## Findings` of round <rnd>'s CHANGES reviews
     (all lenses, or only `lenses`): {lens, file, line, text}, file and line
     from the item's first `path:line` (None without one). None when the
-    round has no review folder."""
+    round has no review folder. `every` reads every `## Findings` section
+    of a review (findings_sections), not only the first."""
     folder = JOBS / job / f"round-{rnd}"
     if not folder.is_dir():
         return None
@@ -151,7 +162,9 @@ def round_findings(job: str, rnd: int, lenses: list[str] | None = None) -> list[
         if (lenses is not None and lens not in lenses) or review_header(f)[0] != "VERDICT: CHANGES":
             continue
         start, items = finding_start(lens), []
-        for ln in (section(f.read_text(), "Findings") or "").splitlines():
+        text = f.read_text()
+        body = findings_sections(text) if every else (section(text, "Findings") or "")
+        for ln in body.splitlines():
             if start.match(ln):
                 items.append([ln])
             elif items:
@@ -453,6 +466,231 @@ def cmd_growth(job: str) -> None:
     print(json.dumps(growth(load(job))))
 
 
+# GOO-1047 (the owner, 2026-12-10; policy.md "Rules the owner delegated"): at
+# the cap, one automatic repair round, with no owner step, when the open
+# findings name one defect with a concrete fix. Its reading of "one defect"
+# is its own: count_findings, dedupe_findings and the extend rule read the
+# findings as before.
+AUTO_REPAIR_LENSES = ("code", "xmodel")
+# A finding's first `path:line` (FINDING_LOC), a `path:a-b` read as lines a to b.
+# A folder may hold `(` `)` `[` `]` (`app/(dashboard)/projects/[id]/page.tsx`);
+# the path never starts with one, so `(a/b.ts:3)` reads as `a/b.ts`.
+FINDING_RANGE = re.compile(r"`?((?:[\w@+-][\w@+()\[\]-]*)?(?:[./][\w@+()\[\]-]+)+):(\d+)"
+                           r"(?:[-\u2013](\d+))?")
+# Findings on one file name one defect when their line ranges overlap or lie
+# at most this many lines apart (dedupe_findings' span).
+AUTO_REPAIR_SPAN = 3
+# A concrete fix: a line of the finding that starts, after its indent and an
+# optional list bullet, with the label `Fix:` (bold or not, any case) and
+# goes on with text that is no placeholder (`None` is what the cross-model
+# review writes for a finding without a fix).
+FIX_LINE = re.compile(r"(?im)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?Fix:(?:\*\*)?[ \t]*(\S[^\n]*)$")
+NO_FIX = re.compile(r"(?i)(?:none|n/?a|tbd|todo|unknown|-+|\?+)\.?")
+
+
+def same_path(a: str, b: str) -> bool:
+    """One file as two lenses spell it: equal, or one ends with `/` and the
+    other (`bin/factory` and `payload/factory/bin/factory`)."""
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def has_fix(text: str) -> bool:
+    """Whether a finding's text has a concrete `Fix:` line (FIX_LINE)."""
+    return any(not NO_FIX.fullmatch(m.group(1).strip()) for m in FIX_LINE.finditer(text))
+
+
+def one_defect(found: list[dict]) -> tuple[dict | None, str]:
+    """The one defect the findings name, {file, lines: [first, last]}, or
+    None and why not. Each lens names it in one numbered finding: two
+    findings of one lens are two defects. Each finding's first line places
+    it by its first `path:line` (`path:a-b` is the range a to b) and names
+    no other file; all name one file, and their ranges chain into one, each
+    overlapping the next or at most AUTO_REPAIR_SPAN lines from it."""
+    lenses = [f.get("lens") for f in found]
+    many = sorted({lens for lens in lenses if lenses.count(lens) > 1}, key=str)
+    if many:
+        return None, (f"the {', '.join(map(str, many))} review names more than one finding: "
+                      "more than one defect")
+    spans = []
+    for f in found:
+        first = f["text"].splitlines()[0]
+        places = list(FINDING_RANGE.finditer(first))
+        if not places:
+            return None, "a finding names no path:line"
+        m = places[0]
+        other = sorted({p.group(1) for p in places[1:] if not same_path(m.group(1), p.group(1))})
+        if other:
+            return None, (f"a finding names more than one file: {m.group(1)} and "
+                          + ", ".join(other))
+        a, b = int(m.group(2)), int(m.group(3) or m.group(2))
+        spans.append((m.group(1), min(a, b), max(a, b)))
+    if not spans:
+        return None, "no numbered findings"
+    path = max((s[0] for s in spans), key=len)
+    if not all(same_path(path, s[0]) for s in spans):
+        return None, "the findings name more than one file: " + ", ".join(sorted({s[0] for s in spans}))
+    spans.sort(key=lambda s: s[1])
+    first, last = spans[0][1], spans[0][2]
+    for _, a, b in spans[1:]:
+        if a > last + AUTO_REPAIR_SPAN:
+            return None, f"the findings name more than one defect in {path} (lines {first}-{last} and {a})"
+        last = max(last, b)
+    return {"file": path, "lines": [first, last]}, ""
+
+
+def finding_path(f: dict) -> str | None:
+    """The file of a finding's first `path:line` (FINDING_RANGE): round_findings'
+    `file` with folders that hold `(` `)` `[` `]` read whole."""
+    m = FINDING_RANGE.search(f["text"].splitlines()[0]) if f.get("text") else None
+    return m.group(1) if m else f.get("file")
+
+
+def auto_repair_spec(job: str) -> tuple[str | None, list[str], str]:
+    """The agreed spec's hash (rework_spec), its `## Files` entries, folder
+    entries too, and its text; (None, [], "") without an agreed spec that
+    has an explicit Files list."""
+    sha, _ = rework_spec(job)
+    if not sha:
+        return None, [], ""
+    text = (JOBS / job / "spec.md").read_text()
+    return sha, files_normalize(files_parse(text)[0])[0], text
+
+
+def auto_repair_covers(d: dict, entries: list[str], path: str) -> bool:
+    """Whether the spec's `## Files` entries cover `path`, with the files its
+    file entries imply (files_expand: a listed `package.json` brings the
+    lock file). A folder entry implies nothing here: files_expand reads a
+    new, missing or very large folder as one that may hold a package.json."""
+    listed = [e for e in entries if not e.endswith("/")]
+    return any(covers(e, path) for e in entries + files_expand(listed, d.get("worktree")))
+
+
+def escalated_sensitive(d: dict) -> bool:
+    """Whether the job was ever escalated SENSITIVE: its kind now, or line 2
+    of decision.md or of a decision-<k>.md that a reopen set aside (reopen
+    drops the kind; the archived decisions stay). A decision that cannot be
+    read counts as SENSITIVE."""
+    try:
+        if escalation_kind(d) == "SENSITIVE":
+            return True
+    except (OSError, UnicodeError):  # it reads decision.md
+        return True
+    folder = JOBS / d["id"]
+    for f in [folder / "decision.md", *sorted(folder.glob("decision-*.md"))]:
+        if not f.exists():
+            continue
+        try:
+            lines = f.read_text().splitlines()[:2]
+        except (OSError, UnicodeError):
+            return True
+        if len(lines) > 1 and re.fullmatch(r"(?i)KIND:\s*SENSITIVE", lines[1].strip()):
+            return True
+    return False
+
+
+def auto_repair(d: dict, n: int, cap: int, rows: list, dispute: object, current: str,
+                diverging: bool, grown: dict) -> tuple[dict | None, str]:
+    """GOO-1047: the cap_auto_repair record of the one automatic repair round
+    `F cap` grants at the cap, or None and why not. All must hold: only code,
+    or code and xmodel, ask for changes and every other lens row is PASS
+    on the head; no verification-plan dispute, no rebuild, not diverging;
+    the job's first round past its cap by any route; no hold; an agreed
+    spec with a `## Files` list, no unanswered provisional decision and no
+    SENSITIVE rule cited in it; never escalated SENSITIVE
+    (escalated_sensitive); the findings name one defect (one_defect), no
+    P0, each with a `Fix:` line; an earlier round's findings named its
+    file, which the branch changes and the spec's Files list covers. The
+    record keeps the job's reopen count: a reopen ends the round's commit
+    check (auto_repair_scope_problem), never the record."""
+    job = d["id"]
+    changes = [lens for lens, v, _ in rows if v == "CHANGES"]
+    if d.get("cap_auto_repair"):
+        return None, "the automatic repair round is used"
+    if d.get("cap_extended"):
+        return None, "the one extra round is used"
+    if d.get("review_rework"):
+        return None, "the owner's repair authorization is this job's route past the cap"
+    if d.get("answer_round"):
+        return None, "an owner answer already opened a round past the cap"
+    if cap > MAX_ROUNDS:
+        return None, f"the cap was raised to {cap} already"
+    if d.get("hold"):
+        return None, f"job is on hold: {d['hold']}"
+    if grown.get("rebuild"):
+        return None, "growth says rebuild"
+    if diverging:
+        return None, "not converging"
+    if dispute is not None:
+        return None, "the code review disputes the verification plan"
+    if "code" not in changes or set(changes) - set(AUTO_REPAIR_LENSES):
+        return None, f"only code, or code and xmodel, may ask for changes (CHANGES: {', '.join(changes)})"
+    other = [f"{lens} {v}" + (f" ({p})" if p else "") for lens, v, p in rows
+             if p or (lens not in changes and v != "PASS")]
+    if other:
+        return None, "every other lens must PASS on the head: " + "; ".join(other)
+    sha, entries, spec = auto_repair_spec(job)
+    if not sha:
+        return None, "the spec has open decisions or no explicit Files list"
+    why = provisional_problem(d)
+    if why:
+        return None, why
+    if escalated_sensitive(d):
+        return None, "the job was escalated SENSITIVE: the owner decides"
+    if decision_kind(cited_rules(spec)) == "SENSITIVE":
+        return None, "the spec cites a SENSITIVE rule: the owner decides"
+    found = round_findings(job, n, changes, every=True) or []
+    if {f["lens"] for f in found} != set(changes):
+        return None, "each CHANGES review needs numbered findings"
+    if any(re.search(r"(?i)\[P0\]", f["text"].splitlines()[0]) for f in found):
+        return None, "a P0 finding needs the owner"
+    defect, why = one_defect(found)
+    if not defect:
+        return None, why
+    if not all(has_fix(f["text"]) for f in found):
+        return None, "a finding has no concrete `Fix:` line"
+    path = defect["file"]
+    if not any(finding_path(f) and same_path(path, finding_path(f))
+               for r in range(1, n) for f in round_findings(job, r, every=True) or []):
+        return None, f"no earlier round's findings named {path}"
+    hits = [f for f in changed_files({**d, "branch": current}) if same_path(f, path)]
+    if len(hits) != 1:
+        return None, f"{path} is not one file this branch changes"
+    if not auto_repair_covers(d, entries, hits[0]):
+        return None, f"{hits[0]} is outside the spec's Files list: a scope change is the owner's"
+    return {"round": n, "from": cap, "head": current, "file": hits[0], "lines": defect["lines"],
+            "lenses": changes, "spec_sha": sha, "reopens": len(d.get("reopens") or []),
+            "at": stamp()}, ""
+
+
+def auto_repair_round(d: dict) -> bool:
+    """Whether the job's commits are the automatic repair round's: from the
+    grant (round still the capped one, max_rounds one past its cap) through
+    the next round, and no reopen since (the owner's step then, a re-spec or
+    a reopen --to build, leaves the round's limits behind)."""
+    rec = d.get("cap_auto_repair") or {}
+    if not rec or len(d.get("reopens") or []) != rec.get("reopens", 0):
+        return False
+    rnd = d.get("round")
+    return rnd == rec.get("round", 0) + 1 or (
+        rnd == rec.get("round") and d.get("max_rounds") == rec.get("from", 0) + 1)
+
+
+def auto_repair_scope_problem(d: dict, paths: list[str]) -> str | None:
+    """GOO-1047: the automatic repair round (auto_repair_round) commits only
+    on the spec it was granted on and inside that spec's `## Files`, with
+    the files they imply. None outside that round."""
+    if not auto_repair_round(d):
+        return None
+    rec = d["cap_auto_repair"]
+    sha, entries, _ = auto_repair_spec(d["id"])
+    if sha != rec.get("spec_sha"):
+        return "automatic repair stopped: the spec changed"
+    outside = sorted(p for p in set(paths) if not auto_repair_covers(d, entries, p))
+    if outside:
+        return "automatic repair stopped: outside the spec's Files list: " + ", ".join(outside)
+    return None
+
+
 def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     """At the round cap with CHANGES (owner decision 2026-11-29, policy.md
     "Rules the owner delegated"): what happens instead of a DEFECT park.
@@ -466,7 +704,13 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
       exit 0 {"action": "adjudicate"}: an active grant might cover this round's
         ordinary code review findings. The approver judges before any round
         is granted. No dissent or publication exception is recorded.
-      exit 1 {"action": "escalate"}: neither; escalate as before. Also first,
+      exit 0 {"action": "auto-repair"}: none of those, and the open code (or
+        code and cross-model) findings name one defect with a fix
+        (auto_repair, GOO-1047); max_rounds goes up by one and
+        cap_auto_repair is recorded, once per job and never after another
+        round past the cap. Rework as usual, inside the spec's Files list.
+      exit 1 {"action": "escalate"}: none; escalate as before, with
+        "no_auto_repair" saying why auto_repair did not apply. Also first,
         before extend or dissent, when growth() says rebuild (GOO-856).
       Every JSON object carries "growth" (see growth()).
       exit 2: not at the cap, or the round is not plain CHANGES (run F
@@ -509,13 +753,15 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
                 else "round-1 size unknown")
         why = (f"{size}; xmodel-only rounds: "
                f"{grown['xmodel_only_streak']}: rebuild narrow from base")
-        print(json.dumps({"action": "escalate", "why": why, "changes": changes, "growth": grown}))
+        print(json.dumps({"action": "escalate", "why": why, "changes": changes,
+                          "no_auto_repair": "growth says rebuild", "growth": grown}))
         sys.exit(1)
     # now >= 1: a CHANGES round whose findings were not counted (no numbered
-    # `## Findings`) never reads as a fall.
+    # `## Findings`) never reads as a fall. The automatic repair round
+    # (GOO-1047) is the job's one extra round as well.
     after_repair = authorized_repair_round(d)
-    if (not d.get("cap_extended") and not after_repair and not held
-            and not diverging and prev is not None
+    if (not d.get("cap_extended") and not d.get("cap_auto_repair") and not after_repair
+            and not held and not diverging and prev is not None
             and now is not None and 1 <= now < prev):
         d["cap_extended"] = {"round": n, "from": cap, "findings": [prev, now], "at": stamp()}
         d["max_rounds"] = cap + 1
@@ -536,13 +782,27 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     if (grant and grant["rounds"] > len(grant["uses"]) and dispute is None and repair_lenses(rows)):
         print(json.dumps({"action": "adjudicate", "round": n, "growth": grown}))
         return
+    # GOO-1047: what would escalate gets the job's one automatic repair round
+    # when the findings name one defect (auto_repair has every condition).
+    rec, no_repair = auto_repair(d, n, cap, rows, dispute, current, diverging, grown)
+    if rec:
+        d["cap_auto_repair"] = rec
+        d["max_rounds"] = cap + 1
+        save(d)
+        print(json.dumps({"action": "auto-repair", "max_rounds": cap + 1,
+                          "defect": {k: rec[k] for k in ("file", "lines", "lenses")},
+                          "growth": grown}))
+        return
+    used = d.get("cap_auto_repair") or {}
     why = ("an authorized repair came back with other open review findings" if after_repair else
+           f"the automatic repair round is used (granted at round {used.get('round')})" if used else
            "the one extra round is used" if d.get("cap_extended") else
            f"not converging: every finding of round {n} is in a file no earlier round named "
            f"({', '.join(sorted(set(placed)))})" if diverging else
            f"the findings did not fall ({prev} then {now})" if prev is not None else
            "no earlier round to compare")
-    print(json.dumps({"action": "escalate", "why": why, "changes": changes, "growth": grown}))
+    print(json.dumps({"action": "escalate", "why": why, "changes": changes,
+                      "no_auto_repair": no_repair, "growth": grown}))
     sys.exit(1)
 
 
@@ -1138,6 +1398,28 @@ def xreview_running(cdir: Path) -> bool:
         return False
 
 
+def waiver_stats(jobs_seen: list) -> dict:
+    """GOO-827: the owner's waivers on record, for `F stats`: each lens
+    waiver (waived.<lens>: lens, head, round) and each head-bound waiver of
+    pr_review, screenshots or verify_ok, one row per job and kind, and the
+    count per kind."""
+    rows = []
+    for d in jobs_seen:
+        for lens, w in sorted((d.get("waived") or {}).items()):
+            if isinstance(w, dict) and w.get("head"):
+                rows.append({"job": d["id"], "what": lens, "head": str(w["head"])[:9],
+                             "round": w.get("round"), "at": w.get("at")})
+        for k in WAIVABLE:
+            v = d.get(k)
+            if isinstance(v, str) and v.startswith("waived:"):
+                rows.append({"job": d["id"], "what": k, "head": v.removeprefix("waived:")[:9]})
+    by: dict = {}
+    for r in rows:
+        by[r["what"]] = by.get(r["what"], 0) + 1
+    return {"count": len(rows), "by": dict(sorted(by.items())),
+            "rows": sorted(rows, key=lambda r: (r["job"], r["what"]))}
+
+
 def cmd_stats() -> None:
     lenses: dict[str, dict] = {}
     skipped = 0
@@ -1162,6 +1444,9 @@ def cmd_stats() -> None:
             s[r["result"]] += 1
     out = {"reviews": lenses, "canaries": canary, "xmodel_skipped_rounds": skipped,
            "verify": verify_stats(jobs_seen)}
+    waived = waiver_stats(jobs_seen)
+    if waived["count"]:
+        out["waived"] = waived                   # GOO-827: no waiver on record prints no such key
     if ci_stale_mode() != "off":
         out["ci_stale"] = ci_stats()             # ci-stale mode off prints no such key
     if par_mode()[0] != "off":

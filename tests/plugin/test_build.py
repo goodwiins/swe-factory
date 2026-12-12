@@ -54,6 +54,18 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     for name in ("gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests",
                  "factory-owner-chat"):
         assert f"/factory/bin/{name}" in text, name
+    # GOO-1049: the gh-guard entries keep the source's timeout and onFailure
+    # "block" (a hook that times out refuses the call): a plugin update
+    # brings both to an installed Mac.
+    for event, entries in src.items():
+        for e in entries:
+            for k in e["hooks"]:
+                if "gh-guard" in k["command"]:
+                    built = [b for b in hooks[event] if b.get("matcher") == e.get("matcher")]
+                    assert len(built) == 1 and len(built[0]["hooks"]) == 1, built
+                    b = built[0]["hooks"][0]
+                    assert k["onFailure"] == b["onFailure"] == "block", (k, b)
+                    assert b["timeout"] == k["timeout"], (k, b)
     guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
               if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
     assert len(guards) == 3
@@ -413,6 +425,50 @@ def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: 
                          env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
                          cwd=str(home), stdin=subprocess.DEVNULL)
     assert run.returncode == 0 and '"job_ports"' in run.stdout, run.stderr[-2000:]
+
+
+def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path: Path) -> None:
+    """GOO-911: the helper factory-sync installs checks its own files against
+    the record that sync wrote (.plugin-sync.json). A changed part blocks
+    ordinary commands until the next sync restores it. A read-only command
+    still runs with a warning."""
+    home = tmp_path / "home"
+    home.mkdir()
+    sync_env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
+
+    def sync(flag: str) -> str:
+        result = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), flag],
+                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=sync_env)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    sync("--session-start")
+    helper = home / ".claude" / "factory" / "bin" / "factory"
+    # Its own file, so its first line picks the interpreter where there is
+    # /usr/bin/python3 (CI's images have it); else this Python, same flags.
+    head = [str(helper)] if os.access("/usr/bin/python3", os.X_OK) else [sys.executable, "-I", "-S", str(helper)]
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([*head, *argv], capture_output=True, text=True, timeout=120, cwd=str(home),
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
+                              stdin=subprocess.DEVNULL)
+
+    ok = run("session")
+    assert ok.returncode == 0 and ok.stderr == "", ok.stderr[-2000:]
+    part = helper.parent / "helper" / "store.py"
+    part.write_text(part.read_text() + "\n# changed after the install\n")
+    status = sync("--status")
+    assert "trusted runtime to restore: 1" in status and "  .claude/factory/bin/helper/store.py\n" in status, status
+    res = run("session")
+    assert (res.returncode, res.stdout) == (1, ""), res.stderr[-2000:]
+    assert res.stderr.startswith("factory: refused: the helper's own files are not what factory-sync "
+                                 "installed: ~/.claude/factory/bin/helper/store.py (changed). "), res.stderr
+    assert "factory-sync --force .claude/factory/bin/helper/store.py`" in res.stderr, res.stderr
+    ro = run("--read-only", "session")
+    assert ro.returncode == 0 and "factory: warning: the helper's own files" in ro.stderr, ro.stderr[-2000:]
+    assert "restored 1 trusted runtime file" in sync("--session-start")
+    restored = run("session")
+    assert restored.returncode == 0 and restored.stderr == "", restored.stderr[-2000:]
 
 
 # GOO-882: the helper's parts have bin/factory's protection. Each case runs

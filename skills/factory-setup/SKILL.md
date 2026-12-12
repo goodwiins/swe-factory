@@ -9,8 +9,8 @@ The swe-factory plugin ships the factory's code and installs it at the
 paths the factory's guards and rules expect: `~/.claude/factory/` (helper,
 hooks' scripts, lib, tests, docs, ui), `~/.claude/agents/factory-*.md` and
 `~/.claude/skills/{swe-factory,swe-review,nous-merge-loop}/`. A SessionStart
-hook (`scripts/factory-sync`) does the install. It never overwrites a file
-that differs from what it last installed: such a file is a **conflict**.
+hook (`scripts/factory-sync`) restores the shipped runtime and reports
+hand-edited policy, agent and skill documents as **conflicts**.
 
 This skill only reads and reports. It changes nothing.
 
@@ -26,8 +26,13 @@ ls -d ~/.claude/plugins/cache/*/swe-factory/*/ | sort -V | tail -1
 /usr/bin/python3 -I <that folder>scripts/factory-sync --status
 ```
 
-For each conflict, tell the user the path and the reason:
+For each status entry, tell the user the path and the reason.
 
+- **trusted runtime to restore** means the next successful sync will put
+  back the shipped file. It backs up edits under `~/.claude/factory/.plugin-sync-bak/`
+  and replaces links without changing their targets. Until a changed helper
+  file is restored, only `--read-only` commands, `doctor` and help can run
+  (GOO-911). The owner can also run `--force` as described below.
 - **symlink on the path**: usually `~/.claude/skills/swe-factory` or
   `swe-review` still links into `~/claude-shared`. The owner removes the link
   (`rm` on the link only, never `-r`) and starts a new session.
