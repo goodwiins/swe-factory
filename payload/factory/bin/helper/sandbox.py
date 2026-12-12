@@ -1649,6 +1649,20 @@ def shapes_sub(text: str) -> str:
     return "".join(out) + text[pos:]
 
 
+def _scrub_agent_keys(keys, values: list) -> dict:
+    """Assign each distinct key a unique display name in insertion order."""
+    names, used = {}, set()
+    for key in keys:
+        base = scrub_agent_value(key, values) if isinstance(key, str) else key
+        shown, n = base, 2
+        while shown in used:
+            shown = f"{base} [{n}]"
+            n += 1
+        names[key] = shown
+        used.add(shown)
+    return names
+
+
 def scrub_agent_value(value, values: list | None = None):
     """GOO-908: a copy of run data for what the verifier agent, a review or
     the job's state reads (last-run.json, runs.jsonl, the verify-run line,
@@ -1676,15 +1690,18 @@ def scrub_agent_value(value, values: list | None = None):
             items.append(got)
         return items
     if isinstance(value, dict):
-        out: dict = {}
+        names = _scrub_agent_keys(value, values)
+        # Failure lines omit passing tests. Reserve their names first so a
+        # failure always points to the same row in both maps (review of #85).
+        ids = None
+        if isinstance(value.get("tests"), dict) and isinstance(value.get("failure_lines"), dict):
+            ids = _scrub_agent_keys(value["tests"] | value["failure_lines"], values)
+        out = {}
         for k, v in value.items():
-            if isinstance(k, str):
-                k = scrub_agent_value(k, values)
-                n, base = 2, k
-                while k in out:
-                    k = f"{base} [{n}]"
-                    n += 1
-            out[k] = scrub_agent_value(v, values)
+            if ids is not None and k in ("tests", "failure_lines"):
+                out[names[k]] = {ids[t]: scrub_agent_value(row, values) for t, row in v.items()}
+            else:
+                out[names[k]] = scrub_agent_value(v, values)
         return out
     return value
 
