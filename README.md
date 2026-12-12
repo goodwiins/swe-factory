@@ -218,8 +218,9 @@ check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
 
 `factory-up`, run from launchd
 (`~/Library/LaunchAgents/local.swe-factory.up.plist`), keeps the autonomous
-loops alive in herdr and closes the sessions of finished jobs. Check it with
-`launchctl list | grep swe-factory`.
+loops alive in herdr and closes the sessions of finished jobs, and a parked
+job's (`pr-open`, `escalated`, `blocked`) a day after it first sees it parked.
+Check it with `launchctl list | grep swe-factory`.
 
 ## Install details
 

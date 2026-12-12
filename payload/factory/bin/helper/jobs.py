@@ -2073,7 +2073,7 @@ def list_row(d: dict, stale: str | None) -> dict:
     """One job of `F list`: the values both forms print. lease is None for a
     job that is not active, and for every job when the list is stale."""
     return {"id": d["id"], "phase": d["phase"], "round": d.get("round"), "pr": d.get("pr") or None,
-            "home": d.get("home") or None,
+            "home": d.get("home") or None, "linear": d.get("linear") or None,
             "lease": lease_state(d) if d.get("phase") in ACTIVE and not stale else None}
 
 
