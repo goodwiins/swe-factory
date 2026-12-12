@@ -1,5 +1,5 @@
 {
-  "version": "0.2.96",
+  "version": "0.2.99",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "2d3d10eb21b34cc785d319d6d35f75be93c5f861480b28b1609eb2ab0070d92b",
+      "sha256": "cd827368d5f30ae0f721f3cdefc6a94bdda4a7dd05d1be1534c1a410ac0159a8",
       "mode": 493
     },
     {
@@ -136,7 +136,7 @@
     {
       "src": "payload/factory/bin/factory-owner-chat",
       "dst": ".claude/factory/bin/factory-owner-chat",
-      "sha256": "6c185eaf9075dd0ac92c9ef484eea5db5c031dcd65469c97cb4466065a7c55d1",
+      "sha256": "067502db71d8d38516ad8f714e45df6ec8a072219513ca4bd90febaeaa9f7ccb",
       "mode": 493
     },
     {
@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "a326178195537238edbe7763bfcdba07fd53aab690369fae3f711434dc83cbb3",
+      "sha256": "9b21802d0d2d5093c22ca961fa2352ef2fc90d2a57821ee8ee2dd9020eb93ed1",
       "mode": 420
     },
     {
@@ -196,7 +196,7 @@
     {
       "src": "payload/factory/bin/helper/readonly.py",
       "dst": ".claude/factory/bin/helper/readonly.py",
-      "sha256": "5ae902fe679fd0c098cf4c6f30674453b2ebbcb192b146c2c5cc55b8e7e04104",
+      "sha256": "f0b2f36f2755f4c83ce31f15e2258aabb47a269aedb10bca5253670f9964efef",
       "mode": 420
     },
     {
@@ -1162,7 +1162,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "78e8e7404dd62384ed0c262fd63c3891385cd36093d8aea8b8166507cc1f6a0b",
+      "sha256": "37b3e3fc5e1a13bbdcf6275320ce801ec71786c7f41be2872fd6791091442fe1",
       "mode": 420
     },
     {
@@ -1180,7 +1180,7 @@
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "48e7fce1fe46fc590731b2744d39e1dedd5fc0f6d6a38fe54f68c7c2d62e3752",
+      "sha256": "56c5e6c42e80c442cda7bb756395fe663867bfb5b75e3f0b226c50360129febc",
       "mode": 420
     },
     {
@@ -1468,7 +1468,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "df41f7f7667c8ab8a8865c29196791b66130a8842d7cd10efd76fc84ea580eb8",
+      "sha256": "3ffe3c37041658f212c8a4d4732713d9402cf8ec2b4de70cfd726db538725eae",
       "mode": 420
     },
     {
@@ -1735,6 +1735,7 @@
       "283840a5c967dd93e2777cd30aa2d134b3f51c3c394d8011a52d32aa02d9c0e3",
       "315f7a42e8d2395f5f098430d9207cb25c8113d302dd4ebbe36fa4accc18a159",
       "3719251b39f9cd7d71408e74b45444e46e44564a7410f5db81ee001e6f0259ce",
+      "596e72626a493fa2da7dbca31af40e64a69d0af147c3c3b7ce120799263fa6ec",
       "59b40eea637000768b1e01b917c5b06c23ff111b4d027660a79514d808ad2ddd",
       "7afdf55357092314491d8ef26fdceedf86474d36ad1ae2d67200ddb130625857",
       "8f674276b43c042c51f27ddf953cbbd3390ca8ee6419e4b48f9f54df17a7914d",
@@ -1766,6 +1767,7 @@
       "105c3e982b6ae70c3997f3d486735512fd671d8c7410ff1ea17fd476c53d60f2",
       "1d3c2c5e891b2d1105b19202b5a2c6c8a7b23dc0f30cd781baa010862471521e",
       "2eb0f8d0d50836c8c12bfc89352f615618c741a118fdbb3920a032dd01f8ca52",
+      "39114100c25183f75435427375aee66c77c6fc7f88bc673c5f25bfb032d28a9a",
       "3f9164eb60761c02e683ff657c4dcbaad8c5e019efc5af7c56746c8807c4c815",
       "5c1fdfbf2a8ef54d96619c27d925bf4dc1f95caf1cb743920d96fc0f0888ed12",
       "63a0d32eab618b2fffab07fd986c75a83eae1481fff36f226445d4b777346b91",
@@ -2689,7 +2691,8 @@
       "a63635f8099a62876f8325d44b57241ff5bd996de572a8617d5f9e758ebd8c20",
       "ad33d8b001b6a9de86fbefdf5b27c103c033a4771a7d351fcfcf0425a2c96112",
       "b7fa804accaac49750c2b41af1feebb042ed1e65cd9e1624a7b3f70e3bc84f9b",
-      "d5e22573fe3267ca0a144b3f3c684e6cf5e0a0e4e8d543c1a76edca970719d66"
+      "d5e22573fe3267ca0a144b3f3c684e6cf5e0a0e4e8d543c1a76edca970719d66",
+      "ed59c8a079dc05080bd21598ba0947da24787afa4c5b1fc0a6ff55623ede68e9"
     ],
     ".claude/factory/tests/test_job_session.py": [
       "0bf70d8a58daf8f6e2e571fafdb20b314852b078da7eca4d9dd7c8d3d05362a7",
@@ -2841,6 +2844,7 @@
       "1bc18952d038a2b3b1f21fe3859bd5482f765498a16a0cfd67605963072c1238",
       "1fc4c6397e35765513cd343db9aaa34b674b6fda08ff4d9c625febd3b3a182b9",
       "22dc7237913e3f970b5882bacaf1fdec1caab3192ad35735bea0ceb075fff7a5",
+      "29dfb50e87e33a076c61c59bbb8abf7fd9d622f4a49498cf39161f70af5f6804",
       "336483d624938d744bdfceda6ded227aa8fbd6265bad36b0d38d410bbef224ae",
       "37f13664efedeff177fa5e4d00165cf8c9514c118836b5b9fd637515027e7452",
       "4202d63e90daf34a6215ff9631bb752db3de104f2fd90a1ec5edf35708bd0121",
