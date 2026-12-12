@@ -49,7 +49,7 @@ PY
 # GOO-911: run from ~/.claude/factory/bin, the helper checks its own files
 # (and lib/gate_integrity.py, which it loads) against the sha256 factory-sync
 # records for each in ~/.claude/factory/.plugin-sync.json, and refuses its
-# commands (all but --read-only ones, doctor and help) without that record.
+# to load its parts, even for --read-only commands, without that record.
 # The copy above is this test home's install, so it gets the record a sync
 # would write for those files.
 "${pytest_python:-/usr/bin/python3}" -I - "$stage" <<'PY'

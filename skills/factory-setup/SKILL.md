@@ -30,9 +30,10 @@ For each status entry, tell the user the path and the reason.
 
 - **trusted runtime to restore** means the next successful sync will put
   back the shipped file. It backs up edits under `~/.claude/factory/.plugin-sync-bak/`
-  and replaces links without changing their targets. Until a changed helper
-  file is restored, only `--read-only` commands, `doctor` and help can run
-  (GOO-911). The owner can also run `--force` as described below.
+  and replaces links without changing their targets. A mismatched helper
+  stops even with `--read-only` (GOO-911). Help still prints usage and
+  `doctor` reports only `helper_files` until the files match. The owner
+  can also run `--force` as described below.
 - **symlink on the path**: usually `~/.claude/skills/swe-factory` or
   `swe-review` still links into `~/claude-shared`. The owner removes the link
   (`rm` on the link only, never `-r`) and starts a new session.

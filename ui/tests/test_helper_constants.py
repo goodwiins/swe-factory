@@ -10,6 +10,7 @@ the helper's source (an installed copy).
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 import shutil
@@ -64,8 +65,14 @@ def real_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         pytest.skip("the helper's source is not beside the UI")
     home = tmp_path / "home"
     root = home / ".claude" / "factory"
-    (root / "bin").mkdir(parents=True)
-    (root / "bin" / "factory").symlink_to(REPO_HELPER)
+    bin_ = root / "bin"
+    bin_.mkdir(parents=True)
+    shutil.copy2(REPO_HELPER, bin_ / "factory")
+    shutil.copytree(REPO_HELPER.parent / "helper", bin_ / "helper")
+    # The installed helper checks the sync record even for read-only calls.
+    files = {p.relative_to(home).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in [bin_ / "factory", *(bin_ / "helper").glob("*.py")]}
+    (root / ".plugin-sync.json").write_text(json.dumps({"files": files}))
     monkeypatch.setenv("HOME", str(home))
     return root
 
@@ -112,21 +119,15 @@ def test_the_real_helpers_list_json_reads_as_rows(real_factory: Path) -> None:
     }
 
 
-def test_the_builtin_nous_repo_is_the_helpers(tmp_path: Path) -> None:
+def test_the_builtin_nous_repo_is_the_helpers(real_factory: Path) -> None:
     """GOO-899: the UI's DEFAULT_GH_REPO, NOUS's repo when there is no
     nous.json, is the `gh_repo` of the helper's built-in NOUS profile: the
     real helper, copied with its parts into a folder with no repos/, prints
     it (`--read-only profile --repo nous`)."""
-    if not REPO_HELPER.is_file():
-        pytest.skip("the helper's source is not beside the UI")
-    home = tmp_path / "home"
-    bin_ = home / ".claude" / "factory" / "bin"
-    bin_.mkdir(parents=True)
-    shutil.copy2(REPO_HELPER, bin_ / "factory")
-    shutil.copytree(REPO_HELPER.parent / "helper", bin_ / "helper")
-    assert not (bin_.parent / "repos").exists()
+    home = real_factory.parent.parent
+    assert not (real_factory / "repos").exists()
     out = subprocess.run(
-        [sys.executable, "-I", str(bin_ / "factory"), "--read-only", "profile", "--repo", "nous"],
+        [sys.executable, "-I", str(real_factory / "bin/factory"), "--read-only", "profile", "--repo", "nous"],
         capture_output=True, text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
         timeout=60, check=False,
     )
