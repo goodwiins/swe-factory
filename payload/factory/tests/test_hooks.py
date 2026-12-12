@@ -97,6 +97,17 @@ rc = int(os.environ.get("FAKE_%s_RC" % tool.upper(), "0"))
 if tool == "ruff" and rc == 1:
     print("backend/src/x.py:1:8: F401 [*] `os` imported but unused")
     print("Found 1 error.")
+if tool == "black" and os.environ.get("FAKE_BLACK_FILES"):
+    # per file (black runs one file at a time): diff, fail (exit 1, no diff) or 123
+    mode = json.loads(os.environ["FAKE_BLACK_FILES"]).get(rest[-1])
+    if mode == "diff":
+        print("--- %s\n+++ %s\n@@ -1 +1 @@\n-x=1\n+x = 1" % (rest[-1], rest[-1])); sys.exit(1)
+    if mode == "fail":
+        print("Traceback (most recent call last):\nPermissionError: [Errno 1] Operation not permitted", file=sys.stderr)
+        sys.exit(1)
+    if mode == "123":
+        print("error: cannot format %s: Cannot parse" % rest[-1], file=sys.stderr); sys.exit(123)
+    sys.exit(0)
 if tool == "black" and rc == 1:
     print("--- backend/src/x.py\n+++ backend/src/x.py\n@@ -1 +1 @@\n-x=1\n+x = 1")
 if tool == "isort" and rc == 1:
@@ -127,8 +138,12 @@ def sandbox_available():
     return True
 
 def fixture_run_worktree(self, cmd, root, cwd, timeout, *, reads=(),
-                         merge_stderr=False, git_only=False, node=False):
+                         merge_stderr=False, git_only=False, node=False, env_extra=None):
     env = dict(os.environ)
+    env.update(env_extra or {})
+    if os.environ.get("FAKE_READS_LOG"):
+        with open(os.environ["FAKE_READS_LOG"], "a") as f:
+            f.write(json.dumps({"cmd": cmd, "reads": list(reads), "env_extra": env_extra}) + "\\n")
     if os.path.basename(cmd[0]) in ("eslint", "vitest"):
         env["CI"] = "1"
         env["PATH"] = "/opt/homebrew/opt/node@24/bin:" + env.get("PATH", "")
@@ -236,6 +251,38 @@ def test_edit_ruff_finding_blocks_with_short_message(ewt):
     assert "uvx --offline --from ruff==0.15.15 ruff check --fix backend/src/x.py" in err
     assert "uvx --offline --from black==26.5.1 black backend/src/x.py" in err
     assert "uvx --from" not in err
+
+
+def test_edit_black_failing_without_a_diff_is_its_own_finding(ewt):
+    """GOO-1033: black exiting 1 with no diff is black failing (the sandbox
+    refused its multiprocessing socket), never "would reformat"."""
+    env = dict(ewt["env"], FAKE_BLACK_FILES=json.dumps({"backend/src/x.py": "fail"}))
+    r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), env)
+    assert r.returncode == 2
+    assert ("black: backend/src/x.py exited 1 without a diff: "
+            "PermissionError: [Errno 1] Operation not permitted") in r.stderr
+    assert "would reformat" not in r.stderr
+
+
+def test_black_findings_keep_every_file_apart():
+    """Each file's black run is judged alone: a diff never hides another
+    file's failure, the fix names only the files with a diff, and an
+    unparsable file (123) is a note."""
+    edit = load("factory_edit_black_findings", EDIT)
+    fix = "uvx --offline --from black==26.5.1 black"
+    diff = "--- b.py\n+++ b.py\n@@ -1 +1 @@\n-x=1\n+x = 1\n"
+    runs = [("a.py", 1, "", "Traceback\nAborted!\n"), ("b.py", 1, diff, ""), ("c.py", 0, "", ""),
+            ("d.py", 123, "", "error: cannot format d.py: Cannot parse\n"), ("e.py", 1, "", "")]
+    findings, notes = edit.black_findings(runs, "", "/wt", fix)
+    assert findings[0] == "black: would reformat b.py. Diff head:"
+    assert f"  fix: cd /wt && {fix} b.py" in findings
+    assert "black: a.py exited 1 without a diff: Aborted!" in findings
+    assert "black: e.py exited 1 without a diff: no output" in findings
+    assert not any("c.py" in f or "d.py" in f for f in findings)
+    assert notes == ["black exited 123 on d.py: error: cannot format d.py: Cannot parse"]
+    assert edit.black_findings([("c.py", 0, "", "")], "", "/wt", fix) == ([], [])
+    assert edit.black_findings([], "black: no time left in the hook deadline", "/wt", fix) == (
+        [], ["black: no time left in the hook deadline"])
 
 
 def test_edit_isort_finding_blocks(ewt):
@@ -404,11 +451,36 @@ def test_edit_real_pinned_tools(root):
     assert r.returncode == 0, r.stderr
 
 
+@pytest.mark.skipif(not _real_tools_available(), reason="pinned ruff/black/isort not in the uv cache")
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
+def test_real_black_lints_several_clean_files_in_the_sandbox(root):
+    """GOO-575/537/750: `black --check --diff` over two or more files starts a
+    multiprocessing Manager, whose AF_UNIX socket the builder sandbox refuses
+    (or whose path is too long under a deep TMPDIR). Black then exits 1 with
+    no diff and the gate reported clean files as "would reformat"."""
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    (wt / "backend" / "src").mkdir(parents=True)
+    (wt / "pyproject.toml").write_text('[tool.black]\nline-length = 88\n[tool.isort]\nprofile = "black"\n')
+    rels = []
+    for name in ("a.py", "b.py", "c.py"):
+        (wt / "backend" / "src" / name).write_text("import os\n\nx = os.sep\n")
+        rels.append(f"backend/src/{name}")
+    edit = load("factory_edit_black_many", EDIT)
+    procs = edit.Procs(None, "test")
+    findings, notes = edit.check_python(procs, str(wt), rels, time.monotonic() + 180)
+    assert findings == [], findings
+    (wt / "backend" / "src" / "b.py").write_text("x=1\n")
+    findings, notes = edit.check_python(procs, str(wt), rels, time.monotonic() + 180)
+    black = [ln for ln in findings if ln.startswith("black:")]
+    assert black == ["black: would reformat backend/src/b.py. Diff head:"], findings
+
+
 # =============================================================== related tests
 
 FAKE_PY = r'''
 import json, os, sys
-open(os.environ["FAKE_LOG"], "a").write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": os.environ.get("ENVIRONMENT")}) + "\n")
+open(os.environ["FAKE_LOG"], "a").write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": os.environ.get("ENVIRONMENT"), "tiktoken": os.environ.get("TIKTOKEN_CACHE_DIR")}) + "\n")
 if os.environ.get("FAKE_DETACH"):
     import subprocess
     # a helper in its own session that inherits (and holds) our stdout pipe
@@ -540,6 +612,80 @@ def report(j):
 
 def change_foo(j):
     (j["wt"] / "backend" / "src" / "services" / "foo.py").write_text("X = 2\n")
+
+
+SEEDED = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"  # tiktoken's cache file for cl100k_base
+
+
+def _gate_runs(job, env, agent_id):
+    """Run the related-tests hook; (pytest runs as the fake python logged them,
+    run_worktree calls with their reads and env_extra), both logs then cleared."""
+    r = run_hook(RELATED, stop_payload(job, agent_id=agent_id), env)
+    assert r.returncode in (0, 2), r.stderr
+    assert job["log"].exists(), (r.returncode, r.stdout, r.stderr)
+    runs = [json.loads(ln) for ln in job["log"].read_text().splitlines()]
+    sandbox = [json.loads(ln) for ln in Path(env["FAKE_READS_LOG"]).read_text().splitlines()]
+    job["log"].unlink()
+    Path(env["FAKE_READS_LOG"]).unlink()
+    return runs, sandbox
+
+
+def test_related_backend_lane_gets_the_tiktoken_cache_for_nous_only(job):
+    """GOO-1033: NOUS backend imports load tiktoken's cl100k_base, and the
+    sandbox has no network, so every backend run errored. The NOUS backend
+    pytest run now reads the cache verify-prep seeded, through
+    TIKTOKEN_CACHE_DIR. The scripts lane, git and every other command get
+    neither; an unseeded cache is a report note, not a silent RED."""
+    env = dict(job["env"], FAKE_READS_LOG=str(job["root"] / "reads.log"))
+    change_foo(job)
+    (job["wt"] / "scripts" / "ci").mkdir(parents=True)
+    (job["wt"] / "scripts" / "ci" / "check.py").write_text("A = 1\n")
+
+    runs, sandbox = _gate_runs(job, env, "a1")
+    assert runs and all(run["tiktoken"] is None for run in runs)
+    assert all(not c["env_extra"] for c in sandbox)
+    assert "tiktoken cache not seeded" in report(job)
+
+    cache = job["home"] / "cache" / "tiktoken"
+    cache.mkdir(parents=True)
+    real = os.path.realpath(cache)
+    runs, sandbox = _gate_runs(job, env, "a2")
+    assert "tiktoken cache not seeded" in report(job)  # the folder alone holds no cl100k_base
+
+    (cache / SEEDED).write_text("seeded\n")
+    runs, sandbox = _gate_runs(job, env, "a3")
+    assert "tiktoken cache not seeded" not in report(job)
+    backend = [run for run in runs if "backend/pytest.ini" in run["argv"]]
+    scripts = [run for run in runs if "tests/unit/scripts/" in run["argv"]]
+    assert backend and all(run["tiktoken"] == real for run in backend)
+    assert scripts and all(run["tiktoken"] is None for run in scripts)
+    granted = [c for c in sandbox if real in c["reads"]]
+    assert granted and all("backend/pytest.ini" in c["cmd"] for c in granted)
+    assert all(c["env_extra"] == {"TIKTOKEN_CACHE_DIR": real} for c in granted)
+    assert all(not c["env_extra"] and real not in c["reads"] for c in sandbox if c not in granted)
+
+
+def test_related_other_profile_with_the_nous_mapping_gets_no_tiktoken_cache(job):
+    """The grant is for the NOUS repo itself. Another profile may borrow the
+    NOUS mapping (related_tests.mapping "nous") and so run the backend lane;
+    its runs get neither the cache read nor TIKTOKEN_CACHE_DIR, and no note."""
+    env = dict(job["env"], FAKE_READS_LOG=str(job["root"] / "reads.log"))
+    (job["home"] / "repos").mkdir(parents=True, exist_ok=True)
+    (job["home"] / "repos" / "other.json").write_text(json.dumps(
+        {"name": "other", "related_tests": {"mapping": "nous"}, "lint": {"mapping": "nous"}}))
+    data = json.loads((job["folder"] / "job.json").read_text())
+    data["cache"] = {"repo": "other"}
+    (job["folder"] / "job.json").write_text(json.dumps(data))
+    cache = job["home"] / "cache" / "tiktoken"
+    cache.mkdir(parents=True)
+    (cache / SEEDED).write_text("seeded\n")
+    change_foo(job)
+    runs, sandbox = _gate_runs(job, env, "a1")
+    assert any("backend/pytest.ini" in run["argv"] for run in runs)
+    assert all(run["tiktoken"] is None for run in runs)
+    real = os.path.realpath(cache)
+    assert all(not c["env_extra"] and real not in c["reads"] for c in sandbox)
+    assert "tiktoken cache not seeded" not in report(job)
 
 
 def test_related_ignores_other_agents(job):
@@ -2794,6 +2940,85 @@ def test_builder_sandbox_lets_a_command_read_openssl4_config(tmp_path):
                         "/opt/homebrew/etc/openssl@4/openssl.cnf"],
                        capture_output=True, text=True, cwd=str(tree))
     assert r.returncode == 0, r.stderr
+
+
+def _capture_worktree_run(edit, monkeypatch, root, **kw):
+    """Run Procs.run_worktree and return the argv and env it would spawn."""
+    monkeypatch.setattr(edit, "sandbox_available", lambda: True)
+    monkeypatch.setattr(edit, "developer_directory", lambda: None)
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    wt.mkdir(parents=True, exist_ok=True)
+    proc = edit.Procs(None, "test")
+    seen = {}
+
+    def spawn(cmd, cwd, timeout, env=None, merge_stderr=False):
+        seen.update(cmd=cmd, env=env)
+        return 0, "", ""
+
+    monkeypatch.setattr(proc, "run", spawn)
+    seen["result"] = proc.run_worktree(["/bin/true"], str(wt), str(wt), 1, **kw)
+    return seen
+
+
+def test_builder_sandbox_env_extra_adds_but_never_replaces(root, monkeypatch):
+    """GOO-1033: the related-tests gate passes TIKTOKEN_CACHE_DIR through
+    env_extra. It adds to the sandbox's fixed environment; replacing one of
+    its variables (HOME, TMPDIR, PATH...) would undo the sandbox's setup, so
+    that is refused before anything starts."""
+    edit = load("factory_edit_env_extra", EDIT)
+    seen = _capture_worktree_run(edit, monkeypatch, root)
+    assert "TIKTOKEN_CACHE_DIR" not in seen["env"]
+    seen = _capture_worktree_run(edit, monkeypatch, root, env_extra={"TIKTOKEN_CACHE_DIR": "/c"},
+                                 reads=("/c",))
+    assert seen["env"]["TIKTOKEN_CACHE_DIR"] == "/c" and '(subpath "/c")' in seen["cmd"][2]
+    for key in ("HOME", "TMPDIR", "PATH"):
+        seen = _capture_worktree_run(edit, monkeypatch, root, env_extra={key: "/elsewhere"})
+        assert seen["result"] == (None, "", f"builder command env may not override {key}")
+        assert "cmd" not in seen
+
+
+def test_tiktoken_cache_is_the_factory_homes_real_folder(root, monkeypatch):
+    """The cache verify-prep seeds, only as a real folder: a link anywhere
+    under the factory home would turn the grant into a read of what it names."""
+    edit = load("factory_edit_tiktoken", EDIT)
+    home = root / "factory-home"
+    monkeypatch.setenv("FACTORY_HOME", str(home))
+    assert edit.tiktoken_cache() is None
+    cache = home / "cache" / "tiktoken"
+    cache.mkdir(parents=True)
+    assert edit.tiktoken_cache() == os.path.realpath(cache)
+    elsewhere = root / "private"
+    elsewhere.mkdir()
+    cache.rmdir()
+    cache.symlink_to(elsewhere)
+    assert edit.tiktoken_cache() is None
+    cache.unlink()
+    (home / "cache").rename(root / "real-cache")
+    (root / "real-cache" / "tiktoken").mkdir()
+    (home / "cache").symlink_to(root / "real-cache")
+    assert edit.tiktoken_cache() is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
+def test_builder_sandbox_command_reads_the_tiktoken_cache_live(root, monkeypatch):
+    """On the real sandbox: with the grant a command reads the cache through
+    TIKTOKEN_CACHE_DIR; without it the same read is denied."""
+    edit = load("factory_edit_tiktoken_live", EDIT)
+    home = root / "factory-home"
+    (home / "cache" / "tiktoken").mkdir(parents=True)
+    (home / "cache" / "tiktoken" / "9b5ad71b2ce5302211f9c61530b329a4922fc6a4").write_text("seeded\n")
+    monkeypatch.setenv("FACTORY_HOME", str(home))
+    cache = edit.tiktoken_cache()
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    wt.mkdir(parents=True)
+    read = ["/bin/sh", "-c", f'cat "{cache}/9b5ad71b2ce5302211f9c61530b329a4922fc6a4"']
+    rc, out, err = edit.Procs(None, "test").run_worktree(
+        ["/bin/sh", "-c", 'cat "$TIKTOKEN_CACHE_DIR/9b5ad71b2ce5302211f9c61530b329a4922fc6a4"'],
+        str(wt), str(wt), 30, reads=(cache,), env_extra={"TIKTOKEN_CACHE_DIR": cache})
+    assert (rc, out) == (0, "seeded\n"), err
+    rc, out, err = edit.Procs(None, "test").run_worktree(read, str(wt), str(wt), 30)
+    assert rc != 0 and out == "", (rc, out, err)
 
 
 def test_builder_worktree_runner_refuses_unsupported_host(root, monkeypatch):

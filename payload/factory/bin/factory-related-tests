@@ -91,7 +91,12 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             folders, name matches, importers through the backend/src import
             graph; their common folder past MAX_TESTS), run with
             the job venv: python -P -m pytest -c backend/pytest.ini
-            -m "<CI unit selection>" -q -x from the worktree root. GREEN needs
+            -m "<CI unit selection>" -q -x from the worktree root. NOUS
+            only (GOO-1033): it may read <factory home>/cache/tiktoken
+            (verify-prep seeds it; a link gets no grant) through
+            TIKTOKEN_CACHE_DIR, since the sandbox has no network and backend
+            imports load cl100k_base; an unseeded cache is a note. No other
+            lane or profile gets it. GREEN needs
             pytest's own summary line to show a passed test; when the mapped
             tests pass none (all deselected or skipped) the unit lane
             (backend/tests) runs instead
@@ -317,7 +322,8 @@ PROCS = None  # factory-edit-check's Procs for this job, set in main()
 # running marker behind, and a cancelled --check exits 0, which reads as GREEN)
 LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_security", "check_frontend",
              "node_tool", "eslint_target", "pinned", "uvx_path", "python_runtimes", "sandbox_available", "SANDBOX_UNAVAILABLE",
-             "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES", "results_of")
+             "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES", "results_of",
+             "tiktoken_cache")
 LIB_PROCS_ATTRS = ("on_cancel", "exit_code", "run_worktree")
 
 
@@ -355,10 +361,12 @@ def load_lib() -> tuple:
     return None, "factory-edit-check (the shared library) is missing next to this script"
 
 
-def run(cmd: list, root: str, cwd: str, timeout: float, reads: tuple = (), node: bool = False):
+def run(cmd: list, root: str, cwd: str, timeout: float, reads: tuple = (), node: bool = False,
+        env_extra: dict | None = None):
     """(returncode or None on timeout/start failure, combined output). The
     command runs in its own recorded process group (see Procs)."""
-    rc, out, err = PROCS.run_worktree(cmd, root, cwd, timeout, reads=reads, merge_stderr=True, node=node)
+    rc, out, err = PROCS.run_worktree(cmd, root, cwd, timeout, reads=reads, merge_stderr=True, node=node,
+                                      env_extra=env_extra)
     if rc is None:
         return None, (out or "") + f"\n[{err.strip() or 'did not run'}]"
     return rc, out
@@ -410,6 +418,8 @@ BASE_REF_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 # lane takes, not docs, and no unit lane to run instead. Nothing was tested,
 # so every gate fails (check_exit), never a pass.
 NO_UNIT_LANE = "no unit lane: "
+# tiktoken's cache file for cl100k_base (sha1 of its URL); verify-prep seeds it
+TIKTOKEN_CL100K = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
 
 
 def job_profile(home: str, job: dict) -> tuple:
@@ -1965,6 +1975,12 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     venv_path = os.path.realpath(venv)
     expected_venv = os.path.join(os.path.realpath(home), "venvs", job_id)
     venv_reads = (venv_path, lib.python_runtimes()) if venv_path == expected_venv else ()
+    # NOUS only (GOO-1033): its backend imports load tiktoken's cl100k_base,
+    # and the sandbox has no network, so the backend lane reads the cache the
+    # verifier seeded. Other repo profiles' lanes get no grant.
+    tiktoken = lib.tiktoken_cache() if prof is None else None
+    backend_reads = (tiktoken,) if tiktoken else ()
+    backend_env = {"TIKTOKEN_CACHE_DIR": tiktoken} if tiktoken else None
     front_dir = os.path.join(wt, "frontend")
 
     def shown(argv: list) -> str:
@@ -2016,9 +2032,15 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                               *opts, *[os.path.join(wt, t) for t in targets]])
             if not os.path.exists(py):
                 return ("backend", cmd_show, "skipped", "no job venv")
-            rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads)
+            rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads + backend_reads,
+                          env_extra=backend_env)
             return ("backend", cmd_show, rc, out)
 
+        if prof is None and not (tiktoken and os.path.isfile(os.path.join(tiktoken, TIKTOKEN_CL100K))):
+            # without it every backend import of cl100k_base fails offline (GOO-1033)
+            notes.append(f"tiktoken cache not seeded (<factory home>/cache/tiktoken/{TIKTOKEN_CL100K} "
+                         f"missing): backend tests that load cl100k_base fail offline in the sandbox; "
+                         f"`F verify-prep {job_id} <round>` seeds it")
         got = go(tests)
         passed, line = pytest_passed(got[3]) if got[2] in (0, 5) else (None, "")
         if passed == 0 and tests != [TESTS_DIR]:

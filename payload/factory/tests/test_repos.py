@@ -1052,6 +1052,30 @@ def test_related_tests_run_the_profiles_lanes_green(tmp_path):
     assert "backend" not in rep.split("## lint")[0].split("## plugin")[1]
 
 
+LANE_TIKTOKEN = [PY39, "-c", "import os, sys\n"
+                 "leak = os.environ.get('TIKTOKEN_CACHE_DIR')\n"
+                 "try:\n open(sys.argv[1]).read(); leak = leak or 'read ' + sys.argv[1]\n"
+                 "except OSError:\n pass\n"
+                 "print('FAILED tests/plugin/test_x.py::tiktoken', leak) if leak else None\n"
+                 "sys.exit(1 if leak else 0)"]
+
+
+@needs_builder_sandbox
+def test_related_lanes_of_another_profile_get_no_tiktoken_cache(tmp_path):
+    """GOO-1033: the tiktoken cache grant is for NOUS backend tests only. A
+    swe-factory lane neither sees TIKTOKEN_CACHE_DIR nor can read the cache."""
+    home = tmp_path / "home"
+    cache = home / "cache" / "tiktoken"
+    cache.mkdir(parents=True)
+    seeded = cache / "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+    seeded.write_text("seeded\n")
+    job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"],
+                              "argv": [*LANE_TIKTOKEN, os.path.realpath(seeded)], "timeout": 60}])
+    r = check(job)
+    rep = (job["folder"] / "related-tests.md").read_text()
+    assert r.returncode == 0 and rep.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr + rep
+
+
 @needs_builder_sandbox
 def test_related_tests_red_lane_fails_the_check(tmp_path):
     job = swe_job(tmp_path, [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_RED, "timeout": 60}])
