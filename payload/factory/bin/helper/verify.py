@@ -199,6 +199,12 @@ VERIFY_MARKS = "marks"            # VERIFY_PRIV/marks/<nonce>.mark (JSON; never 
 VERIFY_REAP_PASSES = 10
 VERIFY_REAP_WALL = 20.0           # s: one reap in total
 VERIFY_REAP_QUIET = 0.3           # s: a pass ends after this long with no new match
+# GOO-910 review (2), (3): what verify-run says when it removed nothing of
+# what the run left, and why a tree it could not clear ends the env.
+VERIFY_OUTPUT_LEFT = ("a process of this run outlived the helper's reap (sandbox reap limit, or "
+                      "sandbox_check is not available), so nothing the run wrote was removed: read "
+                      "nothing more in the worktrees")
+VERIFY_NOT_CLEARED = "the run's output could not be removed from the worktree or the run folder"
 # Targeted fix 1 (owner-approved, after review r3): /Library is no longer a
 # system root. On this Mac it holds owner data (589 owner-owned files, among
 # them an app's database with a user_tokens table, its logs, a game cache
@@ -989,15 +995,16 @@ def verify_remove_env(job: str, key: str, keep_record: bool = True) -> None:
     for p in (rec.get("worktrees") or {}).values():
         verify_worktree_remove(p)
     if rec.get("folder"):
-        shutil.rmtree(rec["folder"], ignore_errors=True)
-        shutil.rmtree(verify_private_dir(Path(rec["folder"])), ignore_errors=True)
+        # GOO-910 review r2 (2): folders a run wrote go through fds, at any depth.
+        remove_tree(rec["folder"])
+        remove_tree(verify_private_dir(Path(rec["folder"])))
     for p in (rec.get("confirm_env") or {}).values():
         if p:
             if str(p).startswith(str(CTX.WORKTREES)):
                 verify_worktree_remove(p)
             else:
-                shutil.rmtree(p, ignore_errors=True)
-                shutil.rmtree(verify_private_dir(Path(p)), ignore_errors=True)
+                remove_tree(p)
+                remove_tree(verify_private_dir(Path(p)))
     if keep_record:
         def f(r):
             r["worktrees"] = {"base": None, "head": None}
@@ -1585,7 +1592,10 @@ def _verify_run(token: str) -> None:
     n = len(runs) + 1
     ev = verify_store(job, key) / "evidence" / f"run-{n}"
     ev.mkdir(parents=True, exist_ok=True)
-    envdir = folder
+    # GOO-910 (1): the run's HOME, TMPDIR, upload folder and out folders are
+    # in the env's private run folder, never in the agent's folder: the agent
+    # reads its folder, and the code under test writes these.
+    envdir = verify_private_dir(folder)
     src = snap / "repro"
     wts = rec.get("worktrees") or {}
     if phase == "red":
@@ -1613,14 +1623,51 @@ def _verify_run(token: str) -> None:
             run_refuse(rec, install_refusal(why))
         rec = rec_read(job, key) or rec
     venv = Path(venvs[side]) if runner == "pytest" else None
-    results, tampered, soft_check = run_side(job, key, rec, runner, side, tree, src, use_files,
-                                             use_targets, venv, envdir, ev, VERIFY_REPEAT, check,
-                                             call_end)
+    reaps, tampered, unreaped, ran = len(_UNREAPED), None, False, False
+
+    def drop_trees() -> None:
+        # GOO-910 review (3): the run changed what the agent would read in a
+        # worktree (a tracked file, its .git, output that could not be
+        # removed). The env is over; its worktrees go, as verify-confirm
+        # removes a tampered env's. verify_worktree_remove never raises.
+        for p in ((rec_read(job, key) or rec).get("worktrees") or {}).values():
+            verify_worktree_remove(p)
+    try:
+        results, tampered, soft_check = run_side(job, key, rec, runner, side, tree, src, use_files,
+                                                 use_targets, venv, envdir, ev, VERIFY_REPEAT, check,
+                                                 call_end)
+        ran = True
+    finally:
+        # GOO-910 (1): before the agent reads anything of this call, what
+        # the run wrote outside the evidence (which is scrubbed) is gone:
+        # the run folder's parts and the worktree's untracked files.
+        # Review (1), (2): not while a process of the run may still write
+        # (its reap stopped at the limit, or could not look), and not after
+        # a tampered run (below).
+        unreaped = len(_UNREAPED) > reaps
+        if not unreaped and not tampered:
+            # Review r2 (3): a run folder that is not the env's own, or
+            # that could not be emptied, counts as the worktree's output.
+            cleared = clear_run_folder(envdir, rec["token"])
+            if clear_tree_output(tree, rec["base"] if side == "base" else rec["head"],
+                                 install_keep(rec_read(job, key) or rec, tree)) is None or not cleared:
+                tampered = VERIFY_NOT_CLEARED
+        if tampered and not unreaped and not ran:
+            # Review r2 (6): run_side raised, so no entry follows. Review r3
+            # (4): the record says tampered first, so the next call is refused
+            # for that, not for the worktrees' stale paths.
+            def mark(r: dict) -> None:
+                if r.get("state") not in VERIFY_DEAD + ("confirming",):
+                    r["state"] = "tampered"
+            rec_update(job, key, mark)
+            drop_trees()
     entry = {"n": n, "phase": phase, "repro_sha": sha, "runner": runner,
              "argv": (shown_argv(pytest_argv(venv, use_targets), venv) if venv else
                       shown_argv(node_argv(runner, use_targets, tree=tree), None)),
              "results": results, "secs": round(time.monotonic() - t0, 1), "at": now(),
              "soft": soft + ([soft_check] if soft_check else [])}
+    if unreaped:
+        entry["output_left"] = True
     if tampered:
         entry.update(outcome="tampered", why=tampered)
         state = "tampered"
@@ -1665,37 +1712,47 @@ def _verify_run(token: str) -> None:
             r.update(red_sha=sha, targets=use_targets, runner=runner,
                      observes=spec.get("observes"))
     rec = rec_update(job, key, save_run)
-    shutil.rmtree(snap, ignore_errors=True)
-    if entry["outcome"] == "red":
-        extra = {"head_worktree": rec["worktrees"]["head"], "head": rec["head"],
-                 "change_diff": str(folder / "change.diff"),
-                 "change_files": str(folder / "change-files.txt")}
-        if not rec["worktrees"]["head"]:
-            extra["head_worktree_note"] = "no call time was left to add it; the next verify-run adds it"
-    elif phase == "green":
-        extra = {"head_worktree": rec["worktrees"]["head"]}
-    # The agent's copy of the evidence.
-    # Fix round 2 of step 4: written without following a link (safe_write).
-    safe_copytree(ev, folder, f"evidence/run-{n}")
-    last = {"n": n, "phase": phase, "outcome": entry["outcome"], "why": entry["why"],
-            "detail": entry.get("detail"), "repro_sha": sha, "runner": runner,
-            "argv": entry["argv"], "tests": shown_tests(results),
-            "failure_lines": failure_lines(results),
-            "results": [{"exit": r.get("exit"), "secs": r.get("secs"), "invalid": r.get("invalid"),
-                         "log": f"evidence/run-{n}/{r.get('log')}"} for r in results],
-            "soft_flags": entry["soft"], **verify_limits(rec), **extra}
-    if runner == "playwright":
-        # Fix round 1 of step 4: the states this side's run took a picture
-        # of. A red with none cannot PASS (flip rule 6), so it says so now.
-        last["shots"] = sorted((results[-1].get("shots") or {}) if results else {})
-        if entry["outcome"] == "red" and not last["shots"]:
-            last["shots_note"] = VERIFY_NO_BASE_SHOT
-    # GOO-908: what the agent reads of the run is a scrubbed copy; the
-    # record above keeps the raw test ids for the verdict.
-    last = scrub_agent_value(last)
-    safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
-    safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
-               append=True)
+    try:
+        shutil.rmtree(snap, ignore_errors=True)
+        if entry["outcome"] == "red":
+            extra = {"head_worktree": rec["worktrees"]["head"], "head": rec["head"],
+                     "change_diff": str(folder / "change.diff"),
+                     "change_files": str(folder / "change-files.txt")}
+            if not rec["worktrees"]["head"]:
+                extra["head_worktree_note"] = "no call time was left to add it; the next verify-run adds it"
+        elif phase == "green":
+            extra = {"head_worktree": rec["worktrees"]["head"]}
+        # The agent's copy of the evidence.
+        # Fix round 2 of step 4: written without following a link (safe_write).
+        safe_copytree(ev, folder, f"evidence/run-{n}")
+        last = {"n": n, "phase": phase, "outcome": entry["outcome"], "why": entry["why"],
+                "detail": entry.get("detail"), "repro_sha": sha, "runner": runner,
+                "argv": entry["argv"], "tests": shown_tests(results),
+                "failure_lines": failure_lines(results),
+                "results": [{"exit": r.get("exit"), "secs": r.get("secs"), "invalid": r.get("invalid"),
+                             "log": f"evidence/run-{n}/{r.get('log')}"} for r in results],
+                "soft_flags": entry["soft"], **verify_limits(rec), **extra}
+        if unreaped:   # (not `left`: in a red call, that is the time left)
+            last["output_left"] = VERIFY_OUTPUT_LEFT
+        if runner == "playwright":
+            # Fix round 1 of step 4: the states this side's run took a picture
+            # of. A red with none cannot PASS (flip rule 6), so it says so now.
+            last["shots"] = sorted((results[-1].get("shots") or {}) if results else {})
+            if entry["outcome"] == "red" and not last["shots"]:
+                last["shots_note"] = VERIFY_NO_BASE_SHOT
+        # GOO-908: what the agent reads of the run is a scrubbed copy; the
+        # record above keeps the raw test ids for the verdict.
+        last = scrub_agent_value(last)
+        safe_write(folder, "last-run.json", json.dumps(last, indent=1) + "\n")
+        safe_write(folder, "runs.jsonl", json.dumps({k: v for k, v in last.items() if k != "tests"}) + "\n",
+                   append=True)
+    finally:
+        if entry["outcome"] == "tampered" and not unreaped:
+            # Review r2 (2): only now, with the run entry and the record
+            # written, so a removal that fails loses none. Review r3 (1): in
+            # a finally, so a write of the agent's copy that raises does not
+            # leave the changed worktrees in place.
+            drop_trees()
     if entry["outcome"] == "tampered":
         print(json.dumps({"refused": f"worktree changed: {last['why']}"}))
         sys.exit(1)
@@ -1804,8 +1861,8 @@ def _verify_confirm(job: str, key: str) -> None:
     def fail(why: str, tampered: bool = False) -> None:
         for p in (bwt, hwt):
             verify_worktree_remove(p)
-        shutil.rmtree(envdir, ignore_errors=True)
-        shutil.rmtree(verify_private_dir(envdir), ignore_errors=True)
+        remove_tree(envdir)   # the confirm runs wrote it (GOO-910 review r2 (2))
+        remove_tree(verify_private_dir(envdir))
         if tampered:
             rec_update(job, key, unless_over(confirm={"tampered": why}, state="tampered"))
         else:
@@ -1932,8 +1989,8 @@ def _verify_confirm(job: str, key: str) -> None:
     finally:
         for p in (bwt, hwt):
             verify_worktree_remove(p)
-        shutil.rmtree(envdir, ignore_errors=True)
-        shutil.rmtree(verify_private_dir(envdir), ignore_errors=True)
+        remove_tree(envdir)   # the confirm runs wrote it (GOO-910 review r2 (2))
+        remove_tree(verify_private_dir(envdir))
         rec_update(job, key, lambda r: r.update(confirm_env=None))
     print(f"CONFIRM: done ({round(time.monotonic() - t0)}s)")
 
@@ -2078,7 +2135,7 @@ def run_controls(job: str, key: str, rec: dict, runner: str, hwt: Path, store: P
         # size: a mutant written in the second after another one of the same
         # size would run the other's cached code. Each control starts with an
         # empty pycache (found live in build step 5).
-        shutil.rmtree(verify_private_dir(envdir) / "pycache", ignore_errors=True)
+        remove_tree(verify_private_dir(envdir) / "pycache")
         got, tampered, _ = run_side(job, key, rec, runner, "head", hwt, store / "repro", files,
                                     targets, venv, envdir, ev, 1, False, wall, modified=modified)
         return (got[-1] if got else None), tampered

@@ -54,6 +54,18 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     for name in ("gh-guard", "linear-guard", "factory-edit-check", "factory-related-tests",
                  "factory-owner-chat"):
         assert f"/factory/bin/{name}" in text, name
+    # GOO-1049: the gh-guard entries keep the source's timeout and onFailure
+    # "block" (a hook that times out refuses the call): a plugin update
+    # brings both to an installed Mac.
+    for event, entries in src.items():
+        for e in entries:
+            for k in e["hooks"]:
+                if "gh-guard" in k["command"]:
+                    built = [b for b in hooks[event] if b.get("matcher") == e.get("matcher")]
+                    assert len(built) == 1 and len(built[0]["hooks"]) == 1, built
+                    b = built[0]["hooks"][0]
+                    assert k["onFailure"] == b["onFailure"] == "block", (k, b)
+                    assert b["timeout"] == k["timeout"], (k, b)
     guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
               if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
     assert len(guards) == 3
@@ -417,17 +429,20 @@ def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: 
 
 def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path: Path) -> None:
     """GOO-911: the helper factory-sync installs checks its own files against
-    the record that sync wrote (.plugin-sync.json, the record behind the
-    SessionStart "N file(s) differ" message). Installed as shipped, it runs.
-    A part changed after the install is a conflict for factory-sync and a
-    refusal for the helper's state-changing commands (exit 1, the file and
-    the owner's fix named); a read-only command still runs."""
+    the record that sync wrote (.plugin-sync.json). A changed part blocks
+    ordinary commands until the next sync restores it. A read-only command
+    still runs with a warning."""
     home = tmp_path / "home"
     home.mkdir()
     sync_env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
-    sync = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--session-start"],
-                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=sync_env)
-    assert sync.returncode == 0, sync.stderr
+
+    def sync(flag: str) -> str:
+        result = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), flag],
+                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=sync_env)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    sync("--session-start")
     helper = home / ".claude" / "factory" / "bin" / "factory"
     # Its own file, so its first line picks the interpreter where there is
     # /usr/bin/python3 (CI's images have it); else this Python, same flags.
@@ -442,9 +457,8 @@ def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path:
     assert ok.returncode == 0 and ok.stderr == "", ok.stderr[-2000:]
     part = helper.parent / "helper" / "store.py"
     part.write_text(part.read_text() + "\n# changed after the install\n")
-    status = subprocess.run([sys.executable, "-I", str(REPO / "scripts" / "factory-sync"), "--status"],
-                            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=sync_env)
-    assert "  .claude/factory/bin/helper/store.py  (changed by hand" in status.stdout, status.stdout
+    status = sync("--status")
+    assert "trusted runtime to restore: 1" in status and "  .claude/factory/bin/helper/store.py\n" in status, status
     res = run("session")
     assert (res.returncode, res.stdout) == (1, ""), res.stderr[-2000:]
     assert res.stderr.startswith("factory: refused: the helper's own files are not what factory-sync "
@@ -452,6 +466,9 @@ def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path:
     assert "factory-sync --force .claude/factory/bin/helper/store.py`" in res.stderr, res.stderr
     ro = run("--read-only", "session")
     assert ro.returncode == 0 and "factory: warning: the helper's own files" in ro.stderr, ro.stderr[-2000:]
+    assert "restored 1 trusted runtime file" in sync("--session-start")
+    restored = run("session")
+    assert restored.returncode == 0 and restored.stderr == "", restored.stderr[-2000:]
 
 
 # GOO-882: the helper's parts have bin/factory's protection. Each case runs
@@ -497,8 +514,8 @@ def test_file_tool_hooks_treat_a_part_as_they_treat_the_helper(tmp_path: Path, s
 @pytest.mark.parametrize("dst", PROTECTED_PAIR)
 def test_the_sync_reports_a_changed_part_as_it_reports_the_helper(tmp_path: Path, dst: str) -> None:
     """factory-sync, from this repo's own lock: an installed part changed by
-    hand is drift, reported at the next session start and by --status and
-    never overwritten, as for bin/factory; a deleted one comes back."""
+    hand is restored at the next session start, as for bin/factory; a deleted
+    one comes back."""
     home = tmp_path / "home"
     home.mkdir()
     env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home), "FACTORY_HOST": "mini"}
@@ -514,9 +531,11 @@ def test_the_sync_reports_a_changed_part_as_it_reports_the_helper(tmp_path: Path
     path.write_text("tampered\n")
     res = sync("--session-start")
     assert res.returncode == 0 and dst in res.stdout, res
-    assert path.read_text() == "tampered\n"
+    assert path.read_bytes() == shipped
+    assert any(p.is_file() and p.read_text() == "tampered\n"
+               for p in (home / ".claude/factory/.plugin-sync-bak").rglob(path.name))
     status = sync("--status")
-    assert status.returncode == 0 and dst in status.stdout, status
+    assert status.returncode == 0 and dst not in status.stdout, status
     path.unlink()
     assert sync("--session-start").returncode == 0
     assert path.read_bytes() == shipped

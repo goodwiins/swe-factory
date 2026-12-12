@@ -135,17 +135,32 @@ code that runs a command, are denied in a call with a gh write, git push or
 API shape.
 On an internal error it denies when the command has a gh text-write shape, a
 git push or an owner-identity pattern, allows otherwise, and logs the error.
-GOO-872: the hook's 10 s timeout lets the call run, so the guard has its own
-deadline, counted from the hook's start (START): the checks (GOO-880's gate
+GOO-872: a hook that times out lets the call run, so the guard has its own
+deadline, counted from the hook's start (START; GOO-1049: the script's first
+line, before its imports): the checks (GOO-880's gate
 check first, then the guard's own) run in a child
 process, which denies any call it has not decided at DEADLINE (7 s); at
 DEADLINE + GRACE (8 s) the hook kills the child, whatever it is doing, and
-denies with exit 2. A command over MAX_COMMAND with such a shape is denied
+denies with exit 2. GOO-1049: the hooks that run the guard
+(settings/factory-hooks.json) time out at 20 s, with onFailure "block": what
+START cannot count (the interpreter's start before the first line, the exit)
+has the 11.5 s after the guard's own end, and a hook that times out all the
+same refuses the call. A command over MAX_COMMAND with such a shape is denied
 unread, and the patterns run in time linear in the call's length. Hook wiring turns a crash (any exit
 other than 0) into exit 2, a refusal.
 Runs under /usr/bin/python3 (3.9).
 """
 from __future__ import annotations
+
+import time
+
+# GOO-872: when the hook started, read once. Every deadline counts from here,
+# so a check that runs before main() spends the same budget: time_left().
+# GOO-1049: now read before the other imports, which were outside it (about
+# 40 ms on an idle Mac); the module's patterns already came after it. What
+# runs before this line (the interpreter's start, compiling the script) and
+# the exit stay outside it: the hook's timeout leaves them room (see DEADLINE).
+START = time.monotonic()
 
 import codecs
 import fnmatch
@@ -162,14 +177,9 @@ import signal
 import stat as _st
 import subprocess
 import sys
-import time
 import unicodedata
 import urllib.parse
 from pathlib import Path
-
-# GOO-872: when the hook started, read once. Every deadline counts from here,
-# so a check that runs before main() spends the same budget: time_left().
-START = time.monotonic()
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "gh-guard.log"  # tests patch this
@@ -722,7 +732,7 @@ def detached(cwd: str) -> bool:
 
 
 _HEADS: dict = {}
-LOOKUP_BUDGET = [7.0]  # seconds of gh lookups per hook call; the hook times out at 10
+LOOKUP_BUDGET = [7.0]  # seconds of gh lookups per hook call; DEADLINE bounds them too
 
 
 def pr_head(n: str, repo: str | None, cwd: str | None) -> str | None:
@@ -4008,9 +4018,9 @@ class Protected:
         self._inodes: set | None = None
         self._forms: dict = {}
         self._dirs: dict = {}
-        # Lookups (realpath and stat) per hook call: a 10 s hook timeout lets
-        # the call run, so a huge call (a long heredoc) or a slow mount must
-        # not reach it. Past the budget, words get the string checks only
+        # Lookups (realpath and stat) per hook call: a hook that times out
+        # lets the call run, so a huge call (a long heredoc) or a slow mount
+        # must not reach the timeout. Past the budget, words get the string checks only
         # and a call that is not a plain read is denied (chat_verdict).
         self.budget, self.deadline = LOOKUP_STATS, time.monotonic() + LOOKUP_SECONDS
         self.exhausted = False
@@ -5958,18 +5968,30 @@ def error_verdict(e: BaseException, raw, file_tool: bool) -> Reason | None:
         return deny(why, GENERIC_HINT)
 
 
-# GOO-872: one deadline for the whole hook, counted from START. The hook's
-# 10 s timeout lets the call run, and a call can be made slow on purpose (a
+# GOO-872: one deadline for the whole hook, counted from START. A hook that
+# times out lets the call run, and a call can be made slow on purpose (a
 # long command, slow gh or path lookups, a pattern that holds the interpreter
 # in C code, where no signal handler runs). So the checks run in a child
 # process. At DEADLINE an alarm there stops them and the call is denied: the
 # guard could not decide. At DEADLINE + GRACE the hook kills the child,
-# whatever it is doing, and denies with exit 2; 2 s are left of the 10 for
-# the interpreter's start and the exit. A command longer than MAX_COMMAND
+# whatever it is doing, and denies with exit 2, after at most REAP_WAIT more.
+# GOO-1049: the hook's timeout (20 s, settings/factory-hooks.json) leaves
+# 11.5 s after that for what START cannot count, the interpreter's start
+# before the first line and the exit; on 2026-12-10, at load 49 to 89, the
+# time outside START + 8.5 s was 6.1 s or more (with the imports, then
+# outside START too). onFailure "block" there refuses a call whose hook times
+# out all the same. A command longer than MAX_COMMAND
 # with a risky shape (risky()) is denied without reading it. PR #58 review:
 # GOO-880's gate check (lib/gate_integrity.py) runs first in the same child,
 # under the same deadline (hook_checks()); its own share of it is at most
-# its DEADLINE.
+# its DEADLINE. GOO-1049: the checks' inner limits stay fixed (5 s per git
+# or gh call, LOOKUP_BUDGET of gh lookups, LOOKUP_SECONDS of path lookups),
+# not taken from time_left(): DEADLINE bounds them all the same (the alarm
+# ends a git or gh call in progress, and subprocess.run kills it), each
+# fails closed when it runs out on a stalled machine (the branch, remote or
+# PR is unknown; past LOOKUP_SECONDS only the string rules read the words
+# and a call that is not a plain read is denied), and a fixed cap leaves
+# the later checks their share of what is left.
 DEADLINE = 7.0
 GRACE = 1.0
 MAX_COMMAND = 256 * 1024

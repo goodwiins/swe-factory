@@ -1,5 +1,5 @@
-"""scripts/factory-sync: install the plugin's payload into ~/.claude without
-ever overwriting a file someone changed by hand."""
+"""scripts/factory-sync: install the plugin's payload into ~/.claude while
+preserving hand-edited documents and restoring trusted runtime files."""
 
 from __future__ import annotations
 
@@ -69,6 +69,7 @@ def env(tmp_path: Path):
     (home / ".claude" / "factory").mkdir(parents=True)
     plugin = Plugin(tmp_path / "plugin")
     plugin.add(".claude/factory/bin/factory", b"#!/usr/bin/env python3\nprint('v1')\n", 0o755)
+    plugin.add(".claude/factory/bin/helper/store.py", b"# store v1\n")
     plugin.add(".claude/factory/policy.md", b"policy v1\n")
     plugin.add(".claude/agents/factory-builder.md", b"builder v1\n")
     plugin.add(".claude/skills/swe-factory/SKILL.md", b"skill v1\n")
@@ -113,6 +114,18 @@ def state_at(claude: Path) -> dict:
 def message(res: subprocess.CompletedProcess) -> str:
     out = res.stdout.strip()
     return json.loads(out)["systemMessage"] if out else ""
+
+
+def test_runtime_paths_are_trusted_but_editable_documents_are_not() -> None:
+    trusted_runtime = runpy.run_path(str(SYNC))["trusted_runtime"]
+    for dst in (".claude/factory/bin/factory", ".claude/factory/bin/helper/store.py",
+                ".claude/factory/lib/gate_integrity.py", ".claude/factory/tests/test_factory.py",
+                ".claude/factory/ui/run.sh", ".claude/factory/repos/nous.json",
+                ".claude/factory/xreview-schema.json"):
+        assert trusted_runtime(dst), dst
+    for dst in (".claude/factory/policy.md", ".claude/factory/VERIFIER-SPEC.md",
+                ".claude/agents/factory-builder.md", ".claude/skills/swe-factory/SKILL.md"):
+        assert not trusted_runtime(dst), dst
 
 
 # ------------------------------------------------------------- install --
@@ -325,13 +338,19 @@ def test_deleted_file_comes_back_at_the_next_start(env) -> None:
     assert guard.exists() and "installed" in message(res)
 
 
-def test_tampered_file_after_install_is_reported(env) -> None:
+@pytest.mark.parametrize("dst", [".claude/factory/bin/factory",
+                                 ".claude/factory/bin/helper/store.py"])
+def test_tampered_runtime_after_install_is_restored_and_backed_up(env, dst: str) -> None:
     home, plugin = env
     run(home, plugin, "--session-start")
-    (home / ".claude/factory/bin/factory").write_text("tampered\n")
+    path = home / dst
+    path.write_text("tampered\n")
     res = run(home, plugin, "--session-start")
-    assert ".claude/factory/bin/factory" in message(res)
-    assert (home / ".claude/factory/bin/factory").read_text() == "tampered\n"
+    assert dst in message(res) and "restored 1 trusted runtime file" in message(res)
+    assert path.read_bytes() == plugin.files[dst][1]
+    backups = [p for p in (home / ".claude/factory/.plugin-sync-bak").rglob(path.name)
+               if p.is_file()]
+    assert len(backups) == 1 and backups[0].read_text() == "tampered\n"
 
 
 def test_wrong_mode_is_fixed(env) -> None:
@@ -441,6 +460,17 @@ def test_force_on_a_file_that_is_no_conflict_replaces_nothing(env) -> None:
     assert not (home / ".claude/factory/.plugin-sync-bak").exists()
 
 
+def test_force_reports_a_restored_helper_part(env) -> None:
+    home, plugin = env
+    run(home, plugin, "--session-start")
+    dst = ".claude/factory/bin/helper/store.py"
+    (home / dst).write_text("# edited locally\n")
+    res = run(home, plugin, "--force", dst, tty=True)
+    assert res.returncode == 0 and f"replaced 1: {dst}" in res.stdout, res
+    assert "old copies:" in res.stdout and "nothing to force" not in res.stdout
+    assert (home / dst).read_bytes() == plugin.files[dst][1]
+
+
 # -------------------------------------------------------------- guards --
 
 
@@ -463,7 +493,7 @@ def test_guard_changed_by_hand_is_restored_and_backed_up(env) -> None:
     res = run(home, plugin, "--session-start")
     assert g.read_bytes() == plugin.files[".claude/factory/bin/gh-guard"][1]
     assert stat.S_IMODE(g.stat().st_mode) == 0o755
-    assert "restored 1 guard" in message(res)
+    assert "restored 1 trusted runtime file" in message(res)
     assert state(home)["conflicts"] == []
     baks = list((home / ".claude/factory/.plugin-sync-bak").rglob("gh-guard"))
     assert len(baks) == 1 and "allow everything" in baks[0].read_text()
@@ -494,7 +524,7 @@ def test_symlinked_guard_is_replaced_and_its_target_left_alone(env, tmp_path: Pa
     assert not g.is_symlink() and g.read_bytes() == plugin.files[guard][1]
     assert stat.S_IMODE(g.lstat().st_mode) == 0o755
     assert guard not in state(home)["conflicts"] and guard not in state(home)["errors"]
-    assert "restored 1 guard" in message(res)
+    assert "restored 1 trusted runtime file" in message(res)
     assert not (home / ".claude/factory/.plugin-sync-bak").exists()
 
 
@@ -531,7 +561,7 @@ def test_guard_swapped_for_a_link_after_install_is_restored(env, tmp_path: Path)
     res = run(home, plugin, "--session-start")
     assert not (home / guard).is_symlink()
     assert (home / guard).read_bytes() == plugin.files[guard][1]
-    assert "restored 1 guard" in message(res) and outside.read_text() == "pass\n"
+    assert "restored 1 trusted runtime file" in message(res) and outside.read_text() == "pass\n"
 
 
 def test_symlinked_folder_above_a_guard_is_still_a_conflict(env, tmp_path: Path) -> None:
