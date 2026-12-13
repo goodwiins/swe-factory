@@ -366,6 +366,12 @@ Commands:
                                   (exit 0 some, 1 none, 4 Linear failing); the
                                   loops run `answers <job>` for each. Writes
                                   nothing
+  chat-ready                      check this Claude session's owner-chat hook
+                                  and print the collection start timestamp
+  answers <job> --asked-since TIME
+                                  require a verified dialog answer from this
+                                  session after TIME from chat-ready. Exit 4
+                                  if the current answer has not been recorded
   ask-marker <job>                the marker every AskUserQuestion about the
                                   job's question carries: `[owner-answer <job>
                                   q=<hash>]`, the hash of decision.md's `## For
@@ -382,7 +388,7 @@ Commands:
                                   git ref, lock, log or temp file): list, show,
                                   stats, verdicts, doctor, budget, evidence,
                                   ci-report, gc without --apply, claimable (git
-                                  ls-remote in place of a fetch), chat-pending,
+                                  ls-remote in place of a fetch), chat-pending, chat-ready,
                                   ask-marker, profile, findings, growth, who,
                                   waiting, session, host, constants, checks. Any other
                                   command exits 2 `read-only: <cmd> changes
@@ -1643,8 +1649,10 @@ def dispatch(a: list) -> None:
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
     elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])
+    elif c == "answers" and len(rest) == 3 and rest[1] == "--asked-since": cmd_answers(rest[0], asked_since=rest[2])
     elif c == "claimable" and rest: cmd_claimable(rest)
     elif c == "chat-pending" and not rest: cmd_chat_pending()
+    elif c == "chat-ready" and not rest: cmd_chat_ready()
     elif c == "ask-marker" and len(rest) == 1: cmd_ask_marker(rest[0])
     elif c == "verify-mode": cmd_verify_mode(rest)
     elif c == "parallel": cmd_parallel(rest)

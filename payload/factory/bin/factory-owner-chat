@@ -31,17 +31,20 @@ notes when there are notes). `F answers <job>` accepts a record
 only when that session transcript holds the entry the harness wrote, posts
 it once to Linear as an `Owner:` comment and marks it used.
 
-The recording hooks print a short additionalContext line on success
-("owner answer recorded for <id>", then the step that posts it:
-`F chat-pending` lists the waiting jobs, `F answers <job>` posts; fix round
-2). The preflight can deny a dialog before the user sees it. All events
-make no network call, keep answer text out of their output and exit 0 even
-on error (logged by type to logs/owner-chat.log). Runs under
-/usr/bin/python3 (3.9) with -I.
+SessionStart records that this session loaded the owner-chat hooks for
+`F chat-ready` (GOO-855). The recording hooks print a short
+additionalContext line on success ("owner answer recorded for <id>", then
+the step that posts it: `F chat-pending` lists the waiting jobs,
+`F answers <job>` posts; fix round 2), and one line per answer they could
+not record, with a retry hint. The preflight can deny a dialog before the
+user sees it. All events make no network call, keep answer text out of
+their output and exit 0 even on error (logged by type to
+logs/owner-chat.log). Runs under /usr/bin/python3 (3.9) with -I.
 """
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -65,6 +68,9 @@ CHAT_PROMPT = re.compile(r"[ \t]*owner[ \t]*:[ \t]*(" + CHAT_ID + r")(?![a-z0-9-
 CHAT_MARKER = re.compile(r"\[owner-answer[ \t]+(" + CHAT_ID + r")(?:[ \t]+q=([0-9a-f]{12}))?\]",
                          re.I)
 TEXT_MAX = 64 * 1024  # characters of one answer kept
+HOOK_REV = 1  # matched by CHAT_HOOK_REV in bin/factory
+SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
+RETRY = "Retry from a fresh owner session or answer on the job's Linear issue."
 # What posts the record (fix round 2: the hook only records; nothing else
 # would run `F answers` in a session that did not ask).
 NEXT = ("; post it now: run `~/.claude/factory/bin/factory chat-pending`, then "
@@ -228,7 +234,7 @@ def is_claude(comm: str, args: str = "", path=None, sig=None) -> bool:
     return False
 
 
-def process_chain():
+def process_chain(*, include_pid: bool = False):
     """(count, chain): how many Claude Code processes are above this hook,
     and the chain of processes from the hook's parent up to the one launchd
     started, as [{"comm": <ps command name, argv[0]>, "path": <real path of
@@ -288,6 +294,8 @@ def process_chain():
         cc = is_claude(comm, args, path, read)
         n += cc
         chain.append({"comm": comm.strip(), "path": path, "sig": sig, "claude": cc})
+        if cc and include_pid:
+            chain[-1]["pid"] = p
     return n, (chain if pid == 1 else None)
 
 
@@ -296,9 +304,9 @@ def claude_ancestors():
     return process_chain()[0]
 
 
-def chain_info() -> dict:
+def chain_info(*, include_pid: bool = False) -> dict:
     """What the hook records about the processes above it (tests patch it)."""
-    n, chain = process_chain()
+    n, chain = process_chain(include_pid=include_pid)
     return {"claude_ancestors": n, "chain": chain}
 
 
@@ -389,22 +397,34 @@ def prompt_records(data: dict) -> list[dict]:
     return [{"source": "prompt", "id": ident, "text": text, "prompt": prompt, "sha256": sha(prompt)}]
 
 
-def ask_records(data: dict) -> list[dict]:
+def ask_records(data: dict) -> tuple[list[dict], list[str]]:
     if data.get("tool_name") != "AskUserQuestion":
-        return []
+        return [], []
     resp = as_dict(data.get("tool_response"))
     tin = as_dict(data.get("tool_input"))
-    questions = resp.get("questions") or tin.get("questions") or []
+    questions = tin.get("questions") or []
     answers = as_dict(resp.get("answers"))
     notes_by_q = as_dict(resp.get("annotations"))
-    out = []
+    tool_use_id = data.get("tool_use_id")
+    out, errors = [], []
     for q in questions if isinstance(questions, list) else []:
         qt = q.get("question") if isinstance(q, dict) else None
         if not isinstance(qt, str):
             continue
-        m = CHAT_MARKER.search(qt)
+        markers = list(CHAT_MARKER.finditer(qt))
+        if not markers:
+            continue
+        m = markers[0]
+        ident = chat_id(m.group(1))
         ans = answers.get(qt)
-        if not m or not isinstance(ans, str) or not ans.strip() or len(ans) > TEXT_MAX:
+        if len(markers) != 1:
+            errors.append(f"owner answer not recorded for {ident}: the question has multiple job markers")
+            continue
+        if not isinstance(tool_use_id, str) or not tool_use_id:
+            errors.append(f"owner answer not recorded for {ident}: the answer has no tool call ID")
+            continue
+        if not isinstance(ans, str) or not ans.strip() or len(ans) > TEXT_MAX:
+            errors.append(f"owner answer not recorded for {ident}: no usable answer matched the question asked")
             continue
         ann = notes_by_q.get(qt)
         notes = ann.get("notes") if isinstance(ann, dict) else None
@@ -417,28 +437,70 @@ def ask_records(data: dict) -> list[dict]:
             (f"\n\nQuestion: {bare}" if bare else "")
         options = [{"label": o.get("label"), "description": o.get("description")}
                    for o in q.get("options") or [] if isinstance(o, dict)]
-        rec = {"source": "ask", "id": chat_id(m.group(1)), "question": qt, "answer": ans,
-               "labels": labels, "options": options, "notes": notes, "text": text,
+        rec = {"source": "ask", "id": ident, "question": qt, "answer": ans,
+               "labels": labels, "options": options, "notes": notes, "text": text, "tool_use_id": tool_use_id,
                "sha256": sha(f"{qt}\n{ans}" + (f"\n{notes}" if notes else ""))}
-        if isinstance(data.get("tool_use_id"), str):
-            rec["tool_use_id"] = data["tool_use_id"]
         out.append(rec)
-    return out
+    return out, errors
 
 
-def append(rec: dict) -> None:
-    """One line in owner-chat/<id>.jsonl: folder 0700, file 0600, no links."""
+def open_chat_file(name: str, flags: int) -> int:
     CHAT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = os.lstat(CHAT_DIR)
     if not stat.S_ISDIR(st.st_mode):
         raise OSError("owner-chat is not a folder")
     if stat.S_IMODE(st.st_mode) != 0o700:
         os.chmod(CHAT_DIR, 0o700)
-    fd = os.open(str(CHAT_DIR / f"{rec['id']}.jsonl"),
-                 os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = os.open(str(CHAT_DIR / name),
+                 flags | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+        os.close(fd)
+        raise OSError("owner-chat record must be a regular file with one name owned by this user")
+    return fd
+
+
+def append(rec: dict) -> None:
+    """Append one owner record, deduplicating repeated delivery of a tool result."""
+    fd = open_chat_file(f"{rec['id']}.jsonl", os.O_RDWR | os.O_APPEND)
     try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.fchmod(fd, 0o600)
-        os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode())
+        if rec.get("source") == "ask" and rec.get("tool_use_id"):
+            # A delivery from a different host chain is separate evidence.
+            # A rejected capture must never suppress a later valid capture.
+            identity = ("session_id", "transcript_path", "tool_use_id", "question", "options",
+                        "claude_ancestors", "chain")
+            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as old:
+                for line in old:
+                    seen = as_dict(line)
+                    if seen.get("source") == "ask" and all(seen.get(k) == rec.get(k) for k in identity):
+                        if seen.get("sha256") != rec["sha256"]:
+                            raise ValueError("conflicting answer for this tool call")
+                        return
+        offset = os.lseek(fd, 0, os.SEEK_END)
+        line = (json.dumps(rec, ensure_ascii=False) + "\n").encode()
+        if os.write(fd, line) != len(line):
+            os.ftruncate(fd, offset)
+            raise OSError("incomplete owner-chat write")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def record_readiness(data: dict) -> None:
+    sid = data.get("session_id")
+    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return
+    line = (json.dumps({"revision": HOOK_REV, "session_id": sid, **chain_info(include_pid=True)})
+            + "\n").encode()
+    fd = open_chat_file(f"{sid}.ready", os.O_WRONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.fchmod(fd, 0o600)
+        os.ftruncate(fd, 0)
+        if os.write(fd, line) != len(line):
+            raise OSError("incomplete owner-chat readiness write")
     finally:
         os.close(fd)
 
@@ -461,10 +523,14 @@ def main() -> int:
         if event == "PreToolUse":
             preflight_owner_question(data)
             return 0
+        errors = []
         if event == "UserPromptSubmit":
             recs = prompt_records(data)
         elif event == "PostToolUse":
-            recs = ask_records(data)
+            recs, errors = ask_records(data)
+        elif event == "SessionStart":
+            record_readiness(data)
+            return 0
         else:
             return 0
         ids = []
@@ -473,13 +539,23 @@ def main() -> int:
             rec.update(session_id=data.get("session_id"), transcript_path=data.get("transcript_path"),
                        ts=now_iso(), claude_ancestors=info.get("claude_ancestors"),
                        chain=info.get("chain"))
-            append(rec)
+            try:
+                append(rec)
+            except (OSError, ValueError) as e:
+                log(f"error: {type(e).__name__}")
+                errors.append(f"owner answer not recorded for {rec['id']}: the local store could not "
+                              "accept this delivery")
+                continue
             if rec["id"] not in ids:
                 ids.append(rec["id"])
-        if ids:
+        lines = [f"owner answer recorded for {', '.join(ids)}{NEXT}"] if ids else []
+        if errors:
+            lines.extend(errors)
+            lines.append(RETRY)
+        if lines:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": event,
-                "additionalContext": f"owner answer recorded for {', '.join(ids)}{NEXT}"}}))
+                "additionalContext": "\n".join(lines)}}))
     except Exception as e:  # never block, never print the answer
         log(f"error: {type(e).__name__}")
     return 0

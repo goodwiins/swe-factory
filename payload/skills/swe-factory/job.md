@@ -786,7 +786,10 @@ Ask chat questions for POLICY and DEFECT only in an attended Claude Code
 session the owner started directly. The plugin checks process ancestry
 before showing a marked AskUserQuestion dialog.
 
-1. Ask with AskUserQuestion: one question per decision from "For the human",
+1. Run `F chat-ready` immediately before each batch. Save its `asked_since`
+   value. On failure, tell the owner why and use an `Owner:` comment on the
+   job's Linear issue. Ask with AskUserQuestion only after readiness succeeds.
+   Ask one question per decision from "For the human",
    each question's text that decision's words copied exactly from "For the
    human" (`F answers` rejects other wording: the whole section, or a part
    of at least 20 characters), ending with the marker `F ask-marker <job id>` prints,
@@ -798,7 +801,13 @@ before showing a marked AskUserQuestion dialog.
    type `owner: <job id> <answers>` as a message of its own (the first line
    starts with `owner:` and the job id; the answer may run over several
    lines).
-2. Run `F answers <job id>`. Its output carries `chat`: `new` (posted to
+2. After the dialog, run `F answers <job id> --asked-since <value>` with the
+   timestamp from step 1. It requires a verified dialog answer for this job
+   from this session after preflight. If the hook reports a recording failure
+   or this command exits 4, stop the pass with that reason. Retry collection
+   with the same timestamp if the record is delayed, or direct the owner to
+   the job's Linear issue. For an answer the owner typed as a message, use
+   `F answers <job id>`. Its output carries `chat`: `new` (posted to
    Linear this run), `accepted`, `rejected` (each with its reason) and
    `label_removed`. It posts each accepted answer once to Linear as an
    `Owner:` comment and removes `factory-escalated`; a rerun posts nothing

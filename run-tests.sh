@@ -54,7 +54,7 @@ import hashlib, json, sys
 from pathlib import Path
 fac = Path(sys.argv[1]) / "factory"
 own = [fac / "bin" / "factory", *sorted((fac / "bin" / "helper").glob("*.py")),
-       fac / "lib" / "gate_integrity.py"]
+       fac / "bin" / "factory-owner-chat", fac / "lib" / "gate_integrity.py"]
 files = {".claude/factory/" + p.relative_to(fac).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
          for p in own}
 (fac / ".plugin-sync.json").write_text(json.dumps({"version": None, "files": files}, indent=2) + "\n")
