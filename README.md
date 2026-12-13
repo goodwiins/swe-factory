@@ -115,10 +115,38 @@ then start a fresh session. The startup hook installs the shared helper, roles
 and policy under `~/.claude` using the existing checksum and conflict checks.
 Codex needs access to the job worktree, shared job state, the configured
 Factory Linear credentials and Linear tools, and the same GitHub access as
-the Claude workflow. For a workspace-write session, use
-`codex --add-dir "$HOME/.claude/factory/jobs"` to add only the job folders.
-Keep the parent `~/.claude/factory` outside the writable workspace because
-it contains the installed helper and its modules.
+the Claude workflow.
+
+On macOS, granting writes to `jobs/` alone leaves Factory unable to take
+its locks, including `parallel.lock` in shadow mode. For job state and
+locking, save this [Codex profile](https://learn.chatgpt.com/docs/config-file/config-advanced#profiles)
+as `~/.codex/factory.config.toml`. Start in the target repository with
+`codex --profile factory`.
+
+```toml
+# ~/.codex/factory.config.toml
+default_permissions = "factory"
+approval_policy = "on-request"
+
+[permissions.factory]
+extends = ":workspace"
+
+[permissions.factory.filesystem."~/.claude/factory"]
+jobs = "write"
+writer-locks = "write"
+"init.lock" = "write"
+"parallel.lock" = "write"
+"git.lock" = "write"
+"parallel-log.jsonl" = "write"
+```
+
+These [filesystem permissions](https://learn.chatgpt.com/docs/permissions#filesystem-permissions)
+keep the installed code and sync record read-only. Keep `~/.claude/factory`
+and its parents outside the writable workspace. The profile covers job
+files, the initialization, Git and per-job locks, and parallel claims.
+It leaves network access, protected Git metadata and other state such as
+the verifier's private records subject to separate approval. Review those
+requests individually and keep the runtime directories read-only.
 
 ```text
 $swe-factory:swe-factory doctor
@@ -218,8 +246,9 @@ check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
 
 `factory-up`, run from launchd
 (`~/Library/LaunchAgents/local.swe-factory.up.plist`), keeps the autonomous
-loops alive in herdr and closes the sessions of finished jobs. Check it with
-`launchctl list | grep swe-factory`.
+loops alive in herdr and closes the sessions of finished jobs, and a parked
+job's (`pr-open`, `escalated`, `blocked`) a day after it first sees it parked.
+Check it with `launchctl list | grep swe-factory`.
 
 ## Install details
 
@@ -247,9 +276,10 @@ Run the helper directly so its first line selects the Command Line Tools'
 Python with `/usr/bin/python3 -IS`. This excludes `PYTHONPATH` and
 site-packages, including their `sitecustomize` and `.pth` files. The installed
 helper checks `bin/factory` and `bin/helper/*.py` against the SHA-256 hashes in
-`~/.claude/factory/.plugin-sync.json`. On a mismatch, only `--read-only`
-commands, `doctor` and help can run. Other commands exit 1. The next
-successful session sync restores changed files and updates the record.
+`~/.claude/factory/.plugin-sync.json`. On a mismatch, the helper stops
+before running any parts, even with `--read-only`. Help prints the usage
+text. `doctor` reports only `helper_files` and exits 1. The next successful
+session sync restores changed files and updates the record.
 The owner can also run `factory-sync --force <path>` in a terminal. If a sync
 holds the lock, the helper waits and exits 5 if the sync is still writing.
 See `policy.md` for the limits of GOO-911 stage 1.

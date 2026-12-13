@@ -46,12 +46,9 @@ with open(repo / "MANIFEST.tsv", newline="") as fh:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(repo / "payload" / row["repo_path"], dst)
 PY
-# GOO-911: run from ~/.claude/factory/bin, the helper checks its own files
-# (and lib/gate_integrity.py, which it loads) against the sha256 factory-sync
-# records for each in ~/.claude/factory/.plugin-sync.json, and refuses its
-# commands (all but --read-only ones, doctor and help) without that record.
-# The copy above is this test home's install, so it gets the record a sync
-# would write for those files.
+# GOO-911: the installed helper needs matching hashes before it loads its
+# parts, even for --read-only commands. Give the isolated copy the same
+# .plugin-sync.json record that factory-sync writes for these files.
 "${pytest_python:-/usr/bin/python3}" -I - "$stage" <<'PY'
 import hashlib, json, sys
 from pathlib import Path

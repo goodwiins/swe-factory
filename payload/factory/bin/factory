@@ -41,13 +41,14 @@ Commands:
   list --json                     the same jobs as one JSON object, a stable
                                   shape for other tools (the factory UI):
                                   {"offline": null, "jobs": [{"id", "phase",
-                                  "round", "pr", "home", "lease"}]} in `list`'s
-                                  order. round and pr: an integer or null; home:
-                                  a host name or null; lease: free, mine, stale,
-                                  remote or other (lease_state), null for a job
-                                  that is not active. Linear unreachable: exit 4
-                                  as in the text form, `offline` says why, the
-                                  jobs are this Mac's cache, every lease null.
+                                  "round", "pr", "home", "linear", "lease"}]} in
+                                  `list`'s order. round and pr: an integer or
+                                  null; home: a host name or null; linear: the
+                                  Linear issue id or null; lease: free, mine,
+                                  stale, remote or other (lease_state), null for
+                                  a job that is not active. Linear unreachable:
+                                  exit 4 as in the text form, `offline` says why,
+                                  the jobs are this Mac's cache, every lease null.
                                   Keys may be added; none changes meaning
   waiting                         one line per job waiting on a human (escalated,
                                   or a [needs decision] PR), with its question
@@ -418,12 +419,10 @@ The helper runs on /usr/bin/python3 -IS (its first line): no PYTHONPATH, no
 user or system site-packages, so no sitecustomize or .pth file runs in it.
 Installed (run from ~/.claude/factory/bin), it first checks its own files,
 this file and its parts, against the sha256 factory-sync recorded for each in
-~/.claude/factory/.plugin-sync.json. On a mismatch, or with no record, every
-command but the --read-only ones, doctor and help exits 1 with one line that
-names the files and the fix (`factory-sync --force <path>...` from the
-owner's terminal) before any part runs: the commands that only read, such as
-constants, list, show, parallel and chat-pending, too, as they run the parts.
---read-only commands, doctor and help still run and say so on stderr. While
+~/.claude/factory/.plugin-sync.json. On a mismatch or with no record, no
+part runs, even with --read-only. Help prints this text and doctor reports
+only helper_files. Other commands exit 1 and name the files and the fix.
+The next successful session sync restores the files. While
 factory-sync holds its lock (~/.claude/factory/.plugin-sync.lock: it writes
 the files first and the record last), a mismatch waits for it a few seconds
 and is checked again; a sync still writing then is exit 5 (GOO-911, stage 1).
@@ -1245,13 +1244,16 @@ def self_check_line(problems: list) -> str:
             f"`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force {' '.join(paths)}`")
 
 
-def changes_nothing(a: list) -> bool:
-    """Whether the command line `a` is one a failed self-check still runs:
-    --read-only <command>, doctor or help (as dispatch reads help)."""
-    if a[:1] == ["--repo"]:
-        a = a[2:]
-    return (not a or a[0] in ("--read-only", "doctor", "-h", "--help", "help")
-            or (a[0] != "init" and a[1:2] in (["-h"], ["--help"])))
+def core_diagnostic(a: list) -> str | None:
+    """The only answers the core can give without executing any parts."""
+    for flag, width in (("--repo", 2), ("--read-only", 1), ("--repo", 2)):
+        if a[:1] == [flag]:
+            if len(a) <= width:
+                return None
+            a = a[width:]
+    if a[:1] != ["init"] and asks_help(a):
+        return "help"
+    return "doctor" if a == ["doctor"] else None
 
 
 def part_error() -> None:
@@ -1315,9 +1317,8 @@ def load_parts() -> None:
     or run is a helper bug, as in run(): the INTERNAL ERROR line, the
     traceback and exit 6, never exit 1, which callers read as an answer (a
     call that starts while a sync writes the parts). Loaded by a test or
-    factory-bisect, the error is raised. Run as a script, the self-check
-    decides first, on the bytes that then run: every command but --read-only
-    ones, doctor and help exits 1 before any part runs (GOO-911). A sync
+    factory-bisect, the error is raised. Check the exact bytes before
+    executing any part, including on import and for --read-only. A sync
     writes the files first and its record last, under its lock: a mismatch
     while the lock is held waits for it (SYNC_LOCK_WAIT), then checks the
     files again under the lock taken shared; a sync still holding it then is
@@ -1328,7 +1329,12 @@ def load_parts() -> None:
     bin/factory changed, runs itself again (reexec_self), once; a run that is
     that re-exec and has to do so again exits 5."""
     sources = read_parts()
-    if __name__ == "__main__":
+    if __name__ != "__main__":
+        # Embedded callers cannot safely restart the process that loaded us.
+        problems = self_check(sources)
+        if problems:
+            raise ImportError(self_check_line(problems))
+    else:
         again = os.environ.pop(SELF_REEXEC_ENV, None) is not None
         core = read_core()
         problems, held, restart = self_check(sources, core), False, False
@@ -1351,16 +1357,20 @@ def load_parts() -> None:
             sync_busy(problems or [(SELF_DST, "the running copy may be older")],
                       "it wrote them again while this restarted run waited")
         if problems:
+            if held:
+                sync_busy(problems, f"it holds ~/.claude/factory/{SYNC_LOCK_NAME}")
             line = self_check_line(problems)
-            if not changes_nothing(sys.argv[1:]):
-                if held:
-                    sync_busy(problems, f"it holds ~/.claude/factory/{SYNC_LOCK_NAME}")
-                die(f"refused: {line}. --read-only commands and doctor still run. A sync cut off "
-                    "part way (a SessionStart timeout, a kill) leaves the same mismatch, and the same "
-                    "`factory-sync --force` fixes it, even where it says \"not a conflict, nothing "
-                    "to force\".", 1)
-            print(f"factory: warning: {line}. Until then only --read-only commands, doctor and "
-                  "help run.", file=sys.stderr)
+            diagnostic = core_diagnostic(sys.argv[1:])
+            if diagnostic == "help":
+                print(__doc__)
+                die(f"warning: {line}", 0)
+            if diagnostic == "doctor":
+                print(json.dumps({"helper_files": f"CHANGED: {line}"}))
+                sys.exit(1)
+            die(f"refused: {line}. The next successful session sync restores the files. A sync cut off "
+                "part way (a SessionStart timeout, a kill) leaves the same mismatch, and the same "
+                "`factory-sync --force` fixes it, even where it says \"not a conflict, nothing "
+                "to force\".", 1)
     for path, data in sources:
         try:
             exec(compile(data, str(path), "exec", dont_inherit=True), globals())

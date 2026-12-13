@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -339,12 +340,9 @@ REFUSED = "factory: refused: the helper's own files are not what factory-sync in
 
 
 @needs_sys_py
-def test_a_changed_part_refuses_state_changes_and_read_only_still_runs(tmp_path):
-    """GOO-911: installed, the helper checks its own files against what
-    factory-sync recorded, before any part runs. A state-changing command
-    exits 1 with one line that names the file and the owner's fix; the
-    owner-only step the reviewer reached is refused the same way. Read-only
-    commands, doctor and help still run and say so."""
+def test_a_changed_part_never_runs_even_for_read_only_or_diagnostics(tmp_path):
+    """GOO-911: the read-only wrapper runs after the parts load. Only the
+    core can provide help and the integrity report on a failed check."""
     helper, home = installed_copy(tmp_path)
     ok = run_file(helper, home, "session")
     assert ok.returncode == 0 and ok.stderr == "", ok.stderr[-2000:]
@@ -352,7 +350,8 @@ def test_a_changed_part_refuses_state_changes_and_read_only_still_runs(tmp_path)
     assert json.loads(doc.stdout)["helper_files"] == "ok: as factory-sync installed them", doc.stderr
     part = helper.parent / "helper" / "lease.py"
     part.write_text(part.read_text() + "\nraise SystemExit('a changed part ran')\n")
-    for argv in (["session"], ["verify-mode", "shadow"], ["show", "J1"], ["init", "--help"]):
+    for argv in (["session"], ["verify-mode", "shadow"], ["show", "J1"], ["init", "--help"],
+                 ["--read-only", "session"], ["--repo", "nous", "--read-only", "constants"]):
         res = run_file(helper, home, *argv)
         assert (res.returncode, res.stdout) == (1, ""), (argv, res.returncode, res.stderr[-2000:])
         assert res.stderr.startswith(REFUSED + "~/.claude/factory/bin/helper/lease.py (changed). "), res.stderr
@@ -360,17 +359,41 @@ def test_a_changed_part_refuses_state_changes_and_read_only_still_runs(tmp_path)
         assert "factory-sync --force .claude/factory/bin/helper/lease.py`" in res.stderr, res.stderr
         assert "from the owner's terminal" in res.stderr, res.stderr
     assert not (home / ".claude" / "factory" / "verify.mode").exists()
-    part.write_text(part.read_text().replace("\nraise SystemExit('a changed part ran')\n", "\n# changed\n"))
-    for argv in (["--read-only", "session"], ["--read-only", "constants"], ["--help"], ["session", "--help"]):
+    for argv in (["--help"], ["session", "--help"], ["--repo", "nous", "help"]):
         res = run_file(helper, home, *argv)
-        assert res.returncode == 0 and res.stdout, (argv, res.returncode, res.stderr[-2000:])
+        assert res.returncode == 0 and "Commands:" in res.stdout, (argv, res.returncode, res.stderr[-2000:])
         assert res.stderr.startswith("factory: warning: the helper's own files are not what factory-sync "
                                      "installed: ~/.claude/factory/bin/helper/lease.py (changed)"), res.stderr
-    doc = run_file(helper, home, "doctor")
-    assert doc.returncode == 1, doc.stderr[-2000:]
-    assert json.loads(doc.stdout)["helper_files"].startswith(
-        "CHANGED: the helper's own files are not what factory-sync installed: "
-        "~/.claude/factory/bin/helper/lease.py (changed)"), doc.stdout
+    for argv in (["doctor"], ["--read-only", "doctor"], ["--read-only", "--repo", "nous", "doctor"]):
+        doc = run_file(helper, home, *argv)
+        assert doc.returncode == 1 and "a changed part ran" not in doc.stderr, doc.stderr[-2000:]
+        report = json.loads(doc.stdout)
+        assert set(report) == {"helper_files"}
+        assert report["helper_files"].startswith(
+            "CHANGED: the helper's own files are not what factory-sync installed: "
+            "~/.claude/factory/bin/helper/lease.py (changed)"), doc.stdout
+
+
+def test_imported_helper_checks_parts_before_loading_them(tmp_path, monkeypatch):
+    """The owner-chat hook uses run_path. An ImportError makes it decline
+    the question. Bisect must stop before creating any worktree."""
+    helper, home = installed_copy(tmp_path)
+    bisect = shutil.copy2(BIN / "factory-bisect", helper.parent)
+    load = runpy.run_path(str(bisect))["load_helper"]
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    assert load().BASE_BRANCH == F.BASE_BRANCH
+    assert not (helper.parent / "__pycache__").exists()
+    assert "chat_host" in runpy.run_path(str(helper))
+    part = helper.parent / "helper" / "chat.py"
+    part.write_text(part.read_text() + "\n# changed since sync\n")
+    with pytest.raises(ImportError, match="chat.py"):
+        runpy.run_path(str(helper))
+    with pytest.raises(ImportError, match="chat.py"):
+        load()
+    res = subprocess.run([sys.executable, "-IS", str(bisect), "abc1", "def2", "--test", "x",
+                          "--side", "backend"], env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                         capture_output=True, text=True, timeout=30)
+    assert (res.returncode, res.stdout) == (2, "") and "chat.py (changed)" in res.stderr, res.stderr
 
 
 @needs_sys_py
@@ -406,7 +429,8 @@ def test_an_installed_helper_without_a_matching_record_refuses(tmp_path, record)
     assert res.stderr.startswith(REFUSED + named + ". "), res.stderr
     force = ".claude/factory/bin/helper/store.py" if record == "without the part" else ".claude/factory/bin/factory"
     assert f"factory-sync --force {force}`" in res.stderr, res.stderr
-    assert run_file(helper, home, "--read-only", "session").returncode == 0
+    ro = run_file(helper, home, "--read-only", "session")
+    assert (ro.returncode, ro.stdout) == (1, "") and ro.stderr.startswith(REFUSED + named)
 
 
 def hold_sync_lock(home: Path) -> int:
@@ -422,8 +446,7 @@ def test_a_mismatch_while_a_sync_holds_its_lock_is_exit_5(tmp_path):
     """Review of #98, 1: factory-sync writes the files first and saves its
     record last, under its lock. A helper run in between sees a mismatch.
     While the lock stays held it is exit 5 (a concurrent write: run again
-    later), never the exit 1 callers read as an answer; a read-only command
-    still runs. With the lock free, the same mismatch is the refusal, exit 1,
+    later), including in read-only mode. With the lock free, the same mismatch is the refusal, exit 1,
     which names the fix for a sync cut off part way too."""
     helper, home = installed_copy(tmp_path)
     part = helper.parent / "helper" / "lease.py"
@@ -444,7 +467,7 @@ def test_a_mismatch_while_a_sync_holds_its_lock_is_exit_5(tmp_path):
                               "--force .claude/factory/bin/helper/lease.py`\n")
         assert waited >= F.SYNC_LOCK_WAIT
         ro = run_file(helper, home, "--read-only", "session")
-        assert ro.returncode == 0 and ro.stderr.startswith("factory: warning: "), ro.stderr[-2000:]
+        assert (ro.returncode, ro.stdout, ro.stderr) == (5, "", res.stderr)
     finally:
         os.close(fd)
     res = run_file(helper, home, "session")
@@ -680,13 +703,12 @@ def test_a_helper_outside_an_install_is_not_checked(tmp_path):
         f"not checked: the helper runs from {helper.parent.resolve()}, not from ~/.claude/factory/bin")
 
 
-@pytest.mark.parametrize("argv, runs", [
-    (["--read-only", "show", "J1"], True), (["--repo", "nous", "--read-only", "list"], True),
-    (["doctor"], True), (["--repo", "nous", "doctor"], True), ([], True), (["--help"], True),
-    (["help"], True), (["show", "--help"], True), (["show", "-h"], True),
-    (["show", "J1"], False), (["list"], False), (["init", "--help"], False), (["session"], False),
-    (["--repo", "nous", "session"], False), (["verify-mode", "shadow"], False), (["gc"], False)])
-def test_what_a_failed_self_check_still_runs(argv, runs):
-    """GOO-911: --read-only commands, doctor and help; `init --help` is a
-    request text (dispatch), so it is not help."""
-    assert F.changes_nothing(argv) is runs
+@pytest.mark.parametrize("argv, diagnostic", [
+    (["--read-only", "show", "J1"], None), (["--repo", "nous", "--read-only", "list"], None),
+    (["--read-only"], None), (["--repo", "nous"], None),
+    (["doctor"], "doctor"), (["--repo", "nous", "doctor"], "doctor"), ([], "help"), (["--help"], "help"),
+    (["help"], "help"), (["show", "--help"], "help"), (["show", "J1", "-h"], "help"),
+    (["show", "J1"], None), (["list"], None), (["init", "--help"], None), (["session"], None),
+    (["--repo", "nous", "session"], None), (["verify-mode", "shadow"], None), (["gc"], None)])
+def test_diagnostics_available_without_loading_parts(argv, diagnostic):
+    assert F.core_diagnostic(argv) == diagnostic

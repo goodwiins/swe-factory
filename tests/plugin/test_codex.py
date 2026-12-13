@@ -38,8 +38,14 @@ def test_factory_is_disabled_in_its_own_development_checkout():
 
 def test_codex_workspace_write_excludes_the_installed_runtime():
     readme = (ROOT / "README.md").read_text()
-    assert 'codex --add-dir "$HOME/.claude/factory/jobs"' in readme
+    assert 'codex --profile factory' in readme
     assert 'codex --add-dir "$HOME/.claude/factory"' not in readme
+    block = readme.split("```toml\n# ~/.codex/factory.config.toml\n", 1)[1].split("```", 1)[0]
+    config = tomllib.loads(block)
+    profile = config["permissions"][config["default_permissions"]]
+    assert profile["extends"] == ":workspace"
+    paths = {"jobs", "writer-locks", "init.lock", "parallel.lock", "git.lock", "parallel-log.jsonl"}
+    assert profile["filesystem"] == {"~/.claude/factory": {p: "write" for p in paths}}
 
 
 def hook(tmp_path, event, name, args):

@@ -116,8 +116,9 @@ reproducible at bad, already failing at good, new test since good, config
 error at good, no single culprit, culprit not confirmed, requirements churn,
 max steps reached, time limit reached, already bisected, uv missing,
 Node package files above the bisect worktrees).
-2 usage (bad arguments, unknown commit, good not an ancestor of bad, test
-program not found, pytest exit 4 or 5 at bad). 3 another factory-bisect is
+2 setup or usage (helper integrity check failed, bad arguments, unknown
+commit, good not an ancestor of bad, test program not found, pytest exit
+4 or 5 at bad). 3 another factory-bisect is
 running on this Mac (run later). 5 transient: git fetch failed (run later).
 6 internal error, including a crashed bisect step (a bug: report, never
 retry). 143 stopped by SIGTERM/SIGINT/SIGHUP, after cleaning up.
@@ -153,8 +154,6 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -166,6 +165,7 @@ import subprocess
 import sys
 import time
 import traceback
+import types
 from pathlib import Path
 
 SELF = Path(__file__).resolve()
@@ -173,12 +173,11 @@ BIN = SELF.parent
 
 
 def load_helper():
-    """The factory helper as a module (the same way its tests load it)."""
-    path = BIN / os.environ.get("FACTORY_BIN", "factory")
-    loader = importlib.machinery.SourceFileLoader("factory_helper", str(path))
-    spec = importlib.util.spec_from_loader("factory_helper", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
+    """Use the sibling helper's source, never cached bytecode (GOO-911)."""
+    path = BIN / "factory"
+    mod = types.ModuleType("factory_helper")
+    mod.__file__ = str(path)
+    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), vars(mod))
     return mod
 
 
@@ -1482,7 +1481,10 @@ def main(argv: list[str]) -> int:
         return step_entry(argv)
     args = parse_args(argv)
 
-    F = load_helper()
+    try:
+        F = load_helper()
+    except ImportError as e:
+        raise Fail(2, f"refused: {e}") from None
     # NOUS only (the backend and frontend sides know its layout and CI): the
     # helper's default repo profile, and its base branch.
     global BASE_BRANCH

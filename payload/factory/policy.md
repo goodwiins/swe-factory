@@ -255,12 +255,14 @@ What `F answers` does not reject:
   `PYTHONPATH`, `sitecustomize`, `usercustomize` or `.pth` file runs in it,
   and an installed helper checks its own files (`bin/factory` and
   `bin/helper/*.py`) against the sha256 `factory-sync` recorded when it
-  wrote them (`~/.claude/factory/.plugin-sync.json`). On a mismatch, or with
-  no record, every command but the `--read-only` ones, `doctor` and help
-  exits 1 and names the files and the fix (`factory-sync --force <path>`
-  from the owner's terminal). That includes the commands that only read
-  (`constants`, `list`, `show`, `parallel`, `chat-pending`): they run the
-  parts too. `--read-only` commands, `doctor` and help still run. While
+  wrote them (`~/.claude/factory/.plugin-sync.json`). An installed helper
+  checks each part before running any of them, including when loaded by
+  `factory-bisect` or `factory-owner-chat`. Bisect reads the helper source
+  directly without a bytecode cache. Both callers stop on a mismatch.
+  With a missing or mismatched record, the command line exits 1 even
+  with `--read-only`. The core can still print help (exit 0) or give a
+  `doctor` report limited to `helper_files` (exit 1). The next successful
+  session sync restores changed files and backs up edits. While
   `factory-sync` holds its lock (`.plugin-sync.lock`: it writes the files
   first and the record last), a mismatch waits a few seconds and is checked
   again; a sync still writing then is exit 5, run again later, in one line
@@ -282,14 +284,8 @@ What `F answers` does not reject:
   the owner's user from editing the helper itself (`bin/factory` together
   with the check, or the record), from running a copy of the helper from
   another folder, from reading the Linear key file, or from writing to
-  Linear or GitHub directly. Nor does it check every load of the helper's
-  code: only a run of `bin/factory` as a script checks. `factory-bisect`
-  (`load_helper`, a `SourceFileLoader`) and `factory-owner-chat`
-  (`runpy.run_path`) run the installed helper and its parts unchecked, and
-  under `-IS` that `SourceFileLoader` loads a planted
-  `bin/__pycache__/factorycpython-39.pyc` whose header matches the source
-  in its place. Stage 2 of GOO-911 (a root-owned signer and verifier) is
-  the follow-up for all of these.
+  Linear or GitHub directly. The helper core still runs before it can
+  check itself. Stage 2 of GOO-911 tracks independent signing and verification.
 - The desktop app's session server (the owner's decision of 2026-11-30): a
   session directly under `~/.claude/remote/srv/<40 hex>/server` is a desktop
   session, matched by path only, because the server is ad hoc signed. A

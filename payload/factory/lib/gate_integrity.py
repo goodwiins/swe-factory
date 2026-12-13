@@ -344,8 +344,8 @@ def gate_refusal(problems: list[str]) -> str:
     return ("Blocked a factory call (GOO-880): these gate files differ from the plugin's lock, "
             f"so no gate can be trusted until they match: {'; '.join(problems[:6])}"
             + (f" and {len(problems) - 6} more" if len(problems) > 6 else "")
-            + ". A new session restores the guards (factory-sync); a changed helper or lib stays "
-            "until the owner runs factory-sync --status, then --force <path>, in a terminal.")
+            + ". The next successful session sync restores the installed runtime. If the problem "
+            "persists, run factory-sync --status in the owner's terminal.")
 
 
 # ------------------------------------------------------------ shell words --

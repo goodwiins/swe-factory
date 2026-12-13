@@ -5,16 +5,21 @@ Run by launchd (~/Library/LaunchAgents/local.swe-factory.up.plist) at login
 and every 30 minutes. For each loop it makes sure a herdr workspace with a
 Claude agent of that name exists and is still looping. It only ever starts or
 re-prompts its own agents. It never kills anything, and it closes nothing,
-with one exception: the sessions of finished jobs. Each run ends with
-`factory gc --apply`, which frees the venvs and worktrees of finished jobs,
-and then `factory-job-session close-finished`. That closes the herdr
-workspace of a job session only when `factory-job-session open` made it (it
-is recorded in job-sessions.json under its `fjob-` name), the job is merged,
-closed or abandoned, and its agent is idle: the agent is asked to leave
+with one exception: the sessions of finished and long-parked jobs. Each run
+ends with `factory gc --apply`, which frees the venvs and worktrees of
+finished jobs, and then `factory-job-session close-finished`. That closes the
+herdr workspace of a job session only when `factory-job-session open` made
+it (it is recorded in job-sessions.json under its `fjob-` name), the job is
+merged, closed or abandoned, or has been parked (`pr-open`, `escalated`,
+`blocked`) for a day, and its agent is idle: the agent is asked to leave
 (`/exit`), and once it has left `herdr workspace close` runs on that one
 workspace. An agent still there after the wait keeps its workspace. No
 process is signalled, and no agent or workspace that the record does not
-name is ever closed.
+name is ever closed. After that it runs `factory-job-session label`, which
+only reports display tokens to herdr, and `factory-job-session status
+--strays`, which only reads and logs what drifted (two workspaces with one
+label, an `fjob-` workspace no record names, a record whose workspace is gone
+or relabelled).
 Then, even when herdr is down or a step before failed, it posts the owner's
 answers from chat that wait (`factory chat-pending`, then `factory answers
 <job>` for each job it lists; the owner's decision of 2026-11-30, so posting
@@ -60,8 +65,11 @@ LOOPS = [
 # while the mode is on with 2 or more slots.
 EXTRA = {"name": "factory-2", "label": "factory-2", "prompt": "/loop /swe-factory next --slot 2"}
 PARALLEL_TIMEOUT = 20
-# The sessions of finished jobs (close_job_sessions): the script's timeout.
+# Each `factory-job-session` step (job_sessions): the script's timeout.
+# Only close-finished waits for agents to leave; `label` and `status
+# --strays` get less, so the three steps stay under the 900 s stale-lock age.
 SESSIONS_TIMEOUT = 300
+SIDE_TIMEOUT = 120
 # Owner answers from chat (post_answers): the helper's timeouts, in seconds.
 PENDING_TIMEOUT = 60
 ANSWERS_TIMEOUT = 300
@@ -87,12 +95,9 @@ def herdr(*args: str) -> dict | None:
         return None
 
 
-def workspace_by_label(label: str) -> dict | None:
+def workspaces_by_label(label: str) -> list:
     data = herdr("workspace", "list") or {}
-    for w in data.get("result", {}).get("workspaces", []):
-        if w.get("label") == label:
-            return w
-    return None
+    return [w for w in data.get("result", {}).get("workspaces", []) if w.get("label") == label]
 
 
 def shell_pane(ws: dict) -> str | None:
@@ -105,10 +110,18 @@ def shell_pane(ws: dict) -> str | None:
 
 
 def start(loop: dict) -> None:
-    ws = workspace_by_label(loop["label"])
-    pane = None
-    if ws:
-        pane = shell_pane(ws)
+    found = workspaces_by_label(loop["label"])
+    ws, pane = None, None
+    # The first with a free shell pane; a new workspace only when none has one.
+    for w in found:
+        pane = shell_pane(w)
+        if pane:
+            ws = w
+            break
+    if len(found) > 1:
+        ids = ", ".join(w["workspace_id"] for w in found)
+        log(f"{loop['name']}: {len(found)} workspaces are labelled {loop['label']} ({ids}); "
+            + (f"using {ws['workspace_id']}" if ws else "none has a free shell pane"))
     if not pane:
         if DRY:
             log(f"{loop['name']}: would create workspace {loop['label']}"); return
@@ -233,6 +246,8 @@ def main() -> None:
             STATE.write_text(json.dumps(state, indent=2) + "\n")
         gc()
         close_job_sessions()
+        label_job_sessions()
+        report_strays()
     except BaseException as e:
         posting = isinstance(e, Exception)  # Ctrl-C or an exit: post nothing
         raise
@@ -267,24 +282,41 @@ def gc() -> None:
             log(f"gc: {line}")
 
 
-def close_job_sessions() -> None:
-    """Close the herdr sessions of finished jobs: `factory-job-session
-    close-finished` beside this file, after gc has synced merged and closed
-    PRs. It closes only the workspaces `factory-job-session open` recorded
-    (the one exception to "never kills anything", see the top of this
-    file). Its lines are logged; a failure never fails the run."""
-    args = [sys.executable, str(Path(__file__).resolve().parent / "factory-job-session"),
-            "close-finished"] + (["--dry-run"] if DRY else [])
+def job_sessions(*cmd: str, timeout: float = SESSIONS_TIMEOUT) -> None:
+    """Run `factory-job-session <cmd>` beside this file and log its lines;
+    a failure is logged with the command's name and never fails the run."""
+    args = [sys.executable, str(Path(__file__).resolve().parent / "factory-job-session"), *cmd]
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=SESSIONS_TIMEOUT)
+        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        log(f"job-sessions: timed out after {SESSIONS_TIMEOUT} s"); return
+        log(f"job-sessions: {cmd[0]}: timed out after {timeout:.0f} s"); return
     except (OSError, subprocess.SubprocessError) as e:
-        log(f"job-sessions: failed: {type(e).__name__}"); return
+        log(f"job-sessions: {cmd[0]}: failed: {type(e).__name__}"); return
     for line in (res.stdout or "").strip().splitlines():
         log(f"job-sessions: {line}")
     if res.returncode != 0 and not (res.stdout or "").strip():
-        log(f"job-sessions: exit {res.returncode}: {_last(res.stderr or '')}")
+        log(f"job-sessions: {cmd[0]}: exit {res.returncode}: {_last(res.stderr or '')}")
+
+
+def close_job_sessions() -> None:
+    """Close the herdr sessions of finished and long-parked jobs:
+    `factory-job-session close-finished` beside this file, after gc has
+    synced merged and closed PRs. It closes only the workspaces
+    `factory-job-session open` recorded (the one exception to "never kills
+    anything", see the top of this file). Its lines are logged; a failure
+    never fails the run."""
+    job_sessions("close-finished", *(["--dry-run"] if DRY else []))
+
+
+def label_job_sessions() -> None:
+    """Sidebar tokens (issue, phase, pr) for the job sessions that remain:
+    `factory-job-session label`. Display only."""
+    job_sessions("label", *(["--dry-run"] if DRY else []), timeout=SIDE_TIMEOUT)
+
+
+def report_strays() -> None:
+    """What drifted in herdr (`factory-job-session status --strays`): read-only."""
+    job_sessions("status", "--strays", timeout=SIDE_TIMEOUT)
 
 
 def _helper(*args: str, timeout: float):
