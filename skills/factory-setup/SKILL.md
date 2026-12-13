@@ -93,6 +93,21 @@ yourself: give the owner the exact lines.
   (`~/Library/LaunchAgents/local.swe-factory.up.plist`) and keeps the loops
   alive in herdr. Check with `launchctl list | grep swe-factory`. The loop
   runs each job in its own herdr session (`factory-job-session status` lists
-  them); the watchdog closes those of merged, closed and abandoned jobs.
+  them); the watchdog closes those of merged, closed and abandoned jobs,
+  and a parked job's (`pr-open`, `escalated`, `blocked`) a day after it
+  first sees it parked. A closed session's conversation stays in Claude
+  Code's history (`claude --resume`), and the job's state stays in its
+  folder.
+  It also reports each session's `issue`, `phase` and `pr` as herdr
+  sidebar tokens. To show them (optional; the plugin never writes the
+  owner's herdr config), the owner adds this to `~/.config/herdr/config.toml`
+  and runs `herdr server reload-config`. The row applies to every herdr
+  workspace, so a workspace that is not a job session shows an empty token
+  row:
+
+  ```toml
+  [ui.sidebar.spaces]
+  rows = [["state_icon", "workspace"], ["$issue", "$phase", "$pr"], ["branch", "git_status"]]
+  ```
 
 Then run `~/.claude/factory/bin/factory doctor` and report its problems.

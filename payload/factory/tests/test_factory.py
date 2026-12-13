@@ -1783,7 +1783,7 @@ def test_offline_gates_refuse_and_show_uses_cache(jobs, monkeypatch, capsys):
     assert call(F.cmd_list) == 4
 
 
-LIST_KEYS = {"id", "phase", "round", "pr", "home", "lease"}
+LIST_KEYS = {"id", "phase", "round", "pr", "home", "linear", "lease"}
 
 
 def _list_jobs(jobs, monkeypatch):
@@ -1791,7 +1791,7 @@ def _list_jobs(jobs, monkeypatch):
     make_job(jobs, "a-held", lease={"session": "A", "beat": now, "host": "mini"})
     make_job(jobs, "b-pr", phase="pr-open", round=2, pr=7, home="mbp")
     make_job(jobs, "c-free", phase="review", home=None)
-    make_job(jobs, "d-esc", phase="escalated", round=None, home="")
+    make_job(jobs, "d-esc", phase="escalated", round=None, home="", linear=None)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "B")
 
 
@@ -1818,10 +1818,14 @@ def test_list_json_has_the_documented_shape(jobs, monkeypatch, capsys):
     assert set(data) == {"offline", "jobs"} and data["offline"] is None
     assert all(set(r) == LIST_KEYS for r in data["jobs"])
     assert data["jobs"] == [
-        {"id": "a-held", "phase": "build", "round": 1, "pr": None, "home": "mini", "lease": "other"},
-        {"id": "b-pr", "phase": "pr-open", "round": 2, "pr": 7, "home": "mbp", "lease": None},
-        {"id": "c-free", "phase": "review", "round": 1, "pr": None, "home": None, "lease": "free"},
-        {"id": "d-esc", "phase": "escalated", "round": None, "pr": None, "home": None, "lease": None},
+        {"id": "a-held", "phase": "build", "round": 1, "pr": None, "home": "mini", "linear": "GOO-1",
+         "lease": "other"},
+        {"id": "b-pr", "phase": "pr-open", "round": 2, "pr": 7, "home": "mbp", "linear": "GOO-1",
+         "lease": None},
+        {"id": "c-free", "phase": "review", "round": 1, "pr": None, "home": None, "linear": "GOO-1",
+         "lease": "free"},
+        {"id": "d-esc", "phase": "escalated", "round": None, "pr": None, "home": None, "linear": None,
+         "lease": None},
     ]
     # The same jobs, in the same order, as the text form.
     assert call(F.dispatch, ["list"]) == 0

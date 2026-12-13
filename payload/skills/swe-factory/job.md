@@ -970,7 +970,10 @@ above, starting with `F claim <id>`, with these differences:
   backlog scan or `/loop` here, and never start another job. The session
   stays open afterwards: the owner reads it, the loop prompts it again when
   the job comes back, and the watchdog closes it once the job is merged,
-  closed or abandoned.
+  closed or abandoned, or a day after it parked. A job that comes back
+  after that gets a new session, which resumes from the job's folder. The
+  closed session's conversation stays in Claude Code's history
+  (`claude --resume`), and the job's state stays in its folder.
 
 After an approve that follows the owner's answer to a `[needs decision]` PR
 (the review loop reopens those): on `APPROVE`, rewrite `pr-body.md` without
