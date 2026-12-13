@@ -1803,7 +1803,7 @@ def rebuilt(d: dict) -> bool:
 def cmd_claimable(issues: list[str]) -> None:
     """Git-side claim check. Linear-side checks (blockers, state, labels) are
     the orchestrator's job. An issue is free only if no factory job ever
-    touched it, no local branch or worktree names it, and no PR mentions it
+    touched it, no local branch or worktree names it, and no PR claims it
     (the PR of a job abandoned for a narrow rebuild does not count).
     An issue whose job is escalated POLICY or DEFECT is resumable only once
     the `factory-escalated` label that F escalate put on it is off again (the
@@ -1940,17 +1940,32 @@ def cmd_claimable(issues: list[str]) -> None:
     print(json.dumps(with_next(res, "continue" if res["free"] or res["resume"] else "none")))
 
 
+# Linear's closing words: a PR body links an issue only after one of these.
+CLOSING_WORDS = r"(?:clos|fix|resolv|complet)(?:e|es|ed|ing)?"
+
+
 def prs_naming(iss: str) -> list[int] | None:
-    """PRs whose branch, title or body names the issue. GitHub splits a bare
-    GOO-452 into GOO and 452, so search the quoted phrase and check each hit.
-    None when gh fails."""
+    """PRs that claim the issue: their branch or title names it, or their body
+    links it with a closing word ("Fixes GOO-452", "Closes: GOO-1, GOO-452"),
+    as Linear links them. A bare mention in a body (a follow-up list, a "see
+    also") claims nothing: it once hid three follow-up issues from the loop.
+    GitHub splits a bare GOO-452 into GOO and 452, so search the quoted phrase
+    and check each hit. None when gh fails."""
     res = gh("pr", "list", "--repo", CTX.GH_REPO, "--state", "all", "--search", f'"{iss}"',
              "--json", "number,title,body,headRefName", "--limit", "50")
     if res.returncode != 0:
         return None
-    word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])", re.I)
+    one = rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])"
+    word = re.compile(one, re.I)
+    # A closing word, then issues (or Linear issue URLs) separated by commas,
+    # "and" or spaces on the same line, the last of them this issue.
+    ref = r"(?:https?://\S*?/)?[A-Za-z][A-Za-z0-9]*-[0-9]+\S*?"
+    linked = re.compile(rf"(?<![A-Za-z0-9]){CLOSING_WORDS}:?[ \t]+"
+                        rf"(?:{ref}(?:[ \t]*,[ \t]*|[ \t]+and[ \t]+|[ \t]+))*"
+                        rf"(?:https?://\S*?/)?{one}", re.I)
     return [p["number"] for p in json.loads(res.stdout or "[]")
-            if word.search(" ".join(str(p.get(k) or "") for k in ("title", "body", "headRefName")))]
+            if word.search(" ".join(str(p.get(k) or "") for k in ("title", "headRefName")))
+            or linked.search(str(p.get("body") or ""))]
 
 
 # statusline-tap writes usage/<session_id>.json per session (and usage.json,

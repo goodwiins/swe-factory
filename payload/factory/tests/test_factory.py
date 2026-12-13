@@ -2397,6 +2397,39 @@ def test_claimable_ignores_prs_that_only_share_digits(jobs, monkeypatch, capsys)
     assert "GOO-452" in json.loads(capsys.readouterr().out)["taken"]  # unknown means taken
 
 
+def test_claimable_ignores_a_bare_mention_in_a_pr_body(jobs, monkeypatch, capsys):
+    """A PR body that only mentions an issue (a follow-up list, a "see also")
+    does not claim it: the autonomous picker skipped three follow-up issues as
+    duplicates because the older PR that filed them named them. A PR claims an
+    issue by its branch, its title, or a closing word in its body, as Linear
+    links them."""
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    hits = [{"number": 2400, "title": "GOO-649: fix the retry", "headRefName": "factory/x",
+             "body": "Fixes GOO-649\n\nFollow-ups: GOO-452, GOO-453.\nSee also GOO-454."}]
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(hits), ""))
+    F.cmd_claimable(["GOO-452", "GOO-453", "GOO-454", "GOO-649"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["free"] == ["GOO-452", "GOO-453", "GOO-454"]
+    assert "2400" in out["taken"]["GOO-649"]
+    for n, pr in enumerate([
+            {"title": "x", "headRefName": "y", "body": "Closes: GOO-452"},
+            {"title": "x", "headRefName": "y", "body": "resolved goo-452"},
+            {"title": "x", "headRefName": "y", "body": "Fixes GOO-1, GOO-452 and GOO-2"},
+            {"title": "x", "headRefName": "y",
+             "body": "Completes https://linear.app/goo/issue/GOO-452/retry"},
+            {"title": "[GOO-452] retry", "headRefName": "y", "body": ""},
+            {"title": "x", "headRefName": "claude/goo-452-retry", "body": ""}]):
+        hits[:] = [dict(pr, number=2500 + n)]
+        F.cmd_claimable(["GOO-452"])
+        assert str(2500 + n) in json.loads(capsys.readouterr().out)["taken"]["GOO-452"], pr
+    for pr in [{"title": "x", "headRefName": "y", "body": "Fixes GOO-4521"},
+               {"title": "x", "headRefName": "y", "body": "Prefixes GOO-452"},
+               {"title": "x", "headRefName": "y", "body": "Fixes GOO-1.\nGOO-452 is next."}]:
+        hits[:] = [dict(pr, number=2600)]
+        F.cmd_claimable(["GOO-452"])
+        assert json.loads(capsys.readouterr().out)["free"] == ["GOO-452"], pr
+
+
 def test_adopted_job_keeps_its_decision(jobs, tmp_path, monkeypatch):
     make_job(jobs, "j", phase="pushed", pushed_head="a" * 40)
     (jobs / "j" / "decision.md").write_text("APPROVE\n")
