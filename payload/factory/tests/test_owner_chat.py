@@ -523,7 +523,7 @@ def test_goo_855_a_missing_hook_delivery_is_visible_and_retryable(chat, monkeypa
 @pytest.mark.parametrize("session_age_hours", [0, 12], ids=["fresh", "long-running"])
 def test_goo_855_session_records_a_duplicate_delivery_once(chat, monkeypatch, capsys, session_age_hours):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
-    monkeypatch.setattr(F, "claude_ancestor", lambda: 855)
+    monkeypatch.setattr(F, "chat_claude_pid", lambda: 855)
     assert call(F.cmd_chat_ready) == 4
     assert "did not confirm startup" in capsys.readouterr().err
     assert hook(monkeypatch, capsys, {"hook_event_name": "SessionStart", "session_id": SID}) == ""
@@ -533,7 +533,7 @@ def test_goo_855_session_records_a_duplicate_delivery_once(chat, monkeypatch, ca
     assert call(F.cmd_chat_ready) == 0
     assert F.epoch(json.loads(capsys.readouterr().out)["asked_since"]) is not None
     # A resume can reuse the session id. Its new process needs a new receipt.
-    monkeypatch.setattr(F, "claude_ancestor", lambda: 856)
+    monkeypatch.setattr(F, "chat_claude_pid", lambda: 856)
     assert call(F.cmd_chat_ready) == 4
     assert "different Claude process" in capsys.readouterr().err
     q = QUESTIONS[0]
@@ -2891,6 +2891,42 @@ def test_hook_records_what_the_kernel_says(monkeypatch, name, rows, paths, sigs,
     assert [p["comm"] for p in info["chain"]] == [r[2] for r in rows], name
     got, why = F.chat_host(info)
     assert got == host, (name, why)
+
+
+@pytest.mark.parametrize("comm,path", [
+    ("/tmp/cc", CC_PATH), ("/opt/versions/2.1.330", "/opt/versions/2.1.330"),
+], ids=["renamed-link", "versioned-executable"])
+def test_chat_ready_matches_the_signed_process_even_when_renamed(
+        chat, monkeypatch, capsys, comm, path):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    set_chain(monkeypatch, chain=[_p("/bin/sh"), _p(comm, True, path), *TERM_CHAIN[2:]])
+    hook(monkeypatch, capsys, {"hook_event_name": "SessionStart", "session_id": SID})
+    rows = [(90, 855, "/bin/sh"), (855, 70, comm), *OWNER_ROWS[2:]]
+    paths = {**OWNER_PATHS, 855: path}
+    monkeypatch.setattr(os, "getppid", lambda: 90)
+    monkeypatch.setattr(subprocess, "run", _ps(rows, {855: CC_SIG}))
+    live = F.chat_owner_hook()
+    monkeypatch.setattr(live, "pidpath", paths.get)
+    monkeypatch.setattr(F, "chat_owner_hook", lambda: live)
+    assert call(F.cmd_chat_ready) == 0
+    # A matching PID alone cannot establish the current session's identity.
+    monkeypatch.setattr(subprocess, "run", _ps(rows, {855: PY_SIG}))
+    assert call(F.cmd_chat_ready) == 4
+    paths[70] = CC_PATH
+    monkeypatch.setattr(subprocess, "run", _ps(rows, {855: CC_SIG, 70: CC_SIG}))
+    assert call(F.cmd_chat_ready) == 4
+    capsys.readouterr()
+    monkeypatch.setattr(live, "signature", lambda *a: {"error": "timeout"})
+    assert call(F.cmd_chat_ready) == 4
+    assert "timed out" in capsys.readouterr().err
+
+
+def test_chat_ready_requires_the_verified_hook(chat, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    hook(monkeypatch, capsys, {"hook_event_name": "SessionStart", "session_id": SID})
+    monkeypatch.setattr(F, "checked_bytes", lambda dst, path: (None, "changed"))
+    assert call(F.cmd_chat_ready) == 4
+    assert "could not verify" in capsys.readouterr().err
 
 
 def test_hook_signature_reads_codesign(monkeypatch):

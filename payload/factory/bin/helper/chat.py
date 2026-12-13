@@ -1404,6 +1404,36 @@ def cmd_chat_pending() -> None:
         sys.exit(1)
 
 
+def chat_owner_hook():
+    """Load the installed hook from the exact bytes verified against the sync record."""
+    import types
+    path = BIN / "factory-owner-chat"
+    data, why = checked_bytes(".claude/factory/bin/factory-owner-chat", path)
+    if data is None:
+        die(f"Owner-chat could not verify the current hook ({why}). {CHAT_RETRY}", 4)
+    mod = types.ModuleType("factory_owner_chat")
+    mod.__file__ = str(path)
+    try:
+        exec(compile(data, str(path), "exec", dont_inherit=True), vars(mod))
+    except (ImportError, OSError, SyntaxError):
+        die(f"Owner-chat could not load the current hook. {CHAT_RETRY}", 4)
+    if getattr(mod, "HOOK_REV", None) != CHAT_HOOK_REV:
+        die(f"Owner-chat needs the current hook revision. {CHAT_RETRY}", 4)
+    return mod
+
+
+def chat_claude_pid() -> int | None:
+    """Match the signed Claude process as SessionStart does, even under a versioned name."""
+    hook = chat_owner_hook()
+    count, chain = hook.process_chain(include_pid=True)
+    if any(_chat_is_late(p) for p in chain or []):
+        die(f"Owner-chat timed out checking the current session. {CHAT_RETRY}", 4)
+    if count != 1 or not chain:
+        return None
+    return next((p.get("pid") for p in chain
+                 if p["claude"] and _chat_sig_is(p, CHAT_CC_SIG)), None)
+
+
 def cmd_chat_ready() -> None:
     """Check the startup receipt and apply the same host policy as collection."""
     sid = session_id()
@@ -1420,7 +1450,10 @@ def cmd_chat_ready() -> None:
     if why:
         die(f"This session cannot record an owner answer: {why}. {CHAT_RETRY}", 4)
     hook_pid = next((p.get("pid") for p in receipt["chain"] if p.get("claude")), None)
-    if type(hook_pid) is not int or hook_pid != claude_ancestor():
+    live_pid = chat_claude_pid()
+    if live_pid is None:
+        die(f"Owner-chat could not verify a single signed Claude process. {CHAT_RETRY}", 4)
+    if type(hook_pid) is not int or hook_pid != live_pid:
         die(f"The owner-chat startup receipt is from a different Claude process. {CHAT_RETRY}", 4)
     print(json.dumps({"asked_since": dt.datetime.now(dt.timezone.utc).isoformat()}))
 
