@@ -4816,6 +4816,31 @@ def test_node_evidence_copies_scrub_secrets_past_a_bad_byte(vjobs, tmp_path, mon
         assert "read <secret> and <secret>" in text and "�" in text, (name, text)
 
 
+@pytest.mark.parametrize("failures_first", [False, True])
+def test_scrubbed_failure_lines_keep_the_failing_tests_id(failures_first):
+    """Review of #85: passing rows reserve their labels in the failure map too."""
+    passing = f"calc::{CANARY_EXACT}"
+    failing = f"calc::{CANARY_SHAPED}"
+    results = [{"tests": {passing: {"status": "pass"},
+                          failing: {"status": "assert-fail", "line": f"error {CANARY_EXACT}"}}}]
+    raw = {"tests": F.shown_tests(results), "failure_lines": F.failure_lines(results)}
+    if failures_first:
+        raw = dict(reversed(raw.items()))
+    shown = F.scrub_agent_value(raw, [CANARY_EXACT])
+    assert shown["tests"] == {"calc::<secret>": ["pass"], "calc::<secret> [2]": ["assert-fail"]}
+    assert shown["failure_lines"] == {"calc::<secret> [2]": "error <secret>"}
+    assert raw["failure_lines"] == {failing: f"error {CANARY_EXACT}"}
+
+
+def test_scrubbed_failure_lines_keep_extra_rows_and_literal_suffixes():
+    raw = {"tests": {"t <secret> [2]": ["pass"], "t <secret>": ["pass"],
+                     f"t {CANARY_EXACT}": ["assert-fail"]},
+           "failure_lines": {f"t {CANARY_SHAPED}": "extra", f"t {CANARY_EXACT}": "failure"}}
+    shown = F.scrub_agent_value(raw, [CANARY_EXACT])
+    assert shown["tests"]["t <secret> [3]"] == ["assert-fail"]
+    assert shown["failure_lines"] == {"t <secret> [4]": "extra", "t <secret> [3]": "failure"}
+
+
 def test_agent_copy_of_run_data_scrubs_keys_and_values_and_keeps_every_row(vjobs, tmp_path, monkeypatch,
                                                                            capsys):
     """GOO-908: scrub_agent_value, the copy of run data that the agent, a
