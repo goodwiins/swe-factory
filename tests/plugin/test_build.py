@@ -430,8 +430,7 @@ def test_the_helper_installs_with_its_parts_and_runs_from_the_install(tmp_path: 
 def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path: Path) -> None:
     """GOO-911: the helper factory-sync installs checks its own files against
     the record that sync wrote (.plugin-sync.json). A changed part blocks
-    ordinary commands until the next sync restores it. A read-only command
-    still runs with a warning."""
+    commands including read-only calls until the next sync restores it."""
     home = tmp_path / "home"
     home.mkdir()
     sync_env = {"PATH": "/usr/bin:/bin", "FACTORY_SYNC_HOME": str(home)}
@@ -465,10 +464,11 @@ def test_the_installed_helper_checks_its_files_against_the_sync_record(tmp_path:
                                  "installed: ~/.claude/factory/bin/helper/store.py (changed). "), res.stderr
     assert "factory-sync --force .claude/factory/bin/helper/store.py`" in res.stderr, res.stderr
     ro = run("--read-only", "session")
-    assert ro.returncode == 0 and "factory: warning: the helper's own files" in ro.stderr, ro.stderr[-2000:]
+    assert (ro.returncode, ro.stdout, ro.stderr) == (1, "", res.stderr)
     assert "restored 1 trusted runtime file" in sync("--session-start")
     restored = run("session")
     assert restored.returncode == 0 and restored.stderr == "", restored.stderr[-2000:]
+    assert run("--read-only", "session").returncode == 0
 
 
 # GOO-882: the helper's parts have bin/factory's protection. Each case runs
