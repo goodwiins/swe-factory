@@ -230,14 +230,41 @@ def base_name(job: str) -> str:
     return f"{PREFIX}{slug}-{hashlib.sha1(job.encode()).hexdigest()[:4]}"
 
 
-def issue_name(job: str, legacy: str) -> str:
-    """Use the cached issue for display only. Keep the stable job hash."""
+def issue_details(job: str) -> tuple:
+    """Local display metadata only. Never change which job is handed off."""
     try:
         data = json.loads((HOME / ".claude/factory/jobs" / job / "job.json").read_text())
         issue = data["cache"]["linear"]
         if data.get("id") != job or not isinstance(issue, str) or not re.fullmatch(r"GOO-\d{1,7}", issue):
-            return legacy
+            return "", ""
+        request = data["cache"].get("request")
+        return issue, request if isinstance(request, str) else ""
     except (OSError, KeyError, TypeError, ValueError):
+        return "", ""
+
+
+def claude_title(job: str) -> str:
+    """Issue and short subject for Claude's session picker and terminal."""
+    issue, request = issue_details(job)
+    line = request.partition("\n")[0].strip()
+    line = re.sub(r"^(?:GOO-\d+\s*[: -]\s*|\[(?:Follow-up|Frontend|Backend|Infra)\]\s*)+", "", line, flags=re.I)
+    subject = re.split(r"[;(]|\.\s", line, maxsplit=1)[0]
+    # Herdr launches Claude in a shell pane. Keep the title a single plain
+    # argument and never pass through markdown, escape codes or shell syntax.
+    subject = re.sub(r"[^A-Za-z0-9 ._-]+", " ", subject)
+    subject = " ".join(subject.split()).strip(" ._-")
+    if not subject:
+        slug = re.sub(r"^\d{4}-\d{2}-\d{2}-(?:goo-\d+-)?", "", job, flags=re.I)
+        subject = re.sub(r"[^A-Za-z0-9]+", " ", slug).strip() or "Job"
+    if len(subject) > 52:
+        subject = subject[:53].rsplit(" ", 1)[0][:52]
+    return f"{issue or 'Factory'} - {subject[0].upper()}{subject[1:]}"
+
+
+def issue_name(job: str, legacy: str) -> str:
+    """Use the cached issue for display only. Keep the stable job hash."""
+    issue, _ = issue_details(job)
+    if not issue:
         return legacy
     words = re.sub(r"^\d{4}-\d{2}-\d{2}-(?:goo-\d+-)?", "", job.lower())
     words = re.sub(r"[^a-z0-9]+", "-", words).strip("-").split("-")
@@ -526,7 +553,7 @@ def cmd_open(job: str, dry: bool) -> None:
                      "since": (entry or {}).get("since") or stamp()}
         write_state(jobs)
         if not herdr("agent", "start", name, "--kind", "claude", "--pane", pane,
-                     "--timeout", START_TIMEOUT_MS):
+                     "--timeout", START_TIMEOUT_MS, "--", "--name", claude_title(job)):
             say(1, job=job, agent=name, action="none", why=f"herdr agent start failed in {pane}")
         dispatch(job, jobs, text, "started-not-prompted")
         report(ws.get("workspace_id"), phase="dispatched")

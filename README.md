@@ -89,6 +89,9 @@ dispatch. An id in `unchecked` still needs a successful GitHub lookup.
 
 New Herdr workspaces show the Linear issue first when available, for example
 `fjob-goo-606-tsconfig-12a3`. An existing workspace keeps its name.
+New Claude Code sessions get the issue key and a short subject in the
+terminal and resume picker. Dispatch, review and merge sessions use their
+role as the title, including the slot number for dispatch.
 For owner decisions, Claude checks the entire batch against the current
 questions before opening the dialog. `factory ask-marker <job> --question`
 prints the question and its marker together. The issue number goes in
