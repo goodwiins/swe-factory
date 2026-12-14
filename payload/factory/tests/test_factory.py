@@ -2430,6 +2430,34 @@ def test_claimable_ignores_a_bare_mention_in_a_pr_body(jobs, monkeypatch, capsys
         assert json.loads(capsys.readouterr().out)["free"] == ["GOO-452"], pr
 
 
+@pytest.mark.parametrize("keyword", (
+    "close closes closed closing fix fixes fixed fixing resolve resolves resolved resolving "
+    "complete completes completed completing implement implements implemented implementing"
+).split() + ["Linear issue"])
+def test_claimable_linear_closing_words(jobs, monkeypatch, keyword):
+    pr = {"number": 3, "body": f"{keyword}: GOO-1, https://linear.app/goo/issue/GOO-452/retry"}
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([pr]), ""))
+    assert F.prs_naming("GOO-452") == [3]
+
+
+def test_claimable_closing_list_stops_at_follow_ups(jobs, monkeypatch):
+    refs = ", ".join(f"GOO-{n}" for n in range(1, 129))
+    bodies = [
+        f"Fixes {refs}. See also GOO-452",
+        f"Closes: {refs}, and GOO-452",
+        "Implementing GOO-3, GOO-42\nGOO-452 is a follow-up",
+        "Completing GOO-4521. Related to GOO-452",
+        "Refs GOO-452. Part of GOO-452.",
+        "Fixes GOO-1\nLinear issue: goo-452",
+        "Fixes https://linear.app/goo/issue/GOO-99/goo-452",
+        "Reimplement GOO-452. Complet GOO-452.",
+    ]
+    hits = [{"number": n, "body": body} for n, body in enumerate(bodies, 1)]
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(hits), ""))
+    assert F.prs_naming("GOO-452") == [2, 6]
+    assert F.prs_naming("GOO-128") == [1, 2]
+
+
 def test_adopted_job_keeps_its_decision(jobs, tmp_path, monkeypatch):
     make_job(jobs, "j", phase="pushed", pushed_head="a" * 40)
     (jobs / "j" / "decision.md").write_text("APPROVE\n")

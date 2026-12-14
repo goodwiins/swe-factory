@@ -1,5 +1,5 @@
 {
-  "version": "0.2.105",
+  "version": "0.2.106",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "029218ef83eae0781f097e730198ef119809d1e529ef36ec8d240600fa525611",
+      "sha256": "1f6d0fbc10094210037bab078d3cfc33b11ee49fe3b73f6136a2f34fd8308670",
       "mode": 420
     },
     {
@@ -1114,7 +1114,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "cb0575db6acd2e61ecbd721ac2595e0080ab4fc3c30bbe366619860080b85a8b",
+      "sha256": "e32751248b1a6ca8a9557e2cb2b80d05ffb3b347f3d9d4422bc1fcaa69282f5d",
       "mode": 420
     },
     {
