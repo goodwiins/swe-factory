@@ -141,7 +141,8 @@ class World:
                                     "panes": [{"pane_id": f"{wid}:p1", "agent": None}]})
             return self._ok({"result": {"root_pane": {"pane_id": f"{wid}:p1"}}})
         if a[:2] == ["agent", "start"]:
-            assert a[3:] == ["--kind", "claude", "--pane", a[6], "--timeout", "120000"], a
+            assert a[3:-1] == ["--kind", "claude", "--pane", a[6], "--timeout", "120000", "--", "--name"], a
+            assert re.fullmatch(r"(?:Factory|GOO-\d+) - [A-Za-z0-9 ._-]{1,52}", a[-1]), a
             assert a[2] not in self.agents, f"second agent {a[2]}"
             wid = a[6].split(":")[0]
             ws = next(w for w in self.workspaces if w["workspace_id"] == wid)
@@ -260,10 +261,29 @@ def test_open_starts_a_new_agent_in_its_own_workspace(js, monkeypatch, capsys):
     assert code == 0 and got == {"job": JOB, "agent": name, "action": "started", "prompt": PROMPT}
     assert w.acts() == [
         ["workspace", "create", "--label", name, "--cwd", nous_dir(js), "--no-focus"],
-        ["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000"],
+        ["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000",
+         "--", "--name", "Factory - Fix login redirect"],
         ["agent", "prompt", name, PROMPT]]
     assert record(js)[JOB]["agent"] == name and record(js)[JOB]["workspace_id"] == "w1"
     assert [w0["label"] for w0 in w.workspaces] == [name]
+
+
+def test_claude_session_name_is_not_the_prompt_or_workspace_id(js, monkeypatch, capsys):
+    folder = js.HOME / ".claude/factory/jobs" / JOB
+    folder.mkdir(parents=True)
+    data = {"id": JOB, "cache": {"linear": "GOO-42", "request": "GOO-42: fix login redirect\nDetails"}}
+    (folder / "job.json").write_text(json.dumps(data))
+    w = World()
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["prompt"] == PROMPT
+    assert w.acts()[1][-3:] == ["--", "--name", "GOO-42 - Fix login redirect"]
+    assert w.prompts() == [[got["agent"], PROMPT]]
+    data["cache"]["request"] = "[Frontend] fix login; second command\nPrivate notes"
+    (folder / "job.json").write_text(json.dumps(data))
+    assert js.claude_title(JOB) == "GOO-42 - Fix login"
+    data["cache"]["request"] = "token " * 40
+    (folder / "job.json").write_text(json.dumps(data))
+    assert len(js.claude_title(JOB)) <= len("GOO-42 - ") + 52
 
 
 def test_issue_first_name_reuses_old_workspace_after_upgrade(js, monkeypatch, capsys):
@@ -507,7 +527,8 @@ def test_open_starts_the_agent_again_in_the_jobs_workspace(js, monkeypatch, caps
     w.workspaces[0]["panes"][0].update(agent=None, agent_status=None)
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
-    assert w.acts() == [["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000"],
+    assert w.acts() == [["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000",
+                         "--", "--name", "Factory - Fix login redirect"],
                         ["agent", "prompt", name, PROMPT]]
     assert len(w.workspaces) == 1
 
@@ -1294,7 +1315,8 @@ def test_open_starts_a_session_when_an_unnamed_pane_is_listed(js, monkeypatch, c
     assert code == 0 and got == {"job": JOB, "agent": name, "action": "started", "prompt": PROMPT}
     assert w.acts() == [
         ["workspace", "create", "--label", name, "--cwd", nous_dir(js), "--no-focus"],
-        ["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000"],
+        ["agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "120000",
+         "--", "--name", "Factory - Fix login redirect"],
         ["agent", "prompt", name, PROMPT]]
     assert record(js)[JOB]["agent"] == name
 

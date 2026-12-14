@@ -10,7 +10,7 @@
     {
       "src": "payload/agents/factory-builder.md",
       "dst": ".claude/agents/factory-builder.md",
-      "sha256": "c8a77908775c3e4da3a638d254c820057f0df11b8295743fe08634498f9f58aa",
+      "sha256": "d186b9dd9b719fccdbda100b969094c2b7aaf717929e521088a4cec105a88850",
       "mode": 420
     },
     {
@@ -130,7 +130,7 @@
     {
       "src": "payload/factory/bin/factory-job-session",
       "dst": ".claude/factory/bin/factory-job-session",
-      "sha256": "11caaed8ab60ce63cbe0ccfbfa38ebf8aa91cbb7da2a25fc2edf15056f6a8743",
+      "sha256": "8b7bcbe721de1ac820a3274931fbcf0de5f61e15f310e7537428c5b03c75c28b",
       "mode": 493
     },
     {
@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/factory-up",
       "dst": ".claude/factory/bin/factory-up",
-      "sha256": "043fa8b68311d2de651d8590e50e479d85d9cd1ed3a92af36acfc9c6318f7121",
+      "sha256": "da68d8c37c24b2c96fef28178dcb39f614db45c3d9b982bd8b850a1a51cc2ed0",
       "mode": 493
     },
     {
@@ -1144,7 +1144,7 @@
     {
       "src": "payload/factory/tests/test_job_session.py",
       "dst": ".claude/factory/tests/test_job_session.py",
-      "sha256": "7c088a6e3b77f1e37619148f5baeb596d81f028714b8877acb57af76527a007d",
+      "sha256": "1ea4742d70300720f378f9102a4961a65010594baa467251a6adb8ae50bc6fcd",
       "mode": 420
     },
     {
@@ -1240,7 +1240,7 @@
     {
       "src": "payload/factory/tests/test_up.py",
       "dst": ".claude/factory/tests/test_up.py",
-      "sha256": "08c2d551afd7d6d7dc56d643ee1e1afec41d7368670e4c0160375db35d556319",
+      "sha256": "72bdb2f593e33b485f309f9ab978a3cbd93e0d98aa8e22503fefd52d2e8d5b89",
       "mode": 420
     },
     {
