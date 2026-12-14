@@ -1054,7 +1054,7 @@
     {
       "src": "payload/factory/tests/proc_up.py",
       "dst": ".claude/factory/tests/proc_up.py",
-      "sha256": "1b2c64c7d730cd42873072ed0124a8cc6efa793c3007606f28648fef546b6756",
+      "sha256": "34c533eb7a6fdef950be77612333d85cc26d016492e04c1cd8ec1aa378cdfd91",
       "mode": 420
     },
     {

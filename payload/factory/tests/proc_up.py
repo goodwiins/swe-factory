@@ -58,6 +58,7 @@ TODAY = dt.date.today().isoformat()
 MODES = {"absent": None, "off": "off\n", "shadow": "shadow\n", "on-0": f"on 0 {TODAY}\n",
          "on-1": f"on 1 {TODAY}\n", "on-2": f"on 2 {TODAY}\n", "garbage": "on two\n"}
 LOOPS = ("factory", "merge", "review")
+EXPECTED_TITLES = {"factory": "Factory - Dispatch 1", "merge": "Factory - Merge", "review": "Factory - Review"}
 
 
 def ws(n):
@@ -117,6 +118,12 @@ def run(script, case, world, st, mode_text, dry):
     after = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
     calls = [[x.replace(str(home), "<HOME>") for x in json.loads(ln)]
              for ln in (d / "herdr.log").read_text().splitlines()]
+    if script == OLD_UP.name:
+        # Require the exact Claude title on each legacy launch. Keep all
+        # original Herdr arguments and the actual process trace intact.
+        for call in calls:
+            if call[:2] == ["agent", "start"]:
+                call.extend(["--", "--name", EXPECTED_TITLES[call[2]]])
     return {"rc": r.returncode, "lines": lines, "stderr": r.stderr, "state": state, "calls": calls,
             "files_added": sorted(set(after) - set(before)), "lock_left": (fac / ".up.lock").exists()}
 
