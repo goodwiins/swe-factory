@@ -1,0 +1,113 @@
+"""Run in the owner's terminal with both Factory dispatch loops paused."""
+import argparse
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+ROOT = Path.home() / ".claude/factory"
+SSH = ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+       "-o", "ConnectTimeout=6", "-o", "ClearAllForwardings=yes", "-a", "-x"]
+
+
+def run(host, args, interactive=False):
+    if host == "mini":
+        args = SSH + (["-t"] if interactive else []) + ["macmini", shlex.join(args)]
+    return subprocess.run(args, text=True, check=True,
+                          stdout=None if interactive else subprocess.PIPE).stdout
+
+
+def factory(host, *args, change=False):
+    path = ".claude/factory/bin/factory" if host == "mini" else str(ROOT / "bin/factory")
+    result = run(host, [path, *args], change)
+    if not change:
+        return json.loads(result)
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def inspect(host):
+    root = ".claude/factory" if host == "mini" else str(ROOT)
+    state = json.loads(run(host, ["cat", root + "/.plugin-sync.json"]))
+    check(not state["errors"] and not state["conflicts"], host + " has install conflicts")
+    check(state["lock_sha"], host + " has no package fingerprint")
+    profiles = factory(host, "profile", "--list")
+    repos = {}
+    for profile in profiles:
+        check("error" not in profile, host + " has an invalid repository profile")
+        path = profile["path"]
+        if path.startswith("~/"):
+            path = path[2:] if host == "mini" else str(Path(path).expanduser())
+        git = ["git", "-C", path]
+        check(run(host, git + ["rev-parse", "--show-prefix"]) == "\n",
+              host + " needs a checkout at " + path)
+        origin = run(host, git + ["remote", "get-url", "origin"]).strip()
+        repo = profile["gh_repo"].lower()
+        match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+)",
+                             origin.removesuffix(".git"))
+        check(match, host + " needs a GitHub origin for " + repo)
+        slug = match[1].lower()
+        if slug != repo:
+            # Follow GitHub repository renames before accepting a legacy remote.
+            canonical = run("mbp", ["gh", "api", "repos/" + slug, "--jq", ".full_name"])
+            check(canonical.strip().lower() == repo, host + " origin mismatch for " + repo)
+        repos[profile["name"]] = repo
+    check(repos, host + " has no repositories")
+    parallel = factory(host, "parallel")
+    check(parallel["host"] == host and parallel["version"] == 1, "Unexpected host or scheduler")
+    leases = factory(host, "lease-store")["lease_store"]
+    print(host, parallel["mode"], parallel["slots"], "lease store", leases, flush=True)
+    return (state["lock_sha"], repos), parallel, leases
+
+
+def idle_jobs(host):
+    data = factory(host, "--read-only", "list", "--json")
+    check(not data["offline"] and data["jobs"], host + " cannot verify live jobs")
+    # lease_state reports "remote" only after excluding live holders.
+    check(all(j["lease"] in (None, "free", "stale", "remote") for j in data["jobs"]),
+          host + " sees a held job. Let it finish and retry.")
+    return {j["id"]: (j["phase"], j["home"], j["linear"]) for j in data["jobs"]}
+
+
+def ready(mode):
+    return mode["mode"] == "on" and mode["slots"] == 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    apply = parser.parse_args().apply
+    if apply:
+        check(sys.stdin.isatty(), "Run from your own terminal.")
+        check(input("Pause both Factory loops. Type PAUSED when idle to proceed: ") == "PAUSED",
+              "Stopped before activation.")
+    mini, mbp = inspect("mini"), inspect("mbp")
+    check(mini[0] == mbp[0], "Installed packages or repository profiles differ.")
+    check(idle_jobs("mini") == idle_jobs("mbp"), "Live job views disagree. Retry after refresh.")
+    if not apply:
+        print("Preflight passed. Activation requires --apply.")
+        return
+    if not ready(mini[1]):
+        factory("mini", "parallel", "on", "--slots", "1", change=True)
+    check(ready(factory("mini", "parallel")), "Mini slot check failed")
+    for host in ("mini", "mbp"):
+        if factory(host, "lease-store")["lease_store"] != "on":
+            factory(host, "lease-store", "on", change=True)
+        check(factory(host, "lease-store")["lease_store"] == "on", host + " lease check failed")
+    check(idle_jobs("mini") == idle_jobs("mbp"), "Job state changed. Recheck before continuing.")
+    if not ready(mbp[1]):
+        factory("mbp", "parallel", "on", "--slots", "1", change=True)
+    for host in ("mini", "mbp"):
+        package, mode, leases = inspect(host)
+        check(package == mini[0], "Installation changed during activation.")
+        check(ready(mode) and leases == "on", "Keep dispatch paused and retry.")
+    print("Verified one managed slot and lease store on each Mac.")
+
+
+if __name__ == "__main__":
+    main()
