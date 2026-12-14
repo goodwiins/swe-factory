@@ -3444,6 +3444,37 @@ def test_shell_replay_compares_only_the_script_in_two_disposable_trees(
     assert seen and all(not root.exists() for root in seen)
 
 
+def test_shell_bash_homebrew_selection_and_cache(root, monkeypatch):
+    rel = load("rel_brew", RELATED)
+    venv = root.resolve() / "venv"
+    prefix = root.resolve() / "brew"
+    opt = prefix / "opt/bash"
+    opt.parent.mkdir(parents=True)
+    monkeypatch.setattr(rel, "BREW_PREFIXES", (str(prefix),))
+    monkeypatch.setattr(rel, "base_commit", lambda *_: ("abc", "test"))
+    monkeypatch.setenv("RUN_CI_BASH", "/unexpected/bash")
+
+    def inputs(repo="nous"):
+        return rel.validation_inputs(str(root), str(root), str(venv), {"repo": repo})
+
+    missing, other = inputs(), inputs("other")
+    assert missing is not None and not rel.brew_bash()
+    one = write_exe(prefix / "Cellar/bash/5.2/bin/bash", "pass")
+    opt.symlink_to(one.parent.parent)
+    assert rel.brew_bash() == str(one)
+    installed = inputs()
+    assert installed != missing and inputs("other") == other
+    two = write_exe(prefix / "Cellar/bash/5.3/bin/bash", "pass")
+    opt.unlink()
+    opt.symlink_to(two.parent.parent)
+    assert rel.brew_bash() == str(two) and inputs() != installed
+    two.chmod(0o644)
+    assert not rel.brew_bash()
+    two.unlink()
+    two.symlink_to(write_exe(root / "outside", "pass"))
+    assert not rel.brew_bash()
+
+
 @pytest.mark.parametrize("passed", ["", "1 passed, "])
 def test_shell_regression_needs_bash_not_a_full_backend_run(job, passed):
     (job["wt"] / "run-ci.sh").write_text("exit 0\n")

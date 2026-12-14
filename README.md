@@ -87,10 +87,19 @@ writer check requires Claude Code, Codex lists those ids in `needs_claude`.
 Run `/swe-factory next` in the Claude loop to recheck the queue before
 dispatch. An id in `unchecked` still needs a successful GitHub lookup.
 
+New Herdr workspaces show the Linear issue first when available, for example
+`fjob-goo-606-tsconfig-12a3`. An existing workspace keeps its name.
+For owner decisions, Claude checks the entire batch against the current
+questions before opening the dialog. `factory ask-marker <job> --question`
+prints the question and its marker together. The issue number goes in
+the header and the recommendation belongs in the option descriptions.
+
 Factory serializes the builder hooks and command-line checks for each job.
-The commit check always runs on the staged tree. For NOUS shell tests
-that require `RUN_CI_BASH`, the builder can put the approved Bash executable
-in the job's virtual environment at `bin/bash`. A skipped Bash regression
+The commit check always runs on the staged tree. For NOUS shell tests,
+Factory sets `RUN_CI_BASH` from the job's virtual environment at `bin/bash`.
+If that entry is absent, it automatically finds Homebrew Bash 5 under
+`/opt/homebrew` or `/usr/local`. Install it once with `brew install --skip-link bash`.
+The system shell and global PATH stay unchanged. A skipped Bash regression
 reports the missing prerequisite before starting unrelated backend tests.
 Before pytest starts, Factory flags changed NOUS CI tests that explicitly
 append the host PATH to an inline fake-tool environment. For focused

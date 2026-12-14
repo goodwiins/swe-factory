@@ -212,8 +212,9 @@ command you ran and its result, or what the page showed.
   the test fixed. Show the failing assertion on base and the passing case
   on head, including counts and skips. On NOUS, if the spec provides a
   temporary Bash for `RUN_CI_BASH`, put its executable in the job venv
-  at `bin/bash` so hooks and the staged check can use it too. Leave the
-  system Bash and global PATH alone.
+  at `bin/bash` so hooks and the staged check can use it too. When that
+  entry is absent the checks use installed Homebrew Bash 5 automatically.
+  Leave the system Bash and global PATH alone.
 - When tests fake external commands, use an isolated environment, a tool
   directory containing only required tools, and absolute interpreter paths.
   Check that each fake resolves to the expected file before running anything.

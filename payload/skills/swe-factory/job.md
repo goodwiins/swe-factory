@@ -198,9 +198,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   staged commit always tests again. If the host blocks the marker or
   Factory's sandbox, keep the job at this gate. Report the host error.
   Do not send it back for a code change or count it as a review round.
-  If a shell regression specifically
-  needs `RUN_CI_BASH`, the builder supplies the approved local interpreter
-  as a regular executable in the job venv at `bin/bash`. A missing
+  For NOUS shell regressions the gate sets `RUN_CI_BASH` from the
+  job venv's regular executable at `bin/bash`. If that entry is absent,
+  the gate picks up Homebrew Bash 5 automatically. A missing
   prerequisite cannot be fixed by adding an unrelated passing test.
 
   For a NOUS CI script with focused pytest regressions, the staged check
@@ -812,14 +812,22 @@ before showing a marked AskUserQuestion dialog.
 1. Run `F chat-ready` immediately before each batch. Save its `asked_since`
    value. On failure, tell the owner why and use an `Owner:` comment on the
    job's Linear issue. Ask with AskUserQuestion only after readiness succeeds.
-   Ask one question per decision from "For the human",
+   Use the issue key (such as `GOO-537`) as the dialog header. Put context
+   and the reason for a recommendation in the option descriptions. Never
+   prefix the question with an issue key, PR number, summary or advice.
+   For a single decision copy the output of `F ask-marker <job id> --question`
+   directly into the question field. It includes the current marker on its
+   own line, using the issue key when unambiguous.
+   For several decisions ask one question per decision from "For the human",
    each question's text that decision's words copied exactly from "For the
    human" (`F answers` rejects other wording: the whole section, or a part
    of at least 20 characters), ending with the marker `F ask-marker <job id>` prints,
    `[owner-answer <job id> q=<hash>]` (the marker is what the hook records;
    without it the answer is not recorded, and `F answers` rejects a marker
    without the current question's hash), the
-   recommended option first, labelled `(Recommended)`. More than four
+   recommended option first, labelled `(Recommended)`. If preflight says
+   “No dialog shown”, repair only the indicated entries before showing
+   that batch. Never ask again for a decision already recorded. More than four
    decisions: ask the first four, then the rest. Or tell the owner they may
    type `owner: <job id> <answers>` as a message of its own (the first line
    starts with `owner:` and the job id; the answer may run over several

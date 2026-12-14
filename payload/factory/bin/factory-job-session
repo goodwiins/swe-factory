@@ -52,7 +52,8 @@ Rules:
   `idle` and `done`) is never prompted.
 - One job, one agent: `open` runs under a lock, and the job's agent is
   recorded in `~/.claude/factory/job-sessions.json`. Agent and workspace
-  share one name: `fjob-<slug>-<4 hex of the job id's sha1>`, with `-2`,
+  share one name: an issue-first slug when available, otherwise the job
+  slug, with the fjob- prefix, four hex digits of the job id's sha1 and -2,
   `-3` ... when another job or a foreign agent holds it. A lost record is
   found again by that name.
 - `close-finished` closes only what `open` made, and only for a job that is
@@ -229,6 +230,24 @@ def base_name(job: str) -> str:
     return f"{PREFIX}{slug}-{hashlib.sha1(job.encode()).hexdigest()[:4]}"
 
 
+def issue_name(job: str, legacy: str) -> str:
+    """Use the cached issue for display only. Keep the stable job hash."""
+    try:
+        data = json.loads((HOME / ".claude/factory/jobs" / job / "job.json").read_text())
+        issue = data["cache"]["linear"]
+        if data.get("id") != job or not isinstance(issue, str) or not re.fullmatch(r"GOO-\d{1,7}", issue):
+            return legacy
+    except (OSError, KeyError, TypeError, ValueError):
+        return legacy
+    words = re.sub(r"^\d{4}-\d{2}-\d{2}-(?:goo-\d+-)?", "", job.lower())
+    words = re.sub(r"[^a-z0-9]+", "-", words).strip("-").split("-")
+    while len(words) > 1 and (words[0] in {"frontend", "backend", "infra", "follow", "up", "fix", "the"}
+                              or words[0].isdigit()):
+        words.pop(0)
+    slug = (issue.lower() + "-" + "-".join(words))[:SLUG_MAX].rstrip("-")
+    return PREFIX + slug + legacy[-5:]
+
+
 def pick_name(job: str, jobs: dict, agents: list, spaces: list) -> str:
     """The job's agent and workspace name. A name another job recorded, or
     that an agent outside a workspace of that name carries, is taken: the
@@ -237,6 +256,9 @@ def pick_name(job: str, jobs: dict, agents: list, spaces: list) -> str:
     job's own from a lost record, and is used again."""
     taken = {v["agent"] for k, v in jobs.items() if k != job}
     base, n = base_name(job), 1
+    # Recover an older workspace even if its local session record was lost.
+    if not any(w.get("label") == base for w in spaces):
+        base = issue_name(job, base)
     while True:
         name = base if n == 1 else f"{base}-{n}"
         foreign = any(a.get("name") == name and label_of(spaces, a.get("workspace_id")) != name

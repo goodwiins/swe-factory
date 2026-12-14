@@ -344,7 +344,7 @@ def as_dict(v) -> dict:
 
 
 def preflight_owner_question(data: dict) -> None:
-    """Block marked dialogs when the hook cannot establish single-session ancestry."""
+    """Check the host and every marked decision before displaying a batch."""
     if data.get("tool_name") != "AskUserQuestion":
         return
     questions = as_dict(data.get("tool_input")).get("questions")
@@ -366,11 +366,34 @@ def preflight_owner_question(data: dict) -> None:
         # Use the same host policy as F answers. One Claude process can also
         # be an unattended session started by another application.
         try:
-            check_host = runpy.run_path(str(Path(__file__).with_name("factory")))["chat_host"]
-            _, reason = check_host({"chain": chain})
+            helper = runpy.run_path(str(Path(__file__).with_name("factory")))
+            _, reason = helper["chat_host"]({"chain": chain})
         except (OSError, KeyError, ImportError, SyntaxError):
             reason = "The hook could not load the factory host check."
         if reason is None:
+            problems = []
+            seen = set()
+            for i, item in enumerate(questions, 1):
+                text = item.get("question") if isinstance(item, dict) else None
+                if isinstance(text, str) and CHAT_MARKER.search(text):
+                    try:
+                        problem = helper["chat_dialog_problem"](text)
+                    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+                        problem = "Could not check this decision locally."
+                    if text in seen:
+                        problem = "Duplicate decision. Omit this entry."
+                    seen.add(text)
+                    if problem:
+                        problems.append(f"question {i}: {problem}")
+            if problems:
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": (
+                        "No dialog shown. " + " ".join(problems) +
+                        " Correct these questions before asking. Copy 'F ask-marker <job> --question' "
+                        "verbatim, or use 'F ask-marker <job>' for the full job marker."
+                    ),
+                }}))
             return
     elif count is not None and count > 1:
         reason = f"This session is nested ({count} Claude Code processes above the hook)."
