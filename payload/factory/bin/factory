@@ -274,7 +274,12 @@ Commands:
                                   autonomous loop's check: an issue with a job
                                   of a manual-only profile, or in its Linear
                                   project, is taken; under --repo of such a
-                                  profile every issue is
+                                  profile every issue is taken. On NOUS,
+                                  ci_audits may flag free CI measurements for
+                                  the loop to check against the full issue.
+                                  unchecked ids need a GitHub retry. On Codex,
+                                  needs_claude maps unclaimed ids to null and
+                                  possible resumes to their job ids
   budget                          may a new job start, given the account's
                                   Claude usage limits? FACTORY_BUDGET_LIMITS
                                   (e.g. "five_hour=90,seven_day=97") is an
@@ -826,8 +831,12 @@ class _FileLock:
         if self in (_PAR_LOCK, _GIT_LOCK) and any(lock.fd is not None for lock in JOB_WRITER_LOCKS.values()):
             raise RuntimeError("take parallel and git locks before the job writer lock")
         p = self.path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o600)
+        except PermissionError:
+            die(f"host denied access to {p.name}. No lock acquired. "
+                "Retry from a session with access to the Factory state directory.", 5)
         limit = PAR_LOCK_WAIT if wait is None else max(0.0, min(wait, PAR_LOCK_WAIT))
         deadline = time.monotonic() + limit
         while True:
@@ -1501,6 +1510,9 @@ def cmd_doctor() -> None:
     out["helper_files"] = ("ok: as factory-sync installed them" if own == [] else
                            f"not checked: the helper runs from {BIN}, not from ~/.claude/factory/bin"
                            if own is None else f"CHANGED: {self_check_line(own)}")
+    blocked = codex_writers_problem()
+    if blocked:
+        out["new_job_blocked"] = blocked
     out["verify"] = verify_doctor()
     out["owner_chat"] = chat_shape_doctor()
     if out["owner_chat"].get("warning"):

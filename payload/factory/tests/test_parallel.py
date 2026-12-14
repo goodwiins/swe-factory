@@ -348,6 +348,22 @@ READERS = [("ls-remote", "origin", "refs/heads/x"), ("worktree", "list", "--porc
            ("branch", "--show-current"), ("diff", "--cached"), ("rev-parse", "HEAD")]
 
 
+def test_host_denied_git_lock_stops_before_fetch(jobs, monkeypatch, capsys):
+    set_par_mode("on 2 2026-11-20")
+    original = os.open
+
+    def refuse(path, *args, **kwargs):
+        if str(path) == str(F.git_lock().path()):
+            raise PermissionError("Operation not permitted")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("fetch started"))
+    assert call(F.git, "fetch", "origin") == 5
+    assert "host denied access to git.lock" in capsys.readouterr().err
+    assert F.git_lock().fd is None
+
+
 @pytest.mark.parametrize("args", WRITERS + READERS)
 def test_git_lock_wraps_only_the_writers(jobs, tmp_path, monkeypatch, args):
     set_par_mode("shadow")

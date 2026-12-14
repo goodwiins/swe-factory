@@ -609,14 +609,27 @@ def record_plan_dispute(job: str, rnd: str, text: str) -> None:
               "(shadow mode; nothing else changes)", file=sys.stderr)
 
 
+def shell_only_change(files: list[str]) -> bool:
+    """The behaviour lives entirely in shell. A pytest wrapper is not a
+    Python surface the restricted verifier can drive without subprocesses."""
+    scripts = {p for p in files if p.endswith((".sh", ".bash"))}
+    return bool(scripts) and all(
+        p in scripts or p.endswith((".md", ".mdx", ".rst"))
+        or re.fullmatch(r"backend/tests/unit/ci/test_[\w.-]+\.py", p)
+        for p in files)
+
+
 def verify_by_design(d: dict, files: list[str]) -> str | None:
     """Why the job counts as not reproducible by design, or None. The pin's
-    `Reproducible: no (<reason>)` counts, except `no-runner` while a changed
-    file is under backend/ or frontend/ (those have runners); the owner's
+    `Reproducible: no (<reason>)` counts, except `no-runner` for backend or
+    frontend changes. A CI test wrapping a shell-only change does not give
+    the verifier a Python surface it can drive. The owner's
     `verify_reproducible=no` counts for the spec it was given for."""
     pin = d.get("verify_pin") or {}
     reason = pin.get("reason")
     if pin.get("reproducible") == "no" and reason in VERIFY_NOREPRO:
+        if reason == "no-runner" and pin.get("proof") == "pytest" and shell_only_change(files):
+            return reason
         if not (reason == "no-runner"
                 and any(f.startswith(("backend/", "frontend/")) for f in files)):
             return reason
@@ -1153,11 +1166,20 @@ def cmd_verify_env(job: str, argv: list[str]) -> None:
         verify_remove_env(job, key)
         rec = rec_read(job, key)
     files = changed_files(d)
+    # Never turn an unsupported proof into a PASS or waive a required lens.
+    # Keep mixed changes (including renamed source) on the ordinary path.
+    if pin.get("proof") == "pytest" and shell_only_change(files):
+        files = changed_files(d, include_rename_sources=True)
+    shell = pin.get("proof") == "pytest" and shell_only_change(files)
     reason = verify_by_design(d, files)
+    if shell and mode == "shadow" and not reason:
+        skip("shell-only change: pytest verifier cannot start a process. "
+             "Code review must replay the regression on base and head.", record=True)
     attempts = int(rec.get("attempts") or 0) if rec and rec.get("head") == h else 0
     if reason:
         tried = bool(rec and rec.get("head") == h and rec.get("by_design"))
-        if (VERIFY_BYDESIGN_ATTEMPT and not tried and pin.get("proof") in VERIFY_RUNNERS_BUILT
+        if (VERIFY_BYDESIGN_ATTEMPT and not tried and not (shell and reason == "no-runner")
+                and pin.get("proof") in VERIFY_RUNNERS_BUILT
                 and budget_state().get("go")):
             attempts = VERIFY_ATTEMPTS - 1  # one attempt, never a repair attempt
         else:

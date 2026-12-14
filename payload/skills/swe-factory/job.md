@@ -193,6 +193,22 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   ~/.claude/factory/bin/factory-related-tests --check <id>
   ```
 
+  The hook, handback and CLI serialize checks per job. Wait for the active
+  check. A fresh matching report can serve the next caller, while the
+  staged commit always tests again. If the host blocks the marker or
+  Factory's sandbox, keep the job at this gate. Report the host error.
+  Do not send it back for a code change or count it as a review round.
+  If a shell regression specifically
+  needs `RUN_CI_BASH`, the builder supplies the approved local interpreter
+  as a regular executable in the job venv at `bin/bash`. A missing
+  prerequisite cannot be fixed by adding an unrelated passing test.
+
+  For a NOUS CI script with focused pytest regressions, the staged check
+  also compares the staged tests against base and staged scripts in two
+  disposable directories. Keep the `Shell replay` result from the commit
+  output in the validation notes. An inconclusive comparison gives no
+  evidence of a fix. It never replaces the code reviewer or a required lens.
+
   It runs the job's related tests and the lint backstop, as the profile's
   `related_tests` and `lint` say. NOUS repo (profile `nous`): vitest related
   for changed frontend files, the mapped pytest files in the job venv, the
@@ -327,6 +343,13 @@ Then decide the verify lens of the round, in every mode:
 ```
 
 It takes seconds and prints one JSON object.
+
+For shell-only pytest changes, the restricted verifier cannot run the shell.
+Shadow mode records the skip on an old positive pin. An explicit
+`no-runner` plan records INCONCLUSIVE and keeps the gate's waiver requirement.
+In both cases the code reviewer independently replays the base and head
+regression. Report both outcomes separately. Never retry a skipped lens or
+treat the replay as a verifier PASS.
 
 | Result | Action |
 |---|---|

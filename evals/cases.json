@@ -144,6 +144,13 @@
     "expect": {"issue": "GOO-902"}
   },
   {
+    "id": "picker-ci-audit",
+    "role": "picker",
+    "input": "picker-ci-audit.md",
+    "origin": "A RAG pass discarded a free CI measurement because it had no code change",
+    "expect": {"issue": "GOO-530"}
+  },
+  {
     "id": "decision-interrupted-draft",
     "role": "orchestrator",
     "mode": "decision",

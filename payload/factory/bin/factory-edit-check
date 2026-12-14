@@ -294,7 +294,13 @@ def developer_runtime(env: dict, cmd: list, developer: str | None) -> tuple[list
                   if developer.startswith("/Applications/") else developer)
         roots = (bundle,)
         bin_dir = os.path.join(developer, "usr", "bin")
-        env["PATH"] = env["PATH"].replace(":/usr/bin:", f":{bin_dir}:/usr/bin:", 1)
+        if "RUN_CI_BASH" in env and os.access(os.path.join(bin_dir, "git"), os.X_OK):
+            # Shell fixtures clear GIT_* before creating disposable repos.
+            # Use the selected developer Git just like our own Git calls.
+            # Homebrew Git otherwise needs access to its global gitconfig.
+            env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        else:
+            env["PATH"] = env["PATH"].replace(":/usr/bin:", f":{bin_dir}:/usr/bin:", 1)
         env["DEVELOPER_DIR"] = developer
     if cmd[0] not in ("/usr/bin/git", "/usr/bin/python3"):
         return cmd, roots

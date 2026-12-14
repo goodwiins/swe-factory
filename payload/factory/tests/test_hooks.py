@@ -1884,6 +1884,60 @@ def test_check_does_not_reuse_environment_dependent_reports(job):
 # ---- --check: a hook still running (N2)
 
 
+@pytest.mark.parametrize("event,rc", [("stop", 0), ("handback", 1)])
+def test_hook_joins_running_cli_check(job, event, rc):
+    """A late stop or handback must see the CLI's verdict, even a failure."""
+    change_foo(job)
+    meta = job["folder"] / "job.json"
+    meta.write_text(json.dumps(dict(json.loads(meta.read_text()), round=1)))
+    pidfile = job["root"] / "pids"
+    env = dict(os.environ, **job["env"], FAKE_SLEEP="2", FAKE_PIDFILE=str(pidfile),
+               FAKE_PYTEST_RC=str(rc))
+    with subprocess.Popen([PY39, "-I", str(RELATED), "--check", JOB], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
+        wait_file(pidfile)
+        assert json.loads(marker(job).read_text())["pid"] == p.pid
+        payload = stop_payload(job) if event == "stop" else handback_payload(job)
+        result = run_hook(RELATED, payload, dict(job["env"], FAKE_PYTEST_RC=str(1 - rc)))
+        out, err = p.communicate(timeout=30)
+        assert p.returncode == rc, out + err
+    assert result.returncode == 0 and pytest_calls(job) == 1
+    assert "Mode: check" in report(job) and not marker(job).exists()
+    if rc:
+        assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    else:
+        assert result.stdout == ""
+
+
+def test_cli_rechecks_an_unchanged_tree_in_a_new_round(job):
+    change_foo(job)
+    meta = job["folder"] / "job.json"
+    for rnd in (1, 2):
+        meta.write_text(json.dumps(dict(json.loads(meta.read_text()), cache={"round": rnd})))
+        assert run_check("--check", JOB, env=job["env"]).returncode == 0
+        assert f"Round: {rnd}" in report(job)
+    assert pytest_calls(job) == 2
+
+
+def test_hook_times_out_without_touching_active_report_or_marker(job):
+    import fcntl
+
+    change_foo(job)
+    fd = os.open(job["folder"], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # The owner acquired the lock but has not yet published a marker.
+        env = dict(job["env"], FACTORY_RELATED_BUDGET="0.1")
+        r = run_hook(RELATED, stop_payload(job), env)
+        assert json.loads(r.stdout)["decision"] == "block"
+        assert run_check("--check", JOB, env=env).returncode == 3
+        assert not marker(job).exists() and not (job["folder"] / "related-tests.md").exists()
+        assert pytest_calls(job) == 0
+    finally:
+        os.close(fd)
+    assert run_check("--check", JOB, env=job["env"]).returncode == 0
+
+
 def test_check_waits_for_running_hook_then_reuses_its_report(job, fake_home):
     """N2: the hand-back reached the orchestrator while the stop hook was
     still running pytest. --check waits for the marker's owner, then reuses
@@ -2340,6 +2394,51 @@ class PlainProcs:
 
 
 # ---- 1: --check fails closed on git trouble
+
+
+@pytest.mark.parametrize("rc,stderr,blocked", [
+    (71, "sandbox-exec: sandbox_apply: Operation not permitted\n", True),
+    (71, "fatal: something else\n", False),
+    (128, "sandbox-exec: sandbox_apply: Operation not permitted", False),
+])
+def test_check_distinguishes_host_sandbox_from_git_failure(rc, stderr, blocked, capsys):
+    mod = load("frt_host_sandbox", RELATED)
+
+    class FailedProbe:
+        def run_worktree(self, *args, **kwargs):
+            assert kwargs["git_only"]
+            return rc, "", stderr
+
+    mod.PROCS = FailedProbe()
+    base, reason = mod.base_commit("/nowhere", {"base_sha": "a" * 40})
+    assert base is None
+    first, lint = "RELATED: SKIPPED " + reason, "LINT: SKIPPED " + reason
+    assert mod.summary("/job", JOB, "ran the checks", first, lint, "") == 1
+    out = capsys.readouterr().out
+    assert ("Host blocked" in out) == blocked
+    assert ("How: ran the checks" in out) != blocked
+    assert "fatal: something else" not in out
+    assert mod.check_exit(first, lint, staged=True) == 1
+
+
+def test_check_unwritable_marker_stops_before_git(job, monkeypatch, capsys):
+    mod = load("frt_marker_denied", RELATED)
+    monkeypatch.setenv("FACTORY_HOME", str(job["home"]))
+    lib, _ = mod.load_lib()
+    monkeypatch.setattr(lib.Procs, "install_signal_handlers", lambda self: None)
+    monkeypatch.setattr(mod, "load_lib", lambda: (lib, None))
+    original = mod.write_atomic
+
+    def deny_marker(path, text):
+        if path.endswith(mod.RUNNING):
+            raise PermissionError("read-only job directory")
+        original(path, text)
+
+    monkeypatch.setattr(mod, "write_atomic", deny_marker)
+    monkeypatch.setattr(mod, "tree_fingerprint", lambda *a: pytest.fail("started Git without a marker"))
+    assert mod.check_main(JOB) == 2
+    assert "Host blocked" in capsys.readouterr().err
+    assert not marker(job).exists()
 
 
 def test_base_commit_tells_git_failure_from_no_merge_base():
@@ -3053,6 +3152,19 @@ def test_builder_sandbox_limits_selected_developer_directory(monkeypatch, select
 
 
 
+def test_shell_fixture_prefers_developer_git_without_a_new_file_grant(monkeypatch):
+    edit = load("factory_edit_shell_git", EDIT)
+    developer = "/Library/Developer/CommandLineTools"
+    monkeypatch.setattr(os, "access", lambda path, mode: path == developer + "/usr/bin/git")
+    env = dict(edit.builder_env("/tmp/fixture"), RUN_CI_BASH="/job/venv/bin/bash")
+    argv, paths = edit.developer_runtime(env, ["/job/venv/bin/python"], developer)
+    assert argv == ["/job/venv/bin/python"] and paths == (developer,)
+    assert env["PATH"].split(":")[0] == developer + "/usr/bin"
+    default = edit.builder_env("/tmp/fixture")
+    edit.developer_runtime(default, argv, developer)
+    assert default["PATH"].split(":")[0] == edit.SYSTEM_PATH.split(":")[0]
+
+
 def test_builder_sandbox_selects_direct_tools_from_xcode(monkeypatch):
     edit = load("factory_edit_xcode_tools", EDIT)
     developer = "/Applications/Xcode_16.4.app/Contents/Developer"
@@ -3260,6 +3372,103 @@ def test_goo864_frontend_deleted_overflow_runs_the_suite(job):
     assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
     assert calls(job["vlog"])[-1]["argv"] == ["run"]
     assert "43 test file(s) import them, over the cap of 40: ran the whole suite" in report(job)
+
+
+@pytest.mark.parametrize("environment, unsafe", [
+    ('{**os.environ, "PATH": f"{fakes}:{os.environ[\'PATH\']}", "FAKE_TOOL_LOG": log}', True),
+    ('clean(PATH=f"{fakes}:{os.environ[\'PATH\']}", FAKE_TOOL_LOG=log)', True),
+    ('clean(PATH=f"{fakes}:{tools}", FAKE_TOOL_LOG=log)', False),
+    ('clean(PATH=os.getenv("PATH"), FAKE_TOOL_LOG=log)', True),
+    ('{"FAKE_TOOL_LOG": log, "PATH": fakes + os.environ.get("PATH", "")}', True),
+    ('clean(PATH=tools, FAKE_TOOL_LOG=log, LANG=os.environ.get("LANG"))', False),
+    ('{"PATH": os.environ["PATH"]}', False),
+])
+def test_ci_fixture_checks_fake_path_before_pytest(job, environment, unsafe):
+    (job["wt"] / "run-ci.sh").write_text("exit 0\n")
+    regression = job["wt"] / "backend/tests/unit/ci/test_cli.py"
+    regression.parent.mkdir()
+    regression.write_text(f"def test_help():\n    subprocess.run(args, env={environment})\n")
+    result = run_check("--check", JOB, env=job["env"])
+    assert result.returncode == int(unsafe)
+    assert pytest_calls(job) == int(not unsafe)
+    if unsafe:
+        assert "test_cli.py:2" in result.stdout and "host PATH" in result.stdout
+        assert "pytest" not in report(job).split("## fixture")[1].split("Exit:")[0]
+
+
+@pytest.mark.parametrize("base_result,head_result,matched", [
+    ((1, "E   assert False\n1 failed, 1 passed in 0.2s"), (0, "2 passed in 0.3s"), True),
+    ((1, "1 failed, 1 passed in 0.2s"), (0, "2 passed in 0.3s"), False),
+    ((1, "E   assert False\n1 failed in 0.2s"), (0, "2 passed in 0.3s"), False),
+    ((1, "E   assert False\n1 failed in 0.2s"), (0, "1 passed, 1 skipped in 0.3s"), False),
+    ((1, "1 error in 0.2s"), (0, "1 passed in 0.3s"), False),
+    ((0, "1 passed in 0.2s"), (0, "1 passed in 0.3s"), False),
+    ((None, "timed out"), (0, "1 passed in 0.3s"), False),
+])
+def test_shell_replay_compares_only_the_script_in_two_disposable_trees(
+        job, monkeypatch, base_result, head_result, matched):
+    mod = load("related_replay", RELATED)
+    test = "backend/tests/unit/ci/test_cli.py"
+    blobs = {"base:run-ci.sh": "exit 1", ":run-ci.sh": "exit 0",
+             ":" + test: "same regression", "base:scripts/ci/utils.sh": "helper"}
+
+    def fake_git(wt, command, *args):
+        if command == "ls-tree":
+            return "scripts/ci/utils.sh\0scripts/ci/not-a-shell-file.py\0"
+        assert command == "cat-file"
+        return blobs[args[-1]]
+
+    seen = []
+
+    def fake_run(cmd, root, cwd, timeout, reads, env_extra):
+        assert cmd[-1] == test and root == cwd and root != str(job["wt"])
+        assert 0 < timeout <= 45 and env_extra == {"RUN_CI_BASH": "/fixture/bash"}
+        folder = Path(root)
+        assert (folder / test).read_text() == "same regression"
+        assert (folder / "scripts/ci/utils.sh").read_text() == "helper"
+        assert (folder / "run-ci.sh").read_text() == ("exit 0" if seen else "exit 1")
+        seen.append(folder)
+        return base_result if len(seen) == 1 else head_result
+
+    monkeypatch.setattr(mod, "git", fake_git)
+    monkeypatch.setattr(mod, "run", fake_run)
+
+    def replay(paths):
+        return mod.shell_replay(str(job["wt"]), "base", paths, "python", (),
+                                {"RUN_CI_BASH": "/fixture/bash"}, time.monotonic() + 60)
+
+    assert replay(["run-ci.sh", test, "backend/src/api.py"]) is None
+    assert replay(["run-ci.sh", "backend/tests/unit/ci/../../test_cli.py"]) is None
+    result = replay(["run-ci.sh", test])
+    assert result.startswith("Shell replay: base" if matched else "Shell replay inconclusive")
+    assert seen and all(not root.exists() for root in seen)
+
+
+@pytest.mark.parametrize("passed", ["", "1 passed, "])
+def test_shell_regression_needs_bash_not_a_full_backend_run(job, passed):
+    (job["wt"] / "run-ci.sh").write_text("exit 0\n")
+    regression = job["wt"] / "backend/tests/unit/ci/test_cli.py"
+    regression.parent.mkdir()
+    regression.write_text("def test_help(): pass\n")
+    skip = "SKIPPED [1] backend/tests/unit/ci/test_cli.py:1: needs Bash >= 4.3; set RUN_CI_BASH to one"
+    env = dict(job["env"], FAKE_PYTEST_SUMMARY=f"{skip}\n{passed}1 skipped in 0.1s")
+    result = run_check("--check", JOB, env=env)
+    assert result.returncode == 1 and "Shell regression skipped" in report(job)
+    assert pytest_calls(job) == 1 and "-rs" in calls(job["log"])[0]["argv"]
+    # The code tree stays unchanged. The missing interpreter result cannot
+    # be reused after the builder supplies Bash.
+    bash = job["home"] / "venvs" / JOB / "bin/bash"
+    write_exe(bash, "pass")
+    log = job["root"] / "reads.log"
+    result = run_check("--check", JOB, env=dict(job["env"], FAKE_READS_LOG=str(log)))
+    assert result.returncode == 0 and pytest_calls(job) == 2
+    runs = [e for e in calls(log) if "backend/pytest.ini" in e["cmd"]]
+    assert runs[0]["env_extra"]["RUN_CI_BASH"] == str(bash.resolve())
+    # Losing the interpreter must invalidate a green result, too.
+    bash.unlink()
+    result = run_check("--check", JOB, env=env)
+    assert result.returncode == 1 and pytest_calls(job) == 3
+    assert "Shell regression skipped" in report(job)
 
 
 def test_goo864_no_passed_test_is_not_green(job):

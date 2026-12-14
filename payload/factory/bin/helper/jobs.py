@@ -62,6 +62,23 @@ INIT_USAGE = ("usage: init <request...> [--slug S] [--linear GOO-n] [--repo NAME
               "  (a request word that starts with a dash goes after `--`)")
 
 
+def ci_measurement(title: str) -> bool:
+    """A deliverable hint for the picker. Never authorizes a claim."""
+    return bool(re.search(r"\b(?:re[- ]?)?measure\b", title, re.I)
+                and re.search(r"\b(?:CI|GitHub Actions|test pipeline)\b", title, re.I)
+                and re.search(r"\b(?:critical path|timings?|duration|latency|runtime|wall time)\b", title, re.I)
+                and not re.search(r"\b(?:deploy\w*|production|paid|rerun|re-run|owner|security)\b", title, re.I))
+
+
+CI_AUDIT_BRIEF = (
+    "Deliver one dated Markdown audit under docs/audits/ using only existing GitHub Actions "
+    "records. No new runs or workflow changes. Respect the requested window and prerequisites. "
+    "Record UTC bounds, sample counts, exclusions, median, p90, critical path and read-only "
+    "reproduction commands. Pin attempts, check pagination and fail on incomplete data. "
+    "Compare the replay with the original measurements. Do not publish raw logs."
+)
+
+
 def cmd_init(argv: list[str]) -> None:
     slug = linear = repo = None
     parallel = autonomous = False
@@ -110,9 +127,14 @@ def cmd_init(argv: list[str]) -> None:
         # profile, nor one for an issue in such a profile's Linear project.
         if not autonomous_ok(CTX.REPO_NAME):
             die(f"init --autonomous: {manual_only(CTX.REPO_NAME)}", 1)
-        owner = manual_project_issues([linear]).get(linear) if linear else None
+        titles = {}
+        owner = manual_project_issues([linear], titles=titles).get(linear) if linear else None
         if owner:
             die(f"init --autonomous: {linear} is in the Linear project of {manual_only(owner)}", 1)
+        if (linear and CTX.REPO_NAME == "nous"
+                and ci_measurement(titles.get(linear) or request.splitlines()[0])
+                and re.search(r"\b(?:gh run list|github actions|workflow runs?)\b", request, re.I)):
+            request += "\n\n" + CI_AUDIT_BRIEF
     mode, slots, _ = par_mode()
     if mode != "on":
         # parallel.lock is no lock in mode off: init.lock keeps two sessions
@@ -1911,6 +1933,8 @@ def cmd_claimable(issues: list[str]) -> None:
                     if flagged:
                         res["taken"][iss] = (f"factory job {last['id']} is escalated ({kind}) and "
                                              f"waits on the owner: {ESCALATED_LABEL} is on {iss}")
+                    elif codex_writers_problem(last):
+                        res.setdefault("needs_claude", {})[iss] = last["id"]
                     else:
                         res["resume"][iss] = last["id"]
                 continue
@@ -1925,6 +1949,7 @@ def cmd_claimable(issues: list[str]) -> None:
             prs = prs_naming(iss)
             if prs is None:
                 why = "gh failed; treat as taken"
+                res.setdefault("unchecked", []).append(iss)
             else:
                 # A rebuilt job's own PR does not hold the issue; any other does.
                 prs = [n for n in prs if n not in rebuilt_prs.get(iss, ())]
@@ -1934,10 +1959,28 @@ def cmd_claimable(issues: list[str]) -> None:
             res["taken"][iss] = why
         else:
             res["free"].append(iss)
-    for iss, name in manual_project_issues(res["free"]).items():
+    titles = {}
+    for iss, name in manual_project_issues(res["free"], titles=titles).items():
         res["free"].remove(iss)
         res["taken"][iss] = f"{iss} is in the Linear project of {manual_only(name)}"
-    print(json.dumps(with_next(res, "continue" if res["free"] or res["resume"] else "none")))
+    if CTX.REPO_NAME == "nous":
+        audits = [iss for iss in res["free"] if ci_measurement(titles.get(iss, ""))]
+        if audits:
+            res["ci_audits"] = audits
+    # Separate a local writer restriction from actual claims. The Claude
+    # loop must recheck ownership and dependencies before it takes a job.
+    if res["free"] and codex_writers_problem():
+        res.setdefault("needs_claude", {}).update(dict.fromkeys(res["free"]))
+        res["free"] = []
+    if res["free"] or res["resume"]:
+        action = "continue"
+    elif res.get("unchecked"):
+        action = "retry_next_tick"
+    elif res.get("needs_claude"):
+        action = "hold"
+    else:
+        action = "none"
+    print(json.dumps(with_next(res, action)))
 
 
 # Linear's closing words: a PR body links an issue only after one of these.
@@ -1972,13 +2015,20 @@ def prs_naming(iss: str) -> list[int] | None:
     also") claims nothing: it once hid three follow-up issues from the loop.
     GitHub splits a bare GOO-452 into GOO and 452, so search the quoted phrase
     and check each hit. None when gh fails."""
-    res = gh("pr", "list", "--repo", CTX.GH_REPO, "--state", "all", "--search", f'"{iss}"',
-             "--json", "number,title,body,headRefName", "--limit", "50")
-    if res.returncode != 0:
+    try:
+        res = gh("pr", "list", "--repo", CTX.GH_REPO, "--state", "all", "--search", f'"{iss}"',
+                 "--json", "number,title,body,headRefName", "--limit", "50", timeout=30)
+        if res.returncode != 0:
+            return None
+        hits = json.loads(res.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not isinstance(hits, list) or any(
+            not isinstance(p, dict) or type(p.get("number")) is not int for p in hits):
         return None
     one = rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])"
     word = re.compile(one, re.I)
-    return [p["number"] for p in json.loads(res.stdout or "[]")
+    return [p["number"] for p in hits
             if word.search(" ".join(str(p.get(k) or "") for k in ("title", "headRefName")))
             or body_closes_issue(str(p.get("body") or ""), iss)]
 

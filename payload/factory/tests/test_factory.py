@@ -2397,6 +2397,21 @@ def test_claimable_ignores_prs_that_only_share_digits(jobs, monkeypatch, capsys)
     assert "GOO-452" in json.loads(capsys.readouterr().out)["taken"]  # unknown means taken
 
 
+@pytest.mark.parametrize("bad", ["", "not json", "{}", "[{}]", None])
+def test_claimable_retries_an_incomplete_github_read(jobs, monkeypatch, capsys, bad):
+    def broken(*args, **kwargs):
+        if bad is None:
+            raise subprocess.TimeoutExpired(args, 30)
+        return subprocess.CompletedProcess(args, 0, bad, "")
+
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", broken)
+    F.cmd_claimable(["GOO-452"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["next"] == "retry_next_tick"
+    assert out["unchecked"] == ["GOO-452"] and not out["free"]
+
+
 def test_claimable_ignores_a_bare_mention_in_a_pr_body(jobs, monkeypatch, capsys):
     """A PR body that only mentions an issue (a follow-up list, a "see also")
     does not claim it: the autonomous picker skipped three follow-up issues as

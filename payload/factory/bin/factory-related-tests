@@ -51,6 +51,7 @@ Three entry points, one check:
                         have or doc-snippet failures only in blocks the
                         change did not touch; any other (a missing venv / node_modules
                         for mapped tests) exits 1.
+All entry points lock the same job directory before checking the tree.
 Every run writes <job folder>/related-tests.running ({"pid", "start",
 "mode"}) at start and removes it (only while it is its own) at the end, on
 every signal path, and through the watchdog after a SIGKILL. Every report
@@ -99,7 +100,8 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             lane or profile gets it. GREEN needs
             pytest's own summary line to show a passed test; when the mapped
             tests pass none (all deselected or skipped) the unit lane
-            (backend/tests) runs instead
+            (backend/tests) runs instead. A shell test skipped for a missing
+            RUN_CI_BASH is RED even alongside a passing static test.
   unit lane a change none of these map that is not docs (docs/**, *.md), a
             deleted test or a deleted frontend source: backend/tests, or the
             whole vitest suite for a frontend/ path, instead of a pass.
@@ -174,6 +176,7 @@ error exits 0. The --check CLI exits 2 on an internal error.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -372,20 +375,23 @@ def run(cmd: list, root: str, cwd: str, timeout: float, reads: tuple = (), node:
     return rc, out
 
 
+SANDBOX_DENIED = "git failed: macOS denied Factory's sandbox (sandbox_apply, exit 71)"
+
+
 def git_call(wt: str, *args: str) -> tuple:
-    """(git's exit code, None when git did not start or timed out; its stdout
-    only: a warning on stderr (e.g. core.autocrlf's "CRLF will be replaced by
-    LF") must never be parsed as a path or a sha)."""
+    """(return code, stdout, sandbox denied). Never parse stderr as a path
+    or SHA, or copy arbitrary Git diagnostics into a job report."""
     opts = ["--no-ext-diff", "--no-textconv"] if args[0] == "diff" else []
-    rc, out, _err = PROCS.run_worktree(
+    rc, out, err = PROCS.run_worktree(
         ["/usr/bin/git", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", args[0], *opts, *args[1:]],
         wt, wt, 30, git_only=True)
-    return rc, out or ""
+    denied = rc == 71 and (err or "").strip() == "sandbox-exec: sandbox_apply: Operation not permitted"
+    return rc, out or "", denied
 
 
 def git(wt: str, *args: str) -> str | None:
     """git's stdout when it exited 0, else None."""
-    rc, out = git_call(wt, *args)
+    rc, out, _ = git_call(wt, *args)
     return out if rc == 0 else None
 
 
@@ -662,7 +668,9 @@ def base_commit(wt: str, job: dict) -> tuple:
         return None, f"git failed: git {' '.join(args)} ({'did not run' if rc is None else f'exit {rc}'})"
 
     args = ("rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}")
-    rc, mh = git_call(wt, *args)
+    rc, mh, denied = git_call(wt, *args)
+    if denied:
+        return None, SANDBOX_DENIED
     if rc not in (0, 1):
         return failed(args, rc)
     ref = job_base_ref(job)
@@ -674,7 +682,9 @@ def base_commit(wt: str, job: dict) -> tuple:
             return mh, "MERGE_HEAD (uncommitted merge)"
         ignored = f"; MERGE_HEAD {mh[:12]} ignored: not a commit of {ref} that HEAD lacks"
     args = ("merge-base", ref, "HEAD")
-    rc, mb = git_call(wt, *args)
+    rc, mb, denied = git_call(wt, *args)
+    if denied:
+        return None, SANDBOX_DENIED
     if rc == 0 and mb.strip():
         return mb.strip(), f"merge-base({ref}, HEAD){ignored}"
     b = job_value(job, "base_sha")
@@ -1123,6 +1133,129 @@ def pytest_passed(out: str) -> tuple:
     return None, ""
 
 
+def fake_path_problem(wt: str, changed: list) -> str | None:
+    """Catch inline fake-tool fixtures that explicitly append the host PATH.
+
+    Check the common subprocess.run(env={...}) and env=clean(...) forms.
+    Dynamic fixture setup still needs review. Never import the test.
+    """
+    import ast
+
+    def attribute(node, module, name):
+        return (isinstance(node, ast.Attribute) and node.attr == name
+                and isinstance(node.value, ast.Name) and node.value.id == module)
+
+    def host_path(node):
+        if isinstance(node, ast.Subscript) and attribute(node.value, "os", "environ"):
+            key = node.slice
+        elif isinstance(node, ast.Call) and node.args and (
+                attribute(node.func, "os", "getenv") or
+                (isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+                 and attribute(node.func.value, "os", "environ"))):
+            key = node.args[0]
+        else:
+            return False
+        return isinstance(key, ast.Constant) and key.value == "PATH"
+
+    for rel in changed:
+        if not re.fullmatch(r"backend/tests/unit/ci/test_\w+\.py", rel):
+            continue
+        path = os.path.join(os.path.realpath(wt), rel)
+        if os.path.realpath(path) != path:
+            continue
+        source = read_regular(path) or ""
+        if "FAKE_" not in source or "PATH" not in source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
+            continue  # let the job's own Python collect the file
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or not attribute(call.func, "subprocess", "run"):
+                continue
+            env = next((kw.value for kw in call.keywords if kw.arg == "env"), None)
+            if isinstance(env, ast.Dict):
+                fields = {k.value: v for k, v in zip(env.keys, env.values) if isinstance(k, ast.Constant)}
+            elif isinstance(env, ast.Call):
+                fields = {kw.arg: kw.value for kw in env.keywords if kw.arg}
+            else:
+                continue
+            if "PATH" not in fields or not any(str(k).startswith("FAKE_") for k in fields):
+                continue
+            if any(host_path(n) for n in ast.walk(fields["PATH"])):
+                return (f"FAIL {rel}:{call.lineno} fake commands can fall back to host PATH. "
+                        "Use only fakes and required tools, clear inherited shell and Git settings, "
+                        "and check command resolution before running the script.")
+    return None
+
+
+def shell_replay(wt, base, changed, py, reads, env, deadline):
+    """Extra evidence for the NOUS CI scripts, never a verifier verdict.
+
+    Use the same staged regression files on two fresh, small copies. Only
+    script bytes differ. No branch checkout, dependency install or writes
+    to either source tree. Both pytest children use the builder sandbox.
+    """
+    import tempfile
+    import time
+    from pathlib import Path
+
+    scripts = {p for p in changed if re.fullmatch(r"(?:scripts/ci/)?[\w.-]+\.(?:sh|bash)", p)}
+    tests = sorted(p for p in changed if re.fullmatch(r"backend/tests/unit/ci/test_\w+\.py", p))
+    if not scripts or not tests or any(p not in scripts and p not in tests and not is_doc(p) for p in changed):
+        return None
+    end = min(deadline, time.monotonic() + 45)
+    paths = git(wt, "ls-tree", "-r", "-z", "--name-only", base, "--", "scripts/ci")
+    if paths is None:
+        return "Shell replay inconclusive (base listing unavailable)"
+    helpers = {p for p in paths.split("\0") if re.fullmatch(r"scripts/ci/[\w.-]+\.(?:sh|bash)", p)}
+    if len(scripts | helpers) + len(tests) > 24:
+        return "Shell replay inconclusive (fixture too large)"
+
+    def snapshot(rev, paths):
+        blobs = {}
+        for path in sorted(paths):
+            if time.monotonic() >= end:
+                return None
+            data = git(wt, "cat-file", "blob", f"{rev}:{path}")
+            if data is None or len(data) > READ_CAP or "\0" in data or "\ufffd" in data:
+                return None
+            blobs[path] = data
+        return blobs
+
+    common = snapshot("", tests)
+    before = snapshot(base, helpers | scripts)
+    after = snapshot("", scripts)
+    if not common or not before or not after:
+        return "Shell replay inconclusive (no matching base and staged scripts)"
+    results = []
+    for files in (before, {**before, **after}):
+        with tempfile.TemporaryDirectory(prefix="factory-replay-") as tmp:
+            root = Path(tmp).resolve() / ".claude/worktrees" / os.path.basename(wt)
+            for rel, text in {**common, **files}.items():
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+                if rel in files:
+                    target.chmod(0o700)
+            left = end - time.monotonic()
+            if left <= 0:
+                return "Shell replay inconclusive (budget exhausted)"
+            rc, out = run([py, "-P", "-m", "pytest", "-q", "--tb=short", "--color=no",
+                           "-p", "no:cacheprovider", *tests], str(root), str(root), left,
+                          reads, env_extra=env)
+            passed, line = pytest_passed(out)
+            failed = re.search(r"\b(\d+) failed\b", line)
+            if not line or re.search(r"\b(?:skipped|deselected|errors?|xfailed|xpassed)\b", line):
+                return "Shell replay inconclusive (incomplete pytest results)"
+            results.append((rc, passed, int(failed[1]) if failed else 0,
+                            bool(re.search(r"^E\s+(?:assert |AssertionError)", out, re.M))))
+    (brc, bp, bf, assertion), (hrc, hp, hf, _) = results
+    if brc == 1 and assertion and bf and hrc == 0 and not hf and hp == bp + bf:
+        return f"Shell replay: base {bf} failed, {bp} passed. Staged {hp} passed (same tests)."
+    return "Shell replay inconclusive (no matching assertion failure on base and pass on staged)"
+
+
 # ------------------------------------------------------------ running marker + freshness
 
 RUNNING = "related-tests.running"
@@ -1135,6 +1268,8 @@ CANCEL_EXIT = 4  # --check stopped by a signal (never 0: that would read as GREE
 # timeout, an ask) depends on more than the tree, so it is run again
 REUSABLE = ("RELATED: GREEN", "RELATED: RED", "RELATED: SKIPPED no changes")
 REUSABLE_OK = ("RELATED: GREEN", "RELATED: SKIPPED no changes")
+BASH_REQUIRED = ("Shell regression skipped. Provide the required Bash in the job venv "
+                 "at bin/bash, update build.md and rerun --check.")
 # The rerun a deny reason names. Written with `~/` because the allow rule
 # `Bash(~/.claude/factory/bin/factory-related-tests:*)` matches the command
 # text as written (a `~/` rule does not match the absolute spelling), and it
@@ -1183,15 +1318,11 @@ def marker_path(folder: str) -> str:
 
 
 def write_marker(folder: str, mode: str) -> None:
-    """<job folder>/related-tests.running: {"pid", "start", "mode"} while a
-    run is going. A later run replaces it; each run removes only its own."""
+    """Publish diagnostics for this lock holder, also for older clients."""
     import time
 
-    try:
-        write_atomic(marker_path(folder),
-                     json.dumps({"pid": os.getpid(), "start": time.time(), "mode": mode}) + "\n")
-    except OSError:
-        pass
+    write_atomic(marker_path(folder),
+                 json.dumps({"pid": os.getpid(), "start": time.time(), "mode": mode}) + "\n")
 
 
 def clear_marker(folder: str) -> None:
@@ -1241,8 +1372,8 @@ def live_marker(lib, folder: str) -> dict | None:
     return rec
 
 
-def tree_fingerprint(wt: str) -> str | None:
-    """`diff=<hash of HEAD, MERGE_HEAD and git diff --binary HEAD>
+def tree_fingerprint(wt: str, venv: str | None = None) -> str | None:
+    """`diff=<hash of HEAD, MERGE_HEAD, git diff --binary HEAD and job Bash>
     untracked=<hash of the untracked names and what each one is>`; None
     when git fails. Taken before the checks run, so a report names the tree
     it tested. Each untracked name is lstat'ed: a symlink adds its target
@@ -1258,7 +1389,18 @@ def tree_fingerprint(wt: str) -> str | None:
     if head is None or diff is None or untracked is None:
         return None
     mh = git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}") or ""
-    d = hashlib.sha256("\0".join(("sandbox-v1", head.strip(), mh.strip(), diff)).encode("utf-8", "replace"))
+    d = hashlib.sha256("\0".join(("sandbox-v2", head.strip(), mh.strip(), diff)).encode("utf-8", "replace"))
+    # Supplying or removing the job's interpreter changes the test environment
+    # without touching either the checkout or build.md. Never open it here.
+    if venv:
+        try:
+            st = os.lstat(os.path.join(venv, "bin", "bash"))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        else:
+            d.update(f"\0bash:{st.st_dev}:{st.st_ino}:{st.st_mode}:{st.st_ctime_ns}:{st.st_size}".encode())
     u = hashlib.sha256()
     for name in sorted(n for n in untracked.split("\0") if n):
         u.update(name.encode("utf-8", "replace") + b"\0")
@@ -1314,7 +1456,7 @@ def fresh_report(folder: str, fp: str | None, accept: tuple, lint_ok_only: bool 
     lines = text.splitlines()
     tree = re.search(r"^Tree: (.+?)\s*$", text, re.M)
     mode = re.search(r"^Mode: (\S+)", text, re.M)
-    if len(lines) < 2 or not tree or tree.group(1) != fp:
+    if len(lines) < 2 or not tree or tree.group(1) != fp or BASH_REQUIRED in text:
         return None
     first, lint = lines[0], lines[1]
     if first not in accept:
@@ -1434,6 +1576,67 @@ def setup_procs(lib, folder: str, name: str):
     return rdir
 
 
+def deny_hook(mode: str, reason: str) -> int:
+    if mode == "handback":
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                      "permissionDecisionReason": reason}}
+    else:
+        out = {"decision": "block", "reason": reason}
+    print(json.dumps(out), flush=True)
+    return 0
+
+
+def exclusive_run(lib, folder, mode, rdir, run) -> int:
+    """Serialize hooks, CLI and commit per job, including report and cap updates.
+
+    Lock the directory, whose inode stays put across atomic marker/report
+    replacements. A killed process releases its lock even without cleanup.
+    """
+    import time
+
+    start = time.monotonic()
+    end = start + budget()
+    fd = None
+    try:
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    if live_marker(lib, folder) is None:  # also wait for pre-lock clients
+                        break
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                if PROCS.cancelled or PROCS.orphaned():
+                    PROCS.cancel()
+                if time.monotonic() >= end:
+                    why = f"another run is in progress after waiting {time.monotonic() - start:.0f}s"
+                    if mode != "check":
+                        return deny_hook(mode, why + ". Wait for it before handing back.")
+                    print(f"factory-related-tests --check: {why}", file=sys.stderr)
+                    return 3
+                time.sleep(CHECK_POLL)
+            write_marker(folder, mode)
+        except OSError as exc:
+            why = (f"Host blocked the job marker ({exc.strerror or exc}). "
+                   "No checks ran. Ignore any earlier report.")
+            if mode != "check":
+                return deny_hook(mode, why)
+            print(f"factory-related-tests: {why}", file=sys.stderr)
+            return 2
+        try:
+            lib.reap_stale(rdir)
+            return run(time.monotonic() - start)
+        finally:
+            clear_marker(folder)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        PROCS.close()
+
+
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -1493,13 +1696,10 @@ def main() -> int:
         return 0
     rdir = setup_procs(lib, folder, "related-tests")
     PROCS.install_signal_handlers()
-    write_marker(folder, mode)
-    try:
-        lib.reap_stale(rdir)
-        return checked(lib, payload, prompt, wt, job_id, folder, job, home, mode)
-    finally:
-        PROCS.close()
-        clear_marker(folder)
+    def run_hook(waited):
+        return checked(lib, payload, prompt, wt, job_id, folder, job, home, mode, waited=waited)
+
+    return exclusive_run(lib, folder, mode, rdir, run_hook)
 
 
 def resolve_job(home: str, job_id: str):
@@ -1619,7 +1819,11 @@ def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str
     run's own report, never a second read of the file."""
     path = os.path.join(folder, REPORT)
     code = check_exit(first, lint, staged)
+    if first == "RELATED: SKIPPED " + SANDBOX_DENIED:
+        how = "Host blocked Factory's sandbox before tests and lint. Check the host sandbox policy."
     out = [first, lint, f"Report: {path}", f"How: {how}"]
+    if staged and code == 0:
+        out += [line[2:] for line in text.splitlines() if line.startswith("- Shell replay")]
     if code == 2:
         out.append("Unknown result in lines 1-2 of the report: treated as a failure (exit 2).")
     if code:
@@ -1631,8 +1835,6 @@ def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str
 
 
 def check_main(job_id: str, *, staged: bool = False) -> int:
-    import time
-
     home = factory_home()
     got = resolve_job(home, job_id)
     if isinstance(got, str):
@@ -1649,27 +1851,13 @@ def check_main(job_id: str, *, staged: bool = False) -> int:
     rdir = setup_procs(lib, folder, "related-check")
     PROCS.exit_code = CANCEL_EXIT
     PROCS.install_signal_handlers()
-    lib.reap_stale(rdir)
-    end = time.monotonic() + budget()
-    waited = 0.0
-    t0 = time.monotonic()
-    while True:
-        rec = live_marker(lib, folder)
-        if rec is None:
-            break
-        if PROCS.cancelled or PROCS.orphaned():
-            PROCS.cancel()
-        if time.monotonic() >= end:
-            print(f"factory-related-tests --check {job_id}: another run is in progress "
-                  f"(pid {rec.get('pid')}, {rec.get('mode', '?')}) after waiting "
-                  f"{time.monotonic() - t0:.0f}s", file=sys.stderr)
-            return 3
-        time.sleep(CHECK_POLL)
-    waited = time.monotonic() - t0
-    write_marker(folder, "check")
-    try:
-        fp = tree_fingerprint(wt)
+
+    def check(waited):
+        fp = tree_fingerprint(wt, os.path.join(home, "venvs", job_id))
         fresh = None if staged else fresh_report(folder, fp, REUSABLE)
+        rnd = job_value(job, "round")
+        if fresh and rnd is not None and f"Round: {rnd}" not in fresh[3].splitlines():
+            fresh = None
         if fresh:
             how = f"reused the {fresh[2] or 'earlier'} run's report (same tree, newer than build.md)"
             text = fresh[3]
@@ -1685,27 +1873,28 @@ def check_main(job_id: str, *, staged: bool = False) -> int:
             how += f"; waited {waited:.0f}s for a running hook"
         lines = text.splitlines() + ["", ""]
         return summary(folder, job_id, how, lines[0], lines[1], text, staged)
-    finally:
-        PROCS.close()
-        clear_marker(folder)
+
+    return exclusive_run(lib, folder, "check", rdir, check)
 
 
 def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, job: dict,
             home: str, mode: str = "stop", fp: str | None = None, sink: list | None = None,
-            *, staged: bool = False) -> int:
+            *, staged: bool = False, waited: float = 0.0) -> int:
     """One run. mode: "stop" (SubagentStop: block JSON), "handback"
     (PreToolUse on SubagentHandback: deny JSON) or "check" (the CLI: no
     decision, no block state; the report text written is appended to `sink`
     for the caller)."""
     import time
 
-    deadline = time.monotonic() + budget()
+    started = time.monotonic()
+    # Hooks have one host deadline, including time spent joining another run.
+    deadline = started + budget() - waited
     report_path = os.path.join(folder, REPORT)
     venv = os.path.join(home, "venvs", job_id)
     hook = mode != "check"
     verb = "hand back" if mode == "handback" else "finish"
     if fp is None:
-        fp = tree_fingerprint(wt)
+        fp = tree_fingerprint(wt, venv)
 
     def report(first: str, lint: str, body: list) -> None:
         head = [first, lint, "", f"Tree: {fp or 'unknown'}", f"Mode: {mode}"]
@@ -1726,12 +1915,6 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         report(f"RELATED: SKIPPED git failed: {lib.SANDBOX_UNAVAILABLE}",
                f"LINT: SKIPPED {lib.SANDBOX_UNAVAILABLE}", [])
         return 0
-    if mode == "stop" and fresh_report(folder, fp, REUSABLE_OK, lint_ok_only=True, modes=("handback",)):
-        # the hand-back hook just checked this exact tree and let it through:
-        # running everything again would only repeat it
-        note("the hand-back check of this tree passed; report kept")
-        return 0
-
     # ---- loop bound: never reset by HEAD moving (a builder that commits).
     head = (git(wt, "rev-parse", "HEAD") or "").strip()
     agent_key = str(payload.get("agent_id") or os.path.basename(
@@ -1741,6 +1924,14 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     rnd = job_value(job, "round")
     rnd = str(rnd) if isinstance(rnd, (int, str)) and not isinstance(rnd, bool) and str(rnd) \
         else (field(prompt, "Round") or "?")
+    if hook:
+        modes = ("check", "handback") if mode == "stop" else ("check",)
+        if waited >= CHECK_POLL:
+            modes = ("check", "handback", "stop")
+        fresh = fresh_report(folder, fp, REUSABLE_OK, lint_ok_only=True, modes=modes)
+        if fresh and f"Round: {rnd}" in fresh[3].splitlines():
+            note(f"the {fresh[2]} check of this tree passed; report kept")
+            return 0
     max_rounds = num(job_value(job, "max_rounds")) or 3
     state = load_state(folder)
     r_state = state["rounds"].setdefault(rnd, {})
@@ -1774,15 +1965,8 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         a_state["asked"] = asked
         reason += (f"\n\n(related-tests hook: block {a_state['blocks']} of {MAX_BLOCKS} for you in "
                    f"round {rnd}; {r_state['total']} of {MAX_ROUND_BLOCKS} for the round)")
-        if mode == "handback":
-            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                          "permissionDecisionReason": reason}}
-        else:
-            out = {"decision": "block", "reason": reason}
-        print(json.dumps(out))
-        sys.stdout.flush()
         save_state()
-        return 0
+        return deny_hook(mode, reason)
 
     # ---- repeat call on an unchanged failing tree: Claude Code's own deny
     # message tells the builder to call the tool again, which invites a
@@ -1981,6 +2165,16 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     tiktoken = lib.tiktoken_cache() if prof is None else None
     backend_reads = (tiktoken,) if tiktoken else ()
     backend_env = {"TIKTOKEN_CACHE_DIR": tiktoken} if tiktoken else None
+    shell_ci = (prof is None and any(f.endswith((".sh", ".bash")) for f in changed + deleted)
+                and any(t.startswith("backend/tests/unit/ci/") for t in tests))
+    if shell_ci:
+        # The builder and hook have separate environments. Use only the
+        # job-local binary already inside the venv sandbox grant.
+        bash = os.path.join(venv_path, "bin", "bash")
+        if (venv_reads and os.path.realpath(bash) == bash and os.path.isfile(bash)
+                and os.access(bash, os.X_OK)):
+            backend_env = dict(backend_env or {}, RUN_CI_BASH=bash)
+            notes.append("Shell regression uses RUN_CI_BASH from the job venv.")
     front_dir = os.path.join(wt, "frontend")
 
     def shown(argv: list) -> str:
@@ -2021,7 +2215,13 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     def run_back():
         if not tests:
             return None
+        if prof is None:
+            problem = fake_path_problem(wt, changed)
+            if problem:
+                return ("fixture", "Check fake command isolation", 1, problem)
         opts = ["-m", PYTEST_MARK, "-q", "-x", "-p", "no:cacheprovider", "--color=no"]
+        if shell_ci:
+            opts.append("-rs")
 
         def go(targets: list):
             cmd = ["-P", "-m", "pytest", "-c", "backend/pytest.ini", *opts, *targets]
@@ -2042,12 +2242,25 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                          f"missing): backend tests that load cl100k_base fail offline in the sandbox; "
                          f"`F verify-prep {job_id} <round>` seeds it")
         got = go(tests)
+        if shell_ci and got[2] in (0, 5) and re.search(
+                r"^SKIPPED\s+\[\d+\].*\bRUN_CI_BASH\b", got[3], re.M):
+            # A passing static test or a green full suite cannot establish
+            # the skipped script behaviour. Don't launch unrelated tests.
+            notes.append(BASH_REQUIRED)
+            return got
         passed, line = pytest_passed(got[3]) if got[2] in (0, 5) else (None, "")
         if passed == 0 and tests != [TESTS_DIR]:
             # the mapped tests ran none in the unit lane (all deselected or
             # skipped): the unit lane decides, as when nothing maps
             notes.append(f"the mapped tests passed none ({line}): ran the unit lane ({TESTS_DIR})")
             got = go([TESTS_DIR])
+        elif staged and shell_ci and passed and not deleted:
+            try:
+                evidence = shell_replay(wt, base, changed, py, venv_reads, backend_env, deadline)
+            except OSError:
+                evidence = "Shell replay inconclusive (temporary fixture unavailable)"
+            if evidence:
+                notes.append(evidence)
         return got
 
     def run_scripts():
@@ -2193,7 +2406,10 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             # must show a passed test (exit 5, nothing collected or selected,
             # and an exit 0 with every test skipped are not GREEN)
             passed, line = pytest_passed(out)
-            if rc in (0, 5) and not passed:
+            if side == "backend" and BASH_REQUIRED in notes:
+                green, why = False, BASH_REQUIRED
+                failing.append(f"{side}: {why}")
+            elif rc in (0, 5) and not passed:
                 green, why = False, f"no test passed: {line or 'no pytest summary in the output'}"
                 failing.append(f"{side}: {why}")
         if rc == DOC_GONE:  # the check could not run, and the change is why (run_docs)
@@ -2210,7 +2426,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         body.append("")
         if not green:
             red.append(side)
-            if side not in ("scripts", DOC_SIDE) and lanes is None:  # no standalone form (run_scripts, run_docs; lanes)
+            if side not in ("scripts", "fixture", DOC_SIDE) and lanes is None:  # no standalone form
                 reruns.append(cmd_show)
             failing += failing_names(out)
             tails.append(f"--- {side} (exit {rc}), last {TAIL} lines ---\n{tail(out)}")

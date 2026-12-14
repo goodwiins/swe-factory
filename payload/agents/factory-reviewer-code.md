@@ -49,6 +49,13 @@ for the areas the branch touches. Lint only the changed files, and never use a
 mode that rewrites files, such as `--fix`. Leave the worktree exactly as you
 found it.
 
+For a shell-only fix, independently run the same regression against temporary
+copies of the base and head scripts using only harmless fakes. Record the
+assertion that fails on base, the head result, interpreter version and skips
+under Checks. Inspect the fake command resolution before running the test.
+Missing isolation, skipped behaviour or a missing reproduction is a finding.
+This evidence is separate from the restricted verifier and cannot waive it.
+
 ## What to look for
 
 - **Correctness**: it does what the spec's requirements say. Look for edge
@@ -73,7 +80,8 @@ found it.
 - **Verification plan**: write `VERIFY-PLAN: DISPUTED` when the spec says
   `Kind: none` but the diff changes what a user, an API client or a CLI
   user observes, or when it says `Reproducible: no` where a pytest,
-  vitest or Playwright proof with fixtures looks possible. This is a
+  vitest or Playwright proof with fixtures looks possible. A shell-only
+  pytest wrapper that needs subprocesses cannot run in the verifier. This is a
   header line, not a finding: the builder cannot change the spec. Never
   read `review-verify.md` or `shadow-verify.md` in this round's folder.
 
