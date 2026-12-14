@@ -1133,6 +1133,24 @@ def pytest_passed(out: str) -> tuple:
     return None, ""
 
 
+def skipped_shell_test(out: str) -> bool:
+    """Use pytest's verbose node IDs and short skip summary together.
+
+    A generic skip reason can still belong to a shell test. Conversely a
+    generic test name can require Bash through a fixture. Optional skips in
+    unrelated tests must not turn a passing run red.
+    """
+    for line in out.splitlines():
+        node = re.match(r"^(?:.*?/)?tests/unit/ci/[^:]+\.py::(.+?)\s+SKIPPED\b", line)
+        if node and re.search(r"(?:^|_)(?:shell|bash|run_ci)(?:_|$|\[)", node[1], re.I):
+            return True
+        reason = re.match(r"^SKIPPED\s+\[\d+\]\s+(.+)", line)
+        if reason and (re.search(r"\bRUN_CI_BASH\b", reason[1]) or (
+                "tests/unit/ci/" in reason[1] and re.search(r"\bbash\b", reason[1], re.I))):
+            return True
+    return False
+
+
 def fake_path_problem(wt: str, changed: list) -> str | None:
     """Catch inline fake-tool fixtures that explicitly append the host PATH.
 
@@ -1372,8 +1390,34 @@ def live_marker(lib, folder: str) -> dict | None:
     return rec
 
 
-def tree_fingerprint(wt: str, venv: str | None = None) -> str | None:
-    """`diff=<hash of HEAD, MERGE_HEAD, git diff --binary HEAD and job Bash>
+def validation_inputs(wt: str, folder: str, venv: str, job: dict) -> tuple | None:
+    """Snapshot the non-source inputs before launching a check. A handback
+    can be replaced while the tests run, before the report gets its mtime."""
+    import stat
+
+    base, _ = base_commit(wt, job)
+    if not base:
+        return None
+    parts = [base, job_base_ref(job), job_value(job, "round"), job.get("repo"), job.get("worktree")]
+    for path in (os.path.join(folder, "build.md"), os.path.join(venv, "bin", "python"),
+                 os.path.join(venv, "bin", "bash"), os.path.join(venv, "pyvenv.cfg")):
+        # Include both a job-local link and the runtime it currently points
+        # to. Only read metadata, never open the interpreter.
+        try:
+            for follow in (False, True):
+                st = os.stat(path, follow_symlinks=follow)
+                parts.append((st.st_dev, st.st_ino, st.st_mode, st.st_ctime_ns, st.st_size))
+                if not stat.S_ISLNK(st.st_mode):
+                    break
+        except FileNotFoundError:
+            parts.append(None)
+        except OSError:
+            return None
+    return tuple(parts)
+
+
+def tree_fingerprint(wt: str, inputs: tuple | None = ()) -> str | None:
+    """`diff=<hash of HEAD, MERGE_HEAD, git diff --binary HEAD and validation inputs>
     untracked=<hash of the untracked names and what each one is>`; None
     when git fails. Taken before the checks run, so a report names the tree
     it tested. Each untracked name is lstat'ed: a symlink adds its target
@@ -1383,24 +1427,16 @@ def tree_fingerprint(wt: str, venv: str | None = None) -> str | None:
     import hashlib
     import stat
 
+    if inputs is None:
+        return None
     head = git(wt, "rev-parse", "-q", "--verify", "HEAD^{commit}")
     diff = git(wt, "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD")
     untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z")
     if head is None or diff is None or untracked is None:
         return None
     mh = git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}") or ""
-    d = hashlib.sha256("\0".join(("sandbox-v2", head.strip(), mh.strip(), diff)).encode("utf-8", "replace"))
-    # Supplying or removing the job's interpreter changes the test environment
-    # without touching either the checkout or build.md. Never open it here.
-    if venv:
-        try:
-            st = os.lstat(os.path.join(venv, "bin", "bash"))
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return None
-        else:
-            d.update(f"\0bash:{st.st_dev}:{st.st_ino}:{st.st_mode}:{st.st_ctime_ns}:{st.st_size}".encode())
+    d = hashlib.sha256("\0".join(("sandbox-v3", head.strip(), mh.strip(), diff, repr(inputs)))
+                       .encode("utf-8", "replace"))
     u = hashlib.sha256()
     for name in sorted(n for n in untracked.split("\0") if n):
         u.update(name.encode("utf-8", "replace") + b"\0")
@@ -1617,7 +1653,10 @@ def exclusive_run(lib, folder, mode, rdir, run) -> int:
                         return deny_hook(mode, why + ". Wait for it before handing back.")
                     print(f"factory-related-tests --check: {why}", file=sys.stderr)
                     return 3
-                time.sleep(CHECK_POLL)
+                # Avoid a half-second convoy as each cached reader releases
+                # the lock. Back off during long-running tests.
+                delay = 0.05 if time.monotonic() - start < 5 else CHECK_POLL
+                time.sleep(min(delay, max(0, end - time.monotonic())))
             write_marker(folder, mode)
         except OSError as exc:
             why = (f"Host blocked the job marker ({exc.strerror or exc}). "
@@ -1679,27 +1718,31 @@ def main() -> int:
     if not os.path.isdir(folder):
         note(f"no job folder for {job_id}; nothing checked")
         return 0
-    job = {}
-    try:
-        with open(os.path.join(folder, "job.json")) as f:
-            job = json.load(f)
-    except (OSError, ValueError):
-        pass
-    if isinstance(job, dict) and job.get("worktree") and \
-            os.path.normpath(job["worktree"]) != os.path.normpath(wt):
-        note(f"job.json worktree differs from the prompt's ({job_id}); nothing checked")
-        return 0
-    job = job if isinstance(job, dict) else {}
     lib, why = load_lib()
     if lib is None:
         note(f"{why}; nothing checked, the {mode} is allowed")
         return 0
     rdir = setup_procs(lib, folder, "related-tests")
     PROCS.install_signal_handlers()
+
     def run_hook(waited):
+        job = read_hook_job(folder)
+        if job.get("worktree") and os.path.normpath(job["worktree"]) != os.path.normpath(wt):
+            note(f"job.json worktree differs from the prompt's ({job_id}); nothing checked")
+            return 0
         return checked(lib, payload, prompt, wt, job_id, folder, job, home, mode, waited=waited)
 
     return exclusive_run(lib, folder, mode, rdir, run_hook)
+
+
+def read_hook_job(folder: str) -> dict:
+    """Legacy hooks may have only the job details from the prompt."""
+    try:
+        with open(os.path.join(folder, "job.json")) as f:
+            job = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return job if isinstance(job, dict) else {}
 
 
 def resolve_job(home: str, job_id: str):
@@ -1840,7 +1883,7 @@ def check_main(job_id: str, *, staged: bool = False) -> int:
     if isinstance(got, str):
         print(f"factory-related-tests --check: {got}\n\n{USAGE}", file=sys.stderr, end="")
         return 2
-    wt, folder, job = got
+    wt, folder, _ = got
     if staged and os.path.realpath(wt) != os.path.realpath(os.getcwd()):
         print("factory-related-tests: commit worktree differs from job.json", file=sys.stderr)
         return 2
@@ -1853,7 +1896,14 @@ def check_main(job_id: str, *, staged: bool = False) -> int:
     PROCS.install_signal_handlers()
 
     def check(waited):
-        fp = tree_fingerprint(wt, os.path.join(home, "venvs", job_id))
+        current = resolve_job(home, job_id)
+        if isinstance(current, str) or current[:2] != (wt, folder):
+            why = current if isinstance(current, str) else "job worktree changed while waiting"
+            print(f"factory-related-tests --check: {why}", file=sys.stderr)
+            return 2
+        job = current[2]
+        inputs = validation_inputs(wt, folder, os.path.join(home, "venvs", job_id), job)
+        fp = tree_fingerprint(wt, inputs)
         fresh = None if staged else fresh_report(folder, fp, REUSABLE)
         rnd = job_value(job, "round")
         if fresh and rnd is not None and f"Round: {rnd}" not in fresh[3].splitlines():
@@ -1863,7 +1913,8 @@ def check_main(job_id: str, *, staged: bool = False) -> int:
             text = fresh[3]
         else:
             sink: list = []
-            checked(lib, {}, "", wt, job_id, folder, job, home, "check", fp=fp, sink=sink, staged=staged)
+            checked(lib, {}, "", wt, job_id, folder, job, home, "check", snapshot=(inputs, fp),
+                    sink=sink, staged=staged)
             how = "ran the checks"
             if not sink:
                 print(f"factory-related-tests --check {job_id}: no report written ({how})", file=sys.stderr)
@@ -1878,7 +1929,7 @@ def check_main(job_id: str, *, staged: bool = False) -> int:
 
 
 def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, job: dict,
-            home: str, mode: str = "stop", fp: str | None = None, sink: list | None = None,
+            home: str, mode: str = "stop", snapshot: tuple | None = None, sink: list | None = None,
             *, staged: bool = False, waited: float = 0.0) -> int:
     """One run. mode: "stop" (SubagentStop: block JSON), "handback"
     (PreToolUse on SubagentHandback: deny JSON) or "check" (the CLI: no
@@ -1893,8 +1944,11 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     venv = os.path.join(home, "venvs", job_id)
     hook = mode != "check"
     verb = "hand back" if mode == "handback" else "finish"
-    if fp is None:
-        fp = tree_fingerprint(wt, venv)
+    if snapshot is None:
+        inputs = validation_inputs(wt, folder, venv, job)
+        fp = tree_fingerprint(wt, inputs)
+    else:
+        inputs, fp = snapshot
 
     def report(first: str, lint: str, body: list) -> None:
         head = [first, lint, "", f"Tree: {fp or 'unknown'}", f"Mode: {mode}"]
@@ -2165,8 +2219,10 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     tiktoken = lib.tiktoken_cache() if prof is None else None
     backend_reads = (tiktoken,) if tiktoken else ()
     backend_env = {"TIKTOKEN_CACHE_DIR": tiktoken} if tiktoken else None
-    shell_ci = (prof is None and any(f.endswith((".sh", ".bash")) for f in changed + deleted)
-                and any(t.startswith("backend/tests/unit/ci/") for t in tests))
+    ci_tests = any(re.fullmatch(r"backend/tests/unit/ci/test_\w+\.py", f) for f in changed)
+    shell_edit = any(f.endswith((".sh", ".bash")) for f in changed + deleted)
+    shell_ci = prof is None and (ci_tests or (shell_edit and any(
+        t.startswith("backend/tests/unit/ci/") or t == TESTS_DIR for t in tests)))
     if shell_ci:
         # The builder and hook have separate environments. Use only the
         # job-local binary already inside the venv sandbox grant.
@@ -2221,7 +2277,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                 return ("fixture", "Check fake command isolation", 1, problem)
         opts = ["-m", PYTEST_MARK, "-q", "-x", "-p", "no:cacheprovider", "--color=no"]
         if shell_ci:
-            opts.append("-rs")
+            opts.extend(["-vv", "-rs"])
 
         def go(targets: list):
             cmd = ["-P", "-m", "pytest", "-c", "backend/pytest.ini", *opts, *targets]
@@ -2234,6 +2290,8 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                 return ("backend", cmd_show, "skipped", "no job venv")
             rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads + backend_reads,
                           env_extra=backend_env)
+            if shell_ci and rc in (0, 5) and skipped_shell_test(out):
+                notes.append(BASH_REQUIRED)
             return ("backend", cmd_show, rc, out)
 
         if prof is None and not (tiktoken and os.path.isfile(os.path.join(tiktoken, TIKTOKEN_CL100K))):
@@ -2242,11 +2300,9 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                          f"missing): backend tests that load cl100k_base fail offline in the sandbox; "
                          f"`F verify-prep {job_id} <round>` seeds it")
         got = go(tests)
-        if shell_ci and got[2] in (0, 5) and re.search(
-                r"^SKIPPED\s+\[\d+\].*\bRUN_CI_BASH\b", got[3], re.M):
+        if BASH_REQUIRED in notes:
             # A passing static test or a green full suite cannot establish
             # the skipped script behaviour. Don't launch unrelated tests.
-            notes.append(BASH_REQUIRED)
             return got
         passed, line = pytest_passed(got[3]) if got[2] in (0, 5) else (None, "")
         if passed == 0 and tests != [TESTS_DIR]:
@@ -2254,7 +2310,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             # skipped): the unit lane decides, as when nothing maps
             notes.append(f"the mapped tests passed none ({line}): ran the unit lane ({TESTS_DIR})")
             got = go([TESTS_DIR])
-        elif staged and shell_ci and passed and not deleted:
+        elif staged and shell_ci and shell_edit and passed and not deleted:
             try:
                 evidence = shell_replay(wt, base, changed, py, venv_reads, backend_env, deadline)
             except OSError:
@@ -2455,6 +2511,12 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                  "was allowed with "
                  + " and ".join(x for x in ("RED tests" if red else "", "lint findings" if findings else "") if x)
                  + "."]
+    if inputs is not None and inputs != validation_inputs(wt, folder, venv, read_hook_job(folder)):
+        # Superseded results cannot authorize a commit or be reused by a
+        # waiter. An ordinary check reports the skip to its original caller.
+        reason = "validation inputs changed during checks"
+        report("RELATED: SKIPPED " + reason, lint_line(findings, lnotes, len(lint_py), len(lint_fe)), header)
+        return deny_hook(mode, reason + ". Run the checks again.") if hook else 0
     report(first, lint_line(findings, lnotes, len(lint_py), len(lint_fe)), body)
     if not hook:
         return 1 if must_block else 0

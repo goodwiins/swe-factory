@@ -117,6 +117,8 @@ class World:
         raise AssertionError(f"unexpected call {argv}")
 
     def herdr(self, a):
+        if a[:2] == ["agent", "prompt"] and "agent prompt" in self.fail:
+            return self._ok({"error": "prompt refused"}, rc=1)
         if self.down or " ".join(a[:2]) in self.fail:
             return subprocess.CompletedProcess(a, 1, "", "failed")
         if a == ["workspace", "list"]:
@@ -596,7 +598,7 @@ def test_the_prompt_is_the_one_fixed_line(js):
     src = JS_PATH.read_text()
     code = re.sub(r'"""[\s\S]*?"""', "", src)
     sent = re.findall(r'herdr\("agent", "prompt", name, ([^)]*)\)', code)
-    assert sorted(sent) == ['"/exit"', "text", "text"]
+    assert sorted(sent) == ['"/exit"', "text"]  # both opens use dispatch()
 
 
 # ---------------------------------------------- one job at a time (mode off) --

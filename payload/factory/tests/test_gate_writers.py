@@ -635,7 +635,7 @@ def test_picker_separates_writer_handoff_from_taken_and_unchecked(jobs, monkeypa
     mode(jobs, "on 2020-01-01")
     monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
-    monkeypatch.setattr(F, "prs_naming", lambda i: {"GOO-4": [111], "GOO-5": None}.get(i, []))
+    monkeypatch.setattr(F, "prs_naming", lambda i, **kw: {"GOO-4": [111], "GOO-5": None}.get(i, []))
     capsys.readouterr()
 
     def pick(*ids):

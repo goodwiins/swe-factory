@@ -80,7 +80,10 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
       (`agent`, `action`, `why`):
       - exit 0 (`action` `started` or `prompted`): print `Factory
         dispatched: job <id> → agent <agent>`.
-      - exit 3 (nothing was sent, and this session keeps the lease): the
+      - exit 3 with `pending_until` means Herdr may have accepted the prompt.
+        Leave the handoff in place. Never reclaim or resend it. Print
+        `Factory waiting: <why>` and wake in 1800 seconds for `F active`.
+      - exit 3 without `pending_until` (nothing was sent): the
         job's agent is busy, this session does not hold the lease, or
         parallel mode is not `on` and another session drives another job
         (one job at a time). Print `Factory waiting: <why>` and wake in
@@ -209,7 +212,9 @@ A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    manual-only profile (its job's, or its Linear project's). `elsewhere`
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
-   If `unchecked` lists ids, GitHub did not confirm their PRs. Keep those
+   If `unchecked` lists ids, GitHub did not confirm their PRs. This includes
+   incomplete rows, searches at the 200-result cap and the 60-second
+   shared PR search deadline for a window. Keep those
    ids out of dispatch. Continue with confirmed candidates. If all windows
    are exhausted, report the incomplete check and retry next tick. Never
    call the backlog empty on a failed read. On lock denial (exit 5), stop

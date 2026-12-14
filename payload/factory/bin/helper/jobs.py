@@ -1898,6 +1898,9 @@ def cmd_claimable(issues: list[str]) -> None:
                          .splitlines() if not orphan(b, r"^(?:remotes/)?(?:origin/)?factory/(.+)$"))
     worktrees = "\n".join(w for w in git("worktree", "list").lower().splitlines()
                           if not orphan(w, r"\[factory/([^\]]+)\]$"))
+    # Share a deadline across the batch. Local decisions and verified hits
+    # still count when a GitHub outage consumes the remaining search budget.
+    search_deadline = time.monotonic() + 60
     for iss in issues:
         key = iss.lower()
         why = None
@@ -1946,7 +1949,8 @@ def cmd_claimable(issues: list[str]) -> None:
         elif re.search(rf"\b{re.escape(key)}\b", worktrees):
             why = "worktree exists"
         else:
-            prs = prs_naming(iss)
+            remaining = search_deadline - time.monotonic()
+            prs = prs_naming(iss, timeout=min(30, remaining)) if remaining > 0 else None
             if prs is None:
                 why = "gh failed; treat as taken"
                 res.setdefault("unchecked", []).append(iss)
@@ -2008,29 +2012,36 @@ def body_closes_issue(body: str, issue: str) -> bool:
     return False
 
 
-def prs_naming(iss: str) -> list[int] | None:
+def prs_naming(iss: str, *, timeout: float = 30) -> list[int] | None:
     """PRs that claim the issue: their branch or title names it, or their body
     links it with a closing word ("Fixes GOO-452", "Closes: GOO-1, GOO-452"),
     as Linear links them. A bare mention in a body (a follow-up list, a "see
     also") claims nothing: it once hid three follow-up issues from the loop.
     GitHub splits a bare GOO-452 into GOO and 452, so search the quoted phrase
-    and check each hit. None when gh fails."""
+    and check each hit. None on failure or an incomplete search."""
+    # gh paginates up to --limit. At the cap it cannot tell us whether
+    # another claim exists, including after a rebuilt job's own PR.
+    limit = 200
     try:
         res = gh("pr", "list", "--repo", CTX.GH_REPO, "--state", "all", "--search", f'"{iss}"',
-                 "--json", "number,title,body,headRefName", "--limit", "50", timeout=30)
+                 "--json", "number,title,body,headRefName", "--limit", str(limit), timeout=timeout)
         if res.returncode != 0:
             return None
         hits = json.loads(res.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
-    if not isinstance(hits, list) or any(
-            not isinstance(p, dict) or type(p.get("number")) is not int for p in hits):
+    if not isinstance(hits, list) or len(hits) >= limit:
+        return None
+    if any(not isinstance(p, dict) or type(p.get("number")) is not int or p["number"] <= 0
+           or not isinstance(p.get("body"), str)
+           or any(not isinstance(p.get(k), str) or not p[k].strip() for k in ("title", "headRefName"))
+           for p in hits):
         return None
     one = rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])"
     word = re.compile(one, re.I)
     return [p["number"] for p in hits
-            if word.search(" ".join(str(p.get(k) or "") for k in ("title", "headRefName")))
-            or body_closes_issue(str(p.get("body") or ""), iss)]
+            if word.search(p["title"] + " " + p["headRefName"])
+            or body_closes_issue(p["body"], iss)]
 
 
 # statusline-tap writes usage/<session_id>.json per session (and usage.json,
