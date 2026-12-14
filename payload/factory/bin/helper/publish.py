@@ -518,7 +518,7 @@ def refuse(label: str, bad: list[str]) -> None:
 
 
 def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | None = None,
-                  expected_remote: str | None = None) -> None:
+                  expected_remote: str | None = None, approved_rev: int | None = None) -> None:
     """content_only: only what GitHub shows (commits, messages, diff,
     secrets, pr-body.md). `push` uses it to record a push that landed: the
     worktree's state and develop's moves since cannot undo that push."""
@@ -597,6 +597,15 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
     fails += body
 
     if fails:
+        # Only push passes approved_head, after checking all review gates.
+        # A dirty checkout alone can be retried on this exact revision once
+        # the owner has settled it. Never clean or exempt any path here.
+        if (approved_head and approved_rev is not None and d.get("rev") == approved_rev
+                and d.get("phase") == "approve"
+                and fails == ["worktree has uncommitted changes"]
+                and not d.get("waived") and not d.get("review_rework")):
+            d["retry_push"] = {"head": approved_head, "round": d["round"]}
+            save(d)
         next_is("fix_input" if set(fails) <= set(body) else "escalate")
         print("PREFLIGHT: FAIL")
         for f in dict.fromkeys(fails):
@@ -1227,6 +1236,7 @@ def cmd_push(job: str) -> None:
         next_is("escalate")
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
     take_lease(d)
+    d.pop("retry_push", None)
     branch = d["branch"]
     if not branch.startswith("factory/"):
         die("refusing to push a non-factory branch")
@@ -1257,7 +1267,7 @@ def cmd_push(job: str) -> None:
     # secret and PR-body gates); the conflict and clean-tree checks do not,
     # so a push that landed can always be recorded.
     cmd_preflight(job, content_only=remote == current, approved_head=current,
-                  expected_remote=remote)
+                  expected_remote=remote, approved_rev=d.get("rev") if verdict.startswith("APPROVE\n") else None)
     refreshed = load(job)
     if refreshed["branch"] != branch or refreshed.get("rev") != d.get("rev"):
         die("job changed during preflight; run the command again", 5)

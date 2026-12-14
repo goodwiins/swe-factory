@@ -1633,11 +1633,26 @@ def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = Fa
     out = JOBS / job / "answers.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(parts).rstrip() + "\n")
-    record_answered(job, found[-1]["t"], len(answers), file_sha(out))
+    record_answered(job, found[-1]["t"], len(answers), file_sha(out),
+                    retry_push=bool(d.get("retry_push")) and plain_push_retry(answers))
     print(json.dumps({"answers": answers, "file": str(out), **extra}))
 
 
-def record_answered(job: str, t: float, count: int, sha: str | None) -> None:
+def plain_push_retry(answers: list[dict]) -> bool:
+    """Only one unqualified owner retry. Never infer intent from the question."""
+    if len(answers) != 1:
+        return False
+    body = answers[0]["body"].strip()
+    if chat_tier(body):
+        choice, _, context = body.partition("\n\nQuestion: ")
+        question, _, trailer = context.partition("\n\n")
+        if not question or "\n" in question or not CHAT_TRAILER.fullmatch(trailer):
+            return False
+        body = choice
+    return bool(re.fullmatch(r"Owner: (?:I'll restore them; )?retry(?: \(Recommended\))?", body, re.I))
+
+
+def record_answered(job: str, t: float, count: int, sha: str | None, *, retry_push: bool = False) -> None:
     """Keep `answered` (helper-kept): the time of the latest owner answer
     `F answers` found. The rules the owner delegated read it (provisional
     decisions, dissent at the cap). Written for a parked job only: an active
@@ -1654,12 +1669,14 @@ def record_answered(job: str, t: float, count: int, sha: str | None) -> None:
         if (epoch(old.get("at")) or 0) >= epoch(at) and old.get("sha") == sha:
             return
         d["answered"] = {"at": at, "count": count, "sha": sha}
+        if retry_push and d.get("retry_push"):
+            d["answered"]["retry_push"] = True
         save(d)
     except SystemExit:
         # Linear refused or a concurrent write won. A job built on a rule the
         # owner delegated needs the record before it is reopened: exit as the
         # save did (4 or 5: run F answers again). Any other job goes on.
-        if d.get("provisional") or d.get("xmodel_dissent"):
+        if d.get("provisional") or d.get("xmodel_dissent") or d.get("retry_push"):
             raise
         print("factory: the answer time was not recorded (no delegated rule needs it)",
               file=sys.stderr)

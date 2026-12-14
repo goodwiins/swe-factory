@@ -847,11 +847,12 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     a fresh review of commits pushed to its PR outside the factory (--to
     review), an owner's answer to a [needs decision] PR (--to approve), or an
     owner's answer to an escalation. For an escalated job --to may be left
-    out: the job goes back to the spec when it stopped there, else to build
-    with the answer as the rework."""
+    out: return to spec when it stopped there, to the approver on a
+    confirmed clean push retry, otherwise to build with the answer."""
     to, note = flag(argv, "--to"), flag(argv, "--note")
     d = load(job)
     ph = d.get("phase")
+    default_target = to is None
     if to is None and ph == "escalated":
         stage = d.get("escalated_stage")
         to = "spec" if stage == "spec" or (stage is None and not d.get("round")) else "build"
@@ -921,7 +922,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         die(f"reopen --to {to} needs --note with the reason", 1)
     if note and note_raw is None:
         die(f"note file {note} not found")
-    answered = False
+    answered = retry_approval = False
     if ph == "escalated":
         # GOO-869 (P0): an escalation goes back on the owner's answer, the
         # answers.md that F answers recorded (`answered`, after the ask). A
@@ -931,6 +932,14 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         rec = d.get("answered") or {}
         answered = (note_sha is not None and note_sha == rec.get("sha")
                     and (epoch(rec.get("at")) or 0) > (epoch(d.get("escalated_at")) or 0))
+        retry = d.get("retry_push")
+        retry_approval = (default_target and answered and rec.get("retry_push") is True
+                          and kind == "DEFECT" and d.get("escalated_stage") == "approve"
+                          and not d.get("waived") and not d.get("review_rework")
+                          and isinstance(retry, dict) and retry.get("round") == d.get("round")
+                          and retry.get("head") == head(d))
+        if retry_approval:
+            to = "approve"
         bare = sum(1 for r in d.get("reopens") or []
                    if r.get("from") == "escalated" and r.get("answered") is False)
         if not answered and bare >= ESCALATED_RESUMES:
@@ -970,6 +979,12 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     d["home"] = host()
     ensure_worktree(d)
     synced = sync_worktree(d)
+    if retry_approval:
+        if head(d) != retry["head"]:
+            die("the reviewed head moved during reopen; check the branch before retrying", 1)
+        if git("status", "--porcelain", cwd=job_worktree(d)):
+            die("the reviewed worktree still has uncommitted changes; leave them for the owner", 1)
+    d.pop("retry_push", None)
     # Fix round m56 (Step 6 review 1, minor 6; spec 5.4): in mode on the
     # port repair and the save run inside parallel.lock, as F init and
     # F wake pick, and a busy lock exits 5 before anything is written.
