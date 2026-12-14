@@ -1,5 +1,5 @@
 {
-  "version": "0.2.109",
+  "version": "0.2.110",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1300,7 +1300,7 @@
     {
       "src": "ui/README.md",
       "dst": ".claude/factory/ui/README.md",
-      "sha256": "6a7ae855e85157dacadc115c4df4a33cec72ca9416bf0ce490617e42ca79200e",
+      "sha256": "a21b970e50dd2ea727525ec481c6cbfa10bf147d8311dbd0921a75360f417e86",
       "mode": 420
     },
     {
@@ -1336,7 +1336,7 @@
     {
       "src": "ui/factory_ui/paths.py",
       "dst": ".claude/factory/ui/factory_ui/paths.py",
-      "sha256": "99a38d3066c7f9f3d6a32a16071efa47348441ec265c6ae3870e88b846bf939d",
+      "sha256": "0418543d84269c33a9698e687d4b5ba902d142a5eb6b037bd99b636e19a94449",
       "mode": 420
     },
     {
@@ -1450,7 +1450,7 @@
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "d638b44523bef97e49da956131f8cd56a7b186be3a5b9870212a594082e8bc95",
+      "sha256": "4ed4979c1567d68ee4e0f2b0223921e2406e98796b22e41c2855ca4dba7208aa",
       "mode": 420
     },
     {
@@ -3076,6 +3076,7 @@
       "444fd376b47bfb65ae188a1c112db2773eca199eaf2f599e460266bfaaba3922",
       "6a7ae855e85157dacadc115c4df4a33cec72ca9416bf0ce490617e42ca79200e",
       "941939670bee3596bd3e2a1455466ae16b7dee1cd80a7abccd45c7ce9841c83d",
+      "a21b970e50dd2ea727525ec481c6cbfa10bf147d8311dbd0921a75360f417e86",
       "a3ce273b07fcbf116d2d00854172c98ef2212e7ae5aadffeafb8cd9ce91027d1",
       "a56e0acf2b55ae5727fe4268199783bd795fb275bf5bff1a695c38a065457e21",
       "b7a09d8c826f22b2da40443f49d5b7f7d445f0a058ce87141b449e3fddc296d6",
@@ -3112,6 +3113,7 @@
       "f6b19425a7831719011ad1fa85e9532bd5088c6755a4352a76d83e5c8f7aec69"
     ],
     ".claude/factory/ui/factory_ui/paths.py": [
+      "0418543d84269c33a9698e687d4b5ba902d142a5eb6b037bd99b636e19a94449",
       "99a38d3066c7f9f3d6a32a16071efa47348441ec265c6ae3870e88b846bf939d"
     ],
     ".claude/factory/ui/factory_ui/readers/__init__.py": [
@@ -3226,6 +3228,7 @@
       "26ec70dd7f4e3c5fa3cd75bc82561366499b4645fabfec0e562c566484a75fb9",
       "44a55bd7faa8d75745481e055faa60b6eca2088cc3aa3b071bdc10c15e98feec",
       "4727075c15f7ed2a80cc3a3728cddbbc4beb61f986bf314531211cf452493f96",
+      "4ed4979c1567d68ee4e0f2b0223921e2406e98796b22e41c2855ca4dba7208aa",
       "4efd20eb19468858664902875171f8353db655dde967fa8e0fc2509baff7d821",
       "66947f59d4e2d9d611bc599d45fdfbf1d67a8d168f9cb9b99f3cdc6c1abcb462",
       "6ecda8161612850cc6878b09ea84e4ef9754d3ee17561fc2a166ab5b8e9e891e",

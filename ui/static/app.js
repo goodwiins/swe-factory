@@ -49,7 +49,7 @@
     return left > 0 ? "in " + fmtAge(left) : "passed";
   }
 
-  const JOB_ID = /^[0-9a-z-]+$/;
+  const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 
   function compact(v) {
     if (v === null || v === undefined) return "-";
@@ -794,7 +794,7 @@
     const phase = Object.hasOwn(phaseCounts, ui.phase) ? ui.phase : "all";
     const sort = JOB_COLUMNS.some(([, k]) => k === (ui.sort || {}).key) ? ui.sort : DEFAULT_SORT;
 
-    // Newest first by default: a job id starts with its date.
+    // Descending IDs put date-prefixed jobs in reverse date order.
     const found = sortRows(
       all.filter((r) => inRepo(r) && (phase === "all" || r.phase === phase) && matches(r, ui.query)),
       sort,
@@ -1382,9 +1382,9 @@
 
   function parseRoute(hash) {
     if (hash === "#/jobs?layout=board") return { view: "jobs", layout: "board" };
-    const m = /^#\/(jobs|verifier|budget|health|parallel)(?:\/([0-9a-z-]+))?$/.exec(hash || "");
+    const m = /^#\/(jobs|verifier|budget|health|parallel)(?:\/([^/]+))?$/.exec(hash || "");
     if (!m) return null;
-    if (m[2] && m[1] !== "jobs") return null;
+    if (m[2] && (m[1] !== "jobs" || !JOB_ID.test(m[2]))) return null;
     return m[2] ? { view: "job", id: m[2] } : { view: m[1] };
   }
 

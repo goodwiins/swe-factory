@@ -109,6 +109,10 @@ function walk(node, tags, hrefs) {
 
 const [view, file] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(file, "utf8"));
+if (view === "routes") {
+  process.stdout.write(JSON.stringify({ routes: data.map(globalThis.FactoryUI.parseRoute) }));
+  return;
+}
 if (view === "stale-draw") {
   // A job response that lands after the user moved to another view.
   const ui = globalThis.FactoryUI;

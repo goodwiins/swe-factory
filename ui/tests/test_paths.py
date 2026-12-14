@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from pathlib import Path
 
 import pytest
-from conftest import ACTIVE, LINKED, MERGED, OUTSIDE_BYTES, Running
+from conftest import ACTIVE, LINKED, MERGED, OUTSIDE_BYTES, Running, list_job, list_out
+from dom import render
 from factory_ui import paths
+from factory_ui.readers import live
 
 BAD = [
     f"/api/jobs/{ACTIVE}/artifact/../job",
@@ -88,10 +91,33 @@ def test_key_mapping(key: str, expected: tuple[str, ...] | None) -> None:
     assert paths.key_parts(key) == expected
 
 
-def test_job_pattern() -> None:
-    assert paths.JOB_RE.fullmatch("2026-01-01-example-job")
-    for bad in ("2026-01-01-", "2026-01-01-Example", "../2026-01-01-x", "x"):
+JOB_IDS = ("A", "GOO-1234", "Example.2", "2026-12-14-sample_demo", "2026-01-01-example-job", "x" * 121)
+INVALID_IDS = ("", "x" * 122, "-leading", ".hidden", "../escape", "a b", "a/b", "name?query", "é")
+
+
+def test_job_ids_in_list_history_and_decision(running: Running) -> None:
+    for job in JOB_IDS:
+        folder = running.factory.root / "jobs" / job
+        folder.mkdir()
+        cache = {"phase": "review", "verdicts": {"1": {"code": {"verdict": "PASS"}}}}
+        (folder / "job.json").write_text(json.dumps({"id": job, "cache": cache}))
+        (folder / "decision.md").write_text("ESCALATE\nKIND: POLICY\n## For the human\nSample\n")
+        path = "/api/jobs/" + job
+        detail = running.get(path).json()
+        assert detail["id"] == job
+        assert detail["rounds"][0]["reviews"][0]["state"] == "PASS"
+        assert "Sample" in running.get(path + "/artifact/decision").json()["text"]
+    assert set(JOB_IDS) <= {row["id"] for row in running.get("/api/jobs").json()["rows"]}
+    items = [list_job(job, "review", 1, None, None, None) for job in JOB_IDS + INVALID_IDS]
+    assert [r["id"] for r in live.parse_list(list_out(*items))["rows"]] == list(JOB_IDS)
+    for bad in INVALID_IDS:
         assert not paths.JOB_RE.fullmatch(bad)
+
+
+def test_job_routes(tmp_path: Path) -> None:
+    hashes = ["#/jobs/" + job for job in JOB_IDS + INVALID_IDS]
+    routes = render("routes", hashes, tmp_path)["routes"]
+    assert routes == [{"view": "job", "id": job} for job in JOB_IDS] + [None] * len(INVALID_IDS)
 
 
 def test_symlinked_directory_below_root_is_never_followed(tmp_path: Path) -> None:
