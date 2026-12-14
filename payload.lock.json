@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "d337d606e761362ce81dd8fb4a126ddfd2e9a491fb87a249f2cc33a8b57dcd64",
+      "sha256": "d78de016b614e4c8447c56b688b370c755bcca4ea8b67b55b07be30ee1739557",
       "mode": 420
     },
     {
@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "fe996d5ca4cd9493c860b36550c52523f0b22f552ef987d4046fe000efb6d125",
+      "sha256": "8b6ff1fbf9bed73924dd2ea824b9cf922968f74c18e23bdf727723bc5a2d91c3",
       "mode": 420
     },
     {
@@ -1378,7 +1378,7 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "2e7f6d358e22df05b17d452e8ec26790bc77d17e6dc0d592a9af1a68887bd031",
+      "sha256": "5133e57206294c9e7a2897bb4a9d93ea09db4353bc0b4e3476363fcdc6c4afcc",
       "mode": 420
     },
     {

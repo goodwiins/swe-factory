@@ -933,10 +933,11 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         answered = (note_sha is not None and note_sha == rec.get("sha")
                     and (epoch(rec.get("at")) or 0) > (epoch(d.get("escalated_at")) or 0))
         retry = d.get("retry_push")
-        retry_approval = (default_target and answered and rec.get("retry_push") is True
+        retry_approval = (default_target and answered
                           and kind == "DEFECT" and d.get("escalated_stage") == "approve"
                           and not d.get("waived") and not d.get("review_rework")
-                          and isinstance(retry, dict) and retry.get("round") == d.get("round")
+                          and isinstance(retry, dict) and retry.get("answer_sha") == note_sha
+                          and retry.get("round") == d.get("round")
                           and retry.get("head") == head(d))
         if retry_approval:
             to = "approve"

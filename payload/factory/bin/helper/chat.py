@@ -1669,8 +1669,11 @@ def record_answered(job: str, t: float, count: int, sha: str | None, *, retry_pu
         if (epoch(old.get("at")) or 0) >= epoch(at) and old.get("sha") == sha:
             return
         d["answered"] = {"at": at, "count": count, "sha": sha}
-        if retry_push and d.get("retry_push"):
-            d["answered"]["retry_push"] = True
+        if d.get("retry_push"):
+            if retry_push:
+                d["retry_push"]["answer_sha"] = sha
+            else:
+                d["retry_push"].pop("answer_sha", None)
         save(d)
     except SystemExit:
         # Linear refused or a concurrent write won. A job built on a rule the
