@@ -466,8 +466,11 @@ points the helper at the real `~/.claude/factory`.
 4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
    in the copy.
 
-Nothing under your real home is read or written, except the uv cache. You need
+The runner uses the uv cache and installed Python runtimes. You need
 `uv` on `PATH` (or at `~/.local/bin/uv`) and a Python 3.11 that uv can find.
+For live tests on macOS it copies an installed uv-managed Python 3.11 into
+the temporary home so the verifier can start pytest with its usual sandbox.
+The runner removes the copy when the tests end.
 
 Live tests (real sandbox, worktrees, processes) are skipped unless
 `FACTORY_LIVE=1`. With `FACTORY_LIVE=1`, also set `FACTORY_LIVE_TMP` and
