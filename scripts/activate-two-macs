@@ -67,7 +67,7 @@ def inspect(host):
 
 def idle_jobs(host):
     data = factory(host, "--read-only", "list", "--json")
-    check(not data["offline"] and data["jobs"], host + " cannot verify live jobs")
+    check(data["offline"] is None and isinstance(data["jobs"], list), host + " cannot verify live jobs")
     # lease_state reports "remote" only after excluding live holders.
     check(all(j["lease"] in (None, "free", "stale", "remote") for j in data["jobs"]),
           host + " sees a held job. Let it finish and retry.")
