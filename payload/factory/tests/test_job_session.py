@@ -266,6 +266,20 @@ def test_open_starts_a_new_agent_in_its_own_workspace(js, monkeypatch, capsys):
     assert [w0["label"] for w0 in w.workspaces] == [name]
 
 
+def test_issue_first_name_reuses_old_workspace_after_upgrade(js, monkeypatch, capsys):
+    job = "2026-12-13-frontend-15-tsconfig-exclusions-hide-27"
+    old = js.base_name(job)
+    folder = js.HOME / ".claude/factory/jobs" / job
+    folder.mkdir(parents=True)
+    (folder / "job.json").write_text(json.dumps({"id": job, "cache": {"linear": "GOO-606"}}))
+    new = js.pick_name(job, {}, [], [])
+    assert new.startswith("fjob-goo-606-tsconfig-") and len(new) <= 26
+    assert new[-4:] == old[-4:]
+    assert js.pick_name(job, {}, [], [{"label": old}]) == old
+    (folder / "job.json").write_text("{")
+    assert js.pick_name(job, {}, [], []) == old
+
+
 def test_the_name_is_short_valid_and_derived_from_the_job_id(js):
     name = js.base_name(JOB)
     assert name.startswith("fjob-fix-login-redire") and re.fullmatch(r"fjob-[a-z0-9-]+-[0-9a-f]{4}", name)

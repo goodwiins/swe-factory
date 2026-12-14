@@ -1390,6 +1390,21 @@ def live_marker(lib, folder: str) -> dict | None:
     return rec
 
 
+BREW_PREFIXES = ("/opt/homebrew", "/usr/local")
+
+
+def brew_bash() -> str | None:
+    """An installed Bash 5 in the sandbox's existing Homebrew read roots.
+    Do not execute a probe or consult the caller's PATH or RUN_CI_BASH."""
+    for prefix in BREW_PREFIXES:
+        path = os.path.realpath(os.path.join(prefix, "opt/bash/bin/bash"))
+        cellar = os.path.join(prefix, "Cellar/bash")
+        if (re.fullmatch(re.escape(cellar) + r"/5\.\d+(?:\.\d+)*(?:_\d+)?/bin/bash", path)
+                and os.path.isfile(path) and os.access(path, os.X_OK)):
+            return path
+    return None
+
+
 def validation_inputs(wt: str, folder: str, venv: str, job: dict) -> tuple | None:
     """Snapshot the non-source inputs before launching a check. A handback
     can be replaced while the tests run, before the report gets its mtime."""
@@ -1399,8 +1414,15 @@ def validation_inputs(wt: str, folder: str, venv: str, job: dict) -> tuple | Non
     if not base:
         return None
     parts = [base, job_base_ref(job), job_value(job, "round"), job.get("repo"), job.get("worktree")]
-    for path in (os.path.join(folder, "build.md"), os.path.join(venv, "bin", "python"),
-                 os.path.join(venv, "bin", "bash"), os.path.join(venv, "pyvenv.cfg")):
+    local_bash = os.path.join(venv, "bin", "bash")
+    paths = [os.path.join(folder, "build.md"), os.path.join(venv, "bin", "python"),
+             local_bash, os.path.join(venv, "pyvenv.cfg")]
+    if (job_value(job, "repo") or "nous") == "nous" and not os.path.lexists(local_bash):
+        fallback = brew_bash()
+        if fallback:
+            parts.append(fallback)
+            paths.append(fallback)
+    for path in paths:
         # Include both a job-local link and the runtime it currently points
         # to. Only read metadata, never open the interpreter.
         try:
@@ -2223,14 +2245,16 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     shell_edit = any(f.endswith((".sh", ".bash")) for f in changed + deleted)
     shell_ci = prof is None and (ci_tests or (shell_edit and any(
         t.startswith("backend/tests/unit/ci/") or t == TESTS_DIR for t in tests)))
-    if shell_ci:
-        # The builder and hook have separate environments. Use only the
-        # job-local binary already inside the venv sandbox grant.
+    if shell_ci and venv_reads:
+        # A job-supplied interpreter takes precedence. Never silently replace
+        # a broken or linked job entry with a different interpreter.
         bash = os.path.join(venv_path, "bin", "bash")
-        if (venv_reads and os.path.realpath(bash) == bash and os.path.isfile(bash)
-                and os.access(bash, os.X_OK)):
+        if os.path.realpath(bash) == bash and os.path.isfile(bash) and os.access(bash, os.X_OK):
             backend_env = dict(backend_env or {}, RUN_CI_BASH=bash)
             notes.append("Shell regression uses RUN_CI_BASH from the job venv.")
+        elif not os.path.lexists(bash) and (fallback := brew_bash()):
+            backend_env = dict(backend_env or {}, RUN_CI_BASH=fallback)
+            notes.append("Shell regression uses RUN_CI_BASH from Homebrew Bash 5.")
     front_dir = os.path.join(wt, "frontend")
 
     def shown(argv: list) -> str:

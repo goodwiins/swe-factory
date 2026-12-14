@@ -97,13 +97,61 @@ def chat_only(text: str) -> bool:
     return bool(heads) and all("(from chat)" in h for h in heads)
 
 
-def cmd_ask_marker(job: str) -> None:
+def cmd_ask_marker(job: str, *, question: bool = False) -> None:
     """The marker for an AskUserQuestion about the job's current question."""
     d = load(job)
-    h = chat_qhash(chat_question(d))
+    text = chat_question(d)
+    h = chat_qhash(text)
     if not h:
         die(f"job {job} has no `## For the human` question in decision.md on this Mac")
-    print(f"[owner-answer {job} q={h}]")
+    ident = job
+    if question:
+        if escalation_kind(d) == "SENSITIVE":
+            die("A SENSITIVE decision needs the owner's terminal. Do not ask in chat.")
+        if not waits_on_owner(d):
+            die("This job is no longer waiting for an owner answer. Skip it.")
+        # The collector accepts a Linear id only when it names a single job.
+        # Keep the full id if that cannot be established.
+        issue = d.get("linear")
+        if isinstance(issue, str) and re.fullmatch(r"GOO-\d{1,7}", issue):
+            try:
+                if [s["id"] for s in STORE.list() if s.get("linear") == issue] == [job]:
+                    if [s["id"] for s in cached_jobs() if s.get("linear") == issue] == [job]:
+                        ident = issue
+            except StoreError:
+                pass
+        print(text)
+    print(f"[owner-answer {ident} q={h}]")
+
+
+def chat_dialog_problem(asked: str) -> str | None:
+    """Check the question before display. Local reads only. The collector
+    independently verifies the answer, transcript and current decision."""
+    markers = list(CHAT_MARKER.finditer(asked))
+    if not markers:
+        return None
+    if len(markers) != 1 or not markers[0].group(2):
+        return "Use one current marker with its question hash."
+    marker = markers[0]
+    job = chat_id(marker.group(1))
+    if job.startswith("GOO-"):
+        matches = [d["id"] for d in cached_jobs() if d.get("linear") == job]
+        if len(matches) != 1:
+            return "This issue does not identify one local job. Use the full job marker."
+        job = matches[0]
+    if not re.fullmatch(CHAT_ID, job) or job.startswith("GOO-"):
+        return "Cannot identify the local decision."
+    cached = read_local(job).get("cache") or {}
+    if cached.get("kind") == "SENSITIVE" or escalation_kind({"id": job}) == "SENSITIVE":
+        return "SENSITIVE decision. Omit this question and use the owner's terminal."
+    if cached.get("phase") and not waits_on_owner({**cached, "id": job}):
+        return "This job is no longer waiting for an answer. Omit it."
+    question = chat_question({"id": job})
+    if not question or marker.group(2).lower() != chat_qhash(question):
+        return "This decision is missing or its question has changed."
+    if chat_ask_text_problem(asked, question):
+        return "Start with the decision's exact words. Put the issue number in the header."
+    return None
 
 
 def chat_id(text: str) -> str:

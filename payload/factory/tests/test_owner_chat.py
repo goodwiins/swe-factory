@@ -327,12 +327,13 @@ VSCODE_CHAIN = [_p("/bin/sh"), _p("claude", True), _p(VSC_HELPER), _p(F.CHAT_VSC
     (0, [], "could not verify"),
     (None, None, "could not verify"),
 ])
-def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys, tmp_path,
+def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys, tmp_path, chat,
                                                             count, chain, reason):
     monkeypatch.setattr(H, "CHAT_DIR", tmp_path / "owner-chat")
     monkeypatch.setattr(H, "process_chain", lambda: (count, chain))
+    monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
     data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
-            "tool_input": {"questions": QUESTIONS}}
+            "tool_input": {"questions": QUESTIONS[:2]}}
     monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
 
     assert H.main() == 0
@@ -1996,6 +1997,54 @@ def _ask(chat, monkeypatch, capsys, q, answer="No", options_in_transcript=None):
 def test_ask_marker_prints_the_current_questions_marker(chat, capsys):
     assert call(F.cmd_ask_marker, JOB) == 0
     assert capsys.readouterr().out.strip() == f"[owner-answer {JOB} q={QH}]"
+
+
+def test_owner_question_copy_and_issue_disambiguation(chat, monkeypatch, capsys):
+    monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
+    monkeypatch.setattr(H, "process_chain", lambda: (1, TERM_CHAIN))
+    F.cmd_ask_marker(JOB, question=True)
+    short = capsys.readouterr().out.strip()
+    assert short == f"May CI skip e2e on docs PRs?\n[owner-answer GOO-1 q={QH}]"
+    batch = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": short}]}}
+    H.preflight_owner_question(batch)
+    assert capsys.readouterr().out == ""
+    code, out = _ask(chat, monkeypatch, capsys, dict(QUESTIONS[0], question=short))
+    assert code == 0 and out["chat"]["new"] == 1
+    assert answers(capsys)[1]["chat"]["new"] == 0 and len(chat["store"].posted) == 1
+    make_job(chat["jobs"], "2026-11-21-other-job", linear="GOO-1")
+    F.cmd_ask_marker(JOB, question=True)
+    assert capsys.readouterr().out.strip().endswith(f"[owner-answer {JOB} q={QH}]")
+
+
+def test_preflight_never_routes_a_sensitive_decision_to_chat(chat):
+    dec = chat["jobs"] / JOB / "decision.md"
+    dec.write_text(dec.read_text().replace("KIND: POLICY", "KIND: SENSITIVE"))
+    assert "SENSITIVE" in F.chat_dialog_problem(Q1)
+
+
+def test_preflight_omits_already_resumed_jobs_and_duplicate_prompts(chat, monkeypatch, capsys):
+    monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
+    monkeypatch.setattr(H, "process_chain", lambda: (1, TERM_CHAIN))
+    H.preflight_owner_question({"tool_name": "AskUserQuestion",
+                                "tool_input": {"questions": [QUESTIONS[0]] * 2}})
+    assert "Duplicate decision" in capsys.readouterr().out
+    chat["store"].docs[JOB]["phase"] = "build"
+    F.load(JOB)
+    assert "no longer waiting" in F.chat_dialog_problem(Q1)
+
+
+@pytest.mark.parametrize("bad", ["GOO-1 (#123): " + Q1, Q1.replace(QH, "a"*12),
+                                  Q1 + " [owner-answer GOO-1]", Q1.replace(" q=" + QH, "")])
+def test_preflight_catches_bad_last_question_before_owner_sees_batch(chat, monkeypatch, capsys, bad):
+    monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
+    monkeypatch.setattr(H, "process_chain", lambda: (1, TERM_CHAIN))
+    batch = {"tool_name": "AskUserQuestion",
+             "tool_input": {"questions": [QUESTIONS[0], QUESTIONS[1], {"question": bad}]}}
+    H.preflight_owner_question(batch)
+    out = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny" and "question 3" in out["permissionDecisionReason"]
+    assert "ask-marker" in out["permissionDecisionReason"] and "May CI" not in str(out)
+    assert not H.CHAT_DIR.exists()
 
 
 def test_answers_rejects_an_ask_answer_to_an_older_question(chat, monkeypatch, capsys):
