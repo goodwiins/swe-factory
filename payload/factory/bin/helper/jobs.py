@@ -1941,7 +1941,28 @@ def cmd_claimable(issues: list[str]) -> None:
 
 
 # Linear's closing words: a PR body links an issue only after one of these.
-CLOSING_WORDS = r"(?:clos|fix|resolv|complet)(?:e|es|ed|ing)?"
+CLOSING_WORDS = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:clos|resolv|complet)(?:e[sd]?|ing)|fix(?:es|ed|ing)?|"
+    r"implement(?:s|ed|ing)?|linear[ \t]+issue):?[ \t]+", re.I)
+CLOSING_REF = re.compile(
+    r"(?:https?://linear\.app/(?:[^/,\s]+/)?issue/)?"
+    r"([A-Za-z][A-Za-z0-9]*-[0-9]+)(?![A-Za-z0-9])(?:/[^,\s]*)?", re.I)
+CLOSING_SEPARATOR = re.compile(r"(?:[ \t]*,[ \t]*|[ \t]+)(?:and[ \t]+)?", re.I)
+
+
+def body_closes_issue(body: str, issue: str) -> bool:
+    """Read each same-line list once, stopping at prose or the end of the list."""
+    target = issue.upper()
+    for keyword in CLOSING_WORDS.finditer(body):
+        pos = keyword.end()
+        while ref := CLOSING_REF.match(body, pos):
+            if ref[1].upper() == target:
+                return True
+            separator = CLOSING_SEPARATOR.match(body, ref.end())
+            if not separator:
+                break
+            pos = separator.end()
+    return False
 
 
 def prs_naming(iss: str) -> list[int] | None:
@@ -1957,15 +1978,9 @@ def prs_naming(iss: str) -> list[int] | None:
         return None
     one = rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])"
     word = re.compile(one, re.I)
-    # A closing word, then issues (or Linear issue URLs) separated by commas,
-    # "and" or spaces on the same line, the last of them this issue.
-    ref = r"(?:https?://\S*?/)?[A-Za-z][A-Za-z0-9]*-[0-9]+\S*?"
-    linked = re.compile(rf"(?<![A-Za-z0-9]){CLOSING_WORDS}:?[ \t]+"
-                        rf"(?:{ref}(?:[ \t]*,[ \t]*|[ \t]+and[ \t]+|[ \t]+))*"
-                        rf"(?:https?://\S*?/)?{one}", re.I)
     return [p["number"] for p in json.loads(res.stdout or "[]")
             if word.search(" ".join(str(p.get(k) or "") for k in ("title", "headRefName")))
-            or linked.search(str(p.get("body") or ""))]
+            or body_closes_issue(str(p.get("body") or ""), iss)]
 
 
 # statusline-tap writes usage/<session_id>.json per session (and usage.json,
