@@ -194,16 +194,17 @@ def test_a_job_without_a_cache_shows_its_fields_by_the_same_allowlist(
         "lease": {"host": "mac-a", "session": LEASE_SESSION},
         "write_token": WRITE_TOKEN,
         "docs": {"spec": DOCS_VALUE},
+        "retry_push": {"head": "internal-retry-reference", "round": 2},
         "unlisted_top": "top-unlisted-6b0e",
     }
     path.write_text(json.dumps(doc))
     for running in start(factory):
         res = running.get(f"/api/jobs/{NO_CACHE}")
-    for value in (WRITE_TOKEN, DOCS_VALUE, LEASE_SESSION, "top-unlisted-6b0e"):
+    for value in (WRITE_TOKEN, DOCS_VALUE, LEASE_SESSION, "internal-retry-reference", "top-unlisted-6b0e"):
         assert value.encode() not in res.body, value
     detail = res.json()
     assert detail["summary"]["cache"] == {}
-    shown = {k: v for k, v in doc.items() if k not in ("write_token", "docs", "unlisted_top")}
+    shown = {k: v for k, v in doc.items() if k not in ("write_token", "docs", "retry_push", "unlisted_top")}
     assert detail["summary"]["local"] == {**shown, "lease": {"host": "mac-a"}}
     html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
     for k in shown:

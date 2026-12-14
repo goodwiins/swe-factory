@@ -370,6 +370,11 @@ def test_agent_text_contract():
     assert conflict.index("git fetch origin <base branch> && git merge") < conflict.index(FETCH_RETRY)
     for lens in ("reviewer-ui", "reviewer-ux"):
         look = part(agent(lens), "## Look at it", "## Before/after screenshots")
+        nous, other = look.split("For other profiles only", 1)
+        assert "never start Next.js in the job worktree" in nous
+        assert "Never restore or stash files" in nous
+        assert "Missing visual evidence still means `VERDICT: CHANGES`" in nous
+        assert "Start the dev server from AGENTS.md" in other
         assert look.index("Start the dev server from AGENTS.md") < look.index(PLAYWRIGHT), lens
     for text in (b, agent("reviewer-ui"), agent("reviewer-ux")):
         f = flat(text)
