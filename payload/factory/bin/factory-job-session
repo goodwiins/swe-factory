@@ -15,8 +15,9 @@ its session was closed, `open` makes a new one.
 
   factory-job-session open <job> [--dry-run]
       Open or reuse the job's agent and prompt it. One JSON line. Exit 0:
-      prompted (`action` is `started` or `prompted`). Exit 3: nothing sent,
-      and the caller keeps the lease; `why` says so: the job's agent is
+      prompted (`action` is `started` or `prompted`). Exit 3: wait. With
+      `pending_until`, delivery is uncertain and the lease was handed over.
+      Otherwise nothing was sent. The job's agent is
       busy (`stuck` true once it stayed busy for STUCK_AFTER, or is
       `blocked`: it waits for the owner; `notify` true the first time), the
       caller does not hold the lease, or parallel mode is not `on` and
@@ -113,20 +114,32 @@ META_SOURCE = "swe-factory"            # herdr's `--source` for the tokens this 
 META_TTL_MS = str(2 * 3600 * 1000)     # they lapse two hours after the last report
 
 
+class MissingReceipt(Exception):
+    """Herdr might have queued a resume before its response was lost."""
+
+
 def herdr(*args: str, timeout: float = HERDR_TIMEOUT) -> dict | None:
-    """herdr's JSON answer, or None when it failed, timed out or is not there."""
+    """For a resume, distinguish refusal from an unknown delivery outcome."""
+    resume = args[:2] == ("agent", "prompt") and args[-1] != "/exit"
     try:
         res = subprocess.run(["herdr", *args], capture_output=True, text=True,
                              timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if res.returncode != 0:
-        return None
-    try:
         got = json.loads(res.stdout)
-    except ValueError:
+    except (FileNotFoundError, PermissionError):
         return None
-    return got if isinstance(got, dict) else None
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        if resume:
+            raise MissingReceipt from exc
+        return None
+    if resume:
+        if not isinstance(got, dict):
+            raise MissingReceipt
+        error = got.get("error")
+        if error and re.search(r"\b(refused|rejected|not found|not ready|busy)\b", str(error), re.I):
+            return None
+        if error or res.returncode or not isinstance(got.get("result"), dict):
+            raise MissingReceipt
+    return got if not res.returncode and isinstance(got, dict) else None
 
 
 def helper(*args: str):
@@ -356,10 +369,15 @@ def job_cwd(job: str):
 
 
 def hand_over(job: str):
-    """`F handoff <job>`: (ok, exit code, why)."""
+    """Return the handoff lifetime in seconds, exit code and reason."""
     rc, out = helper("handoff", job)
     if rc == 0:
-        return True, 0, ""
+        try:
+            ttl = json.loads(out)["expires_in_s"]
+        except (ValueError, KeyError, TypeError):
+            ttl = None
+        lifetime = ttl if type(ttl) is int and ttl > 0 else 15 * 60
+        return lifetime, 0, ""
     if rc == 3:
         return False, 3, "this session does not hold the job's lease; nothing sent"
     if rc in (4, 5):
@@ -367,11 +385,33 @@ def hand_over(job: str):
     return False, 1, f"factory handoff {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
 
 
-def take_back(job: str) -> None:
-    """After a failed prompt: claim the handed-over lease back, so the
-    caller's next pass hands the job out again (best effort; unclaimed, the
-    hand-over lapses after the helper's HANDOFF_TTL)."""
-    helper("claim", job)
+def pending(job, entry):
+    say(3, job=job, agent=entry["agent"], action="none", pending_until=entry["pending_until"],
+        why="prompt delivery uncertain; leave the handoff in place and wait for the next active pass")
+
+
+def dispatch(job, jobs, text, failure_action):
+    """Record the outstanding handoff before sending, including across a crash.
+
+    A missing reply cannot tell us whether the agent accepted the prompt.
+    Only an explicit refusal or a failure to start the CLI permits reclaim.
+    """
+    entry = jobs[job]
+    name = entry["agent"]
+    ttl, code, why = hand_over(job)
+    if not ttl:
+        say(code, job=job, agent=name, action=failure_action, why=why)
+    entry["pending_until"] = time.time() + ttl
+    write_state(jobs)
+    try:
+        accepted = herdr("agent", "prompt", name, text)
+    except MissingReceipt:
+        pending(job, entry)
+    del entry["pending_until"]
+    write_state(jobs)
+    if not accepted:
+        helper("claim", job)
+        say(1, job=job, agent=name, action=failure_action, why="herdr agent prompt failed")
 
 
 def busy(job: str, name: str, status, jobs: dict, entry) -> None:
@@ -413,6 +453,11 @@ def cmd_open(job: str, dry: bool) -> None:
         entry = jobs.get(job)
         name = entry["agent"] if entry else pick_name(job, jobs, agents, spaces)
         agent = next((a for a in agents if a.get("name") == name), None)
+        # A stale idle snapshot (or a temporarily missing agent) cannot
+        # acknowledge a send. Even after expiry, dispatch requires a ready
+        # worker and another successful handoff from the current lease holder.
+        if entry and entry.get("pending_until", 0) > time.time():
+            pending(job, entry)
         if agent and agent.get("agent_status") not in READY:
             if not dry:
                 busy(job, name, agent.get("agent_status"), jobs, entry)
@@ -428,12 +473,7 @@ def cmd_open(job: str, dry: bool) -> None:
                          "since": (entry or {}).get("since") or stamp()}
             if jobs[job] != entry:
                 write_state(jobs)
-            ok, code, why = hand_over(job)
-            if not ok:
-                say(code, job=job, agent=name, action="none", why=why)
-            if not herdr("agent", "prompt", name, text):
-                take_back(job)
-                say(1, job=job, agent=name, action="none", why="herdr agent prompt failed")
+            dispatch(job, jobs, text, "none")
             if label_of(spaces, agent.get("workspace_id")) == name:   # still the job's own
                 report(agent.get("workspace_id"), phase="dispatched")
             say(0, job=job, agent=name, action="prompted", prompt=text)
@@ -466,13 +506,7 @@ def cmd_open(job: str, dry: bool) -> None:
         if not herdr("agent", "start", name, "--kind", "claude", "--pane", pane,
                      "--timeout", START_TIMEOUT_MS):
             say(1, job=job, agent=name, action="none", why=f"herdr agent start failed in {pane}")
-        ok, code, why = hand_over(job)
-        if not ok:
-            say(code, job=job, agent=name, action="started-not-prompted", why=why)
-        if not herdr("agent", "prompt", name, text):
-            take_back(job)
-            say(1, job=job, agent=name, action="started-not-prompted",
-                why="herdr agent prompt failed; the next open prompts it")
+        dispatch(job, jobs, text, "started-not-prompted")
         report(ws.get("workspace_id"), phase="dispatched")
         say(0, job=job, agent=name, action="started", prompt=text)
 
@@ -490,6 +524,8 @@ def cmd_status(job: str | None) -> None:
             continue
         row = {"job": j, "agent": e["agent"], "workspace_id": e.get("workspace_id"),
                "since": e.get("since")}
+        if "pending_until" in e:
+            row["pending_until"] = e["pending_until"]
         if snap is None:
             row["state"] = "unknown (herdr is not reachable)"
         else:

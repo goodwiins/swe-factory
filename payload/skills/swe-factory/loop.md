@@ -80,7 +80,10 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
       (`agent`, `action`, `why`):
       - exit 0 (`action` `started` or `prompted`): print `Factory
         dispatched: job <id> → agent <agent>`.
-      - exit 3 (nothing was sent, and this session keeps the lease): the
+      - exit 3 with `pending_until` means Herdr may have accepted the prompt.
+        Leave the handoff in place. Never reclaim or resend it. Print
+        `Factory waiting: <why>` and wake in 1800 seconds for `F active`.
+      - exit 3 without `pending_until` (nothing was sent): the
         job's agent is busy, this session does not hold the lease, or
         parallel mode is not `on` and another session drives another job
         (one job at a time). Print `Factory waiting: <why>` and wake in
@@ -180,6 +183,9 @@ A3. **Find candidates.** First post owner answers from chat: run
      findings", "Remaining ... gaps"). They are too broad for one job;
    - start with `[Owner]`, or ask for a deploy or a production check.
 
+   Keep single-scope CI timing and re-measurement issues in the list. A
+   reproducible, dated audit is a repository change. Do not require a code fix.
+
    Order: priority Urgent, High, Medium, Low, then None; oldest first within
    a priority. Call it the list.
 A4. **Windows.** Check the list in windows of 15 ids, at most 4 windows (60
@@ -206,8 +212,18 @@ A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    manual-only profile (its job's, or its Linear project's). `elsewhere`
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
-   Its `next`: `continue` when `free` or `resume` lists an id, else `none`
-   (the next window; after the last, A8); `stop_tick` (exit 4) as in A1.
+   If `unchecked` lists ids, GitHub did not confirm their PRs. This includes
+   incomplete rows, searches at the 200-result cap and the 60-second
+   shared PR search deadline for a window. Keep those
+   ids out of dispatch. Continue with confirmed candidates. If all windows
+   are exhausted, report the incomplete check and retry next tick. Never
+   call the backlog empty on a failed read. On lock denial (exit 5), stop
+   the pass and report the host restriction. Never skip the lock.
+   Follow `next`. With `continue`, check the free and resumable ids in A6.
+   With `retry_next_tick`, report the incomplete check and keep those ids
+   for a later pass. With `hold`, follow the host instructions for
+   `needs_claude`. With `none`, move to the next window or A8. Handle
+   `stop_tick` (exit 4) as in A1.
 A6. **Linear-side check**, for each `resume` and `free` id in priority order:
    `get_issue` with `includeRelations: true`. For candidates from A3's
    scan, reapply the project exclusion to the current issue and discard any
@@ -221,6 +237,15 @@ A6. **Linear-side check**, for each `resume` and `free` id in priority order:
 
    For these checks, comment once on a skipped issue with the reason, unless
    an identical factory comment is already there.
+
+   For a free NOUS CI measurement (including the optional `ci_audits` hints
+   in A5), check the current title and full request. Apply every normal
+   exclusion, including labels, owner, project and dependencies. If the
+   measurement window has elapsed and existing Actions records suffice,
+   take it to A7 in its normal priority position. Its deliverable is a
+   dated Markdown audit under `docs/audits/`. Use the same issue. Never
+   trigger a run, spend credits, split a bundle or change production for
+   this route. If the evidence is not available, name what is missing.
 A7. **Resume or start one job**, the first id that passes:
    - **A `resume` id.** Run `F answers <job>`. It collects the owner's answers
      given after the question: Linear comments that start with `Owner:`, and
@@ -341,7 +366,11 @@ A7. **Resume or start one job**, the first id that passes:
 
    Stop the pass after the dispatch. The job's session stops after the job
    reaches `pr-open`, `escalated` or `blocked`.
-A8. **Nothing eligible** in any window → print `Factory idle: <n> checked,
+A8. **Nothing eligible** in any window. Before reporting idle, reconcile
+   every `free` id with a concrete A3/A6 exclusion. For a missed eligible
+   issue, run A7 now. Never re-scan a
+   window or retry a refused claim in this pass. Never relax an exclusion.
+   If none remain, print `Factory idle: <n> checked,
    <n> labelled, <reasons>.` and stop.
 
 **Waiting on the human.** End every pass's output, whatever stopped it,

@@ -290,7 +290,7 @@ def loop_skip(d: dict) -> str | None:
     return manual_only(name) if not autonomous_ok(name) else folder_skip(d)
 
 
-def manual_project_issues(issues: list[str]) -> dict[str, str]:
+def manual_project_issues(issues: list[str], *, titles: dict | None = None) -> dict[str, str]:
     """GOO-879: {issue: profile} for the issues that sit in the Linear
     project of a manual-only profile, matched by the project's id
     (`linear.project_id`) or its name (`linear.project`). One Linear read,
@@ -313,6 +313,8 @@ def manual_project_issues(issues: list[str]) -> dict[str, str]:
     out = {}
     for iss in issues:
         proj = projects.get(iss.upper())
+        if titles is not None and proj and proj.get("issue_title"):
+            titles[iss] = proj["issue_title"]
         for name, lin in manual if proj else ():
             if proj.get("name") == lin["project"] or (lin.get("project_id") and proj.get("id") == lin["project_id"]):
                 out[iss] = name
@@ -684,17 +686,18 @@ class LinearStore:
         return [n.get("name") or "" for n in (iss.get("labels") or {}).get("nodes") or []]
 
     def issue_projects(self, linears: list[str]) -> dict[str, dict]:
-        """{GOO-n: {"id", "name"} of its project} for the issues that are in
+        """Project id, name and issue title for the issues that are in
         a project; one query per 50 issues (GOO-879). An id Linear does not
         know matches nothing and is left out."""
         out: dict[str, dict] = {}
         for k in range(0, len(linears), 50):
             data = self.gql("query($i:[ID!]){issues(first:50,filter:{id:{in:$i}})"
-                            "{nodes{identifier project{id name}}}}", {"i": linears[k:k + 50]})
+                            "{nodes{identifier title project{id name}}}}", {"i": linears[k:k + 50]})
             for n in (data.get("issues") or {}).get("nodes") or []:
                 p = n.get("project")
                 if p and n.get("identifier"):
-                    out[n["identifier"].upper()] = {"id": p.get("id"), "name": p.get("name")}
+                    out[n["identifier"].upper()] = {"id": p.get("id"), "name": p.get("name"),
+                                                    "issue_title": n.get("title")}
         return out
 
     def post_comment(self, linear: str, body: str, cid: str | None = None,

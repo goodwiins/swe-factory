@@ -166,8 +166,9 @@ def build_home(root: Path) -> dict:
                  "files": [{"path": "backend/x.py"}]}),
         })
         for iss in ("GOO-1", "GOO-3", "GOO-4", "GOO-9"):
-            ghmap[f'pr list --repo {rp} --state all --search "{iss}" --json '
-                  'number,title,body,headRefName --limit 50'] = "[]"
+            for limit in (50, 200):  # reference helper and current helper
+                ghmap[f'pr list --repo {rp} --state all --search "{iss}" --json '
+                      f'number,title,body,headRefName --limit {limit}'] = "[]"
     (home / "gh.json").write_text(json.dumps(ghmap))
     gh = home / "fakebin" / "gh"
     gh.write_text(f"#!{sys.executable} -I\nimport json, sys\n"

@@ -1001,7 +1001,8 @@ def codex_writers_problem(d: dict | None = None) -> str | None:
             return None
     elif not writers_enforced(d):
         return None
-    out = "a Codex session writes no writer notes, so `F push` would refuse this job (GOO-906). "
+    out = ("a Codex session writes no writer notes, so `F push` would refuse this job (GOO-906). "
+           "Run this job in Claude Code to keep the writer check enabled. ")
     if d is not None and d.get("writers_pin"):
         # Stored: only the owner's F set changes it; a mode file does not.
         return out + ("Only the owner, from their own terminal, turns the check off for this "

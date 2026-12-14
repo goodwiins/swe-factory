@@ -899,7 +899,7 @@ def test_claimable_ignores_the_pr_of_a_job_abandoned_for_a_narrow_rebuild(jobs, 
     hits = {"GOO-1": [2400], "GOO-2": [2400, 2500], "GOO-3": [2401], "GOO-4": [2402],
             "GOO-5": [2600], "GOO-6": [2400]}
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
-    monkeypatch.setattr(F, "prs_naming", lambda iss: hits.get(iss, []))
+    monkeypatch.setattr(F, "prs_naming", lambda iss, **kw: hits.get(iss, []))
     F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"])
     out = json.loads(capsys.readouterr().out)
     # GOO-4's abandoned job (no rebuild) holds the issue before any PR is looked at.
@@ -908,7 +908,7 @@ def test_claimable_ignores_the_pr_of_a_job_abandoned_for_a_narrow_rebuild(jobs, 
                             "GOO-4": "factory job 2026-12-01-goo-4-n is abandoned",
                             "GOO-5": "PR #2600 exists", "GOO-6": "PR #2400 exists"}
     # A failed gh lookup still counts as taken, rebuilt job or not.
-    monkeypatch.setattr(F, "prs_naming", lambda iss: None)
+    monkeypatch.setattr(F, "prs_naming", lambda iss, **kw: None)
     F.cmd_claimable(["GOO-1"])
     assert json.loads(capsys.readouterr().out)["taken"] == {"GOO-1": "gh failed; treat as taken"}
 
@@ -2397,6 +2397,21 @@ def test_claimable_ignores_prs_that_only_share_digits(jobs, monkeypatch, capsys)
     assert "GOO-452" in json.loads(capsys.readouterr().out)["taken"]  # unknown means taken
 
 
+@pytest.mark.parametrize("bad", ["", "not json", "{}", "[{}]", None])
+def test_claimable_retries_an_incomplete_github_read(jobs, monkeypatch, capsys, bad):
+    def broken(*args, **kwargs):
+        if bad is None:
+            raise subprocess.TimeoutExpired(args, 30)
+        return subprocess.CompletedProcess(args, 0, bad, "")
+
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", broken)
+    F.cmd_claimable(["GOO-452"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["next"] == "retry_next_tick"
+    assert out["unchecked"] == ["GOO-452"] and not out["free"]
+
+
 def test_claimable_ignores_a_bare_mention_in_a_pr_body(jobs, monkeypatch, capsys):
     """A PR body that only mentions an issue (a follow-up list, a "see also")
     does not claim it: the autonomous picker skipped three follow-up issues as
@@ -2435,7 +2450,8 @@ def test_claimable_ignores_a_bare_mention_in_a_pr_body(jobs, monkeypatch, capsys
     "complete completes completed completing implement implements implemented implementing"
 ).split() + ["Linear issue"])
 def test_claimable_linear_closing_words(jobs, monkeypatch, keyword):
-    pr = {"number": 3, "body": f"{keyword}: GOO-1, https://linear.app/goo/issue/GOO-452/retry"}
+    pr = {"number": 3, "title": "Update", "headRefName": "work",
+          "body": f"{keyword}: GOO-1, https://linear.app/goo/issue/GOO-452/retry"}
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps([pr]), ""))
     assert F.prs_naming("GOO-452") == [3]
 
@@ -2452,7 +2468,8 @@ def test_claimable_closing_list_stops_at_follow_ups(jobs, monkeypatch):
         "Fixes https://linear.app/goo/issue/GOO-99/goo-452",
         "Reimplement GOO-452. Complet GOO-452.",
     ]
-    hits = [{"number": n, "body": body} for n, body in enumerate(bodies, 1)]
+    hits = [{"number": n, "title": "Update", "headRefName": "work", "body": body}
+            for n, body in enumerate(bodies, 1)]
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(hits), ""))
     assert F.prs_naming("GOO-452") == [2, 6]
     assert F.prs_naming("GOO-128") == [1, 2]

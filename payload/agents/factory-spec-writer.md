@@ -198,6 +198,12 @@ template's `a | b | c` text in place.
   `pytest` for backend behaviour;
   `vitest` for frontend logic in a hook, store, service or util;
   `playwright` when a user sees it on a page.
+- For behaviour exposed only by a shell script, a pytest wrapper needs a
+  child process that the verifier cannot start. Keep the actual Kind. Use
+  `Reproducible: no (no-runner)`, `Proof: pytest` and explain this in
+  `### Why not`. Require a regression against both base and head using
+  harmless fakes, with independent replay by the code reviewer. If a real
+  backend or frontend surface exists, use its runner instead.
 - The steps must run on this Mac with no secrets and no live service. For
   `playwright`, name a page that renders without signing in: an existing
   `/visual-test/<name>` fixture page, or a new fixture page the verifier
@@ -219,7 +225,7 @@ template's `a | b | c` text in place.
   `no-existing-surface` (nothing on the base can be driven to an assertion),
   `no-runner` (the code has no pytest, vitest or Playwright runner, such as
   `terminal/`, which uses `node --test`). Keep the `Proof` line: the
-  verifier still tries once with that runner.
+  verifier tries once when the runner can exercise the surface.
 - When the issue does not say what is wrong, or what right looks like, and
   the code does not settle it, do not guess: add one item under
   `## Decisions needed`, rule P6: "What is observed today, and what should be

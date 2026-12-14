@@ -421,6 +421,48 @@ def test_verify_env_shadow_skips_on_budget_wait_and_gate_does_not(vt, capsys, mo
     assert env_start(vt, capsys)["run"] == "agent"
 
 
+def test_shell_proof_shadow_avoids_unrunnable_agents_but_gate_still_requires_proof(vt, capsys, monkeypatch):
+    files = ["run-ci.sh", "backend/tests/unit/ci/test_run_ci_cleanup.py"]
+    monkeypatch.setattr(F, "changed_files", lambda *a, **kw: files)
+    for rnd in ("1", "2"):
+        assert call(F.cmd_verify_env, JID, [rnd]) == 1
+        result = last_json(capsys)
+        assert result["run"] == "skip" and "shell" in result["why"]
+        assert F.STORE.docs[JID]["verify_shadow"][rnd]["skipped_head"] == vt.head
+        assert F.rec_read(JID, rnd) is None
+    set_mode("gate 2026-01-01")
+    assert env_start(vt, capsys)["run"] == "agent"
+
+
+def test_shell_proof_keeps_verifier_for_renamed_source(vt, capsys, monkeypatch):
+    def changed(d, include_rename_sources=False):
+        return ["script.sh"] + (["backend/src/old.py"] if include_rename_sources else [])
+    monkeypatch.setattr(F, "changed_files", changed)
+    assert env_start(vt, capsys)["run"] == "agent"
+
+
+def test_shell_proof_only_for_script_changes_with_ci_tests():
+    assert F.shell_only_change(["scripts/test.sh", "docs/sample.md", "backend/tests/unit/ci/test_cli.py"])
+    for extra in ("backend/src/main.py", "frontend/app/page.tsx", "backend/tests/conftest.py",
+                  "backend/tests/unit/ci/helpers.py", ".github/workflows/ci.yml", "requirements.txt"):
+        assert not F.shell_only_change(["script.sh", extra])
+    assert not F.shell_only_change(["backend/tests/unit/ci/test_cli.py"])
+
+
+@pytest.mark.parametrize("mode,key", [("shadow", "verify_shadow"), ("gate 2026-01-01", "verify_runs")])
+def test_shell_no_runner_is_inconclusive_without_an_attempt(vt, capsys, monkeypatch, mode, key):
+    set_mode(mode)
+    plan = BYDESIGN.replace("needs-live-service", "no-runner").replace("the Redis queue", "run-ci.sh")
+    (vt.jobs / JID / "spec.md").write_text(spec_text(plan))
+    F.STORE.docs[JID]["verify_pin"] = pin_for(JID)
+    files = ["run-ci.sh", "backend/tests/unit/ci/test_cli.py"]
+    monkeypatch.setattr(F, "changed_files", lambda *a, **kw: files)
+    assert env_start(vt, capsys) == {"run": "none", "result": "INCONCLUSIVE", "mode": "by-design"}
+    entry = F.STORE.docs[JID][key]["1"]
+    assert entry["why"] == "by-design:no-runner" and entry["attempts"] == 0
+    assert "waiver" in entry["pr_line"] and F.rec_read(JID, "1") is None
+
+
 def test_verify_env_skips_runners_not_built_yet(vt, capsys):
     """Build step 2 skipped vitest and playwright pins ("not available").
     Build step 4 built both runners: a vitest pin now gets an agent env

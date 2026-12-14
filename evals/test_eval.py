@@ -190,6 +190,13 @@ class ReplayTests(unittest.TestCase):
         replay[cases[0]["id"]] = '{"action":"adopt_pr","pr_number":78}'
         self.assertEqual(run.evaluate(cases[:1], None, None, replay)[0]["status"], "fail")
 
+    def test_picker_takes_eligible_ci_measurement(self):
+        case = CASES["picker-ci-audit"]
+        for answer, expected in (("GOO-530", "pass"), ("NONE", "fail"), ("GOO-531", "fail")):
+            with self.subTest(answer=answer):
+                row, = run.evaluate([case], None, None, {case["id"]: answer})
+                self.assertEqual(row["status"], expected, row)
+
     def test_codex_rejects_tools_and_incomplete_turns(self):
         artifact = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "result"}})
         done = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 3}})

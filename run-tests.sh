@@ -8,8 +8,8 @@
 # venvs/, ~/.config/nous-factory/...), and the tests find bin/, lib/, agents/,
 # skills/ and settings.json relative to their own folder. So the script lays
 # the repo out as a throwaway ~/.claude under a new temp folder, points HOME
-# there and runs pytest on that copy. Nothing under the real home is read or
-# written, except the uv cache.
+# there and runs pytest on that copy. The runner uses the uv cache and
+# installed runtimes. The Mac live verifier gets its own copy of Python 3.11.
 #
 # Live tests (real sandbox, worktrees, processes) stay skipped unless you set
 # FACTORY_LIVE=1, and then also set FACTORY_LIVE_TMP / FACTORY_LIVE_TMP_S5.
@@ -81,11 +81,25 @@ export HOME="$home"
 
 (
     cd "$stage/factory/tests"
+    uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
+    runtimes="$UV_PYTHON_INSTALL_DIR"
+    if [[ "${FACTORY_LIVE:-}" == 1 && "$(uname -s)" == Darwin ]]; then
+        # The verifier can read the managed Python under the test HOME.
+        # A venv linked to the operator's runtime cannot start there. Stage
+        # only the managed 3.11 used by the live pytest fixtures, leaving
+        # the outer uv run free to select its own test interpreter.
+        if py="$("$uv" python find --offline --managed-python 3.11 2>/dev/null)"; then
+            runtime="$(cd -P "$(dirname "$py")/.." && pwd -P)"
+            runtimes="$home/.local/share/uv/python"
+            mkdir -p "$runtimes"
+            cp -R "$runtime" "$runtimes/"
+        fi
+    fi
     if [[ -n "$pytest_python" ]]; then
+        export UV_PYTHON_INSTALL_DIR="$runtimes"
         exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
     fi
 
-    uv="$(command -v uv || echo "$real_home/.local/bin/uv")"
-    exec "$uv" run -q --no-project --with pytest python -m pytest -q -p no:cacheprovider \
-      --continue-on-collection-errors "$@"
+    exec "$uv" run -q --no-project --with pytest env UV_PYTHON_INSTALL_DIR="$runtimes" \
+      python -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
 )

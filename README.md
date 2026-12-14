@@ -77,6 +77,29 @@ Then finish the setup (next section), and in a Claude Code session:
 /swe-factory answers                            # answer the jobs waiting on you
 ```
 
+An autonomous pass can take a CI timing issue when the requested window
+has elapsed and existing GitHub Actions records suffice. It produces a
+dated audit. Normal project, label, dependency and ownership checks apply.
+It never starts a workflow to collect samples.
+
+Use `factory --read-only claimable <ids...>` to check the queue. When the
+writer check requires Claude Code, Codex lists those ids in `needs_claude`.
+Run `/swe-factory next` in the Claude loop to recheck the queue before
+dispatch. An id in `unchecked` still needs a successful GitHub lookup.
+
+Factory serializes the builder hooks and command-line checks for each job.
+The commit check always runs on the staged tree. For NOUS shell tests
+that require `RUN_CI_BASH`, the builder can put the approved Bash executable
+in the job's virtual environment at `bin/bash`. A skipped Bash regression
+reports the missing prerequisite before starting unrelated backend tests.
+Before pytest starts, Factory flags changed NOUS CI tests that explicitly
+append the host PATH to an inline fake-tool environment. For focused
+NOUS CI script fixes the staged check also compares the same
+tests against disposable copies of the base and staged scripts. It records
+incomplete runs as inconclusive. The code reviewer independently replays
+the regression on the base and head. A restricted
+verifier that cannot launch a shell never reports this as a verified pass.
+
 A Claude desktop or Codex session without a usage reading can start the first
 job on its Mac when the other admission checks pass. Run
 `~/.claude/factory/bin/factory --read-only budget` to see what that session
@@ -443,8 +466,11 @@ points the helper at the real `~/.claude/factory`.
 4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
    in the copy.
 
-Nothing under your real home is read or written, except the uv cache. You need
+The runner uses the uv cache and installed Python runtimes. You need
 `uv` on `PATH` (or at `~/.local/bin/uv`) and a Python 3.11 that uv can find.
+For live tests on macOS it copies an installed uv-managed Python 3.11 into
+the temporary home so the verifier can start pytest with its usual sandbox.
+The runner removes the copy when the tests end.
 
 Live tests (real sandbox, worktrees, processes) are skipped unless
 `FACTORY_LIVE=1`. With `FACTORY_LIVE=1`, also set `FACTORY_LIVE_TMP` and

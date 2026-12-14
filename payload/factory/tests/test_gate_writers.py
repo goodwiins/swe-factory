@@ -629,6 +629,33 @@ def test_a_codex_session_may_not_start_a_job_the_check_would_refuse(jobs, tmp_pa
     assert call(F.cmd_init, ["fix", "it"]) == 0
 
 
+def test_picker_separates_writer_handoff_from_taken_and_unchecked(jobs, monkeypatch, capsys):
+    make_job(jobs, "p", linear="GOO-1", phase="escalated", kind="POLICY", writers_pin=True)
+    make_job(jobs, "d", linear="GOO-2", phase="escalated", kind="DEFECT", writers_off=True)
+    mode(jobs, "on 2020-01-01")
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "prs_naming", lambda i, **kw: {"GOO-4": [111], "GOO-5": None}.get(i, []))
+    capsys.readouterr()
+
+    def pick(*ids):
+        F.cmd_claimable(list(ids))
+        return json.loads(capsys.readouterr().out)
+
+    mixed = pick("GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5")
+    assert mixed["needs_claude"] == {"GOO-1": "p", "GOO-3": None}
+    assert mixed["resume"] == {"GOO-2": "d"} and mixed["next"] == "continue"
+    assert not mixed["free"] and mixed["unchecked"] == ["GOO-5"]
+    assert set(mixed["taken"]) == {"GOO-4", "GOO-5"}
+    assert pick("GOO-1", "GOO-3")["next"] == "hold"
+    assert pick("GOO-4", "GOO-5")["next"] == "retry_next_tick"
+    assert pick("GOO-4")["next"] == "none"
+    F.STORE.tags["GOO-1"] = ["factory-escalated"]
+    assert "needs_claude" not in pick("GOO-1")
+    mode(jobs, "shadow")
+    assert pick("GOO-3")["free"] == ["GOO-3"]
+
+
 def test_a_codex_session_may_not_claim_a_job_the_check_applies_to(jobs, monkeypatch, capsys):
     make_job(jobs, "j", phase="build", created=new(), sessions=[{"session": SID, "host": "mini"}])
     no_mode(jobs)

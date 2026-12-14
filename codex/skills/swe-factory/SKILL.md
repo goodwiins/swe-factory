@@ -38,6 +38,13 @@ instructions below apply wherever the shared workflow uses Claude tools.
   holder. Claim an active job before driving its recorded phase and round.
 - `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” in `loop.md` for
   active work, budget, slot admission, backlog exclusions, blockers, and claims.
+  Use `F --read-only claimable` for the Git-side check. If `needs_claude`
+  appears, writer verification requires Claude Code for those ids. A null
+  value means new work, and a job id means a possible resume. Finish
+  checking eligible local work first. If only Claude work remains, report
+  the highest-ranked eligible issue and the Claude loop command
+  `/swe-factory next`. It rechecks the queue and owns any dispatch. Never
+  mark those ids taken, start them in Codex or ask to relax writer checks.
   At the dispatch step this Codex conversation drives the one selected job
   under its own lease through the unattended workflow in `job.md` (the Codex
   exception that `SKILL.md` and `loop.md` name). Finish when it parks or

@@ -599,6 +599,24 @@ def test_claimable_skips_issues_of_a_manual_only_profile(fx, monkeypatch, capsys
     assert out["free"] == ["GOO-3", "GOO-4", "GOO-5", "GOO-6"]
 
 
+def test_ci_measurement_survives_claim_and_gets_an_audit_brief(fx, monkeypatch, capsys):
+    title = "[CI] Re-measure Test Pipeline critical path after #2104"
+    F.STORE.projects = {
+        "GOO-530": {"id": "p", "name": "NOUS", "issue_title": title},
+        "GOO-531": {"id": SWE_PROJECT_ID, "name": "Renamed", "issue_title": title},
+        "GOO-532": {"id": "p", "name": "NOUS", "issue_title": "[Owner] " + title},
+    }
+    code, out, _ = run_claimable(monkeypatch, capsys, "claimable", *F.STORE.projects)
+    assert code == 0 and out["ci_audits"] == ["GOO-530"]
+    assert "GOO-531" in out["taken"]
+    stub_git(monkeypatch)
+    request = title + "\nEvidence: gh run list --workflow test-pipeline.yml"
+    assert call(F.cmd_init, ["--autonomous", "--linear", "GOO-530", "--", request]) == 0
+    d = F.STORE.docs[json.loads(capsys.readouterr().out)["id"]]
+    assert d["linear"] == "GOO-530" and d["request"] == request + "\n\n" + F.CI_AUDIT_BRIEF
+    assert not F.STORE.issues
+
+
 def test_init_autonomous_refuses_a_manual_only_profile(fx, monkeypatch, capsys):
     calls = stub_git(monkeypatch)
     F.STORE.projects = {"GOO-3": {"id": SWE_PROJECT_ID, "name": "SWE Factory"}}
