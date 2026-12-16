@@ -520,6 +520,7 @@ class LinearStore:
     def __init__(self) -> None:
         self._key: str | None = None
         self._ids: dict[str, str] = {}  # job id -> attachment id
+        self._issue_ids: dict[str, str] = {}  # pin the issue through attachment creation
         self._viewer: str | None = None  # the key's own Linear user id (viewer_id)
 
     def key(self) -> str:
@@ -610,6 +611,14 @@ class LinearStore:
                 after = page["pageInfo"]["endCursor"]
         return out
 
+    def issue_id(self, linear: str) -> str:
+        if linear not in self._issue_ids:
+            issue = self.gql("query($i:String!){issue(id:$i){id}}", {"i": linear}).get("issue")
+            if not issue or not issue.get("id"):
+                raise StoreError(f"Linear issue {linear} not found")
+            self._issue_ids[linear] = issue["id"]
+        return self._issue_ids[linear]
+
     def write(self, doc: dict) -> None:
         title, sub = f"Factory job {doc['id']}", summary(doc)
         aid = self._ids.get(doc["id"])
@@ -619,10 +628,10 @@ class LinearStore:
             return
         if not doc.get("linear"):
             raise StoreError(f"job {doc['id']} has no Linear issue")
-        iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": doc["linear"]})["issue"]
+        issue_id = self.issue_id(doc["linear"])
         res = self.gql("mutation($in:AttachmentCreateInput!){attachmentCreate(input:$in)"
                        "{success attachment{id}}}",
-                       {"in": {"issueId": iss["id"], "url": job_url_of(doc) + doc["id"], "title": title,
+                       {"in": {"issueId": issue_id, "url": job_url_of(doc) + doc["id"], "title": title,
                                "subtitle": sub, "metadata": doc}})
         self._ids[doc["id"]] = res["attachmentCreate"]["attachment"]["id"]
 

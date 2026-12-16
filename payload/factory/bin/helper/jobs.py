@@ -158,6 +158,16 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     mode on (today's order and refusal); in mode on it is the slots, the
     caller holds parallel.lock and has fetched."""
     jobs = all_jobs(store=on_slots is not None)
+    if linear:
+        dup = [d for d in jobs if d.get("linear") == linear and d.get("phase") not in DONE]
+        if dup:
+            winner = dup[0]
+            if lease_store_on():
+                print(json.dumps(with_next({"linear": linear, "id": winner["id"], "home": winner.get("home"),
+                                            "init_id": winner.get("init_id")}, "hold")))
+            die(f"issue {linear} already has factory job {dup[0]['id']} ({dup[0].get('phase')}, "
+                f"home {dup[0].get('home') or '?'}): one issue, one job", 3)
+
     # GOO-899: a job skipped for its repo folder (folder_skip) does not
     # occupy this Mac: F active passes it by, so it holds back no new job.
     busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()
@@ -173,12 +183,6 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             + ". Resume or finish them first, or pass --parallel only when the user "
             "asked for a second job at the same time.", 1)
     eligible_at = time.time()
-    if linear:
-        dup = [d for d in jobs if d.get("linear") == linear and d.get("phase") not in DONE]
-        if dup:
-            die(f"issue {linear} already has factory job {dup[0]['id']} ({dup[0].get('phase')}, "
-                f"home {dup[0].get('home') or '?'}): one issue, one job", 3)
-
     base_id = f"{dt.date.today().isoformat()}-{slugify(slug or request)}"
     known = {d["id"] for d in jobs}
     job, n = base_id, 2
@@ -190,8 +194,14 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     if on_slots is None:
         git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
     base_sha = git("rev-parse", CTX.BASE)
-    CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
-    git("worktree", "add", "--quiet", "-b", branch, str(worktree), base_sha)
+    init_id = reserve_issue(linear, jobs) if linear and lease_store_on() else None
+    try:
+        CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "--quiet", "-b", branch, str(worktree), base_sha)
+    except BaseException:
+        if init_id:
+            cancel_preparation(linear, init_id)
+        raise
     # A new branch must not track origin/develop, or a bare `git push` would
     # target develop.
     git("branch", "--unset-upstream", branch, check=False)
@@ -206,6 +216,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             except StoreError as e:
                 store_fail(e)
             print(f"factory: created Linear issue {linear} for this job", file=sys.stderr)
+            if lease_store_on():
+                init_id = reserve_issue(linear, jobs)
         (JOBS / job).mkdir(parents=True)
         data = {
             "id": job,
@@ -229,6 +241,9 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         if CTX.REPO_NAME != DEFAULT_REPO:
             data["repo"] = CTX.REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
         take_lease(data, acquire=True)
+        if init_id:
+            publish_issue(linear, init_id)
+            data["init_id"] = init_id
         # Taken right before the first write: the order in which the two Macs
         # registered a job for one issue (see init_rival).
         data["registered_at"] = time.time()
@@ -245,6 +260,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         if "data" in locals() and not abandon_init(data):
             keep_init(data)
         rollback_init(job, branch, worktree)
+        if init_id:
+            cancel_preparation(linear, init_id)
         raise
     if rival:
         # The other Mac registered a job for this issue first: this one steps
@@ -349,7 +366,7 @@ def rollback_init(job: str, branch: str, worktree: Path) -> None:
 
 # ------------------------------------------------------ job state moves --
 
-HELPER_KEYS = ("rev", "schema", "write_token", "updated_by", "updated_at", "verdicts",
+HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated_at", "verdicts",
                "lease_generation", "draft_intent", "checkpoint",
                "decision", "home", "docs", "pr_review_changes", "reworked_heads", "hold_by", "builder_runtime",
                "verify_pin", "verify_runs", "verify_shadow", "pre_respec",
