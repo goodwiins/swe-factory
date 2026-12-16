@@ -126,6 +126,7 @@ SUMMARY_CACHE = (
 SUMMARY_CACHE_FAMILY = re.compile(r"model_[a-z]+")
 # Fields the helper defines that are never shown.
 SUMMARY_NEVER = (
+    "init_id",  # internal token linking a job to its issue reservation
     "write_token",  # a credential-like token: who may write the document
     "docs",  # the Linear document links of the owner's workspace
 )

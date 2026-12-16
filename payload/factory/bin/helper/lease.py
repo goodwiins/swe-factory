@@ -469,6 +469,15 @@ def _store_wellformed(doc) -> bool:
     if not (isinstance(doc, dict) and doc.get("v") == 1 and isinstance(doc.get("leases"), dict)
             and isinstance(doc.get("claims"), dict)):
         return False
+    issues = doc.get("issues", {})
+    if not isinstance(issues, dict):
+        return False
+    for key, entry in issues.items():
+        if not (isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key)
+                and isinstance(entry, dict) and isinstance(entry.get("init_id"), str)
+                and re.fullmatch(r"[0-9a-f]{32}", entry["init_id"])
+                and ("prepare_until" not in entry or _store_num(entry["prepare_until"]))):
+            return False
     for x in doc["leases"].values():
         if not (isinstance(x, dict) and all(_store_num(x.get(k)) for k in ("since", "beat", "expires"))
                 and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("session", "handoff"))):
@@ -634,6 +643,70 @@ def store_change(change, *, repo: str, based_on: tuple | None = None, mine: str 
             die(f"{e}; run the command again", 5)
         die(f"lease store unreachable ({e}); run again later", 5)
     return False
+
+
+# Every profile can target the same Linear issue. Coordinate through the
+# default origin, including when the job's own lease lives in another repo.
+ISSUE_PREPARE_SECONDS = 15 * 60
+
+
+def issue_key(linear: str) -> str:
+    try:
+        return hashlib.sha256(STORE.issue_id(linear).encode()).hexdigest()
+    except StoreError as e:
+        store_fail(e)
+
+
+def reserve_issue(linear: str, jobs: list[dict]) -> str:
+    """Reserve before worktree creation. An interrupted preparation can
+    be replaced because publish_issue must still win a second CAS. Once
+    published, only a matching terminal document permits replacement."""
+    key = issue_key(linear)
+    init_id = os.urandom(16).hex()
+    finished = {d["init_id"] for d in jobs
+                if d.get("phase") in DONE and isinstance(d.get("init_id"), str)}
+
+    def change(doc):
+        issues = doc.setdefault("issues", {})
+        old = issues.get(key)
+        if old and old["init_id"] not in finished:
+            if "prepare_until" not in old or old["prepare_until"] > now():
+                print(json.dumps(with_next({"linear": linear, "init_id": old["init_id"],
+                                            "pending": True}, "hold")))
+                raise _StoreRefused(f"issue {linear} reserved; reconcile its registration before retrying")
+        issues[key] = {"init_id": init_id, "prepare_until": now() + ISSUE_PREPARE_SECONDS}
+        return doc
+
+    store_change(change, repo=DEFAULT_REPO, what="the issue reservation")
+    return init_id
+
+
+def publish_issue(linear: str, init_id: str) -> None:
+    """Fence a slow preparer before its first Linear write. Never time out
+    a write that may already have reached Linear."""
+    key = issue_key(linear)
+
+    def change(doc):
+        entry = doc.get("issues", {}).get(key)
+        if not entry or entry["init_id"] != init_id:
+            raise _StoreRefused(f"issue {linear} reservation changed; stop this init")
+        entry.pop("prepare_until", None)
+        return doc
+
+    store_change(change, repo=DEFAULT_REPO, what="the issue registration")
+
+
+def cancel_preparation(linear: str, init_id: str) -> None:
+    key = issue_key(linear)
+
+    def change(doc):
+        entry = doc.get("issues", {}).get(key)
+        if entry and entry["init_id"] == init_id and "prepare_until" in entry:
+            del doc["issues"][key]
+            return doc
+        return None
+
+    store_change(change, repo=DEFAULT_REPO, best_effort=True, what="the issue reservation")
 
 
 def _store_take(d: dict, st: str, lease: dict, acquire: bool) -> None:

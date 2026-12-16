@@ -998,3 +998,96 @@ def test_the_key_is_made_once_whatever_races_to_make_it(jobs, tmp_path, monkeypa
     on_disk = (tmp_path / "lease-store.key").read_text().strip()
     assert {k.decode() for k in keys} | {o.strip() for o, _ in outs} == {on_disk}
     assert not [p.name for p in tmp_path.iterdir() if p.name.startswith("lease-store.key.")]
+
+
+# Two different job ids can name one issue. Delay the first Linear write
+# until a second init has tried to register its own id.
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_issue_reserved_before_worktree_and_first_write(store, jobs, tmp_path, monkeypatch, capsys, runtime):
+    mode_on(tmp_path, monkeypatch, "on 1 2026-11-30")
+    monkeypatch.setattr(F, "WORKTREES", tmp_path / "trees")
+    monkeypatch.setattr(F, "session_id", lambda: runtime + "-fixture")
+    original = F.STORE.write
+    attempts = []
+
+    def delayed(doc):
+        if doc["rev"] == 1 and not attempts:
+            attempts.append("in progress")
+            with monkeypatch.context() as other:
+                other.setenv("FACTORY_HOST", "mbp")
+                other.setattr(F, "_STORE_SNAP", {})
+                other.setattr(F, "_STORE_PENDING", {})
+                other.setattr(F, "_STORE_HELD", set())
+                attempts.append(call(F.cmd_init, ["second", "--linear", "GOO-77"]))
+                attempts.append(sh("git", "branch", "--list", "factory/*second", cwd=store))
+        original(doc)
+
+    monkeypatch.setattr(F.STORE, "write", delayed)
+    assert call(F.cmd_init, ["first", "--linear", "GOO-77", "--autonomous"]) == 0
+    assert attempts == ["in progress", 3, ""]
+    assert len(F.STORE.docs) == len(read_doc(store)["leases"]) == 1
+    winner, = F.STORE.docs.values()
+    assert winner["home"] == "mini"
+    assert winner["init_id"]
+    capsys.readouterr()
+    monkeypatch.setenv("FACTORY_HOST", "mbp")
+    assert call(F.cmd_init, ["retry", "--linear", "GOO-77"]) == 3
+    reply = json.loads(capsys.readouterr().out)
+    assert (reply["id"], reply["home"], reply["init_id"]) == (winner["id"], "mini", winner["init_id"])
+
+
+def test_issue_crash_takeover_and_late_writer(store, monkeypatch, capsys):
+    clock = F.now()
+    monkeypatch.setattr(F, "now", lambda: clock)
+    issue = "GOO-77"
+    first = F.reserve_issue(issue, [])  # worker dies before creating a branch
+    assert call(F.reserve_issue, issue, []) == 3
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["next"] == "hold" and reply["init_id"] == first
+    clock += F.ISSUE_PREPARE_SECONDS + 1
+    second = F.reserve_issue(issue, [])
+    assert second != first
+    F.cancel_preparation(issue, first)
+    assert call(F.publish_issue, issue, first) == 3
+    F.publish_issue(issue, second)
+    F.cancel_preparation(issue, second)
+    clock += F.ISSUE_PREPARE_SECONDS * 2
+    assert call(F.reserve_issue, issue, []) == 3
+    stale = {"linear": issue, "phase": "abandoned", "init_id": first}
+    assert call(F.reserve_issue, issue, [stale]) == 3
+    assert F.reserve_issue(issue, [dict(stale, init_id=second)]) != second
+
+
+def test_issue_alias_across_profiles(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(F.STORE, "issue_id", lambda linear: "shared-uuid")
+    first = F.reserve_issue("GOO-77", [])
+    other = tmp_path / "second"
+    other.mkdir()
+    wt = git_repo(other)
+    monkeypatch.setitem(F._BUILTIN, "REPO", store)
+    monkeypatch.setattr(F.CTX, "REPO_NAME", "other")
+    monkeypatch.setattr(F.CTX, "REPO", wt)
+    assert call(F.reserve_issue, "RENAMED-77", []) == 3
+    assert F.CTX.REPO == wt and not origin_oid(wt)
+    doc = read_doc(store)["issues"]
+    assert list(doc.values())[0]["init_id"] == first
+    assert "GOO-77" not in str(doc) and "shared-uuid" not in str(doc)
+
+
+def test_issue_worktree_failure_releases_preparation(store, monkeypatch):
+    git = F.git
+
+    def fail(*args, **kwargs):
+        if args[:2] == ("worktree", "add"):
+            raise SystemExit(1)
+        return git(*args, **kwargs)
+
+    monkeypatch.setattr(F, "git", fail)
+    assert call(F.cmd_init, ["task", "--linear", "GOO-77"]) == 1
+    assert read_doc(store)["issues"] == {}
+
+
+@pytest.mark.parametrize("issues", [[], {"bad": {}}, {"a"*64: {"init_id": "bad"}},
+                                    {"a"*64: {"init_id": "b"*32, "prepare_until": None}}])
+def test_malformed_issue_store(issues):
+    assert not F._store_wellformed(dict(v=1, leases={}, claims={}, issues=issues))

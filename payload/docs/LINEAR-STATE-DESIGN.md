@@ -220,6 +220,25 @@ a real conditional write exists:
   name is stored. A hand-off carries a per-Mac token instead of a holder.
   Job ids, timestamps and the paths each claim lists are stored as they are.
   The nonce makes every write a new commit.
+- With the store enabled, explicit and autonomous init reserve existing
+  issues before creating a worktree. For new issues this happens as soon
+  as Linear returns the identifier. All profiles use the default profile's
+  origin for this optional `issues` map. Both Macs must use the same
+  default origin and run a reservation-aware version with the store on.
+  Older clients and clients with the store off can still race.
+- The key is the SHA-256 digest of Linear's permanent issue ID. A conditional
+  write records a random `init_id` and a 15-minute preparation deadline.
+  Only the current token can remove that deadline before writing to Linear.
+  A paused worker that lost its reservation must roll back. A contender
+  exits 3 with `next=hold` and either the visible job and home or a pending
+  token. Retry after the worker finishes or the preparation expires.
+- The attachment records the same token alongside job ID and home.
+  Once publication can begin, time alone never releases the reservation.
+  A new init may replace it when it sees that token on a merged, closed
+  or abandoned job. If publication stopped without a visible attachment,
+  keep dispatch on hold. Check both workers, the Linear attachment and
+  the job lease before manual reconciliation. An empty list alone cannot
+  establish that a delayed write will never arrive.
 - Every change reads the ref (`git ls-remote`, then `git fetch` of the
   commit when this Mac lacks it) and pushes the new commit with
   `--force-with-lease=refs/factory-state/store:<id read>`. The server
