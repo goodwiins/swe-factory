@@ -435,3 +435,23 @@ def test_opened_artifact_renders_loading_text_and_raw(running: Running, tmp_path
     out = render("job", view, tmp_path)
     assert '<pre class="raw"># H\n- a</pre>' in out["html"]
     assert "Show rendered" in out["text"] and "<h1>H</h1>" not in out["html"]
+
+
+def test_job_page_names_a_skipped_verify_run(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: a verify_shadow entry the helper wrote for a skip or a
+    disputed plan shows its reason on the job page, not an empty verdict."""
+    path = factory.root / "jobs" / ESCALATED / "job.json"
+    doc = json.loads(path.read_text())
+    doc["cache"]["verify_shadow"] = {
+        "2": {"skipped": "not needed: Kind docs", "head": "abc"},
+        "3": {"plan_disputed": "the plan misses the error path"},
+    }
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        detail = running.get(f"/api/jobs/{ESCALATED}").json()
+    v = {r["round"]: r["verify"] for r in detail["rounds"]}
+    assert v["2"]["verdict"] is None and v["2"]["skipped"] == "not needed: Kind docs"
+    assert v["3"]["verdict"] is None and v["3"]["plan_disputed"] == "the plan misses the error path"
+    text = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["text"]
+    assert "Round 2 verify (shadow): skipped: not needed: Kind docs" in text
+    assert "Round 3 verify (shadow): plan disputed: the plan misses the error path" in text

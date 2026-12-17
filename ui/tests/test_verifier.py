@@ -207,3 +207,54 @@ def test_non_finite_values_count_as_the_helper_counts(factory: Factory, running:
     assert data["backtests"]["verdict"] == {"PASS": 1, "CHANGES": 1}
     assert data["rows"] == [] and data["skipped"] == 2
     assert b"NaN" not in res.body and b"Infinity" not in res.body
+
+
+def _set_cache(factory: Factory, job: str, **fields: object) -> None:
+    import json
+
+    path = factory.root / "jobs" / job / "job.json"
+    doc = json.loads(path.read_text())
+    doc["cache"].update(fields)
+    path.write_text(json.dumps(doc))
+
+
+def test_skips_and_plan_disputes_are_no_runs(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: the helper records a skipped verify run (skipped, no
+    verdict) and a disputed plan (plan_disputed) in verify_shadow. The
+    per-round table names them instead of listing a run with no verdict."""
+    from conftest import start
+
+    shadow = {
+        "1": {"verdict": "PASS", "why": "flip", "mode": "shadow", "flags": []},
+        "2": {"skipped": "not needed: Kind docs", "head": "abc", "skipped_head": "abc"},
+        "3": {"plan_disputed": "the plan misses the error path"},
+    }
+    _set_cache(factory, PR_OPEN, verify_shadow=shadow)
+    for running in start(factory):
+        data = running.get("/api/verifier").json()
+    rounds = {r["round"]: r for r in data["rounds"] if r["job"] == PR_OPEN}
+    assert rounds["2"]["verdict"] is None and rounds["2"]["skipped"] == "not needed: Kind docs"
+    assert rounds["3"]["verdict"] is None and rounds["3"]["plan_disputed"] == "the plan misses the error path"
+    assert "skipped" not in rounds["1"] and "plan_disputed" not in rounds["1"]
+    text = render("verifier", data, tmp_path)["text"]
+    assert "skipped: not needed: Kind docs" in text
+    assert "plan disputed: the plan misses the error path" in text
+
+
+def test_verdict_why_and_mode_must_be_text(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: a cached verdict, why or mode that is not a string is
+    dropped, so the page never prints or converts an object."""
+    from conftest import ESCALATED, start
+
+    _set_cache(factory, ESCALATED, verify_runs={"1": {"verdict": {"toString": 1}, "why": [1], "mode": {}}})
+    for running in start(factory):
+        data = running.get("/api/verifier").json()
+        detail = running.get(f"/api/jobs/{ESCALATED}").json()
+    (row,) = [r for r in data["rounds"] if r["job"] == ESCALATED]
+    assert (row["verdict"], row["why"], row["mode"]) == (None, None, None)
+    (rd,) = detail["rounds"]
+    v = rd["verify"]
+    assert (v["verdict"], v["why"], v["mode"]) == (None, None, None)
+    assert "Verify runs per round" in render("verifier", data, tmp_path)["text"]
+    out = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)
+    assert "Round 1 verify (gate)" in out["text"]

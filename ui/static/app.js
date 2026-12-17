@@ -874,12 +874,24 @@
     );
   }
 
+  // GOO-828: a verify entry with no verdict is no run: the helper's skip
+  // record or a disputed plan. Its reason, or null for a run.
+  function noRun(v) {
+    if (v.verdict) return null;
+    if (typeof v.skipped === "string") return "skipped: " + v.skipped;
+    if (typeof v.plan_disputed === "string") return "plan disputed: " + v.plan_disputed;
+    return null;
+  }
+
   function verifyLine(v, round) {
     if (!v) return null;
+    const lead = "Round " + round + " verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): ";
+    const none = noRun(v);
+    if (none) return h("p", null, lead, h("span", { class: "badge v-muted" }, none));
     return h(
       "p",
       null,
-      "Round " + round + " verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): ",
+      lead,
       badge(v.verdict),
       " why: " + dash(v.why) + ", mode: " + dash(v.mode) + ", diff-finding: " + (v.diff_finding ? "yes " : "no"),
       v.diff_finding ? h("span", { class: "badge v-warn" }, "diff-finding") : null,
@@ -1169,7 +1181,7 @@
               h("a", { href: "#/jobs/" + r.job }, r.job),
               r.round + (r.respec ? " (before re-spec " + r.respec + ")" : ""),
               dash(r.mode) + (r.field === "verify_shadow" ? " (shadow)" : ""),
-              badge(r.verdict),
+              noRun(r) ? h("span", { class: "badge v-muted" }, noRun(r)) : badge(r.verdict),
               dash(r.why),
               r.diff_finding ? "yes" : "no",
             ]),
