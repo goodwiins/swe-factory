@@ -1,5 +1,5 @@
 {
-  "version": "0.2.113",
+  "version": "0.2.114",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -94,7 +94,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "3b2b662a0c6dc893d3d3861aff58395f8266bd88e8f0f352086b8777894a7182",
+      "sha256": "850472f210b7849fdf55ea36f836382da1c081907f7024f6a8d798f50efc4b97",
       "mode": 420
     },
     {
@@ -226,7 +226,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "fffa0fba9bf7c9a63fb959e445abf1f74f309fba96344e88e00e13c2d6a588a8",
+      "sha256": "f7a8632a5cb3a9e9c2ba35459e6b6ec8346164a0ac46c61d50b5ebb0409afe19",
       "mode": 420
     },
     {
@@ -1252,13 +1252,13 @@
     {
       "src": "payload/factory/tests/test_verify_min.py",
       "dst": ".claude/factory/tests/test_verify_min.py",
-      "sha256": "39a375a309665db96be7d27357fa4ff72264464c64bf5f414a703b3c404860d8",
+      "sha256": "0bb6b8ae1e9d48128e3e28f45c80a7768d9cbd0bb728eb302cecee4826dfc81c",
       "mode": 420
     },
     {
       "src": "payload/factory/tests/test_verify_r31.py",
       "dst": ".claude/factory/tests/test_verify_r31.py",
-      "sha256": "780618f5ee270372b4e9e6c5b1033499efd902bac5f668490232b94947bd8b65",
+      "sha256": "e9f4c7215e96b4bd935231f54581baad2f41daec665e7a7b7ef0b208eab589a1",
       "mode": 420
     },
     {
@@ -1887,6 +1887,7 @@
       "81fc1aa60d58d2ee31d9688900a1bc5a5f6232e5e10aedcd416af44f1721285e",
       "820447bc58d4017042bac7631dd97b03b827e6599c2e4b6027410d946d22beb0",
       "87c67e40ae0983dd7668b52c1a0e03397c5965f682f2615551896d71dbbae20d",
+      "89dac226ae6520a454b482ecccd49a0cb70e87f999b054d7fc739afc97cad9f5",
       "8cb9937c0c263e4829a48c6a28e5bd04b396a637a71a43ef00b57e928485572b",
       "951067f4b20faa7aef70581c5d819db3532fb6ef5e0d4e56b6d3bd771b7c642f",
       "992a78cf628aada7ea1d9ae34a04361b5b6aaa9d2749cd5ec5cb3e73a529a577",
@@ -2706,6 +2707,7 @@
       "152062006aa4d3abc69e586d6cafc7308129c064c1a0e53629ab30a6121c9733",
       "17566317925ea216dcdf19080c066346f66144ccff4750e7156d558c6d5fa1b9",
       "1a7ad63ebf0bc8afdcb05cd53bfcc0201bb623a8806f31d3f324f6c74576ea48",
+      "2ccf093154e7a8e7a51d58c73568693cc884afb1091588aa2922afe828054791",
       "35179cede780d82cf54f959999a39b1069868fd0edc3332fcc5afb268fe9c9e6",
       "3740dc5deb2212916023fddad0849e863c38010e775aa0eed65a58c4e4e4dc66",
       "3b55eb7802e4066b17afbb5507898c9884fffae60c7f944859f06222aad9703a",
