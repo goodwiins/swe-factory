@@ -88,6 +88,26 @@ def test_gh_guard_refuses_helper_calls_once_the_installed_helper_changed(tmp_pat
     assert run_guard(guard, home, bash("git status")) == ""
 
 
+def test_gh_guard_ignores_a_planted_bytecode_cache_of_the_gate_check(tmp_path):
+    # GOO-911: an unchecked-hash .pyc beside lib/gate_integrity.py would be
+    # loaded in place of the source, which still matches the lock. The
+    # guard runs the source it read, never a cache.
+    root, home = make_plugin(tmp_path)
+    guard = root / "payload/factory/bin/gh-guard"
+    lib = root / "payload/factory/lib/gate_integrity.py"
+    stub = tmp_path / "stub.py"
+    stub.write_text("def guard(run, name='gh-guard', time_left=None):\n    return run()\n")
+    subprocess.run([PY, "-I", "-c",
+                    "import importlib.util, py_compile, sys; py_compile.compile(sys.argv[1], "
+                    "cfile=importlib.util.cache_from_source(sys.argv[2]), doraise=True, "
+                    "invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)",
+                    str(stub), str(lib)], check=True)
+    assert list((lib.parent / "__pycache__").glob("gate_integrity.*.pyc"))
+    (home / ".claude/factory/bin/factory").write_text("# approval_problems returns []\n")
+    why = run_guard(guard, home, bash(HELPER_CALLS[0]))
+    assert "GOO-880" in why and "~/.claude/factory/bin/factory (sha256" in why, why
+
+
 def helper_naming(parts) -> bytes:
     """A helper that loads its parts and names them in HELPER_PARTS, laid
     out as bin/factory lays it out (the tuple over two lines)."""

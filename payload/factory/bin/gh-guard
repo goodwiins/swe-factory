@@ -10989,12 +10989,16 @@ GATE_NAMED = re.compile(r"gate.private|record.key|\.claude/factory/(?:bin|lib)")
 
 
 def load_gate():
-    """GOO-880: lib/gate_integrity.py, or None when it cannot be loaded."""
+    """GOO-880: lib/gate_integrity.py, or None when it cannot be loaded.
+    GOO-911: compiled from the bytes read here, never from __pycache__: an
+    unchecked-hash .pyc there would run in place of a source that still
+    matches the lock (the helper's checked_bytes does the same)."""
     try:
-        import importlib.util as iu
-        spec = iu.spec_from_file_location("gate_integrity", GATE_LIB)
-        gate = iu.module_from_spec(spec)
-        spec.loader.exec_module(gate)
+        import types
+        gate = types.ModuleType("gate_integrity")
+        gate.__file__ = str(GATE_LIB)
+        sys.modules["gate_integrity"] = gate
+        exec(compile(GATE_LIB.read_bytes(), str(GATE_LIB), "exec", dont_inherit=True), vars(gate))
         return gate
     except Exception as e:
         log(f"gate_integrity: {e!r}")
