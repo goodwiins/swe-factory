@@ -9,6 +9,7 @@ from typing import Any
 
 from .. import paths
 from . import as_list, is_round, loads, natural
+from .jobs import verify_entry
 
 ROW_FIELDS = (
     "job",
@@ -168,17 +169,20 @@ def round_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for rnd, e in sorted(rounds, key=lambda kv: int(kv[0])):
                     if not isinstance(e, dict):
                         continue
-                    flags = as_list(e.get("flags"))
+                    # GOO-828: strings only, and a skip or a disputed plan
+                    # named as such (readers.jobs.verify_entry).
+                    v = verify_entry(e)
                     out.append(
                         {
                             "job": job.get("id"),
                             "round": str(rnd),
                             "respec": respec,
                             "field": field,
-                            "mode": e.get("mode"),
-                            "verdict": e.get("verdict"),
-                            "why": e.get("why"),
-                            "diff_finding": "diff-finding" in flags,
+                            "mode": v["mode"],
+                            "verdict": v["verdict"],
+                            "why": v["why"],
+                            "diff_finding": "diff-finding" in v["flags"],
+                            **{k: v[k] for k in ("skipped", "plan_disputed") if k in v},
                         }
                     )
     return out
