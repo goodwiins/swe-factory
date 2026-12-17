@@ -131,7 +131,12 @@ def _rows(lines: list[str], truncated: bool) -> dict[str, Any]:
         if not isinstance(r, dict):
             skipped += 1
             continue
-        rows.append({k: r.get(k) for k in ROW_FIELDS})
+        row = {k: r.get(k) for k in ROW_FIELDS}
+        if row["flags"] is not None:
+            # GOO-828: a list of strings, whatever the line holds, so the
+            # Flags cell never iterates a number, an object or a string.
+            row["flags"] = [str(f) for f in as_list(row["flags"])]
+        rows.append(row)
     return {
         "rows": rows,
         "skipped": skipped,
