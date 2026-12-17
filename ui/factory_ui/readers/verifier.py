@@ -88,7 +88,10 @@ def _count(lines: list[str]) -> dict[str, Any]:
     }
     for line in lines:
         try:
-            r = loads(line)
+            # GOO-828: NaN and Infinity parse, as in the helper's json.loads,
+            # so a row the helper counts is counted here too. Only counts
+            # leave this function, never a value.
+            r = loads(line, finite=False)
         except ValueError:
             continue
         if not isinstance(r, dict):
