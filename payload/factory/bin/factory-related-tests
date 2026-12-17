@@ -335,8 +335,7 @@ def load_lib() -> tuple:
     check_python, check_frontend). Loaded by path. (module, None), or (None,
     why) when it is missing or older than this script (no Procs.on_cancel /
     Procs.exit_code: install the two scripts together)."""
-    import importlib.machinery
-    import importlib.util
+    import types
 
     seen = set()
     for d in (os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.realpath(__file__))):
@@ -344,10 +343,13 @@ def load_lib() -> tuple:
         if path in seen or not os.path.isfile(path):
             continue
         seen.add(path)
-        loader = importlib.machinery.SourceFileLoader("factory_edit_check", path)
-        spec = importlib.util.spec_from_loader("factory_edit_check", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        # GOO-911: compiled from the bytes read here, never from
+        # __pycache__: an unchecked-hash .pyc there would run in place of a
+        # source that still matches the lock.
+        mod = types.ModuleType("factory_edit_check")
+        mod.__file__ = path
+        with open(path, "rb") as fh:
+            exec(compile(fh.read(), path, "exec", dont_inherit=True), vars(mod))
         lacks = [n for n in LIB_NAMES if not hasattr(mod, n)]
         if not lacks:
             try:
