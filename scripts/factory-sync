@@ -92,6 +92,7 @@ import os
 import re
 import socket
 import stat
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -1140,13 +1141,52 @@ def required_problems_safe(h: Path) -> list[str]:
         return []
 
 
+# GOO-911: the environment a Claude Code or Codex session gives every
+# command it runs (any one, even empty, marks a session), and those CLIs as
+# `ps -o comm=` names them. Same lists as helper/lease.py.
+AGENT_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID",
+             "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+AGENT_COMM = ("claude", "codex", "codex-app-server")
+
+
+def process_ancestor(commands: tuple[str, ...]) -> int | None:
+    """The PID of the nearest ancestor process whose `ps` command name
+    (comm) is in `commands`, walking up the tree at most 64 levels.
+    Returns None when the walk fails or reaches init (pid 1).
+    Copied from helper/lease.py: factory-sync loads none of the helper."""
+    pid, seen = os.getppid(), 0
+    while pid > 1 and seen < 64:
+        seen += 1
+        try:
+            res = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                                 capture_output=True, text=True, errors="replace", timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        parts = res.stdout.strip().split(None, 1)
+        if res.returncode != 0 or len(parts) < 2 or not parts[0].isdigit():
+            return None
+        if os.path.basename(parts[1].strip()).lower() in commands:
+            return pid
+        pid = int(parts[0])
+    return None
+
+
 def owner_terminal(flag: str) -> bool:
     # Advisory only: it stops an agent's plain Bash call, not a determined
     # caller with a pty. The backup is the real safety net.
-    if sys.stdin.isatty():
-        return True
-    print(f"factory-sync: {flag} needs the owner's terminal on stdin", file=sys.stderr)
-    return False
+    # GOO-911: a pty alone (`script -q /dev/null factory-sync --force ...`)
+    # no longer passes. Also refuse a session marker in the environment, even
+    # an empty one, and a claude or codex process among the ancestors. Still
+    # advisory: a session can open a new Terminal window that passes all of
+    # these (GOO-907).
+    if not sys.stdin.isatty():
+        print(f"factory-sync: {flag} needs the owner's terminal on stdin", file=sys.stderr)
+        return False
+    if any(k in os.environ for k in AGENT_ENV) or process_ancestor(AGENT_COMM) is not None:
+        print(f"factory-sync: {flag} needs the owner's terminal, not an agent session",
+              file=sys.stderr)
+        return False
+    return True
 
 
 def force(paths: list[str]) -> int:
