@@ -4,6 +4,8 @@ preserving hand-edited documents and restoring trusted runtime files."""
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import runpy
@@ -87,20 +89,49 @@ def run(home: Path, plugin: Plugin, *args: str, tty: bool = False,
         "FACTORY_HOST": "mini",
         **(env_extra or {}),
     }
+    cmd = [sys.executable, "-I", str(plugin.root / "scripts" / "factory-sync"), *args]
+    if not tty:
+        return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60,
+                              stdin=subprocess.DEVNULL)
     # --force wants a real terminal on stdin; a pty stands in for the owner's.
-    master = slave = None
-    if tty:
-        master, slave = os.openpty()
+    # GOO-911: it also refuses a claude or codex process among its ancestors,
+    # and this suite may run under one. The owner's terminal is no child of
+    # either, so the command runs re-parented (fork, setsid) and reports its
+    # exit status on a pipe.
+    master, slave = os.openpty()
+    status_r, status_w = os.pipe()
     try:
-        return subprocess.run(
-            [sys.executable, "-I", str(plugin.root / "scripts" / "factory-sync"), *args],
-            capture_output=True, text=True, env=env, timeout=60,
-            stdin=slave if tty else subprocess.DEVNULL,
+        res = subprocess.run(
+            [sys.executable, "-I", "-c", REPARENT, str(status_w), *cmd],
+            capture_output=True, text=True, env=env, timeout=60, stdin=slave,
+            pass_fds=(status_w,),
         )
+        os.close(status_w)
+        status_w = None
+        with os.fdopen(status_r) as fh:
+            status_r = None
+            res.returncode = int(fh.read() or "-1")
+        return res
     finally:
-        for fd in (master, slave):
+        for fd in (master, slave, status_r, status_w):
             if fd is not None:
                 os.close(fd)
+
+
+# Runs argv[2:] in a grandchild whose parent has exited, so its parent chain
+# ends at init; writes the exit status to the fd in argv[1].
+REPARENT = """
+import os, subprocess, sys, time
+fd, cmd = int(sys.argv[1]), sys.argv[2:]
+first = os.getpid()
+if os.fork():
+    os._exit(0)
+os.setsid()
+while os.getppid() == first:
+    time.sleep(0.01)
+rc = subprocess.run(cmd).returncode
+os.write(fd, str(rc).encode())
+"""
 
 
 def state(home: Path) -> dict:
@@ -257,6 +288,45 @@ def test_force_needs_a_terminal_and_then_replaces(env) -> None:
     assert res.returncode == 0, res.stderr
     assert f.read_text() == "policy v1\n"
     assert state(home)["conflicts"] == []
+
+
+@pytest.mark.parametrize("flag", ["--force", "--reinstall"])
+@pytest.mark.parametrize("marker", [{"CLAUDECODE": "1"}, {"CODEX_THREAD_ID": ""}])
+def test_force_and_reinstall_refuse_an_agent_session_with_a_terminal(env, flag, marker) -> None:
+    # GOO-911: a pty (`script -q /dev/null ...`) gives an agent's Bash call a
+    # terminal on stdin; its session marker, even empty, still refuses it.
+    home, plugin = env
+    f = home / ".claude/factory/policy.md"
+    f.write_text("mine\n")
+    run(home, plugin, "--session-start")
+    args = [flag] + ([".claude/factory/policy.md"] if flag == "--force" else [])
+    res = run(home, plugin, *args, tty=True, env_extra=marker)
+    assert res.returncode == 2 and "terminal" in res.stderr
+    assert f.read_text() == "mine\n"
+
+
+def sync_module():
+    """scripts/factory-sync loaded in-process (it has no .py suffix)."""
+    loader = importlib.machinery.SourceFileLoader("factory_sync_under_test", str(SYNC))
+    spec = importlib.util.spec_from_loader("factory_sync_under_test", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_owner_terminal_refuses_a_claude_or_codex_ancestor(monkeypatch) -> None:
+    # GOO-911: a session that drops its environment and allocates a pty still
+    # runs under the claude or codex CLI process.
+    mod = sync_module()
+    for k in mod.AGENT_ENV:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(mod.sys, "stdin", type("Tty", (), {"isatty": lambda self: True})())
+    seen = []
+    monkeypatch.setattr(mod, "process_ancestor", lambda comm: seen.append(comm) or 4242)
+    assert mod.owner_terminal("--force") is False
+    assert {"claude", "codex", "codex-app-server"} <= set(seen[0])
+    monkeypatch.setattr(mod, "process_ancestor", lambda comm: None)
+    assert mod.owner_terminal("--force") is True
 
 
 def test_force_refuses_a_path_the_plugin_does_not_ship(env) -> None:
