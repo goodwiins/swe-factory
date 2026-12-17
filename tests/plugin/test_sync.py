@@ -314,19 +314,63 @@ def sync_module():
     return mod
 
 
-def test_owner_terminal_refuses_a_claude_or_codex_ancestor(monkeypatch) -> None:
-    # GOO-911: a session that drops its environment and allocates a pty still
-    # runs under the claude or codex CLI process.
+def owner_terminal_under(monkeypatch, tree: dict) -> tuple:
+    """owner_terminal('--force') with a tty on stdin, no session marker and
+    `ps` answering from `tree` (pid: (ppid, comm)); also the ps calls made."""
     mod = sync_module()
     for k in mod.AGENT_ENV:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(mod.sys, "stdin", type("Tty", (), {"isatty": lambda self: True})())
-    seen = []
-    monkeypatch.setattr(mod, "process_ancestor", lambda comm: seen.append(comm) or 4242)
-    assert mod.owner_terminal("--force") is False
-    assert {"claude", "codex", "codex-app-server"} <= set(seen[0])
-    monkeypatch.setattr(mod, "process_ancestor", lambda comm: None)
-    assert mod.owner_terminal("--force") is True
+    monkeypatch.setattr(mod.os, "getppid", lambda: 500)
+    calls = []
+
+    def fake_ps(args, **kw):
+        calls.append(args)
+        pid = int(args[-1])
+        if pid not in tree:
+            return subprocess.CompletedProcess(args, 1, "", "")
+        ppid, comm = tree[pid]
+        return subprocess.CompletedProcess(args, 0, f"{ppid:>6} {comm}\n", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_ps)
+    return mod.owner_terminal("--force"), calls
+
+
+TERMINAL = {500: (400, "/bin/zsh"), 400: (300, "login"),
+            300: (1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal")}
+
+
+@pytest.mark.parametrize("cli", [
+    "claude", "/opt/homebrew/bin/codex", "codex-app-server",
+    # GOO-911: the desktop app's Claude Code and its session server.
+    "/Users/o/.claude/remote/ccd-cli/2.1.347-a684564fe14d",
+    "/Users/o/.claude/remote/srv/3754268ff2b79cd48061380c856bf0e0153061f7/server",
+])
+def test_owner_terminal_refuses_a_claude_or_codex_ancestor(monkeypatch, cli) -> None:
+    # GOO-911: a session that drops its environment and allocates a pty still
+    # runs under the agent's CLI, unless it also leaves the process tree (see
+    # owner_terminal's comment). The desktop app's Claude Code is no `claude`.
+    tree = {500: (400, "/bin/zsh"), 400: (300, cli), 300: (1, "launchd")}
+    ok, calls = owner_terminal_under(monkeypatch, tree)
+    assert ok is False
+    # ps by absolute path: a `ps` first on PATH does not answer.
+    assert calls and all(os.path.isabs(c[0]) and os.path.basename(c[0]) == "ps" for c in calls)
+
+
+def test_owner_terminal_passes_the_owners_terminal(monkeypatch) -> None:
+    ok, calls = owner_terminal_under(monkeypatch, TERMINAL)
+    assert ok is True and [c[-1] for c in calls] == ["500", "400", "300"]
+
+
+@pytest.mark.parametrize("tree", [
+    {500: (400, "/bin/zsh")},  # ps fails partway up
+    {500: (400, "/bin/zsh"), 400: (300, "")},  # ps prints no command name
+    {**{p: (p - 1, "sh") for p in range(500, 430, -1)}},  # deeper than 64
+])
+def test_owner_terminal_refuses_a_chain_it_cannot_read(monkeypatch, tree) -> None:
+    # GOO-911: a walk that cannot finish refuses rather than lets the call in.
+    ok, _ = owner_terminal_under(monkeypatch, tree)
+    assert ok is False
 
 
 def test_force_refuses_a_path_the_plugin_does_not_ship(env) -> None:
