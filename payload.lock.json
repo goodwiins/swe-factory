@@ -1,5 +1,5 @@
 {
-  "version": "0.2.113",
+  "version": "0.2.114",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "d78de016b614e4c8447c56b688b370c755bcca4ea8b67b55b07be30ee1739557",
+      "sha256": "ad8842ce8c1b2105875e6d6f69237991a13f9f73fbe07f17abfb287214f08752",
       "mode": 420
     },
     {
@@ -190,7 +190,7 @@
     {
       "src": "payload/factory/bin/helper/publish.py",
       "dst": ".claude/factory/bin/helper/publish.py",
-      "sha256": "f8d0ff6ef682f1868c10ba811897f64cdddf27f4ef6f67517f1f960e24d7863f",
+      "sha256": "fd0ec2c158da994c40c16efc661a838088efc0c0282e3492c5abef03c2562ecd",
       "mode": 420
     },
     {
@@ -310,7 +310,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "87a0ad106fa3ee91e445697658c224a9c0d22508381f65d101838edeaf642988",
+      "sha256": "42cb7d49f3a0b532435e1fad515f3667b0a70152f1e146560ce0c40fa70cec88",
       "mode": 420
     },
     {
@@ -1162,7 +1162,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "0dcfa1be5824f33e3d7b6bc16685505aede9af5861e42a16a8845fc36d34ba73",
+      "sha256": "4a270c75a0c4bbfeee8d1ff418192f6c793b7f35a2295acca4fe7d68ec3ee7f9",
       "mode": 420
     },
     {
@@ -1887,6 +1887,7 @@
       "81fc1aa60d58d2ee31d9688900a1bc5a5f6232e5e10aedcd416af44f1721285e",
       "820447bc58d4017042bac7631dd97b03b827e6599c2e4b6027410d946d22beb0",
       "87c67e40ae0983dd7668b52c1a0e03397c5965f682f2615551896d71dbbae20d",
+      "89dac226ae6520a454b482ecccd49a0cb70e87f999b054d7fc739afc97cad9f5",
       "8cb9937c0c263e4829a48c6a28e5bd04b396a637a71a43ef00b57e928485572b",
       "951067f4b20faa7aef70581c5d819db3532fb6ef5e0d4e56b6d3bd771b7c642f",
       "992a78cf628aada7ea1d9ae34a04361b5b6aaa9d2749cd5ec5cb3e73a529a577",
@@ -2706,6 +2707,7 @@
       "152062006aa4d3abc69e586d6cafc7308129c064c1a0e53629ab30a6121c9733",
       "17566317925ea216dcdf19080c066346f66144ccff4750e7156d558c6d5fa1b9",
       "1a7ad63ebf0bc8afdcb05cd53bfcc0201bb623a8806f31d3f324f6c74576ea48",
+      "2ccf093154e7a8e7a51d58c73568693cc884afb1091588aa2922afe828054791",
       "35179cede780d82cf54f959999a39b1069868fd0edc3332fcc5afb268fe9c9e6",
       "3740dc5deb2212916023fddad0849e863c38010e775aa0eed65a58c4e4e4dc66",
       "3b55eb7802e4066b17afbb5507898c9884fffae60c7f944859f06222aad9703a",
