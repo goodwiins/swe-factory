@@ -2694,6 +2694,23 @@ def test_old_shared_library_is_refused_with_a_clear_note(job):
     assert lib is not None and why is None
 
 
+def test_shared_library_is_never_loaded_from_a_planted_bytecode_cache(tmp_path):
+    """GOO-911: an unchecked-hash .pyc at factory-edit-check's cache path
+    would run in place of the source, which still matches the lock."""
+    import py_compile
+    d = tmp_path / "bin"
+    d.mkdir()
+    shutil.copy(RELATED, d / "factory-related-tests")
+    shutil.copy(EDIT, d / "factory-edit-check")
+    stub = tmp_path / "stub.py"
+    stub.write_text(EDIT.read_text() + "\nPLANTED = True\n")
+    py_compile.compile(str(stub), cfile=importlib.util.cache_from_source(str(d / "factory-edit-check")),
+                       doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    lib, why = load("frt_pyc", d / "factory-related-tests").load_lib()
+    assert lib is not None and why is None
+    assert not hasattr(lib, "PLANTED") and lib.__file__ == str(d / "factory-edit-check")
+
+
 # ---- 5: a lint tool that failed does not pass --check
 
 
