@@ -18,8 +18,14 @@ assignees) and writes to readable non-factory PRs pass (the REST merge of a
 factory PR does not). Every GraphQL mutation and every GraphQL query read
 from a file or stdin is denied. A PR number the local job files do not know
 is resolved with `gh pr view`; a failed lookup denies. Labels, reviewers,
-approvals and `update-branch` pass, as does every other gh call and every
-non-factory PR (its merges included). GOO-872 (finding 12): a `gh api`
+approvals and `update-branch` pass, as does every non-factory PR (its
+merges included). GOO-1073: outside pr, issue and api, only the gh reads in
+GH_READS run, in every folder (view, list, status, `auth status` without
+the token, ...); token export, login changes, secret, variable and key
+writes, and every repo, run, workflow, release, label, gist, cache,
+project, config, extension, codespace, alias and copilot write are denied,
+directly, through a runner, in shell or interpreter code; the owner runs
+them in their own terminal. GOO-872 (finding 12): a `gh api`
 write whose endpoint holds `%`, `.`, `..` or an empty segment is denied;
 `graphql` and the API host are read in any case; `{branch}` is the current
 branch; a branch rename, protection or merge-upstream write on a factory or
@@ -212,8 +218,8 @@ GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse"
                "gist", "label", "search", "status", "codespace", "cs", "secret", "variable",
                "cache", "ssh-key", "gpg-key", "config", "extension", "extensions", "ext",
                "ruleset", "rs", "attestation", "at", "completion", "project", "org", "alias",
-               "help", "copilot", "agent-task", "preview", "licenses", "accessibility",
-               "a11y", "version", "--version", "--help", "-h"}
+               "help", "copilot", "agent-task", "agent-tasks", "agent", "agents", "preview",
+               "licenses", "accessibility", "a11y", "version", "--version", "--help", "-h"}
 # Flags that carry text on an unknown gh word (an alias or extension).
 ALIAS_TEXT_FLAGS = TEXT_FLAGS | COMMENT_FLAGS | {"-f", "--field", "--raw-field", "--input",
                                                  "-m", "--message", "--subject"}
@@ -375,6 +381,8 @@ RUNNERS = {"env": {"-u", "--unset", "-S", "--split-string", "-P", "-C", "--chdir
 # the ordered words by position.
 RISKY_CALL = re.compile(r"\b(?:pr|issue)\b\s+(?:comment|create|new|edit|review|close|reopen|"
                         r"merge|ready)\b|\bgraphql\b"
+                        r"|\bauth\b\s+(?:token|login|logout|refresh|setup-git|switch)\b"
+                        r"|--show-token|\b(?:secret|variable)\b\s+(?:set|delete|remove)\b"
                         r"|api\.github\.com|api\.linear\.app|linear\.key"
                         r"|owner-chat|\.claude/projects/"
                         r"|" + OWNER_ENV_RE.pattern, re.I)
@@ -404,6 +412,20 @@ CODE_GH_API = re.compile(r"\bgh\b.{0,80}?\bapi\b", re.S)
 CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bjson\s*[=:]|"
                         r"\bbody\s*[=:]|--data|--field|--raw-field|--input|\s-[fFdX]\b|"
                         r"mutation|graphql", re.I)
+# GOO-1073: gh in interpreter code that exports or changes credentials,
+# secrets or keys, or writes outside pr, issue and api.
+CODE_GH_CRED = re.compile(r"\bgh\b.{0,80}?\b(?:auth\b.{0,40}?\b(?:token|login|logout|refresh|"
+                          r"setup-git|switch)|(?:secret|variable|ssh-key|gpg-key)\b.{0,40}?\b"
+                          r"(?:set|delete|remove|add|get))\b|--show-token", re.S)
+CODE_GH_WRITE = re.compile(
+    r"\bgh\b.{0,80}?\b(?:repo|release|workflow|run|label|gist|cache|project|config|"
+    r"extensions?|ext|codespace|cs|alias|agent-tasks?|agents?|ruleset|rs)\b.{0,40}?\b"
+    r"(?:create|delete|edit|rename|archive|unarchive|fork|sync|set-default|upload|"
+    r"delete-asset|rerun|cancel|enable|disable|install|upgrade|remove|exec|set|clear-cache|"
+    r"import|item-add|item-create|item-edit|item-delete|item-archive|field-create|"
+    r"field-delete|close|copy|link|unlink|mark-template|ssh|cp|stop|rebuild|ports|code|"
+    r"jupyter)\b|\bgh\b.{0,80}?\b(?:workflow)\b.{0,40}?\brun\b|\bgh\b.{0,40}?\bcopilot\b",
+    re.S)
 GH_TOKEN = re.compile(r"\bgh\s+auth\s+token\b|\bGH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_ENTERPRISE_TOKEN\b")
 # GOO-872: git push in interpreter code. The words between `git` and the push
 # word may be quotes, commas, blanks and brackets only (a list element per
@@ -1569,11 +1591,9 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
                 state.setdefault("takes", "gh pr checkout")
             return why
         return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
-    if len(args) < 2:
-        return None
     if args[0] == "api":
-        return api_verdict(args[1:], prs, branches, cur, piped)
-    return None
+        return api_verdict(args[1:], prs, branches, cur, piped) if len(args) > 1 else None
+    return group_verdict(args)
 
 
 # gh commands that only read: the only ones allowed from a throwaway worktree.
@@ -1583,6 +1603,108 @@ GH_READ_ONLY = {"pr": {"view", "list", "diff", "checks", "status"},
                 "repo": {"view"}, "release": {"view", "list"}, "workflow": {"view", "list"},
                 "search": None, "status": None, "auth": {"status"}, "version": None,
                 "help": None, "--version": None, "--help": None}
+
+
+# GOO-1073: outside pr, issue and api, a session runs only the gh reads
+# named here (gh 2.105), in every folder: no credential export or login
+# change, no repo, release, workflow, secret, key or settings write. The
+# owner runs the rest in their own terminal. Group -> subcommand -> None
+# (a read) or the reads of its own subcommands (`gh repo deploy-key list`);
+# a group that maps to None reads in full. `ls` is gh's alias for `list`.
+GH_READS: dict = {
+    "auth": {"status": None},
+    "repo": {"view": None, "list": None, "clone": None, "read-file": None, "read-dir": None,
+             "set-default": None, "deploy-key": {"list"}, "autolink": {"list", "view"},
+             "gitignore": {"list", "view"}, "license": {"list", "view"}},
+    "run": {"view": None, "list": None, "watch": None, "download": None},
+    "workflow": {"view": None, "list": None},
+    "release": {"view": None, "list": None, "download": None, "verify": None,
+                "verify-asset": None},
+    "label": {"list": None}, "cache": {"list": None}, "org": {"list": None},
+    "gist": {"view": None, "list": None, "clone": None},
+    "ruleset": {"view": None, "list": None, "check": None},
+    "project": {"view": None, "list": None, "field-list": None, "item-list": None},
+    "secret": {"list": None}, "variable": {"list": None},
+    "ssh-key": {"list": None}, "gpg-key": {"list": None},
+    "config": {"get": None, "list": None},
+    "extension": {"list": None, "search": None},
+    "codespace": {"view": None, "list": None},
+    "attestation": {"verify": None, "download": None, "trusted-root": None},
+    "alias": {"list": None},
+    "agent-task": {"view": None, "list": None},
+    "copilot": {},  # it runs the commands it suggests
+    "browse": None, "search": None, "status": None, "completion": None, "help": None,
+    "version": None, "--version": None, "--help": None, "-h": None, "licenses": None,
+    "accessibility": None, "preview": None}
+GH_GROUP_ALIASES = {"extensions": "extension", "ext": "extension", "cs": "codespace",
+                    "at": "attestation", "rs": "ruleset", "a11y": "accessibility",
+                    "agent-tasks": "agent-task", "agent": "agent-task", "agents": "agent-task"}
+CREDENTIAL_GROUPS = {"auth", "secret", "variable", "ssh-key", "gpg-key"}
+READ_HINT = ("a Claude session runs only gh reads outside pr, issue and api (view, list, "
+             "status, ...); ask the owner to run this one in their own terminal.")
+
+
+def group_verdict(args: list[str]) -> Reason | None:
+    """GOO-1073: a reason to deny a gh call outside pr, issue and api that
+    is not a read in GH_READS (args: the group and the words after it, gh's
+    own flags removed). Repo flags may stand before a subcommand; help
+    passes; any other flag there, or a word the guard cannot read, denies."""
+    group = GH_GROUP_ALIASES.get(args[0], args[0])
+    if group not in GH_READS:
+        return None  # an alias or extension: gh_verdict reads its text flags
+    table, words, j = GH_READS[group], [group], 1
+    while table is not None:
+        if not table:  # copilot
+            return deny(f"gh {group}: it runs commands the guard cannot read", READ_HINT)
+        while j < len(args) and args[j].startswith("-"):
+            a = args[j]
+            if a in ("-h", "--help") or a.startswith("--help="):
+                return None
+            if a in GH_GLOBAL_VALUE:
+                j += 2
+            elif a.startswith("--repo=") or (a.startswith("-R") and len(a) > 2):
+                j += 1
+            else:
+                return deny(f"gh {' '.join(words)} with {a} before the subcommand, which "
+                            "the guard cannot place", SUB_HINT)
+        if j >= len(args):
+            return None  # the group's help
+        sub = args[j]
+        if unreadable(sub):
+            return deny(f"gh {' '.join(words)} with a subcommand the guard cannot read "
+                        f"({sub})", SUB_HINT)
+        sub = "list" if sub == "ls" else sub
+        words.append(sub)
+        j += 1
+        if sub not in table:
+            what = ("it exports or changes GitHub credentials, secrets or keys"
+                    if group in CREDENTIAL_GROUPS else "it is not a read")
+            return deny(f"gh {' '.join(words)}: {what}", READ_HINT)
+        table = None if isinstance(table, set) else table[sub]
+    return read_flags_verdict(words, args[j:])
+
+
+def read_flags_verdict(words: list[str], rest: list[str]) -> Reason | None:
+    """GOO-1073: the reads in GH_READS that a flag or an argument turns
+    into a credential export or a write."""
+    if words == ["auth", "status"]:
+        for a in rest:
+            if a.startswith("--show-token"):
+                return deny("gh auth status --show-token: it prints the GitHub token",
+                            READ_HINT)
+            if a.startswith("-") and not a.startswith("--"):
+                for c in a[1:]:  # -at; -h takes a value: -hgithub.com
+                    if c == "t":
+                        return deny(f"gh auth status {a}: it prints the GitHub token",
+                                    READ_HINT)
+                    if c == "h":
+                        break
+    if words[0] == "config" and any("token" in a.lower() for a in rest):
+        return deny(f"gh {' '.join(words)} of a token setting", READ_HINT)
+    if words == ["repo", "set-default"] and not ({"-v", "--view"} & set(rest)):
+        return deny("gh repo set-default: it changes the repository gh writes to",
+                    READ_HINT)
+    return None
 
 
 def gh_read_only(args: list[str]) -> bool:
@@ -1600,6 +1722,12 @@ def text_shape(argv: list[str]) -> bool:
     whatever runs them? GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
     read; the words after it hold those after any later one (linear time)."""
     seen = set()
+    for i, a in enumerate(argv):  # GOO-1073: credential export and changes
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a == "--show-token" or (a == "auth" and nxt in (
+                "token", "login", "logout", "refresh", "setup-git", "switch")) or (
+                a in ("secret", "variable") and nxt in ("set", "delete", "remove")):
+            return True
     for i, a in enumerate(argv):
         if a not in ("pr", "issue", "api"):
             continue
@@ -2108,6 +2236,11 @@ def code_verdict(code: str, interp: str, cwd: str | None = None) -> Reason | Non
         return deny(f"{interp} code that runs a gh text write", GENERIC_HINT)
     if CODE_GH_API.search(code) and CODE_WRITE.search(code):
         return deny(f"{interp} code that runs a gh api write", GENERIC_HINT)
+    if CODE_GH_CRED.search(code):  # GOO-1073
+        return deny(f"{interp} code that runs gh on credentials, secrets or keys", READ_HINT)
+    if CODE_GH_WRITE.search(code):
+        return deny(f"{interp} code that runs a gh write outside pr, issue and api",
+                    READ_HINT)
     if "api.github.com" in code and CODE_WRITE.search(code):
         return deny(f"{interp} code that writes to api.github.com", GENERIC_HINT)
     if "api.linear.app" in code:  # every Linear GraphQL call is a POST
