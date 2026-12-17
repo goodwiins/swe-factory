@@ -57,8 +57,11 @@ def _readings(root: Path, windows: tuple[str, ...] = ()) -> list[tuple[str, dict
         try:
             data = loads(read.text)
             seen = int(data.get("seen_at") or 0)
+            # GOO-828: a seen_at too large for a float (400 digits, say)
+            # would overflow the age arithmetic; such a reading is dropped.
+            float(seen)
             limits = data.get("rate_limits") or {}
-        except (ValueError, AttributeError, TypeError):
+        except (ValueError, AttributeError, TypeError, OverflowError):
             continue
         if not isinstance(limits, dict):
             continue
