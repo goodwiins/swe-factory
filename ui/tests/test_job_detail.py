@@ -409,3 +409,14 @@ def test_rerun_hidden_whatever_the_line_ends(factory: Factory, eol: str) -> None
     text = art.json()["text"]
     assert reviews.HIDDEN_NOTICE in text
     assert "after the hidden section" in text
+
+
+def test_fence_indented_under_a_list_item_renders_as_code(tmp_path: Path) -> None:
+    """GOO-828: a fenced block indented under a list item is a code block,
+    not text joined into the item."""
+    out = render("markdown", {"text": "- step\n  ```\n  echo hi\n  ```\n- next\n"}, tmp_path)
+    assert "<pre><code>" in out["html"]
+    code = out["html"].split("<pre><code>")[1].split("</code></pre>")[0]
+    assert "echo hi" in code
+    items = [li.split("</li>")[0] for li in out["html"].split("<li>")[1:]]
+    assert items and all("```" not in li and "echo hi" not in li for li in items)
