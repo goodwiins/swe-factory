@@ -51,6 +51,26 @@ CHILD_ENV_NAMES = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME"
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 TERM_GRACE = 5
 
+# GOO-828: every child still running. Each leads its own process group, so
+# the Ctrl-C that stops the server never reaches it: stop_all() does.
+_LIVE: set[subprocess.Popen[bytes]] = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def stop_all() -> None:
+    """Stop every helper and gh run still going, as the server stops:
+    SIGTERM to each group, SIGKILL to those still there TERM_GRACE s later."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE)
+    for proc in procs:
+        _signal(proc, signal.SIGTERM)
+    deadline = time.monotonic() + TERM_GRACE
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            _signal(proc, signal.SIGKILL)
+
 
 def argv_for(name: str, root: Path) -> tuple[str, ...]:
     """The fixed argv of an allowed command, with the helper under `root`."""
@@ -186,6 +206,20 @@ def _spawn(
     except OSError as e:
         out["error"] = f"could not start {what}: {e.strerror or type(e).__name__}"
         return out, None
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
+    try:
+        return _wait(proc, out, timeout)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
+
+
+def _wait(
+    proc: subprocess.Popen[bytes], out: dict[str, Any], timeout: float
+) -> tuple[dict[str, Any], str | None]:
+    """_spawn's wait for a started child: drains its pipes, stops it on a
+    timeout or an oversize output, and fills in `out`."""
     assert proc.stdout is not None and proc.stderr is not None
     kill: list[threading.Timer] = []
 
