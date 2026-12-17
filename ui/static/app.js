@@ -51,6 +51,11 @@
 
   const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 
+  // A job id as a link to its page; any other text stays plain.
+  function jobLink(id) {
+    return typeof id === "string" && JOB_ID.test(id) ? h("a", { href: "#/jobs/" + id }, id) : dash(id);
+  }
+
   function compact(v) {
     if (v === null || v === undefined) return "-";
     return typeof v === "object" ? JSON.stringify(v) : String(v);
@@ -853,16 +858,17 @@
       checksNote(data.checks_status),
       all.length ? jobsFilterBar({ ...ui, repo, phase }, counts, found.length, actions, multiRepo ? repoCounts : null, phaseCounts) : null,
       body,
+      // GOO-828: each links to its job page, which shows both groups.
       noCache.length
         ? [
             h("h2", null, "Jobs not in cache"),
-            h("ul", null, noCache.map((r) => h("li", null, r.id))),
+            h("ul", null, noCache.map((r) => h("li", null, jobLink(r.id)))),
           ]
         : null,
       unreadable.length
         ? [
             h("h2", null, "Unreadable job.json"),
-            h("ul", null, unreadable.map((r) => h("li", null, r.id + ": unreadable"))),
+            h("ul", null, unreadable.map((r) => h("li", null, jobLink(r.id), ": unreadable"))),
           ]
         : null,
     );
@@ -1141,7 +1147,7 @@
       table(
         ["Job", "Verdict", "Why", "Flags", "Expect", "Match", "Owner verdict", "Owner note", "At", "Proof"],
         (data.rows || []).map((r) => [
-          typeof r.job === "string" && JOB_ID.test(r.job) ? h("a", { href: "#/jobs/" + r.job }, r.job) : dash(r.job),
+          jobLink(r.job),
           badge(r.verdict),
           dash(r.why),
           flagsCell(r),
