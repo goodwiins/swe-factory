@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from conftest import Factory, FakeClock, start
@@ -155,8 +156,12 @@ def test_doctor_serves_stale_result_while_a_refresh_runs(
     clock.t += 301
     refresh = threading.Thread(target=r.get, args=("doctor",), daemon=True)
     refresh.start()
-    while _runs(factory, "doctor") < 2:
+    # GOO-828: bounded, so a refresh that never launches fails the test
+    # instead of hanging it.
+    deadline = time.monotonic() + 10
+    while _runs(factory, "doctor") < 2 and time.monotonic() < deadline:
         refresh.join(0.05)
+    assert _runs(factory, "doctor") >= 2, "refresh never started"
     during = r.get("doctor")
     assert refresh.is_alive()
     assert during["as_of"] == first["as_of"]
