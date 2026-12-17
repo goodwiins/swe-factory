@@ -417,3 +417,21 @@ def test_fence_indented_under_a_list_item_renders_as_code(tmp_path: Path) -> Non
     assert "echo hi" in code
     items = [li.split("</li>")[0] for li in out["html"].split("<li>")[1:]]
     assert items and all("```" not in li and "echo hi" not in li for li in items)
+
+
+def test_opened_artifact_renders_loading_text_and_raw(running: Running, tmp_path: Path) -> None:
+    """GOO-828: an opened artifact shows "loading" until its text arrives,
+    then the rendered text with a raw toggle, or the raw text."""
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    key = "round-1/review-verify"
+    view = {"detail": detail, "texts": {}, "open": [key], "raw": []}
+    out = render("job", view, tmp_path)
+    assert '<p class="note">loading</p>' in out["html"]
+    view["texts"] = {key: {"key": key, "text": "# H\n- a", "truncated": False}}
+    out = render("job", view, tmp_path)
+    assert "<h1>H</h1>" in out["html"] and "<li>a</li>" in out["html"]
+    assert "Show raw" in out["text"] and "loading" not in out["text"]
+    view["raw"] = [key]
+    out = render("job", view, tmp_path)
+    assert '<pre class="raw"># H\n- a</pre>' in out["html"]
+    assert "Show rendered" in out["text"] and "<h1>H</h1>" not in out["html"]
