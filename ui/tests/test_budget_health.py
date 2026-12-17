@@ -380,3 +380,18 @@ def test_budget_without_reading_ages_keeps_the_limits(factory: Factory, tmp_path
     )
     text = render("budget", data, tmp_path)["text"]
     assert "Default limit" in text and "Readings" in text
+
+
+def test_a_seen_at_too_large_for_a_float_is_dropped(factory: Factory) -> None:
+    """GOO-828: a 400-digit seen_at parses as an int, but its age overflows
+    a float. That reading is dropped; /api/budget still answers."""
+    huge = "huge-seen-at-0006"
+    (factory.root / "usage" / f"{huge}.json").write_text(
+        '{"seen_at": ' + "9" * 400 + ', "rate_limits": {}}'
+    )
+    for running in start(factory):
+        res = running.get("/api/budget")
+    assert res.status == 200
+    data = res.json()
+    assert huge[:8] not in [r["session"] for r in data["readings"]]
+    assert [c["session"] for c in factory.calls() if c["name"] == "budget"] == [NEWEST_SESSION]
