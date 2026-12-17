@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 from pathlib import Path
 
@@ -39,13 +40,23 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> None:
             file=sys.stderr,
         )
         sys.exit(1)
+    # GOO-828: SIGTERM and SIGHUP stop the server as Ctrl-C does, so the
+    # finally below runs and stops the helper runs still going (each in its
+    # own process group, out of reach of the signal).
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _interrupt)
     print(f"factory-ui: listening on {config.HOST}:{args.port}", file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        runner.stop_all()
         srv.server_close()
+
+
+def _interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":
