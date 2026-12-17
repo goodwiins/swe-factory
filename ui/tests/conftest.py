@@ -568,7 +568,7 @@ DEFAULT_CONTROL = {
 }
 
 FAKE_F = """#!{python}
-import json, os, sys, time
+import json, os, signal, sys, time
 LOG = {log!r}
 CONTROL = {control!r}
 args = sys.argv[1:]
@@ -588,6 +588,8 @@ with open(LOG, "a") as fh:
     }}) + "\\n")
 with open(CONTROL) as fh:
     spec = json.load(fh).get(name, {{"out": {{"error": "unknown"}}, "exit": 2}})
+if spec.get("ignore_term"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if spec.get("sleep"):
     time.sleep(spec["sleep"])
 if spec.get("stderr"):
@@ -596,6 +598,9 @@ if "raw" in spec:
     sys.stdout.write(spec["raw"])
 else:
     print(json.dumps(spec["out"]))
+if spec.get("sleep_after"):
+    sys.stdout.flush()
+    time.sleep(spec["sleep_after"])
 sys.exit(spec.get("exit", 0))
 """
 
