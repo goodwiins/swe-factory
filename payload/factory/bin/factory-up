@@ -64,6 +64,8 @@ LOOPS = [
 # Parallel jobs v1 (PARALLEL-SPEC.md 5.6): the second slot's loop, kept only
 # while the mode is on with 2 or more slots.
 EXTRA = {"name": "factory-2", "label": "factory-2", "prompt": "/loop /swe-factory next --slot 2"}
+SESSION_TITLES = {"factory": "Factory - Dispatch 1", "factory-2": "Factory - Dispatch 2",
+                  "merge": "Factory - Merge", "review": "Factory - Review"}
 PARALLEL_TIMEOUT = 20
 # Each `factory-job-session` step (job_sessions): the script's timeout.
 # Only close-finished waits for agents to leave; `label` and `status
@@ -133,7 +135,7 @@ def start(loop: dict) -> None:
     if DRY:
         log(f"{loop['name']}: would start claude in {pane} and send {loop['prompt']!r}"); return
     if not herdr("agent", "start", loop["name"], "--kind", "claude", "--pane", pane,
-                 "--timeout", "120000"):
+                 "--timeout", "120000", "--", "--name", SESSION_TITLES[loop["name"]]):
         log(f"{loop['name']}: agent start failed in {pane}"); return
     prompt(loop)
 

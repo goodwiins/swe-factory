@@ -3676,7 +3676,8 @@ def test_push_records_an_earlier_push_it_failed_to_save(jobs, monkeypatch):
     d = F.load("j")
     # H7: the content checks still ran; only the git push was skipped.
     assert (d["phase"], d["pushed_head"]) == ("pushed", h)
-    assert ran == [("preflight", {"content_only": True, "approved_head": h, "expected_remote": h})]
+    assert ran == [("preflight", {"content_only": True, "approved_head": h,
+                                  "expected_remote": h, "approved_rev": 1})]
     # Someone else's head is still refused.
     F.STORE.docs["j"].update(phase="approve", pushed_head=None)
     monkeypatch.setattr(F, "remote_head", lambda d: "f" * 40)
@@ -4796,6 +4797,77 @@ def test_commit_refuses_a_merge_head_that_is_not_the_base(jobs, tmp_path, monkey
     (wt / ".git" / "MERGE_HEAD").write_text(sh("git", "rev-parse", "origin/develop", cwd=wt) + "\n")
     assert call(F.cmd_commit, "j", ["-m", "add env"]) == 1
     assert "is not a commit of origin/develop that HEAD lacks" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("case", ["retry", "chat", "still-dirty", "moved", "edit", "mixed",
+                                  "explicit-build", "tampered", "multiple", "interrupted"])
+def test_reopen_after_dirty_approved_push(jobs, tmp_path, monkeypatch, case):
+    """A failed push can cost another approval, never an implicit approval."""
+    wt = git_repo(tmp_path)
+    base = sh("git", "rev-parse", "develop", cwd=wt)
+    h = commit_file(wt, "README", "job\n", "feat: job")
+    monkeypatch.setattr(F, "REPO", wt)
+    pushes = []
+    gitleaks_ok(monkeypatch, pushes=pushes)
+    make_job(jobs, "j", phase="approve", round=1, max_rounds=1, worktree=str(wt),
+             base_sha=base, lenses_round={"1": ["code", "security"]}, screenshots=2)
+    folder = jobs / "j"
+    (folder / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (folder / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    if case != "mixed":
+        (folder / "pr-body.md").write_text("## Summary\nok\n")
+    (wt / "README").write_text("local edits\n")
+    assert call(F.cmd_push, "j") == 1 and not pushes
+    assert (wt / "README").read_text() == "local edits\n"
+    (folder / "decision.md").write_text(
+        f"ESCALATE\nKIND: DEFECT\nHEAD: {h}\n\n## For the human\nRetry after cleanup?\n")
+    assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    if case == "moved":
+        commit_file(wt, "README", "moved\n", "fix: newer")
+    elif case != "still-dirty":
+        (wt / "README").write_text("job\n")
+    note = folder / "answers.md"
+    body = "Owner: Retry"
+    if case == "edit":
+        body += " after fixing the bug"
+    if case == "chat":
+        body = ("Owner: I'll restore them; retry (Recommended)\n\nQuestion: Restore the two files?\n\n"
+                "(from chat, mini, 2026-01-01T00:00:00Z, q=123456789abc, ref 123456789abc)")
+    comments = [{"body": body, "createdAt": "2099-01-01T00:00:00Z", "user": LINEAR_ME}]
+    if case == "multiple":
+        comments.append({**comments[0], "body": "Owner: Rework this"})
+    F.STORE.comments = lambda issue: comments
+    if case == "interrupted":
+        with monkeypatch.context() as m:
+            def unavailable(doc):
+                raise F.StoreError("temporary outage")
+            m.setattr(F.STORE, "write", unavailable)
+            assert call(F.cmd_answers, "j") == 4
+        assert F.load("j")["phase"] == "escalated" and not pushes
+    assert call(F.cmd_answers, "j") == 0
+    if case == "tampered":
+        note.write_text("Owner: Retry\n")
+    args = ["--note", str(note)] + (["--to", "build"] if case == "explicit-build" else [])
+    code = call(F.cmd_reopen, "j", args)
+    d = F.load("j")
+    if case == "still-dirty":
+        assert code == 1 and d["phase"] == "escalated" and d["round"] == 1
+        assert (wt / "README").read_text() == "local edits\n"
+        return
+    assert code == 0 and "retry_push" not in d
+    if case not in ("retry", "chat", "interrupted"):
+        assert (d["phase"], d["round"]) == ("build", 2)
+        return
+    assert (d["phase"], d["round"], d["max_rounds"], d["screenshots"]) == ("approve", 1, 1, 2)
+    assert (folder / "answers-1.md").read_bytes() == note.read_bytes()
+    assert not (folder / "decision.md").exists()
+    assert call(F.cmd_push, "j") == 1 and not pushes
+    assert call(F.cmd_reopen, "j", args) == 2  # active jobs cannot reopen implicitly
+    assert len(F.load("j")["reopens"]) == 1
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    assert call(F.cmd_push, "j") == 0 and len(pushes) == 1
 
 
 def test_push_records_a_landed_push_despite_conflicts_and_a_dirty_tree(jobs, tmp_path, monkeypatch, capsys):

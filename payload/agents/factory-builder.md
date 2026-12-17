@@ -103,6 +103,12 @@ jobs. Never touch another job's worktree.
 
 ## Rerun tests
 
+For background checks, wait for the original task's completion and read
+its exit status. To see progress, read a finite log excerpt. Never use
+`tail -F` or `tail -f` to wait for a matching line. The reader can stay
+alive after the tests and the matching command finish. A log line alone
+does not establish success. Do not start another run while one is active.
+
 The permission check refuses test runs chained with `cd`, `&&`, `;` or `|`
 (and a `cd` does not carry over to your next Bash call). So run tests this
 way:

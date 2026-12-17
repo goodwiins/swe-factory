@@ -233,6 +233,8 @@ def test_second_loop_starts_only_when_on_with_two_slots(tmp_path, monkeypatch, c
     prompts = [c[2:] for c in w.acts() if c[:2] == ["agent", "prompt"]]
     if mode == "on 2":
         assert started == list(OLD_LOOPS) + ["factory-2"]
+        assert [c[-3:] for c in w.acts() if c[:3] == ["agent", "start", "factory-2"]] == [
+            ["--", "--name", "Factory - Dispatch 2"]]
         assert prompts[-1] == ["factory-2", EXTRA_PROMPT]
         assert [p for p in prompts if p[0] == "factory-2"] == [["factory-2", EXTRA_PROMPT]]
         assert ["workspace", "create", "--label", "factory-2"] == \
@@ -487,10 +489,18 @@ def test_mode_off_watchdog_is_todays(tmp_path, monkeypatch, capsys, mode, dry, n
     if s0n is not None and not dry:
         s0n.pop("factory-2", None)   # the old watchdog never wrote it; a leftover is dropped
     assert norm(s1) == s0n
-    assert w1.acts() == w0.acts()
+    # Naming Claude is the only change to a legacy launch. Compare every
+    # original argument, including the loop identity and its exact prompt.
+    titles = {"factory": "Factory - Dispatch 1", "review": "Factory - Review", "merge": "Factory - Merge"}
+
+    def named(c):
+        return c + ["--", "--name", titles[c[2]]] if c[:2] == ["agent", "start"] else c
+
+    assert w1.acts() == [named(c) for c in w0.acts()]
     helper = UP_HELPER
     # GOO-911: the same helper calls, now without the watchdog's python.
     old_calls = [c[1:] if c[:2] == [sys.executable, helper] else c for c in w0.calls]
+    old_calls = [["herdr", *named(c[1:])] if c[0] == "herdr" else c for c in old_calls]
     new = [c for c in w1.calls if c not in old_calls]
     assert [c for c in old_calls if c not in w1.calls] == []
     assert sorted(map(tuple, new)) == sorted(
@@ -907,7 +917,7 @@ def test_a_loop_starts_in_the_labelled_workspace_that_has_a_shell(tmp_path, monk
     lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
     assert not [c for c in w.acts() if c[:2] == ["workspace", "create"]]
     assert ["agent", "start", "merge", "--kind", "claude", "--pane", "w8:p1",
-            "--timeout", "120000"] in w.acts()
+            "--timeout", "120000", "--", "--name", "Factory - Merge"] in w.acts()
     assert "merge: 2 workspaces are labelled merge (w7, w8); using w8" in lines
 
 
@@ -928,7 +938,7 @@ def test_duplicate_labelled_workspaces_other_branches(tmp_path, monkeypatch, cap
     creates = [c for c in w.acts() if c[:2] == ["workspace", "create"]]
     assert len(creates) == (0 if free[0] else 1)
     assert ["agent", "start", "merge", "--kind", "claude", "--pane", pane,
-            "--timeout", "120000"] in w.acts()
+            "--timeout", "120000", "--", "--name", "Factory - Merge"] in w.acts()
     assert f"merge: 2 workspaces are labelled merge (w7, w8); {want}" in lines
     if free[0]:
         assert [c for c in w.herdr_calls() if c[:2] == ["pane", "list"]] == [

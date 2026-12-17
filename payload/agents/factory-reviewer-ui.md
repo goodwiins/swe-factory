@@ -48,9 +48,18 @@ or the base ref. Use the moving base ref only for a conflict check.
 
 ## Look at it
 
-If the change shows up on a page, look at it. Start the dev server from
-AGENTS.md in the worktree, in the background, on your port.
-NOUS repo (profile `nous`): Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`,
+If the change shows up on a page, look at it.
+
+For NOUS (profile `nous`), never start Next.js in the job worktree, including through a
+test or package script. It can rewrite tracked `frontend/AGENTS.md` and
+`frontend/next-env.d.ts`. Never restore or stash files. Use the before/after
+pairs below and any isolated verifier screenshots for this head. Record
+what you could not inspect live. Missing visual evidence still means
+`VERDICT: CHANGES`. Skip the server and browser steps below.
+
+For other profiles only, use a preview that leaves tracked files untouched.
+Start the dev server from AGENTS.md in the worktree, in the background, on your port.
+Run Playwright only as `PORT=<your port> BASE_URL=http://localhost:<your port>`,
 with both variables set, and only after your dev server answers on that
 port. Never start or use a server on port 3000 or 8000, and never run the
 `tests/e2e` Playwright project: it is fixed to port 3000.

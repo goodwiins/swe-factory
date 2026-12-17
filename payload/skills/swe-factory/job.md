@@ -688,7 +688,12 @@ or head, or a finding count greater than at the first authorized repair.
      `pr-body.md lacks the line: <line>`, add that line exactly, on a line
      of its own), or `PUSH: REFUSED` with `decision.md covers head ...`
      (run the approver on this head once, step 5).
-   - `escalate`: escalate DEFECT with its message. That is anything in the
+   - `escalate`: escalate DEFECT with its message. If the sole failure is
+     `worktree has uncommitted changes`, leave every file alone. Ask the
+     owner to inspect the changes and choose `Retry` after settling them.
+     Only the owner may decide to discard edits. On reopen, follow the
+     returned phase. A return to `approve` needs a fresh approver decision
+     and all push checks on the same head. Other failures include anything in the
      branch under `PREFLIGHT: FAIL` (a privacy hit, a secret, a leak, a
      conflict: the commit gate should have stopped it, and fixing it means
      rewriting history, which is the human's call),

@@ -301,7 +301,11 @@ A7. **Resume or start one job**, the first id that passes:
 
      **Reopen**: `F reopen <job> --note <folder>/answers.md`, passing that
      file itself, never a copy or a summary. It sends the job back to the
-     spec when it stopped there (the answers become `answers-<k>.md`), else
+     spec when it stopped there (the answers become `answers-<k>.md`).
+     If an approved push failed solely on a dirty worktree, a recorded
+     `Retry` on the same clean head returns to `approve` in the same round.
+     Follow the returned phase. The approver must decide again before push.
+     Never clean a job worktree yourself. Other retries return
      to build with the answers as the rework (`rework-<round>.md`), and it
      also saves them as `answers-<k>.md`, which the approver reads. Set the
      issue In Progress,

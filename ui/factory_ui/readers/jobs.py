@@ -129,6 +129,7 @@ SUMMARY_NEVER = (
     "init_id",  # internal token linking a job to its issue reservation
     "write_token",  # a credential-like token: who may write the document
     "docs",  # the Linear document links of the owner's workspace
+    "retry_push",  # internal checkpoint, not a push authorization or a pending action
 )
 # Within `lease` and each `sessions` row: never the session that holds the
 # lease; a row's session id is shown shortened (sessions.short).
