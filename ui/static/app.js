@@ -1108,7 +1108,9 @@
 
   function flagsCell(row) {
     const out = [];
-    for (const f of row.flags || []) out.push(f);
+    // GOO-828: only a list; a number or an object would throw, a string
+    // would show as its letters.
+    for (const f of Array.isArray(row.flags) ? row.flags : []) out.push(f);
     if (row.flip) out.push("flip");
     if (row.overclaim) out.push("overclaim");
     if (row.revised) out.push("revised");

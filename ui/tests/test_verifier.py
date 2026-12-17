@@ -168,3 +168,27 @@ def test_respec_archives_sort_naturally() -> None:
     job = {"id": "j", "verify_pre_respec": {k: entry for k in ("10", "2", "1.2", "1")}}
     order = [r["respec"] for r in verifier.round_rows([job])]
     assert order == ["1", "1.2", "2", "10"]
+
+
+def test_flags_that_are_not_a_list_show_as_none(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: a backtest row whose flags is a number, an object or a
+    string serves as [] and renders "-", not an exception or its letters."""
+    import json
+
+    from conftest import start
+
+    rows = [{"job": f"2026-01-2{i}-bt-odd", "verdict": "PASS", "flags": f} for i, f in enumerate((5, {"a": 1}, "ab"))]
+    (factory.root / "verify-backtest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    for running in start(factory):
+        data = running.get("/api/verifier").json()
+    assert [r["flags"] for r in data["rows"]] == [[], [], []]
+    data["rounds"] = []
+    html = render("verifier", data, tmp_path)["html"]
+    for r in rows:
+        assert f'{r["job"]}</a></td><td><span class="badge v-pass">PASS</span></td><td>-</td><td>-</td>' in html
+    # The cell itself copes with a raw non-list value too.
+    data["rows"] = [dict(data["rows"][0], flags=5), dict(data["rows"][1], flags={"toString": 1}), dict(data["rows"][2], flags="ab")]
+    html = render("verifier", data, tmp_path)["html"]
+    assert "a, b" not in html
+    for r in rows:
+        assert f'{r["job"]}</a></td><td><span class="badge v-pass">PASS</span></td><td>-</td><td>-</td>' in html
