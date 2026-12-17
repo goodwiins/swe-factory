@@ -425,7 +425,14 @@ def _verify_round(
     file_flags: list[str] = []
     header: dict[str, object] = {}
     key = None
-    for cand in (f"round-{n}/review-verify", f"round-{n}/shadow-verify"):
+    # GOO-828: an entry reads its own field's file (verify_runs the gate's
+    # review-verify, verify_shadow shadow-verify), so a shadow result never
+    # takes the gate file's flags. A file with no entry: the first present.
+    cands = {
+        "verify_runs": (f"round-{n}/review-verify",),
+        "verify_shadow": (f"round-{n}/shadow-verify",),
+    }.get(field or "", (f"round-{n}/review-verify", f"round-{n}/shadow-verify"))
+    for cand in cands:
         if cand in files:
             key = cand
             parts = paths.key_parts(cand)
