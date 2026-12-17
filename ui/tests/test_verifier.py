@@ -192,3 +192,18 @@ def test_flags_that_are_not_a_list_show_as_none(factory: Factory, tmp_path: Path
     assert "a, b" not in html
     for r in rows:
         assert f'{r["job"]}</a></td><td><span class="badge v-pass">PASS</span></td><td>-</td><td>-</td>' in html
+
+
+def test_non_finite_values_count_as_the_helper_counts(factory: Factory, running: Running) -> None:
+    """GOO-828: the helper's backtest count (plain json.loads) accepts NaN
+    and Infinity, so the recomputed block counts such a row too. The row
+    list still skips it, and no NaN reaches the response."""
+    (factory.root / "verify-backtest.jsonl").write_text(
+        '{"job": "x", "verdict": "PASS", "score": NaN}\n{"job": "y", "verdict": "CHANGES", "t": 1e999}\n'
+    )
+    res = running.get("/api/verifier")
+    data = res.json()
+    assert data["backtests"]["rows"] == 2
+    assert data["backtests"]["verdict"] == {"PASS": 1, "CHANGES": 1}
+    assert data["rows"] == [] and data["skipped"] == 2
+    assert b"NaN" not in res.body and b"Infinity" not in res.body
