@@ -106,7 +106,11 @@ def recent_readings(root: Path, now: float, rules: dict[str, Any]) -> list[dict[
     return out
 
 
-_PATH = re.compile(r"(?<![\w.])/[^\s'\"]+")  # an absolute path
+# GOO-828: a path starts with /, ~/, ./ or ../. Quoted (as an OSError
+# quotes it), it is hidden whole up to the closing quote, spaces and all;
+# unquoted, up to the first space or quote.
+_PATH = re.compile(r"(?<![\w.])(?:~|\.{1,2})?/[^\s'\"]+")
+_QUOTED_PATH = re.compile(r"'(?:~|\.{1,2})?/[^'\n]*'|\"(?:~|\.{1,2})?/[^\"\n]*\"")
 
 
 def scrub(value: Any, sid: str | None) -> Any:
@@ -116,6 +120,7 @@ def scrub(value: Any, sid: str | None) -> Any:
         return value
     if sid:
         value = value.replace(sid, short(sid) + "...")
+    value = _QUOTED_PATH.sub(lambda m: m[0][0] + "<path>" + m[0][0], value)
     return _PATH.sub("<path>", value)
 
 
