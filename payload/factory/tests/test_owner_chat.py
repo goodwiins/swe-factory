@@ -453,7 +453,8 @@ def test_answers_accepts_a_chat_answer_once(chat, monkeypatch, capsys):
     assert linear == "GOO-1"
     lines = body.splitlines()
     assert body.startswith("Owner: yes, docs only\nand keep the unit tests\n\n"
-                           "Question: May CI skip e2e on docs PRs?\n\n(from chat, mini, ")
+                           "Question: May CI skip e2e on docs PRs?\n\n"
+                           f"Conversation: claude --resume {SID}\n\n(from chat, mini, ")
     assert lines[-1].startswith(f"(from chat, mini, 2026-11-24T11:00:00Z, q={QH}, ref ")
     assert F.chat_tier(body) and F.chat_ref(body) and len(F.chat_ref(body)) == 12
     assert F.owner_prefixed(body)
@@ -478,7 +479,8 @@ def test_answers_accepts_a_record_under_the_linear_id(chat, monkeypatch, capsys)
     hook(monkeypatch, capsys, prompt_payload(prompt, str(chat["tp"])))
     code, out = answers(capsys)
     assert code == 0 and chat["store"].posted[0][1].startswith(
-        "Owner: go ahead\n\nQuestion: May CI skip e2e on docs PRs?\n\n(from chat")
+        "Owner: go ahead\n\nQuestion: May CI skip e2e on docs PRs?\n\n"
+        f"Conversation: claude --resume {SID}\n\n(from chat")
 
 
 def test_answers_accepts_an_ask_answer(chat, monkeypatch, capsys):
@@ -493,7 +495,8 @@ def test_answers_accepts_an_ask_answer(chat, monkeypatch, capsys):
     code, out = answers(capsys)
     assert code == 0, out
     assert chat["store"].posted[0][1].startswith(
-        "Owner: No\n\nNotes: only Fridays\n\nQuestion: May CI skip e2e on docs PRs?\n\n(from chat")
+        "Owner: No\n\nNotes: only Fridays\n\nQuestion: May CI skip e2e on docs PRs?\n\n"
+        f"Conversation: claude --resume {SID}\n\n(from chat")
 
 
 def test_goo_855_a_missing_hook_delivery_is_visible_and_retryable(chat, monkeypatch, capsys):
@@ -4895,3 +4898,76 @@ def test_an_answer_naming_the_id_field_never_posts_twice(monkeypatch, status):
     assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
     assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
     assert list(comments) == [cid] and all("id" in c for c in creates)
+
+
+# ============================================ GOO-821: the conversation link
+
+RC = "session_012ogwfWLgdmySPzzL6tEnqQ"
+
+
+@pytest.mark.parametrize("rc", [None, RC])
+def test_goo_821_the_owner_comment_links_its_conversation(chat, monkeypatch, capsys, rc):
+    """GOO-821: the `Owner:` comment names the conversation the answer came
+    from, an audit aid (not evidence, no authority): its Remote Control page
+    when the session has one, else `claude --resume <session id>`. The line
+    sits above the trailer, so the trailer and the GOO-876 marker read as
+    before. answers.md and the answers `F answers` prints leave it out (they
+    are text sessions copy into commits and PR bodies), and the privacy scan
+    refuses either link in text bound for GitHub."""
+    folder = F.CLAUDE_SESSIONS
+    folder.mkdir(exist_ok=True)
+    meta = {"pid": 70731, "sessionId": SID, "cwd": "/x"}
+    if rc:
+        meta["bridgeSessionId"] = rc
+    (folder / "70731.json").write_text(json.dumps(meta))
+    s = chat["store"]
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    code, out = answers(capsys)
+    assert code == 0, out
+    ((_, body),) = s.posted
+    link = f"https://claude.ai/code/{rc}" if rc else f"claude --resume {SID}"
+    assert (f"Question: May CI skip e2e on docs PRs?\n\nConversation: {link}\n\n"
+            "(from chat, mini, ") in body
+    key = F.chat_records(JOB)[0]["key"]
+    assert F.chat_tier(body) and F.chat_ref(body) == key[:12]
+    assert F.chat_marked(body, F.chat_marker(key)) and F.owner_prefixed(body)
+    assert F.scan(body, "pr-body.md", models=False)
+    text = (chat["jobs"] / JOB / "answers.md").read_text()
+    assert "Owner: yes, docs only" in text and "### Linear GOO-1 (from chat), " in text
+    assert "Conversation:" not in text and link not in text
+    assert all("Conversation:" not in a["body"] for a in out["answers"])
+    # The next run reads the comment back from Linear: still one answer, no link.
+    assert [n["body"] for n in s.notes["GOO-1"]] == [body]
+    code, out = answers(capsys)
+    assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 0
+    assert [a["source"] for a in out["answers"]] == ["Linear GOO-1 (from chat)"]
+    assert (chat["jobs"] / JOB / "answers.md").read_text() == text
+
+
+def test_goo_821_a_linked_chat_retry_still_reads_as_a_plain_retry(chat, monkeypatch, capsys):
+    """GOO-821: the link line sits between the question and the trailer;
+    a plain chat `retry` after a failed push still counts as one."""
+    d = F.load(JOB)
+    d["retry_push"] = {"head": "abc", "round": 1}
+    F.save(d)
+    prompt = f"owner: {JOB} retry"
+    write_transcript(chat["tp"], [user_entry(prompt)])
+    hook(monkeypatch, capsys, prompt_payload(prompt, str(chat["tp"])))
+    code, out = answers(capsys)
+    assert code == 0, out
+    assert f"\n\nConversation: claude --resume {SID}\n\n(from chat" in chat["store"].posted[0][1]
+    assert F.load(JOB)["retry_push"].get("answer_sha")
+
+
+@pytest.mark.parametrize("text,found", [
+    (f"resume it with claude --resume {SID}", True),
+    (f"`claude  --resume {SID.upper()}`", True),
+    ("see https://claude.ai/code/" + RC, True),
+    ("pass --resume to the runner; claude --resume reads a session id", False),
+])
+def test_goo_821_the_privacy_scan_refuses_a_resume_command(text, found):
+    """GOO-821: a `claude --resume <session id>` names a session as a
+    Remote Control link does; neither goes into commits or PR bodies."""
+    bad = F.scan(text, "pr-body.md", models=False)
+    assert bool(bad) is found and all("session link" in b for b in bad)

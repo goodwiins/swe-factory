@@ -285,8 +285,11 @@ def email_sub(repl, text: str) -> str:
 HOME_PATH = re.compile(r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|-Users-[A-Za-z0-9._]+-")
 OWNER_NAME = HOME.name.lower()  # the owner's account name, in any form
 # A Claude Code session URL or id. Kept narrow on purpose: code identifiers
-# such as `session_configuration` are not session ids.
-SESSION_LINK = re.compile(r"claude\.ai/code/session|\bsession_01[0-9A-Za-z]{18,}\b")
+# such as `session_configuration` are not session ids. GOO-821: also the
+# command that resumes a session (`claude --resume <session id>`), the link an
+# owner answer from chat carries when the session has no Remote Control page.
+SESSION_LINK = re.compile(r"claude\.ai/code/session|\bsession_01[0-9A-Za-z]{18,}\b"
+                          r"|\bclaude\s+--resume\s+(?i:[0-9a-f-]{36})\b")
 # Repo file names are not model names (GOO-790, gap G7): the agent files
 # `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md` and `GEMINI.md` (also under a
 # directory), a `.claude/` path and `claude-shared` pass; `claude`, `Claude

@@ -155,8 +155,13 @@ then posts it once to Linear as an `Owner:` comment that ends `(from chat,
 and removes `factory-escalated` from a job that waits on the owner: an
 escalated POLICY or DEFECT job, or a `[needs decision]` PR. Such an answer is
 chat-tier (`(from chat)` in answers.md): it never decides a SENSITIVE
-escalation and never opens the approver's flagged-PASS exit. The hook only
-records. The factory and review loops run `F chat-pending` each pass and
+escalation and never opens the approver's flagged-PASS exit. GOO-821: above
+that last line the comment names the conversation the answer came from,
+`Conversation: <its Remote Control page, else claude --resume <session id>>`,
+an audit aid that grants nothing. answers.md and what `F answers` prints
+leave it out, and the privacy scan refuses either link in commits and PR
+bodies. The hook only records. The factory and review loops run
+`F chat-pending` each pass and
 `F answers` for every job it lists, so an answer typed into any session on
 that Mac is posted, even when the session that asked is gone. Since
 2026-11-30 (the owner's decision) the watchdog `factory-up` does the same
