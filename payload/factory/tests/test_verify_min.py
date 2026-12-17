@@ -206,6 +206,25 @@ def test_review_file_with_heading_variants_keeps_verdict_and_headings(vt, capsys
     assert repro.startswith("\\# INJECT-5\n \\### INJECT-6\n"), repro[:80]
 
 
+def test_claim_and_observes_inside_a_code_fence_are_examples(tmp_path):
+    """GOO-824 (known gap of PR #96): read_draft took the first CLAIM: and
+    OBSERVES: lines anywhere, a quoted one inside a code fence too, and the
+    quoted claim fed the overclaim and the review's OBSERVES header."""
+    (tmp_path / "draft.md").write_text(
+        "```\nCLAIM: CHANGES\nOBSERVES: quoted\n```\nCLAIM: PASS\nOBSERVES: real\n")
+    d = F.read_draft(tmp_path)
+    assert (d["claim"], d["observes"]) == ("PASS", "real")
+    # A draft that has them only inside a fence keeps them, as before.
+    (tmp_path / "draft.md").write_text("Draft:\n```\nCLAIM: CHANGES\nOBSERVES: quoted\n```\n")
+    d = F.read_draft(tmp_path)
+    assert (d["claim"], d["observes"]) == ("CHANGES", "quoted")
+    # A draft wrapped whole in one fence is read inside it (fenced_lines).
+    (tmp_path / "draft.md").write_text(
+        "```markdown\n~~~\nCLAIM: CHANGES\n~~~\nCLAIM: PASS\nOBSERVES: wrapped\n```\n")
+    d = F.read_draft(tmp_path)
+    assert (d["claim"], d["observes"]) == ("PASS", "wrapped")
+
+
 def test_reproduction_heading_lines_are_escaped_outside_fences():
     text = "# H1\n  ### H3\n```\n# py comment\n```\ntext # not a heading\n    # indented code"
     assert F.unheaded(text) == ("\\# H1\n  \\### H3\n```\n# py comment\n```\ntext # not a heading\n"

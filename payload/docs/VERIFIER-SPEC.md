@@ -693,6 +693,10 @@ What you tried that did not work. A `Proof:` you could not follow, and why.
 
 The draft supplies prose only. `CLAIM:` is kept to count how often the
 agent's reading differs from the runs; it never changes the verdict.
+The helper reads the first `CLAIM:` and the first `OBSERVES:` line
+outside a code fence (the section reading, section 4.6), so a quoted one
+inside a fence is an example; a draft that has the line only inside a
+fence keeps it (GOO-824 follow-up).
 
 Since 1.4 (R3-1) the helper copies `## Findings` and `## Notes` into the
 review file (section 4.6) for every verdict. A requirement or acceptance

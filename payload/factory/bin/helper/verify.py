@@ -2356,8 +2356,19 @@ def read_draft(folder: Path) -> dict:
         text = (folder / "draft.md").read_text(errors="replace")
     except OSError:
         return {"claim": None, "observes": None, "text": ""}
-    m = re.search(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b", text)
-    o = re.search(r"(?m)^OBSERVES:\s*(.+)$", text)
+    # GOO-824: the first line outside a code fence (the section reading,
+    # fenced_lines); before, a quoted CLAIM: or OBSERVES: line inside a
+    # fence came first and fed the overclaim and the review's header. A
+    # draft that has the line only inside a fence keeps it, as before.
+    fenced = fenced_lines(text.split("\n"), DRAFT_HEADING)
+
+    def first(pattern: str) -> re.Match | None:
+        found = list(re.finditer(pattern, text))
+        return next((m for m in found if not fenced[text.count("\n", 0, m.start())]),
+                    found[0] if found else None)
+
+    m = first(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b")
+    o = first(r"(?m)^OBSERVES:\s*(.+)$")
     # GOO-910 (4): kept whole; the review cuts it after the scrub
     # (observes_line), so no cut splits a secret.
     return {"claim": m.group(1) if m else None, "observes": o.group(1).strip() if o else None,
