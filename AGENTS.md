@@ -12,6 +12,39 @@ project (`P-GOO-4`), consult “Developing SWE Factory with Claude Code and Code
 for the source map and prior verification. Report findings on the relevant
 issue and record the revision tested, results, and any remaining gaps.
 
+## Dashboard and Mac app compatibility
+
+This repository owns Factory jobs, owner and lease rules, and the dashboard.
+The separate `swe-factory-app` checkout owns SwiftUI, the per-Mac probe,
+and Herdr controls. Keep the dashboard read-only. Test with temporary job
+trees and fake commands. Never attach to live agents or change active jobs
+for verification.
+
+Match the whole job ID against `[A-Za-z0-9][A-Za-z0-9._-]{0,120}`. Keep
+`payload/factory/bin/factory-job-session`, `ui/factory_ui/paths.py`, and
+`ui/static/app.js` consistent with the app's `Sources/Model.swift` and
+`Sources/probe.py`. IDs such as `GOO-1234` and `Example.2` must work in
+lists, browser links, review history, and decision artifacts. Keep the
+existing directory membership, symlink, and artifact checks.
+
+Run the dashboard suite from this checkout with pytest and Node available.
+
+```sh
+python3 -m pytest ui/tests --confcutdir=ui/tests -q -p no:cacheprovider -p no:pytest_cov
+```
+
+For changes that affect the Mac app, run the following from the app checkout,
+passing the path to the engine worktree under review.
+
+```sh
+python3 -ISB Tests/dashboard_check.py /path/to/swe-factory
+```
+
+Record both revisions and distinguish isolated test results from installed
+behavior. For shipped dashboard changes, follow the [packaging instructions](README.md#releasing)
+to advance both plugin manifests and regenerate `payload.lock.json`. Changes
+to these development instructions alone do not require a version bump.
+
 ## Development goal loop
 
 Start a goal in either Claude Code or Codex. Replace the bracketed text with

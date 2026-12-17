@@ -13,7 +13,8 @@ from . import config
 READ_CAP = config.READ_CAP
 CUT_NOTICE = "\n\n[cut: the file is larger than 2 MB; open it on disk]\n"
 
-JOB_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]{0,79}$")
+# Match JOB_ID in factory-job-session and the Mac app's probe.
+JOB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
 KEY_RE = re.compile(
     r"^(?:spec|build|decision|decision-[1-9][0-9]{0,2}|pr-body|related-tests"
     r"|round-[1-9][0-9]{0,2}/review-[a-z]{1,12}"

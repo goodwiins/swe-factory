@@ -73,6 +73,10 @@ class FakeLinear:
         # init --autonomous, GOO-879); an issue not named here has none.
         self.projects: dict[str, dict] = {}
 
+    def issue_id(self, linear):
+        self._check()
+        return "fixture-" + linear
+
     def _check(self, call=None):
         if self.offline or call in self.failing:
             raise F.StoreError("Linear unreachable: test offline")

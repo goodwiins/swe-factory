@@ -179,3 +179,29 @@ plugin. Old copies that
 - The factory design session's staging and `install-*` flow ships through a
   PR here, then a version bump in `.claude-plugin/plugin.json` and
   `python3 scripts/build-plugin`.
+
+## Optional two-Mac activation
+
+Use this after installing the same package on both Macs. Run from the MacBook
+(host ID `mbp`) with the mini (host ID `mini`) reachable via `ssh macmini`.
+Both machines need the same GitHub repository profiles and a checkout for
+each profile. Paths may differ. The MacBook needs an authenticated GitHub CLI
+to resolve renamed origins.
+
+Pause both dispatch loops and let active jobs finish. In your own terminal,
+run the read-only check, then apply the settings.
+
+```bash
+/usr/bin/python3 -I scripts/activate-two-macs
+/usr/bin/python3 -I scripts/activate-two-macs --apply
+```
+
+Factory prompts for owner authentication on each changed setting. The script
+reduces the mini to one managed slot, enables the Git lease store on each
+Mac, then sets the MacBook to one slot. Enabling leases probes each checked-out
+repository by writing its shared store ref. Independent Herdr sessions use
+separate capacity.
+
+If a step fails, keep both loops paused. Correct the reported problem and
+repeat the apply command. Completed settings persist across retries. Resume
+the loops after the script verifies both hosts.

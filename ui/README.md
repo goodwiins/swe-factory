@@ -218,8 +218,9 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   has one link again and is read: the check stops a live link only.) JSON with `NaN`, `Infinity` or an
   overflowing number is treated as malformed; such a `job.json` shows as
   unreadable without affecting other jobs. A `verify-backtest.jsonl`
-  over 2 MB is flagged on the Verifier view. A job id must match the job-name pattern and
-  be a folder `os.listdir` returned; an artifact key must be one of `spec`,
+  over 2 MB is flagged on the Verifier view. Job IDs start with an ASCII letter
+  or digit and may contain up to 120 more ASCII letters, digits, dots, underscores
+  or hyphens. The job folder must appear in `os.listdir`. Artifact keys include `spec`,
   `build`, `decision`, `decision-<n>`, `pr-body`, `related-tests`,
   `round-<n>/review-<lens>` or `round-<n>/shadow-verify`, `<n>` from 1
   to 999.
