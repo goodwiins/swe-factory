@@ -17,15 +17,21 @@ and merges: only no-text endpoints (update-branch, labels, reviewers,
 assignees) and writes to readable non-factory PRs pass (the REST merge of a
 factory PR does not). Every GraphQL mutation and every GraphQL query read
 from a file or stdin is denied. A PR number the local job files do not know
-is resolved with `gh pr view`; a failed lookup denies. Labels, reviewers,
-approvals and `update-branch` pass, as does every non-factory PR (its
-merges included). GOO-1073: outside pr, issue and api, only the gh reads in
-GH_READS run, in every folder (view, list, status, `auth status` without
-the token, ...); token export, login changes, secret, variable and key
-writes, and every repo, run, workflow, release, label, gist, cache,
-project, config, extension, codespace, alias and copilot write are denied,
-directly, through a runner, in shell or interpreter code; the owner runs
-them in their own terminal. GOO-872 (finding 12): a `gh api`
+is resolved with `gh pr view`; a failed lookup denies. PR labels,
+reviewers, approvals and `update-branch` pass, as does every non-factory PR
+(its merges included). GOO-1073: outside pr, issue and api, only the gh
+reads in GH_READS run (view, list, status, `auth status` without the token,
+...), in every folder (a verify or review worktree: only GH_READ_ONLY); a
+group the guard has no reads for, token export (`auth token`,
+`git-credential`, `status -t`, a config token), login changes, every other
+subcommand of every group, a help flag with a value (`--help=false`),
+`repo|gist clone` with git options after `--`, and gh under GH_CONFIG_DIR
+are denied, directly and through a runner or a shell (a group with no
+subcommand under xargs or parallel too); the owner runs them
+in their own terminal. In interpreter code, after a command word the guard
+cannot read and on an internal error, the common shapes are matched
+(CODE_GH_CRED, CODE_GH_WRITE, GH_ONLY_GROUPS), not every flag form.
+GOO-872 (finding 12): a `gh api`
 write whose endpoint holds `%`, `.`, `..` or an empty segment is denied;
 `graphql` and the API host are read in any case; `{branch}` is the current
 branch; a branch rename, protection or merge-upstream write on a factory or
@@ -38,9 +44,9 @@ A text write (edit, review, close, reopen, comment) on a factory or
 unknown PR is also denied when any argument is unreadable (`$VAR`, `$(...)`,
 braces): the hook cannot tell whether it carries text. GOO-872: so is a word
 that decides what runs: gh's command group (as the command word), the
-subcommand of `gh pr|issue|repo`, the subcommand of git as the command word.
-`$'..'` words are decoded first. A repo flag may stand between `pr`/`issue`
-and the subcommand; any other flag there, or a subcommand gh does not have,
+subcommand of any gh group, the subcommand of git as the command word.
+`$'..'` words are decoded first. A repo flag may stand between a gh group
+and its subcommand; any other flag there, or a subcommand gh does not have,
 is denied (`gh pr new` is `gh pr create`). NAME=value set in the same call
 is put into a command word that names it, and the result read again; a
 command word that stays unreadable is denied when the call has a gh write,
@@ -83,7 +89,8 @@ It also denies, for any PR:
   runs the helper: these are what the helper's terminal check (`owner_terminal`)
   rests on;
 - curl/wget writes to api.github.com, and python/node/ruby/perl code that runs
-  a gh text write or writes to api.github.com;
+  a gh text write, a gh credential or write call outside pr, issue and api
+  (GOO-1073), or writes to api.github.com;
 - owner answers from chat (fix round 6, fail closed): any command that names
   the protected set (~/.claude/factory/owner-chat/ and ~/.claude/projects/) in
   a spelling the guard recognises, unless the whole command is a plain read
@@ -140,7 +147,8 @@ or from a substitution (`bash <(...)`, `bash < <(...)`), and awk
 code that runs a command, are denied in a call with a gh write, git push or
 API shape.
 On an internal error it denies when the command has a gh text-write shape, a
-git push or an owner-identity pattern, allows otherwise, and logs the error.
+git push, an owner-identity pattern or (GOO-1073) a gh credential or write
+shape outside pr, issue and api, allows otherwise, and logs the error.
 GOO-872: a hook that times out lets the call run, so the guard has its own
 deadline, counted from the hook's start (START; GOO-1049: the script's first
 line, before its imports): the checks (GOO-880's gate
@@ -219,7 +227,8 @@ GH_COMMANDS = {"pr", "issue", "api", "repo", "run", "workflow", "auth", "browse"
                "cache", "ssh-key", "gpg-key", "config", "extension", "extensions", "ext",
                "ruleset", "rs", "attestation", "at", "completion", "project", "org", "alias",
                "help", "copilot", "agent-task", "agent-tasks", "agent", "agents", "preview",
-               "licenses", "accessibility", "a11y", "version", "--version", "--help", "-h"}
+               "licenses", "accessibility", "a11y", "version", "--version", "--help", "-h",
+               "discussion", "skill", "skills", "event"}
 # Flags that carry text on an unknown gh word (an alias or extension).
 ALIAS_TEXT_FLAGS = TEXT_FLAGS | COMMENT_FLAGS | {"-f", "--field", "--raw-field", "--input",
                                                  "-m", "--message", "--subject"}
@@ -393,7 +402,8 @@ RISKY_GIT, RISKY_PUSH = re.compile(r"(?i)\bgit\b"), re.compile(r"(?i)\b(?:push|s
 
 
 def risky(text: str, helper: bool = True) -> bool:
-    """Does raw text have the shape of a gh text write, a gh api write, a git
+    """Does raw text have the shape of a gh text write, a gh api write, a gh
+    credential or write call outside pr, issue and api (GOO-1073), a git
     push, the helper (unless helper=False), a GitHub or Linear API host, the
     key file, the chat store or the session identity? Linear in the text's
     length: `gh` then `api` then a write flag holds when the first `gh`, the
@@ -405,7 +415,12 @@ def risky(text: str, helper: bool = True) -> bool:
     if a and RISKY_API_WRITE.search(text, a.end()):
         return True
     m = RISKY_GIT.search(text)
-    return bool(m and RISKY_PUSH.search(text, m.end()))
+    if m and RISKY_PUSH.search(text, m.end()):
+        return True
+    # GOO-1073: `echo 'gh repo delete o/r' | sh`, `make -f -`: shell code
+    # the guard cannot read, with a gh credential or write shape
+    return bool(RISKY_GH.search(text) and (CODE_GH_CRED.search(text)
+                                            or CODE_GH_WRITE.search(text)))
 CODE_GH_TEXT = re.compile(r"\bgh\b.{0,80}?\b(?:pr|issue)\b.{0,40}?"
                           r"\b(?:comment|create|edit|review|close|reopen|merge|ready)\b", re.S)
 CODE_GH_API = re.compile(r"\bgh\b.{0,80}?\bapi\b", re.S)
@@ -414,17 +429,27 @@ CODE_WRITE = re.compile(r"\b(?:POST|PATCH|PUT|DELETE)\b|method|\bdata\s*[=:]|\bj
                         r"mutation|graphql", re.I)
 # GOO-1073: gh in interpreter code that exports or changes credentials,
 # secrets or keys, or writes outside pr, issue and api.
-CODE_GH_CRED = re.compile(r"\bgh\b.{0,80}?\b(?:auth\b.{0,40}?\b(?:token|login|logout|refresh|"
-                          r"setup-git|switch)|(?:secret|variable|ssh-key|gpg-key)\b.{0,40}?\b"
-                          r"(?:set|delete|remove|add|get))\b|--show-token", re.S)
+# The subcommand stands next to its group, as a list item or a word
+# (CODE_SEP), so `run(['gh','label','list']); s = set(...)` is not a write.
+CODE_SEP = (r"""[\s'",]+(?:(?:-R|--repo|-h|--hostname)[\s'",]+[\w./:-]+[\s'",]+"""
+            r"""|(?:-R|--repo=|--hostname=|--help=)[\w./:-]*[\s'",]+){0,2}""")
+CODE_GH_CRED = re.compile(r"\bgh\b.{0,80}?\b(?:auth" + CODE_SEP + r"(?:token|login|logout|refresh|"
+                          r"setup-git|switch|git-credential)|(?:secret|variable|ssh-key|gpg-key|"
+                          r"deploy-key)" + CODE_SEP + r"(?:set|delete|remove|add|get)|config"
+                          + CODE_SEP + r"(?:get|set)[^\n;)]{0,40}?token)\b|--show-token|\bgh\b"
+                          r".{0,80}?\bauth" + CODE_SEP + r"status\b[^\n;)]{0,60}?(?<![\w-])"
+                          r"-[a-z]*t\b", re.S)
 CODE_GH_WRITE = re.compile(
     r"\bgh\b.{0,80}?\b(?:repo|release|workflow|run|label|gist|cache|project|config|"
-    r"extensions?|ext|codespace|cs|alias|agent-tasks?|agents?|ruleset|rs)\b.{0,40}?\b"
-    r"(?:create|delete|edit|rename|archive|unarchive|fork|sync|set-default|upload|"
+    r"extensions?|ext|codespace|cs|alias|agent-tasks?|agents?|ruleset|rs|discussion|"
+    r"skills?|event|subscription)" + CODE_SEP +
+    r"(?:create|delete|edit|rename|archive|unarchive|fork|sync|set-default|upload|add|"
+    r"comment|publish|update|"
     r"delete-asset|rerun|cancel|enable|disable|install|upgrade|remove|exec|set|clear-cache|"
     r"import|item-add|item-create|item-edit|item-delete|item-archive|field-create|"
     r"field-delete|close|copy|link|unlink|mark-template|ssh|cp|stop|rebuild|ports|code|"
-    r"jupyter)\b|\bgh\b.{0,80}?\b(?:workflow)\b.{0,40}?\brun\b|\bgh\b.{0,40}?\bcopilot\b",
+    r"jupyter)\b|\bgh\b.{0,80}?\bworkflow" + CODE_SEP + r"run\b|\bgh\b.{0,40}?\bcopilot\b"
+    r"|\bgh\b.{0,80}?\blabel" + CODE_SEP + r"clone\b",
     re.S)
 GH_TOKEN = re.compile(r"\bgh\s+auth\s+token\b|\bGH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_ENTERPRISE_TOKEN\b")
 # GOO-872: git push in interpreter code. The words between `git` and the push
@@ -1468,9 +1493,12 @@ def gh_sub(group: str, args: list[str]) -> tuple[str | None, list[str], Reason |
     (args after the group). Repo flags may stand before the subcommand;
     they stay in the other words. (None, [], None): a help call."""
     j, pre = 0, []
+    why = help_value_verdict([group, *args])  # GOO-1073: --help=false
+    if why:
+        return None, [], why
     while j < len(args) and args[j].startswith("-"):
         a = args[j]
-        if a in ("-h", "--help") or a.startswith("--help="):
+        if a in ("-h", "--help") and j == len(args) - 1:
             return None, [], None
         if a in GH_GLOBAL_VALUE:
             pre += args[j:j + 2]
@@ -1518,7 +1546,7 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
     ghenv: gh_env()."""
     state = {} if state is None else state
     ghenv = ghenv or {}
-    i, repo = 0, ghenv.get("GH_REPO")
+    i, repo, other = 0, ghenv.get("GH_REPO"), None
     while i < len(args) and args[i].startswith("-"):  # gh -R o/r pr ...
         if args[i] in GH_GLOBAL_VALUE:
             repo = args[i + 1] if i + 1 < len(args) else None
@@ -1526,10 +1554,19 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
         else:
             if args[i].startswith("--repo="):
                 repo = args[i].split("=", 1)[1]
+            elif not (args[i].startswith("-R") and len(args[i]) > 2):
+                other = other or args[i]
             i += 1
+    # GOO-1073: gh looks the command up past a flag it does not know and
+    # takes the next word as its value: `gh -h github.com auth token` runs
+    # `auth token -h github.com`. Only a repo flag may stand before the group.
+    if other and i < len(args):
+        return deny(f"gh with {other} before the command group, which the guard cannot place",
+                    SUB_HINT)
     args = args[i:]
-    if not args:
-        return None
+    if not args:  # GOO-1073: `echo 'auth token' | xargs gh`
+        return deny("gh with no command group under xargs or parallel, which add the words "
+                    "that follow", SUB_HINT) if piped else None
     if runs and unreadable(args[0]):  # GOO-872 (finding 5): `gh $G pr comment ...`
         return deny(f"gh with a command group the guard cannot read ({args[0]})", SUB_HINT)
     if args[0] == "repo" and len(args) > 1 and unreadable(args[1]):
@@ -1549,8 +1586,11 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
                     GENERIC_HINT)
     # GOO-872 (finding 7): the guard looks PRs up on github.com, in the
     # repository the remotes name at hook time, with gh's default config.
+    if "GH_CONFIG_DIR" in ghenv:  # GOO-1073: its config.yml names a browser, pager, editor
+        return deny(f"gh {args[0]} with GH_CONFIG_DIR set: that config can name a program "
+                    "gh runs, and the guard reads gh's default config", GENERIC_HINT)
     if not gh_read_only(args):
-        other = next((k for k in ("GH_HOST", "GH_CONFIG_DIR") if k in ghenv), None)
+        other = next((k for k in ("GH_HOST",) if k in ghenv), None)
         if other:
             return deny(f"gh {args[0]} with {other} set: the guard looks PRs up on "
                         "github.com with gh's default config", GENERIC_HINT)
@@ -1562,8 +1602,8 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
             return deny(f"gh {args[0]} after the same call changes the repository gh "
                         "resolves (git remote, git config, gh repo set-default); name it "
                         "with -R, or run gh in a separate call", GENERIC_HINT)
-    if args[0] == "repo" and len(args) > 1 and args[1] in ("set-default", "fork") and not (
-            {"-v", "--view"} & set(args[2:])):
+    if args[0] == "repo" and len(args) > 1 and args[1] in ("set-default", "fork") and not \
+            view_only(args[2:]):
         state["repo"] = True
     if args[0] == "api" and "GH_REPO" in ghenv:  # GH_REPO fills {owner} and {repo}
         slug = "/".join(ghenv["GH_REPO"].split("/")[-2:])
@@ -1580,6 +1620,9 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
         return None
     if args[0] in ("pr", "issue"):
         sub, rest, why = gh_sub(args[0], args[1:])
+        if sub is None and not why and piped:  # GOO-1073: echo 'merge 1' | xargs gh pr
+            return deny(f"gh {' '.join(args[:1])} with no subcommand under xargs or parallel, which add "
+                    "the words that follow", SUB_HINT)
         if why or sub is None:
             return why
         if args[0] == "pr":
@@ -1593,7 +1636,7 @@ def gh_verdict(args: list[str], cur: str | None, prs, branches,
         return issue_verdict(sub, rest, prs, branches, cur, repo, piped)
     if args[0] == "api":
         return api_verdict(args[1:], prs, branches, cur, piped) if len(args) > 1 else None
-    return group_verdict(args)
+    return group_verdict(args, piped)
 
 
 # gh commands that only read: the only ones allowed from a throwaway worktree.
@@ -1606,7 +1649,8 @@ GH_READ_ONLY = {"pr": {"view", "list", "diff", "checks", "status"},
 
 
 # GOO-1073: outside pr, issue and api, a session runs only the gh reads
-# named here (gh 2.105), in every folder: no credential export or login
+# named here (gh 2.105), in every folder (a verify or review worktree: only
+# GH_READ_ONLY, gh_verdict): no credential export or login
 # change, no repo, release, workflow, secret, key or settings write. The
 # owner runs the rest in their own terminal. Group -> subcommand -> None
 # (a read) or the reads of its own subcommands (`gh repo deploy-key list`);
@@ -1632,34 +1676,49 @@ GH_READS: dict = {
     "attestation": {"verify": None, "download": None, "trusted-root": None},
     "alias": {"list": None},
     "agent-task": {"view": None, "list": None},
+    "discussion": {"view": None, "list": None},
+    "skill": {"list": None, "search": None, "preview": None},  # install writes skill folders
+    "event": {"listen": None, "subscription": {"list", "view"}},
     "copilot": {},  # it runs the commands it suggests
     "browse": None, "search": None, "status": None, "completion": None, "help": None,
     "version": None, "--version": None, "--help": None, "-h": None, "licenses": None,
     "accessibility": None, "preview": None}
 GH_GROUP_ALIASES = {"extensions": "extension", "ext": "extension", "cs": "codespace",
                     "at": "attestation", "rs": "ruleset", "a11y": "accessibility",
-                    "agent-tasks": "agent-task", "agent": "agent-task", "agents": "agent-task"}
+                    "agent-tasks": "agent-task", "agent": "agent-task", "agents": "agent-task",
+                    "skills": "skill"}
 CREDENTIAL_GROUPS = {"auth", "secret", "variable", "ssh-key", "gpg-key"}
+# GOO-1073: group words that follow only gh as a command word; text_shape()
+# reads them after a command word it cannot read. `run`, `config`, `release`
+# and the like are left out: `"$UV" run`, `$NPM config`, `$GORELEASER release`.
+GH_ONLY_GROUPS = {"auth", "secret", "variable", "ssh-key", "gpg-key", "repo", "workflow",
+                  "gist", "codespace", "cs", "extension", "extensions", "ext", "copilot",
+                  "ruleset", "rs", "discussion", "agent-task", "agent-tasks"}
 READ_HINT = ("a Claude session runs only gh reads outside pr, issue and api (view, list, "
              "status, ...); ask the owner to run this one in their own terminal.")
 
 
-def group_verdict(args: list[str]) -> Reason | None:
+def group_verdict(args: list[str], piped: bool = False) -> Reason | None:
     """GOO-1073: a reason to deny a gh call outside pr, issue and api that
     is not a read in GH_READS (args: the group and the words after it, gh's
-    own flags removed). Repo flags may stand before a subcommand; help
-    passes; any other flag there, or a word the guard cannot read, denies."""
+    own flags removed). Repo flags may stand before a subcommand; a help
+    flag there passes (one with a value denies); any other flag there, or a
+    subcommand the guard cannot read, denies; so does a group with no
+    GH_READS entry."""
     group = GH_GROUP_ALIASES.get(args[0], args[0])
-    if group not in GH_READS:
-        return None  # an alias or extension: gh_verdict reads its text flags
+    if group not in GH_READS:  # in GH_COMMANDS (gh_verdict) but given no reads
+        return deny(f"gh {group}: a command group the guard has no reads for", READ_HINT)
+    why = help_value_verdict(args)
+    if why:
+        return why
     table, words, j = GH_READS[group], [group], 1
     while table is not None:
         if not table:  # copilot
             return deny(f"gh {group}: it runs commands the guard cannot read", READ_HINT)
         while j < len(args) and args[j].startswith("-"):
             a = args[j]
-            if a in ("-h", "--help") or a.startswith("--help="):
-                return None
+            if a in ("-h", "--help") and j == len(args) - 1:
+                return None  # `-h WORD`: gh takes WORD as the value (`auth -h host token`)
             if a in GH_GLOBAL_VALUE:
                 j += 2
             elif a.startswith("--repo=") or (a.startswith("-R") and len(a) > 2):
@@ -1667,8 +1726,9 @@ def group_verdict(args: list[str]) -> Reason | None:
             else:
                 return deny(f"gh {' '.join(words)} with {a} before the subcommand, which "
                             "the guard cannot place", SUB_HINT)
-        if j >= len(args):
-            return None  # the group's help
+        if j >= len(args):  # the group's help, unless xargs adds the subcommand
+            return deny(f"gh {' '.join(words)} with no subcommand under xargs or parallel, which add "
+                    "the words that follow", SUB_HINT) if piped else None
         sub = args[j]
         if unreadable(sub):
             return deny(f"gh {' '.join(words)} with a subcommand the guard cannot read "
@@ -1677,16 +1737,34 @@ def group_verdict(args: list[str]) -> Reason | None:
         words.append(sub)
         j += 1
         if sub not in table:
-            what = ("it exports or changes GitHub credentials, secrets or keys"
+            what = ("it exports or changes GitHub credentials, secrets, variables or keys"
                     if group in CREDENTIAL_GROUPS else "it is not a read")
             return deny(f"gh {' '.join(words)}: {what}", READ_HINT)
         table = None if isinstance(table, set) else table[sub]
     return read_flags_verdict(words, args[j:])
 
 
+def help_value_verdict(args: list[str]) -> Reason | None:
+    """A --help or -h with a value (`--help=false`): gh reads the last one,
+    so a false value after a help flag runs the command after all."""
+    bad = next((a for a in args if a.startswith(("--help=", "-h="))), None)
+    return deny(f"gh {args[0]} with {bad}: a help flag with a value runs the command",
+                SUB_HINT) if bad else None
+
+
+def view_only(rest: list[str]) -> bool:
+    """`gh repo set-default -v|--view` with no value form after it, which
+    gh would read last (`--view=false`)."""
+    return bool({"-v", "--view"} & set(rest)) and not any(
+        a.startswith(("--view=", "-v=")) for a in rest)
+
+
 def read_flags_verdict(words: list[str], rest: list[str]) -> Reason | None:
     """GOO-1073: the reads in GH_READS that a flag or an argument turns
     into a credential export or a write."""
+    if words[0] in ("auth", "config") and any(unreadable(a) for a in rest):
+        return deny(f"gh {' '.join(words)} with a word the guard cannot read: it could "
+                    "name the token", READ_HINT)  # F=-t; gh auth status $F
     if words == ["auth", "status"]:
         for a in rest:
             if a.startswith("--show-token"):
@@ -1701,9 +1779,11 @@ def read_flags_verdict(words: list[str], rest: list[str]) -> Reason | None:
                         break
     if words[0] == "config" and any("token" in a.lower() for a in rest):
         return deny(f"gh {' '.join(words)} of a token setting", READ_HINT)
-    if words == ["repo", "set-default"] and not ({"-v", "--view"} & set(rest)):
+    if words == ["repo", "set-default"] and not view_only(rest):
         return deny("gh repo set-default: it changes the repository gh writes to",
                     READ_HINT)
+    if words[1:] == ["clone"] and "--" in rest:  # git clone -c core.hooksPath=...
+        return deny(f"gh {words[0]} clone with git options after --", READ_HINT)
     return None
 
 
@@ -1718,15 +1798,23 @@ def gh_read_only(args: list[str]) -> bool:
 
 
 def text_shape(argv: list[str]) -> bool:
-    """Do the words look like a gh text write, or a PR merge or ready,
-    whatever runs them? GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
+    """Do the words look like a gh text write, or a PR merge or ready, or
+    (GOO-1073) a non-read of a GH_ONLY_GROUPS group after a word the guard
+    cannot read, whatever runs them? GOO-872: only the first `pr X`, `issue X` or `<word> api` of a kind is
     read; the words after it hold those after any later one (linear time)."""
     seen = set()
-    for i, a in enumerate(argv):  # GOO-1073: credential export and changes
-        nxt = argv[i + 1] if i + 1 < len(argv) else ""
-        if a == "--show-token" or (a == "auth" and nxt in (
-                "token", "login", "logout", "refresh", "setup-git", "switch")) or (
-                a in ("secret", "variable") and nxt in ("set", "delete", "remove")):
+    for i, a in enumerate(argv[1:], 1):  # GOO-1073: `"$(which gh)" auth token`
+        k = i - 1  # `$G -R o/r repo delete`: a repo flag may stand between
+        while k > 1 and argv[k - 1] in GH_GLOBAL_VALUE:
+            k -= 2
+        while k > 0 and (argv[k].startswith("--repo=") or (
+                argv[k].startswith("-R") and len(argv[k]) > 2)):
+            k -= 1
+        if not unreadable(argv[k]) or (k > 0 and argv[k - 1].startswith("-")):
+            continue
+        if a == "config" and any("token" in w.lower() for w in argv[i:]):
+            return True  # `$NPM config get prefix` passes; `$G config get oauth_token` not
+        if a in GH_ONLY_GROUPS and group_verdict(argv[i:]):
             return True
     for i, a in enumerate(argv):
         if a not in ("pr", "issue", "api"):
@@ -5207,7 +5295,7 @@ def reread_later(text: str, cur: str | None, depth: int, dotglob: bool) -> Reaso
 # editors (and EDITOR and VISUAL, which git falls back on), its external
 # diff and pager; and a bash function exported through the environment.
 RUN_VARS = re.compile(r"^(?:GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GIT_EXTERNAL_DIFF"
-                      r"|GIT_PAGER|PAGER)=")
+                      r"|GIT_PAGER|PAGER|GH_BROWSER|BROWSER|GH_PAGER|GH_EDITOR)=")
 BASH_FUNC = re.compile(r"^BASH_FUNC_[^=]*=")
 CD_WORDS = {"cd", "pushd", "popd", "chdir"}  # GOO-903: chdir is zsh's cd
 CD_WORD = re.compile(r"(?<![\w.$/-])(?:cd|pushd|popd|chdir)(?![\w.-])")

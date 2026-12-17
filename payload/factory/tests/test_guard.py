@@ -5460,3 +5460,148 @@ def test_gh_write_outside_pr_issue_api_names_the_owner_terminal(g):
     assert why and "credentials" in why and "own terminal" in why.hint
     why = G.verdict("gh repo delete o/r --yes", "/repo")
     assert why and "not a read" in why and "own terminal" in why.hint
+
+
+@pytest.mark.parametrize("cmd", [
+    # a help flag with a false value: gh reads the last one and runs the command
+    "gh repo --help=false delete o/r --yes", "gh secret --help=false set X -b y",
+    "gh auth --help=false token", "gh repo --help delete o/r --yes --help=false",
+    "gh secret -h set X -b y --help=0", "gh alias --help=false set q 'repo delete'",
+    "gh pr --help=false merge 2352", "gh pr --help merge 2352 --help=false",
+    # groups gh 2.105 has that the first version missed
+    "gh discussion comment 5 -R o/r --delete", "gh skill publish", "gh skill install o/r",
+    "gh skills update --all", "gh event subscription create", "gh discussion create",
+    # set-default with the view flag turned off again
+    "gh repo set-default other/r --view --view=false", "gh repo set-default other/r -v -v=false",
+    "gh repo set-default other/r --view --view=false && gh pr merge 2316",
+    # git options through clone
+    "gh repo clone o/r d -- -c core.hooksPath=/tmp/hk",
+    "gh gist clone 1 d -- -c core.fsmonitor='gh pr merge 2352 --admin'",
+    # programs gh runs from the environment or another config
+    "GH_BROWSER='gh repo delete o/r --yes' gh repo view o/r --web",
+    "BROWSER='gh ssh-key add k.pub --title' gh browse",
+    "GH_PAGER='gh secret set X -b y' gh run list",
+    "GH_CONFIG_DIR=/tmp/c gh search repos x --web",
+    # git-credential prints the token
+    "printf 'protocol=https\\nhost=github.com\\n\\n' | gh auth git-credential get",
+    # gh behind a command word the guard cannot read
+    "\"$(which gh)\" auth status -t", "\"$(which gh)\" auth git-credential get",
+    "\"$(which gh)\" ssh-key add k.pub", "\"$(which gh)\" repo deploy-key add k.pub",
+    "\"$(which gh)\" workflow run deploy.yml", "timeout 5 \"$G\" secret set X -b y",
+])
+def test_gh_review_round_bypasses_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("code", [
+    "['gh','auth','status','-t']", "['gh','auth','status','-at']",
+    "['gh','auth','git-credential','get']", "['gh','config','get','oauth_token']",
+    "['gh','repo','deploy-key','add','k.pub']", "['gh','label','clone','o/r']",
+    "['gh','skill','install','o/r']", "['gh','discussion','comment','5']",
+])
+def test_gh_review_round_interpreter_code_denied(g, code):
+    cmd = f"python3 -c \"import subprocess; subprocess.run({code})\""
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh discussion list -R o/r", "gh discussion view 5", "gh skill list", "gh skills search x",
+    "gh event listen --resource u --event e", "gh event subscription list",
+    "gh repo set-default --view", "gh repo clone o/r d", "gh gist clone 1",
+    "gh repo --help", "gh pr --help", "gh auth status -ht",
+    "\"$UV\" run pytest -q", "$NPM config get prefix", "\"$GORELEASER\" release --clean",
+    "npm --prefix \"$DIR\" run build", "echo auth login", "\"$(which gh)\" auth status",
+    "\"$(which gh)\" repo view o/r",
+])
+def test_gh_review_round_reads_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+def test_every_gh_group_has_a_reads_entry():
+    """A new group in GH_COMMANDS must say what it may read (fail closed)."""
+    groups = {G.GH_GROUP_ALIASES.get(c, c) for c in G.GH_COMMANDS} - {"pr", "issue", "api"}
+    assert groups <= set(G.GH_READS), groups - set(G.GH_READS)
+
+
+def test_internal_error_denies_gh_writes_outside_pr_issue_api(g):
+    for raw in ("gh repo delete o/r --yes", "gh ssh-key add k.pub",
+                "gh auth status -t", "gh workflow run deploy.yml"):
+        assert G.error_verdict(RuntimeError("x"), {"command": raw}, False), raw
+
+
+@pytest.mark.parametrize("cmd", [
+    # `-h WORD` before the subcommand: gh takes WORD as the hostname
+    "gh auth -h github.com token", "gh -h github.com auth token",
+    "gh auth -h github.com status -t", "gh auth -h github.com logout",
+    "gh config -h github.com get oauth_token", "gh config -h github.com set git_protocol ssh",
+    "gh repo --help delete o/r --yes", "gh pr -h x merge 2352", "gh --foo x repo delete o/r",
+    # words the guard cannot read where a token flag or key could stand
+    "gh auth status \"$(echo -t)\"", "F=-t; gh auth status $F",
+    "gh config get \"$(echo oauth_token)\" -h github.com",
+])
+def test_gh_review_round_flag_values_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import subprocess; subprocess.run(['gh','workflow','list']); "
+    "subprocess.run(['ls'])\"",
+    "python3 -c \"import subprocess; out=subprocess.run(['gh','label','list'],"
+    "capture_output=True); s=set(out.stdout.split())\"",
+    "python3 -c \"import subprocess; subprocess.run(['gh','auth','status']); token = 1\"",
+    "gh -R o/r repo view", "gh --repo=o/r run list", "gh -Ro/r release list", "gh -h",
+    "gh --version", "gh auth status -h github.com", "gh repo -h",
+])
+def test_gh_review_round_reads_still_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
+
+
+@pytest.mark.parametrize("cmd", [
+    # xargs adds the subcommand after the group
+    "echo token | xargs gh auth", "xargs -a args.txt gh auth", "xargs gh auth < args.txt",
+    "echo set X -b v | xargs gh secret", "echo delete o/r --yes | xargs gh repo",
+    "echo 'merge 2352' | xargs gh pr", "echo comment 2352 -b x | xargs gh pr",
+    "echo 'auth token' | xargs gh",
+    # shell code the guard cannot read, with a credential or write shape (risky())
+    "echo 'gh auth token' | sh", "echo 'gh auth status --show-token' | bash",
+    "printf 'all:\\n\\tgh secret set X -b v\\n' | make -f -", "sh < <(echo 'gh auth token')",
+    "echo 'gh auth status -t' | sh", "echo 'gh repo delete o/r --yes' | sh",
+    "echo 'gh ssh-key add k.pub' | sh", "echo 'gh workflow run ci.yml' | sh",
+    "sh < <(echo 'gh repo delete o/r --yes')",
+    "printf 'all:\\n\\tgh release create v1\\n' | make -f -",
+    # a repo flag between an unreadable gh and its group; config token keys
+    "\"$(which gh)\" -R o/r ssh-key add k.pub", "G=$(command -v gh); $G -R o/r repo delete --yes",
+    "G=$(command -v gh); $G config get oauth_token",
+])
+def test_gh_review_round_runners_and_stdin_denied(g, cmd):
+    assert blocked(cmd), cmd
+
+
+@pytest.mark.parametrize("code", [
+    "['gh','auth','-h','github.com','token']",
+    "['gh','config','-h','github.com','get','oauth_token']",
+    "['gh','secret','--repo','o/r','set','X','-b','v']",
+    "['gh','repo','-R','o/r','delete','--yes']",
+    "['gh', 'release', '--repo', 'o/r', 'create', 'v1']",
+    "['gh','auth','--help=false','token']",
+])
+def test_gh_review_round_interpreter_flags_denied(g, code):
+    cmd = f"python3 -c \"import subprocess; subprocess.run({code})\""
+    assert blocked(cmd), cmd
+
+
+def test_gh_review_round_risky_and_fail_closed_units():
+    for text in ("gh auth status --show-token", "gh auth token", "gh secret set X",
+                 "gh repo delete o/r", "gh auth status -t"):
+        assert G.risky(text, helper=False), text
+    assert not G.risky("gh repo view o/r && gh run list", helper=False)
+    assert G.group_verdict(["newgroup", "x"])  # a group with no reads denies
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo 'gh run list' | sh", "xargs gh run view < ids.txt", "echo 1 | xargs gh pr view",
+    "command -v gh", "which gh", "\"$(which gh)\" -R o/r repo view",
+    "npm --prefix \"$DIR\" run build", "\"$NPM\" config set registry x",
+])
+def test_gh_review_round_runner_reads_allowed(g, cmd):
+    assert not blocked(cmd), (cmd, G.verdict(cmd, "/repo"))
