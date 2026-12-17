@@ -395,3 +395,15 @@ def test_a_seen_at_too_large_for_a_float_is_dropped(factory: Factory) -> None:
     data = res.json()
     assert huge[:8] not in [r["session"] for r in data["readings"]]
     assert [c["session"] for c in factory.calls() if c["name"] == "budget"] == [NEWEST_SESSION]
+
+
+def test_a_bare_session_id_in_the_answer_is_shortened(factory: Factory) -> None:
+    """GOO-828: the session id outside any path is shortened by
+    budget.scrub itself, not hidden by the path pattern."""
+    factory.set_control(
+        "budget", out={"go": True, "why": f"session {NEWEST_SESSION} has no reading", "reading": "none"}
+    )
+    for running in start(factory):
+        res = running.get("/api/budget")
+    assert NEWEST_SESSION.encode() not in res.body
+    assert res.json()["answer"]["why"] == f"session {NEWEST_SESSION[:8]}... has no reading"
