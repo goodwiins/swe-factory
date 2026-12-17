@@ -187,19 +187,34 @@ def _spawn(
         out["error"] = f"could not start {what}: {e.strerror or type(e).__name__}"
         return out, None
     assert proc.stdout is not None and proc.stderr is not None
-    stdout = _Drain(
-        proc.stdout, config.STDOUT_CAP, lambda: _signal(proc, signal.SIGTERM)
-    )
+    kill: list[threading.Timer] = []
+
+    def on_over() -> None:
+        # GOO-828: SIGTERM, then SIGKILL after TERM_GRACE s, so a child
+        # that ignores SIGTERM does not hold the request to the timeout.
+        _signal(proc, signal.SIGTERM)
+        timer = threading.Timer(TERM_GRACE, _signal, (proc, signal.SIGKILL))
+        timer.daemon = True
+        kill.append(timer)
+        timer.start()
+
+    stdout = _Drain(proc.stdout, config.STDOUT_CAP, on_over)
     stderr = _Drain(proc.stderr, config.STDERR_CAP * 4, None)
+    timed_out = False
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _stop_group(proc)
-        _finish(proc, stdout, stderr)
+        timed_out = True
+    _finish(proc, stdout, stderr)
+    for timer in kill:
+        timer.cancel()  # the drains are done: no more on_over
+    # GOO-828: an output already over the cap reads as oversized (stdout
+    # None below), not as a timeout.
+    if timed_out and not stdout.over:
         out["status"] = "timeout"
         out["error"] = f"no answer within {timeout:g} s"
         return out, None
-    _finish(proc, stdout, stderr)
     out["exit"] = proc.returncode
     out["stderr"] = stderr.text()[: config.STDERR_CAP]
     return out, None if stdout.over else stdout.text()

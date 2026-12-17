@@ -181,3 +181,38 @@ def test_oversize_output_is_cut_and_stops_the_child(
     assert res["status"] == "error"
     assert res["error"] == "output larger than 1 MB"
     assert res["data"] is None
+
+
+def test_oversize_output_stops_a_child_that_ignores_sigterm(factory: Factory) -> None:
+    """GOO-828: a helper that ignores SIGTERM after going over the cap is
+    killed TERM_GRACE s later, and the result says oversized, not timeout."""
+    factory.set_control(
+        "doctor", raw="x" * (config.STDOUT_CAP + 10), ignore_term=True, sleep_after=60
+    )
+    began = time.monotonic()
+    res = runner.run("doctor", root=factory.root, timeout=30)
+    took = time.monotonic() - began
+    assert res["error"] == "output larger than 1 MB"
+    assert res["status"] != "timeout"
+    assert took < runner.TERM_GRACE + 5, took
+    (call,) = [c for c in factory.calls() if c["name"] == "doctor"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(call["pgid"], 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the helper's process group is still running")
+
+
+def test_oversize_output_reads_as_oversized_after_a_timeout(factory: Factory) -> None:
+    """GOO-828: when the timeout comes first, an output already over the
+    cap is still reported as oversized."""
+    factory.set_control(
+        "doctor", raw="x" * (config.STDOUT_CAP + 10), ignore_term=True, sleep_after=60
+    )
+    res = runner.run("doctor", root=factory.root, timeout=1)
+    assert res["error"] == "output larger than 1 MB"
+    assert res["status"] != "timeout"
