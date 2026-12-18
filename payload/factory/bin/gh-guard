@@ -385,8 +385,7 @@ OWNER_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "
              "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
 OWNER_ASSIGN = re.compile(r"^(?:%s)\+?=" % "|".join(OWNER_ENV))
 OWNER_ENV_RE = re.compile(r"\b(?:%s)\b" % "|".join(OWNER_ENV))
-ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(|"
-                      r"environ\s*\[[^\]]*\]\s*=|ENV\s*\[[^\]]*\]\s*=|env\s*\[[^\]]*\]\s*=")
+ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(")
 # GOO-911: code_verdict also reads the script files a command runs, and a
 # script that only names the identity variables (factory-sync's
 # `any(k in os.environ for k in AGENT_ENV)`) and pops an unrelated list is
@@ -410,26 +409,36 @@ _OWNER_ID = r"(?:%s)\b" % "|".join(OWNER_ENV)
 _GAP = r"(?:\s|#[^\n]*\n|//[^\n]*\n|/\*(?:[^*]|\*(?!/)){0,400}\*/)*"
 # a key's opening quote: 'X', f'X', rb"X", `X`, :X, str('X')
 _KEY_OPEN = r"(?:str\s*\(\s*)?(?:[rRbBuUfF]{0,2}['\"`]|:)?"
-_JS_ENV = r"\b(?:process|Bun)\s*(?:\??\.\s*env\b|(?:\?\.)?\s*\[\s*['\"`]env['\"`]\s*\])"
+_JS_ENV = r"\b(?:process|Bun)\s*(?:\??\.\s*env\b|(?:\?\.\s*)?\[\s*['\"`]env['\"`]\s*\])"
 # perl's %ENV, also package-qualified: $::ENV{X}, @main::ENV{...}
 _PL_ENV = r"[$@%](?:(?:main)?::)?ENV\b"
 _ASSIGN_OP = r"(?:=(?![=~>])|\?\?=|\|\|=|&&=|//=|\.=|\|=)"
-# GOO-911 gap: an env member as a target of a list assignment: then
-# `, more targets` and a closing bracket, or closing brackets only, and `=`
-# ([process.env.X, x] = ..., [x, process.env.X] = ..., perl's
-# ($ENV{X}, $x) = ...). Destructuring and perl's list assignment always end
-# in a bracket; a list without one (const a = process.env.X, b = 2, a
-# default f(a = process.env.X, b = 1), a for-loop initializer) only reads
-# the member. Comments may sit between the member and the `,` or bracket,
-# and a list may go over lines. Bounded, so a line of many reads stays linear.
-_LIST_GAP = r"(?:\s|#[^\n]*\n|//[^\n]*\n|/\*(?:[^*]|\*(?!/)){0,400}\*/)"
-_LIST_ITEM = r"(?:[^;=!<>()\[\]{}]|[\[{(][^\[\]{}()\n;=]{0,30}[\]})])"
-_LIST_SET = (_LIST_GAP + r"*(?:," + _LIST_ITEM + r"{0,200})?[\]})](?:[\]})]|" + _LIST_GAP
-             + r")*=(?![=>~])")
-# ruby's multiple assignment needs no bracket (ENV["X"], a = nil, 1), so
-# there the member must start the statement: foo(ENV["X"], b = 1) reads it.
-_LIST_SET_RB = _LIST_GAP + r"*," + _LIST_ITEM + r"{0,200}=(?![=>~])"
-_RB_STMT = r"(?:(?<![^;\n])|\b(?:then|do|else|begin)\b)[ \t]*"
+_ENV_INDEX = re.compile(r"(?:\benvironb?|(?<![$\w])ENV|" + _JS_ENV + r")\s*\[")
+_PL_INDEX = re.compile(r"[$@](?:(?:main)?::)?ENV\s*\{")
+_PHP_INDEX = re.compile(r"\$_(?:ENV|SERVER)\s*\[")
+_HANDLE_INDEX = re.compile(r"(?:environ|ENV|env)\s*\[")
+_INDEX_SET = re.compile(r"\s*" + _ASSIGN_OP)
+_PL_SET = re.compile(r"\s*(?:" + _ASSIGN_OP + r"|x=)")
+_PHP_SET = re.compile(r"\s*=(?![=>])")
+_HANDLE_SET = re.compile(r"\s*=")
+
+
+def _index_edit(code: str, index, op, closer: str = "]") -> bool:
+    """Keep the direct edit rules' first-closer semantics without searching
+    the same suffix for each unclosed ENV[. Openers sharing that closer
+    have the same result for a given operator."""
+    end = -1
+    for m in index.finditer(code):
+        if m.end() <= end:
+            continue
+        end = code.find(closer, m.end())
+        if end < 0:
+            break
+        if op.match(code, end + 1):
+            return True
+    return False
+
+
 # (a) the environment object, in each interpreter code_verdict reads
 ENV_DIRECT_EDIT = re.compile("|".join((
     # python: os.environ, environ, os.environb
@@ -438,7 +447,6 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     # del os.environ[k], del(os.environ[k]), del x, os.environ[k], del [os.environ[k]]
     r"\bdel\b[^;\n]*\benvironb?\b",
     r"\bdel\s*[(\[][^;]{0,300}?\benvironb?\b",
-    r"\benvironb?\s*\[[^\]]*\]\s*" + _ASSIGN_OP,
     r"\benvironb?\s*(?:\|=|=(?![=~>]))",
     # os/posix.unsetenv, putenv, setenv (python, JXA's $., luaposix, php)
     # named at all, not only called: an alias (u = os.unsetenv), map(os.unsetenv, ...),
@@ -446,28 +454,20 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     r"\b(?:un)?setenv\b|\bputenv\b|\bclearenv\b",
     # node, bun, deno
     r"\bdelete\s*\(?\s*(?:global(?:This)?\s*\??\.\s*)?" + _JS_ENV,
-    _JS_ENV + r"\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*" + _ASSIGN_OP,
+    _JS_ENV + r"\s*\.\s*[\w$]+\s*" + _ASSIGN_OP,
     _JS_ENV + r"\s*=(?![=>])",
-    # not a default value: [a = process.env.X, b] = ... only reads it
-    r"(?:(?<=[^=\s])|^)\s*" + _JS_ENV + r"\s*(?:\??\.\s*[\w$]+|(?:\?\.)?\s*\[[^\]\n]{0,80}\])"
-    + _LIST_SET,
     r"\b(?:Reflect\s*\.\s*(?:deleteProperty|set|defineProperty)|Object\s*\.\s*(?:assign|"
     r"defineProperty|defineProperties|setPrototypeOf))\s*\(\s*(?:globalThis\s*\.\s*)?" + _JS_ENV,
     r"\bDeno\s*\.\s*env\s*\.\s*(?:delete|set)\s*\(",
     # ruby
     r"(?<![$\w])ENV\s*\.\s*(?:delete(?:_if)?|clear|reject!|select!|filter!|keep_if|replace|"
     r"update|merge!|store|shift)",
-    r"(?<![$\w])ENV\s*\[[^\]]*\]\s*" + _ASSIGN_OP,
-    r"(?<![$\w])ENV\s*\[[^\]\n]{0,80}\]" + _LIST_SET,
-    _RB_STMT + r"ENV\s*\[[^\]\n]{0,80}\]" + _LIST_SET_RB,
     # perl
     r"\b(?:delete|local|undef)\s*\(?\s*" + _PL_ENV,
-    r"[$@](?:(?:main)?::)?ENV\s*\{[^}]*\}\s*(?:" + _ASSIGN_OP + r"|x=)",
-    r"[$@](?:(?:main)?::)?ENV\s*\{[^}\n]{0,80}\}" + _LIST_SET,
     r"%(?:(?:main)?::)?ENV\s*=(?![=~>])",
     # php
     r"\bunset\s*\(\s*\$_(?:ENV|SERVER)\b",
-    r"\$_(?:ENV|SERVER)\s*(?:\[[^\]]*\])?\s*=(?![=>])",
+    r"\$_(?:ENV|SERVER)\s*=(?![=>])",
     # tcl (expect, tclsh): the env array
     r"\b(?:unset|set|append|lappend|incr)\s+(?:-\S+\s+)*(?:::)?env\s*\(",
     r"\barray\s+(?:unset|set)\s+(?:::)?env\b",
@@ -648,10 +648,12 @@ OWNER_KEY_SET = re.compile(r"\b" + _OWNER_ID + r"['\"`]?\s*(?::(?!:)|=>|=(?![=~]
 # count of os.environ). A read stops counting where it could be a target:
 # beside an assignment, del, delete, for, or perl's aliasing words.
 _ID_CAP = r"(" + "|".join(OWNER_ENV) + r")\b"
+_JS_MEMBER = (_JS_ENV + r"\s*(?:\??\.\s*" + _ID_CAP + r"|(?:\?\.\s*)?\[\s*['\"`]"
+              + _ID_CAP + r"['\"`]\s*\])")
+_RB_MEMBER = r"(?<![$\w])ENV\s*\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]"
+_PL_MEMBER = r"(?:(?:main)?::)?ENV\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}"
 _NO_SET = (r"(?!\s*(?:" + _ASSIGN_OP + r"|(?:\*\*|//|>>|<<|[-+*/%&^@|])=|\+\+|--))"
            r"(?!\s*[\]})][\s\]})]*=(?![=>]))")
-_NO_LIST_SET = r"(?!" + _LIST_SET + r")"  # node, ruby, perl reads
-_NO_LIST_SET_RB = r"(?!" + _LIST_SET_RB + r")"  # ruby: wider than its edit rule
 _SQ = r"[rRbBuU]{0,2}['\"]"
 OWNER_READS = (
     # python, php: os.environ.get("X"), os.getenv("X"), "X" in os.environ / process.env
@@ -663,19 +665,167 @@ OWNER_READS = (
     (re.compile(r"\benvironb?\s*\[\s*" + _SQ + _ID_CAP + r"['\"]\s*\]" + _NO_SET),
      lambda code: not re.search(r"\bdel\b", code) and not _py_env_target(code)),
     # node, bun: process.env.X, process.env["X"]
-    (re.compile(_JS_ENV + r"\s*(?:\??\.\s*" + _ID_CAP + r"|(?:\?\.)?\s*\[\s*['\"`]" + _ID_CAP
-                + r"['\"`]\s*\])" + _NO_SET + _NO_LIST_SET),
+    (re.compile(_JS_MEMBER + _NO_SET),
      lambda code: not re.search(r"\bdelete\b|\bfor\s*\(\s*(?:\[|\{)?\s*" + _JS_ENV, code)),
     # ruby: ENV["X"], ENV.fetch("X"), ENV.key?("X")
-    (re.compile(r"(?<![$\w])ENV\s*(?:\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]" + _NO_SET + _NO_LIST_SET
-                + _NO_LIST_SET_RB
-                + r"|\.\s*(?:fetch|key\?|has_key\?|include\?|member\?)\s*\(\s*['\"]" + _ID_CAP
-                + r"['\"])"), None),
+    (re.compile(_RB_MEMBER + _NO_SET
+                + r"|(?<![$\w])ENV\s*\.\s*(?:fetch|key\?|has_key\?|include\?|member\?)\s*\(\s*['\"]"
+                + _ID_CAP + r"['\"]"), None),
     # perl: $ENV{X}
-    (re.compile(r"\$(?:(?:main)?::)?ENV\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}" + _NO_SET + _NO_LIST_SET),
+    (re.compile(r"\$" + _PL_MEMBER + _NO_SET),
      lambda code: not re.search(r"\b(?:delete|local|undef|chop|chomp|substr|for|foreach|map|"
                                 r"grep|sort|splice|tie|sub)\b|=~|\\\s*[$@%(]|\$_\b|@_", code)),
 )
+
+
+# GOO-911: a member in a list can look exactly like a read until the
+# closing bracket and the following assignment. Recognize it before the
+# read exemption, using the same identity names and member spellings.
+_LIST_MEMBER = {
+    "js": r"(?:\bglobal(?:This)?\s*\.\s*)?" + _JS_MEMBER + r"(?!\$)",
+    "rb": r"(?:(?:\b[A-Z]\w*)?::\s*)?" + _RB_MEMBER,
+    "pl": r"[$@]" + _PL_MEMBER,
+}
+_LIST_TOKEN = {
+    lang: re.compile(
+        r"(?P<skip>[^\S\n]+|\\\n|" +
+        (r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)" if lang == "js" else r"#[^\n]*") +
+        r")|(?P<member>" + member + r")|[\w$]+|\.\.\.|[=!<>]=+|=>|=~|->|[\s\S]")
+    for lang, member in _LIST_MEMBER.items()
+}
+_RB_BLOCK_ARGS = re.compile(r"[ \t]*\|[^|]*\|")
+
+
+def _list_tokens(code: str, lang: str):
+    """Keep operators, brackets and identity members. An interpolation
+    contains code, but the text after its closing brace is still a string."""
+    token = _LIST_TOKEN[lang]
+    interpolation = "${" if lang == "js" else "#{"
+    braces = []
+    i, quote = 0, ""
+    while i < len(code):
+        if quote:
+            if code[i] == "\\":
+                i += 2
+            elif code.startswith(interpolation, i):
+                braces.append(quote)
+                quote = ""
+                i += 2
+                yield "{"
+            else:
+                if code[i] == quote:
+                    quote = ""
+                    yield "<literal>"
+                i += 1
+            continue
+        m = token.match(code, i)
+        i = m.end()
+        if m.lastgroup == "skip":
+            continue
+        if m.lastgroup == "member":
+            yield "<member>"
+            continue
+        t = m.group()
+        if t in ("'", '"', "`"):
+            if (lang == "js" and t == "`") or (lang == "rb" and t != "'"):
+                quote = t
+                continue
+            i = _delimited(code, i - 1, t)
+            if i < 0:
+                break
+            yield "<literal>"
+            continue
+        if t == "{":
+            braces.append("")
+        elif t == "}" and braces:
+            quote = braces.pop()
+        if t == "\n" and lang != "rb":
+            continue
+        if lang == "rb" and t in ("{", "do"):
+            args = _RB_BLOCK_ARGS.match(code, i)
+            if args:
+                i = args.end()
+        yield t
+
+
+def _list_target(code: str, lang: str) -> bool:
+    """Reduce a closed pattern to one item in its parent. Only a whole
+    item can carry a write out of a pattern. Calls, indexes and defaults
+    consume their arguments as values. Each level keeps constant state."""
+    js, ruby = lang == "js", lang == "rb"
+    stack = []
+    # items remembers completed targets at this level. rhs excludes the
+    # value of a default, or the rest of a Ruby assignment or command.
+    kind, prev, items, rhs = "statement", "", False, False
+    for t in _list_tokens(code, lang):
+        if t == "\n" and prev in ("", ",", "="):
+            continue  # Ruby line continuation
+        if js and prev == "for" and t == "await":
+            continue
+        if t in (";", "\n") or (ruby and t in ("then", "do", "else", "begin", "ensure")):
+            # The semicolons in a classic for loop end the initializer,
+            # but the closing parenthesis still introduces a statement.
+            kind = "control" if kind in ("for", "control") else "statement"
+            prev, items, rhs = "", False, False
+            continue
+        if t == "=":
+            if prev in ("target", "pattern") or (
+                    ruby and kind in ("statement", "list") and items and not rhs):
+                return True
+            rhs = True
+        elif kind == "for" and t in ("of", "in") and prev == "target" and not rhs:
+            return True
+        elif t == ",":
+            items = items or (prev == "target" and not rhs)
+            if not ruby:
+                rhs = False  # a default ends at the next item
+        elif t in ("(", "[", "{"):
+            stack.append((_PAIRS[t], kind, prev, items, rhs))
+            if ruby and t == "{":
+                kind = "statement"
+            elif js and t == "{" and (prev in ("value", "else", "do")
+                                     or (not prev and kind == "statement")):
+                kind = "block"  # a statement can start after a function or control body
+            elif js and t == "(" and prev in ("for", "if", "while", "with"):
+                kind = "for" if prev == "for" else "control"
+            elif prev in ("value", "target", "pattern") or (not js and t != "("):
+                kind = "expression"  # a call or subscript
+            else:
+                kind = "list"
+            prev, items, rhs = "", False, False
+            continue
+        elif t in (")", "]", "}"):
+            if not stack or stack[-1][0] != t:
+                continue
+            target = kind == "list" and (items or (prev == "target" and not rhs))
+            control = kind in ("for", "control", "block")
+            _, kind, prev, items, rhs = stack.pop()
+            if not target:
+                prev = "" if control else "value"
+                continue
+            t = "<pattern>"
+        value = t == "<literal>" or t[0].isalnum() or t[0] in "_$"
+        if ruby and prev == "value" and (value or t == "<member>"):
+            rhs = True  # a command's arguments, e.g. puts a, ENV["X"], b = 1
+        if t in ("<member>", "<pattern>"):
+            if prev in ("", ",", ":", "...", "*"):
+                t = "target"
+            elif t == "<pattern>":
+                t = "pattern"  # can take its own =, as in result = [member] = xs
+            else:
+                t = "value"
+        elif value:
+            if not js or t not in ("for", "if", "while", "with", "return", "else", "do"):
+                t = "value"
+        prev = t
+    return False
+
+
+def _owner_list_target(code: str, interp: str) -> bool:
+    if "=" not in code and "for" not in code:
+        return False
+    langs = (code_lang(interp),) if interp else _LIST_MEMBER
+    return any(lang in _LIST_MEMBER and _list_target(code, lang) for lang in langs)
 
 
 def _owner_named_beyond_reads(code: str) -> bool:
@@ -703,18 +853,26 @@ SPLIT_NAME = re.compile(r"\w['\"]\s*\+?\s*[rRbBuUfF]{0,2}['\"]\w")
 def owner_env_edit(code: str, interp: str = "") -> bool:
     """GOO-911: does code that names a session identity variable edit the
     environment (or a copy of it) so that the variable can go or go blank?"""
-    if not OWNER_ENV_RE.search(code) or not _owner_named_beyond_reads(code):
+    if not OWNER_ENV_RE.search(code):
+        return False
+    if _owner_list_target(code, interp):
+        return True
+    if not _owner_named_beyond_reads(code):
         return False
     whole = ENV_WHOLE.search(code)
     shell_run = SHELL_RUN.search(code) or (re.match(r"(?:ruby|perl)", interp) and "`" in code)
+    handle_set = _index_edit(code, _HANDLE_INDEX, _HANDLE_SET)
     return bool(ENV_DIRECT_EDIT.search(code) or OWNER_KEY_EDIT.search(code)
+                or _index_edit(code, _ENV_INDEX, _INDEX_SET)
+                or _index_edit(code, _PL_INDEX, _PL_SET, "}")
+                or _index_edit(code, _PHP_INDEX, _PHP_SET)
                 or (shell_run and OWNER_SHELL_TEXT.search(code))
                 or (ENV_FILTER.search(code)
-                    and (FILTER_EXCLUDE.search(code) or ENV_HANDLE_EDIT.search(code)
+                    and (FILTER_EXCLUDE.search(code) or handle_set or ENV_HANDLE_EDIT.search(code)
                          or OWNER_KEY_SET.search(code)))
                 or _py_env_target(code)
-                or (whole and (ENV_HANDLE_EDIT.search(code) or OWNER_KEY_SET.search(code)))
-                or (CHILD_ENV.search(code) and ENV_EDIT.search(code))
+                or (whole and (handle_set or ENV_HANDLE_EDIT.search(code) or OWNER_KEY_SET.search(code)))
+                or (CHILD_ENV.search(code) and (handle_set or ENV_EDIT.search(code)))
                 or (PY_REFLECT.search(code) and SPLIT_NAME.search(code)))
 UNSETTERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osascript",
