@@ -913,6 +913,11 @@ def import_closure(wt: str, modules: list) -> set:
     """`modules` and every backend/src module that imports one of them, at
     any depth: a static AST scan of backend/src/**/*.py (py_imports). `src`
     itself is left out, as in map_backend (every module imports under it)."""
+    return closure_of(reverse_imports(wt), modules)
+
+
+def reverse_imports(wt: str) -> dict:
+    """{dotted backend/src module: the backend/src modules importing it}."""
     rev: dict = {}
     for dirpath, dirnames, filenames in os.walk(os.path.join(wt, "backend", "src")):
         dirnames[:] = sorted(d for d in dirnames if d != "__pycache__" and not d.startswith("."))
@@ -925,6 +930,10 @@ def import_closure(wt: str, modules: list) -> set:
             for name in py_imports(body, *mod):
                 if name.startswith("src."):
                     rev.setdefault(name, set()).add(mod[0])
+    return rev
+
+
+def closure_of(rev: dict, modules: list) -> set:
     seen, todo = set(modules), list(modules)
     while todo:
         for importer in rev.get(todo.pop(), ()):
@@ -975,7 +984,8 @@ def load_impact_map(home: str) -> list:
     return out
 
 
-def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple[list, list]:
+def map_backend(wt: str, changed: list, home: str, deleted: tuple = (),
+                hits: set | None = None) -> tuple[list, list]:
     """(pytest targets, notes). Order of priority: the folders of changed
     test helpers and conftest.py files, changed test files, test_<stem>.py
     name matches, impact-map entries, then test files that import a changed
@@ -983,13 +993,18 @@ def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple
     depth (import_closure). A deleted backend/src module maps the same way
     (module_of and importer_regexes need only the path), so the tests still
     importing it run and fail. Past MAX_TESTS test files the folder holding
-    them all runs instead; a test inside a target folder is not repeated."""
+    them all runs instead; a test inside a target folder is not repeated.
+    `hits`, when given, gets every changed or deleted path that mapped to at
+    least one test (GOO-1111: the others run the unit lane too)."""
     import fnmatch
+
+    hits = set() if hits is None else hits
 
     tests = all_backend_tests(wt)
     test_set = set(tests)
     notes = []
     changed_tests = [f for f in changed if f in test_set]
+    hits.update(changed_tests)
     changed = list(changed) + [f for f in deleted if f not in changed]
     srcs = [(f, module_of(f)) for f in changed]
     srcs = [(f, m) for f, m in srcs if m and m[0] != "src"]
@@ -1001,45 +1016,60 @@ def map_backend(wt: str, changed: list, home: str, deleted: tuple = ()) -> tuple
         if not pkg:
             src_dirs = mod.split(".")[1:-1]
             # nearest first: tests/unit/services/x/test_y.py before tests/api/test_y.py
-            hits = by_name.get(f"test_{mod.rsplit('.', 1)[-1]}.py", [])
-            name_hits += sorted(hits, key=lambda t: -len(set(t.split("/")) & set(src_dirs)))
+            named = by_name.get(f"test_{mod.rsplit('.', 1)[-1]}.py", [])
+            name_hits += sorted(named, key=lambda t: -len(set(t.split("/")) & set(src_dirs)))
+            if named:
+                hits.add(_f)
     impact = []
     for glob, targets in load_impact_map(home):
-        if any(fnmatch.fnmatch(f, glob) for f in changed):
+        matched = [f for f in changed if fnmatch.fnmatch(f, glob)]
+        if matched:
             for t in targets:
                 t = os.path.normpath(t).lstrip("/")
                 if t.startswith("..") or not os.path.exists(os.path.join(wt, t)):
                     notes.append(f"impact-map {glob}: {t} does not exist, ignored")
                 else:
                     impact.append(t)
+                    hits.update(matched)
     importers = []
     if srcs:
-        compiled = [(importer_regexes(m, p), p) for _, (m, p) in srcs]
+        compiled = [(f, importer_regexes(m, p)) for f, (m, p) in srcs]
         # and the tests that import a module importing a changed one, at any
-        # depth (b imports a, test_b imports b: a change to a runs test_b)
-        closure = import_closure(wt, [m for _, (m, _p) in srcs])
+        # depth (b imports a, test_b imports b: a change to a runs test_b).
+        # One closure per changed module, so each path knows if it mapped.
+        rev = reverse_imports(wt)
+        closures = {f: closure_of(rev, [m]) for f, (m, _p) in srcs}
         for t in tests:
             body = read_regular(os.path.join(wt, t))  # never a FIFO or device named test_*.py
             if body is None or "src" not in body:
                 continue
-            for pats, _pkg in compiled:
-                if pats[0].search(body):
-                    importers.append(t)
-                    break
-                if len(pats) == 3 and any(pats[2].search(g.group(1)) for g in pats[1].finditer(body)):
-                    importers.append(t)
-                    break
-            else:
-                if py_imports(body) & closure:
-                    importers.append(t)
+            names = None
+            took = False
+            for f, pats in compiled:
+                if pats[0].search(body) or (len(pats) == 3 and any(
+                        pats[2].search(g.group(1)) for g in pats[1].finditer(body))):
+                    took = True
+                    hits.add(f)
+                    continue
+                if f in hits and took:
+                    continue
+                if names is None:
+                    names = py_imports(body)
+                if names & closures[f]:
+                    took = True
+                    hits.add(f)
+            if took:
+                importers.append(t)
     # a conftest.py or test helper (a backend/tests file that is not a test)
     # runs every test under its folder
     folders = []
     for f in changed:
         d = os.path.dirname(f)
-        if f.startswith(TESTS_DIR + "/") and not is_test_file(f) and not is_doc(f) and d not in folders \
+        if f.startswith(TESTS_DIR + "/") and not is_test_file(f) and not is_doc(f) \
                 and not set(d.split("/")[2:]) & SKIP_TEST_DIRS and any(covered(t, d) for t in tests):
-            folders.append(d)
+            hits.add(f)
+            if d not in folders:
+                folders.append(d)
     if folders:
         notes.append(f"a test helper or conftest.py changed: ran every test under {', '.join(folders)}")
     ordered = []
@@ -2122,7 +2152,8 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     # deleted paths: nothing to lint or run, but a deleted backend module
     # still maps to the tests that import it (and a deleted scripts/ file to
     # the scripts tests)
-    tests, notes = (map_backend(wt, changed, home, deleted=tuple(deleted))
+    mapped: set = set()
+    tests, notes = (map_backend(wt, changed, home, deleted=tuple(deleted), hits=mapped)
                     if lanes is None else ([], [f"repo profile {prof['name']}: its lanes"]))
     if gone_tests:
         notes.append(f"deleted frontend source(s) {', '.join(f for f in front_gone if f not in gone_unmapped)}: "
@@ -2134,12 +2165,16 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     # runs the unit lane, backend/tests for a path outside frontend/ and the
     # whole vitest suite for one in it. Only docs (docs/**, *.md), deleted
     # test files and deleted frontend sources (mapped above) never need it.
+    # GOO-1111 (owner, 2026-12-18): this holds for each path, also when
+    # other paths of the change map to tests.
     front_all = False
-    if lanes is None and not (front or gone_tests or tests or scripts):
-        loose = [f for f in changed + deleted if not is_doc(f)
+    if lanes is None:
+        mapped.update(front)
+        mapped.update(f for f in changed + deleted if scripts_changed([f]))
+        loose = [f for f in changed + deleted if not is_doc(f) and f not in mapped
                  and not (f in deleted and (is_test_file(f) or f in front_gone))]
         if any(not f.startswith("frontend/") for f in loose):
-            tests = [TESTS_DIR]
+            tests = [TESTS_DIR] + [t for t in tests if t != TESTS_DIR and not covered(t, TESTS_DIR)]
             notes.append(f"no test maps to {', '.join(f for f in loose if not f.startswith('frontend/'))[:300]}: "
                          f"ran the unit lane ({TESTS_DIR})")
         if any(f.startswith("frontend/") for f in loose):
@@ -2153,11 +2188,18 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
     hit, no_unit = [], ""
     if lanes is not None:
         hit = [lane for lane in lanes if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
-        loose = [] if hit else [f for f in changed + deleted if not is_doc(f)]
+        # GOO-1111: a path no lane takes runs the unit lane, also when
+        # another path of the change hits a lane
+        loose = [f for f in changed + deleted if not is_doc(f)
+                 and not any(f.startswith(tuple(lane["paths"])) for lane in lanes)]
         unit = unit_lane_of(prof)
         if loose and unit:
-            hit = [unit]
+            if unit not in hit:
+                hit.append(unit)
             notes.append(f"no lane covers {', '.join(loose)[:300]}: ran the unit lane ({unit['name']})")
+        elif loose and hit:
+            notes.append(f"no lane covers {', '.join(loose)[:300]} and the profile names no "
+                         "related_tests.unit_lane to run for it")
         elif loose:
             more = len(loose) - 10
             no_unit = (f"{NO_UNIT_LANE}no lane of repo profile {prof['name']} covers the change and the profile "
