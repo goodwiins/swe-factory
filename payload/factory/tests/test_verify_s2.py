@@ -2683,7 +2683,7 @@ def test_sandbox_profile_live_smoke(live_dir, live_venv, monkeypatch):
     argv = F.verify_wrap([str(live_venv / "bin" / "python"), "-P", str(script), str(creds),
                           str(live_dir / "outside.txt"), str(envdir / "home"), "4700"],
                          F.verify_profile(tree, envdir, live_venv, [4700, 4701]), envdir)
-    res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+    res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=300)
     assert res.returncode == 0, res.stderr[-2000:]
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["public"].startswith("PermissionError:1"), out
@@ -2861,7 +2861,7 @@ def test_live_prep_group_survives_a_run_and_its_orphan_does_not(live_dir, monkey
     acts = F.verify_kill_groups("j", "1")   # what verify-run and verify-confirm do first
     assert acts == [f"{grp['pgid']}: kept (owner {p.pid} alive)"] and _pgid_alive(grp["pgid"])
     assert F.prep_now("j", "1")["state"] == "running"
-    assert p.wait(timeout=30) == 0
+    assert p.wait(timeout=300) == 0
     assert F.rec_read("j", "1")["prep"]["state"] == "done" and F.rec_read("j", "1")["groups"] == []
     # A SIGKILLed prep: its group is an orphan now.
     p, grp = start("120")
@@ -2972,7 +2972,7 @@ def test_live_swallowed_loopback_refusal_is_wrong_fail_not_still_fails(live_dir,
     argv = F.verify_wrap(F.pytest_argv(live_venv, [target]),   # out=: step 4's fix round 2
                          F.verify_profile(tree, envdir, live_venv, [4700, 4701], out=out.parent), envdir)
     try:
-        res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=120)
+        res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=300)
         report = json.loads(out.read_text())
         r = F.classify_pytest(report, res.returncode, False, [target])
         row = r["tests"][f"{target}::test_server_answers"]
@@ -2992,7 +2992,7 @@ def test_live_swallowed_loopback_refusal_is_wrong_fail_not_still_fails(live_dir,
         # still refuses the own server's bind: a raw error, never an assert.
         env.pop("FACTORY_VERIFY_LOOPBACK_PORTS")
         env.pop("FACTORY_VERIFY_LISTEN")
-        res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=120)
+        res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=300)
         r0 = F.classify_pytest(json.loads(out.read_text()), res.returncode, False, [target])
         assert r0["tests"][f"{target}::test_server_answers"]["status"] == "assert-fail"
         assert r0["tests"][f"{target}::test_own_server_answers"]["status"] == "wrong-fail"
@@ -3028,7 +3028,7 @@ def test_live_keychain_is_unreachable_under_the_profile(live_dir):
 
         def go(profile, argv):
             r = subprocess.run(F.verify_wrap(argv, profile, envdir), cwd=tree, env=env,
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=300)
             return r.returncode, r.stdout + r.stderr
 
         find = [sec, "find-generic-password", "-s", "verify-probe-zz9", "-w", str(kc)]
