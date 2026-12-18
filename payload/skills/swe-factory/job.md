@@ -909,6 +909,12 @@ then for each POLICY or DEFECT job waiting on the owner (escalated, or a
 collect replies first. Only ask unanswered questions as in steps 1 to 4. A SENSITIVE job is never asked
 in chat: it needs the owner's own `F reopen` from their terminal.
 
+Jobs under `FACTORY PROCESSING` already have a decision or a delivery in
+progress. Never open a dialog for those rows. On an eligible local job,
+use `F answers <id>` and follow step 3 on success. If the transition already
+committed, run only `F answers <id> --cleanup`. Leave held, remote and
+resolving jobs alone. A missing reply waits for collection.
+
 A verified chat answer keeps its `(from chat)` heading. It never decides
 a SENSITIVE escalation and never opens the approver's flagged-PASS exit.
 Never copy a dialog answer into Linear. An older explicit `owner:`

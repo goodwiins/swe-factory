@@ -254,6 +254,7 @@ source	repo_path	action	reason
 ~/.claude/factory/tests/test_delegated.py	factory/tests/test_delegated.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_gate_writers.py	factory/tests/test_gate_writers.py	copy	code; added 2026-12-07 (GOO-880; synthetic test values only)
 ~/.claude/factory/tests/test_owner_chat.py	factory/tests/test_owner_chat.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_owner_loop.py	factory/tests/test_owner_loop.py	copy	code; synthetic owner decision replays with fake services
 ~/.claude/factory/tests/test_parallel.py	factory/tests/test_parallel.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_parallel_text.py	factory/tests/test_parallel_text.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/test_read_only.py	factory/tests/test_read_only.py	copy	code; added 2026-11-30 (export scan checks home paths and session ids)

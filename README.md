@@ -126,6 +126,12 @@ retries collection before asking again. A cancellation leaves the job waiting.
 A session without authority to continue leaves the decision for the eligible
 worker.
 
+`factory --read-only waiting` counts decisions that need you under
+`WAITING ON HUMAN`. A captured choice, a saved answer or a pending
+confirmation appears under `FACTORY PROCESSING`. The next eligible worker
+checks it again. A delayed check is shown with a recovery command. You
+can leave the reply and the label alone.
+
 Factory serializes the builder hooks and command-line checks for each job.
 The commit check always runs on the staged tree. For NOUS shell tests,
 Factory sets `RUN_CI_BASH` from the job's virtual environment at `bin/bash`.
@@ -479,6 +485,33 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 `evals/cases.json`.
 
 Run `python3 -m unittest discover -s evals` to check the graders offline.
+
+### Owner decision replay
+
+Use the offline replay for an interruption, a missed decision or a duplicate
+confirmation. It runs the real collectors with synthetic jobs, temporary
+files and fake services. It needs the test dependencies in the local uv
+cache. The first command saves a comparison point, even when a case fails.
+
+```bash
+baseline=$(mktemp)
+python3 -I evals/owner_loop.py --json > "$baseline"
+python3 -I evals/owner_loop.py --baseline "$baseline"
+```
+
+The second command shows the highest priority failure, the next check and a
+single-case replay command. Fix that case and rerun against the same baseline.
+A protected decision moving incorrectly takes priority over an extra prompt.
+The delivery cases require zero repeated prompts, zero extra job saves and
+one confirmation each. Every case must pass, even if others improved.
+Exit 1 means a case failed. Exit 2 means the run or report was incomplete.
+Stop on success or an unresolved dependency.
+
+For a new failure, reproduce it with synthetic data in
+`payload/factory/tests/test_owner_loop.py` and register its name and check
+in `CASES` in `evals/owner_loop.py`. Keep that test in the regular runtime
+suite. Reports include only fixed case names, outcomes, counters and replay
+guidance. The runner never changes a live job, calls a model or edits code.
 
 ## Tests
 

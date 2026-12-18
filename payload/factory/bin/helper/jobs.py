@@ -2029,7 +2029,9 @@ def cmd_claimable(issues: list[str]) -> None:
                 res.setdefault("unchecked", []).append(iss)
                 res["taken"][iss] = "owner replies unavailable; treat as taken"
             elif not reply:
-                res["taken"][iss] = f"factory job {job['id']} is escalated and waits on the owner"
+                status = None if edited else answer_processing(job)
+                res["taken"][iss] = (f"factory job {job['id']}: {status}" if status else
+                                     f"factory job {job['id']} is escalated and waits on the owner")
                 if missing_question(job, comments[iss]):
                     res.setdefault("needs_question", {})[iss] = job["id"]
                 elif edited:

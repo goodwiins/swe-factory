@@ -52,6 +52,8 @@ Commands:
                                   Keys may be added; none changes meaning
   waiting                         one line per job waiting on a human (escalated,
                                   or a [needs decision] PR), with its question
+                                  or next action. Delivery and cleanup appear
+                                  separately under FACTORY PROCESSING.
   active                          the unfinished job to drive, as JSON
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its

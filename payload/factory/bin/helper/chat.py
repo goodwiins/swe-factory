@@ -32,7 +32,8 @@ from pathlib import Path
 # transcript it names, under ~/.claude/projects/<project>/<session>.jsonl,
 # holds the matching entry the harness wrote. Dialog answers stay on the
 # home Mac. Legacy prompts and cross-Mac handoffs use a single Linear post.
-# Both paths mark delivery in owner-chat/<id>.used. As before,
+# Legacy deliveries use owner-chat/<id>.used. A scoped dialog is delivered
+# only once its receipt is saved against the current question. As before,
 # a session that forges both a record and a transcript entry is not stopped
 # here (the guards deny the forms policy.md lists; any other deliberate write is
 # the residual risk policy.md states).
@@ -179,6 +180,13 @@ def dialog_unavailable(d: dict) -> bool:
                 or (current_answer(d) and d["answered"].get("deferred") is not True))
 
 
+def captured_dialog(d: dict) -> str | None:
+    """A different session may still be saving the same reply."""
+    if next(pending_chat_times(d, dialogs_only=True), None) is not None:
+        return f"Decision captured. Run F answers {d['id']} before asking again."
+    return None
+
+
 def cmd_ask_marker(job: str, *, question: bool = False) -> None:
     """The marker for an AskUserQuestion about the job's current question."""
     d = load(job)
@@ -192,6 +200,8 @@ def cmd_ask_marker(job: str, *, question: bool = False) -> None:
             die("A SENSITIVE decision needs the owner's terminal. Do not ask in chat.")
         if dialog_unavailable(d) or not dialog_consistent(d):
             die("This job is no longer waiting for a matching decision here. Refresh it or skip it.")
+        if problem := captured_dialog(d):
+            die(problem)
         # The collector accepts a Linear id only when it names a single job.
         # Keep the full id if that cannot be established.
         issue = d.get("linear")
@@ -240,6 +250,8 @@ def chat_dialog_problem(asked: str, seen: set[str] | None = None,
         if (cached.get("id") != job or not waits_on_owner(cached) or not dialog_consistent(cached)
                 or epoch(cached.get("escalated_at") or cached.get("asked_at")) is None):
             return "Refresh this job with F answers before showing the question."
+        if problem := captured_dialog(cached):
+            return problem
         receipt["binding"] = dialog_binding(cached)
         receipt["deferred_at"] = dialog_deferred_at(cached)
         receipt["listed_options"] = choice_options(question)
@@ -1392,34 +1404,70 @@ def human_question(d: dict, width: int = 160) -> str:
     return first + (f" (+{more} more)" if more else "")
 
 
+def answer_processing(d: dict) -> str | None:
+    """Read-only delivery status, never permission to move a job."""
+    if not d.get("id") or resolving(d):
+        return None
+    if pending_answer_label(d):
+        return f"transition committed, retry only F answers {d['id']} --cleanup"
+    if not waits_on_owner(d):
+        return None
+    since = d.get("updated_at")
+    saved = d["answered"] if current_answer(d) else {}
+    if saved and saved.get("deferred") is not True:
+        status = ("checking the last recorded reply again" if saved.get("deferred")
+                  else "answer recorded, awaiting processing")
+    else:
+        # A completed follow-up after a deliberate deferral also needs
+        # collection. Opening a form or cancelling it never counts.
+        since = next(pending_chat_times(d, dialogs_only=True), None)
+        if not since:
+            return None
+        status = "choice captured, awaiting verification"
+    if d.get("hold"):
+        return status + " (on hold)"
+    if d.get("home") not in (None, host()):
+        return status + " (on the home Mac)"
+    # Two watchdog intervals. Surface a stalled delivery without making
+    # this another question or acquiring any authority to retry the job.
+    if isinstance(since, (float, int)) and since > 0 and now() - since >= 3600:
+        status += f" ({int((now() - since) // 60)} min, check F answers {d['id']})"
+    return status
+
+
 def cmd_waiting() -> None:
-    """F waiting: one line per job that waits on a human, with its question,
-    for `/swe-factory next` and the status line. A job waits on a human when
-    it is escalated (any kind: POLICY and DEFECT wait for the owner's
-    answer, SENSITIVE for the owner's own work) or is a [needs decision]
-    draft PR (waits_on_owner). Read-only; Linear down: this Mac's cache,
-    exit 4."""
+    """Separate actionable decisions, delivery work and job dependencies.
+    Read-only. On a Linear failure use the local cache and exit 4."""
     try:
         shared, stale = STORE.list(), None
         jobs = sorted((merge(x, read_local(x["id"])) for x in shared), key=lambda d: d["id"])
     except StoreError as e:
         jobs, stale = cached_jobs(), str(e)
-    waiting = [d for d in jobs if d.get("phase") == "escalated" or waits_on_owner(d)]
+    waiting, processing = [], {}
+    for d in jobs:
+        status = answer_processing(d)
+        if status:
+            processing[d["id"]] = status
+        elif d.get("phase") == "escalated" or waits_on_owner(d):
+            waiting.append(d)
     print(f"WAITING ON HUMAN: {len(waiting)}" + (f" (STALE, offline: {stale})" if stale else ""))
     for d in waiting:
         kind = escalation_kind(d) or "?"
         where = (f"PR #{d['pr']}" if d.get("phase") == "pr-open" and d.get("pr")
                  else f"escalated at {d.get('escalated_stage') or '?'}")
         tag = f" {d['linear']}" if d.get("linear") else ""
-        status = human_question(d)
         if resolving(d):
             status = "finish F resolve from the owner's terminal"
         elif waits_on_owner(d) and current_answer(d):
-            deferred = d["answered"].get("deferred")
-            status = ("checking the last recorded reply again" if deferred == "missing"
-                      else "waiting for a new decision or waiver" if deferred
-                      else "answer recorded, awaiting processing")
+            status = "waiting for a new decision or waiver"
+        else:
+            status = human_question(d)
         print(f"{d['id']}{tag} {kind} {where}: {status}")
+    if processing:
+        print(f"FACTORY PROCESSING: {len(processing)}")
+        for d in jobs:
+            if d["id"] in processing:
+                print(f"{d['id']} {d.get('linear') or '-'}: {processing[d['id']]}")
     by = {d["id"]: d for d in jobs}
     parked = [d for d in jobs if is_waiting(d)]
     if parked:
@@ -1432,7 +1480,7 @@ def cmd_waiting() -> None:
             h = by.get(w.get("job"))
             ht = (h or {}).get("linear") or w.get("job")
             print(f"{d['id']}{tag} waits on {ht} ({(h or {}).get('phase') or 'gone'}, {w.get('kind')}): "
-                  f"{unblock_action(h, d['id'])}")
+                  f"{unblock_action(h, d['id'], processing=w.get('job') in processing)}")
     if stale:
         sys.exit(4)
 
@@ -1559,6 +1607,50 @@ def chat_post(d: dict, chat: dict) -> dict:
     return {"posted": posted}
 
 
+def pending_chat_times(d: dict, *, dialogs_only: bool = False):
+    """Only a completed, verified local dialog can suppress a reminder.
+    Legacy deliveries still go through the collector for diagnosis."""
+    asked = epoch(d.get("escalated_at") or d.get("asked_at"))
+    saved = d["answered"] if current_answer(d) else {}
+    for ident, captures in chat_rows(d).items():
+        try:
+            used = chat_used(ident)
+        except ChatStoreError:
+            continue  # fix round 5: `F answers` rejects such a store
+        for r in captures:
+            if r.get("bad"):
+                continue
+            if r["key"] in used and used[r["key"]].get("label") != "posting":
+                continue  # posted (a "posting" one needs a rerun: fix round 3)
+            try:
+                rec = r["rec"] or {}
+                if dialogs_only and not dialog_record(rec):
+                    continue
+                t = epoch(rec.get("ts"))
+                if dialog_record(rec):
+                    if not dialog_matches(d, rec) or chat_problem(r, ident):
+                        continue
+                    same = saved.get("binding") == rec["binding"]
+                    # Skip known results without rereading a long transcript.
+                    # Another dialog may have opened earlier and finished later.
+                    if (same and rec["sha256"] in saved.get("dialog_receipts", [])
+                            and rec["sha256"] not in saved.get("missing_dialog", [])):
+                        continue
+                    if rec.get("prepared"):
+                        matches, _ = transcript_match(rec)
+                        if not matches:
+                            continue  # cancelled or still waiting for a person
+                        t = matches[0][0]
+                    if same and (t < epoch(saved["at"]) or not reply_due(saved, t)):
+                        continue
+            except CHAT_MALFORMED:
+                if dialog_record(rec):
+                    continue
+                t = None
+            if asked is None or t is None or t > asked:
+                yield t
+
+
 def cmd_chat_pending() -> None:
     """Jobs waiting on the owner (waits_on_owner) that have owner-chat
     records on this Mac not yet collected, recorded after the question (fix
@@ -1580,43 +1672,7 @@ def cmd_chat_pending() -> None:
                         "here": True, "cleanup": True})
         if not waits_on_owner(d):
             continue
-        asked = epoch(d.get("escalated_at") or d.get("asked_at"))
-        n = 0
-        saved = d["answered"] if current_answer(d) else {}
-        for ident, captures in chat_rows(d).items():
-            try:
-                used = chat_used(ident)
-            except ChatStoreError:
-                continue  # fix round 5: `F answers` rejects such a store
-            for r in captures:
-                if r.get("bad"):
-                    continue
-                if r["key"] in used and used[r["key"]].get("label") != "posting":
-                    continue  # posted (a "posting" one needs a rerun: fix round 3)
-                try:
-                    rec = r["rec"] or {}
-                    t = epoch(rec.get("ts"))
-                    if dialog_record(rec):
-                        if not dialog_matches(d, rec) or chat_problem(r, ident):
-                            continue
-                        same = saved.get("binding") == rec["binding"]
-                        # Skip known results without rereading a long transcript.
-                        # Another dialog may have opened earlier and finished later.
-                        if same and rec["sha256"] in saved.get("dialog_receipts", []):
-                            continue
-                        if rec.get("prepared"):
-                            matches, _ = transcript_match(rec)
-                            if not matches:
-                                continue  # cancelled or still waiting for a person
-                            t = matches[0][0]
-                        if same and t < epoch(saved["at"]):
-                            continue
-                except CHAT_MALFORMED:
-                    if dialog_record(rec):
-                        continue
-                    t = None
-                if asked is None or t is None or t > asked:
-                    n += 1
+        n = sum(1 for _ in pending_chat_times(d))
         if n:
             out.append({"id": d["id"], "linear": d.get("linear"), "phase": d.get("phase"),
                         "here": d.get("home") == host(), "records": n})
@@ -1742,8 +1798,13 @@ def last_thread_edit(d: dict, comments: list) -> float:
         me = STORE.viewer_id()
     except StoreError as e:
         store_fail(e)
-    return max((epoch(c["editedAt"]) or 0 for c in edits if owner_linear(c, me)
-                and (c.get("parentId") == cid or c.get("id") == cid)), default=0)
+    edited = max((epoch(c["editedAt"]) or 0 for c in edits if owner_linear(c, me)
+                  and (c.get("parentId") == cid or c.get("id") == cid)), default=0)
+    # A newer verified answer already resolved this edit. A partial read
+    # of that answer calls for collection again, never another prompt.
+    if edited and current_answer(d) and edited < epoch(d["answered"]["at"]):
+        return 0
+    return edited
 
 
 def post_question(d: dict) -> str:
@@ -1880,6 +1941,13 @@ def reply_due(rec: dict, at: float) -> bool:
     return at > previous or (rec["deferred"] == "missing" and at == previous)
 
 
+def missing_replies(rec: dict, rows: list) -> bool:
+    """An equal-time correction can disappear without changing the newest
+    timestamp. Require all the previously observed reply IDs at that time."""
+    expected = rec.get("last_replies") or ([rec["latest_reply_id"]] if rec.get("latest_reply_id") else [])
+    return bool(set(expected) - {a.get("reply_id") for a in rows})
+
+
 def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -> bool:
     """Read-only discovery. Skip GitHub on a Linear match except when a
     legacy job needs its PR creation time to determine the answer window."""
@@ -1892,7 +1960,13 @@ def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -
 
     def due(pr_rows, linear_rows):
         rows, _ = owner_replies(d, asked, pr_rows, linear_rows)
-        return any(reply_due(rec, row["t"]) for row in rows)
+        if not rows:
+            return False
+        latest = max(row["t"] for row in rows)
+        # Only chat-pending can discover the return of a local receipt.
+        if latest == epoch(rec.get("at")) and (rec.get("missing_dialog") or missing_replies(rec, rows)):
+            return False
+        return reply_due(rec, latest)
 
     if asked is not None and due([], comments):
         return True
@@ -1915,8 +1989,11 @@ def cmd_defer_answer(job: str) -> None:
     if (not waits_on_owner(d) or d.get("home") not in (None, host()) or d.get("hold")
             or resolving(d) or not current_answer(d)):
         die("no current local answer to defer", 1)
-    if not d["answered"].get("deferred"):
+    if d["answered"].get("deferred") is not True:
+        # A deliberate deferral supersedes a temporary delivery gap.
+        # Returning evidence of the old answer cannot resolve it.
         d["answered"]["deferred"] = True
+        d["answered"].pop("missing_dialog", None)
         save(d)
     print(json.dumps({"id": job, "deferred": True}))
 
@@ -2152,12 +2229,18 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
         if d.get("linear") and not any(f["body"] == body.strip() for f in found):
             found.append({"source": f"Linear {d['linear']}", "t": time.time(), "body": body.strip(),
                           "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
-    found.sort(key=lambda a: a["t"])
+    # The service can return equal-time replies in either order. Keep a
+    # stable file and receipt without attributing the tie to either sender.
+    found.sort(key=lambda a: (a["t"], a.get("reply_id") or "", a.get("sha256") or ""))
     if edited and not posted and (not found or found[-1]["t"] <= edited):
         extra["reply_problem"] = EDIT_NOTICE
         found = []
     rec = d.get("answered") or {}
-    if found and not posted and current_answer(d) and found[-1]["t"] < epoch(rec["at"]):
+    current = current_answer(d)
+    last_dialogs = rec.get("last_dialogs", rec.get("dialog_receipts", []) if rec.get("count") == 1 else [])
+    missing_dialog = set(last_dialogs) - {a.get("sha256") for a in found}
+    if found and not posted and current and (found[-1]["t"] < epoch(rec["at"]) or
+            (found[-1]["t"] == epoch(rec["at"]) and (missing_replies(rec, found) or missing_dialog))):
         # The root itself can be absent on a slow read. Never fall back
         # to a superseded decision, including a prior local dialog.
         extra["reply_problem"] = "The latest reply is missing. Factory will check again."
@@ -2172,9 +2255,18 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
             extra["deferred"] = "held, resolving or on another Mac"
         if local and not in_resolve and missing_question(d, comments):
             extra["needs_question"] = True
-        if local and waits_on_owner(d) and current_answer(d) and not rec.get("deferred"):
-            rec["deferred"] = "missing"  # retry if the same reply reappears
-            save(d)
+        if local and waits_on_owner(d) and current and rec.get("deferred") is not True:
+            # A verified edit needs a fresh decision. A partial read only
+            # needs collection again, even if the timestamp did not change.
+            pause = True if edited and edited >= epoch(rec["at"]) else "missing"
+            missing = sorted(missing_dialog) if pause == "missing" else []
+            if rec.get("deferred") != pause or rec.get("missing_dialog", []) != missing:
+                rec["deferred"] = pause
+                if missing:
+                    rec["missing_dialog"] = missing
+                else:
+                    rec.pop("missing_dialog", None)
+                save(d)
         if not edited and rec.get("deferred") == "missing" and current_answer(d):
             extra["deferred"] = "waiting for the last recorded reply to reappear"
         return {"answers": [], "file": None, **extra}
@@ -2282,19 +2374,25 @@ def record_answered(d: dict, answers: list[dict], sha: str, scope: dict,
     deferred_at = dialog_deferred_at(d)
     if deferred_at:
         receipt["deferred_at"] = deferred_at
-    if answers[-1].get("dialog_id") and (len(answers) == 1 or answers[-2]["t"] < t):
+    latest = [a for a in answers if a["t"] == t]
+    dialogs = [a["sha256"] for a in latest if a.get("sha256")]
+    if dialogs:
+        receipt["last_dialogs"] = dialogs
+    if answers[-1].get("dialog_id") and len(latest) == 1:
         receipt["dialog_id"] = answers[-1]["dialog_id"]
     ids = list(dict.fromkeys(a["reply_id"] for a in answers if a.get("reply_id")))
     if ids:
         receipt["reply_ids"] = ids
-        if answers[-1].get("reply_id") and (len(answers) == 1 or answers[-2]["t"] < t):
+        if answers[-1].get("reply_id") and len(latest) == 1:
             receipt["latest_reply_id"] = answers[-1]["reply_id"]
+        elif len(latest) > 1:
+            receipt["last_replies"] = [a["reply_id"] for a in latest if a.get("reply_id")]
     old = d.get("answered") or {}
     if (current_answer(d) and not old.get("deferred") and old["at"] == at and old.get("sha") == sha
             and (not thread or thread == old.get("thread"))
             and all(old.get(k) == receipt.get(k)
                     for k in ("reply_ids", "latest_reply_id", "dialog_id", "binding", "dialog_receipts",
-                              "deferred_at"))):
+                              "deferred_at", "last_replies", "last_dialogs"))):
         return
     d["answered"] = {"at": at, "count": len(answers), "sha": sha, "scope": scope, **receipt}
     if thread:

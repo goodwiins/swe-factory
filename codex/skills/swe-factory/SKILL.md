@@ -56,6 +56,9 @@ instructions below apply wherever the shared workflow uses Claude tools.
   from a Claude Code CLI session with its own fresh, under-limit reading.
 - `answers [<id>]` handles a named job or the queue from `F --read-only waiting`.
   In an attended session, skip held, remote, resolving and SENSITIVE jobs.
+  Never open a form for a `FACTORY PROCESSING` row. For an eligible local
+  job, check `F answers <id>` and follow the saved-answer steps below. For a
+  committed transition retry only `F answers <id> --cleanup`.
   Skip deferred questions in the queue. Offer a follow-up only if the
   owner explicitly wants to change the decision on that job.
   For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool
