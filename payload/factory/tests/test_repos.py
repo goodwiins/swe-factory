@@ -868,10 +868,11 @@ class GqlStore(F.LinearStore):
         v = variables or {}
         if "attachmentsForURL" in query:
             return {"attachmentsForURL": {"nodes": [
-                {"id": u, "metadata": m} for u, m in self.att.items() if u == v["u"]]}}
+                {"id": u, "url": u, "metadata": m} for u, m in self.att.items() if u == v["u"]]}}
         if "attachments(" in query:
             return {"attachments": {"nodes": [
-                {"id": u, "metadata": m} for u, m in self.att.items() if u.startswith(v["p"])],
+                {"id": u, "url": u, "metadata": m} for u, m in self.att.items()
+                if u.startswith(v["p"])],
                 "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         raise AssertionError(query)
 
@@ -891,6 +892,34 @@ def test_store_lists_and_gets_jobs_of_every_repo(fx):
         assert st.get("a")["id"] == "a" and st.get("b")["id"] == "b"
     assert F.job_url_of({"id": "b", "repo": "swe-factory"}) == swe
     assert F.job_url_of({"id": "a"}) == nous
+
+
+def test_store_skips_attachments_whose_metadata_is_not_job_state(fx):
+    """Attachment metadata is written by anyone who can edit the issue: a
+    document is job state only when its id is the job id its url names and
+    the fields the helper builds paths and git arguments from are well formed."""
+    nous = F.JOB_URL
+    good = {"schema": 1, "id": "ok", "linear": "GOO-1", "branch": "factory/ok", "base": "origin/develop"}
+    st = GqlStore({
+        nous + "ok": good,
+        nous + "x": {"schema": 1, "id": "../../escape"},                    # id leaves JOBS
+        nous + "y": {"schema": 1, "id": "other"},                           # id is not the url's
+        nous + "z": ["schema", 1],                                          # not an object
+        nous + "w": {"schema": 1, "id": "w", "repo": ["nous"]},
+        nous + "v": {"schema": 1, "id": "v", "linear": {"id": "GOO-1"}},
+        nous + "u": {"schema": 1, "id": "u", "branch": "--output=/tmp/x"},  # a git option
+        nous + "t": {"schema": 1, "id": "t", "base": "origin/../x"},
+        nous + "s": {"schema": 1, "id": "s", "lease": "mini"},
+    })
+    assert [d["id"] for d in st.list()] == ["ok"]
+    assert st.get("ok") == good
+    for job in ("x", "y", "z", "w", "v", "u", "t", "s"):
+        assert st.get(job) is None, job
+    # load() never writes a job.json outside JOBS for a forged id.
+    F.STORE = st
+    with pytest.raises(SystemExit):
+        F.load("x")
+    assert not (F.JOBS / "../../escape").resolve().exists()
 
 
 # -------------------------------------------------------------- lenses --
