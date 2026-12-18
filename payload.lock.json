@@ -1,5 +1,5 @@
 {
-  "version": "0.2.140",
+  "version": "0.2.141",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -94,7 +94,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "962769d18c619782d632f79b8367d5b3f8889e6be01ad0929bccc2dae985f5db",
+      "sha256": "34adffe7d63cf87e1409cf507f4e384fc2785ce0d9d75f5f73988a3648a82bb8",
       "mode": 420
     },
     {
@@ -208,7 +208,7 @@
     {
       "src": "payload/factory/bin/helper/repro.py",
       "dst": ".claude/factory/bin/helper/repro.py",
-      "sha256": "eb2685e9b4c8bcb142128ac00e815ae0a0030cd9f494da7d490db25226f5b3e8",
+      "sha256": "5448b3c6840bfae78784f6a36f8ce301623ad917a8e6cb2173d622d8b379261f",
       "mode": 420
     },
     {
@@ -1300,7 +1300,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "5194bcb4e98e8d87a1a7475cc7f675103d15d92e72fc78c24700cd38040f880b",
+      "sha256": "ab3b38fc0071156b3ea03c429d78df00d64a0794ef4cd409f6d207eab019c5e7",
       "mode": 420
     },
     {
@@ -3166,6 +3166,7 @@
       "6a1b3350ad4b12338f079ef34852281f60b7f98496360b1d6ec31a8ccbb2a015"
     ],
     ".claude/factory/tests/test_verify_s2.py": [
+      "04da12f0eedc48e771e6cc918d154d2f4fd144a215bf0bde868bba4ce936d927",
       "1841aa97c58b9f1605d479df4eaf7a0c3ae4ae955567cfa45045f217ca84e399",
       "2e98b9d82c48b3f291db79d0c3cdcda117c7ed862c9a7f037529fd81ee4a96db",
       "5f85cdc159ab2d949b3fa70f43f7752fcd282c5f53cc82c74e77c54c720f8da5",
@@ -3196,6 +3197,7 @@
       "41e60facd51813431ae46e3b51951864d160034e9c3bff57d6ad1e1c2c13a456",
       "41ec1ed22862cee1320eedda26d4e4b55057771c4243504587d65ba84ca1cc32",
       "45134a1ad48998fdab7bbbbfd7da40d5f6839cbb7606d48300be0095f5a4ffb4",
+      "5194bcb4e98e8d87a1a7475cc7f675103d15d92e72fc78c24700cd38040f880b",
       "55f4cb2d0e87c8f2bc5dc94455fb33d82448a7339f37258c9974625595d59e04",
       "5845feffeb2df3d8c41ba4e0d6b101debd805e014143542db690a7e3f5ec4b3a",
       "5886bba86b9efcddb8d084f3326414b35eb896436c7b4669f9b9939abd265187",
