@@ -15,12 +15,10 @@ _SECTION = r"##[ \t]"
 _LINE_BREAKS = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 # The body of a `## Re-run` section runs to the next level-2 heading or the
 # end, like the helper's section(). A `###` heading inside stays in the body.
-# The heading is shown up to its first such line break; the rest of that
-# line is hidden with the body. Only LF starts a heading, here as in the
-# helper, so one of these characters before `## ` never ends the hidden part.
+# Only LF starts a heading, here as in the helper, so one of the characters
+# above before `## ` never ends the hidden part.
 _RERUN = re.compile(
-    rf"(?ms)^({_SECTION}[ \t]*Re-run\b[^\n{_LINE_BREAKS}]*)[^\n]*(?:\n|\Z)"
-    rf"(.*?)(?=^{_SECTION}|\Z)"
+    rf"(?ms)^({_SECTION}[ \t]*Re-run\b[^\n]*)(?:\n|\Z)(.*?)(?=^{_SECTION}|\Z)"
 )
 _SECTION_START = re.compile(rf"^{_SECTION}")
 
@@ -38,6 +36,20 @@ VERIFY_KEYS = (
 _HEADER_LINE = re.compile(r"^([A-Z][A-Z-]*):[ \t]*(.*)$")
 
 
+def _shown_heading(line: str) -> str:
+    """A `## Re-run` heading line up to its first other line break. The line
+    holds no LF or CR, so splitlines() cuts it at exactly those characters;
+    a long line is searched instead, which is faster there."""
+    if len(line) < 256:
+        return line.splitlines()[0]
+    cut = len(line)
+    for c in _LINE_BREAKS:
+        i = line.find(c, 0, cut)
+        if i >= 0:
+            cut = i
+    return line[:cut]
+
+
 def hide_rerun(text: str) -> str:
     """Replace the body of every `## Re-run` section with HIDDEN_NOTICE.
     LF, CRLF and bare CR all end a line: the text is returned with LF line
@@ -45,7 +57,9 @@ def hide_rerun(text: str) -> str:
     Text in the heading line after another line break (U+2028, a vertical
     tab and the like) is hidden too."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return _RERUN.sub(lambda m: f"{m.group(1)}\n\n{HIDDEN_NOTICE}\n", text)
+    return _RERUN.sub(
+        lambda m: f"{_shown_heading(m.group(1))}\n\n{HIDDEN_NOTICE}\n", text
+    )
 
 
 def review_header(text: str) -> tuple[str, str, str]:
