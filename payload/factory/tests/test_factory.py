@@ -221,6 +221,10 @@ def jobs(tmp_path, monkeypatch):
     # The tests' origins are local folders: publication commands allow only
     # https and ssh (test_publish_trust tests that).
     monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", "https:ssh:file", raising=False)
+    # GOO-1083: a waiting job with no asked_q takes no answer. Most tests
+    # build waiting jobs by hand, without asked_q; the tests of that rule
+    # turn it back on.
+    monkeypatch.setattr(F, "ANSWER_NEEDS_ASKED_Q", False, raising=False)
     (tmp_path / "jobs").mkdir()
     # GOO-906: no writers.mode now checks who wrote each gate record. These
     # tests test other gates; test_gate_writers removes or rewrites the file.
@@ -7126,3 +7130,65 @@ def test_direct_thread_requires_the_actual_helper_question(jobs, monkeypatch, ca
     assert not discover_reply(monkeypatch, capsys)
     assert call(F.cmd_answers, "j") == 1
     assert "answered" not in F.load("j")
+
+
+# GOO-1083 (owner decisions, 2026-12-18): an answer binds to the head the
+# owner saw, and a job asked before asked_q takes no answer until asked again.
+
+QUESTION = "May CI skip e2e on docs PRs?"
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_goo1083_reopen_refuses_an_answer_given_before_the_pr_head_moved(jobs, monkeypatch, capsys,
+                                                                       moved):
+    monkeypatch.setattr(F, "ANSWER_NEEDS_ASKED_Q", True)
+    answers_job(jobs, monkeypatch, [], [dict(REPLY, body="Owner: pick option B")], phase="pr-open",
+                asked_at=ASKED, escalated_at=None, pushed_head="a" * 40, asked_q=F.chat_qhash(QUESTION))
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    assert call(F.cmd_answers, "j") == 0
+    assert F.load("j")["answered"]["scope"]["head"] == "a" * 40
+    posted = []
+    monkeypatch.setattr(F, "post_question", lambda d: posted.append(d["id"]) or "thread")
+    monkeypatch.setattr(F, "question_id", lambda d: "q")
+    monkeypatch.setattr(F, "dialog_unavailable", lambda d: False)
+
+    def sync(d):
+        if moved:   # someone pushed to the PR after the owner answered
+            d["pushed_head"] = "b" * 40
+            return "worktree moved"
+        return None
+    monkeypatch.setattr(F, "sync_worktree", sync)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    rc = call(F.cmd_reopen, "j", ["--to", "approve"])
+    d = F.load("j")
+    if not moved:
+        assert rc == 0 and d["phase"] == "approve"
+        return
+    assert rc == 1 and "asked again on the new head" in capsys.readouterr().err
+    assert d["phase"] == "pr-open" and d["pushed_head"] == "b" * 40
+    assert "answered" not in d and d["asked_at"] != ASKED and posted == ["j"]
+    # The old reply predates the new ask: nothing answers the new head yet.
+    assert F.collect_answers(d)["answers"] == []
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 1
+
+
+def test_goo1083_a_job_asked_before_asked_q_takes_no_answer_until_asked_again(jobs, monkeypatch, capsys):
+    monkeypatch.setattr(F, "ANSWER_NEEDS_ASKED_Q", True)
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    d = F.load("j")
+    assert "asked_q" not in d and F.question_changed(d) and not F.question_rewritten(d)
+    got = F.collect_answers(d)
+    assert got["answers"] == [] and "before the factory recorded it" in got["reply_problem"]
+    # An answer recorded before the upgrade is discarded.
+    F.STORE.docs["j"]["answered"] = {"scope": F.answer_scope(d), "at": "2026-11-24T11:00:00Z", "sha": "x"}
+    assert not F.current_answer(F.load("j"))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    assert call(F.cmd_reopen, "j", []) == 1 and F.load("j")["phase"] == "escalated"
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    # Asked again: the same question gets a new ask and an asked_q.
+    assert call(F.cmd_escalate, "j", "POLICY") == 0
+    d = F.load("j")
+    assert d["asked_q"] == F.chat_qhash(QUESTION) and d["escalated_at"] != ASKED and "answered" not in d
+    got = F.collect_answers(d)
+    assert not got.get("reply_problem") and got["answers"] == []   # the old reply came before the ask

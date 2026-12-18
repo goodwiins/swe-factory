@@ -128,7 +128,9 @@ def build_home(root: Path) -> dict:
                 pr_review=heads[J2]),
         J3: job(J3, phase="pr-open", pr=40, linear="GOO-5"),
         J4: job(J4, phase="escalated", kind="POLICY", linear="GOO-4",
-                escalated_at="2026-11-03T10:00:00"),
+                escalated_at="2026-11-03T10:00:00",
+                # GOO-1083: asked with its question on record (decision.md below)
+                asked_q=hashlib.sha256(b"May it?").hexdigest()[:12]),
     }
     r1 = fac / "jobs" / J1 / "round-1"
     r1.mkdir()

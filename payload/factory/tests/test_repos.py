@@ -102,6 +102,8 @@ def fx(tmp_path, monkeypatch):
     for k in F.REPO_KEYS:
         monkeypatch.setattr(F, k, getattr(F, k))   # undone after the test
     monkeypatch.setattr(F, "HOME", tmp_path / "home")
+    # GOO-1083: these escalated jobs are built by hand, with no asked_q (test_factory's jobs fixture).
+    monkeypatch.setattr(F, "ANSWER_NEEDS_ASKED_Q", False, raising=False)
     # GOO-899: the loop skips a job whose repo folder is not on this Mac;
     # here both shipped profiles' folders are (a test removes one).
     for repo in ("RAG_system", "swe-factory"):

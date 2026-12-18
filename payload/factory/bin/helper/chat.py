@@ -1398,10 +1398,19 @@ def waits_on_owner(d: dict) -> bool:
     return d.get("phase") == "pr-open" and decision_verdict(d).startswith("ESCALATE")
 
 
+ANSWER_NEEDS_ASKED_Q = True   # GOO-1083: off only in tests of other gates (the jobs fixture)
+
+
 def question_changed(d: dict) -> bool:
     """decision.md asks something other than the question put to the owner
-    (asked_q, recorded by F escalate and F push)."""
-    return bool(d.get("asked_q")) and d["asked_q"] != chat_qhash(chat_question(d))
+    (asked_q, recorded by F escalate and F push). GOO-1083 (owner decision
+    2026-12-18): a job that waits on the owner with no asked_q was asked
+    before the question was recorded, so nothing shows what its answers
+    answered: it counts as changed, and no answer counts until it is asked
+    again (F escalate)."""
+    if not d.get("asked_q"):
+        return ANSWER_NEEDS_ASKED_Q and waits_on_owner(d)
+    return d["asked_q"] != chat_qhash(chat_question(d))
 
 
 def question_rewritten(d: dict) -> bool:
@@ -2240,11 +2249,13 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
     job = d["id"]
     scope = answer_scope(d)
     if waits_on_owner(d) and question_changed(d):
-        # decision.md asks something other than what the owner was asked:
-        # no answer counts for it until it is asked (F escalate, F push).
+        # decision.md asks something other than what the owner was asked
+        # (or, GOO-1083, the ask predates asked_q): no answer counts for it
+        # until it is asked (F escalate, F push).
+        why = ("The question was asked before the factory recorded it, so no answer counts"
+               if not d.get("asked_q") else "The question changed after it was asked")
         return {"answers": [], "file": None,
-                "reply_problem": (f"The question changed after it was asked. Ask it again: "
-                                  f"F escalate {job} {escalation_kind(d)}.")}
+                "reply_problem": f"{why}. Ask it again: F escalate {job} {escalation_kind(d)}."}
     asked_s = d.get("escalated_at") or d.get("asked_at")
     # Jobs parked before asked_at existed: count from the PR's creation, else
     # the job's. `asked_from` in the output says so.
@@ -2459,6 +2470,8 @@ def answer_scope(d: dict) -> dict:
 
 
 def current_answer(d: dict) -> bool:
+    if ANSWER_NEEDS_ASKED_Q and not d.get("asked_q") and waits_on_owner(d):
+        return False   # GOO-1083: asked before asked_q; an answer recorded then is discarded
     rec = d.get("answered") or {}
     scope = rec.get("scope")
     return bool(scope and scope == answer_scope(d)
