@@ -92,6 +92,7 @@ import os
 import re
 import socket
 import stat
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -1140,13 +1141,81 @@ def required_problems_safe(h: Path) -> list[str]:
         return []
 
 
+# GOO-911: the environment a Claude Code or Codex session gives every
+# command it runs (any one, even empty, marks a session), and those CLIs as
+# `ps -o comm=` names them. Same lists as helper/lease.py.
+AGENT_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID",
+             "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
+AGENT_COMM = ("claude", "codex", "codex-app-server")
+# The desktop app runs Claude Code from its own folder, not as `claude`:
+# ~/.claude/remote/ccd-cli/<version>-<hash>, under the session server
+# ~/.claude/remote/srv/<hex>/server (checked 2026-12-17). Any program in
+# that folder counts as an agent, wherever the home folder is.
+AGENT_DIR = "/.claude/remote/"
+# ps by absolute path: a `ps` the caller puts first on PATH must not answer.
+PS = next((p for p in ("/bin/ps", "/usr/bin/ps") if os.path.exists(p)), "/bin/ps")
+
+
+def agent_comm(comm: str) -> bool:
+    """Is this `ps -o comm=` name a Claude Code or Codex CLI, including the
+    desktop app's Claude Code?"""
+    comm = comm.strip()
+    return os.path.basename(comm).lower() in AGENT_COMM or AGENT_DIR in comm
+
+
+def agent_ancestor() -> int | None:
+    """The PID of the nearest ancestor that is a Claude Code or Codex CLI
+    (agent_comm), walking up the tree at most 64 levels. None when the walk
+    reaches init (pid 1) without one. 0 when the walk cannot finish (ps
+    fails, times out or prints nothing useful, or the tree is deeper than 64):
+    an unknown chain counts as an agent's. Adapted from helper/lease.py
+    process_ancestor: factory-sync loads none of the helper."""
+    pid, seen = os.getppid(), 0
+    while pid > 1:
+        if seen >= 64:
+            return 0
+        seen += 1
+        try:
+            # Each call names ps as a literal path: gh-guard reads this file
+            # when an agent runs it and refuses a program it cannot read.
+            if PS == "/usr/bin/ps":
+                res = subprocess.run(["/usr/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                                     capture_output=True, text=True, errors="replace", timeout=5)
+            else:
+                res = subprocess.run(["/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                                     capture_output=True, text=True, errors="replace", timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return 0
+        parts = res.stdout.strip().split(None, 1)
+        if res.returncode != 0 or len(parts) < 2 or not parts[0].isdigit():
+            return 0
+        if agent_comm(parts[1]):
+            return pid
+        pid = int(parts[0])
+    return None
+
+
 def owner_terminal(flag: str) -> bool:
     # Advisory only: it stops an agent's plain Bash call, not a determined
     # caller with a pty. The backup is the real safety net.
-    if sys.stdin.isatty():
-        return True
-    print(f"factory-sync: {flag} needs the owner's terminal on stdin", file=sys.stderr)
-    return False
+    # GOO-911: a pty alone (`script -q /dev/null factory-sync --force ...`)
+    # no longer passes. Also refuse a session marker in the environment, even
+    # an empty one, and a Claude Code or Codex CLI among the ancestors
+    # (agent_ancestor; a chain it cannot read also refuses). Still advisory.
+    # An agent's own Bash call passes all of these when it drops its
+    # environment (`env -i`), allocates a pty and runs the command in a
+    # double-forked, setsid child that init adopts, so no agent stays among
+    # its ancestors: a parent chain cannot tell that child from a terminal
+    # multiplexer's server, which is also init's child. And a session can
+    # open a new Terminal window that passes them too (GOO-907).
+    if not sys.stdin.isatty():
+        print(f"factory-sync: {flag} needs the owner's terminal on stdin", file=sys.stderr)
+        return False
+    if any(k in os.environ for k in AGENT_ENV) or agent_ancestor() is not None:
+        print(f"factory-sync: {flag} needs the owner's terminal, not an agent session",
+              file=sys.stderr)
+        return False
+    return True
 
 
 def force(paths: list[str]) -> int:
