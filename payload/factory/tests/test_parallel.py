@@ -7209,6 +7209,9 @@ def test_verify_env_picks_ports_under_the_parallel_lock(jobs, tmp_path, monkeypa
     inside parallel.lock; a busy lock is a skip string, never an exit."""
     set_par_mode(ON)
     monkeypatch.setattr(F, "PAR_LOCK_WAIT", 0.3)
+    # The disk check runs first on the real disk: stub it, or a host with
+    # under VERIFY_MIN_FREE_GB free fails here with "disk: N GB free".
+    monkeypatch.setattr(F, "VERIFY_MIN_FREE_GB", 0)
     held = []
     monkeypatch.setattr(F, "free_verify_ports", lambda: held.append(F._PAR_LOCK.fd is not None) or [])
     out = F.make_agent_env("j", "1", "h" * 40, "b" * 40, {}, "gate", None, 0, tmp_path / "spec.md", {})
