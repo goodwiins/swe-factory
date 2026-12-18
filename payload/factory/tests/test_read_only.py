@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import F, call, jobs, make_job  # noqa: F401  (jobs is a fixture)
+from test_factory import F, LINEAR_ME, call, jobs, make_job  # noqa: F401  (jobs is a fixture)
 
 TESTS = Path(__file__).resolve().parent
 BIN = TESTS.parent / "bin"
@@ -57,7 +57,7 @@ RO_NEW = [["chat-pending"], ["chat-ready"], ["ask-marker", J4], ["growth", J1]] 
 RO_NEW += [["list", "--json"], ["constants"]]
 REFUSED = [
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
-    ["answers", J4], ["gc", "--apply"], ["push", J1], ["reopen", J4, "--to", "build"],
+    ["answers", J4], ["answers", J4, "--defer"], ["answers", J4, "--cleanup"], ["gc", "--apply"], ["push", J1], ["reopen", J4, "--to", "build"],
     ["escalate", J1, "DEFECT"], ["verify-mode", "shadow"], ["publish", J1], ["migrate"],
     ["xreview", J1, "1"], ["adopt", J1], ["decisions", J1], ["lenses", J1], ["head", J1],
     ["pr-review", J2], ["canary", J1], ["sheets", J1], ["commit", J1], ["preflight", J1],
@@ -181,7 +181,8 @@ def build_home(root: Path) -> dict:
         for n in filenames + dirnames:
             os.utime(os.path.join(dirpath, n), (FIXED, FIXED), follow_symlinks=False)
     os.utime(home, (FIXED, FIXED))
-    return {"home": home, "store": {"docs": docs, "comments": {}, "labels": {}}, "heads": heads,
+    comments = {"GOO-4": [{"body": "Owner: yes", "createdAt": "2026-11-05T10:00:00Z", "user": LINEAR_ME}]}
+    return {"home": home, "store": {"docs": docs, "comments": comments, "labels": {}}, "heads": heads,
             "base": base}
 
 

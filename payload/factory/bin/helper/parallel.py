@@ -2345,7 +2345,7 @@ def decision_head(lines: list[str]) -> str | None:
     return None
 
 
-def archive_decision(folder: Path, k: int) -> None:
+def archive_decision(folder: Path, k: int) -> Path | None:
     """Move decision.md aside as decision-<k>.md (the next free k), so a later
     round never inherits an older verdict."""
     old = folder / "decision.md"
@@ -2353,7 +2353,7 @@ def archive_decision(folder: Path, k: int) -> None:
         return
     while (folder / f"decision-{k}.md").exists():
         k += 1
-    old.replace(folder / f"decision-{k}.md")
+    return old.replace(folder / f"decision-{k}.md")
 
 
 def ui_changed(files: list[str]) -> list[str]:

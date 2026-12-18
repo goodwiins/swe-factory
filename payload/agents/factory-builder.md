@@ -47,11 +47,11 @@ jobs. Never touch another job's worktree.
    resume after an escalation, that note is the owner's answers file:
    `## The factory asked` (the escalation's "For the human"
    question, with its reasons under `### Why`), then `## The owner answered`
-   (each `Owner:` answer verbatim, oldest first, or `The owner removed the
-   label without a reply: try again.`). When the escalated round was never
+   (the verified replies, oldest first). When the escalated round was never
    reviewed, the same text comes after the round's old note, under `## After
    the escalation`. Do what the answers decide; where they decide nothing,
-   fix what `### Why` names.
+   fix what `### Why` names. Describe the resulting work in build.md
+   without quoting the reply.
 
 ## Build
 

@@ -81,6 +81,23 @@ class FakeLinear:
         if self.offline or call in self.failing:
             raise F.StoreError("Linear unreachable: test offline")
 
+    def comment_window(self, issues):
+        return {i: self.comments(i) for i in issues}
+
+    def comments(self, linear):
+        self._check("comments")
+        return getattr(self, "notes", {}).get(linear, [])
+
+    def post_comment(self, linear, body, cid=None, marker=None, *, factory=False, parent_id=None):
+        self._check("post_comment")
+        if not hasattr(self, "notes"):
+            self.notes = {}
+        rows = self.notes.setdefault(linear, [])
+        if not any(row.get("id") == cid for row in rows):
+            rows.append({"id": cid, "parentId": parent_id, "body": body, "user": LINEAR_ME,
+                         "createdAt": F.dt.datetime.now(F.dt.timezone.utc).isoformat()})
+        return cid
+
     def issue_labels(self, linear):
         self._check("issue_labels")
         return list(self.tags.get(linear, []))
@@ -694,77 +711,29 @@ def test_escalate_flags_the_issue_itself_before_it_parks(jobs, capsys):
     assert json.dumps(F.STORE.docs["j"], sort_keys=True) == parked
 
 
-def test_claimable_resumes_an_escalation_only_once_its_label_is_off(jobs, monkeypatch, capsys):
-    """GOO-869 (P0): `resume` stands for the owner's answer, so `claimable`
-    reads the label itself. While `factory-escalated` is on the issue the
-    job waits (taken), whatever the backlog scan saw; once the owner (or
-    `F answers`, after an answer from chat) took it off, it resumes."""
-    make_job(jobs, "p", linear="GOO-1", phase="escalated", kind="POLICY")
-    make_job(jobs, "d", linear="GOO-2", phase="escalated", kind="DEFECT")
-    F.STORE.tags.update({"GOO-1": ["factory-escalated"], "GOO-2": ["Bug", "factory-escalated"]})
-    monkeypatch.setattr(F, "git", lambda *a, **k: "")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
-    F.cmd_claimable(["GOO-1", "GOO-2"])
-    out = json.loads(capsys.readouterr().out)
-    assert out["resume"] == {} and out["free"] == []
-    assert out["taken"]["GOO-1"] == ("factory job p is escalated (POLICY) and waits on the owner: "
-                                     "factory-escalated is on GOO-1")
-    assert set(out["taken"]) == {"GOO-1", "GOO-2"}
-    F.STORE.tags["GOO-2"] = ["Bug"]
-    F.cmd_claimable(["GOO-1", "GOO-2"])
-    out = json.loads(capsys.readouterr().out)
-    assert out["resume"] == {"GOO-2": "d"} and set(out["taken"]) == {"GOO-1"}
-    F.STORE.failing = {"issue_labels"}
-    assert call(F.cmd_claimable, ["GOO-2"]) == 4  # an unread label is never an answer
-
-
-def test_an_escalation_with_no_answer_goes_back_at_most_twice(jobs, tmp_path, monkeypatch, capsys):
-    """GOO-869 (P0), the loop the audit found: escalate, the label comes off
-    with no reply, `claimable` says resume, a plain DEFECT retry reopens it,
-    it escalates again, and so on, one build per turn. A session sends an
-    escalation back without a recorded owner answer at most twice; the third
-    reopen refuses, `F escalate` puts the label back and the job waits.
-    An owner answer that `F answers` recorded, or the owner's own terminal,
-    still sends it back."""
-    make_job(jobs, "j", phase="build", round=1, linear="GOO-3")
-    monkeypatch.setattr(F, "git", lambda *a, **k: "")
-    monkeypatch.setattr(F, "gh", lambda *a: subprocess.CompletedProcess(a, 0, "[]", ""))
-    retry = tmp_path / "answers.md"
-    retry.write_text("## The factory asked\nx\n\n## The owner answered\n"
-                     "The owner removed the label without a reply: try again.\n")
-    for turn in range(3):
-        (jobs / "j" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
-        assert call(F.cmd_escalate, "j", "DEFECT") == 0
-        assert F.STORE.tags["GOO-3"] == ["factory-escalated"]
-        F.STORE.tags["GOO-3"] = []          # the label comes off, no reply
-        capsys.readouterr()
-        F.cmd_claimable(["GOO-3"])
-        assert json.loads(capsys.readouterr().out)["resume"] == {"GOO-3": "j"}
-        rc = call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)])
-        if turn < 2:
-            assert rc == 0 and F.load("j")["phase"] == "build", turn
-    assert rc == 1
-    assert "went back 2 times after an escalation with no owner answer" in capsys.readouterr().err
-    assert F.load("j")["phase"] == "escalated"
-    assert [r.get("answered") for r in F.load("j")["reopens"]] == [False, False]
-    assert call(F.cmd_escalate, "j", "DEFECT") == 0     # the refused resume puts the label back
-    capsys.readouterr()
-    F.cmd_claimable(["GOO-3"])
-    assert json.loads(capsys.readouterr().out)["resume"] == {}
-    # The owner answers: F answers recorded that answers.md after the ask.
-    owner = tmp_path / "owner.md"
-    owner.write_text("## The factory asked\nx\n\n## The owner answered\n### Linear GOO-3, now\n"
-                     "Owner: use the other port\n")
-    F.record_answered("j", time.time() + 5, 1, F.file_sha(owner))
-    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)]) == 1  # not that file
-    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(owner)]) == 0
+def test_removing_a_label_never_authorizes_a_defect_retry(jobs, tmp_path, monkeypatch, capsys):
+    comments = []
+    answers_job(jobs, monkeypatch, [], comments, kind="DEFECT", pr=None)
+    retry = tmp_path / "retry.md"
+    retry.write_text("The owner removed the label without a reply: try again.")
+    for labels in (["Bug", F.ESCALATED_LABEL], ["Bug"]):
+        F.STORE.tags["GOO-1"] = labels
+        assert not discover_reply(monkeypatch, capsys)
+        assert call(F.cmd_answers, "j") == 1
+        assert call(F.cmd_reopen, "j", ["--note", str(retry)]) == 1
+        assert F.load("j")["phase"] == "escalated"
+    comments.append(dict(REPLY, body="Owner: retry"))
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_reopen, "j", ["--note", str(retry)]) == 1
+    assert call(F.cmd_reopen, "j", []) == 0
     assert F.load("j")["reopens"][-1]["answered"] is True
-    # And the owner's own terminal sends a plain retry back past the cap.
     (jobs / "j" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
     assert call(F.cmd_escalate, "j", "DEFECT") == 0
-    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)]) == 1
+    assert call(F.cmd_reopen, "j", ["--note", str(retry)]) == 1
     as_owner(monkeypatch)
-    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(retry)]) == 0
+    retry.write_text("I fixed the CI configuration. Retry.")
+    assert call(F.cmd_reopen, "j", ["--note", str(retry)]) == 0
 
 
 def test_reopen_ci_rework(jobs, tmp_path):
@@ -790,6 +759,7 @@ def test_reopen_escalated_defect_gets_one_more_round(jobs, tmp_path):
     make_job(jobs, "j", phase="escalated", kind="DEFECT", round=3,
              lenses_round={"3": ["code", "security"]})
     (tmp_path / "n.md").write_text("owner: retry")
+    recorded_note("j", tmp_path / "n.md")
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 0
     d = F.load("j")
     assert (d["round"], d["max_rounds"], d.get("kind")) == (4, 4, None)
@@ -813,9 +783,18 @@ def test_reopen_sensitive_only_by_the_owner(jobs, monkeypatch, tmp_path):
     assert d["phase"] == "approve" and (jobs / "j" / "answers-1.md").exists()
 
 
+def recorded_note(job, note):
+    """Give downstream tests the matching F answers record for their fixture note."""
+    d = F.STORE.docs[job]
+    asked = F.epoch(d.get("escalated_at") or d.get("asked_at")) or 0
+    d["answered"] = {"at": F.dt.datetime.fromtimestamp(asked + 1, F.dt.timezone.utc).isoformat(), "count": 1,
+                     "sha": F.file_sha(note), "scope": F.answer_scope(d)}
+
+
 def test_reopen_spec_with_answers(jobs, tmp_path):
     make_job(jobs, "j", phase="escalated", kind="POLICY", round=0)
     (tmp_path / "a.md").write_text("1. yes")
+    recorded_note("j", tmp_path / "a.md")
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     assert F.load("j")["phase"] == "spec" and (jobs / "j" / "answers-1.md").exists()
 
@@ -827,6 +806,7 @@ def test_reopen_infers_target_for_escalations(jobs, tmp_path):
     (jobs / "old" / "decision.md").write_text(DECISION.format(kind="POLICY"))
     make_job(jobs, "b", phase="escalated", kind="DEFECT", round=1, escalated_stage="build")
     for jid, want in (("s", "spec"), ("old", "spec"), ("b", "build")):
+        recorded_note(jid, tmp_path / "a.md")
         assert call(F.cmd_reopen, jid, ["--note", str(tmp_path / "a.md")]) == 0
         assert F.load(jid)["phase"] == want
 
@@ -842,6 +822,14 @@ def test_reopen_reads_kind_from_old_decision_file(jobs, monkeypatch):
 
 # ---------------------------------------------------------- claimable --
 
+def picker_reply(*jobs):
+    F.STORE.notes = {}
+    for job in jobs:
+        d = F.STORE.docs[job]
+        d["escalated_at"] = ASKED
+        F.STORE.notes[d["linear"]] = [REPLY]
+
+
 def test_claimable_resumes_escalated_jobs(jobs, monkeypatch, capsys):
     make_job(jobs, "j1", linear="GOO-1", phase="escalated", kind="POLICY")
     make_job(jobs, "j2", linear="GOO-2", phase="escalated", kind="SENSITIVE")
@@ -850,6 +838,7 @@ def test_claimable_resumes_escalated_jobs(jobs, monkeypatch, capsys):
     (jobs / "j5" / "decision.md").write_text(DECISION.format(kind="SENSITIVE"))
     make_job(jobs, "j6", linear="GOO-6", phase="escalated")
     (jobs / "j6" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
+    picker_reply("j1", "j6")
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"])
@@ -870,6 +859,7 @@ def test_claimable_frees_an_issue_abandoned_for_a_narrow_rebuild(jobs, monkeypat
     make_job(jobs, ids[1], linear="GOO-1", phase="abandoned", rebuild=True)
     make_job(jobs, ids[2], linear="GOO-2", phase="abandoned")
     make_job(jobs, ids[3], linear="GOO-3", phase="escalated", kind="POLICY", rebuild=True)
+    picker_reply(ids[3])
     make_job(jobs, ids[4], linear="GOO-4", phase="abandoned", rebuild=True)
     make_job(jobs, ids[5], linear="GOO-4", phase="build")  # the fresh job already runs
 
@@ -2694,9 +2684,8 @@ def owner_step(name: str, jobs, monkeypatch, tmp_path):
     if name == "SENSITIVE reopen":
         make_job(jobs, "j", phase="blocked", kind="SENSITIVE")
         return F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]
-    if name == "reopen past the bare-resume cap":
-        make_job(jobs, "j", phase="escalated", kind="DEFECT", escalated_stage="build",
-                 reopens=[{"from": "escalated", "to": "build", "answered": False}] * F.ESCALATED_RESUMES)
+    if name == "reopen without a recorded answer":
+        make_job(jobs, "j", phase="escalated", kind="DEFECT", escalated_stage="build")
         return F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]
     if name == "release another session's lease":
         make_job(jobs, "j", lease=live)
@@ -2734,7 +2723,7 @@ OWNER_STEPS = ["owner field", "an owner field with its own value check", "waiver
                "move an escalation", "reopen a finished job",
                "mode on: round outside the gated phases", "mode on: a waiting job",
                "mode on: claim gate", "mode on: reopen past the claim gate", "SENSITIVE reopen",
-               "reopen past the bare-resume cap",
+               "reopen without a recorded answer",
                "release another session's lease", "adopt", "authorize-rework",
                "clear an unresolved draft", "an owner answer in a PR comment", "lease-store on",
                "lease-store off", "lease-store reset", "verify-mode", "parallel", "ci-stale",
@@ -3645,12 +3634,14 @@ def test_reopen_keeps_unpushed_rework_when_pr_branch_never_moved(jobs, tmp_path,
              pushed_head=pushed, lenses_round={"3": ["code", "security"]})
     note = tmp_path / "answers.md"
     note.write_text("Owner: go on")
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 0
     assert sh("git", "rev-parse", "HEAD", cwd=wt) == local
     assert F.load("j")["pushed_head"] == pushed and F.load("j")["phase"] == "build"
     # The dirty-tree check misfired the same way.
     (wt / "a.txt").write_text("3, uncommitted\n")
     F.STORE.docs["j"].update(phase="escalated", kind="DEFECT")
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 0
     assert (wt / "a.txt").read_text() == "3, uncommitted\n"
 
@@ -3915,6 +3906,7 @@ def test_claimable_never_offers_a_resume_reopen_refuses(jobs, monkeypatch, capsy
     make_job(jobs, "far", linear="GOO-7", phase="escalated", kind="DEFECT", home="mbp")
     make_job(jobs, "held", linear="GOO-8", phase="escalated", kind="DEFECT", hold="owner lock")
     make_job(jobs, "here", linear="GOO-9", phase="escalated", kind="POLICY")
+    picker_reply("here")
     stub_git(monkeypatch)
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "[]", ""))
     F.cmd_claimable(["GOO-7", "GOO-8", "GOO-9"])
@@ -4132,6 +4124,7 @@ def test_escalation_before_review_keeps_its_round(jobs, tmp_path):
     (jobs / "j" / "rework-2.md").write_text("CI failed: unit tests")
     note = tmp_path / "answers.md"
     note.write_text("Owner: the tool refusal is fixed, go on")
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 0
     d = F.load("j")
     assert (d["phase"], d["round"], d["max_rounds"]) == ("build", 2, 3)
@@ -4503,6 +4496,7 @@ def test_owner_answers_sent_as_rework_reach_the_approver(jobs, tmp_path):
     note = jobs / "j" / "answers.md"
     note.write_text("## The factory asked\nq\n\n## The owner answered\n"
                     "### Linear GOO-1, 2026-11-24T11:00:00Z\nOwner: use B\n")
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 0
     assert F.load("j")["phase"] == "build"
     assert (jobs / "j" / "answers-1.md").read_text() == note.read_text()
@@ -4799,7 +4793,7 @@ def test_commit_refuses_a_merge_head_that_is_not_the_base(jobs, tmp_path, monkey
     assert "is not a commit of origin/develop that HEAD lacks" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("case", ["retry", "chat", "still-dirty", "moved", "edit", "mixed",
+@pytest.mark.parametrize("case", ["retry", "thread", "chat", "still-dirty", "moved", "edit", "mixed",
                                   "explicit-build", "tampered", "multiple", "interrupted"])
 def test_reopen_after_dirty_approved_push(jobs, tmp_path, monkeypatch, case):
     """A failed push can cost another approval, never an implicit approval."""
@@ -4834,8 +4828,12 @@ def test_reopen_after_dirty_approved_push(jobs, tmp_path, monkeypatch, case):
         body += " after fixing the bug"
     if case == "chat":
         body = ("Owner: I'll restore them; retry (Recommended)\n\nQuestion: Restore the two files?\n\n"
-                "(from chat, mini, 2026-01-01T00:00:00Z, q=123456789abc, ref 123456789abc)")
+                f"(from chat, mini, 2026-01-01T00:00:00Z, q={F.chat_qhash(F.chat_question(F.load('j')))}, "
+                "ref 123456789abc)")
     comments = [{"body": body, "createdAt": "2099-01-01T00:00:00Z", "user": LINEAR_ME}]
+    if case == "thread":
+        root, = F.STORE.notes["GOO-1"]
+        comments = [root, dict(comments[0], body="retry", id="reply", parentId=root["id"])]
     if case == "multiple":
         comments.append({**comments[0], "body": "Owner: Rework this"})
     F.STORE.comments = lambda issue: comments
@@ -4850,14 +4848,18 @@ def test_reopen_after_dirty_approved_push(jobs, tmp_path, monkeypatch, case):
     if case == "tampered":
         note.write_text("Owner: Retry\n")
     args = ["--note", str(note)] + (["--to", "build"] if case == "explicit-build" else [])
-    code = call(F.cmd_reopen, "j", args)
+    code = call(F.cmd_reopen, "j", [] if case == "retry" else args)
     d = F.load("j")
+    if case == "tampered":
+        assert code == 1 and d["phase"] == "escalated" and not pushes
+        assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+        return
     if case == "still-dirty":
         assert code == 1 and d["phase"] == "escalated" and d["round"] == 1
         assert (wt / "README").read_text() == "local edits\n"
         return
     assert code == 0 and "retry_push" not in d
-    if case not in ("retry", "chat", "interrupted"):
+    if case not in ("retry", "thread", "chat", "interrupted"):
         assert (d["phase"], d["round"]) == ("build", 2)
         return
     assert (d["phase"], d["round"], d["max_rounds"], d["screenshots"]) == ("approve", 1, 1, 2)
@@ -5266,6 +5268,7 @@ def respec_job(jobs, tmp_path, **kw):
     make_job(jobs, "j", phase="escalated", kind="POLICY", round=1, escalated_stage="spec",
              worktree=str(wt), branch="factory/j", base_sha=base, **kw)
     (tmp_path / "a.md").write_text("Owner answered: yes")
+    recorded_note("j", tmp_path / "a.md")
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     d = F.load("j")
     d.update(phase="build", round=1)
@@ -5323,6 +5326,7 @@ def test_respec_sets_round_folders_aside(jobs, tmp_path, monkeypatch, capsys):
     (jobs / "j" / "round-1.pre-respec-1" / "keep.md").write_text("older")
     assert call(F.cmd_verdicts, "j", "1") == 0    # the stale PASS the fix removes
     (tmp_path / "a.md").write_text("Owner answered: yes")
+    recorded_note("j", tmp_path / "a.md")
     capsys.readouterr()
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     out = json.loads(capsys.readouterr().out)
@@ -5356,6 +5360,7 @@ def test_two_respecs_name_their_folders_by_reopen(jobs, tmp_path, capsys):
         for rnd in rounds:
             (jobs / "j" / f"round-{rnd}").mkdir()
             (jobs / "j" / f"round-{rnd}" / "review-code.md").write_text("VERDICT: PASS\n")
+        recorded_note("j", tmp_path / "a.md")
         capsys.readouterr()
         assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
         sets.append(json.loads(capsys.readouterr().out)["set_aside"])
@@ -5381,6 +5386,7 @@ def test_respec_archives_the_per_round_state(jobs, tmp_path, monkeypatch, capsys
     make_job(jobs, "j", phase="escalated", kind="POLICY", round=1, escalated_stage="spec",
              **json.loads(json.dumps(old)))
     (tmp_path / "a.md").write_text("Owner answered: yes")
+    recorded_note("j", tmp_path / "a.md")
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     d = F.load("j")
     for f in ("lenses_round", "verdicts", "verify_runs", "xmodel_skipped"):
@@ -5392,6 +5398,7 @@ def test_respec_archives_the_per_round_state(jobs, tmp_path, monkeypatch, capsys
     d.update(phase="escalated", kind="POLICY", escalated_stage="spec",
              verify_runs={"1": {"head": h, "verdict": "PASS"}})
     F.save(d)
+    recorded_note("j", tmp_path / "a.md")
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     d = F.load("j")
     assert sorted(d["pre_respec"]) == ["1", "2"]
@@ -5415,6 +5422,7 @@ def test_respec_retires_the_private_verify_records(jobs, tmp_path, capsys):
     (priv / "pre-respec-1").mkdir()   # a squatter: never overwritten
     (priv / "pre-respec-1" / "2.json").write_text("{}")
     (tmp_path / "a.md").write_text("Owner answered: yes")
+    recorded_note("j", tmp_path / "a.md")
     capsys.readouterr()
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     out = json.loads(capsys.readouterr().out)
@@ -5444,6 +5452,7 @@ def test_respec_with_a_failed_move_saves_nothing(jobs, tmp_path, monkeypatch, ca
 
     monkeypatch.setattr(Path, "rename", rename)
     (tmp_path / "a.md").write_text("Owner answered: yes")
+    recorded_note("j", tmp_path / "a.md")
     capsys.readouterr()
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 1
     err = capsys.readouterr().err
@@ -5481,6 +5490,7 @@ def test_respec_with_a_failed_store_move_retries_into_the_same_folder(jobs, tmp_
 
     monkeypatch.setattr(Path, "rename", rename)
     (tmp_path / "a.md").write_text("Owner answered: yes")
+    recorded_note("j", tmp_path / "a.md")
     capsys.readouterr()
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 1
     err = capsys.readouterr().err
@@ -5502,6 +5512,7 @@ def test_reopen_rerun_after_a_failed_save_appends_the_answer_once(jobs, tmp_path
     (jobs / "j" / "rework-2.md").write_text("Fix the flaky test.\n")
     note = tmp_path / "n.md"
     note.write_text("Owner: use the retry helper.\n")
+    recorded_note("j", note)
     real_save = F.save
 
     def fail_once(d, **k):
@@ -5532,6 +5543,7 @@ def test_reopen_to_build_keeps_round_folders(jobs, tmp_path):
              lenses_round={"1": ["code"]})
     (jobs / "j" / "round-1").mkdir()
     (tmp_path / "a.md").write_text("retry")
+    recorded_note("j", tmp_path / "a.md")
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(tmp_path / "a.md")]) == 0
     assert (jobs / "j" / "round-1").is_dir() and not list((jobs / "j").glob("*.pre-respec*"))
 
@@ -6043,3 +6055,680 @@ def test_staged_scanner_and_preflight_check_merge_resolution(jobs, tmp_path, mon
 def test_staged_scanner_refuses_invalid_finding_reports(tmp_path, monkeypatch, report):
     monkeypatch.setattr(F, "run_gitleaks", lambda *a, **kw: subprocess.CompletedProcess(a, 3, report, ""))
     assert F.staged_secrets(tmp_path, {"job.txt"})
+
+
+# One owner reply, including discovery while the escalation label is still on.
+REPLY = {"body": "Owner: keep the existing CI rule", "user": LINEAR_ME,
+         "createdAt": "2026-11-24T10:00:00.125Z"}
+
+
+def discover_reply(monkeypatch, capsys):
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    capsys.readouterr()
+    F.cmd_claimable(["GOO-1"])
+    return json.loads(capsys.readouterr().out)["resume"]
+
+
+@pytest.mark.parametrize("kind", ["POLICY", "DEFECT"])
+def test_one_reply_from_label_to_reopen(jobs, monkeypatch, capsys, kind):
+    answers_job(jobs, monkeypatch, [], [REPLY], kind=kind, pr=None, round=0, escalated_stage="spec")
+    F.STORE.tags["GOO-1"] = ["Bug", F.ESCALATED_LABEL]
+    # The picker can see the reply without writing state, quoting it or removing a label.
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert F.STORE.docs["j"]["rev"] == 0 and not (jobs / "j" / "answers.md").exists()
+    assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    assert call(F.cmd_answers, "j") == 0
+    assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    rev = F.STORE.docs["j"]["rev"]
+    assert call(F.cmd_answers, "j") == 0 and F.STORE.docs["j"]["rev"] == rev
+    assert call(F.cmd_reopen, "j", []) == 0
+    assert F.STORE.tags["GOO-1"] == ["Bug"]
+    assert F.load("j")["reopens"][-1]["answered"] is True
+    assert (jobs / "j" / "answers-1.md").read_text().count(REPLY["body"]) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"user": "another"}, {"bot": True}, {"createdAt": ASKED}, {"body": "Owner:  "},
+    {"body": "Factory: proceed"}, {"body": "> Owner: a quoted reply"},
+    {"body": "Owner: old\n\n(from chat, mini, 2026-11-24T10:00:00Z, q=000000000000, ref 0123456789ab)"},
+])
+def test_one_reply_ignores_unrelated_comments(jobs, monkeypatch, capsys, change):
+    answers_job(jobs, monkeypatch, [], [{**REPLY, **change}], pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 1
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL] and "answered" not in F.load("j")
+
+
+@pytest.mark.parametrize("block", [{"hold": "wait"}, {"resolve": {"escalated_at": ASKED}},
+                                   {"kind": "SENSITIVE"}])
+def test_one_reply_keeps_reserved_labels(jobs, monkeypatch, capsys, block):
+    answers_job(jobs, monkeypatch, [], [REPLY], **block)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert not discover_reply(monkeypatch, capsys)
+    call(F.cmd_answers, "j")
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+
+
+def test_one_reply_retries_label_failure_after_reopen(jobs, monkeypatch, capsys):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    F.STORE.failing.add("remove_label")
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_reopen, "j", []) == 4
+    assert F.load("j")["phase"] == "build" and F.STORE.tags["GOO-1"]
+    capsys.readouterr()
+    assert call(F.cmd_chat_pending) == 0
+    assert json.loads(capsys.readouterr().out)["pending"][0]["cleanup"]
+    F.STORE.failing.clear()
+    assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    assert F.STORE.tags["GOO-1"] == [] and len(F.load("j")["reopens"]) == 1
+    assert call(F.cmd_chat_pending) == 1
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+
+
+def test_one_reply_respects_deferral(jobs, monkeypatch, capsys):
+    comments = [REPLY]
+    answers_job(jobs, monkeypatch, [], comments, pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.dispatch, ["answers", "j", "--defer"]) == 0
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_reopen, "j", []) == 1
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+    comments.append(dict(REPLY, createdAt="2026-11-24T10:00:01Z", body="Owner: retry now"))
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert call(F.cmd_answers, "j") == 0 and call(F.cmd_reopen, "j", []) == 0
+    assert F.STORE.tags["GOO-1"] == []
+
+
+def test_one_reply_needs_decision_pr(jobs, monkeypatch, capsys):
+    answers_job(jobs, monkeypatch, [gh_comment("Owner: choose option B", REPLY["createdAt"])],
+                [], phase="pr-open", asked_at=ASKED, escalated_at=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert call(F.cmd_answers, "j") == 0 and F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 0
+    assert F.STORE.tags["GOO-1"] == []
+    assert "choose option B" in (jobs / "j" / "answers-1.md").read_text()
+
+
+@pytest.mark.parametrize("target", ["spec", "build", "approve"])
+def test_policy_reopen_requires_current_answer(jobs, monkeypatch, target):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    note = jobs / "j" / "answers.md"
+    note.write_text("manual note")
+    args = ["--to", target, "--note", str(note)]
+    assert call(F.cmd_reopen, "j", args) == 1
+    assert call(F.cmd_answers, "j") == 0
+    saved = note.read_bytes()
+    note.write_text("changed")
+    assert call(F.cmd_reopen, "j", args) == 1
+    note.write_bytes(saved)
+    F.STORE.docs["j"]["escalated_at"] = "2026-11-24T10:00:01Z"
+    assert call(F.cmd_reopen, "j", args) == 1
+    assert F.load("j")["phase"] == "escalated" and (jobs / "j" / "decision.md").exists()
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_one_reply_abandonment_clears_only_the_escalation_label(jobs, monkeypatch, narrow):
+    answers_job(jobs, monkeypatch, [], [dict(REPLY, body="Owner: rebuild narrow" if narrow else "Owner: cancel")],
+                pr=None)
+    F.STORE.tags["GOO-1"] = ["Bug", F.ESCALATED_LABEL]
+    assert call(F.cmd_answers, "j") == 0
+    args = ["phase=abandoned"] + (["rebuild=yes"] if narrow else [])
+    assert call(F.cmd_set, "j", args) == 0
+    assert F.STORE.tags["GOO-1"] == ["Bug"]
+    assert F.load("j")["phase"] == "abandoned" and F.rebuilt(F.load("j")) == narrow
+
+
+def test_one_reply_failed_save_keeps_the_question_and_label(jobs, monkeypatch):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert call(F.cmd_answers, "j") == 0
+    question = (jobs / "j" / "decision.md").read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(F, "save", lambda d: F.die("concurrent save", 5))
+        assert call(F.cmd_reopen, "j", []) == 5
+    assert (jobs / "j" / "decision.md").read_bytes() == question
+    assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+    assert call(F.cmd_reopen, "j", []) == 0
+    assert F.STORE.tags["GOO-1"] == [] and len(F.load("j")["reopens"]) == 1
+
+
+@pytest.mark.parametrize("same_job", [False, True])
+def test_one_reply_late_cleanup_cannot_clear_a_new_question(jobs, monkeypatch, same_job):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert call(F.cmd_answers, "j") == 0
+    F.STORE.failing.add("remove_label")
+    if same_job:
+        assert call(F.cmd_reopen, "j", []) == 4
+        (jobs / "j" / "decision.md").write_text(DECISION.format(kind="DEFECT"))
+        assert call(F.cmd_escalate, "j", "DEFECT") == 0
+    else:
+        assert call(F.cmd_set, "j", ["phase=abandoned", "rebuild=yes"]) == 4
+        make_job(jobs, "next", phase="escalated", kind="POLICY", linear="GOO-1")
+    F.STORE.failing.clear()
+    assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+
+
+def test_one_reply_remote_home_and_withdrawal(jobs, monkeypatch, capsys):
+    comments = [REPLY]
+    answers_job(jobs, monkeypatch, [], comments, home="other", pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 0
+    assert json.loads(capsys.readouterr().out)["deferred"]
+    assert "answered" not in F.load("j") and not (jobs / "j" / "answers.md").exists()
+    F.STORE.docs["j"]["home"] = F.host()
+    assert call(F.cmd_answers, "j") == 0
+    comments.clear()
+    assert call(F.cmd_answers, "j") == 1
+    assert call(F.cmd_reopen, "j", []) == 1
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+
+
+def test_one_reply_pr_deferral_requires_a_new_answer(jobs, monkeypatch, capsys):
+    comments = [REPLY]
+    answers_job(jobs, monkeypatch, [], comments, phase="pr-open", asked_at=ASKED, escalated_at=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.dispatch, ["answers", "j", "--defer"]) == 0
+    rev = F.load("j")["rev"]
+    capsys.readouterr()
+    assert call(F.cmd_answers, "j") == 0
+    assert json.loads(capsys.readouterr().out)["deferred"] and F.load("j")["rev"] == rev
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 1
+    assert F.STORE.tags["GOO-1"] == [F.ESCALATED_LABEL]
+    comments.append(dict(REPLY, createdAt="2026-11-24T10:00:00.126Z", body="Owner: yes"))
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 0
+    assert F.STORE.tags["GOO-1"] == []
+
+
+def test_one_reply_pr_changed_artifact_cannot_be_sent_as_rework(jobs, monkeypatch):
+    answers_job(jobs, monkeypatch, [], [REPLY], phase="pr-open", asked_at=ASKED, escalated_at=None)
+    assert call(F.cmd_answers, "j") == 0
+    (jobs / "j" / "answers.md").write_text("edited")
+    assert call(F.cmd_reopen, "j", ["--to", "build"]) == 1
+    assert F.load("j")["phase"] == "pr-open"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_one_reply_discovery_batches_fifteen_issues_without_writes(jobs, monkeypatch, capsys, direct):
+    """Count actual helper GraphQL requests with only the transport replaced."""
+    linear = F.LinearStore()
+    calls, issues = [], [f"GOO-{i}" for i in range(15)]
+    roots = {}
+    for i, key in enumerate(issues):
+        d = make_job(jobs, f"job{i}", phase="escalated", kind="POLICY", linear=key,
+                     escalated_at=ASKED, pr=7 if i == 8 else None)
+        if direct:
+            (jobs / d["id"] / "decision.md").write_text(DECISION.format(kind="POLICY"))
+            roots[key] = dict(id=F.question_id(d), body=F.question_body(d),
+                              user={"id": LINEAR_ME}, createdAt=ASKED)
+
+    def gql(query, args):
+        calls.append((query, args))
+        assert query.startswith("query(") and len(args) == 15
+        assert "viewer{id}" in query and "botActor{id}" in query
+        data = {"viewer": {"id": LINEAR_ME}}
+        for k, issue in args.items():
+            assert f"{k}:issue(id:${k})" in query
+            row = dict(REPLY, user={"id": LINEAR_ME}, botActor=None,
+                       body="Owner: retry" if issue == "GOO-8" else "Factory: waiting")
+            rows = [row]
+            if direct:
+                rows = [roots[issue]]
+                if issue == "GOO-8":
+                    rows.append(dict(row, id="reply", body="retry", parentId=roots[issue]["id"]))
+            data[k] = {"comments": {"nodes": rows, "pageInfo": {"hasNextPage": False}}}
+        return data
+    monkeypatch.setattr(linear, "gql", gql)
+    monkeypatch.setattr(F.STORE, "comment_window", linear.comment_window)
+    monkeypatch.setattr(F.STORE, "viewer_id", linear.viewer_id)
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", lambda *a, **k: pytest.fail("Linear already answered"))
+    monkeypatch.setattr(F, "STORE", F.ReadOnlyStore(F.STORE))
+    F.cmd_claimable(issues)
+    out = json.loads(capsys.readouterr().out)
+    assert len(calls) == 1 and out["resume"] == {"GOO-8": "job8"} and len(out["taken"]) == 14
+    assert all(doc["rev"] == 0 for doc in F.STORE.docs.values())
+    assert not list(jobs.glob("*/answers.md"))
+
+
+def test_one_reply_window_reads_beyond_first_page_and_limits_size(monkeypatch):
+    linear = F.LinearStore()
+    sizes = []
+    def gql(query, args):
+        sizes.append(len(args))
+        return {k: {"comments": {"nodes": [], "pageInfo": {"hasNextPage": i == "GOO-15"}}}
+                for k, i in args.items()}
+    monkeypatch.setattr(linear, "gql", gql)
+    monkeypatch.setattr(linear, "comments", lambda i: [REPLY] if i == "GOO-15" else pytest.fail(i))
+    result = linear.comment_window([f"GOO-{i}" for i in range(16)])
+    assert sizes == [15, 1] and result["GOO-15"] == [REPLY]
+
+
+def test_one_reply_unavailable_pr_does_not_mask_an_answer_elsewhere(jobs, monkeypatch, capsys):
+    make_job(jobs, "a", phase="escalated", kind="POLICY", linear="GOO-1", escalated_at=ASKED, pr=9)
+    make_job(jobs, "b", phase="escalated", kind="POLICY", linear="GOO-2", escalated_at=ASKED)
+    picker_reply("b")
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "offline"))
+    F.cmd_claimable(["GOO-1", "GOO-2"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["unchecked"] == ["GOO-1"] and out["resume"] == {"GOO-2": "b"}
+
+
+def test_one_reply_stays_out_of_linear_documents(jobs, monkeypatch):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    folder = jobs / "j"
+    (folder / "spec.md").write_text("# Current spec")
+    (folder / "rework-1.md").write_text("Fix the old CI failure.")
+    F.save(F.load("j"))
+    writes = F.STORE.doc_calls
+    assert call(F.cmd_answers, "j") == 0 and F.STORE.doc_calls == writes
+    assert call(F.cmd_reopen, "j", []) == 0
+    docs = F.doc_bodies("j")
+    assert "Fix the old CI failure." in docs["build"]
+    assert all(REPLY["body"] not in d for d in docs.values())
+    assert all(REPLY["body"] not in p["content"] for p in F.STORE.pages.values())
+    assert REPLY["body"] in (folder / "answers-1.md").read_text()
+
+
+def direct_thread(jobs, monkeypatch, **kw):
+    rows = []
+    answers_job(jobs, monkeypatch, [], rows, **{"pr": None, **kw})
+    F.STORE.tags["GOO-1"] = ["Bug", F.ESCALATED_LABEL]
+    monkeypatch.setattr(F.STORE, "notes", {"GOO-1": rows}, raising=False)
+    assert call(F.dispatch, ["answers", "j", "--ask"]) == 0
+    root, = rows
+    assert root["id"] and not root.get("parentId")
+    assert "May CI skip" in root["body"] and "Reply" in root["body"]
+    assert "Owner:" not in root["body"] and "factory-escalated" not in root["body"]
+    rows.append(dict(REPLY, id="reply", parentId=root["id"], body="Keep all the tests.",
+                     createdAt="2099-12-04T12:00:00.000Z"))
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["POLICY", "DEFECT"])
+def test_direct_thread_one_reply_and_one_confirmation(jobs, monkeypatch, capsys, kind):
+    rows = direct_thread(jobs, monkeypatch, kind=kind, round=0, escalated_stage="spec")
+    root, reply = rows
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert F.STORE.docs["j"]["rev"] == 0 and len(rows) == 2
+    assert call(F.cmd_answers, "j") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["body"] for r in out["answers"]] == [reply["body"]]
+    assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"] and len(rows) == 2
+    assert call(F.cmd_reopen, "j", []) == 0
+    assert F.STORE.tags["GOO-1"] == ["Bug"]
+    assert (jobs / "j" / "answers-1.md").read_text().count(reply["body"]) == 1
+    assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    assert len(rows) == 3 and rows[-1]["parentId"] == root["id"]
+    assert rows[-1]["body"].startswith("Factory") and "spec" in rows[-1]["body"]
+    assert reply["body"] not in rows[-1]["body"]
+
+
+@pytest.mark.parametrize("change", [
+    {"user": "other"}, {"bot": True}, {"parentId": None}, {"parentId": "unrelated"},
+    {"createdAt": ASKED}, {"id": None}, {"body": "   "}, {"body": "> quoted only"},
+    {"editedAt": "2099-12-04T12:01:00.000Z"}, {"body": "\u200b \u00ad"},
+    {"body": "Factory: still queued"}, {"body": "Review loop: update"}, {"body": "Owner: "},
+])
+def test_direct_thread_ignores_other_activity(jobs, monkeypatch, capsys, change):
+    rows = direct_thread(jobs, monkeypatch)
+    rows[-1].update(change)
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 1
+    assert len(rows) == 2 and F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+
+
+def test_direct_thread_reask_disregards_late_reply_on_first_thread(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    assert call(F.dispatch, ["answers", "j", "--ask"]) == 0
+    assert len(rows) == 2
+    F.STORE.docs["j"]["escalated_at"] = "2026-11-24T10:00:01Z"
+    assert call(F.dispatch, ["answers", "j", "--ask"]) == 0
+    assert len(rows) == 3 and rows[-1]["id"] != rows[0]["id"]
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 1
+
+
+def test_direct_thread_parked_before_failed_post_is_recoverable(jobs, monkeypatch, capsys):
+    make_job(jobs, "j", phase="spec", round=0)
+    (jobs / "j" / "decision.md").write_text(DECISION.format(kind="POLICY"))
+    F.STORE.failing.add("post_comment")
+    assert call(F.cmd_escalate, "j", "POLICY") == 4
+    assert "Retry only F answers j --ask" in capsys.readouterr().err
+    d = F.load("j")
+    assert d["phase"] == "escalated" and F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    F.STORE.failing.clear()
+    monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    F.cmd_claimable(["GOO-1"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["needs_question"] == {"GOO-1": "j"} and not out["resume"]
+    assert call(F.dispatch, ["answers", "j", "--ask"]) == 0
+    assert F.load("j")["rev"] == d["rev"]
+    capsys.readouterr()
+    F.cmd_claimable(["GOO-1"])
+    assert "needs_question" not in json.loads(capsys.readouterr().out)
+    assert len(F.STORE.notes["GOO-1"]) == 1
+
+
+@pytest.mark.parametrize("where", ["escalated", "pr-open"])
+def test_direct_thread_upgrade_older_question(jobs, monkeypatch, capsys, where):
+    old = [dict(REPLY, id="old", body="Factory question (job j): May CI skip e2e on docs PRs?")]
+    answers_job(jobs, monkeypatch, [], old, phase=where, asked_at=ASKED, escalated_at=None)
+    monkeypatch.setattr(F.STORE, "notes", {"GOO-1": old}, raising=False)
+    assert call(F.cmd_answers, "j") == 1
+    assert json.loads(capsys.readouterr().out)["needs_question"]
+    assert call(F.dispatch, ["answers", "j", "--ask"]) == 0
+    assert len(old) == 2
+    old.append(dict(REPLY, parentId="old", body="Discussion only", id="not-current"))
+    assert call(F.cmd_answers, "j") == 1
+    old.append(dict(REPLY, parentId=old[1]["id"], body="Use option B", id="current",
+                    createdAt="2099-12-04T12:00:00Z"))
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 0
+    assert F.load("j")["phase"] == "approve"
+    text = (jobs / "j" / "answers-1.md").read_text()
+    assert "Use option B" in text and "Discussion only" not in text
+    assert old[-1]["parentId"] == old[1]["id"] and "approval" in old[-1]["body"]
+
+
+@pytest.mark.parametrize("change", [{"kind": "SENSITIVE"}, {"home": "other"}, {"hold": "pause"},
+                                     {"phase": "build"}, {"resolve": {"escalated_at": ASKED}}])
+def test_direct_thread_only_on_local_ordinary_decisions(jobs, monkeypatch, change):
+    answers_job(jobs, monkeypatch, [], [], **change)
+    assert call(F.dispatch, ["answers", "j", "--ask"]) == 1
+    assert not getattr(F.STORE, "notes", {})
+
+
+def test_direct_thread_new_answer_after_deferral(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.dispatch, ["answers", "j", "--defer"]) == 0
+    assert not discover_reply(monkeypatch, capsys)
+    rows.append(dict(rows[-1], id="another", createdAt="2099-12-04T12:02:00Z", body="Use the first option"))
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert call(F.cmd_answers, "j") == 0
+    assert F.load("j")["answered"]["count"] == 2
+
+
+def test_direct_thread_lost_confirmation_retries_only_cleanup(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    assert call(F.cmd_answers, "j") == 0
+    original = F.STORE.post_comment
+    def lost(*args, **kw):
+        original(*args, **kw)
+        raise F.StoreError("lost confirmation")
+    with monkeypatch.context() as m:
+        m.setattr(F.STORE, "post_comment", lost)
+        assert call(F.cmd_reopen, "j", []) == 4
+    assert len(rows) == 3 and F.STORE.tags["GOO-1"] == ["Bug"]
+    d = F.load("j")
+    assert d["phase"] == "build" and len(d["reopens"]) == 1
+    assert F.pending_answer_label(d)
+    F.STORE.tags["GOO-1"].append(F.ESCALATED_LABEL)
+    F.STORE.failing.add("remove_label")
+    assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    assert not F.pending_answer_label(d)
+    assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    assert F.load("j")["rev"] == d["rev"] and len(rows) == 3
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_direct_thread_abandonment_acknowledged(jobs, monkeypatch, narrow):
+    rows = direct_thread(jobs, monkeypatch)
+    rows[-1]["body"] = "Rebuild narrow" if narrow else "Cancel"
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_set, "j", ["phase=abandoned"] + (["rebuild=yes"] if narrow else [])) == 0
+    assert len(rows) == 3 and "closed" in rows[-1]["body"]
+    assert ("fresh build" in rows[-1]["body"]) == narrow
+    assert F.STORE.tags["GOO-1"] == ["Bug"]
+
+
+def test_direct_thread_deferred_pr_close_is_acknowledged_only_after_closure(jobs, monkeypatch):
+    rows = direct_thread(jobs, monkeypatch, phase="pr-open", pr=5, asked_at=ASKED, escalated_at=None)
+    rows[1]["body"] = "Decline this PR"
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_defer_answer, "j") == 0
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 1
+    assert len(rows) == 2 and F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    as_owner(monkeypatch)
+    assert call(F.cmd_set, "j", ["phase=abandoned"]) == 0
+    assert F.STORE.tags["GOO-1"] == ["Bug"]
+    assert len(rows) == 3 and rows[-1]["parentId"] == rows[0]["id"]
+    assert rows[-1]["body"] == "Factory closed this job."
+
+
+def test_direct_thread_decision_changes_during_collection(jobs, monkeypatch):
+    rows = direct_thread(jobs, monkeypatch)
+    dec = jobs / "j" / "decision.md"
+    def changed(issue):
+        dec.write_text(dec.read_text().replace("May CI skip", "Should we require"))
+        return rows
+    monkeypatch.setattr(F.STORE, "comments", changed)
+    assert call(F.cmd_answers, "j") == 5
+    assert not (jobs / "j" / "answers.md").exists()
+    assert not F.load("j").get("answered")
+
+
+def test_direct_thread_discovery_and_collection_use_same_graphql_rows(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    root, reply = [dict(r, user={"id": LINEAR_ME}, botActor=None) for r in rows]
+    system = dict(reply, id=F.comment_uuid("handled:" + root["id"]), body="Saved")
+    actors = [dict(reply, id=name, **{name: {"id": "agent"}})
+              for name in ("externalUser", "onBehalfOf", "botActor")]
+    linear = F.LinearStore()
+    calls = []
+    def query(gql, variables):
+        calls.append(gql)
+        for key in ("id parentId", "externalUser{id}", "onBehalfOf{id}", "botActor{id}"):
+            assert key in gql
+        page = {"nodes": [reply, system, *actors, root], "pageInfo": {"hasNextPage": False}}
+        return {"viewer": {"id": LINEAR_ME},
+                "i0" if "i0" in variables else "issue": {"comments": page}}
+    monkeypatch.setattr(linear, "gql", query)
+    for name in ("comments", "comment_window", "viewer_id"):
+        monkeypatch.setattr(F.STORE, name, getattr(linear, name))
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert len(calls) == 1
+    assert call(F.cmd_answers, "j") == 0
+    assert len(calls) == 2
+    assert [a["body"] for a in json.loads(capsys.readouterr().out)["answers"]] == [reply["body"]]
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("Factory should use the first option.", "Factory should use the first option."),
+    ("> Keep the old rule?\n\nNo, use option B.", "No, use option B."),
+    ("> Owner: retry\n\nCancel", "Cancel"),
+])
+def test_direct_thread_natural_language(jobs, monkeypatch, capsys, body, expected):
+    rows = direct_thread(jobs, monkeypatch)
+    rows[-1]["body"] = body
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert call(F.cmd_answers, "j") == 0
+    assert json.loads(capsys.readouterr().out)["answers"][0]["body"] == expected
+
+
+def test_direct_thread_edited_reply_waits_for_new_decision(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    rows.append(dict(rows[-1], id="change", body="Cancel", editedAt="2099-12-04T12:01:00Z"))
+    monkeypatch.setattr(F, "git", lambda *args, **kw: "")
+    capsys.readouterr()
+    F.cmd_claimable(["GOO-1"])
+    output = json.loads(capsys.readouterr().out)
+    assert not output["resume"] and output["reply_problem"] == {"GOO-1": F.EDIT_NOTICE}
+    assert call(F.cmd_answers, "j") == 1
+    assert json.loads(capsys.readouterr().out)["reply_problem"] == F.EDIT_NOTICE
+    rows.append(dict(rows[1], id="confirmed", body="Cancel", createdAt="2099-12-04T12:02:00Z"))
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert call(F.cmd_answers, "j") == 0
+    assert json.loads(capsys.readouterr().out)["answers"][-1]["body"] == "Cancel"
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_direct_thread_sibling_keeps_label_but_gets_own_confirmation(jobs, monkeypatch, retry):
+    rows = direct_thread(jobs, monkeypatch)
+    assert call(F.cmd_answers, "j") == 0
+    if retry:
+        F.STORE.failing.add("post_comment")
+        assert call(F.cmd_set, "j", ["phase=abandoned", "rebuild=yes"]) == 4
+        F.STORE.tags["GOO-1"].append(F.ESCALATED_LABEL)
+        F.STORE.failing.clear()
+    make_job(jobs, "other", phase="escalated", kind="POLICY", linear="GOO-1")
+    F.STORE.failing.add("remove_label")
+    if retry:
+        assert call(F.dispatch, ["answers", "j", "--cleanup"]) == 0
+    else:
+        assert call(F.cmd_reopen, "j", []) == 0
+    assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    assert len(rows) == 3 and rows[2]["parentId"] == rows[0]["id"]
+    assert not F.pending_answer_label(F.load("j"))
+
+
+@pytest.mark.parametrize("already_recorded", [False, True])
+def test_direct_thread_concurrent_collection_keeps_the_newer_file(jobs, monkeypatch, already_recorded):
+    rows = direct_thread(jobs, monkeypatch)
+    if already_recorded:
+        assert call(F.cmd_answers, "j") == 0
+
+    def late_read(issue):
+        snapshot = rows.copy()
+        rows.append(dict(rows[1], id="new", body="Use the revised plan.", createdAt="2099-12-04T12:03:00Z"))
+        with monkeypatch.context() as m:
+            m.setattr(F.STORE, "comments", lambda _: rows)
+            assert call(F.cmd_answers, "j") == 0
+        return snapshot
+
+    with monkeypatch.context() as m:
+        m.setattr(F.STORE, "comments", late_read)
+        assert call(F.cmd_answers, "j") == 5
+    out = jobs / "j" / "answers.md"
+    d = F.load("j")
+    assert d["answered"]["sha"] == F.file_sha(out)
+    assert rows[-1]["body"] in out.read_text()
+    assert call(F.cmd_answers, "j") == 0 and F.load("j")["rev"] == d["rev"]
+
+
+def test_direct_thread_busy_collector_does_not_touch_the_answer_file(jobs, monkeypatch):
+    direct_thread(jobs, monkeypatch)
+    monkeypatch.setattr(F, "PAR_LOCK_WAIT", 0)
+    with F._FileLock(F.job_writer_lock("j").path(), always=True):
+        assert call(F.cmd_answers, "j") == 5
+    assert not (jobs / "j" / "answers.md").exists()
+    assert call(F.cmd_answers, "j") == 0
+
+
+def test_direct_thread_does_not_revive_an_older_reply(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    rows.append(dict(rows[1], id="new", body="Cancel", createdAt="2099-12-04T12:03:00Z"))
+    assert call(F.cmd_answers, "j") == 0
+    capsys.readouterr()
+    rows.pop()
+    assert call(F.cmd_answers, "j") == 1
+    assert "latest" in json.loads(capsys.readouterr().out)["reply_problem"]
+    assert call(F.cmd_reopen, "j", []) == 1
+    assert not discover_reply(monkeypatch, capsys)
+    rows.append(dict(rows[1], id="next", body="Retry", createdAt="2099-12-04T12:04:00Z"))
+    assert discover_reply(monkeypatch, capsys) == {"GOO-1": "j"}
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_reopen, "j", []) == 0
+
+
+@pytest.mark.parametrize("state,other_waiting", [("CLOSED", False), ("MERGED", True)])
+def test_direct_thread_gc_confirms_finished_pr_once(jobs, tmp_path, monkeypatch, state, other_waiting):
+    rows = direct_thread(jobs, monkeypatch, phase="pr-open", pr=5, asked_at=ASKED, escalated_at=None)
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.cmd_defer_answer, "j") == 0
+    if other_waiting:
+        make_job(jobs, "sibling", phase="escalated", kind="DEFECT")
+    monkeypatch.setattr(F, "WORKTREES", tmp_path / "wt")
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"state": state}), ""))
+    assert call(F.cmd_gc, False) == 0
+    assert len(rows) == 2 and not F.load("j").get("answer_cleanup")
+    assert not list((jobs / "j").glob(".answer-label-*"))
+    assert call(F.cmd_gc, True) == 0
+    assert F.load("j")["phase"] == state.lower()
+    assert call(F.cmd_gc, True) == 0
+    assert len(rows) == 3 and rows[2]["parentId"] == rows[0]["id"]
+    assert state.lower() in rows[2]["body"] and rows[1]["body"] not in rows[2]["body"]
+    assert (F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]) is other_waiting
+
+
+@pytest.mark.parametrize("change", ["defer", "reopen"])
+@pytest.mark.parametrize("new_reply", [False, True])
+def test_direct_thread_changed_job_same_file_never_reports_a_stale_result(
+        jobs, monkeypatch, change, new_reply):
+    rows = direct_thread(jobs, monkeypatch)
+    assert call(F.cmd_answers, "j") == 0
+    old = (jobs / "j" / "answers.md").read_bytes()
+    if new_reply:
+        rows.append(dict(rows[1], id="new", body="New decision", createdAt="2099-12-04T12:03:00Z"))
+
+    def race(issue):
+        if change == "defer":
+            assert call(F.cmd_defer_answer, "j") == 0
+        else:
+            assert call(F.cmd_reopen, "j", []) == 0
+        return rows
+
+    monkeypatch.setattr(F.STORE, "comments", race)
+    assert call(F.cmd_answers, "j") == 5
+    assert (jobs / "j" / "answers.md").read_bytes() == old
+
+
+def test_one_reply_missing_correction_on_unthreaded_job_stays_parked(jobs, monkeypatch):
+    rows = [REPLY, dict(REPLY, body="Owner: stop", createdAt="2026-11-24T10:30:00Z")]
+    answers_job(jobs, monkeypatch, [], rows, pr=None)
+    assert call(F.cmd_answers, "j") == 0
+    correction = rows.pop()
+    assert call(F.cmd_answers, "j") == 1
+    assert call(F.cmd_reopen, "j", []) == 1
+    rows.append(correction)
+    assert call(F.cmd_answers, "j") == 0
+    assert not F.load("j")["answered"].get("deferred")
+
+
+def test_choice_receipt_only_includes_accepted_current_thread_replies(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch, round=0, escalated_stage="spec")
+    root, reply = rows
+    rows.extend([dict(reply, user="other", id="other"), dict(reply, id="unrelated", parentId=None),
+                 dict(reply, id="correction", body="Use the narrow fix.", createdAt="2099-12-04T12:00:03Z")])
+    assert call(F.cmd_answers, "j") == 0
+    record = F.load("j")["answered"]
+    assert record["reply_ids"] == ["reply", "correction"]
+    assert record["latest_reply_id"] == "correction"
+    assert "narrow fix" not in json.dumps(record)
+    assert call(F.cmd_reopen, "j", []) == 0
+    cleanup = F.load("j")["answer_cleanup"]
+    assert cleanup["thread"] == root["id"]
+    assert cleanup["reply_ids"] == record["reply_ids"]
+    assert cleanup["latest_reply_id"] == "correction"
+    assert "narrow fix" not in json.dumps(cleanup)
+
+
+def test_choice_missing_correction_is_never_a_new_question(jobs, monkeypatch):
+    rows = direct_thread(jobs, monkeypatch)
+    assert call(F.cmd_answers, "j") == 0
+    rows.pop()
+    assert call(F.cmd_answers, "j") == 1
+    assert F.load("j")["answered"]["deferred"] == "missing"
+    assert call(F.dispatch, ["ask-marker", "j", "--question"]) != 0
+
+
+def test_direct_thread_requires_the_actual_helper_question(jobs, monkeypatch, capsys):
+    rows = direct_thread(jobs, monkeypatch)
+    rows[0]["body"] = rows[0]["body"].replace("May CI skip", "Should Factory disable")
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 1
+    assert "answered" not in F.load("j")

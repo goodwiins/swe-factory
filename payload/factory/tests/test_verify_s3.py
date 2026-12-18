@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import BIN, F, as_host, call, jobs, make_job  # noqa: F401
+from test_factory import BIN, F, as_host, call, jobs, make_job, recorded_note  # noqa: F401
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
 from test_verify_s2 import JID, snapshot_entry, to_red_and_flip, vt  # noqa: F401
 
@@ -1277,6 +1277,7 @@ def test_respec_on_an_unchanged_head_verifies_round_1_again(vt, capsys):
     d.update(phase="escalated", kind="POLICY", escalated_stage="spec")
     F.save(d)
     (vt.tmp / "a.md").write_text("Owner answered: yes")
+    recorded_note(JID, vt.tmp / "a.md")
     assert call(F.cmd_reopen, JID, ["--to", "spec", "--note", str(vt.tmp / "a.md")]) == 0
     assert last_json(capsys)["verify_set_aside"] == ["pre-respec-1/1"]
     d = F.load(JID)

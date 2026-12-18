@@ -1,6 +1,6 @@
 # The helper's owner answers (GOO-882): decision questions (ask-marker,
-# waiting), and answers from Linear, PR comments and chat (chat-pending,
-# answers).
+# waiting), and answers from Linear, PR comments, Claude Code and Codex
+# (chat-pending, answers).
 #
 # A part of bin/factory, not a module: the helper runs this file in its own
 # namespace when it loads its parts (HELPER_PARTS), as if the text stood
@@ -8,6 +8,7 @@
 # here calls any other part's names directly. Run the helper, not this file.
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import errno
 import fcntl
@@ -18,6 +19,7 @@ import re
 import stat
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 
@@ -28,16 +30,15 @@ from pathlib import Path
 # `[owner-answer <job or GOO-n>]`, one JSON line per answer in
 # owner-chat/<id>.jsonl. `answers` accepts a record only when the session
 # transcript it names, under ~/.claude/projects/<project>/<session>.jsonl,
-# holds the matching entry the harness wrote (a user prompt with exactly that
-# text, or the AskUserQuestion tool result naming that answer), posts each
-# new one once as a Linear `Owner:` comment (so every Mac sees it) and marks
-# it used in owner-chat/<id>.used. Weaker than a Linear comment by the owner:
+# holds the matching entry the harness wrote. Dialog answers stay on the
+# home Mac. Legacy prompts and cross-Mac handoffs use a single Linear post.
+# Both paths mark delivery in owner-chat/<id>.used. As before,
 # a session that forges both a record and a transcript entry is not stopped
 # here (the guards deny the forms policy.md lists; any other deliberate write is
 # the residual risk policy.md states).
 CLAUDE_PROJECTS = HOME / ".claude" / "projects"
 OWNER_CHAT_NAME = "owner-chat"
-CHAT_HOOK_REV = 1  # matched by HOOK_REV in bin/factory-owner-chat
+CHAT_HOOK_REV = 2  # matched by HOOK_REV in bin/factory-owner-chat
 CHAT_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
 CHAT_RETRY = "Retry from a fresh owner session or answer on the job's Linear issue."
 ESCALATED_LABEL = "factory-escalated"
@@ -46,8 +47,8 @@ CHAT_PROMPT = re.compile(r"[ \t]*owner[ \t]*:[ \t]*(" + CHAT_ID + r")(?![a-z0-9-
                          re.I)
 # Fix round 4: the marker carries the hash of the question it asks about
 # (`F ask-marker <job>`), so an ask answer to an older question is rejected.
-CHAT_MARKER = re.compile(r"\[owner-answer[ \t]+(" + CHAT_ID + r")(?:[ \t]+q=([0-9a-f]{12}))?\]",
-                         re.I)
+CHAT_MARKER = re.compile(r"\[owner-answer[ \t]+([A-Za-z0-9][A-Za-z0-9._-]{0,120})"
+                         r"(?:[ \t]+q=([0-9a-f]{12}))?\]", re.I | re.ASCII)
 CHAT_SCAN_MAX = 512 * 1024 * 1024  # bytes of transcript read per record
 # Fix round 4 (design review D-e): the hook writes its record when the
 # harness writes the entry; a record more than this far from its entry was
@@ -58,8 +59,8 @@ CHAT_RECORD_WINDOW = 60.0
 # Linear rewrote the body on save).
 # GOO-889: the host part may hold `,`, `(` or `)` (a Mac's name as host()
 # gives it); the stamp after it ends the match.
-CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z(?:, q=[0-9a-f]{12})?"
-                          r"(?:, ref ([0-9a-f]{12}))?\)$")
+CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z(?:, q=(?P<question>[0-9a-f]{12}))?"
+                          r"(?:, ref (?P<ref>[0-9a-f]{12}))?\)$")
 # GOO-898: the same trailer anywhere in the body, its host part across lines
 # (helpers before GOO-898 wrote host() as it was, line breaks included).
 # Review of #73: only where a line starts with it, so a written answer that
@@ -77,10 +78,13 @@ def owner_chat_dir() -> Path:
 
 def chat_question(d: dict) -> str | None:
     """The job's question: decision.md's `## For the human` on this Mac."""
-    dec = JOBS / d["id"] / "decision.md"
     try:
-        text = dec.read_text() if dec.is_file() else ""
-    except OSError:
+        fd = _artifact_job_fd(d["id"])
+        try:
+            text = _artifact_text(fd, "decision.md") or ""
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
         return None
     q = section(text, "For the human")
     return q or None
@@ -97,6 +101,84 @@ def chat_only(text: str) -> bool:
     return bool(heads) and all("(from chat)" in h for h in heads)
 
 
+def dialog_files(job: str) -> bool:
+    """Require a real local job and unaliased inputs before reading a choice."""
+    try:
+        fd = _artifact_job_fd(job)
+        try:
+            for name in ("job.json", "decision.md", "spec.md"):
+                try:
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    if name == "job.json":
+                        return False
+                    continue  # spec optional, decision may already have been archived
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid()
+                        or st.st_size > 4 * DOC_MAX):
+                    return False
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+
+
+def dialog_consistent(d: dict) -> bool:
+    """Both the local and shared decision must admit this ordinary dialog."""
+    if not dialog_files(d["id"]):
+        return False
+    shared = d.get("decision") or {}
+    local = {"id": d["id"]}
+    kind = escalation_kind(local)
+    if (not isinstance(shared, dict) or shared.get("round", d.get("round")) != d.get("round")
+            or kind not in ("POLICY", "DEFECT") or escalation_kind(d) != kind
+            or shared.get("kind", kind) != kind or decision_verdict(d) != "ESCALATE"):
+        return False
+    try:
+        lines = (JOBS / d["id"] / "decision.md").read_text().splitlines()
+    except (OSError, ValueError):
+        return False
+    return bool(lines and lines[0].strip() == "ESCALATE"
+                and (not shared.get("head") or shared["head"] == decision_head(lines)))
+
+
+def dialog_binding(d: dict) -> str:
+    """Bind the displayed choice to this job on this Mac. A re-ask of
+    identical words, even on the same PR, must get a new receipt."""
+    folder = JOBS / d["id"]
+    parts = [d["id"], job_repo(d), d.get("home"), answer_scope(d),
+             file_sha(folder / "decision.md"), file_sha(folder / "spec.md")]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def dialog_deferred_at(d: dict) -> str | None:
+    """A follow-up to the same question starts at the last deferred answer."""
+    saved = d.get("answered") or {}
+    at = saved.get("at") if saved.get("deferred") is True else saved.get("deferred_at")
+    return at if at and current_answer(d) else None
+
+
+def dialog_matches(d: dict, rec: dict) -> bool:
+    # An authenticated F resolve on this exact job includes verified local
+    # evidence alongside its own terminal decision. A stopped one waits.
+    if (not waits_on_owner(d) or d.get("hold")
+            or (resolving(d) and _OWNER_GRANT.get("job") != d["id"])
+            or d.get("home") not in (None, host()) or not dialog_consistent(d)
+            or rec.get("binding") != dialog_binding(d)):
+        return False
+    # Retain previously verified evidence, but never accept a new submission
+    # from a form left open across a deferral, even after a fresh reply.
+    return (rec.get("deferred_at") == dialog_deferred_at(d)
+            or rec.get("sha256") in (d.get("answered") or {}).get("dialog_receipts", []))
+
+
+def dialog_unavailable(d: dict) -> bool:
+    """Do not interrupt the owner for work the session cannot act on."""
+    return bool(not waits_on_owner(d) or d.get("hold") or resolving(d)
+                or d.get("home") not in (None, host())
+                or (current_answer(d) and d["answered"].get("deferred") is not True))
+
+
 def cmd_ask_marker(job: str, *, question: bool = False) -> None:
     """The marker for an AskUserQuestion about the job's current question."""
     d = load(job)
@@ -108,15 +190,15 @@ def cmd_ask_marker(job: str, *, question: bool = False) -> None:
     if question:
         if escalation_kind(d) == "SENSITIVE":
             die("A SENSITIVE decision needs the owner's terminal. Do not ask in chat.")
-        if not waits_on_owner(d):
-            die("This job is no longer waiting for an owner answer. Skip it.")
+        if dialog_unavailable(d) or not dialog_consistent(d):
+            die("This job is no longer waiting for a matching decision here. Refresh it or skip it.")
         # The collector accepts a Linear id only when it names a single job.
         # Keep the full id if that cannot be established.
         issue = d.get("linear")
         if isinstance(issue, str) and re.fullmatch(r"GOO-\d{1,7}", issue):
             try:
-                if [s["id"] for s in STORE.list() if s.get("linear") == issue] == [job]:
-                    if [s["id"] for s in cached_jobs() if s.get("linear") == issue] == [job]:
+                if [s["id"] for s in STORE.list() if s.get("linear") == issue or s["id"] == issue] == [job]:
+                    if [s["id"] for s in cached_jobs() if s.get("linear") == issue or s["id"] == issue] == [job]:
                         ident = issue
             except StoreError:
                 pass
@@ -124,7 +206,8 @@ def cmd_ask_marker(job: str, *, question: bool = False) -> None:
     print(f"[owner-answer {ident} q={h}]")
 
 
-def chat_dialog_problem(asked: str) -> str | None:
+def chat_dialog_problem(asked: str, seen: set[str] | None = None,
+                        receipt: dict | None = None) -> str | None:
     """Check the question before display. Local reads only. The collector
     independently verifies the answer, transcript and current decision."""
     markers = list(CHAT_MARKER.finditer(asked))
@@ -133,29 +216,42 @@ def chat_dialog_problem(asked: str) -> str | None:
     if len(markers) != 1 or not markers[0].group(2):
         return "Use one current marker with its question hash."
     marker = markers[0]
-    job = chat_id(marker.group(1))
-    if job.startswith("GOO-"):
-        matches = [d["id"] for d in cached_jobs() if d.get("linear") == job]
+    job = marker.group(1)
+    if re.fullmatch(r"GOO-\d{1,7}", job):
+        matches = {d["id"] for d in cached_jobs() if d.get("linear") == job or d["id"] == job}
         if len(matches) != 1:
             return "This issue does not identify one local job. Use the full job marker."
-        job = matches[0]
-    if not re.fullmatch(CHAT_ID, job) or job.startswith("GOO-"):
+        job = matches.pop()
+    if not JOB_ID.fullmatch(job):
         return "Cannot identify the local decision."
+    if not dialog_files(job):
+        return "Refresh the local job before asking."
     cached = read_local(job).get("cache") or {}
     if cached.get("kind") == "SENSITIVE" or escalation_kind({"id": job}) == "SENSITIVE":
         return "SENSITIVE decision. Omit this question and use the owner's terminal."
-    if cached.get("phase") and not waits_on_owner({**cached, "id": job}):
+    if cached.get("phase") and dialog_unavailable({**cached, "id": job}):
         return "This job is no longer waiting for an answer. Omit it."
     question = chat_question({"id": job})
     if not question or marker.group(2).lower() != chat_qhash(question):
         return "This decision is missing or its question has changed."
-    if chat_ask_text_problem(asked, question):
-        return "Start with the decision's exact words. Put the issue number in the header."
+    if chat_ask_text_problem(asked, question, complete=True):
+        return "Start with the complete question. Put the issue number in the header."
+    if receipt is not None:
+        if (cached.get("id") != job or not waits_on_owner(cached) or not dialog_consistent(cached)
+                or epoch(cached.get("escalated_at") or cached.get("asked_at")) is None):
+            return "Refresh this job with F answers before showing the question."
+        receipt["binding"] = dialog_binding(cached)
+        receipt["deferred_at"] = dialog_deferred_at(cached)
+        receipt["listed_options"] = choice_options(question)
+    if seen is not None:
+        if job in seen:
+            return "Duplicate decision. Omit this entry."
+        seen.add(job)
     return None
 
 
 def chat_id(text: str) -> str:
-    """The canonical form of a record id: GOO-n upper case, a job id lower."""
+    """Normalize a legacy prompt id. A dialog uses the exact job id."""
     return text.upper() if text.lower().startswith("goo-") else text.lower()
 
 
@@ -174,10 +270,14 @@ def chat_prompt_parse(prompt) -> tuple[str, str] | None:
 
 
 def chat_sha(rec: dict) -> str:
-    """The sha256 the hook records: of the exact prompt, or of the exact
-    question, a newline and the exact answer (then a newline and the notes,
-    when there are notes)."""
-    if rec.get("source") == "prompt":
+    """Checksum of the Codex receipt, bound Claude preflight or legacy
+    prompt and post-hook evidence. A preflight contains no answer."""
+    if rec.get("source") == "codex":
+        body = json.dumps({k: v for k, v in rec.items() if k != "sha256"}, sort_keys=True)
+    elif rec.get("prepared"):
+        body = json.dumps([rec[k] for k in ("id", "session_id", "tool_use_id", "question",
+                                            "options", "binding", "deferred_at")], sort_keys=True)
+    elif rec.get("source") == "prompt":
         body = rec.get("prompt")
     else:
         notes = rec.get("notes")
@@ -297,7 +397,19 @@ def chat_records(ident: str) -> list[dict]:
             rec = None
         out.append({"file": name, "line": n, "key": hashlib.sha256(line.encode()).hexdigest(),
                     "rec": rec if isinstance(rec, dict) else None})
-    return out
+    # A preflight and a late PostToolUse are one attempt. Keep the stable
+    # preflight key, even after a retry. Never downgrade a scoped attempt
+    # to an unbound legacy delivery if the decision changed meanwhile.
+    def attempt(row):
+        rec = row["rec"] or {}
+        if rec.get("source") == "ask" and all(isinstance(rec.get(k), str)
+                                               for k in ("session_id", "tool_use_id", "question")):
+            return rec["session_id"], rec["tool_use_id"], rec["question"]
+        return None
+
+    prepared = {attempt(r) for r in out if (r["rec"] or {}).get("prepared")}
+    prepared.discard(None)
+    return [r for r in out if (r["rec"] or {}).get("prepared") or attempt(r) not in prepared]
 
 
 def chat_used(ident: str) -> dict[str, dict]:
@@ -919,6 +1031,7 @@ def transcript_match(rec: dict) -> tuple[list, str | None]:
             return [], "no user prompt with exactly that text in the transcript"
         q, ans, tid = rec.get("question"), rec.get("answer"), rec.get("tool_use_id")
         notes = rec.get("notes") or None
+        prepared = bool(rec.get("prepared"))
         want = _options({"options": rec.get("options")})
         asks: set = set()
         moved = False  # fix round 4: the question's options are not the record's
@@ -933,6 +1046,8 @@ def transcript_match(rec: dict) -> tuple[list, str | None]:
                     human = True
                 continue
             if e.get("type") == "assistant" and not e.get("isSidechain"):
+                if prepared and (e.get("sessionId") != sid or "agentId" in e or e.get("isMeta")):
+                    continue
                 for b in c:
                     if not (isinstance(b, dict) and b.get("type") == "tool_use"
                             and b.get("name") == "AskUserQuestion"):
@@ -954,7 +1069,12 @@ def transcript_match(rec: dict) -> tuple[list, str | None]:
                 if not (isinstance(b, dict) and b.get("type") == "tool_result"
                         and b.get("tool_use_id") in asks and (not tid or b.get("tool_use_id") == tid)):
                     continue
-                if not isinstance(res, dict) or (res.get("answers") or {}).get(q) != ans:
+                if b.get("is_error") or not isinstance(res, dict):
+                    continue
+                submitted = (res.get("answers") or {}).get(q)
+                if not isinstance(submitted, str) or not submitted.strip() or len(submitted) > 65536:
+                    continue
+                if not prepared and submitted != ans:
                     continue
                 # Notes exactly as the tool result's annotation (fix round 1:
                 # never a substring of the question, labels or descriptions).
@@ -962,7 +1082,7 @@ def transcript_match(rec: dict) -> tuple[list, str | None]:
                     if isinstance(res.get("annotations"), dict) else None
                 got = ann.get("notes") if isinstance(ann, dict) else None
                 got = got if isinstance(got, str) and got.strip() else None
-                if got != notes:
+                if not prepared and got != notes:
                     continue
                 if not human:
                     no_human = True
@@ -976,7 +1096,15 @@ def transcript_match(rec: dict) -> tuple[list, str | None]:
                 key, t = _entry_key(sid, e, f"{tid}\n{q}"), epoch(e.get("timestamp"))
                 if key is None:
                     continue
-                if not _within(rec, t):
+                if prepared:
+                    # PreToolUse predates the human's deliberation. Require the
+                    # specific, completed result after that verified preflight.
+                    if not t or t < epoch(rec["ts"]):
+                        continue
+                    if found and (submitted != rec["answer"] or got != rec["notes"]):
+                        return [], "conflicting answers for this question"
+                    rec.update(answer=submitted, notes=got)
+                elif not _within(rec, t):
                     far = True
                     continue
                 found.append((t, key))
@@ -1009,15 +1137,20 @@ def chat_problem(r: dict, ident: str) -> str | None:
         return "not a JSON object"
     if rec.get("id") != ident:
         return f"id {rec.get('id')!r} is not the file's {ident}"
+    if rec.get("source") == "codex":
+        return codex_record_problem(rec)
     if rec.get("source") == "prompt":
         if chat_prompt_parse(rec.get("prompt")) != (ident, rec.get("text")):
             return "text is not the answer its prompt gives"
     elif rec.get("source") == "ask":
         q = rec.get("question")
         m = CHAT_MARKER.search(q) if isinstance(q, str) else None
-        if not m or chat_id(m.group(1)) != ident:
+        if not m or m.group(1) != ident:
             return "question has no [owner-answer <id>] marker for this id"
-        if not isinstance(rec.get("answer"), str) or not rec["answer"].strip():
+        if rec.get("prepared"):
+            if (not rec.get("tool_use_id") or not rec.get("binding") or not epoch(rec.get("ts"))):
+                return "missing question preflight"
+        elif not isinstance(rec.get("answer"), str) or not rec["answer"].strip():
             return "no answer"
         if rec.get("notes") is not None and not isinstance(rec.get("notes"), str):
             return "notes are not text"
@@ -1068,7 +1201,7 @@ CHAT_MALFORMED = (ValueError, TypeError, AttributeError, KeyError, OSError)
 # and put it on another question ("Run the tests now?"). So the question the
 # owner saw, without the marker, must be decision.md's `## For the human`
 # word for word (spacing aside): all of it, or a part of at least this many
-# characters (one decision of several, as the skill asks them).
+# characters (older dialogs split decisions for the same job).
 # 2026-11-30 (the owner's decision, GOO-485): the question may go on after
 # that part with words the session added (a session's own context in
 # parentheses rejected both GOO-485 answers). It must still start with the
@@ -1089,19 +1222,30 @@ def _chat_ask_start(bare: str, sect: str) -> int:
     return lo
 
 
-def chat_ask_text_problem(asked: str, question: str | None) -> str | None:
+def chat_ask_text_problem(asked: str, question: str | None, *, complete: bool = False) -> str | None:
     """Why an AskUserQuestion's text is not the job's question, or None."""
     bare = " ".join(CHAT_MARKER.sub("", asked).split())
     sect = " ".join((question or "").split())
-    if bare and sect and (bare.startswith(sect)
-                          or _chat_ask_start(bare, sect) >= CHAT_ASK_TEXT_MIN):
+    if sect and bare.startswith(sect):
+        return None
+    if complete:
+        return "ask the complete question for this job in a single dialog"
+    if bare and sect and _chat_ask_start(bare, sect) >= CHAT_ASK_TEXT_MIN:
         return None
     return ("the question the owner was asked does not start with the job's question (it "
             "must start with decision.md's `## For the human` word for word, all of it or a "
             f"part of at least {CHAT_ASK_TEXT_MIN} characters; then the `F ask-marker` marker)")
 
 
-def chat_answers(d: dict, asked: float, others: list | None = None) -> dict:
+def dialog_record(rec: dict) -> bool:
+    return rec.get("source") == "codex" or (rec.get("source") == "ask" and bool(rec.get("prepared")))
+
+
+def chat_rows(d: dict) -> dict:
+    return {ident: chat_records(ident) for ident in dict.fromkeys((d["id"], d.get("linear"))) if ident}
+
+
+def chat_answers(d: dict, asked: float, others: list | None = None, *, records: dict | None = None) -> dict:
     """The job's owner-chat records, by job id and by its Linear issue id:
     {accepted: [...], rejected: [...]}. Accepted: well formed, a harness
     entry found in its transcript that is newer than the question and that
@@ -1117,9 +1261,13 @@ def chat_answers(d: dict, asked: float, others: list | None = None) -> dict:
     Fix round 4: records filed under a GOO-n id that more than one job
     carries (others: those jobs) are rejected, and an ask answer's marker
     must carry the hash of the job's current question."""
-    ids = [d["id"]] + ([d["linear"]] if d.get("linear") else [])
+    if records is None:
+        records = chat_rows(d)
     question = chat_question(d)
     qhash = chat_qhash(question)
+    # A loop can collect answers as soon as one dialog completes. Only
+    # older questions without a thread can have split dialog records.
+    complete = bool(confirmed_question(d))
     rows, rejected = [], []
     used_all: dict[str, dict] = {}
     store_why = chat_store_problem()
@@ -1128,16 +1276,19 @@ def chat_answers(d: dict, asked: float, others: list | None = None) -> dict:
         # (a linked folder or parent, another mode or owner) is not read.
         return {"accepted": [], "rejected": [{"file": OWNER_CHAT_NAME, "line": 0,
                                               "why": store_why}]}
-    for ident in ids:
+    for ident, captures in records.items():
         try:
             used = chat_used(ident)
         except ChatStoreError as e:
             rejected.append({"file": f"{ident}.used", "line": 0, "why": str(e)})
             continue
         used_all.update(used)
-        for r in chat_records(ident):
+        for r in captures:
             try:
                 why = chat_problem(r, ident)
+                codex = not why and r["rec"].get("source") == "codex"
+                if not why and dialog_record(r["rec"]) and not dialog_matches(d, r["rec"]):
+                    why = "the question, job or scope changed after the dialog opened"
                 if not why and ident != d["id"] and others:
                     why = (f"{ident} names more than one job ({', '.join(sorted(others + [d['id']]))}):"
                            " answer with the job id")
@@ -1150,9 +1301,15 @@ def chat_answers(d: dict, asked: float, others: list | None = None) -> dict:
                         why = (f"the answer is to an older question (marker q={got}, the current "
                                f"question is q={qhash or 'none'})")
                     else:
-                        why = chat_ask_text_problem(r["rec"]["question"], question)
+                        why = chat_ask_text_problem(r["rec"]["question"], question, complete=complete)
                 cands: list = []
-                if not why:
+                if not why and codex:
+                    rec = r["rec"]
+                    if rec["question"] != question or rec["id"] != d["id"]:
+                        why = "this Codex choice was made for a different question"
+                    else:
+                        cands = [(epoch(rec["ts"]), "codex:" + rec["tool_use_id"])]
+                elif not why:
                     cands, why = transcript_match(r["rec"])
             except CHAT_MALFORMED as e:
                 cands, why = [], f"malformed record ({type(e).__name__})"
@@ -1207,8 +1364,7 @@ def decision_verdict(d: dict) -> str:
 def waits_on_owner(d: dict) -> bool:
     """The job waits on an owner answer: escalated POLICY or DEFECT, or a
     [needs decision] PR (pr-open, decision ESCALATE, POLICY or DEFECT).
-    Fix round 2: the second case, so a chat answer to a [needs decision] PR
-    takes factory-escalated off and the review loop's section 6 resumes it."""
+    Both loops collect replies before the transition clears the label."""
     if escalation_kind(d) not in ("POLICY", "DEFECT"):
         return False
     if d.get("phase") == "escalated":
@@ -1255,7 +1411,15 @@ def cmd_waiting() -> None:
         where = (f"PR #{d['pr']}" if d.get("phase") == "pr-open" and d.get("pr")
                  else f"escalated at {d.get('escalated_stage') or '?'}")
         tag = f" {d['linear']}" if d.get("linear") else ""
-        print(f"{d['id']}{tag} {kind} {where}: {human_question(d)}")
+        status = human_question(d)
+        if resolving(d):
+            status = "finish F resolve from the owner's terminal"
+        elif waits_on_owner(d) and current_answer(d):
+            deferred = d["answered"].get("deferred")
+            status = ("checking the last recorded reply again" if deferred == "missing"
+                      else "waiting for a new decision or waiver" if deferred
+                      else "answer recorded, awaiting processing")
+        print(f"{d['id']}{tag} {kind} {where}: {status}")
     by = {d["id"]: d for d in jobs}
     parked = [d for d in jobs if is_waiting(d)]
     if parked:
@@ -1299,7 +1463,7 @@ def trailer_host() -> str:
 def chat_ref(body: str) -> str | None:
     """The `ref` of the chat trailer of a comment `answers` posted, else None."""
     m = chat_trailer(body)
-    return m.group(1) if m else None
+    return m["ref"] if m else None
 
 
 def chat_tier(body: str) -> bool:
@@ -1329,13 +1493,8 @@ def chat_marked(body: str, marker: str) -> bool:
                      body) is not None
 
 
-def chat_post(d: dict, chat: dict, keep_label: bool = False) -> dict:
-    """Post each accepted, unused record once as a Linear `Owner:` comment,
-    mark it used, and remove factory-escalated when the job waits on the
-    owner (waits_on_owner). Exit 4 when Linear fails; a
-    rerun posts nothing twice and retries a label removal left pending.
-    GOO-827: `keep_label` (F resolve, which takes the label off itself, last)
-    posts and leaves the label as it is; the records stay `pending`.
+def chat_post(d: dict, chat: dict) -> dict:
+    """Mirror verified chat replies once. A post never releases a job.
     GOO-876: idempotent as pr-comment is: before each post, the owner's own
     `Owner:` comments on the issue are searched for the record's marker; one
     found is recorded and nothing is posted."""
@@ -1395,27 +1554,19 @@ def chat_post(d: dict, chat: dict, keep_label: bool = False) -> dict:
         a["body"] = body
         posted.append(a)
         pending.append(a)
-    removed = False
-    if pending and not keep_label:
-        waiting = waits_on_owner(d)
-        if waiting:
-            try:
-                if ESCALATED_LABEL in STORE.issue_labels(d["linear"]):
-                    removed = bool(STORE.remove_label(d["linear"], ESCALATED_LABEL))
-            except StoreError as e:
-                store_fail(e)
-        for a in pending:
-            chat_mark(a["ident"], {"key": a["key"], "label": "done" if waiting else "n/a"})
-    return {"posted": posted, "label_removed": removed}
+    for a in pending:
+        chat_mark(a["ident"], {"key": a["key"], "label": "done"})
+    return {"posted": posted}
 
 
 def cmd_chat_pending() -> None:
     """Jobs waiting on the owner (waits_on_owner) that have owner-chat
-    records on this Mac not yet posted, recorded after the question (fix
+    records on this Mac not yet collected, recorded after the question (fix
     round 2: the hook only records; the loops run `F answers <job>` for each
-    job listed, so an answer typed into any session is posted even when the
-    session that asked is gone). Records are not checked here: `F answers`
-    does that. Exit 0: jobs listed. 1: none. 4: Linear failing. Writes
+    job listed, so an answer reaches the job even when the
+    session that asked is gone). Only list a scoped dialog after a result.
+    `F answers` verifies all evidence again. Exit 0: jobs listed. 1: none.
+    4: Linear failing. Writes
     nothing (allowed under --read-only)."""
     try:
         shared = STORE.list()
@@ -1424,23 +1575,45 @@ def cmd_chat_pending() -> None:
     out = []
     for s in sorted(shared, key=lambda s: s["id"]):
         d = merge(s, read_local(s["id"]))
+        if pending_answer_label(d):
+            out.append({"id": d["id"], "linear": d["linear"], "phase": d["phase"],
+                        "here": True, "cleanup": True})
         if not waits_on_owner(d):
             continue
         asked = epoch(d.get("escalated_at") or d.get("asked_at"))
         n = 0
-        for ident in [d["id"]] + ([d["linear"]] if d.get("linear") else []):
+        saved = d["answered"] if current_answer(d) else {}
+        for ident, captures in chat_rows(d).items():
             try:
                 used = chat_used(ident)
             except ChatStoreError:
                 continue  # fix round 5: `F answers` rejects such a store
-            for r in chat_records(ident):
+            for r in captures:
                 if r.get("bad"):
                     continue
                 if r["key"] in used and used[r["key"]].get("label") != "posting":
                     continue  # posted (a "posting" one needs a rerun: fix round 3)
                 try:
-                    t = epoch((r["rec"] or {}).get("ts"))
+                    rec = r["rec"] or {}
+                    t = epoch(rec.get("ts"))
+                    if dialog_record(rec):
+                        if not dialog_matches(d, rec) or chat_problem(r, ident):
+                            continue
+                        same = saved.get("binding") == rec["binding"]
+                        # Skip known results without rereading a long transcript.
+                        # Another dialog may have opened earlier and finished later.
+                        if same and rec["sha256"] in saved.get("dialog_receipts", []):
+                            continue
+                        if rec.get("prepared"):
+                            matches, _ = transcript_match(rec)
+                            if not matches:
+                                continue  # cancelled or still waiting for a person
+                            t = matches[0][0]
+                        if same and t < epoch(saved["at"]):
+                            continue
                 except CHAT_MALFORMED:
+                    if dialog_record(rec):
+                        continue
                     t = None
                 if asked is None or t is None or t > asked:
                     n += 1
@@ -1506,38 +1679,395 @@ def cmd_chat_ready() -> None:
     print(json.dumps({"asked_since": dt.datetime.now(dt.timezone.utc).isoformat()}))
 
 
-def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = False,
+def owner_reply(body: str) -> bool:
+    """Require an explicit, nonempty answer. A quote is not a decision.
+    The write guards intentionally block a wider set of disguised prefixes."""
+    text = unicodedata.normalize("NFKC", INVISIBLE.sub("", body)).strip()
+    match = re.match(r"(?i)[*_]*owner[*_]*[ \t]*:[*_]*", text)
+    return bool(match and text[match.end():].strip() and owner_prefixed(body))
+
+
+# The two session guards reserve this UUID namespace for the helper. A
+# personal Linear API key alone cannot distinguish a session from its owner.
+QUESTION_PREFIX = "fac70a11-"
+
+
+def question_id(d: dict) -> str | None:
+    """Same question, same root even on a retry after an unconfirmed write.
+    A new ask, head, round or decision gets a different thread."""
+    scope = answer_scope(d)
+    if not scope["question"] or epoch(scope["asked"]) is None or not scope["linear"] or not waits_on_owner(d):
+        return None
+    return question_thread(d["id"], scope)
+
+
+def question_thread(job: str, scope: dict) -> str:
+    key = json.dumps([job, scope], sort_keys=True)
+    return QUESTION_PREFIX + comment_uuid(key)[len(QUESTION_PREFIX):]
+
+
+def same_factory_text(left: str, right: str) -> bool:
+    """Linear can reflow whitespace and quote Markdown punctuation."""
+    return " ".join(MD_ESCAPE.sub("", left).split()) == " ".join(MD_ESCAPE.sub("", right).split())
+
+
+def question_body(d: dict) -> str:
+    pr = f" for https://github.com/{answer_repo(d)}/pull/{d['pr']}" if d.get("pr") else ""
+    return (f"Factory question{pr} (job {d['id']})\n\n{chat_question(d)}\n\n"
+            "Reply in this thread, or run /swe-factory answers in Claude Code. "
+            "To change your answer, send a new reply.")
+
+
+def missing_question(d: dict, comments: list) -> bool:
+    """Allow the loop to repair a missed post or upgrade an older question.
+    Never treat an arbitrary old, unreserved discussion as a decision."""
+    cid = question_id(d)
+    return bool(cid and not current_answer(d) and not any(c.get("id") == cid for c in comments))
+
+
+EDIT_NOTICE = ("Factory can't verify edits. Send a new reply or answer in Claude Code. "
+               "If the question itself was edited, use Claude Code.")
+
+
+def last_thread_edit(d: dict, comments: list) -> float:
+    """An edit has no independent author field. Do not act on an earlier
+    answer while the latest decision could be a correction."""
+    edits = [c for c in comments if c.get("editedAt")]
+    if not edits:
+        return 0
+    cid = question_id(d)
+    if not cid:
+        return 0
+    try:
+        me = STORE.viewer_id()
+    except StoreError as e:
+        store_fail(e)
+    return max((epoch(c["editedAt"]) or 0 for c in edits if owner_linear(c, me)
+                and (c.get("parentId") == cid or c.get("id") == cid)), default=0)
+
+
+def post_question(d: dict) -> str:
+    """Publish only the parked job's own question. No session-supplied text."""
+    cid = question_id(d)
+    if not cid or dialog_unavailable(d) or current_answer(d):
+        die("No unanswered local POLICY or DEFECT question to post.", 1)
+    try:
+        STORE.post_comment(d["linear"], question_body(d), cid, factory=True)
+        # A dialog can finish before Linear lists the confirmed root.
+        # The filename binds this receipt to the current ask without a
+        # second shared save or storing text. It never admits a Linear reply.
+        safe_write(JOBS, f"{d['id']}/.question-{cid}", b"", append=True)
+        return cid
+    except (StoreError, OSError) as e:
+        die(f"{e}. Job {d['id']} is parked. Retry only F answers {d['id']} --ask", 4)
+
+
+def confirmed_question(d: dict) -> str | None:
+    """The receipt for the current question on this Mac, if any."""
+    cid = question_id(d)
+    return cid if cid and (JOBS / d["id"] / f".question-{cid}").is_file() else None
+
+
+def question_root(d: dict, comments: list, me: str) -> dict | None:
+    """Only the helper's unedited root on this issue and for this ask."""
+    cid = question_id(d)
+    if cid:
+        return next((c for c in comments if c.get("id") == cid and not c.get("parentId")
+                     and not c.get("editedAt") and owner_linear(c, me)
+                     and same_factory_text(c.get("body") or "", question_body(d))
+                     and epoch(c.get("createdAt")) is not None), None)
+    return None
+
+
+def direct_reply(body: str) -> bool:
+    """A nonempty answer in the decision thread. Ignore quotes and status."""
+    text = unicodedata.normalize("NFKC", INVISIBLE.sub("", body)).strip()
+    return bool(text and not owner_prefixed(body) and not chat_tier(body)
+                and not re.match(r"(?i)(?:>|factory:|review loop:)", text))
+
+
+def owner_replies(d: dict, asked: float, pr_comments: list, comments: list) -> tuple[list, str | None]:
+    """One read-only filter for discovery and collection on either host."""
+    found = []
+    if not pr_comments and not comments:
+        return [], None
+    question = chat_qhash(chat_question(d))
+    try:
+        me = STORE.viewer_id() if comments else None
+    except StoreError as e:
+        store_fail(e)
+    root = question_root(d, comments, me) if comments else None
+    for linear, rows in ((False, pr_comments), (True, comments)):
+        for c in rows:
+            if linear:
+                if not owner_linear(c, me):
+                    continue
+                source = f"Linear {d['linear']}"
+            elif c.get("authorAssociation") == "OWNER":
+                source = f"GitHub PR #{d['pr']}"
+            else:
+                continue
+            t = epoch(c.get("createdAt"))
+            body = (c.get("body") or "").strip()
+            if t is None or t <= asked:
+                continue
+            parent = c.get("parentId") if linear else None
+            if parent and str(parent).lower().startswith(QUESTION_PREFIX):
+                # Keep the decision below a quoted question. The quote
+                # itself cannot answer the question or trigger a retry.
+                body = "\n".join(line for line in body.splitlines()
+                                 if not line.lstrip().startswith(">")).strip()
+                if (not root or parent != root["id"] or not c.get("id") or c.get("editedAt")
+                        or c["id"] == comment_uuid("handled:" + parent)
+                        or t <= epoch(root["createdAt"])
+                        or not (owner_reply(body) or direct_reply(body))):
+                    continue
+            elif not owner_reply(body):
+                continue
+            trailer = chat_trailer(body)
+            if trailer:
+                if question and trailer["question"] and trailer["question"] != question:
+                    continue
+                source += " (from chat)"
+            entry = {"source": source, "at": c["createdAt"], "t": t, "body": body}
+            if root and parent == root["id"]:
+                entry["reply_id"] = c["id"]
+            found.append(entry)
+    return found, root["id"] if root else None
+
+
+def resolving(d: dict) -> bool:
+    """Only the owner finishes a stopped F resolve, including its label step."""
+    rec = d.get("resolve")
+    return bool(rec and d.get("phase") == "escalated"
+                and rec.get("escalated_at") == d.get("escalated_at"))
+
+
+def answer_repo(d: dict) -> str:
+    name = job_repo(d)
+    return CTX.GH_REPO if name == CTX.REPO_NAME else profile_values(name)["GH_REPO"]
+
+
+def answer_pr(d: dict, fallback: bool, timeout: float = PR_GH_TIMEOUT) -> dict:
+    if not d.get("pr"):
+        return {}
+    res = gh_pr("pr", "view", str(d["pr"]), "--repo", answer_repo(d), "--json",
+                "comments,createdAt" if fallback else "comments", timeout=timeout)
+    if res.returncode != 0:
+        die("gh pr view failed: " + res.stderr.strip()[-200:], 4)
+    try:
+        data = json.loads(res.stdout)
+        if not isinstance(data, dict) or not isinstance(data.get("comments"), list):
+            raise ValueError
+    except (TypeError, ValueError):
+        die("gh pr view did not return a comment list", 4)
+    return data
+
+
+def answer_comments(d: dict) -> list:
+    try:
+        return STORE.comments(d["linear"]) if d.get("linear") else []
+    except StoreError as e:
+        store_fail(e)
+
+
+def reply_due(rec: dict, at: float) -> bool:
+    """An explicit deferral needs a new answer. A missing reply may
+    reappear after a delayed read without the owner repeating it."""
+    if not rec.get("deferred"):
+        return True
+    previous = epoch(rec["at"])
+    return at > previous or (rec["deferred"] == "missing" and at == previous)
+
+
+def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -> bool:
+    """Read-only discovery. Skip GitHub on a Linear match except when a
+    legacy job needs its PR creation time to determine the answer window."""
+    asked = epoch(d.get("escalated_at") or d.get("asked_at"))
+    if edited:
+        asked = max(asked or 0, edited)
+    rec = d["answered"] if current_answer(d) else {}
+    if rec.get("local_chat") and not rec.get("deferred") and epoch(rec["at"]) > edited:
+        return True
+
+    def due(pr_rows, linear_rows):
+        rows, _ = owner_replies(d, asked, pr_rows, linear_rows)
+        return any(reply_due(rec, row["t"]) for row in rows)
+
+    if asked is not None and due([], comments):
+        return True
+    pr = {}
+    if d.get("pr"):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            die("PR reply check timed out; retry next pass", 4)
+        pr = answer_pr(d, asked is None, min(30, left))
+    if asked is None:
+        asked = epoch(pr.get("createdAt") or d.get("created"))
+    else:
+        comments = []  # already checked above
+    return asked is not None and due(pr.get("comments") or [], comments)
+
+
+def cmd_defer_answer(job: str) -> None:
+    """A recorded answer needs another decision or an owner waiver."""
+    d = load(job)
+    if (not waits_on_owner(d) or d.get("home") not in (None, host()) or d.get("hold")
+            or resolving(d) or not current_answer(d)):
+        die("no current local answer to defer", 1)
+    if not d["answered"].get("deferred"):
+        d["answered"]["deferred"] = True
+        save(d)
+    print(json.dumps({"id": job, "deferred": True}))
+
+
+def queue_answer_closure(d: dict, outcome: str) -> bool:
+    """A deferred draft can finish by abandonment or an observed PR close.
+    The committed closure, never the deferred reply, triggers cleanup."""
+    if (not d.get("linear") or d.get("home") not in (None, host()) or d.get("hold")
+            or resolving(d) or not waits_on_owner(d) or not current_answer(d)):
+        return False
+    if outcome in ("abandoned", "rebuild") and d["phase"] != "pr-open" and d["answered"].get("deferred"):
+        return False
+    queue_answer_label(d, outcome)
+    return True
+
+
+ANSWER_OUTCOMES = {
+    "abandoned": "closed this job", "rebuild": "closed this job for a fresh build",
+    "closed": "recorded the PR as closed", "merged": "recorded the PR as merged",
+    "spec": "resumed work on the spec", "build": "resumed the build",
+    "review": "resumed the review", "approve": "sent the job back for approval",
+}
+
+
+def queue_answer_label(d: dict, outcome: str | None = None) -> None:
+    """Only the committed transition can redeem this local cleanup marker.
+    No extra shared save to acknowledge it and no polling every old job."""
+    token = os.urandom(16).hex()
+    d["answer_cleanup"] = {"token": token, "linear": d["linear"]}
+    thread = (d.get("answered") or {}).get("thread")
+    if thread:
+        d["answer_cleanup"].update(thread=thread, outcome=outcome or d["phase"])
+        for field in ("reply_ids", "latest_reply_id", "dialog_id"):
+            if field in d["answered"]:
+                d["answer_cleanup"][field] = d["answered"][field]
+    safe_write(JOBS, f"{d['id']}/.answer-label-{token}", b"")
+
+
+def pending_answer_label(d: dict) -> bool:
+    rec = d.get("answer_cleanup") or {}
+    token = rec.get("token")
+    return bool(token and re.fullmatch(r"[0-9a-f]{32}", token)
+                and d.get("linear") and d["linear"] == rec.get("linear")
+                and d.get("home") in (None, host()) and not d.get("hold")
+                and (JOBS / d["id"] / f".answer-label-{token}").is_file()
+                and d.get("phase") != "escalated" and not waits_on_owner(d))
+
+
+def check_answer_revision(d: dict, *, cleanup: bool = False) -> None:
+    """Recheck the shared job before touching local answers or the issue.
+    A concurrent deferral or reopen need not change the answer bytes."""
+    job = d["id"]
+    current = STORE.get(job)
+    if not current or any(current.get(k) != d.get(k) for k in ("rev", "write_token", "answer_cleanup")):
+        suffix = " --cleanup" if cleanup else ""
+        die(f"job {job} changed, retry only F answers {job}{suffix}", 5)
+
+
+def finish_answer_label(d: dict, *, jobs: list | None = None) -> bool:
+    """Finish a committed transition. A retry of just the confirmation
+    leaves the issue's labels alone, even if someone has re-flagged it."""
+    if not pending_answer_label(d):
+        return False
+    job, linear = d["id"], d["linear"]
+    token = d["answer_cleanup"]["token"]
+    marker = f"{job}/.answer-label-{token}"
+    try:
+        # Another job can need the same label. Its question is independent
+        # of the confirmation for this job. Reuse the reopen inventory.
+        label_pending = not (JOBS / marker).stat().st_size
+        keep = label_pending and any(other["id"] != job and other.get("linear") == linear
+                                    and (other.get("phase") == "escalated" or waits_on_owner(other))
+                                    for other in (STORE.list() if jobs is None else jobs))
+        check_answer_revision(d, cleanup=True)
+        cleanup = d["answer_cleanup"]
+        thread = cleanup.get("thread")
+        removed = False
+        if label_pending:
+            if not keep:
+                removed = STORE.remove_label(linear, ESCALATED_LABEL)
+            if thread:
+                safe_write(JOBS, marker, b"reply", append=True)
+        if thread:
+            body = f"Factory {ANSWER_OUTCOMES[cleanup['outcome']]}."
+            STORE.post_comment(linear, body, comment_uuid("handled:" + thread),
+                               factory=True, parent_id=thread)
+            safe_unlink(JOBS, f"{job}/.question-{thread}")
+    except (StoreError, OSError) as e:
+        die(f"{e}; job {job} already moved to {d['phase']}. Retry only F answers {job} --cleanup", 4)
+    safe_unlink(JOBS, marker)
+    return removed
+
+
+def cmd_answers(job: str, posted: list[str] | None = None,
                 asked_since: str | None = None) -> None:
     """Collect the owner's answers to the job's question, deterministically.
     `posted` (GOO-827, F resolve): `Owner:` comment bodies this process just
     posted to the job's Linear issue, kept when Linear does not list them yet.
-    `keep_label` (F resolve): answers from chat are posted, but
-    factory-escalated stays on; F resolve takes it off after its reopen.
     GitHub: PR comments by the repository OWNER account that start with
-    `Owner:`. Linear: issue comments that start with `Owner:`. Both only
+    `Owner:`. Linear: replies to the current question or old-style
+    `Owner:` comments. Claude Code and Codex: verified dialog answers. All only
     after the question was asked (escalated_at, else asked_at). Writes
     <folder>/answers.md. Exit 0: answers found. 1: none. 4: Linear or GitHub
-    failing. 2: usage, or no question on record. 5: answers.md was written,
-    but a concurrent write kept the `answered` record of a job built on a
-    rule the owner delegated: run it again before any reopen.
+    failing. 2: usage, or no question on record. 5: the question
+    or shared revision changed during collection. Retry before reopening.
     `asked_since` (GOO-855, from `F chat-ready`): only a dialog answer this
     session recorded after that time counts; none is exit 4, not success."""
     sid = session_id() if asked_since is not None else None
     since = epoch(asked_since)
     if asked_since is not None and (not sid or not CHAT_SESSION_ID.fullmatch(sid) or since is None):
         die("answers --asked-since needs the asking Claude session and the timestamp from chat-ready")
-    d = load(job)
+    result = collect_answers(load(job), posted=posted, sid=sid, since=since)
+    print(json.dumps(result))
+    if not result["answers"]:
+        sys.exit(1)
+
+
+def needs_chat_lock(records: dict, asked: float) -> bool:
+    """Only unfinished legacy delivery needs a writable private store.
+    A legacy transcript result falls within CHAT_RECORD_WINDOW of capture.
+    Pending work must reread its sidecar under the exclusive lock."""
+    for ident, rows in records.items():
+        used = None
+        for row in rows:
+            rec = row["rec"]
+            if not rec or dialog_record(rec):
+                continue
+            stamp = rec.get("ts")
+            if not isinstance(stamp, str) or (epoch(stamp) or 0) + CHAT_RECORD_WINDOW <= asked:
+                continue
+            if used is None:
+                try:
+                    used = chat_used(ident)
+                except ChatStoreError:
+                    break  # chat_answers rejects this identifier
+            if used.get(row["key"], {}).get("label") not in ("done", "local"):
+                return True
+    return False
+
+
+def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None = None,
+                    since: float | None = None) -> dict:
+    """One collector for CLI, Claude and Codex. Only the CLI renders answers.
+    The Codex bridge returns a receipt without exposing the body."""
+    job = d["id"]
+    scope = answer_scope(d)
     asked_s = d.get("escalated_at") or d.get("asked_at")
     # Jobs parked before asked_at existed: count from the PR's creation, else
     # the job's. `asked_from` in the output says so.
     fallback = epoch(asked_s) is None
-    found, pr_data = [], {}
-    if d.get("pr"):
-        res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json",
-                    "comments,createdAt" if fallback else "comments")
-        if res.returncode != 0:
-            die("gh pr view failed: " + res.stderr.strip()[-200:], 4)
-        pr_data = json.loads(res.stdout or "{}")
+    pr_data = answer_pr(d, fallback)
     if fallback:
         asked_s = pr_data.get("createdAt") or d.get("created")
     asked = epoch(asked_s)
@@ -1545,11 +2075,11 @@ def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = Fa
         die(f"job {job} has no question on record (no escalated_at, asked_at, PR or "
             "creation time)")
     # Printed in UTC with `Z`, the form GitHub and Linear stamp comments in:
-    # escalated_at is this Mac's local time without an offset.
+    # Old escalated_at values have no UTC offset.
     asked_s = dt.datetime.fromtimestamp(asked, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     extra = {"asked_at": asked_s, **({"asked_from": "fallback"} if fallback else {})}
-    # Owner answers from chat: verified, then posted to Linear once, so the
-    # Linear read below (and every other Mac) finds them as Owner: comments.
+    # Keep attended dialog answers on the home Mac. Only a remote handoff
+    # or an explicit legacy owner: message needs the old Linear transport.
     others: list = []
     if d.get("linear") and (owner_chat_dir() / f"{d['linear']}.jsonl").exists():
         # Fix round 4: a GOO-n that more than one job carries is ambiguous.
@@ -1558,65 +2088,99 @@ def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = Fa
                       if s.get("linear") == d["linear"] and s["id"] != d["id"]]
         except StoreError as e:
             store_fail(e)
-    with chat_lock(d):
-        chat = chat_answers(d, asked, others)
+    # New, scoped dialogs are local only. The saved job receipt and the
+    # writer lock already deduplicate them. Only legacy transport needs
+    # .lock and .used writes in the private store (read-only to Codex).
+    records = chat_rows(d)
+    with chat_lock(d) if needs_chat_lock(records, asked) else contextlib.nullcontext():
+        chat = chat_answers(d, asked, others, records=records)
         if since is not None:
-            chat["accepted"] = [a for a in chat["accepted"]
-                                if a["rec"].get("source") == "ask" and a["rec"].get("session_id") == sid
-                                and a["t"] >= since]
-            if not chat["accepted"] or not d.get("linear"):
+            # Check delivery of this batch independently. Keep answers
+            # already recorded for earlier questions in the same decision.
+            delivered = [a for a in chat["accepted"] if a["rec"].get("source") == "ask"
+                         and a["rec"].get("session_id") == sid and a["t"] >= since]
+            if not delivered or not d.get("linear"):
                 why = chat["rejected"][-1]["why"] if chat["rejected"] else "no matching dialog answer"
                 if not d.get("linear"):
                     why = "the job has no Linear issue"
                 die(f"Owner answer not recorded for {job} in this session ({why}). "
                     f"Retry this command after delivery or use the job's Linear issue.", 4)
-        sent = (chat_post(d, chat, keep_label=keep_label) if chat["accepted"]
-                else {"posted": [], "label_removed": False})
+            chat["accepted"] = [a for a in chat["accepted"]
+                                if a in delivered or dialog_record(a["rec"])
+                                or (a["used"] or {}).get("label") == "local"]
+        dialogs, transport = [], []
+        for a in chat["accepted"]:
+            if a["rec"]["source"] == "codex":
+                dialogs.append(a)
+            elif (a["rec"]["source"] == "ask" and d.get("home") in (None, host())
+                    and (a["used"] or {}).get("label") in (None, "local")):
+                dialogs.append(a)
+            else:
+                transport.append(a)
+        sent = chat_post(d, {**chat, "accepted": transport}) if transport else {"posted": []}
     if chat["accepted"] or chat["rejected"]:
         extra["chat"] = {"new": len(sent["posted"]), "accepted": len(chat["accepted"]),
-                         "rejected": chat["rejected"], "label_removed": sent["label_removed"]}
-    if d.get("pr"):
-        for c in pr_data.get("comments") or []:
-            t = epoch(c.get("createdAt"))
-            # The repo is public: the prefix tells the owner from sessions, the
-            # author tells the owner from everyone else. Both are required.
-            if (c.get("authorAssociation") == "OWNER" and owner_prefixed(c.get("body") or "")
-                    and t is not None and t > asked):
-                found.append({"source": f"GitHub PR #{d['pr']}", "at": c["createdAt"],
-                              "t": t, "body": c["body"].strip()})
-    if d.get("linear"):
-        try:
-            comments = STORE.comments(d["linear"])
-            me = STORE.viewer_id()
-        except StoreError as e:
-            store_fail(e)
-        for c in comments:
-            t = epoch(c.get("createdAt"))
-            # GOO-868: the prefix tells the owner from sessions; the author
-            # (the key's own user, never an integration or bot relaying
-            # someone else's text) tells the owner from everyone else.
-            if (owner_linear(c, me) and owner_prefixed(c.get("body") or "")
-                    and t is not None and t > asked):
-                # Fix round 4 (design review D-e): an answer posted from chat
-                # is chat-tier, named in its source (answers.md headings).
-                tier = " (from chat)" if chat_tier(c["body"]) else ""
-                found.append({"source": f"Linear {d['linear']}{tier}", "at": c["createdAt"],
-                              "t": t, "body": c["body"].strip()})
+                         "rejected": chat["rejected"], "label_removed": False}
+    comments = answer_comments(d)
+    edited = last_thread_edit(d, comments)
+    found, thread = owner_replies(d, asked, pr_data.get("comments") or [], comments)
+    for a in dialogs:
+        at = dt.datetime.fromtimestamp(a["t"], dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        rec = a["rec"]
+        source = "Codex" if rec["source"] == "codex" else "Claude Code"
+        body = chat_text(rec)
+        if dialog_record(rec) and CHAT_MARKER.sub("", rec["question"]).strip() == chat_question(d):
+            # The complete question already appears above the answer.
+            body = rec["answer"].strip()
+            if rec.get("notes"):
+                body += "\n\nNotes: " + rec["notes"].strip()
+        found.append({"source": source + " (from chat)", "t": a["t"], "at": at,
+                      "body": body, "dialog_id": rec["tool_use_id"] if source == "Codex" else None,
+                      "dialog_answer": rec["answer"] if not rec.get("notes") else "",
+                      "sha256": rec["sha256"] if dialog_record(rec) else None,
+                      "binding": rec.get("binding"), "deferred_at": rec.get("deferred_at")})
     for a in sent["posted"]:
         # Linear may not list a comment made a moment ago: keep the one posted.
-        if not any(f["body"] == a["body"].strip() for f in found):
-            found.append({"source": f"Linear {d['linear']} (from chat)", "t": time.time(),
-                          "body": a["body"].strip(),
-                          "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+        if not any(f["body"] == a["body"].strip() or chat_marked(f["body"], chat_marker(a["key"]))
+                   for f in found):
+            # The verified entry predates publication. Using the end of
+            # this read would make the real post look like an older reply.
+            at = dt.datetime.fromtimestamp(a["t"], dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            found.append({"source": f"Linear {d['linear']} (from chat)", "t": a["t"],
+                          "body": a["body"].strip(), "at": at})
     for body in posted or []:
         if d.get("linear") and not any(f["body"] == body.strip() for f in found):
             found.append({"source": f"Linear {d['linear']}", "t": time.time(), "body": body.strip(),
                           "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
     found.sort(key=lambda a: a["t"])
+    if edited and not posted and (not found or found[-1]["t"] <= edited):
+        extra["reply_problem"] = EDIT_NOTICE
+        found = []
+    rec = d.get("answered") or {}
+    if found and not posted and current_answer(d) and found[-1]["t"] < epoch(rec["at"]):
+        # The root itself can be absent on a slow read. Never fall back
+        # to a superseded decision, including a prior local dialog.
+        extra["reply_problem"] = "The latest reply is missing. Factory will check again."
+        found = []
     answers = [{k: a[k] for k in ("source", "at", "body")} for a in found]
+    in_resolve = _OWNER_GRANT.get("job") == job
+    local = d.get("home") in (None, host()) and not d.get("hold") and (in_resolve or not resolving(d))
+    if scope != answer_scope(d):
+        die(f"job {job}'s question changed during collection. Retry F answers {job}.", 5)
     if not answers:
-        print(json.dumps({"answers": [], "file": None, **extra}))
-        sys.exit(1)
+        if not local and waits_on_owner(d):
+            extra["deferred"] = "held, resolving or on another Mac"
+        if local and not in_resolve and missing_question(d, comments):
+            extra["needs_question"] = True
+        if local and waits_on_owner(d) and current_answer(d) and not rec.get("deferred"):
+            rec["deferred"] = "missing"  # retry if the same reply reappears
+            save(d)
+        if not edited and rec.get("deferred") == "missing" and current_answer(d):
+            extra["deferred"] = "waiting for the last recorded reply to reappear"
+        return {"answers": [], "file": None, **extra}
+    if not local or (not in_resolve and current_answer(d) and not reply_due(rec, found[-1]["t"])):
+        why = "held, resolving or on another Mac" if not local else "waiting for a new decision or waiver"
+        return {"answers": answers, "file": None, "deferred": why, **extra}
     dec = JOBS / job / "decision.md"
     text = dec.read_text() if dec.exists() else ""
     asked_text = section(text, "For the human") \
@@ -1631,11 +2195,38 @@ def cmd_answers(job: str, posted: list[str] | None = None, keep_label: bool = Fa
     for a in answers:
         parts += [f"### {a['source']}, {a['at']}", a["body"], ""]
     out = JOBS / job / "answers.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(parts).rstrip() + "\n")
-    record_answered(job, found[-1]["t"], len(answers), file_sha(out),
-                    retry_push=bool(d.get("retry_push")) and plain_push_retry(answers))
-    print(json.dumps({"answers": answers, "file": str(out), **extra}))
+    raw = ("\n".join(parts).rstrip() + "\n").encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    if not thread:
+        # A verified dialog can answer the local question even when the
+        # posted root was edited. Its receipt only routes the acknowledgment.
+        cid = confirmed_question(d)
+        if cid and (dialogs or not any(c.get("id") == cid for c in comments)):
+            thread = cid
+    # The review loop and the foreground dialog can collect concurrently.
+    # Protect both writes, including the idempotent path that skips save().
+    with job_writer_lock(job):
+        try:
+            check_answer_revision(d)
+        except StoreError as e:
+            store_fail(e)
+        if scope != answer_scope(d) or any(a.get("binding") and not dialog_matches(d, a) for a in found):
+            die(f"job {job}'s question changed during collection. Retry F answers {job}.", 5)
+        if file_sha(out) != digest:
+            safe_write(JOBS, f"{job}/answers.md", raw)
+        record_answered(d, found, digest, scope, thread)
+    # A failed save must leave the dialog in chat-pending for the next pass.
+    legacy_dialogs = [a for a in dialogs if not a["used"] and not dialog_record(a["rec"])]
+    if legacy_dialogs and current_answer(d):
+        with chat_lock(d):
+            for a in legacy_dialogs:
+                chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": job,
+                                       "label": "local"})
+    if current_answer(d):
+        extra["status"] = "saved"
+        if d["answered"].get("dialog_id"):
+            extra["dialog_id"] = d["answered"]["dialog_id"]
+    return {"answers": answers, "file": str(out), **extra}
 
 
 def plain_push_retry(answers: list[dict]) -> bool:
@@ -1643,46 +2234,79 @@ def plain_push_retry(answers: list[dict]) -> bool:
     if len(answers) != 1:
         return False
     body = answers[0]["body"].strip()
-    if chat_tier(body):
+    if answers[0].get("source") in ("Claude Code (from chat)", "Codex (from chat)"):
+        # The actual verified selection is available before rendering.
+        # A multiline question or its options cannot add a retry instruction.
+        body = (answers[0].get("dialog_answer") or "").strip()
+    elif chat_tier(body):
         choice, _, context = body.partition("\n\nQuestion: ")
         question, _, trailer = context.partition("\n\n")
         if not question or "\n" in question or not CHAT_TRAILER.fullmatch(trailer):
             return False
         body = choice
-    return bool(re.fullmatch(r"Owner: (?:I'll restore them; )?retry(?: \(Recommended\))?", body, re.I))
+    return bool(re.fullmatch(r"(?:Owner: )?(?:I'll restore them; )?retry(?: \(Recommended\))?", body, re.I))
 
 
-def record_answered(job: str, t: float, count: int, sha: str | None, *, retry_push: bool = False) -> None:
-    """Keep `answered` (helper-kept): the time of the latest owner answer
-    `F answers` found. The rules the owner delegated read it (provisional
-    decisions, dissent at the cap). Written for a parked job only: an active
-    one belongs to the session that leases it."""
-    if READ_ONLY:
+def answer_scope(d: dict) -> dict:
+    """Bind the record to the question that produced it, including a re-ask."""
+    return {"asked": d.get("escalated_at") or d.get("asked_at"), "linear": d.get("linear"),
+            "pr": d.get("pr"), "phase": d.get("phase"), "kind": escalation_kind(d),
+            "round": d.get("round"), "head": d.get("pushed_head"),
+            "question": chat_qhash(chat_question(d))}
+
+
+def current_answer(d: dict) -> bool:
+    rec = d.get("answered") or {}
+    scope = rec.get("scope")
+    return bool(scope and scope == answer_scope(d)
+                and (not rec.get("binding") or rec["binding"] == dialog_binding(d))
+                and (epoch(rec.get("at")) or 0) > (epoch(scope.get("asked")) or 0))
+
+
+def record_answered(d: dict, answers: list[dict], sha: str, scope: dict,
+                    thread: str | None = None) -> None:
+    """Save against the revision we actually read. A stale snapshot must
+    never attach an old answer to a new question, even on a plain job."""
+    if READ_ONLY or d.get("phase") not in PARKED:
         return
-    d: dict = {}
-    try:
-        d = load(job)
-        if d.get("phase") not in PARKED:
-            return
-        at = dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        old = d.get("answered") or {}
-        if (epoch(old.get("at")) or 0) >= epoch(at) and old.get("sha") == sha:
-            return
-        d["answered"] = {"at": at, "count": count, "sha": sha}
-        if d.get("retry_push"):
-            if retry_push:
-                d["retry_push"]["answer_sha"] = sha
-            else:
-                d["retry_push"].pop("answer_sha", None)
-        save(d)
-    except SystemExit:
-        # Linear refused or a concurrent write won. A job built on a rule the
-        # owner delegated needs the record before it is reopened: exit as the
-        # save did (4 or 5: run F answers again). Any other job goes on.
-        if d.get("provisional") or d.get("xmodel_dissent") or d.get("retry_push"):
-            raise
-        print("factory: the answer time was not recorded (no delegated rule needs it)",
-              file=sys.stderr)
+    t = answers[-1]["t"]
+    at = dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    # Match app receipts to accepted comments, never to a label or another
+    # owner's later correction. An equal timestamp gives no unique latest ID.
+    receipt = {}
+    if any(a.get("binding") for a in answers):
+        receipt["binding"] = dialog_binding(d)
+    receipts = [a["sha256"] for a in answers if a.get("sha256")]
+    if receipts:
+        receipt["dialog_receipts"] = receipts
+    deferred_at = dialog_deferred_at(d)
+    if deferred_at:
+        receipt["deferred_at"] = deferred_at
+    if answers[-1].get("dialog_id") and (len(answers) == 1 or answers[-2]["t"] < t):
+        receipt["dialog_id"] = answers[-1]["dialog_id"]
+    ids = list(dict.fromkeys(a["reply_id"] for a in answers if a.get("reply_id")))
+    if ids:
+        receipt["reply_ids"] = ids
+        if answers[-1].get("reply_id") and (len(answers) == 1 or answers[-2]["t"] < t):
+            receipt["latest_reply_id"] = answers[-1]["reply_id"]
+    old = d.get("answered") or {}
+    if (current_answer(d) and not old.get("deferred") and old["at"] == at and old.get("sha") == sha
+            and (not thread or thread == old.get("thread"))
+            and all(old.get(k) == receipt.get(k)
+                    for k in ("reply_ids", "latest_reply_id", "dialog_id", "binding", "dialog_receipts",
+                              "deferred_at"))):
+        return
+    d["answered"] = {"at": at, "count": len(answers), "sha": sha, "scope": scope, **receipt}
+    if thread:
+        d["answered"]["thread"] = thread
+    if any(a["source"] in ("Claude Code (from chat)", "Codex (from chat)") for a in answers):
+        d["answered"]["local_chat"] = True
+    if d.get("retry_push"):
+        if plain_push_retry(answers):
+            d["retry_push"]["answer_sha"] = sha
+        else:
+            d["retry_push"].pop("answer_sha", None)
+    save(d)
 
 
 # Fix round 4 (design review D-e): the fields `answers` reads on an entry

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "factory-owner": {
+      "command": "/usr/bin/python3",
+      "args": ["-ISB", "owner-choice"],
+      "cwd": "./codex",
+      "tool_timeout_sec": 600
+    }
+  }
+}

@@ -2,9 +2,10 @@
 """Hooks for owner answers to factory questions given in chat (GAPS G4;
 the owner chose "chat hook, no tap" on 2026-11-26).
 
-- PreToolUse AskUserQuestion: check the process ancestry before presenting
-  a marked owner question. Redirect nested sessions to an owner-started
-  Claude Code session or to Linear.
+- PreToolUse AskUserQuestion: check the host and current question, then
+  save the tool call and scope before display. A completed, verified
+  transcript result can recover an answer if the post hook never arrives.
+  Redirect nested sessions to an owner-started Claude Code session or Linear.
 - UserPromptSubmit: a prompt whose first line is `owner:` (any case), then a
   job id (2026-11-26-some-slug) or a Linear id (GOO-123), then the answer
   (the rest of that line and every later line) is recorded. Anything else is
@@ -14,7 +15,7 @@ the owner chose "chat hook, no tap" on 2026-11-26).
   (label or labels, as the tool returns them) and any notes from its
   annotations.
 
-One JSON line per answer in ~/.claude/factory/owner-chat/<id>.jsonl (file
+One JSON line per capture in ~/.claude/factory/owner-chat/<id>.jsonl (file
 0600, folder 0700): source (prompt|ask), id, text (or question and answer,
 the question's options with their descriptions and the chosen labels),
 session_id, transcript_path, ts, claude_ancestors (fix round 4: the number
@@ -24,18 +25,18 @@ never makes an owner answer), chain (fix round 4.1: the processes above the
 hook up to the one launchd started; `F answers` rejects a claude
 whose parent is launchd, a host it does not list and an entrypoint that is
 not the host's; fix round 4.2: each process also by the real path of its
-executable and its code signature, since `ps` names are argv[0]), sha256 of
-the exact text (the
-prompt; or the question, a newline and the answer, then a newline and the
-notes when there are notes). `F answers <job>` accepts a record
-only when that session transcript holds the entry the harness wrote, posts
-it once to Linear as an `Owner:` comment and marks it used.
+executable and its code signature, since `ps` names are argv[0]), and a
+checksum. For preflight the checksum covers the job, session, tool call,
+question, options, current scope and previous deferral. The legacy formats
+cover the exact prompt or question, answer and notes. `F answers <job>` accepts a record
+only when that session transcript holds the entry the harness wrote.
+The collector keeps a local dialog answer on the job's home Mac.
 
 SessionStart records that this session loaded the owner-chat hooks for
 `F chat-ready` (GOO-855). The recording hooks print a short
-additionalContext line on success ("owner answer recorded for <id>", then
-the step that posts it: `F chat-pending` lists the waiting jobs,
-`F answers <job>` posts; fix round 2), and one line per answer they could
+additionalContext line on success ("owner answer captured for <id>", then
+the step that collects it: `F chat-pending` lists the waiting jobs,
+`F answers <job>` verifies and records the decision), and one line per answer they could
 not record, with a retry hint. The preflight can deny a dialog before the
 user sees it. All events make no network call, keep answer text out of
 their output and exit 0 even on error (logged by type to
@@ -65,16 +66,17 @@ LOG = FACTORY / "logs" / "owner-chat.log"
 CHAT_ID = r"(?:\d{4}-\d{2}-\d{2}-[a-z0-9](?:[a-z0-9-]{0,100}[a-z0-9])?|goo-\d{1,7})"
 CHAT_PROMPT = re.compile(r"[ \t]*owner[ \t]*:[ \t]*(" + CHAT_ID + r")(?![a-z0-9-])[ \t]*(.*)",
                          re.I)
-CHAT_MARKER = re.compile(r"\[owner-answer[ \t]+(" + CHAT_ID + r")(?:[ \t]+q=([0-9a-f]{12}))?\]",
-                         re.I)
+CHAT_MARKER = re.compile(r"\[owner-answer[ \t]+([A-Za-z0-9][A-Za-z0-9._-]{0,120})"
+                         r"(?:[ \t]+q=([0-9a-f]{12}))?\]", re.I | re.ASCII)
 TEXT_MAX = 64 * 1024  # characters of one answer kept
-HOOK_REV = 1  # matched by CHAT_HOOK_REV in bin/factory
+HOOK_REV = 2  # matched by CHAT_HOOK_REV in bin/factory
 SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
 RETRY = "Retry from a fresh owner session or answer on the job's Linear issue."
-# What posts the record (fix round 2: the hook only records; nothing else
+# What collects the record (fix round 2: the hook only records; nothing else
 # would run `F answers` in a session that did not ask).
-NEXT = ("; post it now: run `~/.claude/factory/bin/factory chat-pending`, then "
-        "`~/.claude/factory/bin/factory answers <job id>` for each job it lists")
+NEXT = ("; collect it now: run `~/.claude/factory/bin/factory chat-pending`, then "
+        "`~/.claude/factory/bin/factory answers <job id>` for each job it lists "
+        "(use --cleanup only for cleanup rows)")
 
 
 PS = "/bin/ps"
@@ -371,20 +373,44 @@ def preflight_owner_question(data: dict) -> None:
         except (OSError, KeyError, ImportError, SyntaxError):
             reason = "The hook could not load the factory host check."
         if reason is None:
-            problems = []
+            problems, receipts = [], []
+            sid, tid, path = (data.get(k) for k in ("session_id", "tool_use_id", "transcript_path"))
             seen = set()
             for i, item in enumerate(questions, 1):
                 text = item.get("question") if isinstance(item, dict) else None
                 if isinstance(text, str) and CHAT_MARKER.search(text):
                     try:
-                        problem = helper["chat_dialog_problem"](text)
+                        rec = {}
+                        problem = helper["chat_dialog_problem"](text, seen, rec)
+                        if not problem:
+                            options = [{"label": o["label"], "description": o.get("description")}
+                                       for o in item.get("options") or []]
+                            # The job defines the choices, even when the
+                            # session appends context to its question.
+                            explicit = rec.pop("listed_options")
+                            if explicit and (item.get("multiSelect") or [o["label"] for o in options] != explicit):
+                                problems.append(f"question {i}: offer exactly the listed choices in order.")
+                                continue
+                            rec.update(source="ask", prepared=True,
+                                       id=CHAT_MARKER.search(text).group(1),
+                                       question=text, options=options, session_id=sid, tool_use_id=tid,
+                                       transcript_path=path, ts=now_iso(), claude_ancestors=count, chain=chain)
+                            rec["sha256"] = helper["chat_sha"](rec)
+                            receipts.append(rec)
                     except (OSError, KeyError, TypeError, ValueError, AttributeError):
                         problem = "Could not check this decision locally."
-                    if text in seen:
-                        problem = "Duplicate decision. Omit this entry."
-                    seen.add(text)
                     if problem:
                         problems.append(f"question {i}: {problem}")
+            if not problems:
+                if (not all(isinstance(x, str) and x for x in (sid, tid, path))
+                        or not SESSION_ID.fullmatch(sid) or Path(path).name != f"{sid}.jsonl"):
+                    problems.append("The host did not identify this dialog. Use Reply in Linear.")
+                else:
+                    try:
+                        for rec in receipts:
+                            append(rec)
+                    except (OSError, ValueError):
+                        problems.append("Unable to save the question receipt. Use Reply in Linear.")
             if problems:
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -404,8 +430,8 @@ def preflight_owner_question(data: dict) -> None:
         "permissionDecision": "deny",
         "permissionDecisionReason": (
             f"{reason} End the owner-question queue in this session. Give the owner the "
-            "Linear issue links. They can add an `Owner:` comment and remove the "
-            "`factory-escalated` label, or start Claude Code directly and run "
+            "Linear issue links. Click Reply under the Factory question and type a decision, "
+            "or start Claude Code directly and run "
             "`/swe-factory answers`."
         ),
     }}))
@@ -438,7 +464,7 @@ def ask_records(data: dict) -> tuple[list[dict], list[str]]:
         if not markers:
             continue
         m = markers[0]
-        ident = chat_id(m.group(1))
+        ident = m.group(1)
         ans = answers.get(qt)
         if len(markers) != 1:
             errors.append(f"owner answer not recorded for {ident}: the question has multiple job markers")
@@ -492,7 +518,7 @@ def append(rec: dict) -> None:
         if rec.get("source") == "ask" and rec.get("tool_use_id"):
             # A delivery from a different host chain is separate evidence.
             # A rejected capture must never suppress a later valid capture.
-            identity = ("session_id", "transcript_path", "tool_use_id", "question", "options",
+            identity = ("prepared", "session_id", "transcript_path", "tool_use_id", "question", "options",
                         "claude_ancestors", "chain")
             with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as old:
                 for line in old:
@@ -538,6 +564,7 @@ def log(msg: str) -> None:
 
 
 def main() -> int:
+    data = None
     try:
         data = json.loads(sys.stdin.read() or "{}")
         if not isinstance(data, dict):
@@ -571,7 +598,7 @@ def main() -> int:
                 continue
             if rec["id"] not in ids:
                 ids.append(rec["id"])
-        lines = [f"owner answer recorded for {', '.join(ids)}{NEXT}"] if ids else []
+        lines = [f"owner answer captured for {', '.join(ids)}{NEXT}"] if ids else []
         if errors:
             lines.extend(errors)
             lines.append(RETRY)
@@ -579,8 +606,17 @@ def main() -> int:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": event,
                 "additionalContext": "\n".join(lines)}}))
-    except Exception as e:  # never block, never print the answer
+    except Exception as e:
         log(f"error: {type(e).__name__}")
+        if isinstance(data, dict) and data.get("tool_name") == "AskUserQuestion":
+            if data.get("hook_event_name") == "PreToolUse":
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "Unable to verify this question. Use Reply in Linear."}}))
+            elif data.get("hook_event_name") == "PostToolUse":
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": "Delivery unconfirmed. Check F answers before asking again."}}))
     return 0
 
 

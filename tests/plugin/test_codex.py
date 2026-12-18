@@ -104,8 +104,12 @@ def test_codex_gh_guard_timeout_matches_claude_code():
 
 @pytest.mark.parametrize("prefix", ["mcp__linear__", "mcp__codex_apps__linear_", "mcp__codex_apps__linear__"])
 def test_native_linear_guard(tmp_path, prefix):
-    for body, denied in (("Factory job started.", False), ("Owner: approve it", True)):
-        result = hook(tmp_path, "PreToolUse", prefix + "save_comment", {"body": body})
+    root = "fac70a11-c393-4a2d-b646-9f600beec4ef"
+    for args, denied in (({"body": "Factory job started."}, False), ({"body": "Owner: approve it"}, True),
+                         ({"body": "retry", "parentId": root}, True),
+                         ({"body": "Edit question", "id": root}, True),
+                         ({"body": "comment", "parentId": "other"}, False)):
+        result = hook(tmp_path, "PreToolUse", prefix + "save_comment", args)
         assert result.returncode == 0
         assert ('"deny"' in result.stdout) == denied
 
@@ -174,3 +178,122 @@ esac
         args = {"repo_full_name": "org/repo", **args}
     result = hook(tmp_path, "PreToolUse", "mcp__codex_apps__github_" + action, args)
     assert result.returncode == (2 if denied else 0), result.stderr
+
+
+def start_owner_bridge(home, forms=True, fixture=True):
+    manifest = json.loads((ROOT / ".codex-plugin/plugin.json").read_text())
+    servers = json.loads((ROOT / manifest["mcpServers"]).read_text())["mcpServers"]
+    assert set(servers) == {"factory-owner"} and not (ROOT / ".mcp.json").exists()
+    server = servers["factory-owner"]
+    assert set(server) == {"command", "args", "cwd", "tool_timeout_sec"}
+    assert server["tool_timeout_sec"] >= 120
+    if fixture:
+        # Only the test home is visible. No installed runtime, network, host
+        # credentials or grant to act on a real job.
+        runtime = home / ".claude/factory/bin/factory"
+        runtime.parent.mkdir(parents=True)
+        runtime.write_text("""
+import sys
+def codex_choice(job, thread, elicit):
+    assert job == "Example.2" and thread == "00000000-0000-4000-8000-000000000001"
+    print("private diagnostic")
+    print("private diagnostic", file=sys.stderr)
+    answer = elicit({"message": "Question for " + job, "requestedSchema": {
+        "type": "object", "properties": {"custom": {"type": "string"}}, "required": ["custom"]}})
+    if answer == {"action": "accept", "content": {"custom": "private decision"}}:
+        return {"job": job, "status": "saved"}
+    return {"job": job, "status": "cancelled"}
+""")
+    proc = subprocess.Popen([server["command"], *server["args"]], cwd=ROOT / server["cwd"],
+                            env={"HOME": str(home), "PATH": os.defpath}, text=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    caps = {"elicitation": {"form": {}}} if forms else {}
+    bridge_send(proc, id=1, method="initialize", params={"capabilities": caps, "protocolVersion": "2025-06-18"})
+    assert bridge_recv(proc)["result"]["capabilities"] == {"tools": {}}
+    bridge_send(proc, method="notifications/initialized")
+    bridge_send(proc, id=2, method="tools/list")
+    tool, = bridge_recv(proc)["result"]["tools"]
+    assert tool["name"] == "ask_owner"
+    schema = tool["inputSchema"]
+    assert set(schema["properties"]) == {"job"} and schema["required"] == ["job"]
+    assert not schema["additionalProperties"]
+    return proc
+
+
+def bridge_send(proc, **params):
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", **params}) + "\n")
+    proc.stdin.flush()
+
+
+def bridge_recv(proc):
+    import select
+    assert select.select([proc.stdout], [], [], 10)[0], "Codex choice request timed out"
+    line = proc.stdout.readline()
+    assert "private" not in line
+    return json.loads(line)
+
+
+def bridge_call(proc, args=None, meta=True, call=3):
+    params = {"name": "ask_owner", "arguments": {"job": "Example.2"} if args is None else args}
+    if meta:
+        params["_meta"] = {"threadId": "00000000-0000-4000-8000-000000000001"}
+    bridge_send(proc, id=call, method="tools/call", params=params)
+
+
+def bridge_status(proc):
+    response = bridge_recv(proc)
+    assert response["id"] == 3
+    return json.loads(response["result"]["content"][0]["text"])["status"]
+
+
+@pytest.mark.parametrize("outcome", ["accept", "decline", "cancel", "interrupted", "error"])
+def test_codex_owner_bridge_only_uses_correlated_response(tmp_path, outcome):
+    with start_owner_bridge(tmp_path) as proc:
+        bridge_call(proc)
+        form = bridge_recv(proc)
+        assert form["method"] == "elicitation/create" and "Example.2" in form["params"]["message"]
+        result = {"action": "accept", "content": {"custom": "private decision"}}
+        bridge_send(proc, id="old", result=result)
+        bridge_send(proc, id=7, method="ping")
+        assert bridge_recv(proc) == {"jsonrpc": "2.0", "id": 7, "result": {}}
+        bridge_call(proc, call=8)
+        assert bridge_recv(proc)["error"]["code"] == -32000
+        if outcome == "interrupted":
+            bridge_send(proc, method="notifications/cancelled", params={"requestId": 3})
+            bridge_send(proc, id=form["id"], result=result)
+        elif outcome == "error":
+            bridge_send(proc, id=form["id"], error={"code": -1, "message": "private decision"})
+        else:
+            bridge_send(proc, id=form["id"], result=dict(result, action=outcome))
+        assert bridge_status(proc) == ("saved" if outcome == "accept" else "cancelled")
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0 and proc.stderr.read() == proc.stdout.read() == ""
+
+
+@pytest.mark.parametrize("args, forms, meta, fixture, expected", [
+    ({"job": "Example.2", "answer": "private decision"}, True, True, True, "rejected"),
+    ({"job": "../Example.2"}, True, True, True, "rejected"),
+    ({"job": "a" * 122}, True, True, True, "rejected"),
+    ({"job": "Example.2\n"}, True, True, True, "rejected"),
+    ({}, True, True, True, "rejected"),
+    (None, False, True, True, "rejected"),
+    (None, True, False, True, "rejected"),
+    (None, True, True, False, "unconfirmed"),
+])
+def test_codex_owner_bridge_no_fallback_to_model_input(tmp_path, args, forms, meta, fixture, expected):
+    with start_owner_bridge(tmp_path, forms, fixture) as proc:
+        bridge_call(proc, args, meta)
+        assert bridge_status(proc) == expected
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0 and proc.stderr.read() == proc.stdout.read() == ""
+
+
+def test_owner_tool_workflow_never_requests_an_answer_as_an_argument():
+    skill = (ROOT / "codex/skills/swe-factory/SKILL.md").read_text()
+    section = skill.split("- `answers [<id>]`", 1)[1].split("\n- ", 1)[0]
+    assert "`ask_owner` with just the exact job ID" in section
+    assert "Never use it from an unattended pass" in section
+    for status in ("saved", "applied", "pending", "superseded", "unconfirmed"):
+        assert f"`{status}`" in section
+    assert "without quoting the owner" in section
+    assert "SENSITIVE" in section and "owner's terminal" in section

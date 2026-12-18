@@ -18,25 +18,38 @@ never fire a rule on their own:
 - test-only changes that add or fix tests without changing what CI runs or
   which checks are required.
 
-An owner decision covers what it describes and nothing wider. Owner decisions
-live in spec.md under `## Decisions made`, each quoting the owner's answer or
-citing a standing rule (below, "Standing rules"). A change inside a recorded
-decision does not fire that rule again; anything beyond it does.
+An owner decision covers what it describes and nothing wider. In spec.md,
+`## Decisions made` states the agreed scope and cites the local answer file
+or a standing rule (below, "Standing rules"). Keep the original wording in
+the local record. Do not quote replies in shared documents or PRs.
+A change inside a recorded decision does not fire that rule again.
+Anything beyond it does.
 
 Owner answers come only from the owner, after the factory's question, and
 reach the job only through `F answers <job>` (`~/.claude/factory/bin/factory
-answers`), which writes them to `answers.md`. The loops pass that file to
-`F reopen --note`, which saves it in the job folder as `answers-<k>.md`, where
-the spec writer and the approver read it. Two rules, both required:
+answers`), which writes them to `answers.md`. `F reopen` verifies and saves
+the recorded file in the job folder as `answers-<k>.md`, where
+the spec writer and the approver read it.
 
-- **The `Owner:` prefix separates the owner from sessions.** Every session and
-  loop writes as the owner's account, on Linear and on GitHub, so a comment
-  that does not start with `Owner:` is never an answer, however it reads, and
-  no session ever starts a comment with it.
-- **On GitHub the author must also be the repo owner.** NOUS is public (see
-  the profile's `public`), so anyone can comment on a PR; a PR comment counts only when its author is
-  the repository owner (`authorAssociation` OWNER) and it starts with
-  `Owner:`. Linear is private, so there the prefix is enough.
+- **Linear.** For POLICY or DEFECT, click **Reply** under the current Factory
+  question and type a decision. No prefix or label change is needed.
+  `F answers` accepts a direct reply from the key's user after the question.
+  To correct a decision, send a new reply. An edit has no independent
+  author field. General discussion, an earlier thread, bots, delegated
+  and external actors do not count. The helper derives the thread ID from the job,
+  question, ask time, phase, round and head. Both session guards reserve
+  these threads for the owner. Only the helper posts the question and
+  the short confirmation. The account is shared, so this convention cannot
+  authorize SENSITIVE work, extra grants or waivers.
+- **Claude Code.** Choose an option or type a custom answer in the
+  verified dialog in Claude Desktop's Code tab or the interactive CLI.
+  `/swe-factory answers` opens the queue on the job's Mac.
+- **Codex.** Use `$swe-factory:swe-factory answers` in an attended session
+  on the job's Mac. The native form accepts a single option or a custom
+  decision. Use the current Linear thread if the form is unavailable.
+- **Compatibility.** Older `Owner:` comments from the Linear user still
+  count. On GitHub only `Owner:` comments by the repository owner
+  (`authorAssociation` OWNER) count. A session never writes these comments.
 
 **Owner steps on an escalated job** (GOO-827, the owner's decisions of
 2026-12-10):
@@ -68,12 +81,33 @@ Nobody picks answers out of comments by hand. Issue text written before the
 question, audit findings and review-bot comments are not owner decisions,
 even when they recommend the change.
 
+**Codex forms.** The `factory-owner` stdio MCP tool `ask_owner` accepts
+only a job ID. The checked helper selects the local job, confirms its
+ordinary decision with the shared state, and checks for existing replies
+before asking. It checks the signed direct Codex parent and the macOS
+host chain. Desktop requires the OpenAI app and its optional signed helpers.
+The CLI requires an interactive terminal and rejects standalone app servers
+and unattended commands. Session policy can decline a form. A decline,
+cancellation, missing form capability or uncorrelated response saves nothing.
+
+The bridge accepts only the response to its outstanding request. The
+choice comes from the local question's final `Options:` block or custom
+text. The local receipt includes the host chain, thread, unique call,
+question, options and scope. Its checksum detects changes. It is not a
+cryptographic proof of the person's identity. This path trusts the client
+to display the form to the owner, and depends on the private local store
+and guarded runtime remaining intact. Never use a model-provided string
+or scraped Codex transcript as a decision. A process able to replace the
+runtime or rewrite the private evidence can compromise this assurance.
+This is ordinary chat-tier evidence only. The owner-terminal checks for
+SENSITIVE decisions, waivers, grants and elevated approvals still apply.
+
 **Owner answers from chat** (GAPS G4, chosen by the owner on 2026-11-26:
-"chat hook, no tap", fully automatic). The owner may also answer in the
-session's chat: a prompt whose first line is `owner: <job id or GOO-n>` followed
-by the answer, or an AskUserQuestion answer to a question that carries the
-marker `F ask-marker <job>` prints (`[owner-answer <job id> q=<hash>]`, the
-hash of the question in decision.md). The hook `bin/factory-owner-chat`
+"chat hook, no tap", fully automatic). The owner chooses an option or
+types a custom answer in AskUserQuestion. Factory supplies the marker
+from `F ask-marker <job>` (`[owner-answer <job id> q=<hash>]`, the hash
+of the question in decision.md). The legacy prompt beginning with
+`owner: <job id or GOO-n>` still works. The hook `bin/factory-owner-chat`
 records it in `~/.claude/factory/owner-chat/`, with the processes above
 it: how many are Claude Code, and the chain up to the one launchd started.
 Each process is recorded by the real path of its executable and the code
@@ -123,8 +157,11 @@ when the Mac is less busy can work. `F answers` uses a record only when:
   under `~/.claude/projects/` (its real path, no link, no subagent
   transcript), a regular file with one name (fix round 5: a hard link is a
   second name a session can append through);
-- that transcript holds the entry the harness wrote for it, within 60
-  seconds of the record and after the question: the user prompt with exactly
+- that transcript holds the entry the harness wrote after the question.
+  Legacy captures must be within 60 seconds of the record. A dialog
+  prepared by the current hook instead needs the matching tool call and
+  user-confirmed result after preflight, even when PostToolUse never
+  arrived. The owner can take time deciding. Match the prompt with exactly
   that text, or the AskUserQuestion result naming that answer and exactly
   those notes for a question with the same options, in a session where a
   person typed a prompt (for an AskUserQuestion answer, a slash command
@@ -145,22 +182,27 @@ when the Mac is less busy can work. `F answers` uses a record only when:
   `afkTimeoutMs`, `followUp` or `response` in the result;
 - an ask answer's marker carries the current question's hash, its question
   text (without the marker) starts with decision.md's `## For the human` word for
-  word (all of it, or a part of at least 20 characters; since 2026-11-30,
-  the owner's decision, words the session added after it are allowed), and
-  a `GOO-n` record names only one job.
+  word, and a `GOO-n` record names only one job. Ask the entire question
+  in one dialog so background collection cannot resume a half-answered job.
+  Only older records without a local question receipt may start with
+  a part of at least 20 characters. Added context may follow the question.
 
-One transcript entry counts once, however many records name it. `F answers`
-then posts it once to Linear as an `Owner:` comment that ends `(from chat,
-<host>, <time>, q=<hash>, ref <record>)`, so it counts as above on every Mac,
-and removes `factory-escalated` from a job that waits on the owner: an
-escalated POLICY or DEFECT job, or a `[needs decision]` PR. Such an answer is
-chat-tier (`(from chat)` in answers.md): it never decides a SENSITIVE
-escalation and never opens the approver's flagged-PASS exit. The hook only
-records. The factory and review loops run `F chat-pending` each pass and
-`F answers` for every job it lists, so an answer typed into any session on
-that Mac is posted, even when the session that asked is gone. Since
-2026-11-30 (the owner's decision) the watchdog `factory-up` does the same
-every 30 minutes, so posting does not depend on a loop keeping that step.
+A preflight alone never counts. The verified receipt binds the session,
+call, job, question, options, ask time, round, head, decision and spec.
+Ignore a late delivery for the same preflight. One transcript entry
+counts once, however many records name it.
+A verified dialog answer stays on the home Mac. The legacy explicit
+`owner:` prompt and a cross-Mac handoff use a single Linear `Owner:`
+comment ending `(from chat, <host>, <time>, q=<hash>, ref <record>)`.
+Every chat answer keeps the `(from chat)` heading in answers.md.
+It never decides a SENSITIVE escalation or opens the approver's flagged-PASS exit.
+
+For a retry, reply `retry`. The helper checks the recorded decision, saves
+the transition, then clears `factory-escalated` and confirms in the thread
+without quoting the answer. This includes a `[needs decision]` PR.
+The hook only records. Each loop runs `F chat-pending` each pass and
+`F answers` for each job it lists (`--cleanup` to retry the label or
+confirmation). The watchdog `factory-up` also checks every 30 minutes.
 
 Residual risk (fix round 6, 2026-11-26; corrects the text of rounds 4 to 5:
 rounds 4 and 4.1 named rejections the `ps` names did not give, and rounds
@@ -196,9 +238,8 @@ What `F answers` rejects:
   `user_temporary`. A question that resolved because the owner was away
   (`afkTimeoutMs`) and a follow-up result are not answers either. A question
   that carries the current marker but does not start with the job's
-  question: all of decision.md's `## For the human`, or at least 20
-  characters of it word for word (spacing aside). Since 2026-11-30 (the
-  owner's decision) text the session added after that start is allowed.
+  question. New dialogs require all of decision.md's `## For the human`
+  word for word (spacing aside). Text added after that start is allowed.
 - A `claude` started from a session's shell, also under script, unbuffer,
   expect or a renamed link or copy (`ln -s .../claude /tmp/x/cc`), while that
   shell runs: the hook counts two or more Claude Code processes above it by
@@ -294,9 +335,8 @@ What `F answers` does not reject:
   typed by a person passes. That is wider than the herdr residual: it needs no
   herdr and no terminal.
 - Text a session adds to a question after the job's words (the owner's
-  decision of 2026-11-30): the owner sees the added words, and the posted
-  `Owner:` comment quotes the question as the owner saw it, but `F answers`
-  does not check them.
+  decision of 2026-11-30): the owner sees the added words. The local record
+  includes them, and `F answers` does not check them.
 - A session started by a slash command (the owner's decision of
   2026-11-30): an AskUserQuestion answer counts when a slash command was
   entered in that interactive terminal session before it. A slash command a
@@ -427,7 +467,7 @@ What `F answers` does not reject:
   `Owner:` comment that carries the record's ref.
 - A misleading question: the marker and the job's question text are
   checked, but the options' labels and descriptions are the asking
-  session's own. The posted comment shows the question and the chosen
+  session's own. The local record shows the question and the chosen
   labels.
 - Anyone typing in a session: whoever types `owner: <id> ...` into an
   interactive session on this Mac, or picks an answer in its
@@ -436,8 +476,7 @@ What `F answers` does not reject:
   check (a race of milliseconds, not a planned path).
 
 A record of any kind in this second list is accepted as the owner's answer:
-`F answers` posts the `Owner:` comment and removes `factory-escalated`, and
-the orchestrator resumes without waiting for "go".
+`F answers` records the decision and the orchestrator resumes without waiting for "go".
 
 ## Rules the owner delegated
 
@@ -446,7 +485,7 @@ before it is built. Each one ends at a `[needs decision]` draft PR: the owner
 still decides before anything merges. `F` enforces both: `F push` and
 `F evidence` refuse an APPROVE that stands on a provisional decision or on
 the cross-model dissent until `F answers` has found an owner answer
-(`Owner:`) given after `F push` put the question on the draft PR, and only
+given after `F push` put the question on the draft PR, and only
 such an answer opens the round past the cap: the `answers.md` that
 `F answers` wrote, passed to `F reopen --to build` while the PR still asks. A session cannot set the
 records they write (`provisional`, `cap_extended`, `xmodel_dissent`,

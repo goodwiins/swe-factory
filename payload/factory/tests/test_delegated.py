@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from test_factory import (F, LINEAR_ME, as_owner, call, git_repo, jobs, make_job, answers_job,  # noqa: F401
+from test_factory import (F, recorded_note, LINEAR_ME, as_owner, call, git_repo, jobs, make_job, answers_job,  # noqa: F401
                           gh_comment, gui_terminal, sh)
 
 H = "c" * 40
@@ -622,12 +622,14 @@ def test_parked_defect_can_receive_a_grant_and_reopen_through_the_usual_path(rep
     state = F.load("j")
     assert state["phase"] == "escalated" and "answered" not in state
     note = repair_job / "answers.md"
-    note.write_text("The owner removed the label without a reply. Try again.\n")
+    note.write_text("Owner: retry.\n")
+    assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 1  # the grant alone is insufficient
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--note", str(note)]) == 0
     confirmed_review(repair_job, monkeypatch, capsys, 5, "d" * 40, "skills/factory.md:20 [P1] Fix sync")
     assert cap_repair(5, capsys)["remaining"] == 1
     state = F.load("j")
-    assert len(state["reopens"]) == 1 and "answered" not in state
+    assert len(state["reopens"]) == 1 and state["reopens"][0]["answered"]
 
 
 def test_recorded_defect_head_stays_blocked_after_the_repair_round_advances(repair_job, monkeypatch, capsys):
@@ -817,16 +819,14 @@ def test_answers_records_the_latest_owner_answer_for_a_parked_job(jobs, monkeypa
     assert F.load("j")["rev"] == rev
 
 
-@pytest.mark.parametrize("delegated,code", [({}, 0),
-                                             ({"provisional": {"rules": ["P1"]}}, 5)])
-def test_answers_fails_loudly_when_a_gate_needs_the_record(jobs, monkeypatch, capsys,
-                                                           delegated, code):
+@pytest.mark.parametrize("delegated", [{}, {"provisional": {"rules": ["P1"]}}])
+def test_answers_fails_loudly_on_every_lost_save(jobs, monkeypatch, capsys, delegated):
     # Fable re-review: a swallowed failure was followed by reopen, after which
     # the record could never be written.
     answers_job(jobs, monkeypatch, [gh_comment("Owner: (a).", "2026-11-24T12:00:00Z")], [],
                 **delegated)
     monkeypatch.setattr(F, "save", lambda d: F.die("a concurrent write won", 5))
-    assert call(F.cmd_answers, "j") == code
+    assert call(F.cmd_answers, "j") == 5
     assert (jobs / "j" / "answers.md").exists()
 
 
@@ -859,7 +859,7 @@ def test_reopen_gives_one_owner_answer_round_past_the_cap(jobs, monkeypatch, tmp
     assert reopen("k") == 1  # B5: a rework note alone is no owner answer
     F.STORE.docs["k"]["answered"] = {"at": BEFORE, "sha": sha}
     assert reopen("k") == 1  # an answer to an earlier question
-    F.STORE.docs["k"]["answered"] = {"at": AFTER, "sha": sha}
+    F.STORE.docs["k"]["answered"] = {"at": AFTER, "sha": sha, "scope": F.answer_scope(F.load("k"))}
     assert reopen("k", ci) == 1  # re-review: a CI note does not spend the owner's round
     (jobs / "k" / "decision.md").write_text(f"APPROVE\nHEAD: {H}\n")
     assert reopen("k") == 1  # the PR no longer asks
@@ -874,6 +874,7 @@ def test_reopen_gives_one_owner_answer_round_past_the_cap(jobs, monkeypatch, tmp
     # The dissent at the cap: only for the head the draft PR asked about.
     needs_decision("m", pr=9, xmodel_dissent={"3": {"head": "e" * 40, "asked": ASKED}},
                    answered={"at": AFTER, "sha": sha})
+    F.STORE.docs["m"]["answered"]["scope"] = F.answer_scope(F.load("m"))
     assert reopen("m") == 1
     F.STORE.docs["m"]["xmodel_dissent"]["3"]["head"] = H
     assert reopen("m") == 0
@@ -888,6 +889,7 @@ def test_a_respec_archives_the_dissent_and_keeps_the_once_per_job_records(jobs, 
              max_rounds=4, lenses_round={"4": ["code", "xmodel"]}, answer_round=3,
              cap_extended={"round": 3, "from": 3, "findings": [5, 1]},
              xmodel_dissent={"4": {"head": H, "asked": ASKED}})
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(note)]) == 0
     d = F.load("j")
     # Once per job, as policy.md says: the new spec gets no second extension
@@ -989,7 +991,8 @@ def test_defect_pause_preserves_unused_grant_for_same_spec(repair_job, monkeypat
     assert parked["phase"] == "escalated"
     assert F.active_repair_grant(parked) == d["review_rework"]
     note = repair_job / "answers.md"
-    note.write_text("The owner removed the label without a reply: try again.\n")
+    note.write_text("Owner: retry\n")
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 0
     rnd = F.load("j")["round"]
     confirmed_review(repair_job, monkeypatch, capsys, rnd, "d" * 40,
@@ -1424,6 +1427,7 @@ def test_a_reopen_ends_the_repair_rounds_commit_check_and_keeps_the_record(
     assert F.auto_repair_scope_problem(F.load("j"), ["README"])  # on until the reopen
     note = tmp_path / "answers.md"
     note.write_text("## The factory asked\nx\n\n## The owner answered\nGo on.\n")
+    recorded_note("j", note)
     assert call(F.cmd_reopen, "j", ["--to", to, "--note", str(note)]) == 0
     capsys.readouterr()
     d = F.load("j")

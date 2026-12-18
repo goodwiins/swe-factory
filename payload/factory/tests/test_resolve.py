@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import (F, LINEAR_ME, FakeLinear, as_owner, call, evidence_job,  # noqa: F401
+from test_factory import (F, recorded_note, LINEAR_ME, FakeLinear, as_owner, call, evidence_job,  # noqa: F401
                           jobs, make_job)
 
 H = "c" * 40          # the job's head, on the PR too
@@ -206,7 +206,7 @@ def chat_record(monkeypatch) -> None:
     rec = {"used": None, "file": "f", "line": 1, "t": F.time.time(), "key": "a" * 64,
            "ident": "id1", "entry": "e1", "rec": {"source": "prompt", "text": "ship it"}}
     monkeypatch.setattr(F, "chat_answers",
-                        lambda d, asked, others=None: {"accepted": [dict(rec)], "rejected": []})
+                        lambda d, asked, others=None, *, records=None: {"accepted": [dict(rec)], "rejected": []})
     monkeypatch.setattr(F, "chat_mark", lambda ident, entry: None)
 
 
@@ -312,7 +312,7 @@ def test_another_note_after_a_stopped_resolve_is_posted(esc, jobs, monkeypatch, 
     prompts(monkeypatch)
     real_answers = F.cmd_answers
 
-    def down(job, posted=None, keep_label=False):
+    def down(job, posted=None):
         monkeypatch.setattr(F, "cmd_answers", real_answers)
         F.die("Linear unreachable: test offline", 4)
 
@@ -412,6 +412,7 @@ def test_a_rework_answer_still_drops_a_waiver_that_answers_no_changes(esc, jobs,
     reopens the job to build as before, and the waiver lapses with the head."""
     F.STORE.docs["j"].update(screenshots=f"waived:{H}", pr_review_changes=None)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop-session")
+    recorded_note("j", answers_note(jobs))
     assert call(F.dispatch, ["reopen", "j", "--note", str(answers_note(jobs))]) == 0
     d = F.STORE.docs["j"]
     assert d["phase"] == "build" and d["round"] == 4 and not d.get("screenshots")

@@ -34,7 +34,7 @@ import pytest
 import par_driver
 import sandbox_guard
 from test_factory import (BIN, F, FakeLinear, as_owner, call, doc_path, git_repo, jobs, load_module,  # noqa: F401
-                          helper_text, make_job, sh)
+                          helper_text, make_job, recorded_note, sh)
 
 if not hasattr(F, "PAR_VERSION"):
     pytest.skip("the helper under test has no parallel layer (FACTORY_BIN names an older one)",
@@ -8115,6 +8115,7 @@ def test_kx16_an_old_escalation_without_a_stage_gets_the_date_pass(jobs, monkeyp
     field) of a job created before the mode-on date reads as parked, not
     as a move out of spec: its reopen into the build passes the gate."""
     _kx_spec_job(jobs, monkeypatch, tmp_path, phase="escalated", kind="DEFECT", round=1, created=KX_OLD)
+    recorded_note("w", tmp_path / "n.md")
     _kx_past_the_gate(monkeypatch)
     assert call(F.cmd_reopen, "w", ["--to", "build", "--note", str(tmp_path / "n.md")]) == 9
     capsys.readouterr()
@@ -8124,8 +8125,9 @@ def test_kx25_reopen_to_spec_needs_no_claim_in_mode_on(jobs, monkeypatch, tmp_pa
     """X25: spec is where F files claims, so F reopen --to spec (and F set
     back to spec) is never refused for a missing claim."""
     _kx_spec_job(jobs, monkeypatch, tmp_path, phase="escalated", kind="DEFECT", escalated_stage="build", round=1)
+    recorded_note("w", tmp_path / "n.md")
     _kx_past_the_gate(monkeypatch)
-    assert call(F.cmd_reopen, "w", ["--to", "spec"]) == 9
+    assert call(F.cmd_reopen, "w", ["--to", "spec", "--note", str(tmp_path / "n.md")]) == 9
     capsys.readouterr()
     F.STORE.docs["w"].update(phase="review", round=1, lease=live(SID))
     assert call(F.cmd_set, "w", ["phase=spec"]) == 0

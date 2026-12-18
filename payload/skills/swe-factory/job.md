@@ -128,24 +128,15 @@ The spec needs owner decisions before anything is built (rules <rules>).
 ```
 
 Then `F escalate <id> <kind>`; it refuses POLICY when the spec cites an S
-rule. It puts the label `factory-escalated` on the Linear issue and sets the
-state to **Todo** itself, before it parks the job; never write that label or
-state yourself. Its exit 4 means Linear did not confirm them and the job is
-unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <kind>`), which also carries the `## For the human` section. The one
-exception is a `[needs decision]` PR (`pr-open`) that still waits on the
-owner after a chat answer: `F escalate` would park it, so the label goes
-back by hand (step 3 of "Owner answers from chat"). With a
-Linear issue and kind POLICY: comment `Factory question (job
-<id>): <the For the human section>` and end it with `Answer in a comment that
-starts with "Owner:", then remove the factory-escalated label; the factory
-resumes this job with your answer.` With kind SENSITIVE: step 7's comment (reference.md)
-instead; the human does that work and the loop never resumes it. The comment
-is a required Linear write (Ground rules): if it is unconfirmed, stop the
-pass with the stopped-pass report, which also carries the `## For the human`
-section. Once it is confirmed, for POLICY in an attended
-session the owner started directly, ask the owner here, as "Owner answers from chat"
-(below) says, and on new accepted answers resume the job at once.
+rule. With a Linear issue it sets `factory-escalated` and **Todo** before
+parking. Never write the label or state yourself. For POLICY it then posts the question and returns `thread`.
+Never post a second question. For SENSITIVE use step 7's comment
+(`reference.md`). On exit 4 stop the pass with the stopped-pass report
+including `## For the human`. Unconfirmed flags leave the job unchanged.
+If the job is already parked, retry only `F answers <id> --ask` for the
+unconfirmed POLICY question. In an attended session the owner started
+directly, ask the owner here as "Owner answers from chat" says. On a
+new accepted answer resume the job at once.
 Without a Linear issue, give the owner the job ID and the channel for its kind. Asking costs one spec; building
 first and asking afterwards costs a whole build and review.
 
@@ -637,7 +628,7 @@ or head, or a finding count greater than at the first authorized repair.
    <build.md's "## PR body evidence" body, verbatim>   ← only when build.md has that section
 
    ## Owner decisions             ← only when spec.md has "Decisions made"
-   <each decision, quoted>
+   <the agreed scope and applicable rule, without quoting the reply>
 
    ## Acceptance criteria
    <the spec's criteria with met/NOT RUN status from build.md>
@@ -775,13 +766,12 @@ or head, or a finding count greater than at the first authorized repair.
    nothing on stdout: there are no verifier screenshots; post nothing and
    leave `verify_shots` unset.
 
-5. Linear: set the issue to **In Review** and comment `Factory: draft PR
-   #<n> <url>`. For a POLICY escalation, also add the label
-   `factory-escalated` and put the "For the human" section in the comment,
-   ending with `Answer in a comment that starts with "Owner:", then remove the
-   factory-escalated label. To answer in chat, start Claude Code directly
-   and run /swe-factory answers.` Leave Done to the review loop (/swe-review section 2). Every
-   Linear comment the factory writes starts with `Factory`.
+5. Linear: set the issue to **In Review**. For a POLICY escalation,
+   add `factory-escalated` and run `F answers <id> --ask`. It posts the
+   PR question and returns its `thread` ID. Repeat only this command if the
+   question is unconfirmed. Otherwise, for an approved PR comment
+   `Factory: draft PR #<n> <url>`. Leave Done to the review loop
+   (/swe-review section 2).
    The state, the label and the comment are required Linear writes (Ground
    rules): go on to step 6 only once the state, the label and the comment ID
    are confirmed. If any is unconfirmed, stop the pass and give the
@@ -814,63 +804,75 @@ Ask chat questions for POLICY and DEFECT only in an attended Claude Code
 session the owner started directly. The plugin checks process ancestry
 before showing a marked AskUserQuestion dialog.
 
+In Claude Desktop's **Code** tab or the interactive Claude Code CLI,
+the owner can choose an option or type a custom answer in the dialog.
+Never ask for a prefix, an issue key or a label change. In a session that
+already has the owner present, show the dialog without asking them to
+start a command. `/swe-factory answers` opens the waiting queue on demand.
+
+In Codex, use the attended `ask_owner` form in the Codex skill instead of
+the Claude hook steps. The helper supplies the complete question. Neither
+an unattended loop nor a subagent asks the owner a question.
+
+In Claude, first run `F answers <job id>`. On exit 0 with a file go straight to
+step 3. On `deferred`, wait. For an explicit request to change that decision
+on a named job, use a fresh dialog after the deferral. Never re-prompt on
+a missing reply. Otherwise only exit 1 needs a new question.
+If it includes `needs_question`, run `F answers <job id> --ask` once to
+restore the Linear thread before the dialog. If it includes `reply_problem`,
+show the reason. Skip holds, interrupted owner resolutions and jobs on
+another Mac. Never repeat an answered question.
+
 1. Run `F chat-ready` immediately before each batch. Save its `asked_since`
-   value. On failure, tell the owner why and use an `Owner:` comment on the
-   job's Linear issue. Ask with AskUserQuestion only after readiness succeeds.
+   value. On failure, tell the owner why and link the question on Linear.
+   The owner can use **Reply** there. Ask with AskUserQuestion only after
+   readiness succeeds.
    Use the issue key (such as `GOO-537`) as the dialog header. Put context
    and the reason for a recommendation in the option descriptions. Never
    prefix the question with an issue key, PR number, summary or advice.
-   For a single decision copy the output of `F ask-marker <job id> --question`
-   directly into the question field. It includes the current marker on its
-   own line, using the issue key when unambiguous.
-   For several decisions ask one question per decision from "For the human",
-   each question's text that decision's words copied exactly from "For the
-   human" (`F answers` rejects other wording: the whole section, or a part
-   of at least 20 characters), ending with the marker `F ask-marker <job id>` prints,
-   `[owner-answer <job id> q=<hash>]` (the marker is what the hook records;
-   without it the answer is not recorded, and `F answers` rejects a marker
-   without the current question's hash), the
-   recommended option first, labelled `(Recommended)`. If preflight says
-   “No dialog shown”, repair only the indicated entries before showing
-   that batch. Never ask again for a decision already recorded. More than four
-   decisions: ask the first four, then the rest. Or tell the owner they may
-   type `owner: <job id> <answers>` as a message of its own (the first line
-   starts with `owner:` and the job id; the answer may run over several
-   lines).
+   Use one complete question per job. Copy the output of
+   `F ask-marker <job id> --question` into the question field. It includes
+   the current marker on its own line, using the issue key when unambiguous.
+   `F ask-marker <job id>` prints just the full job marker
+   `[owner-answer <job id> q=<hash>]`. The hook needs that marker.
+   If the question ends with `Options:`, use the given options in order,
+   one complete line per label without the bullet. Use single selection.
+   Offer the recommended option first, labelled `(Recommended)` when present.
+   Never infer options from findings. Keep custom text available.
+   For several related decisions, offer complete choices or let the owner
+   type a custom answer covering all of them. Never split one job across
+   dialogs. A background loop can collect the first answer immediately.
+   Batch up to four different jobs. If preflight says “No dialog shown”,
+   repair only the indicated entries. Never ask again for a recorded decision.
 2. After the dialog, run `F answers <job id> --asked-since <value>` with the
    timestamp from step 1. It requires a verified dialog answer for this job
-   from this session after preflight. If the hook reports a recording failure
-   or this command exits 4, stop the pass with that reason. Retry collection
-   with the same timestamp if the record is delayed, or direct the owner to
-   the job's Linear issue. For an answer the owner typed as a message, use
-   `F answers <job id>`. Its output carries `chat`: `new` (posted to
-   Linear this run), `accepted`, `rejected` (each with its reason) and
-   `label_removed`. It posts each accepted answer once to Linear as an
-   `Owner:` comment and removes `factory-escalated`; a rerun posts nothing
-   twice.
-3. Exit 0 with `chat.new` or `chat.accepted` at least 1: the owner answered.
-   Continue with today's next step without waiting for "go": read
+   from this session after preflight. Even without an `owner answer captured for <id>` line,
+   run this check. The preflight receipt and the completed user-confirmed
+   transcript can recover a missing delivery. Only `status: saved` confirms
+   a saved decision. If collection fails, retry with the same timestamp
+   before reporting the reason. Never ask for re-entry while delivery is
+   uncertain. A cancelled dialog leaves the job waiting. Verified dialog
+   answers stay on the job's home Mac. Collection leaves the label in place.
+3. On exit 0 with a file, read
    `answers.md` as "The owner's answer" in reference.md says (a declining answer closes the job;
    an answer that picks Rebuild narrow abandons it with `F set <job>
    phase=abandoned rebuild=yes` and without `factory-skip`, so the next pass
    starts a fresh job from base), then **Reopen**
-   (`F reopen <job> --note <folder>/answers.md`), set the issue In Progress
-   and comment `Factory job <id> resumed with your answer.`
+   (`F reopen <job>`) and set the issue In Progress. The helper
+   replies in the thread. Do not add another confirmation.
    A `[needs decision]` PR (phase `pr-open`, decision `ESCALATE`) goes back
-   to the approver instead: `F reopen <job> --to approve --note
-   <folder>/answers.md` (a pr-open job refuses a reopen without `--to`), then
+   to the approver instead: `F reopen <job> --to approve` (a pr-open job refuses a reopen without `--to`), then
    "After an approve that follows the owner's answer" under Resuming a job.
    One exception, for a PR from "Rules the owner delegated" (`F show` has
    `provisional`, or `xmodel_dissent` for the job's round): when the answer
    picks an option other than the one built, or asks to rework the
    cross-model findings, or you cannot tell, send it to build instead:
-   `F reopen <job> --to build --note <folder>/answers.md`, then continue at
+   `F reopen <job> --to build`, then continue at
    step 3 (step 6.3 updates the PR, and drops `[needs decision]` from its
-   title on APPROVE). Pass `answers.md` itself: past the cap, only that file
-   (the one `F answers` recorded) opens the extra round. At the cap this gets one more round,
+   title on APPROVE). The helper checks the recorded answer. At the cap this gets one more round,
    once per job; a second such refusal is reported to the owner.
    A job homed on the other Mac (`"here": false`): stop after `F answers`;
-   its home Mac's loops resume it, since the label is gone.
+   its home Mac collects the reply from Linear. Stop on `deferred` too.
    Two answers are not reworks (GOO-827); follow "The owner's answer" in
    reference.md for both, and do not reopen. An answer that changes the
    spec (a requirement or criterion added, dropped or changed) of a job
@@ -879,33 +881,24 @@ before showing a marked AskUserQuestion dialog.
    (Rebuild narrow, or a new issue); never reopen it `--to spec`, and
    never send it `--to build` to build the new spec. An answer that ships
    the head as it is over a CHANGES (waive the review or a lens): a
-   session never waives. Step 2 took `factory-escalated` off, so put it
-   back: an escalated job with `F escalate <job> <KIND>`, then tell the
-   owner to run `F resolve <job> --waive <what> --to approve` from their
-   own terminal; a `[needs decision]` PR (`pr-open`, which `F resolve`
-   refuses) by adding the label again, then tell the owner to run `F set
-   <job> pr_review=waived` or `F set <job> waive:<lens>=<head>` there and
-   take the label off; the next pass reopens it `--to approve`. When `F
-   reopen` refuses with a message that names `F resolve`, put the label
-   back the same way and show the owner that message.
+   session never waives. Run `F answers <job> --defer` and give the
+   owner the command from reference.md. Only the owner runs
+   `F resolve <job> --waive <what> --to approve` on an escalated job.
+   For a successful transition with failed label cleanup, retry only
+   `F answers <job> --cleanup`.
 4. Only rejected records, or exit 1: tell the owner, with the reasons in
    `chat.rejected`, and leave the job escalated. Never answer a question
    yourself, never retry by writing a record, and never quote the owner with
    a leading `Owner:`. Never write `answers.md` from a chat answer yourself:
-   only `F answers` writes it (the one hand-written `answers.md`, autonomous
-   A7's no-reply note, holds no owner answer).
+   only `F answers` writes it.
 
 If the hook denies the dialog or `F answers` rejects the session's ancestry,
 stop the chat answer queue for this session. Share the affected Linear issue
-links. The owner can post a comment beginning with `Owner:` on each issue,
-then remove `factory-escalated`. They can also start Claude Code directly and
+links. The owner can click **Reply** under each Factory question and
+type their decision. Factory clears `factory-escalated` after the job moves.
+They can also start Claude Code directly and
 run `/swe-factory answers`. Continue normal loop passes to pick up answers
 from those channels.
-
-No `owner answer recorded for <id>` line after the owner's answer means
-nothing was recorded (no marker, a malformed prompt, or the hook is not
-installed). Use the Linear path if the session cannot record answers. Never
-assume an answer was recorded.
 
 Unattended loops (`/loop /swe-factory next`, `/loop /swe-review`) never call
 AskUserQuestion: nobody is there to answer. The owner answers in chat only
@@ -913,32 +906,22 @@ in an attended session they started directly; `/swe-factory answers` walks the q
 `F --read-only waiting` (one line per job with its kind and where it waits),
 then for each POLICY or DEFECT job waiting on the owner (escalated, or a
 `[needs decision]` PR; `F show <id>` must have `"here": true`), oldest first,
-ask its questions as in 1 above, then 2 to 4. A SENSITIVE job is never asked
+collect replies first. Only ask unanswered questions as in steps 1 to 4. A SENSITIVE job is never asked
 in chat: it needs the owner's own `F reopen` from their terminal.
 
-A chat answer is chat-tier: `F answers` posts it with the last line
-`(from chat, ...)` and its answers.md heading says `(from chat)`. It never
-decides a SENSITIVE escalation (`F reopen` refuses a note that holds only
-chat answers) and never opens the approver's flagged-PASS exit.
+A verified chat answer keeps its `(from chat)` heading. It never decides
+a SENSITIVE escalation and never opens the approver's flagged-PASS exit.
+Never copy a dialog answer into Linear. An older explicit `owner:`
+message or a cross-Mac handoff uses the existing one-time Linear transport.
 
-The Linear `Owner:` comment path stays valid; the owner may use either.
-
-**A recorded answer is always posted.** The hook only records; it adds the
-line `owner answer recorded for <id>; post it now: ...` to the session that
-received the answer. The owner may type `owner: <id> ...` into a Claude Code
-session they started directly, including a different session from the one
-that asked. The owner types the answer after the session opens. In every
-mode, autonomous too, when that line appears: run `F chat-pending`,
-then `F answers <job id>` for each job it lists (its `id`; a record filed
-under a `GOO-n` id is listed under its job), then go on as in step 3 or 4
-above for a job homed here that this session drives, else go back to what
-you were doing. The loops also run `F chat-pending` every pass (autonomous
-A3, swe-review section 6), so an answer whose session moved on is
-posted on the next pass, and the watchdog `factory-up` runs both every 30
-minutes too (its log names what it posted and why a record was rejected).
-Keep the step even when an earlier pass's answers were rejected: a later
-answer may pass. `F chat-pending` exit 1: nothing waits. Exit 4:
-Linear is failing; the next pass retries.
+**Handle a recorded answer immediately.** The hook only records. When
+`owner answer captured for <id>` appears, run `F chat-pending`, then
+`F answers <job id> --cleanup` for cleanup rows and `F answers <job id>`
+for the other jobs. Follow step 3 or 4 for a local job you drive.
+The loops also run `F chat-pending` every pass (autonomous
+A3, swe-review section 6), so an answer survives a closed session.
+The watchdog `factory-up` checks every 30 minutes.
+Exit 1 means nothing waits. On exit 4 the next pass retries.
 
 Only the owner reopens a SENSITIVE escalation, from their own terminal, with
 their decision in a file: `F reopen <id> --to approve --note <file>` after

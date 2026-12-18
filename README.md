@@ -55,8 +55,17 @@ The skills (`swe-factory`, `swe-review`) own the flow and call the helper.
   when they are free.
 - **One session per job.** The autonomous loop (`/swe-factory next`) finds and
   prepares jobs, and each job runs in its own Claude Code session.
-- **Owner answers from chat or Linear.** An `Owner:` comment, or an answer in
-  an attended chat, resumes an escalated job.
+- **Answer an escalation once.** For POLICY or DEFECT, click **Reply**
+  under the Factory question in Linear and type your decision, such as
+  `retry`. In Claude Desktop's **Code** tab or the interactive Claude Code
+  CLI, choose an option or type a custom answer in the question dialog.
+  Run `/swe-factory answers` to open pending questions on the job's Mac.
+  In an attended Codex session use `$swe-factory:swe-factory answers`.
+  Choose a listed decision or enter your own in the form. If the host
+  cannot show forms, use **Reply** in Linear.
+  Factory confirms in the thread and clears the label after the job moves.
+  Ordinary issue comments stay discussion. SENSITIVE decisions, extra
+  grants and waivers still require the owner's terminal.
 - **Read-only web UI.** `/swe-factory:factory-ui` shows jobs, verifier runs,
   budget, health and PR checks.
 
@@ -95,7 +104,27 @@ role as the title, including the slot number for dispatch.
 For owner decisions, Claude checks the entire batch against the current
 questions before opening the dialog. `factory ask-marker <job> --question`
 prints the question and its marker together. The issue number goes in
-the header and the recommendation belongs in the option descriptions.
+the header and the reason for the recommendation belongs in the option
+descriptions. A verified preflight and completed user-confirmed transcript
+let Factory recover a lost post-hook delivery.
+
+Codex uses the bundled `factory-owner` MCP server. It accepts only a job
+ID, loads the question on the home Mac and opens a form on a supported
+interactive client. Codex may first ask permission to run the tool.
+Selecting a listed answer completes the form. Only `Custom answer` opens
+a text field when the question has choices.
+A final `Options:` list in the question supplies two
+to four choices. Otherwise the owner enters a custom answer. A session
+that declines elicitation automatically (including `approval_policy =
+"never"`) leaves the job waiting. Use the current Linear thread there.
+Neither a chat message nor an agent-supplied string counts as a form answer.
+
+**Saved** means Factory recorded a decision for that question. **Applied**
+means the job moved. A newer reply can supersede a form selection. Factory
+checks the saved answers before continuing. If delivery is uncertain, it
+retries collection before asking again. A cancellation leaves the job waiting.
+A session without authority to continue leaves the decision for the eligible
+worker.
 
 Factory serializes the builder hooks and command-line checks for each job.
 The commit check always runs on the staged tree. For NOUS shell tests,
@@ -219,9 +248,11 @@ Linear is not optional: it is both the factory's **job state** and its
   when Linear is unreachable; the factory never works from a stale copy.
 - **Knowledge.** For each job the helper mirrors Linear documents on the
   issue (`Factory <id> · spec|build|reviews|decision|verify`, and `pr-review`
-  once the PR is reviewed), and the
-  skills post every escalation, owner question and answer as issue comments.
-  That is where you, and the other Mac, read why a job did what it did.
+  once the PR is reviewed). The helper posts each escalation question
+  and confirms the resulting action in that thread without quoting you.
+  Verified Claude Code and Codex dialog answers stay on the job's Mac. Only an
+  explicit legacy `owner:` message or a cross-Mac handoff uses a separate
+  Linear comment to deliver the answer.
 
 You need:
 

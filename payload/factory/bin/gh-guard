@@ -3835,6 +3835,9 @@ def mcpl_verdict(args: list[str]) -> Reason | None:
             raise ValueError(raw)
     except Exception:
         return deny("mcpl save_comment with arguments the guard cannot read", LINEAR_HINT)
+    # Same reserved question IDs as linear-guard and question_id.
+    if any(str(data.get(k, "")).lower().startswith("fac70a11-") for k in ("parentId", "id")):
+        return deny("a write to a Factory decision thread reserved for the owner's reply", OWNER_TEXT_HINT)
     if any(owner_prefixed(s) for s in json_strings(data)):
         return deny("a Linear comment that starts like an owner answer", OWNER_TEXT_HINT)
     return None

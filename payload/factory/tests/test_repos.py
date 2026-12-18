@@ -60,6 +60,13 @@ class FakeLinear:
         # and init --autonomous (GOO-879); `failing` names calls that fail.
         self.tags, self.projects, self.failing = {}, {}, set()
 
+    def comment_window(self, issues):
+        return {i: [{"body": "Owner: retry", "createdAt": "2026-12-01T10:00:01Z", "user": "me"}]
+                for i in issues}
+
+    def viewer_id(self):
+        return "me"
+
     def issue_labels(self, linear):
         return list(self.tags.get(linear, []))
 
@@ -563,7 +570,7 @@ def run_claimable(monkeypatch, capsys, *argv):
 def test_claimable_takes_every_issue_of_a_manual_only_profile(fx, monkeypatch, capsys):
     """The loop's own check: under the profile nothing is free or resumed,
     and no git, gh or Linear call is made."""
-    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY")
+    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY", escalated_at="2026-12-01T10:00:00Z")
     F.STORE.failing.add("issue_projects")
     code, out, calls = run_claimable(monkeypatch, capsys, "--repo", "swe-factory", "claimable",
                                      "GOO-1", "GOO-2")
@@ -576,8 +583,8 @@ def test_claimable_takes_every_issue_of_a_manual_only_profile(fx, monkeypatch, c
 def test_claimable_skips_issues_of_a_manual_only_profile(fx, monkeypatch, capsys):
     """Under NOUS: an issue with a manual-only job, or in a manual-only
     profile's Linear project (by name, or by id once renamed), is taken."""
-    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY")
-    put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY")
+    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY", escalated_at="2026-12-01T10:00:00Z")
+    put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY", escalated_at="2026-12-01T10:00:00Z")
     F.STORE.projects = {"GOO-3": {"id": "p-swe", "name": "SWE Factory"},
                         "GOO-4": {"id": SWE_PROJECT_ID, "name": "Renamed"},
                         "GOO-5": {"id": "p-nous", "name": "NOUS"}}
@@ -793,8 +800,8 @@ def test_claimable_takes_the_issues_of_a_repo_whose_folder_is_missing(fx, monkey
     under NOUS an issue whose job is of that profile is taken, not resumed."""
     with_profiles(fx, monkeypatch, autonomous=True)
     why = without_folder(fx)
-    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY")
-    put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY")
+    put_job(fx, "swe-esc", "swe-factory", linear="GOO-1", phase="escalated", kind="POLICY", escalated_at="2026-12-01T10:00:00Z")
+    put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY", escalated_at="2026-12-01T10:00:00Z")
     code, out, calls = run_claimable(monkeypatch, capsys, "--repo", "swe-factory", "claimable",
                                      "GOO-1", "GOO-7")
     assert code == 0 and calls == [] and out["free"] == [] and out["resume"] == {}

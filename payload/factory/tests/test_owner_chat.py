@@ -88,7 +88,7 @@ def test_hook_records_owner_prompts(tmp_path, prompt, ident, text):
     assert r.returncode == 0 and r.stderr == ""
     out = json.loads(r.stdout)["hookSpecificOutput"]
     assert out == {"hookEventName": "UserPromptSubmit",
-                   "additionalContext": f"owner answer recorded for {ident}{H.NEXT}"}
+                   "additionalContext": f"owner answer captured for {ident}{H.NEXT}"}
     (rec,) = records(home, ident)
     assert rec["source"] == "prompt" and rec["id"] == ident and rec["text"] == text
     assert rec["prompt"] == prompt and rec["sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
@@ -163,7 +163,7 @@ def test_hook_records_marked_ask_answers(tmp_path, as_string):
     assert r.returncode == 0
     out = json.loads(r.stdout)["hookSpecificOutput"]
     assert out["hookEventName"] == "PostToolUse"
-    assert out["additionalContext"] == f"owner answer recorded for {JOB}, GOO-4{H.NEXT}"
+    assert out["additionalContext"] == f"owner answer captured for {JOB}, GOO-4{H.NEXT}"
     (a,) = records(home, JOB)
     assert a["source"] == "ask" and a["question"] == Q1 and a["answer"] == "Yes (Recommended)"
     assert a["labels"] == ["Yes (Recommended)"] and a["notes"] == "docs-only PRs, not config"
@@ -256,7 +256,9 @@ class ChatLinear(FakeLinear):
         self._check()
         return list(self.tags.get(linear, []))
 
-    def post_comment(self, linear, body, cid=None, marker=None):
+    def post_comment(self, linear, body, cid=None, marker=None, *, factory=False, parent_id=None):
+        if factory:
+            return super().post_comment(linear, body, cid, factory=True, parent_id=parent_id)
         self._check()
         self.cids.append(cid)
         if self.fail_post:
@@ -332,7 +334,9 @@ def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys
     monkeypatch.setattr(H, "CHAT_DIR", tmp_path / "owner-chat")
     monkeypatch.setattr(H, "process_chain", lambda: (count, chain))
     monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
+    F.load(JOB)
     data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "session_id": SID, "tool_use_id": "toolu_9", "transcript_path": str(chat["tp"]),
             "tool_input": {"questions": QUESTIONS[:2]}}
     monkeypatch.setattr(H.sys, "stdin", StringIO(json.dumps(data)))
 
@@ -348,10 +352,14 @@ def test_marked_owner_question_checks_ancestry_before_asking(monkeypatch, capsys
         assert "updatedInput" not in result
         guidance = result["permissionDecisionReason"]
         assert reason in guidance
-        assert "Linear" in guidance and "Owner:" in guidance and "factory-escalated" in guidance
+        assert "Linear" in guidance and "Reply" in guidance and "Owner:" not in guidance
         assert "/swe-factory answers" in guidance
         assert Q1 not in stdout
-    assert not H.CHAT_DIR.exists()
+    if reason is None:
+        receipt = json.loads((H.CHAT_DIR / f"{JOB}.jsonl").read_text())
+        assert receipt["prepared"] and "answer" not in receipt
+    else:
+        assert not H.CHAT_DIR.exists()
 
 
 def set_chain(monkeypatch, n=1, chain=TERM_CHAIN):
@@ -445,7 +453,7 @@ def test_answers_accepts_a_chat_answer_once(chat, monkeypatch, capsys):
         {"type": "assistant", "sessionId": SID, "timestamp": LATER,
          "message": {"role": "assistant", "content": [{"type": "text", "text": "Asking"}]}},
         user_entry(PROMPT)])
-    assert "owner answer recorded" in hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    assert "owner answer captured" in hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
     code, out = answers(capsys)
     assert code == 0, out
     assert len(s.posted) == 1
@@ -457,18 +465,17 @@ def test_answers_accepts_a_chat_answer_once(chat, monkeypatch, capsys):
     assert lines[-1].startswith(f"(from chat, mini, 2026-11-24T11:00:00Z, q={QH}, ref ")
     assert F.chat_tier(body) and F.chat_ref(body) and len(F.chat_ref(body)) == 12
     assert F.owner_prefixed(body)
-    assert out["chat"] == {"new": 1, "accepted": 1, "rejected": [], "label_removed": True}
-    assert s.removed == [("GOO-1", "factory-escalated")] and s.tags["GOO-1"] == ["Feature"]
+    assert out["chat"] == {"new": 1, "accepted": 1, "rejected": [], "label_removed": False}
+    assert s.removed == [] and s.tags["GOO-1"] == ["factory-escalated", "Feature"]
     text = (chat["jobs"] / JOB / "answers.md").read_text()
     assert text.count("Owner: yes, docs only") == 1 and "### Linear GOO-1 (from chat), " in text
     assert [a["source"] for a in out["answers"]] == ["Linear GOO-1 (from chat)"]
     used = F.FACTORY / "owner-chat" / f"{JOB}.used"
     assert used.exists() and stat.S_IMODE(used.stat().st_mode) == 0o600
     # A rerun posts nothing again and writes the same answers.md.
-    s.tags["GOO-1"].append("factory-escalated")  # e.g. the loop re-added it later
     code, out = answers(capsys)
     assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 0
-    assert out["chat"]["accepted"] == 1 and s.removed == [("GOO-1", "factory-escalated")]
+    assert out["chat"]["accepted"] == 1 and s.removed == []
     assert (chat["jobs"] / JOB / "answers.md").read_text() == text
 
 
@@ -492,8 +499,8 @@ def test_answers_accepts_an_ask_answer(chat, monkeypatch, capsys):
     hook(monkeypatch, capsys, p)
     code, out = answers(capsys)
     assert code == 0, out
-    assert chat["store"].posted[0][1].startswith(
-        "Owner: No\n\nNotes: only Fridays\n\nQuestion: May CI skip e2e on docs PRs?\n\n(from chat")
+    assert not chat["store"].posted and out["answers"][0]["body"] == (
+        "No\n\nNotes: only Fridays\n\nQuestion: May CI skip e2e on docs PRs?")
 
 
 def test_goo_855_a_missing_hook_delivery_is_visible_and_retryable(chat, monkeypatch, capsys):
@@ -515,10 +522,11 @@ def test_goo_855_a_missing_hook_delivery_is_visible_and_retryable(chat, monkeypa
     payload["transcript_path"] = str(chat["tp"])
     hook(monkeypatch, capsys, payload)
     assert call(F.dispatch, args) == 0
-    assert json.loads(capsys.readouterr().out)["chat"]["new"] == 1
+    dialog = json.loads(capsys.readouterr().out)
+    assert dialog["chat"]["accepted"] == 1 and dialog["chat"]["new"] == 0
     assert call(F.dispatch, args) == 0
-    assert json.loads(capsys.readouterr().out)["chat"]["new"] == 0
-    assert len(chat["store"].posted) == 1
+    assert json.loads(capsys.readouterr().out)["answers"] == dialog["answers"]
+    assert not chat["store"].posted
 
 
 @pytest.mark.parametrize("session_age_hours", [0, 12], ids=["fresh", "long-running"])
@@ -542,12 +550,12 @@ def test_goo_855_session_records_a_duplicate_delivery_once(chat, monkeypatch, ca
     payload["transcript_path"] = str(chat["tp"])
     write_transcript(chat["tp"], ask_entries(q, payload["tool_response"]))
     for _ in range(2):
-        assert f"owner answer recorded for {JOB}" in hook(monkeypatch, capsys, payload)
+        assert f"owner answer captured for {JOB}" in hook(monkeypatch, capsys, payload)
     lines = (H.CHAT_DIR / f"{JOB}.jsonl").read_text().splitlines()
     assert len(lines) == 1
     code, out = answers(capsys)
-    assert code == 0 and out["chat"]["new"] == 1
-    assert [linear for linear, _ in chat["store"].posted] == ["GOO-1"]
+    assert code == 0 and out["chat"]["accepted"] == 1
+    assert len(out["answers"]) == 1 and not chat["store"].posted
 
 
 def test_goo_855_old_receipt_or_ineligible_host_requires_a_fresh_owner_session(
@@ -695,8 +703,11 @@ def test_label_comes_off_only_while_waiting_on_the_owner(chat, monkeypatch, caps
     hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
     code, out = answers(capsys)
     assert code == 0 and len(chat["store"].posted) == 1
-    assert out["chat"]["label_removed"] is removed
-    assert ("factory-escalated" in chat["store"].tags["GOO-1"]) is not removed
+    assert out["chat"]["label_removed"] is False
+    assert "factory-escalated" in chat["store"].tags["GOO-1"]
+    if removed:
+        assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+        assert chat["store"].tags["GOO-1"] == ["Feature"]
 
 
 def test_linear_failure_posts_nothing_twice(chat, monkeypatch, capsys):
@@ -723,10 +734,11 @@ def test_label_removal_left_pending_is_retried(chat, monkeypatch, capsys):
         raise F.StoreError("Linear unreachable: test")
     real = s.remove_label
     s.remove_label = down
-    assert answers(capsys)[0] == 4 and len(s.posted) == 1
+    assert answers(capsys)[0] == 0 and len(s.posted) == 1
+    assert call(F.cmd_reopen, JOB, []) == 4
     s.remove_label = real
-    code, out = answers(capsys)
-    assert code == 0 and len(s.posted) == 1 and out["chat"]["label_removed"] is True
+    assert call(F.dispatch, ["answers", JOB, "--cleanup"]) == 0
+    assert len(s.posted) == 1 and s.tags["GOO-1"] == ["Feature"]
 
 
 def test_answers_without_chat_records_is_unchanged(chat, capsys):
@@ -910,7 +922,7 @@ def test_settings_chat_hook_records_and_fails_safe(tmp_path):
     assert json.loads(receipt.read_text())["session_id"] == SID
     assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
     res = subprocess.run(["bash", "-c", cmd], input=payload, capture_output=True, text=True, env=env)
-    assert res.returncode == 0 and "recorded for GOO-3" in res.stdout
+    assert res.returncode == 0 and "captured for GOO-3" in res.stdout
     assert records(home, "GOO-3")[0]["text"] == "ship"
     ask_cmd = hook_entries("PostToolUse", "factory-owner-chat")[0]["command"]
     res = subprocess.run(["bash", "-c", ask_cmd], capture_output=True, text=True, env=env,
@@ -961,9 +973,9 @@ def test_linear_guard_still_blocks_session_owner_comments(monkeypatch, capsys, t
 
 def test_skills_route_owner_answers_to_an_owner_started_session():
     s = " ".join(swe_factory_text().split())
-    assert "`[owner-answer <job id> q=<hash>]`" in s and "`owner: <job id> <answers>`" in s
-    assert 'without waiting for "go"' in s and "`F reopen <job> --note <folder>/answers.md`" in s
-    assert "The Linear `Owner:` comment path stays valid" in s
+    assert "`[owner-answer <job id> q=<hash>]`" in s and "type a custom answer" in s
+    assert "On exit 0 with a file go straight to step 3" in s and "`F reopen <job>`" in s
+    assert "click **Reply**" in s and "Never copy a dialog answer into Linear" in s
     assert "session the owner started directly" in s
     assert "stop the chat answer queue for this session" in s
     r = " ".join((STAGE / "skills" / "swe-review" / "SKILL.md").read_text().split())
@@ -1065,7 +1077,7 @@ def _ask_after(chat, monkeypatch, capsys, first, after=None):
 def test_answers_accepts_an_ask_answer_in_a_session_started_by_a_slash_command(
         chat, monkeypatch, capsys, text):
     code, out = _ask_after(chat, monkeypatch, capsys, user_entry(text, promptSource=None))
-    assert code == 0 and len(chat["store"].posted) == 1, out
+    assert code == 0 and out["chat"]["accepted"] == 1 and not chat["store"].posted, out
 
 
 @pytest.mark.parametrize("name,kw,text", [
@@ -1269,10 +1281,8 @@ def pending(capsys):
     return code, (json.loads(out) if out.strip() else {})
 
 
-def test_needs_decision_pr_chat_answer_takes_the_label_off(chat, monkeypatch, capsys):
-    """A [needs decision] PR (pr-open, decision ESCALATE, POLICY): the chat
-    answer comes off as for an escalated job, so the review loop's section 6
-    (label gone) runs `F answers` and `F reopen --to approve`."""
+def test_needs_decision_pr_chat_answer_clears_label_after_reopen(chat, monkeypatch, capsys):
+    """The review loop collects the chat reply while the PR is still labeled."""
     s = chat["store"]
     s.docs[JOB].update(phase="pr-open", kind=None, pr=77,
                        decision={"verdict": "ESCALATE", "kind": "POLICY", "round": 1, "head": "h"})
@@ -1281,12 +1291,14 @@ def test_needs_decision_pr_chat_answer_takes_the_label_off(chat, monkeypatch, ca
     code, out = pending(capsys)
     assert code == 0 and [p["id"] for p in out["pending"]] == [JOB]
     code, out = answers(capsys)
-    assert code == 0 and out["chat"]["new"] == 1 and out["chat"]["label_removed"] is True
-    assert "factory-escalated" not in s.tags["GOO-1"]
+    assert code == 0 and out["chat"]["new"] == 1 and out["chat"]["label_removed"] is False
+    assert "factory-escalated" in s.tags["GOO-1"]
     assert pending(capsys) == (1, {"pending": []})
-    # Section 6 runs F answers again on the label-less issue: nothing is posted twice.
+    # Section 6 checks the still-labeled issue and reopens only after reading the decision.
     code, out = answers(capsys)
     assert code == 0 and len(s.posted) == 1 and out["answers"]
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    assert s.tags["GOO-1"] == ["Feature"]
 
 
 def test_same_text_typed_again_at_a_later_question(chat, monkeypatch, capsys):
@@ -1329,7 +1341,7 @@ def test_same_text_again_after_a_re_escalation(chat, monkeypatch, capsys):
     assert code == 0 and len(s.posted) == 2 and out["chat"]["new"] == 1, out
     assert [(r["line"], r["why"]) for r in out["chat"]["rejected"]] == [
         (1, "answered before the question")]
-    assert out["chat"]["label_removed"] is True
+    assert out["chat"]["label_removed"] is False
     assert answers(capsys)[0] == 0 and len(s.posted) == 2  # a rerun posts nothing
 
 
@@ -1408,13 +1420,14 @@ def test_hook_context_names_the_step_that_posts():
     assert "factory chat-pending" in H.NEXT and "factory answers <job id>" in H.NEXT
 
 
-def test_skills_post_recorded_answers_from_every_session():
+def test_skills_collect_recorded_answers_from_every_session():
     s = " ".join(swe_factory_text().split())
-    assert "**A recorded answer is always posted.**" in s and "autonomous too" in s
-    assert "First post owner answers from chat: run `F chat-pending`" in s
-    assert "`F reopen <job> --to approve --note <folder>/answers.md`" in s
+    assert "**Handle a recorded answer immediately.**" in s
+    assert "The loops also run `F chat-pending` every pass" in s
+    assert "**Find candidates.** Run `F chat-pending`" in s
+    assert "`F reopen <job> --to approve`" in s
     r = " ".join((STAGE / "skills" / "swe-review" / "SKILL.md").read_text().split())
-    assert "**Owner answers from chat.** First run `F chat-pending`" in r
+    assert "**Owner answers from chat.** Run `F chat-pending`" in r
 
 
 PARENT_DENY = [
@@ -1495,7 +1508,7 @@ def test_answers_rejects_a_background_or_non_interactive_prompt(chat, monkeypatc
     shape = {k: shape.get(k) for k in set(shape) | {"entrypoint"}}
     write_transcript(chat["tp"], [user_entry(PROMPT, **shape)])
     out = hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
-    assert "owner answer recorded" in out  # the hook records; F answers decides
+    assert "owner answer captured" in out  # the hook records; F answers decides
     code, out = answers(capsys)
     assert code == 1 and chat["store"].posted == [] and chat["store"].removed == [], out
     (rej,) = out["chat"]["rejected"]
@@ -1613,7 +1626,7 @@ def test_a_mark_failure_after_the_post_never_posts_twice(chat, monkeypatch, caps
     assert code == 0 and json.loads(capsys.readouterr().out)["pending"][0]["records"] == 1
     code, out = answers(capsys)
     assert code == 0 and len(s.posted) == 1, out
-    assert out["chat"]["accepted"] == 1 and out["chat"]["label_removed"] is True
+    assert out["chat"]["accepted"] == 1 and out["chat"]["label_removed"] is False
     code, out = answers(capsys)
     assert code == 0 and len(s.posted) == 1 and out["chat"]["new"] == 0
 
@@ -2005,12 +2018,20 @@ def test_owner_question_copy_and_issue_disambiguation(chat, monkeypatch, capsys)
     F.cmd_ask_marker(JOB, question=True)
     short = capsys.readouterr().out.strip()
     assert short == f"May CI skip e2e on docs PRs?\n[owner-answer GOO-1 q={QH}]"
-    batch = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": short}]}}
+    batch = {"tool_name": "AskUserQuestion", "session_id": SID, "tool_use_id": "toolu_9",
+             "transcript_path": str(chat["tp"]),
+             "tool_input": {"questions": [dict(QUESTIONS[0], question=short)]}}
     H.preflight_owner_question(batch)
     assert capsys.readouterr().out == ""
     code, out = _ask(chat, monkeypatch, capsys, dict(QUESTIONS[0], question=short))
-    assert code == 0 and out["chat"]["new"] == 1
-    assert answers(capsys)[1]["chat"]["new"] == 0 and len(chat["store"].posted) == 1
+    assert code == 0 and out["chat"]["accepted"] == 1
+    assert answers(capsys)[1]["answers"] == out["answers"] and not chat["store"].posted
+    H.preflight_owner_question(batch)
+    assert "no longer waiting" in capsys.readouterr().out
+    assert call(F.dispatch, ["ask-marker", JOB, "--question"]) != 0
+
+
+def test_direct_dialog_uses_job_marker_for_shared_issue(chat, capsys):
     make_job(chat["jobs"], "2026-11-21-other-job", linear="GOO-1")
     F.cmd_ask_marker(JOB, question=True)
     assert capsys.readouterr().out.strip().endswith(f"[owner-answer {JOB} q={QH}]")
@@ -2023,10 +2044,16 @@ def test_preflight_never_routes_a_sensitive_decision_to_chat(chat):
 
 
 def test_preflight_omits_already_resumed_jobs_and_duplicate_prompts(chat, monkeypatch, capsys):
+    F.load(JOB)
     monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
     monkeypatch.setattr(H, "process_chain", lambda: (1, TERM_CHAIN))
     H.preflight_owner_question({"tool_name": "AskUserQuestion",
                                 "tool_input": {"questions": [QUESTIONS[0]] * 2}})
+    assert "Duplicate decision" in capsys.readouterr().out
+    F.load(JOB)
+    alias = dict(QUESTIONS[0], question=Q1.replace(JOB, "GOO-1"))
+    H.preflight_owner_question({"tool_name": "AskUserQuestion",
+                                "tool_input": {"questions": [QUESTIONS[0], alias]}})
     assert "Duplicate decision" in capsys.readouterr().out
     chat["store"].docs[JOB]["phase"] = "build"
     F.load(JOB)
@@ -2100,7 +2127,7 @@ def test_a_crash_after_the_post_is_found_by_its_ref(chat, monkeypatch, capsys):
     note["body"] = "\n".join(["Owner: yes, docs only  ", "and keep the unit tests"] + lines[-2:])
     code, out = answers(capsys)
     assert code == 0 and len(s.posted) == 1, out
-    assert out["chat"]["label_removed"] is True
+    assert out["chat"]["label_removed"] is False
 
 
 def _crash_after_the_post(chat, monkeypatch, capsys):
@@ -2127,7 +2154,7 @@ def _reruns_post_nothing_new(s, capsys):
     code, out = answers(capsys)
     assert code == 0 and len(s.posted) == 1, out
     assert out["chat"]["new"] == 0 and out["chat"]["accepted"] == 1
-    assert out["chat"]["label_removed"] is True
+    assert out["chat"]["label_removed"] is False
     (st,) = F.chat_used(JOB).values()
     assert st["label"] == "done" and st["entry"]
     code, out = answers(capsys)
@@ -2232,6 +2259,7 @@ def test_a_chat_answer_linear_stored_escaped_stays_chat_only(chat, monkeypatch, 
     host part cannot lose one either."""
     s = chat["store"]
     s.docs[JOB]["kind"] = "SENSITIVE"
+    trailer = trailer.replace("aaaaaaaaaaaa", F.chat_qhash(F.chat_question(s.docs[JOB])))
     s.notes["GOO-1"] = [{"body": "Owner: ship it\n\n" + trailer, "createdAt": LATER, "user": LINEAR_ME}]
     code, out = answers(capsys)
     assert code == 0 and [a["source"] for a in out["answers"]] == ["Linear GOO-1 (from chat)"], out
@@ -2328,11 +2356,22 @@ def test_file_hook_prefilter_reads_only_the_tools_path(tmp_path, path, content, 
             assert r.returncode == 0 and (r.stdout.strip() == "RAN") == runs, (tool, sh, p, r)
 
 
+def test_one_reply_shared_templates_preserve_scope_without_quoting():
+    def agent(role):
+        return " ".join((STAGE / "agents" / f"factory-{role}.md").read_text().split())
+    assert "Never quote the owner's reply" in agent("spec-writer")
+    assert "without quoting the reply" in agent("builder")
+    assert "without quoting the reply" in agent("approver")
+    assert "never upgrades a chat answer" in agent("approver")
+    assert "without quoting the reply" in " ".join(swe_factory_text().split())
+
+
 def test_skills_and_policy_say_round_4():
     s = " ".join(swe_factory_text().split())
     assert "`F ask-marker <job id>`" in s and "`/swe-factory answers`" in s
     assert "never call AskUserQuestion" in s
-    assert "No `owner answer recorded for <id>` line after the owner's answer means nothing was recorded" in s
+    assert "Even without an `owner answer captured for <id>` line" in s
+    assert "Only `status: saved` confirms" in s
     assert "Never write `answers.md` from a chat answer yourself" in s
     r = " ".join((STAGE / "skills" / "swe-review" / "SKILL.md").read_text().split())
     assert "never calls AskUserQuestion" in r
@@ -2387,7 +2426,7 @@ def _ask_run(chat, monkeypatch, capsys, res, chain=None, **kw):
 
 def test_answers_accepts_a_persons_ask_answer(chat, monkeypatch, capsys):
     code, out = _ask_run(chat, monkeypatch, capsys, {"questions": [ASK_Q], "answers": {Q1: "No"}})
-    assert code == 0 and len(chat["store"].posted) == 1, out
+    assert code == 0 and out["chat"]["accepted"] == 1 and not chat["store"].posted, out
 
 
 @pytest.mark.parametrize("name,kw,res_extra,why", [
@@ -2520,7 +2559,7 @@ def test_answers_accepts_herdr_started_from_a_terminal_window(chat, monkeypatch,
 def test_answers_accepts_an_ask_answer_from_herdr_in_ghostty(chat, monkeypatch, capsys):
     code, out = _ask_run(chat, monkeypatch, capsys, {"questions": [ASK_Q], "answers": {Q1: "No"}},
                          chain=HERDR_IN_GHOSTTY)
-    assert code == 0 and len(chat["store"].posted) == 1, out
+    assert code == 0 and out["chat"]["accepted"] == 1 and not chat["store"].posted, out
 
 
 VSC_TOP = [_p("/bin/sh"), _p("claude", True), _p("-zsh"), _p(HERDR), _p(VSC_HELPER),
@@ -2591,7 +2630,7 @@ def test_answers_accepts_an_ask_answer_under_the_session_server(chat, monkeypatc
     p["transcript_path"] = str(chat["tp"])
     hook(monkeypatch, capsys, p)
     code, out = answers(capsys)
-    assert code == 0 and len(chat["store"].posted) == 1, out
+    assert code == 0 and out["chat"]["accepted"] == 1 and not chat["store"].posted, out
 
 
 @pytest.mark.parametrize("name,chain,shape,why", [
@@ -2644,7 +2683,7 @@ def test_answers_rejects_an_sdk_ask_answer_posing_as_the_desktop_app(chat, monke
     assert "but the session runs under terminal" in out["chat"]["rejected"][0]["why"]
     code, out = _ask_run(chat, monkeypatch, capsys, res, chain=DESKTOP_CHAIN,
                          entrypoint="claude-desktop")
-    assert code == 0 and len(chat["store"].posted) == 1, out
+    assert code == 0 and out["chat"]["accepted"] == 1 and not chat["store"].posted, out
 
 
 @pytest.mark.parametrize("rows,count,chain", [
@@ -3609,7 +3648,7 @@ LONG_Q = ("May CI skip the e2e suite on pull requests that change only Markdown 
 def test_answers_requires_the_jobs_question_text(chat, monkeypatch, capsys, name, text, section, ok):
     code, out = _ask_text_run(chat, monkeypatch, capsys, text, section)
     if ok:
-        assert code == 0 and len(chat["store"].posted) == 1, (name, out)
+        assert code == 0 and out["chat"]["accepted"] == 1 and not chat["store"].posted, (name, out)
         return
     assert code == 1 and chat["store"].posted == [] and chat["store"].removed == [], (name, out)
     assert "does not start with the job's question" in out["chat"]["rejected"][0]["why"], out
@@ -3633,8 +3672,8 @@ def test_policy_says_round_4_2():
     assert "Only the process chain rejects that caller" not in p
     assert "reads process paths, so a program a session puts at a listed host's path" not in p
     sw = " ".join(swe_factory_text().split())
-    assert "each question's text that decision's words copied exactly from \"For the human\"" in sw
-    assert f"a part of at least {F.CHAT_ASK_TEXT_MIN} characters" in sw
+    assert "Use one complete question per job" in sw
+    assert "Never split one job across dialogs" in sw
     assert f"a part of at least {F.CHAT_ASK_TEXT_MIN} characters" in p
 
 
@@ -3827,7 +3866,7 @@ def test_r5_ref_recovery_needs_the_owner_prefix(chat, monkeypatch, capsys):
     assert code == 0, out
     assert len(s.posted) == 1 and F.owner_prefixed(s.posted[0][1]), s.posted
     assert F.chat_ref(s.posted[0][1]) == r["key"][:12]
-    assert s.removed == [("GOO-1", "factory-escalated")]
+    assert s.removed == []
 
 
 def test_r5_ref_recovery_still_takes_the_owner_comment(chat, monkeypatch, capsys):
@@ -3841,7 +3880,7 @@ def test_r5_ref_recovery_still_takes_the_owner_comment(chat, monkeypatch, capsys
     s.notes["GOO-1"] = [{"body": f"Owner: yes\n\n(from chat, x, 2026-11-24T11:00:00Z, ref {r['key'][:12]})",
                          "createdAt": "2026-11-24T11:01:00Z", "user": LINEAR_ME}]
     code, out = answers(capsys)
-    assert code == 0 and s.posted == [] and s.removed == [("GOO-1", "factory-escalated")], out
+    assert code == 0 and s.posted == [] and s.removed == [], out
 
 
 def test_policy_says_round_5():
@@ -4666,7 +4705,8 @@ class GqlLinear(F.LinearStore):
         cid = inp.get("id") or f"gen-{len(self.creates)}"
         if cid in self.comments_by_id:
             raise F.StoreError("Linear HTTP 400: entity already exists")
-        self.comments_by_id[cid] = {**self.comment(cid, "x", inp["body"]), "issue": {"id": inp["issueId"]}}
+        self.comments_by_id[cid] = {**self.comment(cid, "x", inp["body"]), "issue": {"id": inp["issueId"]},
+                                    "parentId": inp.get("parentId")}
         return {"commentCreate": {"success": True, "comment": {"id": cid}}}
 
 
@@ -4895,3 +4935,979 @@ def test_an_answer_naming_the_id_field_never_posts_twice(monkeypatch, status):
     assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
     assert st.post_comment("GOO-1", body, cid, marker=marker) == cid
     assert list(comments) == [cid] and all("id" in c for c in creates)
+
+
+@pytest.mark.parametrize("desktop", [False, True], ids=["cli", "app"])
+def test_direct_dialog_free_text_is_local_and_discoverable(chat, monkeypatch, capsys, desktop):
+    answer = "Keep the checks. Only skip docs previews."
+    parent = F.post_question(F.load(JOB))
+    result = {"questions": [ASK_Q], "answers": {Q1: answer}}
+    entries = ask_entries(ASK_Q, result)
+    if desktop:
+        entries[0] = user_entry("please ask me", **PHONE_TYPED)
+        entries[-1]["entrypoint"] = "claude-desktop"
+        set_chain(monkeypatch, 1, SRV_CHAIN)
+    write_transcript(chat["tp"], entries)
+    data = ask_payload([ASK_Q], result["answers"], tid="toolu_9")
+    data["transcript_path"] = str(chat["tp"])
+    assert "owner answer captured" in hook(monkeypatch, capsys, data)
+    monkeypatch.setattr(F, "session_id", lambda: SID)
+    assert call(F.dispatch, ["answers", JOB, "--asked-since", ASKED]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert chat["store"].posted == []
+    assert len(out["answers"]) == 1 and answer in out["answers"][0]["body"]
+    assert F.chat_only(Path(out["file"]).read_text())
+    assert answer not in json.dumps(chat["store"].docs)
+    assert call(F.cmd_chat_pending) == 1
+    capsys.readouterr()
+    assert F.has_new_reply(F.load(JOB), [], F.time.monotonic() + 5)
+    code, again = answers(capsys)
+    assert code == 0 and again["answers"] == out["answers"] and not chat["store"].posted
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    assert chat["store"].tags["GOO-1"] == ["Feature"]
+    root, ack = chat["store"].notes["GOO-1"]
+    assert root["id"] == ack["parentId"] == parent
+    assert "approval" in ack["body"] and answer not in json.dumps(chat["store"].notes)
+
+
+def test_direct_thread_guard_covers_both_session_routes(chat):
+    root = F.question_id(F.load(JOB))
+    assert root and root == F.post_question(F.load(JOB))
+    for target in ({"parentId": root}, {"parentId": root.upper()}, {"id": root},
+                   {"parentId": "other-discussion"}, {}):
+        data = {"issueId": "GOO-1", "body": "retry", **target}
+        reserved = root in str(target).lower()
+        assert bool(L.verdict("mcp__linear__save_comment", data)) is reserved
+        assert bool(G.mcpl_verdict(["call", "linear", "save_comment", json.dumps(data)])) is reserved
+
+
+def test_direct_thread_graphql_posts_require_matching_id_and_parent(chat):
+    d = F.load(JOB)
+    client = GqlLinear()
+    root, question = F.question_id(d), F.question_body(d)
+    ack = F.comment_uuid("handled:" + root)
+    for _ in range(2):
+        assert client.post_comment("GOO-1", question, root, factory=True) == root
+        assert client.post_comment("GOO-1", "Factory resumed the build.", ack, factory=True,
+                                   parent_id=root) == ack
+    assert len(client.comments_by_id) == 2
+    assert client.creates[1] == {"issueId": "uuid-GOO-1", "body": "Factory resumed the build.",
+                                  "id": ack, "parentId": root}
+    expected = client.comments_by_id[ack]
+    for changed in ({"parentId": "different"}, {"body": "different"}, {"user": {"id": "other"}},
+                    {"issue": {"id": "elsewhere"}}, {"editedAt": LATER}, {"onBehalfOf": {"id": "api"}}):
+        client.comments_by_id[ack] = {**expected, **changed}
+        with pytest.raises(F.StoreError):
+            client.post_comment("GOO-1", "Factory resumed the build.", ack, factory=True, parent_id=root)
+    nope = GqlLinear(takes_id=False)
+    with pytest.raises(F.StoreError):
+        nope.post_comment("GOO-1", question, root, factory=True)
+    assert len(nope.creates) == 1 and not nope.comments_by_id
+
+
+def test_direct_dialog_remote_handoff_arrives_once(chat, monkeypatch, capsys):
+    monkeypatch.setenv("FACTORY_HOST", "other")
+    code, out = _ask_run(chat, monkeypatch, capsys, {"questions": [ASK_Q], "answers": {Q1: "Yes"}})
+    assert code == 0 and out["deferred"] and out["file"] is None
+    assert len(chat["store"].posted) == 1 and F.chat_tier(chat["store"].posted[0][1])
+    monkeypatch.setenv("FACTORY_HOST", "mini")
+    code, out = answers(capsys)
+    assert code == 0 and F.chat_only(Path(out["file"]).read_text())
+    assert len(out["answers"]) == len(chat["store"].posted) == 1
+
+
+def test_direct_dialog_lost_save_retries_without_losing_answer(chat, monkeypatch, capsys):
+    with monkeypatch.context() as m:
+        def unavailable(doc):
+            raise F.StoreError("temporary outage")
+        m.setattr(F.STORE, "write", unavailable)
+        code, _ = _ask_run(chat, m, capsys, {"questions": [ASK_Q], "answers": {Q1: "No"}})
+    assert code == 4 and not chat["store"].posted and not F.chat_used(JOB)
+    assert call(F.cmd_chat_pending) == 0
+    capsys.readouterr()
+    code, out = answers(capsys)
+    assert code == 0 and out["answers"][0]["body"].startswith("No")
+    assert call(F.cmd_chat_pending) == 1
+    assert len(F.chat_used(JOB)) == 1 and not chat["store"].posted
+
+
+def test_direct_dialog_before_linear_lists_root_still_gets_confirmation(chat, monkeypatch, capsys):
+    root = F.post_question(F.load(JOB))
+    with monkeypatch.context() as m:
+        m.setattr(chat["store"], "comments", lambda _: [])
+        code, out = _ask_run(chat, m, capsys, {"questions": [ASK_Q], "answers": {Q1: "Yes"}})
+    assert code == 0 and out["file"] and F.load(JOB)["answered"]["thread"] == root
+    assert call(F.cmd_reopen, JOB, []) == 0
+    question, ack = chat["store"].notes["GOO-1"]
+    assert ack["parentId"] == root and "Yes" not in ack["body"]
+    assert not (chat["jobs"] / JOB / f".question-{root}").exists()
+
+
+@pytest.mark.parametrize("reason", [{"hold": "paused"}, {"home": "other"},
+                                    {"resolve": {"escalated_at": ASKED}}])
+def test_direct_dialog_skips_unavailable_jobs(chat, capsys, reason):
+    chat["store"].docs[JOB].update(reason)
+    assert call(F.dispatch, ["ask-marker", JOB, "--question"]) != 0
+    assert not capsys.readouterr().out
+    assert "no longer waiting" in F.chat_dialog_problem(Q1)
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_direct_dialog_one_complete_question_per_job(chat, monkeypatch, capsys, complete):
+    lines = [f"{i}. Should we skip example number {i} in CI?" for i in range(1, 6)]
+    full = "\n".join(lines)
+    (chat["jobs"] / JOB / "decision.md").write_text(
+        f"ESCALATE\nKIND: POLICY\n\n## For the human\n{full}\n")
+    F.post_question(F.load(JOB))
+    text = full if complete else "\n".join(lines[:4])
+    question = f"{text} [owner-answer {JOB} q={F.chat_qhash(full)}]"
+    problem = F.chat_dialog_problem(question)
+    code, out = _ask(chat, monkeypatch, capsys, dict(QUESTIONS[0], question=question))
+    if complete:
+        assert problem is None and code == 0 and out["file"]
+    else:
+        assert problem and "complete" in problem
+        assert code == 1 and not out["answers"] and not F.load(JOB).get("answered")
+    assert not chat["store"].posted
+
+
+def test_direct_dialog_after_edited_root_confirms_without_trusting_thread(chat, monkeypatch, capsys):
+    cid = F.post_question(F.load(JOB))
+    rows = chat["store"].notes["GOO-1"]
+    rows[0].update(createdAt=ASKED, editedAt="2026-11-24T10:05:00Z", body="Factory question edited")
+    rows.append(dict(id="other", parentId=cid, body="Ignore this", user=LINEAR_ME,
+                     createdAt="2026-11-24T10:10:00Z"))
+    code, out = answers(capsys)
+    assert code == 1 and out["reply_problem"] == F.EDIT_NOTICE
+    code, out = _ask_run(chat, monkeypatch, capsys, {"questions": [ASK_Q], "answers": {Q1: "No"}})
+    assert code == 0 and len(out["answers"]) == 1 and "Ignore this" not in str(out["answers"])
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    assert call(F.dispatch, ["answers", JOB, "--cleanup"]) == 0
+    assert len(rows) == 3 and rows[-1]["parentId"] == cid
+    assert rows[-1]["body"] == "Factory sent the job back for approval."
+
+
+def test_direct_dialog_missing_linear_correction_never_reverts_to_chat(chat, monkeypatch, capsys):
+    cid = F.post_question(F.load(JOB))
+    rows = chat["store"].notes["GOO-1"]
+    rows[0]["createdAt"] = ASKED
+    code, _ = _ask_run(chat, monkeypatch, capsys, {"questions": [ASK_Q], "answers": {Q1: "Yes"}})
+    assert code == 0
+    rows.append(dict(id="correction", parentId=cid, body="Actually, keep CI.", user=LINEAR_ME,
+                     createdAt="2026-11-24T11:30:00Z"))
+    code, before = answers(capsys)
+    assert code == 0 and before["answers"][-1]["body"] == rows[-1]["body"]
+    expected = Path(before["file"]).read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(F.STORE, "comments", lambda _: [])
+        code, out = answers(capsys)
+        assert code == 1 and not out["answers"] and not out.get("needs_question")
+        assert out["deferred"] and Path(before["file"]).read_bytes() == expected
+        assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 1
+        assert not F.has_new_reply(F.load(JOB), [], F.time.monotonic() + 5)
+    assert F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
+    code, after = answers(capsys)
+    assert code == 0 and after["answers"] == before["answers"]
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    assert len(rows) == 3 and rows[-1]["parentId"] == cid
+
+
+def test_one_reply_slow_legacy_delivery_keeps_the_verified_time(chat, monkeypatch, capsys):
+    write_transcript(chat["tp"], [user_entry(PROMPT)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+    store = chat["store"]
+    with monkeypatch.context() as m:
+        m.setattr(store, "comments", lambda issue: [])
+        code, first = answers(capsys)
+    assert code == 0 and len(store.posted) == 1
+    # Linear accepted the post after the dialog but before collection
+    # completed. A later read must not mistake it for a missing correction.
+    store.notes["GOO-1"][0]["createdAt"] = "2026-11-24T11:00:02Z"
+    code, again = answers(capsys)
+    assert code == 0 and len(store.posted) == 1
+    assert first["answers"][0]["body"] == again["answers"][0]["body"]
+    assert not F.load(JOB)["answered"].get("deferred")
+
+
+def prepare_choice(chat, monkeypatch, capsys, *, desktop=False, question=ASK_Q, tid="toolu_9"):
+    F.post_question(F.load(JOB))
+    monkeypatch.setattr(F, "session_id", lambda: SID)
+    monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
+    chain = SRV_CHAIN if desktop else TERM_CHAIN
+    monkeypatch.setattr(H, "process_chain", lambda: (1, chain))
+    data = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [question]}, "session_id": SID, "tool_use_id": tid,
+            "transcript_path": str(chat["tp"])}
+    assert hook(monkeypatch, capsys, data) == ""
+    return data
+
+
+@pytest.mark.parametrize("desktop", [False, True], ids=["cli", "desktop"])
+@pytest.mark.parametrize("mode", ["no-post", "delayed-post", "normal"])
+def test_choice_recover_verified_selection_once(chat, monkeypatch, capsys, mode, desktop):
+    data = prepare_choice(chat, monkeypatch, capsys, desktop=desktop)
+    assert call(F.cmd_chat_pending) == 1  # a preflight is never an answer
+    capsys.readouterr()
+    args = ["answers", JOB, "--asked-since", ASKED]
+    assert call(F.dispatch, args) == 4
+    assert "not recorded" in capsys.readouterr().err
+    answer = "Only for doc previews."
+    notes = "Keep the regular checks."
+    result = {"questions": [ASK_Q], "answers": {Q1: answer}, "annotations": {Q1: {"notes": notes}}}
+    entries = ask_entries(ASK_Q, result)
+    # Time spent deciding need not fit the post-hook delivery window.
+    entries[-1]["timestamp"] = "2026-11-24T11:08:00.031Z"
+    if desktop:
+        entries[0] = user_entry("please ask me", **PHONE_TYPED)
+        entries[-1]["entrypoint"] = "claude-desktop"
+        set_chain(monkeypatch, 1, SRV_CHAIN)
+    write_transcript(chat["tp"], entries)
+    chat["clock"]["ts"] = "2026-11-24T11:08:01Z"
+    post = dict(data, hook_event_name="PostToolUse", tool_response=result)
+    if mode == "normal":
+        assert answer not in hook(monkeypatch, capsys, post)
+    assert call(F.cmd_chat_pending) == 0
+    assert json.loads(capsys.readouterr().out)["pending"][0]["records"] == 1
+    assert call(F.dispatch, args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "saved" and out["chat"]["accepted"] == 1
+    path = Path(out["file"])
+    assert path.read_text().count(answer) == path.read_text().count(notes) == 1
+    assert F.load(JOB)["answered"]["at"].startswith("2026-11-24T11:08:00")
+    rev = F.load(JOB)["rev"]
+    if mode == "delayed-post":
+        assert answer not in hook(monkeypatch, capsys, post)
+    assert call(F.dispatch, args) == 0
+    assert json.loads(capsys.readouterr().out)["answers"] == out["answers"]
+    assert F.load(JOB)["rev"] == rev
+    assert call(F.cmd_chat_pending) == 1
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    root, ack = chat["store"].notes["GOO-1"]
+    assert root["id"] == ack["parentId"] and answer not in json.dumps(chat["store"].notes)
+
+
+@pytest.mark.parametrize("fault", ["cancel", "wrong-call", "wrong-sid", "altered", "sidechain",
+                                   "auto", "old", "reask", "round", "new-head", "spec", "hold",
+                                   "other-mac", "error", "sensitive", "changed-prompt"])
+def test_choice_recovery_requires_current_scope_and_user(chat, monkeypatch, capsys, fault):
+    data = prepare_choice(chat, monkeypatch, capsys)
+    result = {"questions": [ASK_Q], "answers": {Q1: "No"}}
+    entries = ask_entries(ASK_Q, result)
+    # Never mutate the global fixture.
+    entries = json.loads(json.dumps(entries))
+    shared = chat["store"].docs[JOB]
+    if fault == "wrong-call":
+        entries[-1]["message"]["content"][0]["tool_use_id"] = "wrong"
+    elif fault == "wrong-sid":
+        entries[1]["sessionId"] = "wrong"
+    elif fault == "altered":
+        entries[1]["message"]["content"][0]["input"]["questions"][0]["options"][0]["label"] = "Other"
+    elif fault == "sidechain":
+        entries[-1]["isSidechain"] = True
+    elif fault == "auto":
+        entries[-1]["permissionDecision"]["source"] = "hook"
+    elif fault == "old":
+        entries[-1]["timestamp"] = "2026-11-24T10:35:00Z"
+    elif fault == "error":
+        entries[-1]["message"]["content"][0]["is_error"] = True
+    elif fault == "cancel":
+        entries[-1]["toolUseResult"]["answers"] = {}
+    elif fault == "reask":
+        shared["escalated_at"] = "2026-11-24T10:59:00Z"
+    elif fault == "round":
+        shared["round"] += 1
+    elif fault == "new-head":
+        shared["pushed_head"] = "c" * 40
+    elif fault == "spec":
+        (chat["jobs"] / JOB / "spec.md").write_text("New scope")
+    elif fault == "hold":
+        shared["hold"] = "stop"
+    elif fault == "other-mac":
+        shared["home"] = "other"
+    elif fault == "sensitive":
+        shared["kind"] = "SENSITIVE"
+    elif fault == "changed-prompt":
+        (chat["jobs"] / JOB / "decision.md").write_text("ESCALATE\nKIND: POLICY\n\n## For the human\nOther")
+    write_transcript(chat["tp"], entries)
+    if fault in ("error", "old", "spec", "reask", "hold", "other-mac", "round", "sensitive", "new-head"):
+        hook(monkeypatch, capsys, dict(data, hook_event_name="PostToolUse", tool_response=result))
+    assert call(F.dispatch, ["answers", JOB, "--asked-since", ASKED]) == 4
+    assert "not recorded" in capsys.readouterr().err
+    assert "answered" not in shared and not chat["store"].posted
+    assert not (chat["jobs"] / JOB / "answers.md").exists()
+
+
+def codex_parents(desktop=True):
+    def signed(name, ident):
+        return _p(name, sig=_sig(ident, "2DC432GLL2", "developer"))
+    binary = signed("/vendor/bin/codex", "codex")
+    if desktop:
+        return [binary, signed("/Applications/ChatGPT.app/Contents/Frameworks/Codex (Aperitif)",
+                               "com.openai.codex.helper"),
+                signed("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", "com.openai.codex")]
+    return [binary, _p("-zsh"), _p(F.CHAT_TERMINALS[0])]
+
+
+def setup_codex_choice(chat, monkeypatch, desktop=True, options=True, job=JOB):
+    if job != JOB:
+        make_job(chat["jobs"], job, phase="escalated", kind="POLICY", escalated_at=ASKED,
+                 linear="GOO-2")
+    question = "Which change should we make?"
+    if options:
+        question += "\n\nOptions:\n- Keep the checks (Recommended)\n- Skip docs only"
+    (chat["jobs"] / job / "decision.md").write_text("ESCALATE\nKIND: POLICY\n\n## For the human\n"
+                                                     + question + "\n")
+    F.post_question(F.load(job))
+    chain = codex_parents(desktop)
+    monkeypatch.setattr(H, "process_chain", lambda: (0, chain))
+    monkeypatch.setattr(F, "chat_owner_hook", lambda: H)
+    monkeypatch.setattr(F, "codex_interactive_cli", lambda pid: True)
+    monkeypatch.setattr(F, "codex_plugin_state", lambda: "enabled")
+    monkeypatch.setattr(F, "session_id", lambda: "codex-" + SID)
+    return chain
+
+
+@pytest.mark.parametrize("desktop", [True, False], ids=["desktop", "cli"])
+@pytest.mark.parametrize("custom", [False, True])
+def test_codex_choice_verified_once_and_continued(chat, monkeypatch, capsys, desktop, custom):
+    setup_codex_choice(chat, monkeypatch, desktop)
+    answer = "Only on Monday." if custom else "Skip docs only"
+    called = []
+    def pick(form):
+        called.append(form)
+        assert "Which change" in form["message"] and JOB in form["message"]
+        assert "GOO-1" in form["message"]
+        if custom and len(called) == 2:
+            assert set(form["requestedSchema"]["properties"]) == {"custom"}
+            return {"action": "accept", "content": {"custom": answer}}
+        assert "Skip docs only" not in form["message"]
+        assert set(form["requestedSchema"]["properties"]) == {"choice"}
+        opts = form["requestedSchema"]["properties"]["choice"]
+        assert opts["enum"][:2] == ["Keep the checks (Recommended)", "Skip docs only"]
+        assert "default" not in opts and form["requestedSchema"]["required"] == ["choice"]
+        return {"action": "accept", "content": {"choice": opts["enum"][-1] if custom else answer}}
+    result = F.codex_choice(JOB, SID, pick)
+    assert result["status"] == "saved" and answer not in json.dumps(result)
+    saved = F.load(JOB)["answered"]
+    assert saved["local_chat"] and answer not in json.dumps(saved)
+    expected_forms = 2 if custom else 1
+    assert F.codex_choice(JOB, SID, pick)["status"] == "saved" and len(called) == expected_forms
+    assert call(F.cmd_chat_pending) == 1
+    capsys.readouterr()
+    assert F.has_new_reply(F.load(JOB), [], F.time.monotonic() + 5)
+    code, out = answers(capsys)
+    assert code == 0 and len(out["answers"]) == 1 and out["answers"][0]["source"] == "Codex (from chat)"
+    assert out["answers"][0]["body"].splitlines()[0] == answer
+    assert F.chat_only(Path(out["file"]).read_text())
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    applied = F.codex_choice(JOB, SID, pick)
+    assert applied["status"] == "applied" and len(called) == expected_forms
+    assert applied["outcome"] == "approve" and applied["cleanup_pending"] is False
+    root, ack = chat["store"].notes["GOO-1"]
+    assert ack["parentId"] == root["id"] and "approval" in ack["body"] and answer not in ack["body"]
+    assert chat["store"].tags["GOO-1"] == ["Feature"] and not chat["store"].posted
+
+
+@pytest.mark.parametrize("result", [
+    None, {}, {"action": "cancel"}, {"action": "decline"},
+    {"action": "accept"}, {"action": "accept", "content": {}},
+    {"action": "accept", "content": {"choice": "not a listed choice"}},
+    {"action": "accept", "content": {"choice": "Skip docs only", "custom": "no"}},
+    {"action": "accept", "content": {"choice": "Skip docs only", "job": "x"}},
+    {"action": "accept", "content": {"choice": "Custom answer", "custom": "  "}},
+])
+def test_codex_choice_does_not_guess(chat, monkeypatch, result):
+    setup_codex_choice(chat, monkeypatch)
+    out = F.codex_choice(JOB, SID, lambda form: result)
+    assert out["status"] in ("cancelled", "rejected") and out["message"]
+    assert "answered" not in F.load(JOB) and not F.chat_records(JOB)
+    assert len(chat["store"].notes["GOO-1"]) == 1
+
+
+@pytest.mark.parametrize("fault", ["nested", "unsigned", "app-server", "unattended", "disabled",
+                                   "held", "remote", "sensitive", "resolve", "aliased", "missing"])
+def test_codex_choice_unavailable_never_opens_form(chat, monkeypatch, fault):
+    chain = setup_codex_choice(chat, monkeypatch, desktop=fault != "unattended")
+    shared = chat["store"].docs[JOB]
+    if fault == "nested":
+        chain.insert(1, codex_parents()[0])
+    if fault == "unsigned":
+        chain[0]["sig"] = None
+    if fault == "app-server":
+        chain[:] = chain[:1] + [_p("/usr/bin/python3")]
+    if fault == "unattended":
+        monkeypatch.setattr(F, "codex_interactive_cli", lambda pid: False)
+    if fault == "disabled":
+        monkeypatch.setattr(F, "codex_plugin_state", lambda: "disabled")
+    if fault == "held":
+        shared["hold"] = True
+    if fault == "remote":
+        shared["home"] = "elsewhere"
+    if fault == "sensitive":
+        shared["kind"] = "SENSITIVE"
+    if fault == "resolve":
+        shared["resolve"] = {"escalated_at": ASKED}
+    if fault == "missing":
+        (chat["jobs"] / JOB / "decision.md").unlink()
+    if fault == "aliased":
+        (chat["jobs"] / JOB / "decision.md").rename(chat["jobs"] / JOB / "old.md")
+        (chat["jobs"] / JOB / "decision.md").symlink_to("old.md")
+    result = F.codex_choice(JOB, SID, lambda form: pytest.fail("unavailable job was shown"))
+    assert result["status"] == "rejected" and "answered" not in shared
+
+
+@pytest.mark.parametrize("change", ["phase", "round", "spec", "question", "reask", "home", "head"])
+def test_codex_choice_changed_while_open(chat, monkeypatch, change):
+    setup_codex_choice(chat, monkeypatch)
+    def pick(form):
+        shared = chat["store"].docs[JOB]
+        if change == "spec":
+            (chat["jobs"] / JOB / "spec.md").write_text("different")
+        elif change == "question":
+            (chat["jobs"] / JOB / "decision.md").write_text("different")
+        else:
+            shared.update({"phase": {"phase":"spec"}, "round":{"round":2},
+                           "reask":{"escalated_at":LATER}, "home":{"home":"another"},
+                           "head":{"pushed_head":"c" * 40}}[change])
+        return {"action":"accept", "content":{"choice":"Skip docs only"}}
+    result = F.codex_choice(JOB, SID, pick)
+    assert result["status"] == "rejected"
+    assert "answered" not in F.load(JOB) and not chat["store"].posted
+    assert not (chat["jobs"] / JOB / "answers.md").exists()
+
+
+@pytest.mark.parametrize("job", [JOB, "Example.2", "GOO-1234"])
+def test_codex_choice_after_lost_save_never_requires_reentry(chat, monkeypatch, capsys, job):
+    setup_codex_choice(chat, monkeypatch, options=False, job=job)
+    write = chat["store"].write
+    def fail(doc):
+        raise F.StoreError("offline")
+    def pick(form):
+        assert set(form["requestedSchema"]["properties"]) == {"custom"}
+        monkeypatch.setattr(chat["store"], "write", fail)
+        return {"action":"accept", "content":{"custom":"Keep all the checks."}}
+    receipt = F.codex_choice(job, SID, pick)
+    assert receipt["status"] == "pending" and "Keep all" not in json.dumps(receipt)
+    monkeypatch.setattr(chat["store"], "write", write)
+    assert call(F.cmd_chat_pending) == 0
+    assert json.loads(capsys.readouterr().out)["pending"][0]["id"] == job
+    assert F.codex_choice(job, SID, lambda form: pytest.fail("asked twice"))["status"] == "saved"
+    assert (chat["jobs"] / job / "answers.md").read_text().count("Keep all the checks.") == 1
+    assert call(F.cmd_chat_pending) == 1
+
+
+@pytest.mark.parametrize("tty, command, eligible", [
+    ("ttys007", "/usr/local/bin/codex --profile factory", True),
+    ("/dev/ttys007", "codex resume", True),
+    ("ttys007", 'codex --profile factory "please review this choice"', True),
+    ("ttys007", 'codex "review this PR"', True),
+    ("ttys007", 'codex "debug the failing test"', True),
+    ("ttys007", 'codex -C "/Users/me/My Projects" app-server', False),
+    ("ttys007", '"/Volumes/Tools 1/codex" exec task', False),
+    ("ttys007", 'codex --cd "/tmp/Example Folder" "exec summary please"', True),
+    ("ttys007", 'codex --config "model = example" review', False),
+    ("ttys007", "codex --cloud", False),
+    ("ttys007", "codex --profile factory exec task", False),
+    ("ttys007", "codex --approve-for-me", False),
+    ("??", "codex", False),
+    ("ttys007", "codex exec", False),
+    ("ttys007", "codex app-server --listen stdio://", False),
+    ("ttys007", "codex --remote wss://localhost", False),
+])
+def test_codex_choice_tty(monkeypatch, tty, command, eligible):
+    import ctypes
+    import shlex
+    import sys
+
+    def run(args, **kwargs):
+        assert args == ["/bin/ps", "-p", "911", "-o", "tty="]
+        return subprocess.CompletedProcess(args, 0, f" {tty}\n", "")
+
+    args = shlex.split(command)
+    def sysctl(mib, n, buf, size, *_):
+        assert list(mib) == [1, 49, 911] and n == 3
+        sample = len(args).to_bytes(4, sys.byteorder) + b"/mock/codex\0\0\0"
+        sample += b"".join(os.fsencode(a) + b"\0" for a in args) + b"exec\0"
+        ctypes.memmove(buf, sample, len(sample))
+        size._obj.value = len(sample)
+        return 0
+    lib = type("MockLibrary", (), {"sysctl": staticmethod(sysctl)})
+    monkeypatch.setattr(F.sys, "platform", "darwin")
+    monkeypatch.setattr(F.os, "getppid", lambda: 911)
+    monkeypatch.setattr(F.os, "sysconf", lambda _: 1024)
+    monkeypatch.setattr(F.subprocess, "run", run)
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: lib())
+    assert F.codex_interactive_cli(911) is eligible
+    assert not F.codex_interactive_cli(912)
+
+
+@pytest.mark.parametrize("raw", [b"", b"\0" * 6, b"\x01\0\0\0path", b"\x02\0\0\0bin\0\0codex\0missing"])
+def test_codex_choice_unreadable_launch_is_unavailable(raw):
+    assert not F.codex_local_invocation(bytearray(raw), len(raw))
+
+
+@pytest.mark.parametrize("first", [b"", b"/unexpected/launcher"])
+def test_codex_choice_requires_a_recognizable_program_name(first):
+    import sys
+    block = bytearray((2).to_bytes(4, sys.byteorder) + b"/mock/codex\0\0" + first + b"\0review this\0end\0")
+    assert not F.codex_local_invocation(block, len(block))
+
+
+@pytest.mark.parametrize("failure", ["sensitive-local", "sensitive-shared", "approved", "linked-spec"])
+def test_codex_choice_requires_matching_artifacts(chat, monkeypatch, failure):
+    setup_codex_choice(chat, monkeypatch)
+    dec = chat["jobs"] / JOB / "decision.md"
+    if failure == "sensitive-local":
+        dec.write_text(dec.read_text().replace("POLICY", "SENSITIVE"))
+    elif failure == "sensitive-shared":
+        chat["store"].docs[JOB]["decision"] = {"kind": "SENSITIVE"}
+    elif failure == "approved":
+        dec.write_text(dec.read_text().replace("ESCALATE", "APPROVE"))
+    else:
+        (dec.parent / "spec.md").symlink_to(dec)
+    status = F.codex_choice(JOB, SID, lambda form: pytest.fail("wrong kind"))
+    assert status["status"] == "rejected"
+    assert not F.chat_records(JOB)
+
+
+@pytest.mark.parametrize("job,issue", [("Example.2", "GOO-1"), ("GOO-1234", "GOO-1234"),
+                                        ("GOO-1234", "GOO-2"), ("A_Job-2", "GOO-1")])
+def test_choice_claude_uses_whole_local_id_once(chat, monkeypatch, capsys, job, issue):
+    make_job(chat["jobs"], job, phase="escalated", kind="POLICY", escalated_at=ASKED, linear=issue)
+    (chat["jobs"] / job / "decision.md").write_text((chat["jobs"] / JOB / "decision.md").read_text())
+    F.post_question(F.load(job))
+    monkeypatch.setattr(F, "session_id", lambda: SID)
+    monkeypatch.setattr(H.runpy, "run_path", lambda _: vars(F))
+    monkeypatch.setattr(H, "process_chain", lambda: (1, TERM_CHAIN))
+    marker = Q1.replace(JOB, job)
+    q = dict(ASK_Q, question=marker)
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+               "session_id": SID, "tool_use_id": "toolu_9", "transcript_path": str(chat["tp"]),
+               "tool_input": {"questions": [q]}}
+    assert hook(monkeypatch, capsys, payload) == ""
+    write_transcript(chat["tp"], ask_entries(q, {"questions": [q], "answers": {marker: "No"}}))
+    assert call(F.cmd_chat_pending) == 0
+    pending, = json.loads(capsys.readouterr().out)["pending"]
+    assert pending["id"] == job and pending["records"] == 1
+    assert call(F.dispatch, ["answers", JOB, "--asked-since", ASKED]) == 4
+    capsys.readouterr()
+    assert call(F.dispatch, ["answers", job, "--asked-since", ASKED]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["chat"]["accepted"] == 1 and not saved["chat"]["rejected"]
+    assert saved["status"] == "saved" and not F.load(JOB).get("answered")
+
+
+@pytest.mark.parametrize("fault", ["moved", "multi", "receipt-error", "verifier-error", "ok",
+                                   "context-reordered", "context-ok"])
+def test_choice_claude_checks_explicit_options_and_preflight_delivery(chat, monkeypatch, capsys, fault):
+    text = "What scope?\n\nOptions:\n- Yes (Recommended)\n- No"
+    (chat["jobs"] / JOB / "decision.md").write_text("ESCALATE\nKIND: POLICY\n\n## For the human\n" + text)
+    F.load(JOB)
+    q = dict(ASK_Q, question=f"{text}\n[owner-answer {JOB} q={F.chat_qhash(text)}]")
+    if fault.startswith("context-"):
+        q["question"] += "\nThe code review is complete."
+    if fault in ("moved", "context-reordered"):
+        q["options"] = q["options"][::-1]
+    if fault == "multi":
+        q["multiSelect"] = True
+    def fail(*args):
+        raise RuntimeError("local failure")
+    if fault == "receipt-error":
+        monkeypatch.setattr(H, "append", fail)
+    monkeypatch.setattr(H.runpy, "run_path", fail if fault == "verifier-error" else lambda _: vars(F))
+    monkeypatch.setattr(H, "process_chain", lambda: (1, TERM_CHAIN))
+    out = hook(monkeypatch, capsys, {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+                                    "session_id": SID, "tool_use_id": "toolu_9", "transcript_path": str(chat["tp"]),
+                                    "tool_input": {"questions": [q]}})
+    if fault in ("ok", "context-ok"):
+        assert out == "" and len(F.chat_records(JOB)) == 1
+    else:
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert not F.chat_records(JOB)
+
+
+def test_codex_choice_interrupted_during_first_read_after_accept(chat, monkeypatch, capsys):
+    setup_codex_choice(chat, monkeypatch)
+    store = chat["store"]
+    def interrupt(job):
+        raise KeyboardInterrupt("restart before the next remote read")
+    def pick(form):
+        tmp.setattr(store, "get", interrupt)
+        return {"action": "accept", "content": {"choice": "Skip docs only"}}
+    with monkeypatch.context() as tmp:
+        with pytest.raises(KeyboardInterrupt):
+            F.codex_choice(JOB, SID, pick)
+    assert call(F.cmd_chat_pending) == 0
+    capsys.readouterr()
+    assert F.codex_choice(JOB, SID, lambda _: pytest.fail("repeated"))["status"] == "saved"
+    assert len(F.chat_records(JOB)) == 1 and F.load(JOB)["answered"]["count"] == 1
+
+
+def test_codex_choice_existing_linear_reply_skips_form(chat, monkeypatch):
+    setup_codex_choice(chat, monkeypatch)
+    root, = chat["store"].notes["GOO-1"]
+    root["createdAt"] = ASKED
+    chat["store"].notes["GOO-1"].append(dict(id="reply", parentId=root["id"], body="Keep existing checks.",
+                                           user=LINEAR_ME, createdAt=LATER))
+    result = F.codex_choice(JOB, SID, lambda _: pytest.fail("already answered"))
+    assert result["status"] == "saved" and not F.chat_records(JOB)
+    assert F.load(JOB)["answered"]["latest_reply_id"] == "reply"
+    assert "Keep existing" not in json.dumps(result)
+
+
+def test_codex_choice_competing_form_is_suppressed(chat, monkeypatch):
+    setup_codex_choice(chat, monkeypatch)
+    def pick(form):
+        other = F.codex_choice(JOB, SID, lambda _: pytest.fail("double prompt"))
+        assert other["status"] == "pending"
+        return {"action": "accept", "content": {"choice": "Skip docs only"}}
+    assert F.codex_choice(JOB, SID, pick)["status"] == "saved"
+    assert len(F.chat_records(JOB)) == 1
+
+
+@pytest.mark.parametrize("question", [
+    "Question?\n- ordinary list\n- no options heading",
+    "Options:\n- First\n- Second",
+    "Question?\nOptions:\n- First",
+    "Question?\nOptions:\n- First\n- first",
+    "Question?\nOptions:\n- First\n- Second\nSummary",
+    "Question?\nOptions:\n- First\n- [ ] Second",
+    "Question?\nOptions:\n- First\n- Custom answer",
+    "Question?\nOptions:\n- First\n- " + "a" * 261,
+    "Question?\nOptions:\n- First\n- \u200d",
+    "Question?\nOptions:\n- First\n- > Second",
+    "Question?\nOptions:\n- First\n- Owner: NO",
+    "Question?\nOptions:\n- First\n- Second\nOptions:\n- One\n- Two",
+    "Question?\n~~~\nOptions:\n- First\n- Second",
+])
+def test_choice_never_invents_options_from_incomplete_or_example_lists(question):
+    assert F.choice_options(question) == []
+
+
+@pytest.mark.parametrize("stage", ["initial", "comments", "after_accept", "held", "write", "approval"])
+def test_codex_choice_reports_delivery_at_the_right_stage(chat, monkeypatch, stage):
+    store = chat["store"]
+    setup_codex_choice(chat, monkeypatch)
+    def fail(*args):
+        raise F.StoreError("provider details")
+    if stage in ("initial", "comments"):
+        monkeypatch.setattr(store, "get" if stage == "initial" else "comments", fail)
+    if stage == "approval":
+        store.docs[JOB]["decision"] = {"kind": "POLICY", "round": 8, "verdict": "ESCALATE"}
+    def pick(form):
+        assert stage in ("held", "after_accept", "write")
+        if stage == "held":
+            store.docs[JOB]["hold"] = "temporarily paused"
+        else:
+            monkeypatch.setattr(store, "get" if stage == "after_accept" else "write", fail)
+        return {"action": "accept", "content": {"choice": "Skip docs only"}}
+    outcome = F.codex_choice(JOB, SID, pick)
+    assert "provider details" not in json.dumps(outcome) and "Skip docs only" not in json.dumps(outcome)
+    if stage in ("initial", "comments", "approval"):
+        assert outcome["status"] == "rejected" and not F.chat_records(JOB)
+    else:
+        assert outcome["status"] == "pending" and len(F.chat_records(JOB)) == 1
+
+
+@pytest.mark.parametrize("source", ["Claude Code", "Codex"])
+def test_choice_retry_on_multiline_question_uses_only_unqualified_selection(source):
+    rec = {"source": source + " (from chat)", "body": "Retry\n\nQuestion: What next?\n\nOptions:\n- Retry\n- Stop"}
+    assert F.plain_push_retry([dict(rec, dialog_answer="Retry (Recommended)")])
+    assert not F.plain_push_retry([dict(rec, dialog_answer="Retry if the patch changes")])
+    assert not F.plain_push_retry([dict(rec, dialog_answer="Retry\n\nQuestion: What else?")])
+
+
+@pytest.mark.parametrize("second", [{"action": "decline"}, {"action": "cancel"}, None,
+                                      {"action": "accept", "content": {"choice": "Skip docs only"}},
+                                      {"action": "accept", "content": {"custom": " "}}])
+def test_codex_choice_custom_requires_a_complete_second_form(chat, monkeypatch, second):
+    setup_codex_choice(chat, monkeypatch)
+    forms = []
+    def pick(form):
+        forms.append(form["requestedSchema"]["required"])
+        return {"action": "accept", "content": {"choice": "Custom answer"}} if len(forms) == 1 else second
+    outcome = F.codex_choice(JOB, SID, pick)
+    assert forms == [["choice"], ["custom"]]
+    assert outcome["status"] in ("cancelled", "rejected") and not F.chat_records(JOB)
+    assert "answered" not in F.load(JOB)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("history", [False, True])
+def test_choice_recovery_requires_only_read_access_to_private_store(chat, monkeypatch, capsys, provider, history):
+    if history:
+        chat["clock"]["ts"] = "2026-11-20T11:00:00Z"
+        assert "captured" in hook(monkeypatch, capsys, prompt_payload(PROMPT, str(chat["tp"])))
+        chat["clock"]["ts"] = LATER
+    if provider == "claude":
+        prepare_choice(chat, monkeypatch, capsys)
+        write_transcript(chat["tp"], ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: "No"}}))
+    else:
+        setup_codex_choice(chat, monkeypatch)
+        with monkeypatch.context() as m:
+            def interrupted(*args):
+                raise F.StoreError("outage")
+            def pick(form):
+                m.setattr(chat["store"], "get", interrupted)
+                return {"action": "accept", "content": {"choice": "Skip docs only"}}
+            assert F.codex_choice(JOB, SID, pick)["status"] == "pending"
+    assert call(F.cmd_chat_pending) == 0
+    capsys.readouterr()
+    def no_private_write(*args):
+        pytest.fail("a session must not need write access to owner-chat")
+    monkeypatch.setattr(F, "chat_mark", no_private_write)
+    monkeypatch.setattr(F, "chat_lock", no_private_write)
+    assert call(F.cmd_answers, JOB) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "saved" and len(out["answers"]) == 1
+    assert "Question: " not in out["answers"][0]["body"]
+    assert call(F.cmd_chat_pending) == 1
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    assert len(chat["store"].notes["GOO-1"]) == 2
+
+
+def test_codex_choice_replay_does_not_move_between_jobs(chat, monkeypatch, capsys):
+    setup_codex_choice(chat, monkeypatch)
+    pick = lambda form: {"action": "accept", "content": {"choice": "Skip docs only"}}
+    assert F.codex_choice(JOB, SID, pick)["status"] == "saved"
+    original = F.load(JOB)
+    rec = F.chat_records(JOB)[0]["rec"]
+    H.append(rec)
+    code, out = answers(capsys)
+    assert code == 0 and len(out["answers"]) == 1
+    assert F.load(JOB)["rev"] == original["rev"]
+    other = "Example.2"
+    setup_codex_choice(chat, monkeypatch, job=other)
+    H.append(dict(rec, id=other))  # damaged receipt
+    copied = dict(rec, id=other)
+    copied["sha256"] = F.chat_sha(copied)  # same question text, different job binding
+    H.append(copied)
+    code, out = answers(capsys, other)
+    assert code == 1 and len(out["chat"]["rejected"]) == 2
+    assert "answered" not in F.load(other) and not (chat["jobs"] / other / "answers.md").exists()
+    assert call(F.cmd_chat_pending) == 1
+
+
+def test_codex_choice_later_correction_controls_the_status(chat, monkeypatch):
+    setup_codex_choice(chat, monkeypatch)
+    root, = chat["store"].notes["GOO-1"]
+    root["createdAt"] = ASKED
+    def pick(form):
+        later = F.dt.datetime.now(F.dt.timezone.utc) + F.dt.timedelta(seconds=10)
+        chat["store"].notes["GOO-1"].append(dict(id="newer", parentId=root["id"], body="Keep the jobs.",
+                                               user=LINEAR_ME, createdAt=later.isoformat()))
+        return {"action": "accept", "content": {"choice": "Skip docs only"}}
+    status = F.codex_choice(JOB, SID, pick)
+    assert status["status"] == "superseded"
+    assert all(s not in json.dumps(status) for s in ("Keep the jobs", "Skip docs only"))
+    saved = F.load(JOB)["answered"]
+    assert saved["latest_reply_id"] == "newer" and not saved.get("dialog_id")
+    assert F.codex_choice(JOB, SID, lambda _: pytest.fail("already saved"))["status"] == "saved"
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_codex_choice_uncertain_local_write_checks_first(chat, monkeypatch, capsys, written):
+    setup_codex_choice(chat, monkeypatch)
+    append = H.append
+    def fail(rec):
+        if written:
+            append(rec)
+        raise OSError("unconfirmed")
+    monkeypatch.setattr(H, "append", fail)
+    result = F.codex_choice(JOB, SID, lambda _: {"action": "accept", "content": {"choice": "Skip docs only"}})
+    assert result["status"] == "unconfirmed" and "Skip docs only" not in json.dumps(result)
+    code, out = answers(capsys)
+    assert code == (0 if written else 1)
+    assert len(out["answers"]) == int(written)
+
+
+def test_choice_pending_uses_completed_time_for_overlapping_claude_dialogs(chat, monkeypatch, capsys):
+    prepare_choice(chat, monkeypatch, capsys, tid="first")
+    prepare_choice(chat, monkeypatch, capsys, tid="last")
+    def completed(tid, answer, time):
+        entries = ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: answer}}, tid=tid)
+        entries[-1]["timestamp"] = time
+        return entries
+    one = completed("first", "A", "2026-11-24T11:03:00Z")
+    two = completed("last", "B", "2026-11-24T11:05:00Z")
+    write_transcript(chat["tp"], one[:-1] + two[:-1] + one[-1:])
+    assert answers(capsys)[0] == 0
+    assert call(F.cmd_chat_pending) == 1
+    capsys.readouterr()
+    write_transcript(chat["tp"], one[:-1] + two[:-1] + one[-1:] + two[-1:])
+    assert call(F.cmd_chat_pending) == 0
+    assert json.loads(capsys.readouterr().out)["pending"][0]["records"] == 1
+    code, out = answers(capsys)
+    assert code == 0 and out["answers"][-1]["body"].splitlines()[0] == "B"
+    assert call(F.cmd_chat_pending) == 1
+
+
+@pytest.mark.parametrize("fault", ["token", "linear", "outcome", "dialog_id", "thread", "both", "deferred"])
+def test_codex_choice_requires_committed_receipt_for_applied(chat, monkeypatch, fault):
+    setup_codex_choice(chat, monkeypatch)
+    pick = lambda _: {"action": "accept", "content": {"choice": "Skip docs only"}}
+    assert F.codex_choice(JOB, SID, pick)["status"] == "saved"
+    assert call(F.cmd_reopen, JOB, ["--to", "approve"]) == 0
+    job = chat["store"].docs[JOB]
+    if fault == "deferred":
+        job["answered"]["deferred"] = True
+    elif fault == "both":
+        job["answer_cleanup"]["thread"] = job["answered"]["thread"] = "old"
+    else:
+        job["answer_cleanup"][fault] = "old"
+    result = F.codex_choice(JOB, SID, lambda _: pytest.fail("no new decision"))
+    assert result["status"] == "rejected" and "outcome" not in result
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_choice_made_in_old_form_cannot_replace_a_deferred_decision(chat, monkeypatch, capsys, provider):
+    def defer():
+        root, = chat["store"].notes["GOO-1"]
+        root["createdAt"] = ASKED
+        chat["store"].notes["GOO-1"].append(dict(id="first", parentId=root["id"], body="Wait for the owner.",
+                                               user=LINEAR_ME, createdAt="2026-11-24T11:01:00Z"))
+        assert answers(capsys)[0] == 0
+        assert call(F.cmd_defer_answer, JOB) == 0
+        capsys.readouterr()
+
+    if provider == "codex":
+        setup_codex_choice(chat, monkeypatch)
+        def obsolete(form):
+            defer()
+            return {"action": "accept", "content": {"choice": "Skip docs only"}}
+        result = F.codex_choice(JOB, SID, obsolete)
+        assert result["status"] == "rejected"
+    else:
+        first = prepare_choice(chat, monkeypatch, capsys)
+        defer()
+        completed = ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: "Skip docs only"}})
+        completed[-1]["timestamp"] = "2026-11-24T11:02:00Z"
+        write_transcript(chat["tp"], completed)
+        assert call(F.dispatch, ["answers", JOB, "--asked-since", ASKED]) == 4
+        capsys.readouterr()
+
+    assert call(F.cmd_chat_pending) == 1
+    capsys.readouterr()
+    code, out = answers(capsys)
+    assert code == 0 and out["deferred"] and not out["file"]
+    assert F.load(JOB)["answered"]["latest_reply_id"] == "first"
+    if provider == "codex":
+        result = F.codex_choice(JOB, SID, lambda _: {"action": "accept", "content":
+                                {"choice": "Keep the checks (Recommended)"}})
+        assert result["status"] == "saved"
+    else:
+        chat["clock"]["ts"] = "2026-11-24T11:03:00Z"
+        assert hook(monkeypatch, capsys, dict(first, tool_use_id="fresh")) == ""
+        fresh = ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: "Keep the checks"}}, tid="fresh")
+        fresh[-1]["timestamp"] = "2026-11-24T11:04:00Z"
+        write_transcript(chat["tp"], completed + fresh)
+        assert call(F.cmd_chat_pending) == 0
+        capsys.readouterr()
+    for _ in range(2):
+        code, out = answers(capsys)
+        assert code == 0 and out["status"] == "saved"
+        assert len(out["answers"]) == 2 and out["answers"][-1]["body"].startswith("Keep the checks")
+        assert "Skip docs only" not in json.dumps(out["answers"])
+    assert call(F.cmd_chat_pending) == 1
+
+
+@pytest.mark.parametrize("value, allowed", [
+    ("Keep the team together 👩‍💻", True), ("می‌خواهم بازبینی شود", True),
+    ("\u200c \u200d", False), ("\u202eRetry", False), ("Invalid\x00text", False),
+])
+def test_codex_choice_preserves_visible_text_with_joiners(chat, monkeypatch, value, allowed):
+    setup_codex_choice(chat, monkeypatch, options=False)
+    status = F.codex_choice(JOB, SID, lambda _: {"action": "accept", "content": {"custom": value}})
+    assert status["status"] == ("saved" if allowed else "rejected")
+    assert value not in json.dumps(status, ensure_ascii=False)
+    if allowed:
+        assert value in (chat["jobs"] / JOB / "answers.md").read_text()
+    else:
+        assert not F.chat_records(JOB)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("pause", ["hold", "resolve"])
+def test_choice_paused_after_capture_reports_deferred_then_recovers(chat, monkeypatch, capsys, provider, pause):
+    store = chat["store"]
+    if provider == "claude":
+        prepare_choice(chat, monkeypatch, capsys)
+        write_transcript(chat["tp"], ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: "Hold off."}}))
+    else:
+        setup_codex_choice(chat, monkeypatch)
+    def pause_job():
+        store.docs[JOB][pause] = "on hold" if pause == "hold" else {"escalated_at": ASKED}
+    if provider == "codex":
+        def pick(form):
+            pause_job()
+            return {"action": "accept", "content": {"choice": "Skip docs only"}}
+        assert F.codex_choice(JOB, SID, pick)["status"] == "pending"
+    else:
+        pause_job()
+    code, out = answers(capsys)
+    assert code == 1 and out["deferred"] and not out["file"]
+    assert "answered" not in F.load(JOB) and not store.posted and not store.removed
+    assert call(F.cmd_chat_pending) == 1
+    capsys.readouterr()
+    del store.docs[JOB][pause]
+    assert call(F.cmd_chat_pending) == 0
+    capsys.readouterr()
+    code, out = answers(capsys)
+    assert code == 0 and out["status"] == "saved" and len(out["answers"]) == 1
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_choice_resolution_retains_private_context_without_granting_authority(chat, monkeypatch, capsys, provider):
+    from test_resolve import RESOLVE, prompts
+    store = chat["store"]
+    head = "c" * 40
+    store.docs[JOB].update(pr=5, round=3, max_rounds=3, pushed_head=head, escalated_stage="review",
+                           lenses_round={"3": ["code"]}, pr_review_changes=head)
+    monkeypatch.setattr(F, "head", lambda d: head)
+    monkeypatch.setattr(F, "pr_head", lambda d: head)
+    folder = chat["jobs"] / JOB
+    (folder / "round-3").mkdir()
+    (folder / "round-3" / "review-code.md").write_text(f"VERDICT: PASS\nHEAD: {head}\nBASE: {'b' * 40}\n")
+    private = "Keep my choice local."
+    with monkeypatch.context() as session:
+        if provider == "claude":
+            prepare_choice(chat, session, capsys)
+            write_transcript(chat["tp"], ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: private}}))
+            assert answers(capsys)[0] == 0
+        else:
+            setup_codex_choice(chat, session, options=False)
+            result = F.codex_choice(JOB, SID, lambda _: {"action": "accept", "content": {"custom": private}})
+            assert result["status"] == "saved"
+        assert call(F.cmd_defer_answer, JOB) == 0
+        assert call(F.cmd_resolve, JOB, RESOLVE) == 1
+        assert F.load(JOB)["phase"] == "escalated" and not store.posted
+    asked = prompts(monkeypatch)
+    assert call(F.cmd_resolve, JOB, RESOLVE) == 0
+    assert len(asked) == 1 and F.load(JOB)["phase"] == "approve"
+    assert len(store.posted) == 1 and private not in json.dumps(store.notes)
+    archived = (folder / "answers-1.md").read_text()
+    assert archived.count(private) == 1 and "(F resolve)" in archived
+    assert store.tags["GOO-1"] == ["Feature"]
+
+
+@pytest.mark.parametrize("legacy", ["prompt", "ask"])
+def test_choice_already_delivered_legacy_record_needs_no_private_write(chat, monkeypatch, capsys, legacy):
+    if legacy == "prompt":
+        data = prompt_payload(PROMPT, str(chat["tp"]))
+        entries = [user_entry(PROMPT)]
+    else:
+        result = {"questions": [ASK_Q], "answers": {Q1: "Keep the check."}}
+        entries = ask_entries(ASK_Q, result)
+        data = ask_payload([ASK_Q], result["answers"], tid="toolu_9")
+        data["transcript_path"] = str(chat["tp"])
+    write_transcript(chat["tp"], entries)
+    assert "captured" in hook(monkeypatch, capsys, data)
+    code, out = answers(capsys)
+    assert code == 0 and out["status"] == "saved"
+    before = list(chat["store"].posted)
+    def no_private_write(*args):
+        pytest.fail("a delivered record must not require private writes")
+    monkeypatch.setattr(F, "chat_mark", no_private_write)
+    monkeypatch.setattr(F, "chat_lock", no_private_write)
+    code, out = answers(capsys)
+    assert code == 0 and out["status"] == "saved" and chat["store"].posted == before

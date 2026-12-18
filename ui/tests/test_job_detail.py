@@ -196,16 +196,19 @@ def test_a_job_without_a_cache_shows_its_fields_by_the_same_allowlist(
         "write_token": WRITE_TOKEN,
         "docs": {"spec": DOCS_VALUE},
         "retry_push": {"head": "internal-retry-reference", "round": 2},
+        "answer_cleanup": {"token": "internal-cleanup-marker"},
         "unlisted_top": "top-unlisted-6b0e",
     }
     path.write_text(json.dumps(doc))
     for running in start(factory):
         res = running.get(f"/api/jobs/{NO_CACHE}")
-    for value in (doc["init_id"], WRITE_TOKEN, DOCS_VALUE, LEASE_SESSION, "internal-retry-reference", "top-unlisted-6b0e"):
+    for value in (doc["init_id"], WRITE_TOKEN, DOCS_VALUE, LEASE_SESSION, "internal-retry-reference",
+                  "internal-cleanup-marker", "top-unlisted-6b0e"):
         assert value.encode() not in res.body, value
     detail = res.json()
     assert detail["summary"]["cache"] == {}
-    shown = {k: v for k, v in doc.items() if k not in ("init_id", "write_token", "docs", "retry_push", "unlisted_top")}
+    hidden = ("init_id", "write_token", "docs", "retry_push", "answer_cleanup", "unlisted_top")
+    shown = {k: v for k, v in doc.items() if k not in hidden}
     assert detail["summary"]["local"] == {**shown, "lease": {"host": "mac-a"}}
     html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
     for k in shown:
