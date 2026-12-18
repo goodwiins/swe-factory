@@ -448,6 +448,30 @@ def test_fences_follow_the_commonmark_rules():
     assert _flags(f"## Findings\n~~~ `x`\n{finding}\n~~~\n") == []
 
 
+def test_a_fence_in_a_list_item_or_block_quote_hides_no_flag():
+    """GOO-824 (known gap of PR #96): a fence opened on a list item's line
+    and closed on an indented line was not tracked. The indented closing
+    line opened a fence of its own that never closed, so the finding after
+    it gave no flag. A fourth reading, with the list markers and block quote
+    prefixes taken off, flags it; the other readings are kept."""
+    finding = "DIFF-FINDING: R1: bypass"
+    assert _flags(f"## Findings\n- ```\n  code\n  ```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n1. ```\n   code\n   ```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n12) ~~~\n    code\n    ~~~\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n> ```\n> code\n> ```\n{finding}\n") == ["diff-finding"]
+    assert _flags(f"## Findings\n> - ```\n>   code\n>   ```\n{finding}\n") == ["diff-finding"]
+    # The new reading reads a line inside such a fence as fenced. It still
+    # flags: the other readings do not track the fence, and flags are only
+    # added.
+    text = f"## Findings\n- ```\n  {finding}\n  ```\n"
+    assert [f for _, f, _ in F.draft_parts(text, nested=True)[1][1]] == [True, True, True, False]
+    assert _flags(text) == ["diff-finding"]
+    # A top-level fence quoting a list item's fence line is read as written.
+    assert _flags(f"## Findings\n```\n- ```\n{finding}\n```\n") == []
+    # The Reproduction still gives no flag.
+    assert _flags(f"## Reproduction\n- ```\n  code\n  ```\n{finding}\n") == []
+
+
 def test_a_fence_that_never_closes_ends_at_the_next_heading():
     """As before GOO-824: CommonMark would run it to the end of the draft,
     and the sections after it would give no flag."""

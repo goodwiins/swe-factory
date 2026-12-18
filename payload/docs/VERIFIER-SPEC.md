@@ -693,6 +693,10 @@ What you tried that did not work. A `Proof:` you could not follow, and why.
 
 The draft supplies prose only. `CLAIM:` is kept to count how often the
 agent's reading differs from the runs; it never changes the verdict.
+The helper reads the first `CLAIM:` and the first `OBSERVES:` line
+outside a code fence (the section reading, section 4.6), so a quoted one
+inside a fence is an example; a draft that has the line only inside a
+fence keeps it (GOO-824 follow-up).
 
 Since 1.4 (R3-1) the helper copies `## Findings` and `## Notes` into the
 review file (section 4.6) for every verdict. A requirement or acceptance
@@ -906,10 +910,11 @@ Since 1.4.1 every `## ` line of the draft opens a section, as the helper's
 `section()` reads it. Since GOO-824 a `## ` line inside a closed code
 fence does not. The helper reads the fences once for the whole draft
 (`draft_parts`, `fenced_lines`: CommonMark's rules for a fence at the top
-level). Fences inside list items or block quotes are not tracked: a fence
-opened on a `- ` line, with an indented closing line, is read wrongly, and
-a `DIFF-FINDING:` line after it may give no flag. This is a known gap, and
-1.4.1 has it too.
+level). The sections do not track fences inside list items or block
+quotes: a fence opened on a `- ` line, with an indented closing line, is
+read wrongly, as 1.4.1 read it. Since the GOO-824 follow-up the flag read
+tracks them (the fourth reading below), so a `DIFF-FINDING:` line after
+such a fence flags.
 
 The section reading. Each fence is one of two kinds, decided once, at its
 opening line. A fence is *closed* when the first later line that could
@@ -939,8 +944,8 @@ reading alone. The read is one pass over the lines from the end and one
 from the start (`_fences_closed`): its time grows with the draft's size.
 
 The flag read. A `DIFF-FINDING:` line flags when it is outside a fence in
-any of three readings (`draft_diff_findings`). Each reading leaves out the
-sections it reads as `## Reproduction`. The three are kept side by side
+any of four readings (`draft_diff_findings`). Each reading leaves out the
+sections it reads as `## Reproduction`. The four are kept side by side
 because none covers another: once two readings end one fence at different
 lines, the fence lines after it open in one and close in the other.
 1. The section reading above. It flags a line after a fenced `## ` line
@@ -952,6 +957,14 @@ lines, the fence lines after it open in one and close in the other.
 3. 1.4.1's (`_section_reading`): every `## ` line opens a section and each
    section reads its own fences, its lines split also at `\x0c` or U+2028
    (`splitlines()`). It keeps every flag 1.4.1 gave.
+4. The section reading of the lines without their block quote `>`
+   prefixes and list item markers (`-`, `*`, `+`, or up to nine digits and
+   `.` or `)`), and without a list item's indent on its later lines
+   (`_container_lines`, `draft_parts` with `nested=True`). A line the
+   section reading puts inside a fence is read as written, so a top-level
+   fence that quotes a `- ```` line stays one fence. It flags a line after
+   a fence opened in a list item or block quote and closed on an indented
+   or quoted line.
 A missed flag hides a finding and a spare one costs a look, so a line that
 any reading shows is flagged. The notes copy the sections of the section
 reading only.

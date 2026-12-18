@@ -2356,8 +2356,19 @@ def read_draft(folder: Path) -> dict:
         text = (folder / "draft.md").read_text(errors="replace")
     except OSError:
         return {"claim": None, "observes": None, "text": ""}
-    m = re.search(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b", text)
-    o = re.search(r"(?m)^OBSERVES:\s*(.+)$", text)
+    # GOO-824: the first line outside a code fence (the section reading,
+    # fenced_lines); before, a quoted CLAIM: or OBSERVES: line inside a
+    # fence came first and fed the overclaim and the review's header. A
+    # draft that has the line only inside a fence keeps it, as before.
+    fenced = fenced_lines(text.split("\n"), DRAFT_HEADING)
+
+    def first(pattern: str) -> re.Match | None:
+        found = list(re.finditer(pattern, text))
+        return next((m for m in found if not fenced[text.count("\n", 0, m.start())]),
+                    found[0] if found else None)
+
+    m = first(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b")
+    o = first(r"(?m)^OBSERVES:\s*(.+)$")
     # GOO-910 (4): kept whole; the review cuts it after the scrub
     # (observes_line), so no cut splits a secret.
     return {"claim": m.group(1) if m else None, "observes": o.group(1).strip() if o else None,
@@ -2410,6 +2421,11 @@ FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 # Spec 1.4.1's fence line, for its per-section flag read (_section_reading).
 FENCE_LINE = re.compile(r"^ {0,3}(```|~~~)")
+# GOO-824: a block quote's `>` and a list item's marker (`-`, `*`, `+`, or
+# up to nine digits and `.` or `)`, then spaces), which _container_lines
+# takes off a line so a fence opened inside one is read.
+CONTAINER_QUOTE = re.compile(r"^ {0,3}> ?")
+CONTAINER_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(?=\S)")
 PLACEHOLDER = re.compile(r"<[^<>]*>")
 # Spec 1.4.1 (review minors): a `## ` line of a draft opens a section, as
 # `section()` reads it; same-named sections are read together. GOO-824: not
@@ -2554,7 +2570,37 @@ def fenced_lines(lines: list[str], heading: re.Pattern | None = None, first: boo
     return _fence_read(lines, heading, first)
 
 
-def draft_parts(text: str, first: bool = True) -> list[tuple[str | None, list[tuple[str, bool, int]]]]:
+def _container_lines(lines: list[str]) -> list[str]:
+    """GOO-824: the lines with their block quote `>` prefixes and list item
+    markers taken off, and a list item's later lines without its indent, so
+    a fence opened inside a list item or block quote reads as one at the
+    top level (`- ```` then an indented closing line). A line the section
+    reading (fenced_lines) puts inside a fence is kept as written: a
+    top-level fence that quotes `- ```` stays one fence."""
+    out, indent = [], 0
+    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
+        if fenced or not line.strip():
+            out.append(line)
+            continue
+        m = CONTAINER_QUOTE.match(line)
+        while m:
+            line = line[m.end():]
+            m = CONTAINER_QUOTE.match(line)
+        if indent and line[:indent].isspace():
+            line = line[indent:]
+        else:
+            indent = 0
+        m = CONTAINER_ITEM.match(line)
+        while m:
+            indent += m.end()
+            line = line[m.end():]
+            m = CONTAINER_ITEM.match(line)
+        out.append(line)
+    return out
+
+
+def draft_parts(text: str, first: bool = True,
+                nested: bool = False) -> list[tuple[str | None, list[tuple[str, bool, int]]]]:
     """The draft in one pass (GOO-824): split at each `## ` line outside a
     code fence, each line with whether it is fenced and where it starts in
     the text. The first part, titled None, holds the lines before the first
@@ -2563,14 +2609,17 @@ def draft_parts(text: str, first: bool = True) -> list[tuple[str | None, list[tu
     fenced `## ` line and the fence's closing line read as fenced, gave no
     flag and still reached the notes. `first` picks the reading
     (fenced_lines): the section reading, which the sections come from, or
-    the first GOO-824 one, which only the flag read still uses."""
+    the first GOO-824 one, which only the flag read still uses. `nested`
+    (the flag read only) reads the fences of the lines _container_lines
+    gives; the lines and the `## ` lines that split are as written."""
     # Split at \n only, as section() and markdown do: splitlines() would also
     # break at \x0c or U+2028 and let such a character hide a `## ` line
     # from the flag read (1.4.1 review minor).
     lines = text.split("\n")
     parts: list[tuple[str | None, list[tuple[str, bool, int]]]] = [(None, [])]
     pos = 0
-    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING, first)):
+    read = _container_lines(lines) if nested else lines
+    for line, fenced in zip(lines, fenced_lines(read, DRAFT_HEADING, first)):
         m = None if fenced else DRAFT_HEADING.match(line)
         if m:
             parts.append((m.group(1).strip(), []))
@@ -2629,7 +2678,7 @@ def draft_diff_findings(draft: dict) -> list[str]:
     form, nor a line inside a code fence (an example), nor the template
     line copied with its two `<...>` placeholders.
 
-    GOO-824: a line flags when it is outside a fence in any of three
+    GOO-824: a line flags when it is outside a fence in any of four
     readings, so no reading has to cover another:
     - the section reading (draft_parts), which the sections come from: a
       `## ` line inside a closed fence opens no section, so a finding after
@@ -2637,14 +2686,18 @@ def draft_diff_findings(draft: dict) -> list[str]:
     - the first GOO-824 reading (draft_parts, first=False): CommonMark's,
       but a fence that no later line closes ends at the next `## ` line;
     - spec 1.4.1's (_section_reading): every `## ` line opens a section,
-      each section reads its own fences.
+      each section reads its own fences;
+    - the section reading of the lines without their list item markers and
+      block quote prefixes (draft_parts, nested=True): a fence opened on a
+      `- ` line and closed on an indented line ends there, so a finding
+      after it flags.
     Each reading leaves out its own `## Reproduction`. Listed in draft
     order, a line once."""
     text = draft.get("text") or ""
     found: dict[int, str] = {}
     whole: list[tuple[int, str]] = []
-    for first in (True, False):
-        for title, lines in draft_parts(text, first):
+    for first, nested in ((True, False), (False, False), (True, True)):
+        for title, lines in draft_parts(text, first, nested):
             if title == "Reproduction":
                 continue
             for line, fenced, pos in lines:
