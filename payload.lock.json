@@ -1,5 +1,5 @@
 {
-  "version": "0.2.137",
+  "version": "0.2.138",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -130,7 +130,7 @@
     {
       "src": "payload/factory/bin/factory-job-session",
       "dst": ".claude/factory/bin/factory-job-session",
-      "sha256": "82fba9dbcc09a5e29728c34132fbc01d05c83976ba1ce3cdd5036dbfbfd33c50",
+      "sha256": "e3ed0479ea9b89e86a1efc9a83f1170443e53f70a3a165e5d2b91b58dae487ed",
       "mode": 493
     },
     {
@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/factory-up",
       "dst": ".claude/factory/bin/factory-up",
-      "sha256": "8798bd742520f524ffa81b2cff63c3c7c3496198b45de084b557de7ae92d59ed",
+      "sha256": "ec859218676abe7dcf667c3e276ebbc175a96e0a52ccbef4a4a0c686ff7624a2",
       "mode": 493
     },
     {
@@ -1150,7 +1150,7 @@
     {
       "src": "payload/factory/tests/test_job_session.py",
       "dst": ".claude/factory/tests/test_job_session.py",
-      "sha256": "33183b4f92d40771525e8849c085a48073e3d23de8da17314b713206d81f7008",
+      "sha256": "cd3f2fb1ea228a022905b5cc4fdbdb90c84220fc635c3520ef79066e310b23c5",
       "mode": 420
     },
     {
@@ -1258,7 +1258,7 @@
     {
       "src": "payload/factory/tests/test_up.py",
       "dst": ".claude/factory/tests/test_up.py",
-      "sha256": "1e1d744811b934e4dd560d1b19f9382b00ebd23083288daa983d0f1caf2984eb",
+      "sha256": "3454fd0cbd8f4784a9a3bf971c842cbb18cae169951f94eff1363161c96d2a92",
       "mode": 420
     },
     {
@@ -1819,6 +1819,7 @@
       "63ea505af670738de105cc8699bde193488cdb283ee70e5b1337f2ca5a415a3f",
       "6e8b9e08309d5430463175a24f2d7f8a1ffbef3e0ee7b9d080c52e1bace89086",
       "72d0df5e404418b3e5b5c1ca20464a9ba39094a61cec4bbae9e1e16356ccad5f",
+      "82fba9dbcc09a5e29728c34132fbc01d05c83976ba1ce3cdd5036dbfbfd33c50",
       "8b7bcbe721de1ac820a3274931fbcf0de5f61e15f310e7537428c5b03c75c28b",
       "ad68ab0289d2e293a1cef50ee8ba82279cbda9ad9adb86aa9c873bc90092f669",
       "b274b55363af4c36c6b510ccd2f967ac728709687a9d112ce57b07f36d1e133a",
@@ -2885,6 +2886,7 @@
       "1ea4742d70300720f378f9102a4961a65010594baa467251a6adb8ae50bc6fcd",
       "224a970e690818a0320d2a99dc05ed15f0d24d24f18d934c3edc460bf28462a9",
       "2407c7a553f3bfaa5baef9e3b9abebc1dc8e0b36427e783b93edc09b73301d65",
+      "33183b4f92d40771525e8849c085a48073e3d23de8da17314b713206d81f7008",
       "59a68ad8bfe1889babc957f2dcae6e4e68d0a4bcb04ccd455e66e0099dcdb78d",
       "7c088a6e3b77f1e37619148f5baeb596d81f028714b8877acb57af76527a007d",
       "7d19f03ae5dddb90821ad0b58bdec4dd84db8164a4f5251957794cf237db0867",
