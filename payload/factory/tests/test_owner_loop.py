@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from test_factory import F, LINEAR_ME, call, jobs, make_job  # noqa: F401
+from test_factory import F, LINEAR_ME, call, gh_comment, jobs, make_job  # noqa: F401
 from test_owner_chat import (ASKED, ASK_Q, JOB, LATER, Q1, SID, answers, ask_entries,
                              chat, hook, prepare_choice, setup_codex_choice, write_transcript)  # noqa: F401
 
@@ -148,6 +148,13 @@ def test_must_wait(chat, monkeypatch, capsys, channel, scenario):
             assert answers(capsys)[0] == 1
             assert F.load(JOB)["answered"]["deferred"] == "missing"
             assert call(F.cmd_defer_answer, JOB) == 0
+            capsys.readouterr()
+            # Another partial read must preserve the intentional deferral
+            # and tell the next worker why a new dialog is inappropriate.
+            rev = F.load(JOB)["rev"]
+            code, result = answers(capsys)
+            assert code == 1 and "new decision" in result.get("deferred", "")
+            assert F.load(JOB)["rev"] == rev
         saved = F.load(JOB)["answered"]
         assert saved["deferred"] is True and "missing_dialog" not in saved
         assert not F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
@@ -336,3 +343,36 @@ def test_capture_blocks_second_prompt(chat, monkeypatch, capsys, channel):
     assert call(F.dispatch, ["ask-marker", JOB, "--question"]) != 0
     assert not capsys.readouterr().out
     assert answers(capsys)[1]["status"] == "saved"
+
+
+@pytest.mark.parametrize("absent", ["linear", "github", "legacy"])
+def test_mixed_reply_tie(chat, monkeypatch, capsys, absent):
+    """A partial read of a PR and a Linear reply tied for newest cannot pick a winner."""
+    store = chat["store"]
+    store.docs[JOB].update(pr=7, round=0, escalated_stage="spec")
+    F.post_question(F.load(JOB))
+    rows = store.notes["GOO-1"]
+    root, = rows
+    root["createdAt"] = ASKED
+    rows.append(reply(root, "first", PRIVATE, LATER))
+    pr = [gh_comment("Owner: " + CORRECTION, LATER)]
+    if absent != "legacy":
+        pr[0]["id"] = "IC_2"
+    monkeypatch.setattr(F, "answer_pr", lambda *a: {"comments": pr})
+    capsys.readouterr()
+    assert len(answers(capsys)[1]["answers"]) == 2
+    assert "latest_reply_id" not in F.load(JOB)["answered"]
+    part = rows if absent == "linear" else pr
+    missing = part.pop()
+    for _ in range(2):
+        assert answers(capsys)[0] == 1
+        assert not F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
+    part.append(missing)
+    assert F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
+    assert len(answers(capsys)[1]["answers"]) == 2
+    assert "latest_reply_id" not in F.load(JOB)["answered"]
+    assert call(F.cmd_defer_answer, JOB) == 0
+    assert not F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
+    rows.append(reply(root, "newer", PRIVATE, "2026-11-24T11:05:00Z"))
+    monkeypatch.setattr(F, "answer_pr", lambda *a: pytest.fail("unnecessary GitHub read"))
+    assert F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)

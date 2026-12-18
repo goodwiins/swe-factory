@@ -1893,6 +1893,11 @@ def owner_replies(d: dict, asked: float, pr_comments: list, comments: list) -> t
             entry = {"source": source, "at": c["createdAt"], "t": t, "body": body}
             if root and parent == root["id"]:
                 entry["reply_id"] = c["id"]
+            else:
+                # Keep legacy comments distinct from app-attributable
+                # thread replies, including on older reads without IDs.
+                ref = str(c.get("id") or hashlib.sha256(body.encode()).hexdigest())
+                entry["comment_ref"] = ("linear:" if linear else "pr:") + ref
             found.append(entry)
     return found, root["id"] if root else None
 
@@ -1945,7 +1950,7 @@ def missing_replies(rec: dict, rows: list) -> bool:
     """An equal-time correction can disappear without changing the newest
     timestamp. Require all the previously observed reply IDs at that time."""
     expected = rec.get("last_replies") or ([rec["latest_reply_id"]] if rec.get("latest_reply_id") else [])
-    return bool(set(expected) - {a.get("reply_id") for a in rows})
+    return bool(set(expected) - {a.get("reply_id") or a.get("comment_ref") for a in rows})
 
 
 def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -> bool:
@@ -1958,8 +1963,7 @@ def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -
     if rec.get("local_chat") and not rec.get("deferred") and epoch(rec["at"]) > edited:
         return True
 
-    def due(pr_rows, linear_rows):
-        rows, _ = owner_replies(d, asked, pr_rows, linear_rows)
+    def due(rows):
         if not rows:
             return False
         latest = max(row["t"] for row in rows)
@@ -1968,8 +1972,14 @@ def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -
             return False
         return reply_due(rec, latest)
 
-    if asked is not None and due([], comments):
-        return True
+    linear_rows = []
+    if asked is not None:
+        linear_rows, _ = owner_replies(d, asked, [], comments)
+        if due(linear_rows):
+            return True
+        if not d.get("pr"):
+            return False
+        comments = []  # retain the verified rows without filtering twice
     pr = {}
     if d.get("pr"):
         left = deadline - time.monotonic()
@@ -1978,9 +1988,10 @@ def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -
         pr = answer_pr(d, asked is None, min(30, left))
     if asked is None:
         asked = epoch(pr.get("createdAt") or d.get("created"))
-    else:
-        comments = []  # already checked above
-    return asked is not None and due(pr.get("comments") or [], comments)
+        if asked is None:
+            return False
+    remaining, _ = owner_replies(d, asked, pr.get("comments") or [], comments)
+    return due(linear_rows + remaining)
 
 
 def cmd_defer_answer(job: str) -> None:
@@ -2231,7 +2242,8 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
                           "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")})
     # The service can return equal-time replies in either order. Keep a
     # stable file and receipt without attributing the tie to either sender.
-    found.sort(key=lambda a: (a["t"], a.get("reply_id") or "", a.get("sha256") or ""))
+    found.sort(key=lambda a: (a["t"], a.get("reply_id") or "",
+                              a.get("sha256") or "", a.get("comment_ref") or ""))
     if edited and not posted and (not found or found[-1]["t"] <= edited):
         extra["reply_problem"] = EDIT_NOTICE
         found = []
@@ -2267,8 +2279,10 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
                 else:
                     rec.pop("missing_dialog", None)
                 save(d)
-        if not edited and rec.get("deferred") == "missing" and current_answer(d):
-            extra["deferred"] = "waiting for the last recorded reply to reappear"
+        if not edited and current and rec.get("deferred"):
+            reason = ("waiting for the last recorded reply to reappear" if rec["deferred"] == "missing"
+                      else "waiting for a new decision or waiver")
+            extra.setdefault("deferred", reason)
         return {"answers": [], "file": None, **extra}
     if not local or (not in_resolve and current_answer(d) and not reply_due(rec, found[-1]["t"])):
         why = "held, resolving or on another Mac" if not local else "waiting for a new decision or waiver"
@@ -2385,8 +2399,10 @@ def record_answered(d: dict, answers: list[dict], sha: str, scope: dict,
         receipt["reply_ids"] = ids
         if answers[-1].get("reply_id") and len(latest) == 1:
             receipt["latest_reply_id"] = answers[-1]["reply_id"]
-        elif len(latest) > 1:
-            receipt["last_replies"] = [a["reply_id"] for a in latest if a.get("reply_id")]
+    if "latest_reply_id" not in receipt:
+        refs = [a.get("reply_id") or a.get("comment_ref") for a in latest]
+        if any(refs):
+            receipt["last_replies"] = [ref for ref in refs if ref]
     old = d.get("answered") or {}
     if (current_answer(d) and not old.get("deferred") and old["at"] == at and old.get("sha") == sha
             and (not thread or thread == old.get("thread"))

@@ -21,6 +21,8 @@ CASES = {
        for channel in CHANNELS},
     **{f"test_tied_receipt_returns[{channel}]": "Wait for the missing local receipt before retrying."
        for channel in ("claude", "codex")},
+    **{f"test_mixed_reply_tie[{absent}]": "Match the latest Linear and PR replies together before continuing."
+       for absent in ("linear", "github", "legacy")},
     "test_reordered_replies": "Stabilize equal-time replies without crediting a winner.",
     "test_followup_captured": "Collect the completed follow-up without another reminder.",
     **{f"test_late_tie[{channel}]": "Compare the new reply against the last known local receipt."
