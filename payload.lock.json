@@ -1,5 +1,5 @@
 {
-  "version": "0.2.131",
+  "version": "0.2.132",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -94,7 +94,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "8eb8e1f696ee28e0b46015e06b0bd04a50ecc1ce2e582699fe10903f6f270053",
+      "sha256": "962769d18c619782d632f79b8367d5b3f8889e6be01ad0929bccc2dae985f5db",
       "mode": 420
     },
     {
@@ -244,7 +244,7 @@
     {
       "src": "payload/factory/bin/sheets.py",
       "dst": ".claude/factory/bin/sheets.py",
-      "sha256": "8b382e9ca95af82160042fe1112bfeb3bf37367e3d84f4aa07f8480b191ecdeb",
+      "sha256": "b7234329bb36cdb276f27d2597d240b1cef1690a318028e9a7a3958c338fa241",
       "mode": 420
     },
     {
@@ -1120,7 +1120,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "8ac5fa3cf560617e44a2ff358f6f3590df6de64a72dddc8f178e06763631caec",
+      "sha256": "746a3022c1f293e09131137dc9ebc5ed148444ceb46f02bc5471deb092b08feb",
       "mode": 420
     },
     {
@@ -2060,6 +2060,7 @@
       "9bfc7bb56265bbbca5aeb597947368101c5e2c16963082b5bbb0b86524611b78",
       "9c7cadb6b2b5dc868e9acff019549cb213ff08419885705b522bdf154845fa8e",
       "a0f1e1c41912a662c30d594dcfd7e1766d2d709fb1bf9c3da7c2cc15cd6aa95c",
+      "b6fa2610e5600edeaceda4b91f057109931b4d6eb33510b1c618dc9d4cec6848",
       "bc39b7fc2412b4c20e275ca1136b20bf52ecbb5fa251e28f8c6444b07f9e30a8",
       "c1bd3f5de30b05eccb10403416b7e4507851edb806d79a600ec354398df3821d",
       "c4407e1b38a222fe57a587f370440a4a17ab1608bed5f7d1f967d331257a7d94",
@@ -2749,6 +2750,7 @@
       "70ffd5f9cff62ca88e3e095adc00e29c17b8961a635545a882c1c82c6dc16dff",
       "73ce535bafe2beace66fe4ca0afa3d6ba5e371099675228447e445b33c01ff0a",
       "7f69287ce358feaea5a571696abab1cbaf82a81662279f8795b7bb2c8fae34c5",
+      "8ac5fa3cf560617e44a2ff358f6f3590df6de64a72dddc8f178e06763631caec",
       "93a993f81a24c5f26bc003424910dd4628faefdb766d27937905c683dd19f22a",
       "9de20567e587c1a15d3316848650ba83693a25602418e70c5e8c5fced6ef8f34",
       "a88849918f9fe029ee43dfcd7f3e798cf16a734854d055e67476d4b455a19e72",
