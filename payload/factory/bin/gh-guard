@@ -387,6 +387,113 @@ OWNER_ASSIGN = re.compile(r"^(?:%s)\+?=" % "|".join(OWNER_ENV))
 OWNER_ENV_RE = re.compile(r"\b(?:%s)\b" % "|".join(OWNER_ENV))
 ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(|"
                       r"environ\s*\[[^\]]*\]\s*=|ENV\s*\[[^\]]*\]\s*=|env\s*\[[^\]]*\]\s*=")
+# GOO-911: code_verdict also reads the script files a command runs, and a
+# script that only names the identity variables (factory-sync's
+# `any(k in os.environ for k in AGENT_ENV)`) and pops an unrelated list is
+# no edit. Code that names one is refused only when it (a) edits the
+# environment itself, (b) removes or sets an identity name as a key on any
+# object, (c) builds a filtered copy of the environment, or (d) takes the
+# whole environment (a copy or an alias, not a read of one variable) and
+# has an ENV_EDIT word or sets an identity name as a key anywhere.
+_OWNER_ID = r"(?:%s)\b" % "|".join(OWNER_ENV)
+_JS_ENV = r"\b(?:process|Bun)\s*(?:\.\s*env\b|\[\s*['\"`]env['\"`]\s*\])"
+_ASSIGN_OP = r"(?:=(?![=~>])|\?\?=|\|\|=|&&=|//=|\.=|\|=)"
+# (a) the environment object, in each interpreter code_verdict reads
+ENV_DIRECT_EDIT = re.compile("|".join((
+    # python: os.environ, environ, os.environb
+    r"\benvironb?['\"]?\s*\)?\s*\.\s*(?:pop|popitem|clear|update|__delitem__|__setitem__|"
+    r"__ior__)\s*\(",
+    r"\bdel\s+[\w.]*\benvironb?\s*\[",
+    r"\benvironb?\s*\[[^\]]*\]\s*" + _ASSIGN_OP,
+    r"\benvironb?\s*(?:\|=|=(?![=~>]))",
+    # os/posix.unsetenv, putenv, setenv (python, JXA's $., luaposix, php)
+    r"\b(?:un)?setenv\s*\(|\bputenv\s*\(|\bclearenv\s*\(",
+    # node, bun, deno
+    r"\bdelete\s*\(?\s*(?:globalThis\s*\.\s*)?" + _JS_ENV,
+    _JS_ENV + r"\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*" + _ASSIGN_OP,
+    _JS_ENV + r"\s*=(?![=>])",
+    r"\b(?:Reflect\s*\.\s*(?:deleteProperty|set|defineProperty)|Object\s*\.\s*(?:assign|"
+    r"defineProperty|defineProperties|setPrototypeOf))\s*\(\s*(?:globalThis\s*\.\s*)?" + _JS_ENV,
+    r"\bDeno\s*\.\s*env\s*\.\s*(?:delete|set)\s*\(",
+    # ruby
+    r"(?<![$\w])ENV\s*\.\s*(?:delete(?:_if)?|clear|reject!|select!|filter!|keep_if|replace|"
+    r"update|merge!|store|shift)",
+    r"(?<![$\w])ENV\s*\[[^\]]*\]\s*" + _ASSIGN_OP,
+    # perl
+    r"\b(?:delete|local|undef)\s*\(?\s*[$@%]ENV\b",
+    r"[$@]ENV\s*\{[^}]*\}\s*(?:" + _ASSIGN_OP + r"|x=)",
+    r"%ENV\s*=(?![=~>])",
+    # php
+    r"\bunset\s*\(\s*\$_(?:ENV|SERVER)\b",
+    r"\$_(?:ENV|SERVER)\s*(?:\[[^\]]*\])?\s*=(?![=>])",
+    # tcl (expect, tclsh): the env array
+    r"\b(?:unset|set|append|lappend|incr)\s+(?:-\S+\s+)*(?:::)?env\s*\(",
+    r"\barray\s+(?:unset|set)\s+(?:::)?env\b",
+)))
+# (b) an identity name as the key that goes, or gets a value, on any object
+OWNER_KEY_EDIT = re.compile("|".join((
+    # e.pop("CLAUDECODE"), h.delete("X"), d.update({"X": ""}), Reflect.deleteProperty(e, "X")
+    r"(?:\.\s*(?:pop|remove|discard|delete|delete_if|set|store|update|merge!?|except|without|"
+    r"omit|assign|__delitem__|__setitem__)|\b(?:unsetenv|setenv|putenv|omit|deleteProperty|"
+    r"__delitem__|__setitem__))\s*\(\s*(?:[^,()]{0,120},\s*)?(?:\{\s*|\[\s*|dict\s*\(\s*)?"
+    r"['\"`:]?" + _OWNER_ID,
+    # del e["X"], delete e.X, delete $h{X}, unset($e['X']), unset env(X), unset X
+    r"\b(?:del|delete|unset)\b\s*\(?\s*(?:-\w+\s+)*[$@%]?(?:[\w.$:>-]*?(?:\[|\{|\(|\.|->)\s*)?"
+    r"['\"`]?" + _OWNER_ID,
+    # e["X"] = "", e.X = '', $h{X} = '', set e(X) ""
+    r"(?:\[\s*['\"`]?" + _OWNER_ID + r"['\"`]?\s*\]|\{\s*['\"`]?" + _OWNER_ID +
+    r"['\"`]?\s*\}|\.\s*" + _OWNER_ID + r")\s*" + _ASSIGN_OP,
+    r"\bset\s+(?:::)?\w*\(\s*" + _OWNER_ID,
+    # shell text in the code (osascript's do shell script, expect's exec):
+    # env -u X, export X, X=value
+    r"(?:\s-u\s*|--unset[=\s]+)['\"]?" + _OWNER_ID,
+    r"\bexport\s+(?:-\w+\s+)*" + _OWNER_ID,
+    r"(?:^|[\s;&|(\"'`])" + _OWNER_ID + r"=(?!=)",
+)), re.M)
+# (c) a copy of the environment built by going through it
+ENV_FILTER = re.compile("|".join((
+    r"\benvironb?\s*\.\s*(?:items|keys|values)\s*\(",
+    r"\bfor\s+\(?\s*\w+(?:\s*,\s*\w+)*\s*\)?\s+in\s+(?:os\s*\.\s*)?environb?\b",
+    r"\b(?:filter|map)\s*\([^;\n]{0,200}?\benvironb?\b",
+    r"\bObject\s*\.\s*(?:entries|keys|values|getOwnPropertyNames)\s*\(\s*(?:globalThis\s*\.\s*)?"
+    + _JS_ENV,
+    r"\bfor\s*\(\s*(?:const|let|var)?\s*[^;)]{0,80}?\s(?:in|of)\s+" + _JS_ENV,
+    r"\{[^{}]*\.\.\.\s*[\w$]+\s*\}\s*=\s*" + _JS_ENV,  # const {X, ...rest} = process.env
+    r"(?<![$\w])ENV\s*\.\s*(?:reject|select|filter|filter_map|map|each|each_pair|to_a|keys|"
+    r"slice|except|inject|reduce|each_with_object|find_all|partition)\b",
+    r"\b(?:keys|values|each|grep|map)\b[^;]{0,120}?%ENV\b",
+    r"\b(?:array_filter|array_diff_key|array_diff_ukey|array_intersect_key|array_walk|foreach)"
+    r"\s*\(\s*(?:getenv\s*\(\s*\)|\$_(?:ENV|SERVER)\b)",
+    r"\barray\s+(?:get|names)\s+(?:::)?env\b",
+)))
+# (d) the whole environment, not a read of one variable: dict(os.environ),
+# os.environ.copy(), {**os.environ}, e = os.environ, {...process.env},
+# Object.assign({}, process.env), ENV.to_h, %h = %ENV, getenv(), ...
+ENV_WHOLE = re.compile("|".join((
+    r"(?<!\bin\s)(?<!\bin\sos\.)(?<!\bimport\s)(?<!\bimport\sos\.)\benvironb?\b(?!\s*\.\s*"
+    r"(?:get|setdefault|__contains__|__getitem__)\s*\(|\s*\[[^\]]*\](?!\s*" + _ASSIGN_OP + r"))",
+    r"(?<!\bin\s)" + _JS_ENV + r"(?!\s*(?:\??\.\s*[\w$]+|\?\.\s*\[|\[))",
+    r"(?<![$\w])ENV\b(?!\s*[\[{]|\s*\.\s*(?:fetch|key\?|has_key\?|include\?|member\?|values_at|"
+    r"dig)(?![\w!?]))",
+    r"%ENV\b",
+    r"\bgetenv\s*\(\s*\)",
+    r"\$_(?:ENV|SERVER)\b(?!\s*\[)",
+    r"\bDeno\s*\.\s*env\s*\.\s*toObject\s*\(",
+    r"\bupvar\b[^\n;]*\benv\b",
+)))
+# the identity name as a mapping key or keyword: {**os.environ, "X": ""}, dict(os.environ, X="")
+OWNER_KEY_SET = re.compile(r"\b" + _OWNER_ID + r"['\"`]?\s*(?::(?!:)|=>|=(?![=~]))")
+
+
+def owner_env_edit(code: str) -> bool:
+    """GOO-911: does code that names a session identity variable edit the
+    environment (or a copy of it) so that the variable can go or go blank?"""
+    if not OWNER_ENV_RE.search(code):
+        return False
+    return bool(ENV_DIRECT_EDIT.search(code) or OWNER_KEY_EDIT.search(code)
+                or ENV_FILTER.search(code)
+                or (ENV_WHOLE.search(code)
+                    and (ENV_EDIT.search(code) or OWNER_KEY_SET.search(code))))
 UNSETTERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osascript",
                 "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
@@ -3060,7 +3167,7 @@ def code_verdict(code: str, interp: str, cwd: str | None = None,
     reads that brought it are nested (spawn_verdict)."""
     if HELPER.search(code) and (interp in ("osascript", "expect") or PTY_CODE.search(code)):
         return deny("the factory helper run under a pseudo-terminal", OWNER_HINT)
-    if OWNER_ENV_RE.search(code) and ENV_EDIT.search(code):
+    if owner_env_edit(code):  # GOO-911: an edit, not a mention
         return deny("code that removes a session identity variable", OWNER_HINT)
     why = cred_code_verdict(code, interp)  # GOO-1073 (gap 2)
     if why:
