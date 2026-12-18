@@ -105,7 +105,10 @@ may write, so a test could rewrite it (an atexit hook after the session).
 Under the helper the report goes instead to FACTORY_VERIFY_REPORT_FD, the
 write end of a pipe the helper holds, with FACTORY_VERIFY_NONCE in it. The
 plugin reads both variables when it loads, before any conftest or test
-module, and takes them out of os.environ. The helper reads exactly one
+module, and takes them out of os.environ. The helper imports it before
+pytest starts (sandbox.VERIFY_PYTEST_BOOT), so a plugin the repo's ini
+file names in addopts, which pytest loads before the command line's `-p`,
+no longer finds them either. The helper reads exactly one
 JSON document from the pipe and refuses one without its nonce, so a test
 that writes there too voids the run instead of changing it. Without the
 pipe (the plugin's own tests) the report goes to FACTORY_VERIFY_OUT as
@@ -117,6 +120,8 @@ Environment:
                           the .partial file is always written beside it
   FACTORY_VERIFY_REPORT_FD  the helper's report pipe (optional; GOO-863)
   FACTORY_VERIFY_NONCE    the nonce the report on the pipe carries
+  FACTORY_VERIFY_NONCE_FD  a pipe that holds that nonce instead: the helper
+                          never puts the nonce in the exec environment
   FACTORY_VERIFY_TARGETS  reproduction files, os.pathsep-separated; absolute,
                           or relative to FACTORY_VERIFY_TREE
   FACTORY_VERIFY_TREE     the side's worktree root (default: the cwd)
@@ -156,9 +161,34 @@ def _report_channel():
     never finds them in os.environ."""
     raw = os.environ.pop("FACTORY_VERIFY_REPORT_FD", None)
     nonce = os.environ.pop("FACTORY_VERIFY_NONCE", None)
+    nfd = os.environ.pop("FACTORY_VERIFY_NONCE_FD", None)
+    if nfd is not None and nfd.strip().isdigit():
+        nonce = _read_nonce(int(nfd))
     if raw is None or not raw.strip().isdigit():
         return None, None
     return int(raw), nonce or ""
+
+
+def _read_nonce(fd: int) -> str:
+    """The nonce from the helper's nonce pipe (runner startup code: the
+    helper never puts the nonce itself in the exec environment, which
+    `ps -wwE` shows for the whole run), read to its end and closed, so code
+    that runs later finds nothing there."""
+    got = b""
+    try:
+        while len(got) <= 256:
+            b = os.read(fd, 257 - len(got))
+            if not b:
+                break
+            got += b
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return got.decode("ascii", errors="replace").strip()
 
 
 REPORT_FD, REPORT_NONCE = _report_channel()

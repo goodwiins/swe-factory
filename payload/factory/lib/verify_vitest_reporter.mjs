@@ -4,9 +4,10 @@
 // The report goes to FACTORY_VERIFY_REPORT_FD, the write end of a pipe the
 // helper holds, with FACTORY_VERIFY_NONCE in it, as the pytest plugin's does
 // since GOO-863. It never goes to a file: the run's out folder is one the
-// test process may write. This module reads both variables when vitest loads
-// it, in vitest's own CLI process before any test file runs, and takes them
-// out of process.env, so the workers vitest starts later never see them. On
+// test process may write. The Node preload (lib/verify_net_guard.cjs) takes
+// both variables out of process.env before vitest's CLI or the repo's config
+// runs and hands them to this module only, so neither that code nor the
+// workers vitest starts later ever see them. On
 // macOS Node gives a child process no descriptor beyond its stdio, so a forked
 // worker has no handle on the pipe either. A test that reaches the pipe
 // anyway (pool threads share the process's descriptors) can only add bytes to
@@ -29,7 +30,15 @@ import fs from 'node:fs';
 
 const WRITE_WAIT_MS = 30000;
 
+// The channel comes from the Node preload (lib/verify_net_guard.cjs), which
+// took it out of the environment before the runner's or the repo's code
+// ran; without the preload (the reporter's own tests), from the environment.
 function channel() {
+  const take = globalThis[Symbol.for('factory.verify.reportChannel')];
+  if (typeof take === 'function') {
+    const held = take();
+    return held ? { fd: held.fd, nonce: held.nonce || '' } : { fd: null, nonce: '' };
+  }
   const raw = process.env.FACTORY_VERIFY_REPORT_FD;
   const nonce = process.env.FACTORY_VERIFY_NONCE;
   delete process.env.FACTORY_VERIFY_REPORT_FD;

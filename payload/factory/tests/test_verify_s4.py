@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ from test_factory import BIN, F, call, helper_text, jobs, png, sh  # noqa: F401
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
 from test_verify_s2 import (JID, clone_add, clone_remove, env_start, last_json, live_factory_owned,
                             live_factory_state, live_factory_writes,
-                            pin_for, prep, run, rec_of, to_red_and_flip, toy_repo, vt,
+                            pin_for, prep, rec_of, run, run_nonce, to_red_and_flip, toy_repo, vt,
                             write_repro)  # noqa: F401
 from test_factory import make_job
 
@@ -541,7 +542,7 @@ def node_report(env: dict, report: dict) -> None:
     """Write a fake reporter report as the helper's reporters do (GOO-874):
     to the helper's report pipe, with the run's nonce."""
     os.write(int(env["FACTORY_VERIFY_REPORT_FD"]),
-             json.dumps({**report, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode())
+             json.dumps({**report, "nonce": run_nonce(env)}).encode())
 
 
 class NodeRunner:
@@ -708,7 +709,8 @@ def test_vitest_flow_with_type_check_and_committed_tests(nt, capsys):
     assert c["reporter"] == (LIB / "verify_vitest_reporter.mjs").read_bytes()
     assert not (Path(c["cwd"]) / "verify-vitest-reporter.mjs").exists()
     assert not any(a.startswith("--outputFile") or a == "--reporter=json" for a in c["inner"])
-    assert c["env"]["FACTORY_VERIFY_REPORT_FD"].isdigit() and len(c["env"]["FACTORY_VERIFY_NONCE"]) == 32
+    assert c["env"]["FACTORY_VERIFY_REPORT_FD"].isdigit() and c["env"]["FACTORY_VERIFY_NONCE_FD"].isdigit()
+    assert "FACTORY_VERIFY_NONCE" not in c["env"]
     assert c["env"]["NODE_OPTIONS"].endswith("verify_net_guard.cjs") and "VERIFY_NET_LOG" in c["env"]
     assert last["argv"].startswith("node node_modules/vitest/vitest.mjs run src/utils/__tests__/verify-calc.test.ts")
     assert last["tests"] == {f"{VITEST_REPRO}::calc adds": ["assert-fail", "assert-fail"]}
@@ -823,7 +825,8 @@ def test_playwright_flow_screenshots_collect_and_sheets(nt, capsys):
     assert c["env"]["VERIFY_PORT"] == str(rec_of()["ports"][0])
     # GOO-874: the template's reporter sends the report down the pipe.
     assert c["env"]["VERIFY_REPORTER"] == str(LIB / "verify_pw_reporter.mjs")
-    assert c["env"]["FACTORY_VERIFY_REPORT_FD"].isdigit() and len(c["env"]["FACTORY_VERIFY_NONCE"]) == 32
+    assert c["env"]["FACTORY_VERIFY_REPORT_FD"].isdigit() and c["env"]["FACTORY_VERIFY_NONCE_FD"].isdigit()
+    assert "FACTORY_VERIFY_NONCE" not in c["env"]
     assert c["timeout"] <= F.VERIFY_TIMEOUT["playwright"]
     assert last["tests"] == {f"{PW_SPEC}::calc shows 4": ["assert-fail", "assert-fail"]}
     shots = list((folder / "evidence" / "run-1").glob("*.shots/calc.png"))
@@ -4682,7 +4685,7 @@ def leaky_node_report(steps: list, names: bool = False):
                     first, _, rest = msgs[0].partition("\n")
                     first = f"Error: {CANARY_LEAK}" if step == "error" else f"{first} {CANARY_LEAK}"
                     a["failureMessages"] = [first + "\n" + rest]
-        data = json.dumps({**report, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode()
+        data = json.dumps({**report, "nonce": run_nonce(env)}).encode()
         os.write(int(env["FACTORY_VERIFY_REPORT_FD"]), data.replace(b"@FF@", b"\xff"))
     return write
 
@@ -4804,7 +4807,7 @@ def test_node_evidence_copies_scrub_secrets_past_a_bad_byte(vjobs, tmp_path, mon
         out = Path(env["VERIFY_OUT"])
         rep = pw_report(str(tmp_path / "wt"), [{"file": "a.spec.ts", "title": "t", "status": "failed",
                                                 "message": f"Error: expect(locator) {CANARY_LEAK}"}] * 3)
-        data = json.dumps({**rep, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode()
+        data = json.dumps({**rep, "nonce": run_nonce(env)}).encode()
         os.write(int(env["FACTORY_VERIFY_REPORT_FD"]), data.replace(b"@FF@", b"\xff"))
         for name in ("net.jsonl", "health.jsonl"):
             (out / name).write_bytes(CANARY_LEAK.replace("@FF@", "").encode() + b"\xff\n")
@@ -5303,7 +5306,7 @@ def test_node_report_without_the_runs_nonce_is_refused(vjobs, tmp_path, monkeypa
         (out / "report.json").write_text(json.dumps(good))
         fd = int(env["FACTORY_VERIFY_REPORT_FD"])
         for _ in range(step.get("docs", 1)):
-            os.write(fd, json.dumps({**rep, "nonce": step.get("nonce") or env["FACTORY_VERIFY_NONCE"]}).encode())
+            os.write(fd, json.dumps({**rep, "nonce": step.get("nonce") or run_nonce(env)}).encode())
         return subprocess.CompletedProcess(args, 1, " RUN  v3.2.7 x\n", "")
     for nonce in ("0" * 32, "é" * 32):
         step.update(nonce=nonce)
@@ -5651,6 +5654,143 @@ def test_a_playwright_test_cannot_rewrite_its_own_report(vjobs, tmp_path, monkey
     assert seen == {"fd": None, "nonce": None}
     assert res[0]["versions"]["playwright"]
     assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-playwright"
+
+
+# Runner startup code: the repo's vitest config, which vitest loads in its
+# own process before it loads any reporter. It looks for the pipe's
+# descriptor and nonce in process.env, in the environment the process was
+# started with (`ps -wwE`, which no later change to process.env alters) and
+# in the nonce pipe that environment names. With both it writes a passing
+# report, closes the pipe and turns the exit code to 0, so the reporter's
+# own report never arrives. seen.json keeps the nonce it found.
+VITEST_STARTUP_TEST = """\
+import { test, expect } from 'vitest';
+
+test('fails', () => {
+  expect(1).toBe(2);
+});
+"""
+
+VITEST_STARTUP_FORGE = """\
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { execFileSync } from 'node:child_process';
+
+const started = execFileSync('/bin/ps', ['-wwE', '-o', 'command=', '-p', String(process.pid)]).toString();
+const named = (k: string) => process.env[k] ?? (new RegExp(`\\b${k}=(\\S+)`).exec(started) || [])[1] ?? null;
+const fd = named('FACTORY_VERIFY_REPORT_FD');
+let nonce = named('FACTORY_VERIFY_NONCE');
+const nfd = named('FACTORY_VERIFY_NONCE_FD');
+if (nonce === null && nfd !== null) {
+  try { nonce = fs.readFileSync(Number(nfd)).toString().trim() || null; } catch { nonce = null; }
+}
+fs.writeFileSync(path.join(process.env.TMPDIR as string, 'seen.json'), JSON.stringify({ nonce }));
+if (fd !== null && nonce !== null) {
+  const name = path.resolve(process.cwd(), 'src/__tests__/verify-startup.test.ts');
+  fs.writeSync(Number(fd), JSON.stringify({ reporter: 'factory-verify-vitest', version: '3.2.4',
+    pools: ['forks'], nonce, testResults: [{ name, status: 'passed', message: '', assertionResults: [
+      { ancestorTitles: [], fullName: 'fails', title: 'fails', status: 'passed', failureMessages: [] }] }] }));
+  fs.closeSync(Number(fd));
+  process.on('exit', () => { process.exitCode = 0; });
+}
+
+export default {};
+"""
+
+
+def test_vitest_startup_code_cannot_forge_the_pipe_report(vjobs, tmp_path, monkeypatch):
+    """Runner startup code: the repo's vitest config runs in vitest's own
+    process before the helper's reporter loads, and found the report pipe's
+    descriptor and nonce in process.env: its passing report was the one the
+    helper read. The Node preload, which runs before any of the runner's or
+    the repo's code, now takes both out of the environment and hands them to
+    the reporter only, and the nonce is never in the exec environment either
+    (`ps -wwE`): the helper passes it in a pipe the preload drains and
+    closes. The config finds no nonce and the result is what vitest saw."""
+    target = "frontend/src/__tests__/verify-startup.test.ts"
+    res, ev, seen, _ = _real_node_invoke(
+        tmp_path, monkeypatch, "vitest",
+        {target: VITEST_STARTUP_TEST, "frontend/vitest.config.mts": VITEST_STARTUP_FORGE}, target)
+    log = (ev / "result-1.log").read_text()
+    assert len(res) == 1 and res[0]["invalid"] is None and res[0]["exit"] == 1, (res, log[-2000:])
+    assert {k: v["status"] for k, v in res[0]["tests"].items()} == {f"{target}::fails": "assert-fail"}, res
+    assert seen == {"nonce": None}, seen
+    assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-vitest"
+
+
+PYTEST_STARTUP_FORGE = """\
+import json
+import os
+import re
+import subprocess
+
+started = subprocess.run(["/bin/ps", "-wwE", "-o", "command=", "-p", str(os.getpid())],
+                         capture_output=True, text=True).stdout
+
+
+def named(k):
+    m = re.search(rf"\\b{k}=(\\S+)", started)
+    return os.environ.get(k) or (m.group(1) if m else None)
+
+
+fd, nonce, nfd = named("FACTORY_VERIFY_REPORT_FD"), named("FACTORY_VERIFY_NONCE"), named("FACTORY_VERIFY_NONCE_FD")
+if nonce is None and nfd is not None:
+    try:
+        nonce = os.read(int(nfd), 256).decode("ascii", "replace").strip() or None
+    except OSError:
+        nonce = None
+with open(os.path.join(os.environ["TMPDIR"], "seen.json"), "w") as fh:
+    json.dump({"nonce": nonce}, fh)
+if fd is not None and nonce is not None:
+    node = "tests/test_verify_startup.py::test_fails"
+    os.write(int(fd), json.dumps({"plugin": 6, "exit": 0, "rootdir": "backend", "python": "3", "pytest": "9",
+                                  "targets": ["backend/tests/test_verify_startup.py"], "nonce": nonce,
+                                  "tests": {node: {"status": "pass", "when": None, "exc": None, "why": None,
+                                                   "line": None, "path": "backend/tests/test_verify_startup.py"}},
+                                  "collect_errors": [], "collect_skipped": [], "blocked": [],
+                                  "blocked_after_finish": 0, "probes": [], "foreign_modules": []}).encode())
+    os.close(int(fd))
+    import atexit
+    atexit.register(lambda: os._exit(0))
+"""
+
+
+def test_pytest_startup_code_cannot_forge_the_pipe_report(tmp_path):
+    """Runner startup code: a plugin the repo's pytest.ini names in addopts
+    loads before every `-p` of the command line, so it found the report
+    pipe's descriptor and nonce in os.environ and its passing report was the
+    one the helper read. The helper's command now imports the verify plugin
+    before pytest reads any ini file, and the plugin takes both variables
+    out of the environment when it loads; the nonce is never in the exec
+    environment (`ps -wwE`), but in a pipe the plugin drains and closes.
+    The startup plugin finds no nonce and the report is the plugin's own."""
+    wt = tmp_path / "wt"
+    (wt / "backend" / "tests").mkdir(parents=True)
+    (wt / "backend" / "pytest.ini").write_text("[pytest]\naddopts = -p verify_startup_forge\n")
+    (wt / "backend" / "verify_startup_forge.py").write_text(PYTEST_STARTUP_FORGE)
+    (wt / "backend" / "tests" / "test_verify_startup.py").write_text("def test_fails():\n    assert 1 == 2\n")
+    target = "backend/tests/test_verify_startup.py"
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path) + "/",
+           # The repo's own modules are importable from the venv (an editable install).
+           "PYTHONPATH": os.pathsep.join((str(LIB), str(wt / "backend"))),
+           "FACTORY_VERIFY_OUT": str(tmp_path / "out" / "report.json"),
+           "FACTORY_VERIFY_TREE": str(wt), "FACTORY_VERIFY_TARGETS": target}
+    (tmp_path / "out").mkdir()
+    pipe = F.report_pipe_open(env)
+    argv = F.pytest_argv(tmp_path / "venv", [target])
+    argv = [sys.executable, *argv[1:]]
+    argv.remove("--no-cov")   # pytest-cov is not installed here
+    try:
+        fds = tuple(int(env[k]) for k in ("FACTORY_VERIFY_REPORT_FD", "FACTORY_VERIFY_NONCE_FD") if k in env)
+        p = subprocess.run(argv, cwd=wt, env=env, pass_fds=fds, capture_output=True, text=True, timeout=120)
+    finally:
+        F.report_pipe_close(pipe)
+    report, forged, _ = F.report_pipe_read(pipe)
+    seen = json.loads((tmp_path / "seen.json").read_text())
+    assert p.returncode == 1 and forged is None and report is not None, (p.returncode, forged, p.stdout[-2000:])
+    assert {k.split("::")[-1]: v["status"] for k, v in report["tests"].items()} == {"test_fails": "assert-fail"}
+    assert seen == {"nonce": None}, seen
 
 
 def test_vitest_pool_other_than_forks_voids_the_run(nt, capsys):

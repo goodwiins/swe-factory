@@ -1402,7 +1402,7 @@ All test invocations, in every command, share the pieces below.
 
 | Runner | cwd | argv |
 |---|---|---|
-| pytest | worktree root | `<venv>/bin/python -P -m pytest -c backend/pytest.ini -p no:cacheprovider -p no:timeout --no-cov -p factory_verify_plugin <targets>` |
+| pytest | worktree root | `<venv>/bin/python -P -c VERIFY_PYTEST_BOOT -c backend/pytest.ini -p no:cacheprovider -p no:timeout --no-cov -p factory_verify_plugin <targets>` (`VERIFY_PYTEST_BOOT` imports the plugin, then runs `pytest.console_main()`; see "Runner startup code" at the end) |
 | vitest | `<worktree>/frontend` | `node <runner dir>/vitest/vitest.mjs run <targets relative to frontend> --reporter=default --reporter=./verify-vitest-reporter.mjs` (since 1.6) |
 | playwright | `<worktree>/frontend` | `node <runner dir>/@playwright/test/cli.js test --config=playwright.verify.config.ts --repeat-each=<n>` (one invocation per side; the first repeat warms the dev server and is dropped; since 1.6) |
 
@@ -1425,7 +1425,9 @@ test of that invocation; since 1.6, so is exit 0 with a failed row.
 the test process may write the out folder and the worktree. For every
 invocation the helper opens a pipe, passes its write end as
 `FACTORY_VERIFY_REPORT_FD` (the only descriptor the child gets beyond
-stdio) and a fresh nonce as `FACTORY_VERIFY_NONCE`, and drains the read
+stdio) and a fresh nonce, in a second pipe named by
+`FACTORY_VERIFY_NONCE_FD` (never in the environment itself; see "Runner
+startup code" at the end), and drains the read
 end while the run goes on (`report_pipe_open`). pytest's report comes from
 `lib/factory_verify_plugin.py` (1.5). vitest's comes from
 `lib/verify_vitest_reporter.mjs`: vite loads no module from outside the
@@ -1434,10 +1436,10 @@ project, so the helper copies it to `frontend/verify-vitest-reporter.mjs`
 removes it after, before the clean check; a copy that cannot be written
 makes the invocation invalid and vitest does not run. Playwright's comes
 from `lib/verify_pw_reporter.mjs`, which the template config names through
-`VERIFY_REPORTER`. Each reporter reads both variables when the runner loads
-it, in the runner's own process before any test file runs, and deletes
-them from `process.env`, so the workers, the dev server and every other
-child never see them; on macOS a Node parent passes its children no
+`VERIFY_REPORTER`. The Node preload (`verify_net_guard.cjs`) takes both
+variables and the nonce pipe before the runner's CLI or the repo's config
+runs, deletes them from `process.env` and hands them to the reporter, so
+the workers, the dev server and every other child never see them; on macOS a Node parent passes its children no
 descriptor beyond stdio, so they cannot reach the pipe either. That is why
 node runs the runner's CLI itself: under `corepack pnpm exec` the pipe
 would stop at corepack. `<runner dir>` is `node_modules`, or
@@ -1527,9 +1529,9 @@ GOO-910 review). The helper passes only:
 - playwright: `VERIFY_PORT`, `VERIFY_OUT=<evidence folder with a random
   name>`, and since 1.6 `VERIFY_REPORTER=<VERIFY_LIB>/verify_pw_reporter.mjs`.
 - every runner, since 1.5 (pytest) and 1.6 (vitest, playwright):
-  `FACTORY_VERIFY_REPORT_FD` and `FACTORY_VERIFY_NONCE` ("Reports",
-  above). The plugin or reporter takes both out of the environment when it
-  loads.
+  `FACTORY_VERIFY_REPORT_FD` and `FACTORY_VERIFY_NONCE_FD` ("Reports",
+  above). The plugin or the Node preload takes both out of the environment
+  when it loads.
 
 **Sandbox.** Every test invocation is wrapped:
 `/usr/bin/sandbox-exec -f <profile file> <argv>`. The helper writes the
@@ -3871,3 +3873,36 @@ own code, is writable from the sandbox and the clean check ignores it; in
 vitest's `threads` pool the test runs in the runner's process and can
 write to the pipe (which only voids the run) or change the reporter's
 state.
+
+### Runner startup code and the report pipe (2026-12-18)
+
+Code that runs in the runner's process before the plugin or reporter
+loads (a `-p` plugin the repo's `pytest.ini` names in `addopts`, which
+pytest loads before the command line's `-p`; the repo's vitest config,
+which vitest loads before any reporter) found `FACTORY_VERIFY_REPORT_FD`
+and `FACTORY_VERIFY_NONCE` in the environment, wrote a passing report
+with the nonce, closed the pipe and set the exit code to 0: the helper
+read that report. Even after the plugin or reporter removed the variables,
+`ps -wwE` of the process showed the environment it was started with.
+Each change has a regression test with the real runner.
+
+1. The nonce is never in the child's environment. `report_pipe_open`
+   writes it into a second pipe, closed for writing, and names its read
+   end in `FACTORY_VERIFY_NONCE_FD`; `run_group` passes that fd too. The
+   first code of the run reads it to its end and closes it.
+2. pytest: `pytest_argv` runs `python -P -c VERIFY_PYTEST_BOOT ...`,
+   which imports `factory_verify_plugin` (it takes the variables and the
+   nonce pipe when it loads) before pytest reads any ini file or loads any
+   other plugin; `-p factory_verify_plugin` then registers that module.
+3. vitest and Playwright: the Node preload `verify_net_guard.cjs`, which
+   Node loads before the runner's CLI and the repo's code, takes the
+   variables and the nonce pipe in every Node process and hands them once
+   to the helper's reporter through
+   `globalThis[Symbol.for('factory.verify.reportChannel')]`; without the
+   preload a reporter still reads the environment.
+
+Known limits, unchanged: code that reaches on purpose into the plugin's
+module state or for the preload's key; code that runs before the plugin's
+import (the interpreter's `.pth` files and `sitecustomize`, from the
+venv's install). `net.jsonl`, `health.jsonl` and the screenshots still
+come from the out folder.

@@ -1480,19 +1480,30 @@ def verify_marks_live(known: dict | None = None, priv: Path | None = None) -> tu
     return live, dead
 
 
+# Runner startup code: pytest puts the ini file's addopts before the command
+# line's, so a `-p` plugin the repo's pytest.ini names loaded before
+# factory_verify_plugin and found the report pipe's descriptor and nonce in
+# os.environ. The plugin is imported first instead, before pytest reads any
+# ini file or loads any other plugin; it takes both variables out of the
+# environment when it loads. The `-p` below then registers that module.
+VERIFY_PYTEST_BOOT = "import factory_verify_plugin, sys, pytest; sys.exit(pytest.console_main())"
+
+
 def pytest_argv(venv: Path, targets: list[str]) -> list[str]:
-    return [str(venv / "bin" / "python"), "-P", "-m", "pytest", "-c", "backend/pytest.ini",
+    return [str(venv / "bin" / "python"), "-P", "-c", VERIFY_PYTEST_BOOT, "-c", "backend/pytest.ini",
             "-p", "no:cacheprovider", "-p", "no:timeout", "--no-cov", "-p",
             "factory_verify_plugin", *targets]
 
 
 def shown_argv(argv: list[str], venv: Path | None) -> str:
-    """The command as reviews show it: `<venv>` for the venv, repo paths."""
+    """The command as reviews show it: `<venv>` for the venv, repo paths.
+    An argument with a space (VERIFY_PYTEST_BOOT) is shell-quoted."""
+    import shlex  # noqa: PLC0415
     out = []
     for a in argv:
         if venv is not None and a.startswith(str(venv)):
             a = "<venv>" + a[len(str(venv)):]
-        out.append(a)
+        out.append(shlex.quote(a) if re.search(r"\s", a) else a)
     return " ".join(out)
 
 
@@ -3166,26 +3177,41 @@ def invoke(job: str, key: str, rec: dict, runner: str, side: str, tree: Path, en
 def report_pipe_open(env: dict) -> dict:
     """The report pipe of one verify invocation (GOO-863; vitest and
     playwright since GOO-874): its write end and a fresh nonce go into the
-    child's `env` (run_group passes that fd and no other), and a thread
+    child's `env` (run_group passes those fds and no other), and a thread
     drains the read end from now on, so a large report never stalls the
     run. The plugin or reporter takes both variables out of the environment
-    when it loads, and writes one JSON document carrying the nonce."""
+    when it loads, and writes one JSON document carrying the nonce.
+
+    Runner startup code: the nonce itself is never in the child's
+    environment, where `ps -wwE` of the process shows it for the whole run
+    whatever the process later removes. FACTORY_VERIFY_NONCE_FD names the
+    read end of a second pipe that holds the nonce and is already closed
+    for writing; the first code of the run (the pytest plugin, which the
+    helper imports before pytest starts, or the Node preload) reads it and
+    closes it."""
     nonce = os.urandom(16).hex()
+    nr, nw = os.pipe()
+    try:
+        os.write(nw, nonce.encode())
+    finally:
+        os.close(nw)
     rfd, wfd = os.pipe()
-    env.update(FACTORY_VERIFY_REPORT_FD=str(wfd), FACTORY_VERIFY_NONCE=nonce)
+    env.update(FACTORY_VERIFY_REPORT_FD=str(wfd), FACTORY_VERIFY_NONCE_FD=str(nr))
     chunks: list[bytes] = []
     reader = threading.Thread(target=_drain_fd, args=(rfd, chunks, VERIFY_OUT_MAX), daemon=True)
     reader.start()
-    return {"wfd": wfd, "nonce": nonce, "chunks": chunks, "reader": reader}
+    return {"wfd": wfd, "nfd": nr, "nonce": nonce, "chunks": chunks, "reader": reader}
 
 
 def report_pipe_close(pipe: dict) -> None:
-    """The helper's copy of the write end, closed once the run is over, so
-    the reader sees the end of the pipe when the run's copies are gone."""
-    try:
-        os.close(pipe["wfd"])
-    except OSError:
-        pass
+    """The helper's copies of the write end and of the nonce pipe, closed
+    once the run is over, so the reader sees the end of the pipe when the
+    run's copies are gone."""
+    for key in ("wfd", "nfd"):
+        try:
+            os.close(pipe[key])
+        except (KeyError, OSError):
+            pass
 
 
 def report_pipe_read(pipe: dict) -> tuple[dict | None, str | None, bytes]:
