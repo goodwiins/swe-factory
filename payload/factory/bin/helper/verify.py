@@ -9,6 +9,7 @@
 # here calls any other part's names directly. Run the helper, not this file.
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import difflib
 import errno
@@ -2645,6 +2646,16 @@ def _container_lines(lines: list[str]) -> list[str]:
     out, indent = [], 0
     for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
         if fenced or not line.strip():
+            # Review of the PR #137 follow-up: a fenced line not indented
+            # under the list item ends it, so a later 4-space indented line
+            # (an indented code block) keeps its indent and opens no fence;
+            # a fenced line indented under the item loses the item's indent
+            # (its fence is the item's), and is otherwise kept as written.
+            if fenced and line.strip():
+                if indent and line[:indent].isspace():
+                    line = line[indent:]
+                else:
+                    indent = 0
             out.append(line)
             continue
         m = CONTAINER_QUOTE.match(line)
@@ -2676,7 +2687,16 @@ def _item_fences(lines: list[str], wrapped: bool = False) -> list[bool]:
     as the section reading reads them (fenced_lines), so a `- ```` line
     quoted in a top-level fence opens nothing. A paragraph's lazy
     continuation line (not indented under the item, and opening no list
-    item, quote, fence or heading) keeps its containers open."""
+    item, quote, fence or heading) keeps its containers open; a heading or
+    a thematic break is no paragraph, so the next line not indented under
+    the item ends it.
+    Review of the follow-up: as in CommonMark, a tab moves to the next
+    multiple of four columns, only spaces and tabs indent or make a line
+    blank, a thematic break (`* * *`) opens no item, an ordered item that
+    does not start at 1 opens none on a paragraph's continuation line, and
+    an item whose marker five or more spaces follow starts with an indented
+    code block (no fence). Each line costs time in its length only, not in
+    the number of open containers."""
     out = [False] * len(lines)
     filled = [i for i, x in enumerate(lines) if x.strip()]
     top = _fence_opening(lines[filled[0]]) if filled and not wrapped else None
@@ -2687,22 +2707,40 @@ def _item_fences(lines: list[str], wrapped: bool = False) -> list[bool]:
             out[a + 1:end] = _item_fences(lines[a + 1:end], True)
             return out
     closed = _fences_closed(lines, True)
-    stack: list[int] = []           # the open containers: -1 a block quote, else a list item's indent
+    stack: list[int] = []           # the open containers: -1 a block quote, else a list item's width
+    quotes: list[int] = []          # the places of the block quotes in stack
     fence = None                    # the open fence: (character, length), its depth, its line, held
     para = False                    # the last line was a paragraph's
     for i, line in enumerate(lines):
-        rest, depth = line, 0
-        for k in stack:
-            if k < 0:
-                m = CONTAINER_QUOTE.match(rest)
+        text = line.expandtabs(4) if "\t" in line else line
+        last = len(text.rstrip(" \r"))
+        # A thematic break runs to the end of the line: it can start at
+        # `brk` or later only (one character of `-*_` and spaces), so the
+        # pattern is tried once there, not at each item marker.
+        brk = last
+        if last and text[last - 1] in "-*_":
+            while brk and text[brk - 1] in (text[last - 1], " "):
+                brk -= 1
+        pos = depth = 0
+        run = ITEM_SPACES.match(text).end()     # where the spaces from pos end
+        while depth < len(stack):
+            if run >= last:         # blank from here on: each item goes on, a quote ends
+                j = bisect.bisect_left(quotes, depth)
+                depth = quotes[j] if j < len(quotes) else len(stack)
+                break
+            if stack[depth] < 0:
+                m = ITEM_QUOTE_AT.match(text, pos)
                 if not m:
                     break
-                rest = rest[m.end():]
-            elif rest.strip() and not rest[:k].isspace():
-                break
+                pos = m.end()
+                run = ITEM_SPACES.match(text, pos).end()
+            elif run - pos >= stack[depth]:
+                pos += stack[depth]
             else:
-                rest = rest[k:]
+                break
             depth += 1
+        rest = text[pos:]
+        blank = run >= last
         if fence:
             marks, d, start, held = fence
             if depth >= d and (held or not DRAFT_HEADING.match(line)):
@@ -2712,33 +2750,55 @@ def _item_fences(lines: list[str], wrapped: bool = False) -> list[bool]:
             if d:
                 out[start:i] = [True] * (i - start)
             fence = None
-        elif (depth < len(stack) and para and rest.strip() and not CONTAINER_QUOTE.match(rest)
+        elif (depth < len(stack) and para and not blank and not CONTAINER_QUOTE.match(rest)
               and not CONTAINER_ITEM.match(rest) and not _fence_opening(rest)
               and not ITEM_FENCE_BLOCK.match(rest)):
             continue                # a paragraph's lazy continuation line: its containers stay open
+        going = para and depth == len(stack) and not blank     # the paragraph goes on unless a block opens
         del stack[depth:]
+        while quotes and quotes[-1] >= depth:
+            quotes.pop()
         while True:
-            m = CONTAINER_QUOTE.match(rest)
+            m = ITEM_QUOTE_AT.match(text, pos)
             if m:
+                quotes.append(len(stack))
                 stack.append(-1)
+                end = m.end()
             else:
-                m = CONTAINER_ITEM.match(rest)
-                if not m:
+                m = None if pos >= brk and ITEM_BREAK_AT.match(text, pos) else ITEM_MARK_AT.match(text, pos)
+                if not m or (going and len(stack) == depth and m.group(1) and int(m.group(1)) != 1):
                     break
-                stack.append(m.end())
-            rest = rest[m.end():]
+                end = m.end() if len(m.group(2)) <= 4 else m.start(2) + 1
+                stack.append(end - pos)
+            pos = end
+        rest = text[pos:]
         marks = _fence_opening(rest)
         if marks:
             fence = (marks, len(stack), i, bool(stack) or closed[i])
-        para = not marks and bool(rest.strip())
+        if marks or blank:
+            para = False
+        elif going and len(stack) == depth and rest.startswith("    "):
+            para = True             # an indented line goes on with the paragraph
+        else:
+            para = not ITEM_FENCE_BLOCK.match(rest)
     if fence and fence[1]:
         out[fence[2]:] = [True] * (len(lines) - fence[2])
     return out
 
 
 # A line that opens a heading, a thematic break or an indented code block,
-# and so is no paragraph's lazy continuation line (_item_fences).
-ITEM_FENCE_BLOCK = re.compile(r"^(?: {0,3}(?:#{1,6}(?:[ \t]|$)|(?:[-*_][ \t]*){3,}$)| {4})")
+# and so is no paragraph's lazy continuation line (_item_fences), nor a
+# paragraph's own line.
+ITEM_FENCE_BLOCK = re.compile(
+    r"^(?: {0,3}(?:#{1,6}(?:[ \t]|\r?$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\r?$)| {4})")
+# _item_fences reads a line, its tabs expanded, from a place in it: the
+# spaces there, a block quote's `>`, a thematic break (which opens no list
+# item), and a list item's marker with the spaces after it (an ordered
+# item's number in group 1).
+ITEM_SPACES = re.compile(r" *")
+ITEM_QUOTE_AT = re.compile(r" {0,3}> ?")
+ITEM_BREAK_AT = re.compile(r" {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\r?$")
+ITEM_MARK_AT = re.compile(r" {0,3}(?:[-*+]|(\d{1,9})[.)])( +)(?=\S)")
 
 
 # A line _item_fences puts in a fence its container ends, as the readings

@@ -812,3 +812,91 @@ def test_repro_json_observes_cut_names_repro_json_and_keeps_the_cap(vt, capsys, 
     assert hdr.startswith("word word ") and hdr.endswith(" more characters in repro.json]")
     line = F.observes_line("x" * 800, "repro.json")
     assert line.endswith(" [cut: 541 more characters in repro.json]") and len(line) == F.VERIFY_DIFF_LINE_MAX
+
+
+def _read(text: str) -> tuple:
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "draft.md").write_text(text)
+        got = F.read_draft(Path(d))
+    return got["claim"], got["observes"]
+
+
+def test_a_heading_or_thematic_break_in_an_item_is_no_paragraph():
+    """Second review of the PR #137 follow-up: _item_fences took a heading
+    or a thematic break inside a list item (`- ### Example`, `- # T`,
+    `- ***`, and `* * *`, a thematic break rather than three items) for a
+    paragraph, so the next unindented line kept the item open as a lazy
+    continuation line. An indented opening line after it then opened a
+    fence in the item, the real top-level closing line ended that item
+    and opened a fence in every reading: read_draft took a quoted example
+    CLAIM: (a forged PASS) and a real DIFF-FINDING line gave no flag. In
+    CommonMark nothing continues a heading or a thematic break lazily."""
+    tail = "```\nCLAIM: CHANGES\nOBSERVES: real\n```\nCLAIM: PASS\nOBSERVES: quoted\n```\n"
+    for item in ("- ### Example\nSee below.\n", "- # Title\nlazy text\n", "- ***\nlazy text\n",
+                 "* * *\nlazy text\n"):
+        assert _read(f"{item}  ```\n  x\n{tail}") == ("CHANGES", "real"), item
+        text = f"## Findings\n{item}  ```\n  example\n```\nDIFF-FINDING: R1: head drops the check\n"
+        assert F.draft_diff_findings({"text": text}) == ["R1: head drops the check"], item
+    # A paragraph in an item still keeps it open (the lazy line).
+    assert _read(f"- Example\nlazy text\n  ```\n  x\n```\nCLAIM: PASS\nOBSERVES: quoted\n```\n"
+                 "CLAIM: CHANGES\nOBSERVES: real\n") == ("CHANGES", "real")
+
+
+def test_item_fences_count_columns_and_marker_rules_as_commonmark_does():
+    """Second review of the PR #137 follow-up: CommonMark puts each of these
+    DIFF-FINDING lines outside every fence and the base flagged them, but
+    _item_fences kept them in a list item's fence. A tab after the marker
+    reaches column 4 (not 2); an ordered item that does not start at 1
+    cannot interrupt a paragraph; five spaces after the marker start an
+    indented code block, not a fence; a line indented with no-break spaces
+    is not indented."""
+    finding = "DIFF-FINDING: R1: head drops the check"
+    for text in (f"## Findings\n-\t```\n  {finding}\n```\nx\n```\n",
+                 f"## Findings\nSome text\n2. ```\n   {finding}\nnext para\n",
+                 f"## Findings\n-     ```\n      {finding}\nnext\n"):
+        assert F.draft_diff_findings({"text": text}) == ["R1: head drops the check"], text
+    # The no-break spaces end the item, so `  ```` opens a top-level fence.
+    real, quoted = "CLAIM: CHANGES\nOBSERVES: real\n", "CLAIM: PASS\nOBSERVES: quoted\n"
+    assert _read(f"- ```\n  x\n  ```\n{quoted}```\n{real}```\n") == ("CHANGES", "real")
+
+
+def test_a_top_level_fence_ends_the_list_item_for_the_nested_reading():
+    """Second review of the PR #137 follow-up: _container_lines kept a list
+    item's indent across the lines of a top-level fence the item did not
+    hold, so a later 4-space indented ```` ``` ```` line (an indented code
+    block) lost three spaces and opened a fence in the nested reading,
+    which read_draft now uses: the real CLAIM: read as fenced."""
+    text = ("1. Example:\n  ```\n  x\n```\n    ```\nCLAIM: CHANGES\nOBSERVES: real\n```\n"
+            "CLAIM: PASS\nOBSERVES: quoted\n```\n")
+    assert _read(text) == ("CHANGES", "real")
+    # A fence indented under the item is read in the item: a finding after
+    # its closing line, still in the item, flags.
+    text = ("## Findings\n- ```\n- DIFF-FINDING: R1: x\n- DIFF-FINDING: R2: x\n   ```\n    ```\n"
+            "  DIFF-FINDING: R3: x\n")
+    assert F.draft_diff_findings({"text": text}) == ["R1: x", "R2: x", "R3: x"]
+
+
+@pytest.mark.timing
+def test_item_fences_time_is_linear_in_open_containers():
+    """Second review of the PR #137 follow-up: _item_fences walked every
+    open container on each line, slicing the line once per container, so
+    a line of n list markers then n blank or indented lines took time in
+    n squared (n=8000: 1.6 s for read_draft, 6.5 s for the flags; 32000
+    did not finish in 120 s). 4x n costs under 8x the CPU time, the least
+    of up to five measurements."""
+    import time
+
+    def cost(n: int) -> float:
+        lines = ("- " * n + "x\n" + "\n" * n + ("  " * n + "y\n") * 20).split("\n")
+        start = time.thread_time()
+        F._item_fences(lines)
+        return time.thread_time() - start
+
+    small = large = float("inf")
+    for _ in range(5):
+        small = min(small, cost(2000))
+        large = min(large, cost(8000))
+        if large < 8 * small:
+            break
+    assert large < 8 * small, (small, large)

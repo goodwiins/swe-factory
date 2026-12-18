@@ -975,10 +975,19 @@ then `  ````), that its container ends before any line closes it. As in
 CommonMark, the fence ends with its container: at the first non-blank line
 not indented under the item (a new item at the list's indent too) or
 without the quote's `>`; a paragraph's lazy continuation line keeps the
-container open. Every reading reads that fence's lines as fenced and opens
-or closes no fence at them, so the next top-level fence's opening line
-opens a fence: an example `DIFF-FINDING:` line inside that fence gives no
-flag, and a line after the item flags.
+container open, and a heading or a thematic break in the item is no
+paragraph. Also as in CommonMark, a tab moves to the next multiple of four
+columns, only spaces and tabs indent a line or leave it blank, a thematic
+break (`* * *`) opens no item, an ordered item that does not start at 1
+does not interrupt a paragraph, and five or more spaces after a marker
+start an indented code block, not a fence. The pass costs time in the
+draft's length only, however deep its containers nest. Every reading reads
+that fence's lines as fenced and opens or closes no fence at them, so the
+next top-level fence's opening line opens a fence: an example
+`DIFF-FINDING:` line inside that fence gives no flag, and a line after the
+item flags. The fourth reading ends a list item at a top-level fence line
+not indented under it, and reads a top-level fence indented under the item
+without the item's indent.
 A missed flag hides a finding and a spare one costs a look, so a line that
 any reading shows is flagged. The notes copy the sections of the section
 reading only.
