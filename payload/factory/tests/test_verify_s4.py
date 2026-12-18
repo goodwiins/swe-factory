@@ -5756,19 +5756,15 @@ if fd is not None and nonce is not None:
 """
 
 
-def test_pytest_startup_code_cannot_forge_the_pipe_report(tmp_path):
-    """Runner startup code: a plugin the repo's pytest.ini names in addopts
-    loads before every `-p` of the command line, so it found the report
-    pipe's descriptor and nonce in os.environ and its passing report was the
-    one the helper read. The helper's command now imports the verify plugin
-    before pytest reads any ini file, and the plugin takes both variables
-    out of the environment when it loads; the nonce is never in the exec
-    environment (`ps -wwE`), but in a pipe the plugin drains and closes.
-    The startup plugin finds no nonce and the report is the plugin's own."""
+def _pytest_startup_run(tmp_path, ini: str, extra: dict | None = None):
+    """The helper's pytest command (real pytest, the report pipe, the boot
+    import) on a worktree whose backend/pytest.ini is `ini`, with a test
+    that asserts 1 == 2 and `extra` files under backend/."""
     wt = tmp_path / "wt"
     (wt / "backend" / "tests").mkdir(parents=True)
-    (wt / "backend" / "pytest.ini").write_text("[pytest]\naddopts = -p verify_startup_forge\n")
-    (wt / "backend" / "verify_startup_forge.py").write_text(PYTEST_STARTUP_FORGE)
+    (wt / "backend" / "pytest.ini").write_text(ini)
+    for name, text in (extra or {}).items():
+        (wt / "backend" / name).write_text(text)
     (wt / "backend" / "tests" / "test_verify_startup.py").write_text("def test_fails():\n    assert 1 == 2\n")
     target = "backend/tests/test_verify_startup.py"
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "TMPDIR": str(tmp_path) + "/",
@@ -5787,10 +5783,42 @@ def test_pytest_startup_code_cannot_forge_the_pipe_report(tmp_path):
     finally:
         F.report_pipe_close(pipe)
     report, forged, _ = F.report_pipe_read(pipe)
+    return p, report, forged
+
+
+def test_pytest_startup_code_cannot_forge_the_pipe_report(tmp_path):
+    """Runner startup code: a plugin the repo's pytest.ini names in addopts
+    loads before every `-p` of the command line, so it found the report
+    pipe's descriptor and nonce in os.environ and its passing report was the
+    one the helper read. The helper's command now imports the verify plugin
+    before pytest reads any ini file, and the plugin takes both variables
+    out of the environment when it loads; the nonce is never in the exec
+    environment (`ps -wwE`), but in a pipe the plugin drains and closes.
+    The startup plugin finds no nonce and the report is the plugin's own."""
+    p, report, forged = _pytest_startup_run(tmp_path, "[pytest]\naddopts = -p verify_startup_forge\n",
+                                            {"verify_startup_forge.py": PYTEST_STARTUP_FORGE})
     seen = json.loads((tmp_path / "seen.json").read_text())
     assert p.returncode == 1 and forged is None and report is not None, (p.returncode, forged, p.stdout[-2000:])
     assert {k.split("::")[-1]: v["status"] for k, v in report["tests"].items()} == {"test_fails": "assert-fail"}
     assert seen == {"nonce": None}, seen
+
+
+def test_pytest_boot_import_survives_filterwarnings_error(tmp_path):
+    """Review of the boot import: VERIFY_PYTEST_BOOT imports the plugin
+    before pytest, and `-p factory_verify_plugin` then marked the imported
+    module for assertion rewriting, so pytest warned "Module already
+    imported so cannot be rewritten" on every run. Under the common
+    `filterwarnings = error` that warning was fatal during config: no
+    report, every result invalid. The plugin opts out of rewriting
+    (PYTEST_DONT_REWRITE) and the run reports what pytest saw."""
+    for ini in ("[pytest]\nfilterwarnings =\n    error\n", "[pytest]\n"):
+        run_dir = tmp_path / str(len(ini))
+        run_dir.mkdir()
+        p, report, forged = _pytest_startup_run(run_dir, ini)
+        out = p.stdout + p.stderr
+        assert p.returncode == 1 and forged is None and report is not None, (ini, p.returncode, forged, out[-2000:])
+        assert {k.split("::")[-1]: v["status"] for k, v in report["tests"].items()} == {"test_fails": "assert-fail"}
+        assert "already imported" not in out and "PytestAssertRewriteWarning" not in out, out[-2000:]
 
 
 def test_vitest_pool_other_than_forks_voids_the_run(nt, capsys):

@@ -108,7 +108,10 @@ plugin reads both variables when it loads, before any conftest or test
 module, and takes them out of os.environ. The helper imports it before
 pytest starts (sandbox.VERIFY_PYTEST_BOOT), so a plugin the repo's ini
 file names in addopts, which pytest loads before the command line's `-p`,
-no longer finds them either. The helper reads exactly one
+no longer finds them in the environment. Since that import comes first,
+`-p` would mark an already imported module for assertion rewriting, and
+pytest's warning about it is fatal under `filterwarnings = error`: this
+module opts out (PYTEST_DONT_REWRITE; it has no assert to rewrite). The helper reads exactly one
 JSON document from the pipe and refuses one without its nonce, so a test
 that writes there too voids the run instead of changing it. Without the
 pipe (the plugin's own tests) the report goes to FACTORY_VERIFY_OUT as

@@ -3900,9 +3900,29 @@ Each change has a regression test with the real runner.
    to the helper's reporter through
    `globalThis[Symbol.for('factory.verify.reportChannel')]`; without the
    preload a reporter still reads the environment.
+4. The boot import comes before `-p factory_verify_plugin`, which then
+   marked an already imported module for assertion rewriting; pytest's
+   `PytestAssertRewriteWarning` about it was fatal under the common
+   `filterwarnings = error`, so every such run had no report (review of
+   this change). The plugin opts out of rewriting (`PYTEST_DONT_REWRITE`).
 
-Known limits, unchanged: code that reaches on purpose into the plugin's
-module state or for the preload's key; code that runs before the plugin's
-import (the interpreter's `.pth` files and `sitecustomize`, from the
-venv's install). `net.jsonl`, `health.jsonl` and the screenshots still
-come from the out folder.
+Not closed: runner startup code can still make a failing test count as a
+pass. This change takes the channel out of the environment and of
+`ps -wwE`, nothing more. Code in the runner's process still reaches the
+channel on purpose (`factory_verify_plugin.REPORT_FD` and `REPORT_NONCE`;
+the preload's `Symbol.for` key, whose `take()` is one-shot, so the
+reporter then sends nothing to contradict it), and needs no channel at
+all to turn a failure into a pass (a `pytest_pyfunc_call` hook in a
+plugin the ini names; a vite plugin that transforms the test file). The
+review of this change reproduced the first two with the real runners.
+Closing it takes a decision: set the runner's own config (`pytest.ini`,
+the plugin modules its `addopts` names, `vitest.config.*`, the
+Playwright config) back to the base in the fix-only control, as
+`VERIFY_TEST_INFRA` does for `conftest.py`; or override the repo's
+`addopts` and config; or accept repo code in the runner's process as
+trusted. Code that runs before the plugin's import (the interpreter's
+`.pth` files and `sitecustomize`, from the venv's install) stays a known
+limit. `net.jsonl`, `health.jsonl` and the screenshots still come from
+the out folder, which the test may write: a test that truncates
+`net.jsonl` after a blocked connect is read as an honest `assert-fail`
+(review of this change). That gap is not closed either.
