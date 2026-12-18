@@ -21,18 +21,34 @@ claude.ai connector, a local `linear` server, Codex's apps). On an internal
 error it denies (fails closed) and logs the error: every tool it runs for
 either writes to a PR or may carry an `Owner:` comment. Runs under
 /usr/bin/python3 (3.9).
+
+GOO-1054: a hook that times out lets the call run. The guard has its own
+deadline, DEADLINE (7 s) after its first line (START, before the other
+imports): a call it has not decided by then is denied, and so is one whose
+start-up alone took that long. The hook that runs it
+(settings/factory-hooks.json) times out at 20 s with onFailure "block", like
+gh-guard's (GOO-1049): what START cannot count (the interpreter's start, the
+exit) has the 13 s after the guard's end, and a hook that times out all the
+same refuses the call.
 """
 from __future__ import annotations
 
+import time
+
+# GOO-1054: when the hook started, read before the other imports (as
+# gh-guard, GOO-1049). The deadline counts from here.
+START = time.monotonic()
+
 import json
 import re
+import signal
 import sys
-import time
 import unicodedata
 from pathlib import Path
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "linear-guard.log"  # tests patch this
+DEADLINE = 7.0  # GOO-1054: seconds after START; the hook's timeout is 20 s
 DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
 # GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
 # and the other marks that show nothing; the same set in gh-guard,
@@ -115,14 +131,61 @@ def log(msg: str) -> None:
         pass
 
 
-def main() -> int:
-    raw = ""
+def time_left() -> float:
+    """Seconds until START + DEADLINE."""
+    return START + DEADLINE - time.monotonic()
+
+
+class Deadline(BaseException):
+    """GOO-1054: raised at DEADLINE. A BaseException, so no `except
+    Exception` in the checks can swallow it."""
+
+
+def _alarm(signum, frame):
+    raise Deadline(f"no verdict after {DEADLINE:g} s")
+
+
+def checked(raw_seen: list) -> str:
+    """The verdict on the hook's input, before DEADLINE: "" allows. An alarm
+    at DEADLINE stops a check that is still running, and a verdict reached
+    after it does not count."""
+    old, armed = None, False
     try:
-        raw = sys.stdin.read()
-        data = json.loads(raw)
+        if time_left() <= 0:
+            raise Deadline("the start-up took the whole deadline")
+        try:
+            old = signal.signal(signal.SIGALRM, _alarm)
+            armed = True
+            signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))
+        except (ValueError, AttributeError):  # outside the main thread
+            pass
+        raw_seen[0] = sys.stdin.read()
+        data = json.loads(raw_seen[0])
         ti = data.get("tool_input")
         why = verdict(str(data.get("tool_name") or ""), {} if ti is None else ti)
+        if time_left() <= 0:
+            raise Deadline("the verdict came after the deadline")
+        return why
+    finally:
+        if armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
+
+def main() -> int:
+    global START
+    if __name__ != "__main__":  # imported by a test: the call starts now
+        START = time.monotonic()
+    seen = [""]
+    try:
+        why = checked(seen)
+    except Deadline as e:
+        # GOO-1054: past the deadline the hook may time out, which lets the
+        # call run; every tool this hook runs for is a guarded write.
+        log(f"deadline: {e}")
+        why = f"a Linear write the guard could not check within {DEADLINE:g} s"
     except Exception as e:
+        raw = seen[0]
         # GOO-872: fail closed. The hook runs only for the diff tools and
         # save_comment, and a comment the guard could not read may be an
         # `Owner:` answer.

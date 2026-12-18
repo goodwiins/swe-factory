@@ -62,7 +62,23 @@ For each status entry, tell the user the path and the reason.
 `--reinstall` backs up and replaces every file the plugin ships; like
 `--force` it refuses without a terminal.
 
-## 2. Things a plugin cannot set
+## 2. Claude Code version
+
+The guards' hooks set `onFailure: "block"`, so a guard that times out
+refuses the call. Claude Code reads that key from version 2.1.295 on.
+An older version drops it with a warning ("hooks.json: unknown key(s) ...
+ignored"), and a guard that times out then lets the call run (GOO-1054).
+Check the version:
+
+```bash
+claude --version
+```
+
+If it is older than 2.1.295, or the command is missing, warn the owner:
+the factory's guards fail open on a timeout until Claude Code is updated
+(`claude update`, or a new Claude desktop app).
+
+## 3. Things a plugin cannot set
 
 Check each and report what is missing. Do not edit `~/.claude/settings.json`
 yourself: give the owner the exact lines.

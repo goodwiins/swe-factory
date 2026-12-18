@@ -43,7 +43,8 @@
           {
             "type": "command",
             "command": "f=\"$HOME/.claude/factory/bin/linear-guard\"; if [ -f \"$f\" ]; then python3 \"$f\" || { s=$?; echo \"swe-factory: linear-guard failed (exit $s), so this tool call is refused; run it again, and report it if it keeps failing (log: ~/.claude/factory/logs/linear-guard.log)\" >&2; exit 2; }; else cat >/dev/null; exit 0; fi",
-            "timeout": 10,
+            "timeout": 20,
+            "onFailure": "block",
             "statusMessage": "Checking Linear write"
           }
         ]
