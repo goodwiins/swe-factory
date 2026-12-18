@@ -1821,9 +1821,9 @@ first line is `Error: \x1b[2mexpect(\x1b[22m...`).
 
 **Screenshots.** For each state with an image on both sides, the helper
 compares the two files with Pillow, which `sheets.py` already uses
-(sheets.py:14), and records the share of differing pixels. Flip rule 6
-needs one pair with a difference, and a base image whose test had a clean
-health row.
+(its `load` and `row`), and records the share of differing pixels. Flip
+rule 6 needs one pair with a difference, and a base image whose test had a
+clean health row.
 
 #### `verify-prep <job> <key>` (background)
 
