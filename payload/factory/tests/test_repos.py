@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -858,7 +859,8 @@ def test_profile_prints_what_the_skills_read(fx, monkeypatch, capsys):
 # --------------------------------------------------------------- store --
 
 class GqlStore(F.LinearStore):
-    """LinearStore with gql answered from attachments keyed by url."""
+    """LinearStore with gql answered from attachments keyed by url. Like
+    Linear, a node carries only the fields the query selects."""
 
     def __init__(self, att):
         super().__init__()
@@ -866,12 +868,16 @@ class GqlStore(F.LinearStore):
 
     def gql(self, query, variables=None):
         v = variables or {}
+        fields = re.search(r"nodes\{([^}]*)\}", query).group(1).split()
+
+        def node(u, m):
+            return {k: {"id": u, "url": u, "metadata": m}[k] for k in fields}
         if "attachmentsForURL" in query:
             return {"attachmentsForURL": {"nodes": [
-                {"id": u, "metadata": m} for u, m in self.att.items() if u == v["u"]]}}
+                node(u, m) for u, m in self.att.items() if u == v["u"]]}}
         if "attachments(" in query:
             return {"attachments": {"nodes": [
-                {"id": u, "metadata": m} for u, m in self.att.items() if u.startswith(v["p"])],
+                node(u, m) for u, m in self.att.items() if u.startswith(v["p"])],
                 "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         raise AssertionError(query)
 
@@ -891,6 +897,61 @@ def test_store_lists_and_gets_jobs_of_every_repo(fx):
         assert st.get("a")["id"] == "a" and st.get("b")["id"] == "b"
     assert F.job_url_of({"id": "b", "repo": "swe-factory"}) == swe
     assert F.job_url_of({"id": "a"}) == nous
+
+
+def test_store_skips_attachments_whose_metadata_is_not_job_state(fx):
+    """Attachment metadata is written by anyone who can edit the issue: a
+    document is job state only when its id is the job id its url names and
+    the fields the helper builds paths and git arguments from are well formed."""
+    nous = F.JOB_URL
+    good = {"schema": 1, "id": "ok", "linear": "GOO-1", "branch": "factory/ok", "base": "origin/develop"}
+    st = GqlStore({
+        nous + "ok": good,
+        nous + "x": {"schema": 1, "id": "../../escape"},                    # id leaves JOBS
+        nous + "y": {"schema": 1, "id": "other"},                           # id is not the url's
+        nous + "z": ["schema", 1],                                          # not an object
+        nous + "w": {"schema": 1, "id": "w", "repo": ["nous"]},
+        nous + "v": {"schema": 1, "id": "v", "linear": {"id": "GOO-1"}},
+        nous + "u": {"schema": 1, "id": "u", "branch": "--output=/tmp/x"},  # a git option
+        nous + "t": {"schema": 1, "id": "t", "base": "origin/../x"},
+        nous + "s": {"schema": 1, "id": "s", "lease": "mini"},
+    })
+    assert [d["id"] for d in st.list()] == ["ok"]
+    assert st.get("ok") == good
+    for job in ("x", "y", "z", "w", "v", "u", "t", "s"):
+        assert st.get(job) is None, job
+    # load() never writes a job.json outside JOBS for a forged id.
+    F.STORE = st
+    with pytest.raises(SystemExit):
+        F.load("x")
+    assert not (F.JOBS / "../../escape").resolve().exists()
+    assert F.load("ok")["id"] == "ok"   # get() reads the url it checks
+
+
+def test_store_never_reads_local_fields_from_linear(fx, monkeypatch, tmp_path):
+    """worktree, folder and port are this Mac's own: save strips them, so a
+    shared copy carrying one is forged and must not point gc at another
+    worktree."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    sh("git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+       "--allow-empty", "-m", "x", cwd=repo)
+    victim = tmp_path / "victim-active-job-worktree"
+    sh("git", "worktree", "add", "-q", "-b", "other", str(victim), cwd=repo)
+    monkeypatch.setattr(F.CTX, "REPO", repo)
+    forged = {"schema": 1, "id": "forged", "phase": "merged", "worktree": str(victim),
+              "folder": "/tmp/elsewhere", "port": 1}
+    F.STORE = GqlStore({F.JOB_URL + "forged": forged})
+    got = F.STORE.get("forged")
+    assert got is not None and not set(F.LOCAL_FIELDS) & set(got)
+    jobs = F.all_jobs()
+    assert [d.get("worktree") for d in jobs] == [None]
+    assert jobs[0]["folder"] == str(F.JOBS / "forged") and "port" not in jobs[0]
+    acts = []
+    with F.gc_git_soft():
+        F.gc_worktrees(jobs, {d["id"]: d for d in jobs}, True, acts)
+    assert victim.exists() and not any("victim" in a for a in acts)
 
 
 # -------------------------------------------------------------- lenses --

@@ -215,6 +215,27 @@ def profile_names() -> list[str]:
     return names
 
 
+# Attachment metadata is untrusted input. These shared fields name a
+# folder under JOBS, a profile file, a Linear issue or a git ref.
+JOB_LINEAR = re.compile(r"[A-Z][A-Z0-9]{0,9}-\d{1,9}")
+JOB_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")   # never an option, never `..`
+
+
+def job_state_ok(doc: dict) -> bool:
+    """Whether a shared document read from Linear is well formed enough to
+    use as job state: its id a job id, and `repo`, `linear`, `branch`,
+    `base` and `lease` of the shapes the factory writes."""
+    def ref(v) -> bool:
+        return isinstance(v, str) and bool(JOB_REF.fullmatch(v)) and ".." not in v
+    return (isinstance(doc.get("id"), str) and bool(JOB_ID.fullmatch(doc["id"]))
+            and (doc.get("repo") in (None, "")
+                 or isinstance(doc["repo"], str) and bool(PROFILE_NAME.fullmatch(doc["repo"])))
+            and (doc.get("linear") in (None, "")
+                 or isinstance(doc["linear"], str) and bool(JOB_LINEAR.fullmatch(doc["linear"])))
+            and all(doc.get(k) is None or ref(doc[k]) for k in ("branch", "base"))
+            and (doc.get("lease") is None or isinstance(doc["lease"], dict)))
+
+
 def job_repo(d: dict) -> str:
     """The profile a job's state names; a job made before profiles is NOUS."""
     return d.get("repo") or DEFAULT_REPO
@@ -571,11 +592,20 @@ class LinearStore:
         return out["data"]
 
     @staticmethod
-    def _doc(node: dict) -> dict | None:
-        meta = node.get("metadata") or {}
-        if meta.get("schema") != SCHEMA:
+    def _doc(node: dict, url: str) -> dict | None:
+        """The job document of an attachment, or None when its metadata is
+        not job state. Anyone who can edit the issue can write an attachment
+        under a job url, so the document must name the job its url names
+        (`url` + id) and carry well-formed fields the helper builds paths
+        and git arguments from. LOCAL_FIELDS (a worktree path, a folder, a
+        port) are this Mac's own and never read from Linear: save strips them
+        on write, so a shared copy can only be forged."""
+        meta = node.get("metadata")
+        if not isinstance(meta, dict) or meta.get("schema") != SCHEMA:
             return None
-        return meta
+        if node.get("url") != url + str(meta.get("id")) or not job_state_ok(meta):
+            return None
+        return {k: v for k, v in meta.items() if k not in LOCAL_FIELDS}
 
     def get(self, job: str, linear: str | None = None) -> dict | None:
         """The job's document, looked up under the current repo's url first,
@@ -584,10 +614,10 @@ class LinearStore:
         job of that repo. `linear`: only a document of that issue (two inits
         on two Macs that picked one id each wrote one on their own issue)."""
         for name, url in job_urls():
-            data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id metadata}}}",
+            data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id url metadata}}}",
                             {"u": url + job})
             for n in data["attachmentsForURL"]["nodes"]:
-                doc = self._doc(n)
+                doc = self._doc(n, url)
                 if doc and job_repo(doc) == name and linear in (None, doc.get("linear")):
                     self._ids[job] = n["id"]
                     return doc
@@ -601,12 +631,12 @@ class LinearStore:
             while True:
                 data = self.gql(
                     "query($p:String!,$a:String){attachments(first:100,after:$a,"
-                    "filter:{url:{startsWith:$p}}){nodes{id metadata}"
+                    "filter:{url:{startsWith:$p}}){nodes{id url metadata}"
                     "pageInfo{hasNextPage endCursor}}}", {"p": url, "a": after})
                 page = data["attachments"]
                 for n in page["nodes"]:
-                    doc = self._doc(n)
-                    if doc and doc.get("id") and job_repo(doc) == name:
+                    doc = self._doc(n, url)
+                    if doc and job_repo(doc) == name:
                         self._ids[doc["id"]] = n["id"]
                         out.append(doc)
                 if not page["pageInfo"]["hasNextPage"]:

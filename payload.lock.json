@@ -1,5 +1,5 @@
 {
-  "version": "0.2.118",
+  "version": "0.2.119",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -226,7 +226,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "970abb7c1e41b1e3b333884b13e207158172a45d013c676d37c02284b79bf958",
+      "sha256": "9532736545e03e45c07a7b634f42a01fdb4d3fc91a0fcd9909141f3105354fad",
       "mode": 420
     },
     {
@@ -1210,7 +1210,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "811d6a43859b864de0891264524b6ef77c8ea94beb579a0261b3c2c6023dcf1d",
+      "sha256": "89037815ab7c3d58247bb9afee69a5300c956f5f1f3d0f732ea96c349a24abf8",
       "mode": 420
     },
     {
