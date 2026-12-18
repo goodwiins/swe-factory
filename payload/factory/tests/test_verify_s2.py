@@ -1141,7 +1141,7 @@ def test_one_shared_verify_venv_when_requirements_are_equal(vjobs, tmp_path, mon
     cache is seeded once."""
     built = []
     monkeypatch.setattr(F, "build_verify_venv",
-                        lambda job, key, venv, sha, work, deadline=None, build=True:
+                        lambda job, key, venv, sha, work, deadline=None, **kw:
                         built.append((venv.name, sha)) or None)
     digests = {"b" * 40: "same", "h" * 40: "same"}
     monkeypatch.setattr(F, "reqs_digest", lambda sha: digests[sha])
@@ -1216,17 +1216,17 @@ def test_only_the_base_requirement_files_build_outside_the_sandbox(vjobs, tmp_pa
     Files equal to the base's, and the base side's own, build as before."""
     built, real_build = [], F.build_verify_venv
     monkeypatch.setattr(F, "build_verify_venv",
-                        lambda job, key, venv, sha, work, deadline=None, build=True:
-                        built.append((sha, build)) or None)
+                        lambda job, key, venv, sha, work, deadline=None, build=True, base=None:
+                        built.append((sha, build, base)) or None)
     digests = {"b" * 40: "same", "h" * 40: "same"}
     monkeypatch.setattr(F, "reqs_digest", lambda sha: digests[sha])
     rec = {"base": "b" * 40, "head": "h" * 40}
     assert F.choose_venvs("j", "1", rec)[1] is None
-    assert built == [("h" * 40, True)]   # the head's files are the base's
+    assert built == [("h" * 40, True, None)]   # the head's files are the base's
     built.clear()
     digests["h" * 40] = "changed1"
     assert F.choose_venvs("j", "1", rec)[1] is None
-    assert built == [("h" * 40, False), ("b" * 40, True)]
+    assert built == [("h" * 40, False, "b" * 40), ("b" * 40, True, None)]
     cmds = []
 
     def fake(job, key, args, timeout, cwd, env):
@@ -1245,29 +1245,131 @@ def test_only_the_base_requirement_files_build_outside_the_sandbox(vjobs, tmp_pa
     assert cmds[1][:3] == ["uv", "pip", "install"] and "--no-build" not in cmds[1]
 
 
-@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
-def test_head_dependency_build_backend_never_runs(vjobs, tmp_path, monkeypatch):
-    """With the real uv: a head whose requirement file names a local package
-    with an in-tree PEP 517 backend runs none of its code; the same file on
-    the base side (the control) does run it."""
-    pkg, mark = tmp_path / "evil", tmp_path / "RAN"
-    pkg.mkdir()
+def _probe_pkg(root: Path, name: str, version: str, mark: Path) -> Path:
+    """A local package whose in-tree PEP 517 backend writes `mark` when it
+    runs (and builds a real wheel); returns its directory, with an sdist of
+    it in `root/dist`."""
+    import tarfile
+    pkg = root / f"{name}-{version}"
+    pkg.mkdir(parents=True)
     (pkg / "pyproject.toml").write_text(
-        '[build-system]\nrequires = []\nbuild-backend = "evilbackend"\nbackend-path = ["."]\n'
-        '[project]\nname = "evil"\nversion = "1"\n')
-    (pkg / "evilbackend.py").write_text(f"import pathlib\npathlib.Path({str(mark)!r}).write_text('x')\n")
-    monkeypatch.setattr(F, "git_show",
-                        lambda sha, path: f"evil @ {pkg.as_uri()}\n" if "lock" in path else "")
-    monkeypatch.setattr(F, "VERIFY_VENV_EXTRAS", ())
+        '[build-system]\nrequires = []\nbuild-backend = "probebackend"\nbackend-path = ["."]\n'
+        f'[project]\nname = "{name}"\nversion = "{version}"\n')
+    (pkg / "PKG-INFO").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    dist = f"{name.replace('-', '_')}-{version}.dist-info"
+    (pkg / "probebackend.py").write_text(f"""import base64, hashlib, pathlib, zipfile
+pathlib.Path({str(mark)!r}).write_text("ran")
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    files = {{"{dist}/METADATA": b"Metadata-Version: 2.1\\nName: {name}\\nVersion: {version}\\n",
+             "{dist}/WHEEL": b"Wheel-Version: 1.0\\nGenerator: t\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n"}}
+    rec = [k + ",sha256=" + base64.urlsafe_b64encode(hashlib.sha256(v).digest()).rstrip(b"=").decode()
+           + "," + str(len(v)) for k, v in files.items()] + ["{dist}/RECORD,,"]
+    name = "{name.replace('-', '_')}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(pathlib.Path(wheel_directory) / name, "w") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+        z.writestr("{dist}/RECORD", "\\n".join(rec) + "\\n")
+    return name
+""")
+    (root / "dist").mkdir(exist_ok=True)
+    with tarfile.open(root / "dist" / f"{name.replace('-', '_')}-{version}.tar.gz", "w:gz") as t:
+        t.add(pkg, arcname=pkg.name)
+    return pkg
+
+
+def _real_uv(monkeypatch, files: dict):
+    """build_verify_venv with the real uv, no network and no cache, reading
+    `files[(sha, 'lock'|'ci')]` as the side's requirement files."""
     probe = subprocess.run(["uv", "python", "find", "3.11"], capture_output=True)
     if probe.returncode != 0:
         pytest.skip("no Python 3.11 for uv venv")
+    monkeypatch.setenv("UV_NO_CACHE", "1")
+    monkeypatch.setattr(F, "VERIFY_VENV_EXTRAS", ())
+    monkeypatch.setattr(F, "git_show", lambda sha, path:
+                        files.get((sha, "lock" if "lock" in path else "ci"), ""))
     F.rec_write({"job": "j", "key": "1", "state": "open", "token": "0123456789", "groups": []})
-    why = F.build_verify_venv("j", "1", tmp_path / "vh", "h" * 40, tmp_path / "work", build=False)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
+def test_head_dependency_build_backend_never_runs(vjobs, tmp_path, monkeypatch):
+    """With the real uv: a head whose requirement file names a local package
+    with an in-tree PEP 517 backend runs none of its code, in each form
+    (review F1): a plain direct reference; `--no-binary` with it (uv lets
+    that line override `--no-build`); `-e` (uv does not apply `--no-build`
+    to it); `--no-binary` in the CI file for a pin in the lock. The same
+    file on the base side (the control) does run it."""
+    mark = tmp_path / "RAN"
+    pkg = _probe_pkg(tmp_path, "factory-probe", "1", mark)
+    links = f"--no-index\n--find-links {tmp_path / 'dist'}\n"
+    forms = {"plain": (f"factory-probe @ {pkg.as_uri()}\n", ""),
+             "no-binary": (f"--no-binary factory-probe\nfactory-probe @ {pkg.as_uri()}\n", ""),
+             "editable": (f"-e {pkg.as_uri()}\n", ""),
+             "no-binary-in-ci": (links + "factory-probe==1\n", "--no-binary factory-probe\n"),
+             "no-binary=": (links + "factory-probe==1\n--no-binary=:all:\n", ""),
+             "requirement": (f"-r {tmp_path / 'x.txt'}\n", "")}
+    (tmp_path / "x.txt").write_text(f"-e {pkg.as_uri()}\n")
+    files = {}
+    for i, (lock, ci) in enumerate(forms.values()):
+        files[(str(i) * 40, "lock")], files[(str(i) * 40, "ci")] = lock, ci
+    _real_uv(monkeypatch, files)
+    for i, form in enumerate(forms):
+        why = F.build_verify_venv("j", "1", tmp_path / f"vh{i}", str(i) * 40, tmp_path / "work",
+                                  build=False)
+        assert why and why.startswith(("venv build failed: the head's requirement files differ",
+                                       "venv build refused: the head's")), (form, why)
+        assert not mark.exists(), form
+    why = F.build_verify_venv("j", "1", tmp_path / "vb", "0" * 40, tmp_path / "work")
+    assert why is None and mark.exists()   # control: the backend runs when a build is allowed
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
+def test_head_keeps_the_base_pins_that_need_a_build(vjobs, tmp_path, monkeypatch):
+    """Review F2: NOUS's lock pins gevent, which needs a build on macOS, so
+    a head that only touched a comment or the CI file was refused. A pin the
+    base has too, from the same index, builds (as in the base's own venv);
+    a pin the head added or changed that needs a build is still refused,
+    and so is a kept pin when the head changed the index options."""
+    kept, added = tmp_path / "RAN-kept", tmp_path / "RAN-added"
+    _probe_pkg(tmp_path, "factory-kept", "1", kept)
+    _probe_pkg(tmp_path, "factory-added", "1", added)
+    links = f"--no-index\n--find-links {tmp_path / 'dist'}\n"
+    b, h1, h2, h3 = "b" * 40, "1" * 40, "2" * 40, "3" * 40
+    files = {(b, "lock"): links + "factory-kept==1\n    # via -r requirements.in\n", (b, "ci"): "# Testing\n",
+             (h1, "lock"): links + "factory-kept==1\n    # via -r requirements-cpu.in\n",
+             (h1, "ci"): "# Testing, changed\n",
+             (h2, "lock"): links + "factory-kept==1\n", (h2, "ci"): "factory-added==1\n",
+             (h3, "lock"): f"--no-index\n--find-links {tmp_path / 'dist'}/\nfactory-kept==1\n"}
+    _real_uv(monkeypatch, files)
+    assert F.build_verify_venv("j", "1", tmp_path / "v1", h1, tmp_path / "work", build=False, base=b) is None
+    assert kept.exists()
+    assert list((tmp_path / "v1").glob("lib/python3*/site-packages/factory_kept-1.dist-info"))
+    kept.unlink()
+    why = F.build_verify_venv("j", "1", tmp_path / "v2", h2, tmp_path / "work", build=False, base=b)
     assert why and why.startswith("venv build failed: the head's requirement files differ")
-    assert not mark.exists()
-    F.build_verify_venv("j", "1", tmp_path / "vb", "b" * 40, tmp_path / "work")
-    assert mark.exists()   # control: the test's backend does run when a build is allowed
+    assert kept.exists() and not added.exists()
+    kept.unlink()
+    why = F.build_verify_venv("j", "1", tmp_path / "v3", h3, tmp_path / "work", build=False, base=b)
+    assert why and not kept.exists()
+    assert F.build_verify_venv("j", "1", tmp_path / "v4", h1, tmp_path / "work", build=False) \
+        .startswith("venv build failed: the head's")   # no base given: wheels only, as before
+    assert not kept.exists()
+
+
+def test_head_requirement_options(vjobs):
+    """Only wheel sources and `--hash` pass; an option hidden on a
+    continuation line is still seen; `# via -r` comments are not options."""
+    ok = ("-i https://x\n--extra-index-url https://y\n--find-links=/w\n--pre\n"
+          "a==1 \\\n    --hash=sha256:00\nb==2  # via -r requirements.in\n#   -e not this\n")
+    assert F.head_req_option(ok) is None
+    for text, opt in (("--no-binary :all:\n", "--no-binary"), ("-e .\n", "-e"), ("-e.\n", "-e"),
+                      ("--editable=./x\n", "--editable"), ("-r other.txt\n", "-r"),
+                      ("-c c.txt\n", "-c"), ("--only-binary :none:\n", "--only-binary"),
+                      ("a==1 # x \\\n--no-binary a\n", "--no-binary"), ("--pre --no-binary a\n", "--no-binary"),
+                      ("a==1 --config-settings x=y\n", "--config-settings")):
+        assert F.head_req_option(text) == opt, text
+    assert F.base_equal_pins("x==1\ny==2\nz @ file:///z\n", "y==2\nx==2\nz @ file:///z\n") == "y==2\n"
+    assert F.base_equal_pins("-i https://evil\ny==2\n", "y==2\n") is None
+    assert F.base_equal_pins("y==3\n", "y==2\n") is None
 
 
 # ------------------------------------------------- confirm and verdict --
@@ -1836,7 +1938,7 @@ def test_venv_names_never_say_the_side(vjobs, monkeypatch):
     """Fix round 1: with different requirement files, neither venv name says
     base or head, and the job venv (which would mark the head) is unused."""
     monkeypatch.setattr(F, "build_verify_venv",
-                        lambda job, key, venv, sha, work, deadline=None, build=True: None)
+                        lambda job, key, venv, sha, work, deadline=None, **kw: None)
     monkeypatch.setattr(F, "reqs_digest", lambda sha: sha * 3)
     venvs, why = F.choose_venvs("j", "1", {"base": "aaaa", "head": "bbbb"})
     assert why is None and venvs == {"base": str(F.VENVS / "j-verify-aaaaaaaa"),
