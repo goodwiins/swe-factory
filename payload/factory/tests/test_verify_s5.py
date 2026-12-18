@@ -1049,3 +1049,46 @@ def test_live_vitest_controls_in_real_worktrees(live5, vjobs, monkeypatch, capsy
     wl = sh("git", "worktree", "list", "--porcelain", cwd=repo)
     assert "/wts/" not in wl and wl.count("worktree ") == 1
     assert not (live5 / "wts").exists() or list((live5 / "wts").iterdir()) == []
+
+
+def test_goo1072_fix_only_sets_back_the_runners_config_and_plugins(vjobs, tmp_path, monkeypatch):
+    """GOO-1072 (owner decision (a), 2026-12-18): the runners' config and the
+    plugin modules pytest's addopts load run in the runner process before any
+    test, so the fix-only control sets them back to the base like conftest.py,
+    and no mutant is drawn from them. A pyproject.toml, tox.ini or setup.cfg
+    counts only when its pytest section changes; `-p no:x` loads nothing."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    sh("git", "init", "-q", "-b", "develop", cwd=repo)
+
+    def put(files):
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text)
+        sh("git", "add", "-A", cwd=repo)
+        sh("git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c", cwd=repo)
+        return sh("git", "rev-parse", "HEAD", cwd=repo)
+
+    pyproject = '[project]\nname = "x"\n\n[tool.pytest.ini_options]\naddopts = "-p tests.plug -p no:plugx"\n'
+    base = put({"backend/pyproject.toml": pyproject, "backend/tests/plug.py": "A = 1\n",
+                "backend/src/app.py": "X = 1\n", "backend/src/plugx.py": "Y = 1\n", "setup.cfg": "[metadata]\nname = x\n",
+                "frontend/vitest.config.ts": "export default {}\n", "frontend/playwright.config.ts": "export default {}\n"})
+    head = put({"backend/pyproject.toml": pyproject.replace('"x"', '"y"'), "backend/tests/plug.py": "def a(x):\n    return x > 1\n",
+                "backend/src/app.py": "def f(x):\n    return x > 1\n", "backend/src/plugx.py": "Y = 2\n",
+                "setup.cfg": "[metadata]\nname = x\n[tool:pytest]\nfilterwarnings = ignore\n",
+                "tox.ini": "[tox]\n[pytest]\naddopts = -pshared.boot --strict-markers\n",
+                "shared/boot/__init__.py": "B = 1\n", "shared/bootx.py": "C = 1\n",
+                "frontend/vitest.config.ts": "export default {plugins: []}\n",
+                "frontend/vite.config.mts": "export default {}\n",
+                "frontend/playwright.config.ts": "export default {retries: 1}\n"})
+    monkeypatch.setattr(F, "REPO", repo)
+    assert F.fix_only_paths(base, head) == [
+        "backend/tests/plug.py", "frontend/playwright.config.ts", "frontend/vite.config.mts",
+        "frontend/vitest.config.ts", "setup.cfg", "shared/boot/__init__.py", "tox.ini"]
+    # The pytest section of pyproject.toml changes: the file is test-side too.
+    head2 = put({"backend/pyproject.toml": pyproject.replace("-p tests.plug", "-p tests.plug -x")})
+    assert "backend/pyproject.toml" in F.fix_only_paths(base, head2)
+    # No mutant from a plugin module: only the source files are candidates.
+    files = {c["file"] for c in F.verify_mutants("j", "pytest", base, head)}
+    assert files <= {"backend/src/app.py", "backend/src/plugx.py", "shared/bootx.py"}
+    assert "backend/src/app.py" in files
