@@ -221,19 +221,51 @@ JOB_LINEAR = re.compile(r"[A-Z][A-Z0-9]{0,9}-\d{1,9}")
 JOB_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")   # never an option, never `..`
 
 
+SHARED_SHA = re.compile(r"[0-9a-f]{7,64}")
+# GOO-1074: the shared fields the helper hands to gh, git and gc, or walks
+# as a map or a list, and the shape the factory writes each in. `F set`
+# stores a number as an int and other text as a str, so a count may be either.
+SHARED_COUNTS = ("round", "max_rounds", "rev")
+SHARED_MAPS = ("verify_runs", "verify_shadow")   # round -> one run's record
+SHARED_ROWS = ("reopens", "overlaps")            # a list of records
+
+
 def job_state_ok(doc: dict) -> bool:
     """Whether a shared document read from Linear is well formed enough to
     use as job state: its id a job id, and `repo`, `linear`, `branch`,
-    `base` and `lease` of the shapes the factory writes."""
+    `base`, `lease`, `phase`, `pr`, `pushed_head`, the counts, the verify
+    maps, the record lists and `files` of the shapes the factory writes."""
     def ref(v) -> bool:
         return isinstance(v, str) and bool(JOB_REF.fullmatch(v)) and ".." not in v
+
+    def count(v) -> bool:
+        return (v is None or isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                or isinstance(v, str) and v.isascii() and v.isdigit())
+
+    def pr(v) -> bool:
+        return v in (None, "") or count(v) and str(v) != "0"
+
+    def rows(v) -> bool:
+        return v is None or isinstance(v, list) and all(isinstance(r, dict) for r in v)
+
+    def runs(v) -> bool:
+        return v is None or isinstance(v, dict) and all(isinstance(r, dict) for r in v.values())
+
     return (isinstance(doc.get("id"), str) and bool(JOB_ID.fullmatch(doc["id"]))
             and (doc.get("repo") in (None, "")
                  or isinstance(doc["repo"], str) and bool(PROFILE_NAME.fullmatch(doc["repo"])))
             and (doc.get("linear") in (None, "")
                  or isinstance(doc["linear"], str) and bool(JOB_LINEAR.fullmatch(doc["linear"])))
             and all(doc.get(k) is None or ref(doc[k]) for k in ("branch", "base"))
-            and (doc.get("lease") is None or isinstance(doc["lease"], dict)))
+            and (doc.get("lease") is None or isinstance(doc["lease"], dict))
+            and (doc.get("phase") is None or doc["phase"] in PHASES)
+            and pr(doc.get("pr"))
+            and (doc.get("pushed_head") in (None, "")
+                 or isinstance(doc["pushed_head"], str) and bool(SHARED_SHA.fullmatch(doc["pushed_head"])))
+            and all(count(doc.get(k)) for k in SHARED_COUNTS)
+            and all(runs(doc.get(k)) for k in SHARED_MAPS)
+            and all(rows(doc.get(k)) for k in SHARED_ROWS)
+            and (doc.get("files") is None or isinstance(doc["files"], dict)))
 
 
 def job_repo(d: dict) -> str:

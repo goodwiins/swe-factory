@@ -928,6 +928,44 @@ def test_store_skips_attachments_whose_metadata_is_not_job_state(fx):
     assert F.load("ok")["id"] == "ok"   # get() reads the url it checks
 
 
+def test_store_skips_attachments_whose_shared_fields_are_malformed(fx):
+    """GOO-1074: the fields the helper hands to gh, git and gc, or walks as
+    a map or a list, must have the shapes the factory writes them in."""
+    nous = F.JOB_URL
+    good = {"schema": 1, "id": "ok", "phase": "pr-open", "pr": 12, "round": 3, "max_rounds": "4",
+            "rev": 7, "pushed_head": "0123456789abcdef0123456789abcdef01234567",
+            "verify_runs": {"3": {"verdict": "PASS"}}, "verify_shadow": {},
+            "reopens": [{"to": "build"}], "overlaps": [], "files": {"paths": ["a.py"]}}
+    bad = {
+        "a": {"phase": "shipped"},                       # no such phase
+        "b": {"phase": ["pr-open"]},
+        "c": {"pr": "--repo=evil/x"},                     # a gh option
+        "d": {"pr": True},
+        "e": {"pr": 0},
+        "f": {"pr": -3},
+        "g": {"pushed_head": "--force"},
+        "h": {"pushed_head": 123},
+        "i": {"round": "3; rm"},
+        "j": {"round": 1.5},
+        "k": {"rev": False},
+        "l": {"max_rounds": "٣"},                         # not an ASCII digit
+        "m": {"verify_runs": ["PASS"]},
+        "n": {"verify_runs": {"1": "PASS"}},
+        "o": {"reopens": "build"},
+        "p": {"overlaps": [["x"]]},
+        "q": {"files": ["a.py"]},
+    }
+    st = GqlStore({nous + "ok": good,
+                   **{nous + k: {"schema": 1, "id": k, **v} for k, v in bad.items()}})
+    assert [d["id"] for d in st.list()] == ["ok"]
+    assert st.get("ok") == good
+    for job in bad:
+        assert st.get(job) is None, job
+    # Empty and absent values are what a new job has.
+    assert F.job_state_ok({"id": "new", "pr": None, "pushed_head": "", "phase": "spec"})
+    assert F.job_state_ok({"id": "new", "pr": ""})
+
+
 def test_store_never_reads_local_fields_from_linear(fx, monkeypatch, tmp_path):
     """worktree, folder and port are this Mac's own: save strips them, so a
     shared copy carrying one is forged and must not point gc at another
