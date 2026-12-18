@@ -934,7 +934,14 @@ their decision in a file: `F reopen <id> --to approve --note <file>` after
 reviewing it, or `--to build --note <file>`. With `--to build`, the decision
 goes under a `## The owner answered` heading in that file: `F reopen` then
 also saves it as `answers-<k>.md`, the only place the approver takes an owner
-decision from. `F` refuses that to any Claude session; the loop resumes the
+decision from. A SENSITIVE job that escalated at the spec (or at round 0
+with no stage recorded) goes back with `F reopen <id> --to spec --note
+<file>`, which is also the default when `--to` is left out. That saves the
+note as `answers-<k>.md`, sets the round back to 0, and
+moves the earlier `round-<N>/` folders to `round-<N>.pre-respec-<k>/`. A job
+that already has a PR refuses `--to spec`. For every target the note must
+hold the owner's own decision: a note with only `(from chat)` answers is
+refused. `F` refuses all of these to any Claude session; the loop resumes the
 job once it is active again.
 
 ### Outside reviews
