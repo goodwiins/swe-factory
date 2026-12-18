@@ -28,7 +28,9 @@ its session was closed, `open` makes a new one.
       folder on this Mac (GOO-899: `why` names the job and the reason; the
       session never opens in another repo's checkout).
   factory-job-session status [<job>]
-      The recorded job sessions and their agents' state. Read-only.
+      The recorded job sessions and their agents' state. Read-only. A
+      parked job's row also has `parked_since` and `closes_after` (Unix
+      times): close-finished may close its session from then on.
   factory-job-session status --strays
       What drifted: a label two workspaces carry, an `fjob-` workspace no
       record names, a record whose workspace is gone or relabelled. One
@@ -193,7 +195,9 @@ def read_state() -> dict:
     except (OSError, ValueError):
         return {}
     jobs = got.get("jobs") if isinstance(got, dict) else None
-    return {k: v for k, v in (jobs or {}).items()
+    if not isinstance(jobs, dict):  # GOO-1069: `{"jobs": [1]}` crashed here
+        return {}
+    return {k: v for k, v in jobs.items()
             if isinstance(v, dict) and isinstance(v.get("agent"), str)}
 
 
@@ -575,6 +579,12 @@ def cmd_status(job: str | None) -> None:
                "since": e.get("since")}
         if "pending_until" in e:
             row["pending_until"] = e["pending_until"]
+        first = e.get("parked_since")
+        if isinstance(first, (int, float)) and not isinstance(first, bool) and math.isfinite(first):
+            # GOO-1069: when close-finished first saw the job parked, and
+            # from when it may close the session (its agent idle).
+            row["parked_since"] = first
+            row["closes_after"] = first + PARKED_GRACE
         if snap is None:
             row["state"] = "unknown (herdr is not reachable)"
         else:

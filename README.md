@@ -324,6 +324,13 @@ check `gh`, `gitleaks`, `codex`, `herdr`, the statusLine or the allow rules:
 (`~/Library/LaunchAgents/local.swe-factory.up.plist`), keeps the autonomous
 loops alive in herdr and closes the sessions of finished jobs, and a parked
 job's (`pr-open`, `escalated`, `blocked`) a day after it first sees it parked.
+`factory-job-session status` shows, for a parked job, `parked_since` and
+`closes_after` (Unix times). Each run also reports every job session's
+`issue`, `phase` and `pr` to herdr as sidebar tokens (display only; see
+`/swe-factory:factory-setup` to show them) and logs what drifted
+(`factory-job-session status --strays`: two workspaces with one label, an
+`fjob-` workspace no record names, a record whose workspace is gone) to
+`~/.claude/factory/logs/up.log` as `job-sessions: ...` lines.
 Check it with `launchctl list | grep swe-factory`.
 
 ## Install details
