@@ -2413,30 +2413,33 @@ def read_draft(folder: Path) -> dict:
         text = (folder / "draft.md").read_text(errors="replace")
     except OSError:
         return {"claim": None, "observes": None, "text": ""}
-    # GOO-824: start with the section reading. Mask complete container
-    # spans, never individual markers from the extra flag reading. A
-    # stripped marker alone can turn a quoted PASS into the first claim.
     lines = text.split("\n")
-    read, box = _item_fence_read(lines, include_closed=True)
-    fenced = fenced_lines(read, DRAFT_HEADING)
-    if any(box) and fenced != fenced_lines(read):
-        # A heading can recover a section from an unclosed fence. Do not
-        # let that heuristic promote a different claim after masking.
-        fenced = fenced_lines(lines, DRAFT_HEADING)
+    original = fenced_lines(lines, DRAFT_HEADING)
 
-    # Count newlines since the preceding match, never from the start.
-    # If every match is fenced, keep the first as before.
-    def first(pattern: str) -> re.Match | None:
+    # Count newlines only since the preceding match. As in the original
+    # reading, use the first match if there is no unfenced one.
+    def first(pattern: str, fenced, fallback: bool = True) -> re.Match | None:
         found, row, at = None, 0, 0
         for m in re.finditer(pattern, text):
             row, at = row + text.count("\n", at, m.start()), m.start()
+            if fenced[row] is None:     # the container reading stopped here
+                return None
             if not fenced[row]:
                 return m
             found = found or m
-        return found
+        return found if fallback else None
 
-    m = first(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b")
-    o = first(r"(?m)^OBSERVES:\s*(.+)$")
+    claim = r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b"
+    observes = r"(?m)^OBSERVES:\s*(.+)$"
+    m = first(claim, original)
+    o = first(observes, original)
+    # Only a proven, visible non-PASS can displace a PASS. Never promote
+    # a PASS, change one non-PASS to another or promote a fenced fallback.
+    if m and m[1] == "PASS":
+        code, _ = _item_fences(lines)
+        real = first(claim, code, fallback=False)
+        if real and real[1] != "PASS":
+            m, o = real, first(observes, code) or o
     # GOO-910 (4): kept whole; the review cuts it after the scrub
     # (observes_line), so no cut splits a secret.
     return {"claim": m.group(1) if m else None, "observes": o.group(1).strip() if o else None,
@@ -2469,7 +2472,9 @@ def observes_line(text: str | None, where: str = "the draft") -> str:
 # fence, and not the template's two placeholders.
 VERIFY_NOTES_HEADING = "Verifier notes from the diff (not proven by a run)"
 VERIFY_DIFF_FLAG = "diff-finding"
-VERIFY_DIFF_LINE = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?DIFF-FINDING:[ \t]*(\S.*?)[ \t]*$")
+# Strip the two parts after partitioning. A lazy body followed by optional
+# whitespace retries every suffix of a long run of internal spaces.
+VERIFY_DIFF_LINE = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?DIFF-FINDING:[ \t]*(\S.*)$")
 VERIFY_NOTE_MAX = 4000          # characters of one copied draft section (the rest is cut, with a notice)
 VERIFY_DIFF_MAX = 10            # DIFF-FINDING lines the review lists; one is enough for the flag
 VERIFY_DIFF_LINE_MAX = 300      # characters of one, as for OBSERVES and every one-line agent field
@@ -2639,7 +2644,7 @@ def fenced_lines(lines: list[str], heading: re.Pattern | None = None, first: boo
 
 
 def _container_lines(lines: list[str]) -> list[str]:
-    """Legacy flag reading for drafts with no identified container spans.
+    """Original nested flag reading, independent of the container scan.
     Keep section fences intact. Stripping only a nested closer's indent
     can make it an opener when the section fence hid the nested marker.
     Advance offsets over prefixes so each line is copied only once."""
@@ -2662,213 +2667,171 @@ def _container_lines(lines: list[str]) -> list[str]:
     return out
 
 
-def _item_fences(lines: list[str], include_closed: bool = False, wrapped: bool = False) -> list[bool]:
-    """Mark lines that cannot act as top-level Markdown delimiters.
+def _item_fences(lines: list[str], *, unwrap: bool = False,
+                 wrapped: bool = False) -> tuple[list[bool | None], list[bool]]:
+    """A separate, conservative reading of a prefix of the draft.
 
-    An item or quote can open a fence on its own line or a continuation.
-    If the container ends first, every reading masks the entire span.
-    The nested reading and draft header also mask explicitly closed spans.
-    Delimiters in HTML blocks stay literal. An outer template fence is
-    unwrapped at most once.
-
-    Stack entries are list widths or quotes. A line pays only for the
-    prefixes it consumes and the containers it opens or permanently pops.
-    A blank line skips directly to the next quote, even in a deep list.
+    Return code membership (None from the first uncertain line on) and
+    the only rows eligible for subtraction from the original flag reads.
+    Those are inside a fence cut short by its container or the following
+    block whose opener could have been taken for that fence's closer.
+    Never use the draft's heading recovery to establish either span.
     """
-    out = [False] * len(lines)
-    filled = [i for i, x in enumerate(lines) if x.strip()]
-    top = _fence_opening(lines[filled[0]]) if filled and not wrapped else None
-    if top:
-        a = filled[0]
-        end = next((j for j in range(a + 1, len(lines)) if _fence_closes(lines[j], top)), None)
-        if end == filled[-1]:       # a draft wrapped whole in one fence (fenced_lines)
-            out[a + 1:end] = _item_fences(lines[a + 1:end], include_closed, wrapped=True)
-            return out
-    closed = _fences_closed(lines, True)
-    stack: list[int] = []           # the open containers: -1 a block quote, else a list item's width
-    quotes: list[int] = []          # the places of the block quotes in stack
-    fence = None                    # the open fence: (character, length), its depth, its line, held
-    para = False                    # the last line was a paragraph's
-    empty_item = False
-    last_block = 0                  # last paired top-level opener inside a wrapper
-    html = None                     # depth and closing pattern of an HTML block
+    code: list[bool | None] = [None] * len(lines)
+    examples = [False] * len(lines)
+    if any("\r" in line for line in lines):
+        return code, examples  # a direct caller may have unnormalised newlines
+    if unwrap:
+        # Only the flags read a whole-draft wrapper from the inside.
+        filled = [i for i, x in enumerate(lines) if x.strip(" \t")]
+        top = _fence_opening(lines[filled[0]]) if filled else None
+        if top:
+            a = filled[0]
+            end = next((j for j in range(a + 1, len(lines)) if _fence_closes(lines[j], top)), None)
+            if end == filled[-1]:
+                code[a + 1:end], examples[a + 1:end] = _item_fences(lines[a + 1:end], wrapped=True)
+                return code, examples
+
+    stack: list[int] = []   # -1 for a quote, otherwise the item's width
+    start = 0               # opening row of the current fence
+    fence = pending = None   # current fence and the last one cut short
+    paragraph = empty_item = paired = False
+    # A wrapper alone cannot expose an example. Only add findings inside
+    # it after a complete paired block has shown the container error.
+    prose = None if wrapped else False
     for i, line in enumerate(lines):
-        text = line.expandtabs(4) if "\t" in line else line
-        last = len(text.rstrip(" \r"))
-        # A thematic break runs to the end of the line: it can start at
-        # `brk` or later only (one character of `-*_` and spaces), so the
-        # pattern is tried once there, not at each item marker.
-        brk = last
-        if last and text[last - 1] in "-*_":
-            while brk and text[brk - 1] in (text[last - 1], " "):
-                brk -= 1
-        pos = depth = quoted = 0
-        run = ITEM_SPACES.match(text).end()     # where the spaces from pos end
-        while depth < len(stack):
-            if run >= last:         # blank from here on: each item goes on, a quote ends
-                depth = quotes[quoted] if quoted < len(quotes) else len(stack)
-                break
-            if stack[depth] < 0:
-                m = ITEM_QUOTE_AT.match(text, pos)
-                if not m:
+        if fence and not stack:
+            # Nothing, including an info string, HTML or a heading, can
+            # interrupt a top-level fence before its actual closing line.
+            code[i] = True
+            if _fence_closes(line, fence):
+                if paired:
+                    prose = False
+                fence = None
+            elif DRAFT_HEADING.match(line) or FENCE_LINE.match(line):
+                # The per-section reading can expose later lines for a
+                # reason independent of the container. Keep those flags.
+                paired = False
+            else:
+                examples[i] = paired
+            continue
+        if "\t" in line:
+            break           # do not guess partial tabs in container prefixes
+        pos = depth = 0
+        for width in stack:
+            if width < 0:
+                quote = CONTAINER_QUOTE.match(line, pos)
+                if not quote:
                     break
-                quoted += 1
-                pos = m.end()
-                run = ITEM_SPACES.match(text, pos).end()
-            elif run - pos >= stack[depth]:
-                pos += stack[depth]
+                pos = quote.end()
+            elif line.startswith(" " * width, pos):
+                pos += width
+            elif not line[pos:].strip(" "):
+                # A blank continues list items, but not an unmarked quote.
+                # Bound nesting below so this also costs constant time.
+                pass
             else:
                 break
             depth += 1
-        rest = text[pos:]
-        blank = run >= last
-        if empty_item and blank and depth == len(stack):
-            depth -= 1              # a second blank line ends an empty item
+        rest = line[pos:]
+        blank = not rest.strip(" ")
+        if empty_item and blank:
+            break           # an empty item followed by a second blank
         empty_item = False
-        if html:
-            d, end_html = html
-            if depth >= d:
-                # Markdown fence and heading delimiters in HTML are literal.
-                # Leave ordinary lines visible to all the flag readings.
-                out[i] = bool(FENCE_OPEN.match(line) or DRAFT_HEADING.match(line))
-                if end_html.search(rest):
-                    html = None
-                continue
-            html = None
         if fence:
-            marks, d, start, held = fence
-            if depth >= d and (held or not DRAFT_HEADING.match(line)):
-                if _fence_closes(rest, marks):
-                    if not d:
-                        last_block = start
-                    elif include_closed:
-                        out[start:i + 1] = [True] * (i + 1 - start)
+            if depth == len(stack):
+                code[i] = True
+                if _fence_closes(rest, fence):
                     fence = None
                 continue
-            if d:
-                out[start:i] = [True] * (i - start)
-            fence = None
-        elif (depth < len(stack) and para and not blank and not CONTAINER_QUOTE.match(rest)
-              and not ITEM_MARK_AT.match(rest) and not _fence_opening(rest)
-              and not ITEM_FENCE_BLOCK.match(rest) and not _item_html_end(rest, True)):
-            continue                # a paragraph's lazy continuation line: its containers stay open
-        going = para and depth == len(stack) and not blank     # the paragraph goes on unless a block opens
+            # The first unprefixed line belongs to the enclosing block.
+            # Do not consume it as a closer, even if it looks like one.
+            examples[start:i] = [True] * (i - start)
+            pending, fence = fence, None
+        if depth < len(stack) and paragraph and not blank:
+            # Plain prose can lazily continue a paragraph. An outdented
+            # fence or ATX heading interrupts it. Leave other cases alone.
+            if re.match(r" {0,3}[a-zA-Z]", rest):
+                code[i] = prose
+                continue
+            if not (_fence_opening(rest) or DRAFT_HEADING.match(rest)):
+                break
         del stack[depth:]
-        while quotes and quotes[-1] >= depth:
-            quotes.pop()
-        while True:
-            m = ITEM_QUOTE_AT.match(text, pos)
-            if m:
-                quotes.append(len(stack))
-                stack.append(-1)
-                end = m.end()
-            else:
-                m = None if pos >= brk and ITEM_BREAK_AT.match(text, pos) else ITEM_MARK_AT.match(text, pos)
-                if not m:
-                    break
-                empty = m.end() >= last
-                if going and len(stack) == depth and (empty or (m[1] and int(m[1]) != 1)):
-                    break
-                end = m.start(2) + 1 if empty or len(m[2]) > 4 else m.end()
-                stack.append(end - pos)
-                if empty:
-                    empty_item = True
-                    pos = last
-                    break
-            pos = end
-        rest = text[pos:]
-        continuing = going and len(stack) == depth
-        end_html = _item_html_end(rest, continuing)
-        if end_html:
-            if not end_html.search(rest):
-                html = len(stack), end_html
-            para = False
+        if blank:
+            code[i] = prose
+            paragraph = False
             continue
+
+        # Accept only unambiguous markers. The bound also keeps us inside
+        # the CommonMark oracle's nesting limit (two levels per list).
+        while len(stack) < 8:
+            quote = CONTAINER_QUOTE.match(line, pos)
+            if quote:
+                stack.append(-1)
+                pos = quote.end()
+            else:
+                item = ITEM_MARK_AT.match(line, pos)
+                if not item:
+                    break
+                if len(item[2]) > 4 or ITEM_BREAK_AT.match(line, pos):
+                    return code, examples
+                empty_item = item.end() == len(line)
+                if paragraph and (empty_item or item[1] not in (None, "1")):
+                    return code, examples
+                if empty_item and item[2]:
+                    return code, examples
+                stack.append(item.end() - pos + int(empty_item))
+                pos = item.end()
+            paragraph = False
+        else:
+            break
+        rest = line[pos:]
         marks = _fence_opening(rest)
         if marks:
-            fence = (marks, len(stack), i, bool(stack) or closed[i])
-        if marks or pos >= last or (continuing and ITEM_SETEXT.match(rest)):
-            para = False
-        elif continuing and rest.startswith("    "):
-            para = True             # an indented line goes on with the paragraph
+            start, fence = i, marks
+            paired = not stack and pending is not None and _fence_closes(line, pending)
+            pending = None
+            paragraph = False
+            code[i] = True
+        elif not rest.strip(" ") or re.match(r"^ {0,3}#{1,6}(?: |$)", rest):
+            paragraph = False
+            if DRAFT_HEADING.match(line):
+                pending = None
+            code[i] = prose
+        elif re.match(r"^ {0,3}[a-zA-Z0-9]", rest):
+            paragraph = True
+            code[i] = prose
+        elif not stack and (re.fullmatch(r"<!--[^<>]*-->", rest)
+                            or (re.fullmatch(r"</?(?:details|summary|div|p)>", rest, re.I)
+                                and i + 1 < len(lines) and not lines[i + 1])):
+            # A complete comment or a one-line block ends here. Never
+            # remove individual fence or heading markers from HTML.
+            paragraph = False
+            pending = None
+            code[i] = True
         else:
-            para = not ITEM_FENCE_BLOCK.match(rest)
-    if wrapped:
-        # A whole-draft fence may itself be an example. Inside it, fix an
-        # item consuming a later paired block, but keep unmatched trailing
-        # delimiters as written. Unwrapping alone must not expose a finding.
-        out[last_block:] = [False] * (len(lines) - last_block)
-    elif fence and fence[1]:
-        out[fence[2]:] = [True] * (len(lines) - fence[2])
-    return out
+            break           # HTML, references, ambiguous indentation, etc.
+    else:
+        if fence and stack:  # EOF ends the item too
+            examples[start:] = [True] * (len(lines) - start)
+    return code, examples
 
 
-# A line that opens a heading, a thematic break or an indented code block,
-# and so is no paragraph's lazy continuation line (_item_fences), nor a
-# paragraph's own line.
-ITEM_FENCE_BLOCK = re.compile(
-    r"^(?: {0,3}(?:#{1,6}(?:[ \t]|\r?$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\r?$)| {4})")
-# _item_fences reads a line, its tabs expanded, from a place in it: the
-# spaces there, a block quote's `>`, a thematic break (which opens no list
-# item), and a list item's marker with the spaces after it (an ordered
-# item's number in group 1).
-ITEM_SPACES = re.compile(r" *")
-ITEM_QUOTE_AT = re.compile(r" {0,3}> ?")
-ITEM_BREAK_AT = re.compile(r" {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\r?$")
-ITEM_MARK_AT = re.compile(r" {0,3}(?:[-*+]|([0-9]{1,9})[.)])( +|(?=\r?$))")
-ITEM_SETEXT = re.compile(r" {0,3}(?:=+|-+) *\r?$")
+ITEM_BREAK_AT = re.compile(r" {0,3}(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$")
+ITEM_MARK_AT = re.compile(r" {0,3}(?:[-*+]|([0-9]{1,9})[.)])( +|$)")
 
 
-# HTML blocks keep any fence-like text literal through the closing token
-# or the next blank line. Only a complete, standalone tag of the last
-# kind must wait for a paragraph to end.
-ITEM_HTML_BLOCKS = (
-    (re.compile(r"<(?:script|pre|style|textarea)(?: |>|$)", re.I),
-     re.compile(r"</(?:script|pre|style|textarea)>", re.I)),
-    (re.compile(r"<!--"), re.compile(r"-->")),
-    (re.compile(r"<\?"), re.compile(r"\?>")),
-    (re.compile(r"<!\[CDATA\["), re.compile(r"\]\]>")),
-    (re.compile(r"<![a-zA-Z]"), re.compile(r">")),
-    (re.compile(r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
-                r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
-                r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
-                r"optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|"
-                r"track|ul)(?: |/?>|$)", re.I), re.compile(r"^ *\r?$")),
-)
-ITEM_HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9-]*(?: [^<>]*)?/?> *\r?$")
-
-
-def _item_html_end(line: str, paragraph: bool) -> re.Pattern | None:
-    pos = ITEM_SPACES.match(line).end()
-    if pos <= 3 and line.startswith("<", pos):
-        for opening, closing in ITEM_HTML_BLOCKS:
-            if opening.match(line, pos):
-                return closing
-        if not paragraph and ITEM_HTML_TAG.match(line, pos):
-            return re.compile(r"^ *\r?$")
-    return None
-
-
-# Preserve offsets, line separators and quote prefixes when masking spans.
-# No masked line can open a section or fence, close a fence or flag.
-ITEM_FENCE_TEXT = re.compile(r"[^\s>]")
-
-
-def _item_fence_read(lines: list[str], include_closed: bool = False) -> tuple[list[str], list[bool]]:
-    """Return the masked draft lines and their original line membership."""
-    box = _item_fences(lines, include_closed)
-    return [ITEM_FENCE_TEXT.sub(".", x) if b else x for x, b in zip(lines, box)], box
+def _example_offsets(lines: list[str], examples: list[bool]) -> bytearray:
+    """Include stripped section starts and splitlines() within a code row."""
+    excluded = bytearray()
+    for line, example in zip(lines, examples):
+        excluded.extend((b"\1" if example else b"\0") * (len(line) + 1))
+    return excluded
 
 
 def draft_fences(lines: list[str], first: bool = True, nested: bool = False) -> list[bool]:
-    """Apply the shared container boundaries before reading section fences.
-    The nested flag reading uses complete spans when available. Only its
-    fallback strips individual prefixes, as the original reading did."""
-    read, box = _item_fence_read(lines, include_closed=nested)
-    if nested and not any(box):
-        read = _container_lines(lines)
-    fenced = fenced_lines(read, DRAFT_HEADING, first)
-    return [a or b for a, b in zip(fenced, box)]
+    """Keep the original fence pairings, even when the extra read disagrees."""
+    return fenced_lines(_container_lines(lines) if nested else lines, DRAFT_HEADING, first)
 
 
 def draft_parts(text: str, first: bool = True,
@@ -2882,8 +2845,8 @@ def draft_parts(text: str, first: bool = True,
     flag and still reached the notes. `first` picks the reading
     (fenced_lines): the section reading, which the sections come from, or
     the first GOO-824 one, which only the flag read still uses. `nested`
-    (the flag read only) also pairs fences closed inside containers.
-    The lines and section headings themselves stay as written."""
+    (the flag read only) reads the lines from _container_lines. The lines
+    and section headings themselves stay as written."""
     # Split at \n only, as section() and markdown do: splitlines() would also
     # break at \x0c or U+2028 and let such a character hide a `## ` line
     # from the flag read (1.4.1 review minor).
@@ -2949,76 +2912,82 @@ def draft_diff_findings(draft: dict) -> list[str]:
     form, nor a line inside a code fence (an example), nor the template
     line copied with its two `<...>` placeholders.
 
-    GOO-824: a line flags when it is outside a fence in any of four
-    readings, so no reading has to cover another:
-    - the section reading (draft_parts), which the sections come from: a
-      `## ` line inside a closed fence opens no section, so a finding after
-      a fenced `## ` line and the fence's closing line flags;
-    - the first GOO-824 reading (draft_parts, first=False): CommonMark's,
-      but a fence that no later line closes ends at the next `## ` line;
-    - spec 1.4.1's (_section_reading): every `## ` line opens a section,
-      each section reads its own fences;
-    - the nested reading (draft_parts, nested=True) also tracks fences
-      that close inside a list item or quote, so a finding after the
-      closing line flags.
-    In each, the lines of a fence that its list item or block quote ends
-    before any line closes it are fenced and open or close no fence
-    (_item_fences), so an example inside the next top-level fence gives no
-    flag. Each reading leaves out its own `## Reproduction`. Listed in draft
-    order, a line once."""
+    Keep all four original readings independent. Only after they have
+    chosen their sections and fence pairs can the container scan exclude
+    a known example or contribute an additional finding.
+    """
     text = draft.get("text") or ""
+    if "DIFF-FINDING:" not in text:
+        return []
+    rows = text.split("\n")
+    code, examples = _item_fences(rows, unwrap=True)
+    excluded = _example_offsets(rows, examples)
+    extra: dict[int, str] = {}
     found: dict[int, str] = {}
-    whole: list[tuple[int, str]] = []
+
+    def record(target: dict[int, str], pos: int, line: str):
+        if excluded[pos] or pos in found:
+            return
+        m = VERIFY_DIFF_LINE.match(line)
+        if not m:
+            return
+        req, sep, what = m.group(1).partition(": ")
+        if not sep or not req.strip() or not what.strip():
+            return
+        if PLACEHOLDER.fullmatch(req.strip()) and PLACEHOLDER.match(what.strip()):
+            return
+        target[pos] = f"{req.strip()}: {what.strip()}"
+
+    def record_line(target: dict[int, str], pos: int, line: str):
+        # Only LF starts a Markdown line. As before, splitlines() can
+        # still expose a finding after a form feed or Unicode separator.
+        for part in line.splitlines(True):
+            record(target, pos, part.splitlines()[0])
+            pos += len(part)
+
     for first, nested in ((True, False), (False, False), (True, True)):
         for title, lines in draft_parts(text, first, nested):
             if title == "Reproduction":
                 continue
             for line, fenced, pos in lines:
-                if fenced:
-                    continue
-                # The whole draft's fences are read at \n only, as markdown
-                # reads them: "```\x0cDIFF-FINDING: ..." is no closing line
-                # there and leaves the fence open. A \x0c or U+2028 still
-                # starts a line in the lines read here, and _section_reading
-                # reads fences at them as 1.4.1 did, so such a line flags as
-                # before.
-                for part in line.splitlines(True):
-                    whole.append((pos, part.splitlines()[0]))
-                    pos += len(part)
-    for pos, line in whole + list(_section_reading(text)):
-        m = VERIFY_DIFF_LINE.match(line)
-        if not m or pos in found:
-            continue
-        req, sep, what = m.group(1).partition(": ")
-        if not sep or not req.strip() or not what.strip():
-            continue
-        if PLACEHOLDER.fullmatch(req.strip()) and PLACEHOLDER.match(what.strip()):
-            continue
-        found[pos] = f"{req.strip()}: {what.strip()}"
-    out = [agent_text(found[p], VERIFY_DIFF_LINE_MAX).replace("\n", " ") for p in sorted(found)]
-    return list(dict.fromkeys(out))[:VERIFY_DIFF_MAX]
+                if not fenced:
+                    record_line(found, pos, line)
+    for pos, line in _section_reading(text, excluded):
+        record(found, pos, line)
+
+    pos, reproduction = 0, False
+    for line, fenced in zip(rows, code):
+        if fenced is False:
+            heading = DRAFT_HEADING.match(line)
+            if heading:
+                reproduction = heading[1].strip() == "Reproduction"
+            elif not reproduction:
+                record_line(extra, pos, line)
+        pos += len(line) + 1
+
+    # Reserve the original findings' places before applying the display
+    # cap. An earlier new finding must not evict the tenth original one.
+    chosen: dict[str, int] = {}
+    for reading in (found, extra):
+        for pos in sorted(reading):
+            value = agent_text(reading[pos], VERIFY_DIFF_LINE_MAX).replace("\n", " ")
+            chosen[value] = min(pos, chosen.get(value, pos))
+            if len(chosen) == VERIFY_DIFF_MAX:
+                break
+        if len(chosen) == VERIFY_DIFF_MAX:
+            break
+    return sorted(chosen, key=chosen.get)
 
 
-def _section_reading(text: str):
-    """Keep old per-section flags only where the item-aware read agrees.
-    Masking an opener must not create a new flag solely because 1.4.1
-    accepts an info string on a closing fence."""
-    read, box = _item_fence_read(text.split("\n"))
-    if not any(box):
-        yield from _section_lines(text)
-        return
-    visible = {pos for pos, _ in _section_lines(text)}
-    for pos, line in _section_lines("\n".join(read)):
-        if pos in visible:
-            yield pos, line
-
-
-def _section_lines(text: str):
+def _section_reading(text: str, excluded=None):
     """Spec 1.4.1's flag read, which GOO-824's whole-draft reads add to:
     the draft split at every `## ` line (a fenced one too), each section
     but `## Reproduction` stripped and its fences read on their own
     (FENCE_LINE), its lines split by splitlines(). Yields (where the line
     starts in the text, the line) for each line outside a fence."""
+    if excluded is None:
+        rows = text.split("\n")
+        excluded = _example_offsets(rows, _item_fences(rows, unwrap=True)[1])
     spans, title, start, pos = [], None, 0, 0
     for line in text.split("\n"):
         m = DRAFT_HEADING.match(line)
@@ -3038,7 +3007,7 @@ def _section_lines(text: str):
             f = FENCE_LINE.match(line)
             if f:
                 fence = None if fence == f.group(1) else (fence or f.group(1))
-            elif not fence:
+            elif not fence and not excluded[at]:
                 yield at, line
 
 
