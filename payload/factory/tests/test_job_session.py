@@ -1012,6 +1012,35 @@ def test_status_only_reads(js, monkeypatch, capsys):
     assert code == 4 and "herdr is not reachable" in out
 
 
+def test_goo1069_status_shows_when_a_parked_session_may_close(js, monkeypatch, capsys):
+    """GOO-1069: status did not show parked_since, so the owner could not
+    see when a parked job's session would close. A valid stamp now shows,
+    with closes_after = parked_since + PARKED_GRACE; an unusable one does
+    not. status still writes nothing."""
+    w = World()
+    with_session(js, w, monkeypatch, capsys)
+    doc = json.loads(js.STATE.read_text())
+    doc["jobs"][JOB]["parked_since"] = 1000.0
+    js.STATE.write_text(json.dumps(doc))
+    before = js.STATE.read_text()
+    row = json.loads(run(js, w, monkeypatch, capsys, "status", JOB)[1])["sessions"][0]
+    assert (row["parked_since"], row["closes_after"]) == (1000.0, 1000.0 + js.PARKED_GRACE)
+    assert js.STATE.read_text() == before
+    for bad in (True, "1000", None):
+        doc["jobs"][JOB]["parked_since"] = bad
+        js.STATE.write_text(json.dumps(doc))
+        row = json.loads(run(js, w, monkeypatch, capsys, "status", JOB)[1])["sessions"][0]
+        assert "parked_since" not in row and "closes_after" not in row, (bad, row)
+
+
+@pytest.mark.parametrize("doc", ['{"jobs": [1]}', '{"jobs": "x"}', '{"jobs": 3}', '[1]', '{"jobs": null}'])
+def test_goo1069_read_state_of_an_odd_record_file_is_empty(js, doc):
+    """GOO-1069: read_state crashed (AttributeError) on `{"jobs": [1]}`."""
+    js.STATE.parent.mkdir(parents=True, exist_ok=True)
+    js.STATE.write_text(doc)
+    assert js.read_state() == {}
+
+
 def test_strays_reports_drift_and_changes_nothing(js, monkeypatch, capsys):
     w = World()
     name = with_session(js, w, monkeypatch, capsys)
