@@ -1220,6 +1220,19 @@ def _wait_dead(pid: int, secs: float = 10.0) -> bool:
     return False
 
 
+def _reparented(*pids: int, secs: float = 60.0) -> None:
+    """GOO-1043: until every pid's parent is launchd (ppid 1), as the stray
+    sweep requires, instead of a fixed sleep."""
+    end = time.monotonic() + secs
+    while True:
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", ",".join(map(str, pids))],
+                             capture_output=True, text=True).stdout.split()
+        if out and len(out) == len(pids) and all(x == "1" for x in out):
+            return
+        assert time.monotonic() < end, f"not reparented to launchd: {pids} {out}"
+        time.sleep(0.05)
+
+
 def _kill_pg(pid: int) -> None:
     try:
         os.killpg(pid, 9)
@@ -1320,7 +1333,7 @@ def test_reap_strays_kills_only_orphaned_groups_of_the_env(vjobs, tmp_path):
                    and stranger_port.read_text()) and time.monotonic() < end:
             time.sleep(0.1)
         port, port2 = int(portf.read_text()), int(stranger_port.read_text())
-        time.sleep(0.5)
+        _reparented(a, b, c)
         acts = F.verify_reap_strays([wt], [port, port2])
         assert sorted(acts) == sorted([f"stray {a}: killed", f"stray {b}: killed"]), acts
         assert _wait_dead(a) and _wait_dead(b)
@@ -1329,7 +1342,7 @@ def test_reap_strays_kills_only_orphaned_groups_of_the_env(vjobs, tmp_path):
         # Recovery and gc: verify_kill_groups with no recorded group left.
         d = _orphan([sys.executable, str(srv)], tmp_path, tmp_path / "d.pid")
         pids.append(d)
-        time.sleep(0.3)
+        _reparented(d)
         F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
                      "worktrees": {"base": str(wt), "head": None}, "ports": [port]})
         assert F.verify_kill_groups("j", "1") == [f"stray {d}: killed"]
@@ -1559,10 +1572,16 @@ def test_live_playwright_timeout_leaves_no_server(live_dir):
                             time.monotonic() + 60, 1)
         secs = time.monotonic() - t0
         assert res[0]["invalid"].startswith("timeout"), res
-        time.sleep(2)
-        ps = subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="], capture_output=True,
-                            text=True).stdout
-        left = [x for x in ps.splitlines() if str(tree) in x or os.path.realpath(tree) in x]
+        # GOO-1043: wait (up to 30 s) for the killed tree to be gone, not a
+        # fixed 2 s.
+        end = time.monotonic() + 30
+        while True:
+            ps = subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="], capture_output=True,
+                                text=True).stdout
+            left = [x for x in ps.splitlines() if str(tree) in x or os.path.realpath(tree) in x]
+            if not left or time.monotonic() > end:
+                break
+            time.sleep(0.2)
         assert left == [], left
         assert F.port_listeners(ports) == [], ports
         for p in ports:
@@ -2362,14 +2381,14 @@ def test_reap_strays_finds_a_detached_daemon_by_cwd_or_environment(vjobs, tmp_pa
         b = orphan([sys.executable, "-c", "import time; time.sleep(42)"], "/",
                    {"PATH": "/bin", "HOME": str(envdir / "home")}, "b.pid")
         c = orphan(["/bin/sleep", "43"], tmp_path, {"PATH": "/bin"}, "c.pid")
-        time.sleep(0.3)
+        _reparented(a, b, c)
         acts = F.verify_reap_strays([wt, envdir], [])
         assert sorted(acts) == sorted([f"stray {a}: killed", f"stray {b}: killed"]), acts
         assert _wait_dead(a) and _wait_dead(b)
         assert not _wait_dead(c, 0.5), "an orphan outside the env was killed"
         # verify_kill_groups covers the agent's folder too.
         d = orphan(["/bin/sleep", "44"], envdir / "home", {"PATH": "/bin"}, "d.pid")
-        time.sleep(0.3)
+        _reparented(d)
         F.rec_write({"job": "j", "key": "1", "token": "abcdef0123", "state": "open", "groups": [],
                      "worktrees": {"base": None, "head": None}, "folder": str(envdir), "ports": []})
         assert F.verify_kill_groups("j", "1") == [f"stray {d}: killed"]

@@ -7263,15 +7263,24 @@ def race(root: Path, runs: list[tuple], extra: str = "", repo: Path | None = Non
     """Start one child per (session, argv) behind a barrier file, then let
     them go at once. [(returncode, stdout, stderr)] in order."""
     barrier = root / "go.barrier"
-    procs = []
-    for sid, argv in runs:
-        code = (RACE_PATCH + extra + f"while not os.path.exists({str(barrier)!r}):\n    time.sleep(0.005)\n"
+    procs, ready = [], []
+    for i, (sid, argv) in enumerate(runs):
+        # GOO-1043: each child says it reached the barrier (a file), and the
+        # barrier opens once all have; no fixed sleep.
+        ready.append(root / f"go.ready.{i}")
+        ready[-1].unlink(missing_ok=True)
+        code = (RACE_PATCH + extra + f"open({str(ready[-1])!r}, 'w').close()\n"
+                f"while not os.path.exists({str(barrier)!r}):\n    time.sleep(0.005)\n"
                 f"sys.argv = ['factory'] + {list(argv)!r}\nF.run()\n")
         env = child_env(root, CLAUDE_CODE_SESSION_ID=sid, **({"PAR_REPO": str(repo)} if repo else {}))
         procs.append(subprocess.Popen([sys.executable, str(DRIVER), "--exec", code], cwd=str(TESTS), env=env,
                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       stdin=subprocess.DEVNULL))
-    time.sleep(0.5)
+    end = time.monotonic() + timeout
+    while not all(r.exists() for r in ready):
+        if time.monotonic() > end or any(p.poll() is not None for p in procs):
+            break  # a child died before the barrier: its output says why
+        time.sleep(0.01)
     barrier.write_text("go\n")
     out = []
     for p in procs:

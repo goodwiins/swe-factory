@@ -1165,7 +1165,9 @@ def test_related_no_node_modules_anywhere_asks_then_skips(job):
 # =============================================================== fix round: cancellation
 
 
-def gone(pid: int, wait: float = 6.0) -> bool:
+def gone(pid: int, wait: float = 30.0) -> bool:
+    """Is pid gone (or a zombie) within `wait` s? GOO-1043: a long default;
+    a test that wants "still there" passes a short one."""
     end = time.time() + wait
     while time.time() < end:
         try:
@@ -1179,7 +1181,7 @@ def gone(pid: int, wait: float = 6.0) -> bool:
     return False
 
 
-def wait_file(path: Path, wait: float = 20.0) -> str:
+def wait_file(path: Path, wait: float = 60.0) -> str:
     end = time.time() + wait
     while time.time() < end:
         if path.exists() and path.read_text().strip():
@@ -1236,7 +1238,7 @@ def test_related_cancel_kills_test_groups_and_writes_nothing(job, fake_home, how
             os.killpg(p.pid, sig)
         else:
             os.kill(p.pid, sig)
-        out, _ = p.communicate(timeout=10)
+        out, _ = p.communicate(timeout=60)
         assert p.returncode == 0 and out == b""
         assert gone(pids[0]) and gone(pids[1])  # pytest and its grandchild
         assert not (job["folder"] / "related-tests.md").exists()
@@ -1257,11 +1259,17 @@ import os, runpy, signal, sys, threading, time
 hook, pidfile, signame = sys.argv[1:4]
 
 def inject():
-    while not (os.path.exists(pidfile) and open(pidfile).read().strip()):
-        time.sleep(0.02)
-    time.sleep(0.5)  # the main thread now waits for the lanes
+    # GOO-1043: wait for a lane's worker thread to exist (not a fixed
+    # sleep): the signal must land on a thread other than the main one.
     skip = (threading.main_thread().ident, threading.get_ident())
-    workers = [t for t in threading.enumerate() if t.ident not in skip]
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        workers = [t for t in threading.enumerate() if t.ident not in skip]
+        if workers and os.path.exists(pidfile) and open(pidfile).read().strip():
+            break
+        time.sleep(0.02)
+    else:
+        os._exit(5)  # no worker thread and test pid after 60 s
     signal.pthread_kill(workers[0].ident, getattr(signal, signame))
 
 threading.Thread(target=inject, daemon=True).start()
@@ -1287,7 +1295,7 @@ def test_related_cancel_when_a_worker_thread_takes_the_signal(job, signame):
     pids = []
     try:
         pids = [int(x) for x in wait_file(pidfile).split()]
-        out, err = p.communicate(timeout=10)
+        out, err = p.communicate(timeout=60)
         assert p.returncode == 0 and out == b"", err
         assert gone(pids[0]) and gone(pids[1])
         assert not (job["folder"] / "related-tests.md").exists()
@@ -1323,12 +1331,30 @@ if case == "oserror":
     procs.run(["/bin/sleep", "30"], "/", 30)
 else:
     procs.lock.acquire()  # a cancel on this thread holds the lock while it kills the groups
+
+    class Waited:
+        """GOO-1043: the lock, noting when the worker reaches `with
+        self.lock`, after run()'s first cancelled check (not a fixed sleep)."""
+        def __init__(self, lock):
+            self.lock, self.reached = lock, threading.Event()
+        def __enter__(self):
+            if threading.current_thread() is not threading.main_thread():
+                self.reached.set()
+            return self.lock.__enter__()
+        def __exit__(self, *a):
+            return self.lock.__exit__(*a)
+        def acquire(self, *a, **k):
+            return self.lock.acquire(*a, **k)
+        def release(self):
+            return self.lock.release()
+    real_lock, procs.lock = procs.lock, Waited(procs.lock)
     t = threading.Thread(target=procs.run, args=(["/bin/sleep", "30"], "/", 30))
     t.start()
-    time.sleep(0.5)  # the worker passed the first check and waits for the lock
+    if not procs.lock.reached.wait(60):
+        os._exit(4)  # the worker never reached the lock
     procs.cancelled = True
-    procs.lock.release()
-    t.join(10)
+    real_lock.release()
+    t.join(60)
 os._exit(3)  # run() came back, or the worker never cancelled
 '''
 
@@ -1384,7 +1410,7 @@ def test_related_sigkilled_hook_groups_killed_by_watchdog(job, fake_home):
         assert records(job["folder"]) == []
         assert not (job["folder"] / "related-tests.running").exists()  # the watchdog removed it
         assert not (job["folder"] / "related-tests.md").exists()
-        p.wait(timeout=5)
+        p.wait(timeout=60)
     finally:
         cleanup(*pids)
         if p.poll() is None:
@@ -1406,7 +1432,7 @@ def test_related_sigkilled_hook_and_watchdog_reaped_next_start(job, fake_home):
         for wd in watchdogs(p.pid):
             os.kill(wd, signal.SIGKILL)
         os.kill(p.pid, signal.SIGKILL)
-        p.wait(timeout=5)
+        p.wait(timeout=60)
         time.sleep(0.6)
         assert not gone(pids[0], wait=0.3)  # nobody left to clean up
         assert records(job["folder"])
@@ -1454,7 +1480,7 @@ def test_related_parent_death_cancels(job, fake_home):
     try:
         pids = [int(x) for x in wait_file(pidfile).split()]
         os.kill(launcher.pid, signal.SIGKILL)
-        launcher.wait(timeout=5)
+        launcher.wait(timeout=60)
         assert gone(pids[0], wait=10) and gone(pids[1])
         assert not (job["folder"] / "related-tests.md").exists()
     finally:
@@ -1490,7 +1516,7 @@ def test_edit_cancel_kills_tool_group(ewt, fake_home):
         folder = ewt["home"] / "jobs" / JOB
         assert any(r["owner"] == p.pid for r in records(folder))
         os.kill(p.pid, signal.SIGTERM)
-        p.communicate(timeout=10)
+        p.communicate(timeout=60)
         assert p.returncode == 0 and gone(pid)
         assert records(folder) == []
     finally:
@@ -1539,7 +1565,7 @@ def test_reap_only_kills_matching_groups(ewt, fake_home):
             {"owner": os.getpid(), "groups": [{"pgid": live_owner.pid, "t": now}]}))
         r = run_hook(EDIT, edit_payload(ewt["wt"] / "backend" / "src" / "x.py"), ewt["env"])
         assert r.returncode == 0
-        assert ours.wait(timeout=5) == -9
+        assert ours.wait(timeout=60) == -9
         assert reused.poll() is None and live_owner.poll() is None
         assert not (rdir / "related-tests-1.json").exists() and (rdir / "edit-check-2.json").exists()
     finally:
@@ -2040,7 +2066,7 @@ def test_check_sigterm_exits_4_and_cleans_up(job):
         pids = [int(x) for x in wait_file(pidfile).split()]
         assert json.loads(marker(job).read_text())["mode"] == "check"
         c.send_signal(signal.SIGTERM)
-        c.communicate(timeout=10)
+        c.communicate(timeout=60)
         assert c.returncode == 4
         assert gone(pids[0]) and gone(pids[1])
         assert not marker(job).exists() and records(job["folder"]) == []

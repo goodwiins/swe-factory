@@ -516,10 +516,9 @@ def test_sigterm_stops_the_test_and_cleans_up(repo):
         while not mark.exists() and time.time() < end and p.poll() is None:
             time.sleep(0.1)
         assert mark.exists(), "the hanging step never started"
-        time.sleep(0.3)
-        hang_pid = int(mark.read_text().split()[0])
+        assert _until(lambda: _mark_pid(mark) and len(list(repo.wts.glob("bisect-*"))) == 1)
+        hang_pid = _mark_pid(mark)
         wts = list(repo.wts.glob("bisect-*"))
-        assert len(wts) == 1
         p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=60)
     finally:
@@ -1073,6 +1072,25 @@ def test_config_file_added_in_range_is_not_a_new_test(repo):
 
 # ---- (3) the next run reaps a SIGKILLed run's groups
 
+
+def _until(ok, wait: float = 60.0) -> bool:
+    """GOO-1043: poll `ok()` until it is true (at most `wait` s), instead of a
+    sleep that assumes another process got there."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            if ok():
+                return True
+        except (OSError, ValueError, IndexError):
+            pass
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.05)
+
+
+def _mark_pid(mark: Path) -> int:
+    return int(mark.read_text().split()[0])
+
 def _gone(pid: int) -> bool:
     try:
         os.killpg(pid, 0)
@@ -1102,8 +1120,9 @@ def test_next_run_reaps_a_sigkilled_runs_groups(repo):
         while not mark.exists() and time.time() < end and p.poll() is None:
             time.sleep(0.1)
         assert mark.exists(), "the hanging step never started"
-        time.sleep(0.5)
-        hang_pid = int(mark.read_text().split()[0])
+        assert _until(lambda: B.read_pgid(next((repo.fac / "bisect").glob("run-*")) / "child.pgid")[0]
+                      == _mark_pid(mark))
+        hang_pid = _mark_pid(mark)
         runs = list((repo.fac / "bisect").glob("run-*"))
         assert len(runs) == 1
         git_pgid, stamp = B.read_pgid(runs[0] / "bisect.pgid")
