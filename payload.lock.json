@@ -1,5 +1,5 @@
 {
-  "version": "0.2.119",
+  "version": "0.2.120",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -196,7 +196,7 @@
     {
       "src": "payload/factory/bin/helper/publish.py",
       "dst": ".claude/factory/bin/helper/publish.py",
-      "sha256": "89fcb69804827995d77c631d358f3d1d2787b1ea150f0b618ed7317ecc0f5ed9",
+      "sha256": "dd27c4967cc2372bced3dc9c46cd2d807a166870eafbdea4c3f17f130f26ea37",
       "mode": 420
     },
     {
@@ -244,7 +244,7 @@
     {
       "src": "payload/factory/bin/sheets.py",
       "dst": ".claude/factory/bin/sheets.py",
-      "sha256": "607bae5252b7610c2d9fa7b9af075fa2fc7f8515b6fb4d565217a7a1d26fbfdc",
+      "sha256": "8b382e9ca95af82160042fe1112bfeb3bf37367e3d84f4aa07f8480b191ecdeb",
       "mode": 420
     },
     {
@@ -1120,7 +1120,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "b91606c850f5f5a0faf4f97e7a3a4a390cd57fc548e602bc942ba83bf9463d7a",
+      "sha256": "9de20567e587c1a15d3316848650ba83693a25602418e70c5e8c5fced6ef8f34",
       "mode": 420
     },
     {
@@ -1294,7 +1294,7 @@
     {
       "src": "payload/factory/tests/test_verify_s3.py",
       "dst": ".claude/factory/tests/test_verify_s3.py",
-      "sha256": "13109dc64459ea2daa86de63f5302f6b8b7f4aacd9ab468155589faa91e1f41f",
+      "sha256": "1b648fab406e1a61864406f08a3794b9f3b2b1458d0a3246ed931a8682090638",
       "mode": 420
     },
     {
@@ -2115,6 +2115,7 @@
       "7827f72a2144ad8dae2037a431dbdc8465ec4b28b4529565238aa50075c98588",
       "898f562ee4bebac9fb42a47382c39a04c307bfa009a97b658ade0c0216eaa17b",
       "920f61df679b84a79b07fc7cbe1d3b9298490cd94de32fb616d23ce7429fdedd",
+      "9532736545e03e45c07a7b634f42a01fdb4d3fc91a0fcd9909141f3105354fad",
       "970abb7c1e41b1e3b333884b13e207158172a45d013c676d37c02284b79bf958",
       "a0b94b1316353f39df84e2566cab05ff64fa561bb60ab334a099abf050a4f85a",
       "ae5b259246254e5ad4a651b336ef00ce7111646c16c7f829cf003a8e632f168e",
@@ -3027,6 +3028,7 @@
       "811d6a43859b864de0891264524b6ef77c8ea94beb579a0261b3c2c6023dcf1d",
       "8639fca9d8b3868b38e2cdd013945a4f39d3e966f6c96509a76c7b4c4691566f",
       "86664ccb6a73f84497c4df11afda096b71d7936e9fffff855b362ccf1129981d",
+      "89037815ab7c3d58247bb9afee69a5300c956f5f1f3d0f732ea96c349a24abf8",
       "8e5ed7ee9323b425a01f022c2916cc0cd29f5d21b32ba9d854004d2367c5b70c",
       "9fe3bc18e6f205066a7a37c3fb488d58d681c9f0bf474ca34a5c0872c2368a80",
       "b210581b0c72681e27cdc0050cbd09e68b6845d9ab80d18c1ae3c908ae505dec",
