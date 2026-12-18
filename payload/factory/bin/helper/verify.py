@@ -2675,7 +2675,8 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
     the only rows eligible for subtraction from the original flag reads.
     Those are inside a fence cut short by its container or the following
     block whose opener could have been taken for that fence's closer.
-    Never use the draft's heading recovery to establish either span.
+    Exclusions are provisional until the next visible section heading or
+    EOF. Never use the draft's heading recovery to establish either span.
     """
     code: list[bool | None] = [None] * len(lines)
     examples = [False] * len(lines)
@@ -2691,6 +2692,14 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
             if end == filled[-1]:
                 code[a + 1:end], examples[a + 1:end] = _item_fences(lines[a + 1:end], wrapped=True)
                 return code, examples
+
+    section = 0
+
+    def uncertain():
+        # The original readings may see only the example and miss a real
+        # finding after the scan stops. Keep their flags in this section.
+        examples[section:] = [False] * (len(lines) - section)
+        return code, examples
 
     stack: list[int] = []   # -1 for a quote, otherwise the item's width
     start = 0               # opening row of the current fence
@@ -2716,7 +2725,7 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
                 examples[i] = paired
             continue
         if "\t" in line:
-            break           # do not guess partial tabs in container prefixes
+            return uncertain()  # do not guess partial tabs in container prefixes
         pos = depth = 0
         for width in stack:
             if width < 0:
@@ -2736,7 +2745,7 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
         rest = line[pos:]
         blank = not rest.strip(" ")
         if empty_item and blank:
-            break           # an empty item followed by a second blank
+            return uncertain()  # an empty item followed by a second blank
         empty_item = False
         if fence:
             if depth == len(stack):
@@ -2755,7 +2764,7 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
                 code[i] = prose
                 continue
             if not (_fence_opening(rest) or DRAFT_HEADING.match(rest)):
-                break
+                return uncertain()
         del stack[depth:]
         if blank:
             code[i] = prose
@@ -2774,17 +2783,17 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
                 if not item:
                     break
                 if len(item[2]) > 4 or ITEM_BREAK_AT.match(line, pos):
-                    return code, examples
+                    return uncertain()
                 empty_item = item.end() == len(line)
                 if paragraph and (empty_item or item[1] not in (None, "1")):
-                    return code, examples
+                    return uncertain()
                 if empty_item and item[2]:
-                    return code, examples
+                    return uncertain()
                 stack.append(item.end() - pos + int(empty_item))
                 pos = item.end()
             paragraph = False
         else:
-            break
+            return uncertain()
         rest = line[pos:]
         marks = _fence_opening(rest)
         if marks:
@@ -2795,9 +2804,12 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
             code[i] = True
         elif not rest.strip(" ") or re.match(r"^ {0,3}#{1,6}(?: |$)", rest):
             paragraph = False
-            if DRAFT_HEADING.match(line):
-                pending = None
             code[i] = prose
+            if DRAFT_HEADING.match(line):
+                section = i + 1
+                pending = None
+                # Track Reproduction even before a wrapper permits additions.
+                code[i] = False
         elif re.match(r"^ {0,3}[a-zA-Z0-9]", rest):
             paragraph = True
             code[i] = prose
@@ -2810,10 +2822,9 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
             pending = None
             code[i] = True
         else:
-            break           # HTML, references, ambiguous indentation, etc.
-    else:
-        if fence and stack:  # EOF ends the item too
-            examples[start:] = [True] * (len(lines) - start)
+            return uncertain()  # HTML, references, ambiguous indentation, etc.
+    if fence and stack:  # EOF ends the item too
+        examples[start:] = [True] * (len(lines) - start)
     return code, examples
 
 
@@ -2926,7 +2937,7 @@ def draft_diff_findings(draft: dict) -> list[str]:
     found: dict[int, str] = {}
 
     def record(target: dict[int, str], pos: int, line: str):
-        if excluded[pos] or pos in found:
+        if pos in found:
             return
         m = VERIFY_DIFF_LINE.match(line)
         if not m:
@@ -2952,9 +2963,11 @@ def draft_diff_findings(draft: dict) -> list[str]:
             for line, fenced, pos in lines:
                 if not fenced:
                     record_line(found, pos, line)
-    for pos, line in _section_reading(text, excluded):
+    for pos, line in _section_reading(text, include_examples=True):
         record(found, pos, line)
 
+    has_examples = any(examples)
+    unread: dict[int, str] = {}
     pos, reproduction = 0, False
     for line, fenced in zip(rows, code):
         if fenced is False:
@@ -2963,14 +2976,40 @@ def draft_diff_findings(draft: dict) -> list[str]:
                 reproduction = heading[1].strip() == "Reproduction"
             elif not reproduction:
                 record_line(extra, pos, line)
+        elif fenced is None and has_examples and "DIFF-FINDING:" in line:
+            # A later section can have its own fence mismatch. Lines no
+            # reading saw can veto an exclusion, never add a finding.
+            record_line(unread, pos, line)
         pos += len(line) + 1
 
-    # Reserve the original findings' places before applying the display
-    # cap. An earlier new finding must not evict the tenth original one.
+    # A real duplicate keeps the example's place at the cap, but appears
+    # at the real line's position. Never reserve space for an example alone.
+    visible: dict[str, int] = {}
+    if has_examples:
+        for reading in (found, extra):
+            for pos, value in reading.items():
+                if not excluded[pos]:
+                    visible[value] = min(pos, visible.get(value, pos))
+
+    # Preserve a possible match, or all the original flags if removing
+    # the examples would leave an unread finding with no flag at all.
+    unresolved = set(unread.values())
+    keep_originals = bool(unresolved and not visible)
+    # An earlier new finding must not evict the tenth original one.
+    # Repeated copies of a reserved example need only one scrub.
+    cleaned: dict[str, str] = {}
     chosen: dict[str, int] = {}
     for reading in (found, extra):
         for pos in sorted(reading):
-            value = agent_text(reading[pos], VERIFY_DIFF_LINE_MAX).replace("\n", " ")
+            raw = reading[pos]
+            if excluded[pos] and not keep_originals:
+                if raw in visible:
+                    pos = visible[raw]
+                elif raw not in unresolved:
+                    continue
+            if raw not in cleaned:
+                cleaned[raw] = agent_text(raw, VERIFY_DIFF_LINE_MAX).replace("\n", " ")
+            value = cleaned[raw]
             chosen[value] = min(pos, chosen.get(value, pos))
             if len(chosen) == VERIFY_DIFF_MAX:
                 break
@@ -2979,13 +3018,15 @@ def draft_diff_findings(draft: dict) -> list[str]:
     return sorted(chosen, key=chosen.get)
 
 
-def _section_reading(text: str, excluded=None):
+def _section_reading(text: str, *, include_examples: bool = False):
     """Spec 1.4.1's flag read, which GOO-824's whole-draft reads add to:
     the draft split at every `## ` line (a fenced one too), each section
     but `## Reproduction` stripped and its fences read on their own
     (FENCE_LINE), its lines split by splitlines(). Yields (where the line
-    starts in the text, the line) for each line outside a fence."""
-    if excluded is None:
+    starts in the text, the line) for each line outside a fence. The
+    combined flag read defers exclusions until it has all four readings."""
+    excluded = None
+    if not include_examples:
         rows = text.split("\n")
         excluded = _example_offsets(rows, _item_fences(rows, unwrap=True)[1])
     spans, title, start, pos = [], None, 0, 0
@@ -3007,7 +3048,7 @@ def _section_reading(text: str, excluded=None):
             f = FENCE_LINE.match(line)
             if f:
                 fence = None if fence == f.group(1) else (fence or f.group(1))
-            elif not fence and not excluded[at]:
+            elif not fence and (excluded is None or not excluded[at]):
                 yield at, line
 
 

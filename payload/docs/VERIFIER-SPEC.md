@@ -715,13 +715,14 @@ does>` at a line start (a list marker before it is allowed), under
 `## Findings` or `## Notes`. Since 1.4.1 the helper reads the form in every
 section of the draft except `## Reproduction` (any title, such as
 `## Findings (diff)`, every section of the same name, and the lines before
-the first section), so a line under another heading still flags. The
-helper trusts only that form, never prose:
-on a PASS it records the flag `diff-finding` (section 4.6). A line without
-both parts, a decorated form (`**DIFF-FINDING:**`, backticks), the form
-in mid-line, a line inside a code fence (between ```` ``` ```` or `~~~`
-lines: an example, not a finding) and the template line copied with both
-parts still `<...>` placeholders are not read. The agent never writes the
+the first section), so a line under another heading still flags. On a
+PASS the helper records `diff-finding` for that form alone. It ignores
+prose, lines missing either part, decorated forms (`**DIFF-FINDING:**`,
+backticks), the form in mid-line and the two `<...>` placeholders copied
+together. Fenced lines are examples. When the fence readings disagree,
+the container scan can exclude an example only if it stays certain to
+the next visible `## ` heading or the end of the draft (section 4.6).
+Otherwise an example can still trigger the flag. The agent never writes the
 form for a behaviour that `answers.md` or the spec's `## Decisions made`
 explicitly allows: the owner already decided it (section 6.9).
 
@@ -969,24 +970,35 @@ matching closing line or the end of the draft. Neither a heading nor a
 line with an info string can end it early. Where the scan can establish
 that a line is visible outside Reproduction, it can add a finding.
 
-The only exclusions are examples in a fence that ends with its item or
-quote, and in the following top-level block when its opener could have
-been mistaken for the item's closer. For example, after `- Example` and
-an indented `~~~`, an unindented `~~~` starts a separate code block. A
-finding inside that example is omitted, while a real finding after it
-still flags. A heading or another fence marker inside the example ends
-the exclusion so independent per-section flags survive. An explicitly
-closed item fence alone removes no flags. Inside a whole-draft wrapper
-the scan adds findings only after such a paired block closes.
+Only two kinds of examples qualify for exclusion. One is inside a fence
+that ends with its item or quote. The other is in the following top-level
+block whose opener could be mistaken for that fence's closer. For example,
+after `- Example` and an indented `~~~`, an unindented `~~~` starts a
+separate code block. A heading or another fence marker inside that block
+ends the exclusion so independent per-section flags survive. An explicitly
+closed item fence alone removes no flags. Inside a whole-draft wrapper the
+scan tracks section headings from the start, including `## Reproduction`,
+but adds findings only after a paired block closes.
 
-The scan stops at uncertain syntax, including ambiguous indentation,
-tabs in container prefixes, complex HTML and deeply nested containers.
-The original readings still cover the remaining text. This can leave
-extra flags. The helper applies exclusions by original character offset,
-keeps each cleaned finding once, and reserves places for the original
-findings before filling the ten-entry limit with additions. It displays
-the selected findings in draft order. The scans take time proportional
-to the length of the draft.
+The scan applies those exclusions only if it stays certain through the
+rest of the section, up to the next visible `## ` heading or the end of
+the draft. Then it can omit the example and flag a visible finding after
+the block. A line starting with `**` or `(`, a tab in a container prefix,
+a tight sibling list item or ambiguous indentation can stop the scan.
+If it stops, the helper keeps all four readings' original flags for that
+section. They may have seen only the example and missed the real line.
+Even a later section can have a separate fence mismatch. If the scan
+cannot classify a line of the fixed form that all four readings missed,
+the helper keeps any matching original value. It keeps all the original
+flags if excluding the examples would leave none. The unclassified line
+itself adds no finding.
+
+The helper applies exclusions by original character offset and lists each
+cleaned finding once. It reserves the ten places for original findings
+before filling unused places with additions. If an excluded example has
+the same text as a visible finding, that finding keeps the earlier place
+at the limit. The helper displays it at the visible line's position in
+draft order. The scans take time proportional to the length of the draft.
 
 Every section titled exactly `Findings` (or `Notes`,
 or `Reproduction`) is read, joined in draft order (an empty or `None.` one
