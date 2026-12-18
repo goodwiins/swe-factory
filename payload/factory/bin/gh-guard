@@ -651,7 +651,8 @@ _ID_CAP = r"(" + "|".join(OWNER_ENV) + r")\b"
 _JS_MEMBER = (_JS_ENV + r"\s*(?:\??\.\s*" + _ID_CAP + r"|(?:\?\.\s*)?\[\s*['\"`]"
               + _ID_CAP + r"['\"`]\s*\])")
 _RB_MEMBER = r"(?<![$\w])ENV\s*\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]"
-_PL_MEMBER = r"(?:(?:main)?::)?ENV\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}"
+_PL_KEY = r"\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}"
+_PL_MEMBER = r"(?:(?:main)?::)?ENV" + _PL_KEY
 _NO_SET = (r"(?!\s*(?:" + _ASSIGN_OP + r"|(?:\*\*|//|>>|<<|[-+*/%&^@|])=|\+\+|--))"
            r"(?!\s*[\]})][\s\]})]*=(?![=>]))")
 _SQ = r"[rRbBuU]{0,2}['\"]"
@@ -684,22 +685,40 @@ OWNER_READS = (
 _LIST_MEMBER = {
     "js": r"(?:\bglobal(?:This)?\s*\.\s*)?" + _JS_MEMBER + r"(?!\$)",
     "rb": r"(?:(?:\b[A-Z]\w*)?::\s*)?" + _RB_MEMBER,
-    "pl": r"[$@]" + _PL_MEMBER,
+    "pl": r"[$@]\s*(?:" + _PL_MEMBER + r"|\{\s*ENV\s*\}" + _PL_KEY + r")",
 }
+
+
+def _list_token_re(lang: str, member: str, raw: bool):
+    skip = r"[^\S\n]+|\\\n"
+    if lang == "js":
+        # In the raw scan every word in a comment is a possible new
+        # member. Stop a gap at the next candidate so repeated process//
+        # or process/* cannot each search the same suffix for a closer.
+        guard = r"(?!\b(?:global(?:This)?|process|Bun)\b)" if raw else ""
+        gap = (r"(?:\s|//(?:" + guard + r"[^\n])*\n"
+               r"|/\*(?:" + guard + r"(?!\*/)[\s\S])*\*/)*")
+        member = member.replace(r"\s*", gap)
+    if not raw:
+        skip += r"|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)" if lang == "js" else r"|#[^\n]*"
+    return re.compile(r"(?P<skip>" + skip + r")|(?P<member>" + member +
+                      r")|[\w$]+|\.\.\.|[=!<>]=+|=>|=~|->|/\*|\*/|//|[\s\S]")
+
+
 _LIST_TOKEN = {
-    lang: re.compile(
-        r"(?P<skip>[^\S\n]+|\\\n|" +
-        (r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)" if lang == "js" else r"#[^\n]*") +
-        r")|(?P<member>" + member + r")|[\w$]+|\.\.\.|[=!<>]=+|=>|=~|->|[\s\S]")
+    (lang, raw): _list_token_re(lang, member, raw)
     for lang, member in _LIST_MEMBER.items()
+    for raw in (False, True)
 }
 _RB_BLOCK_ARGS = re.compile(r"[ \t]*\|[^|]*\|")
+_SIMPLE_STRING = re.compile(
+    r"""(?<![^\s(=,:\[])(?:"[^"\\;\r\n]*"|'[^'\\;\r\n]*')(?=[ \t]*(?:[,;)\]}\[]|\r?$))""", re.M)
 
 
-def _list_tokens(code: str, lang: str):
+def _list_tokens(code: str, lang: str, raw: bool = False):
     """Keep operators, brackets and identity members. An interpolation
     contains code, but the text after its closing brace is still a string."""
-    token = _LIST_TOKEN[lang]
+    token = _LIST_TOKEN[lang, raw]
     interpolation = "${" if lang == "js" else "#{"
     braces = []
     i, quote = 0, ""
@@ -726,20 +745,33 @@ def _list_tokens(code: str, lang: str):
             yield "<member>"
             continue
         t = m.group()
+        if raw:
+            # Keep even quotes and comment markers as code. Only skip
+            # simple closed strings, e.g. const s = "[member, x] = xs".
+            if t in ("'", '"') and (literal := _SIMPLE_STRING.match(code, i - 1)):
+                i = literal.end()
+                yield "<literal>"
+            else:
+                yield t
+            continue
         if t in ("'", '"', "`"):
             if (lang == "js" and t == "`") or (lang == "rb" and t != "'"):
                 quote = t
                 continue
-            i = _delimited(code, i - 1, t)
-            if i < 0:
-                break
+            end = _delimited(code, i - 1, t)
+            if end < 0:
+                # No second search for a closer in this suffix.
+                raw, token = True, _LIST_TOKEN[lang, True]
+                yield t
+                continue
+            i = end
             yield "<literal>"
             continue
         if t == "{":
             braces.append("")
         elif t == "}" and braces:
             quote = braces.pop()
-        if t == "\n" and lang != "rb":
+        if t == "\n" and lang == "pl":
             continue
         if lang == "rb" and t in ("{", "do"):
             args = _RB_BLOCK_ARGS.match(code, i)
@@ -748,7 +780,7 @@ def _list_tokens(code: str, lang: str):
         yield t
 
 
-def _list_target(code: str, lang: str) -> bool:
+def _list_target(code: str, lang: str, raw: bool = False) -> bool:
     """Reduce a closed pattern to one item in its parent. Only a whole
     item can carry a write out of a pattern. Calls, indexes and defaults
     consume their arguments as values. Each level keeps constant state."""
@@ -757,10 +789,32 @@ def _list_target(code: str, lang: str) -> bool:
     # items remembers completed targets at this level. rhs excludes the
     # value of a default, or the rest of a Ruby assignment or command.
     kind, prev, items, rhs = "statement", "", False, False
-    for t in _list_tokens(code, lang):
-        if t == "\n" and prev in ("", ",", "="):
-            continue  # Ruby line continuation
+    index_after = ""
+    for t in _list_tokens(code, lang, raw):
+        if js and raw:
+            # Inspect the contents even when a comment looks well formed,
+            # but keep seen /* key */ [member] an index in both scans.
+            if not index_after and t in ("/*", "//") and prev in ("value", "target", "pattern"):
+                index_after = "*/" if t == "/*" else "\n"
+            elif t == index_after:
+                prev, index_after = "value", ""
+                continue
+        if t == "\n":
+            if js and prev != "binding":  # let/var without an initializer ends here
+                continue
+            # After a Perl heredoc or POD terminator a new line can
+            # start a list, even though the last word looks like a call.
+            if (lang == "pl" and prev != "value") or prev in ("", ",", "="):
+                continue  # a continued list, not a statement boundary
         if js and prev == "for" and t == "await":
+            continue
+        if ruby and t == "for":
+            kind, prev, items, rhs = "for", "", False, False
+            continue
+        if ruby and kind == "for" and t == "in":
+            if items or prev == "target":
+                return True
+            kind, prev, rhs = "statement", "in", True
             continue
         if t in (";", "\n") or (ruby and t in ("then", "do", "else", "begin", "ensure")):
             # The semicolons in a classic for loop end the initializer,
@@ -775,7 +829,8 @@ def _list_target(code: str, lang: str) -> bool:
             rhs = True
         elif kind == "for" and t in ("of", "in") and prev == "target" and not rhs:
             return True
-        elif t == ",":
+        elif t == "," or (lang == "pl" and t == ":"):
+            # Either branch of a Perl conditional can be an lvalue.
             items = items or (prev == "target" and not rhs)
             if not ruby:
                 rhs = False  # a default ends at the next item
@@ -783,7 +838,7 @@ def _list_target(code: str, lang: str) -> bool:
             stack.append((_PAIRS[t], kind, prev, items, rhs))
             if ruby and t == "{":
                 kind = "statement"
-            elif js and t == "{" and (prev in ("value", "else", "do")
+            elif js and t == "{" and (prev in ("value", "else", "do", "=>")
                                      or (not prev and kind == "statement")):
                 kind = "block"  # a statement can start after a function or control body
             elif js and t == "(" and prev in ("for", "if", "while", "with"):
@@ -808,14 +863,21 @@ def _list_target(code: str, lang: str) -> bool:
         if ruby and prev == "value" and (value or t == "<member>"):
             rhs = True  # a command's arguments, e.g. puts a, ENV["X"], b = 1
         if t in ("<member>", "<pattern>"):
-            if prev in ("", ",", ":", "...", "*"):
+            if (prev in ("", ",", "...", "*") or (prev == ":" and not ruby)
+                    or (lang == "pl" and prev == "?")):
                 t = "target"
             elif t == "<pattern>":
                 t = "pattern"  # can take its own =, as in result = [member] = xs
             else:
                 t = "value"
         elif value:
-            if not js or t not in ("for", "if", "while", "with", "return", "else", "do"):
+            if js and t in ("let", "var") and prev != ".":
+                t = "declaration"
+            elif js and prev == "declaration":
+                t = "binding"
+            elif ruby and t in ("and", "or", "not"):
+                t = "operator"  # a following '(' groups an expression, not call arguments
+            elif not js or t not in ("for", "if", "while", "with", "return", "else", "do"):
                 t = "value"
         prev = t
     return False
@@ -825,7 +887,10 @@ def _owner_list_target(code: str, interp: str) -> bool:
     if "=" not in code and "for" not in code:
         return False
     langs = (code_lang(interp),) if interp else _LIST_MEMBER
-    return any(lang in _LIST_MEMBER and _list_target(code, lang) for lang in langs)
+    # Quotes and comment markers in a regex, heredoc or other unfamiliar
+    # literal can hide a later assignment. Either interpretation can deny.
+    return any(lang in _LIST_MEMBER and (_list_target(code, lang) or _list_target(code, lang, True))
+               for lang in langs)
 
 
 def _owner_named_beyond_reads(code: str) -> bool:

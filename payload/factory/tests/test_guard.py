@@ -1141,6 +1141,12 @@ def test_goo911_gap_ruby_bare_list_target_scan_is_linear(g):
     ("node", 'const [a = [process.env.CLAUDECODE], b = 1] = []'),
     ("node", 'const o = {}\n[process.env.CLAUDECODE] = 1'),
     ("node", 'f()\n[process.env.CLAUDECODE] = 1'),
+    ("node", 'seen /* key */ [process.env.CLAUDECODE] = true'),
+    ("node", 'a/**/[process.env.CLAUDECODE] = 1'),
+    ("node", 'const a = "hello"[process.env.CLAUDECODE] = 1'),
+    ("node", 'x = [process.env.CLAUDECODE]\nb = 1'),
+    ("ruby", 'for a in [ENV["CLAUDECODE"]] do end'),
+    ("perl", 'my $v = ($x ? $ENV{CLAUDECODE} : $y);'),
     ("ruby", 'cache = {}; cache[ENV["CLAUDE_CODE_SESSION_ID"]] = 1; p cache'),
     ("ruby", "h[ENV['CLAUDECODE']] = 1"),
     ("ruby", "results[ENV['CODEX_THREAD_ID']] = :ok"),
@@ -1219,8 +1225,114 @@ def test_goo911_gap_perl_targets_denied(g, code):
     check_list_write("perl", code)
 
 
+# A quote or comment in another literal can hide the rest of the program
+# from the normal token stream. Exercise both code and command verdicts.
+@pytest.mark.parametrize("code", [
+    "var r = /'/; [process.env.CLAUDECODE] = ['']",
+    """var r = /"/; [process.env.CLAUDECODE] = ['']""",
+    "var r = /`/; [process.env.CLAUDECODE] = ['']",
+    r"var r = /\/\//; [process.env.CLAUDECODE] = ['']",
+    r"const parts = p.split(/\//); [process.env.CLAUDECODE] = [''];",
+    r"const re = /a\/*/; [process.env.CLAUDECODE] = [''];",
+    """const s = "a'b"; const esc = s.replace(/'/g, "\\'");
+[process.env.CLAUDECODE] = [''];
+console.log(JSON.stringify(process.env.CLAUDECODE))""",
+    "var r = /'/; [process.env.CLAUDECODE] = values",
+])
+def test_goo911_gap_js_regex_denied(g, code):
+    check_list_write("node", code)
+
+
+@pytest.mark.parametrize("code", [
+    "const f = () => {}\n[process.env.CLAUDECODE] = ['zz']",
+    "const f = () => {}\n[process.env.CLAUDE_CODE_SESSION_ID] = ['']",
+    "x => {}\n[process.env.CLAUDECODE] = ['']",
+    "async () => {}\n[process.env.CLAUDECODE] = ['']",
+    "let x\n[process.env.CLAUDECODE] = ['']",
+    "var x\n[process.env.CLAUDECODE] = ['']",
+])
+def test_goo911_gap_js_asi_denied(g, code):
+    check_list_write("node", code)
+
+
+@pytest.mark.parametrize("code", [
+    "[process/**/.env.CLAUDECODE] = ['']",
+    "[process.env/**/.CLAUDECODE] = ['']",
+    "[process/* one */.env// two\n['CLAUDECODE']] = ['']",
+    "var r = /'/; [process/**/.env.CLAUDECODE] = ['']",
+    r"const parts = p.split(/\//); [process.env/**/.CLAUDECODE] = ['']",
+])
+def test_goo911_gap_js_member_comments_denied(g, code):
+    assert G._owner_list_target(code, "node")
+    check_list_write("node", code)
+
+
+@pytest.mark.parametrize("prefix", [
+    "c = ?'", 'c = ?"', "c = ?#", "c = %q(')", """c = %w(' ")""", 'c = %Q{"}',
+    "c = %(#)", "c = /'/", "c = /#/", "c = %r{#}", "c = $'", 'c = $"',
+    "c = <<~E\n'\nE\n", "=begin\n'\n=end\n",
+])
+def test_goo911_gap_ruby_literals_denied(g, prefix):
+    sep = "" if prefix.endswith("\n") else "; "
+    check_list_write("ruby", prefix + sep + 'ENV["CLAUDECODE"], a = "", 1')
+
+
+@pytest.mark.parametrize("code", [
+    'for ENV["CLAUDECODE"] in [""] do end',
+    'for a, ENV["CLAUDECODE"] in [[1, ""]] do end',
+    'for ENV["CODEX_THREAD_ID"] in [""] do end',
+    'x = (true and (ENV["CLAUDECODE"], b = "", 1))',
+])
+def test_goo911_gap_ruby_for_and_group_denied(g, code):
+    check_list_write("ruby", code)
+
+
+@pytest.mark.parametrize("prefix", [
+    "my $n = $#a", "$x =~ /#/", "$x =~ m{#}", "$x = q(')", '$x = qq{"}',
+    """@x = qw(' ")""", "$x =~ s/'/x/", "$x =~ tr/'//", "$x =~ y/'//",
+    "$x = qx(')", "$x = q#'#", "$x = $'", '$x = $"', "$x = <<E;\n'\nE\n", "=pod\n'\n=cut\n",
+])
+def test_goo911_gap_perl_literals_denied(g, prefix):
+    sep = "" if prefix.endswith("\n") else "; "
+    check_list_write("perl", prefix + sep + '($ENV{CLAUDECODE}) = ("");')
+
+
+@pytest.mark.parametrize("code", [
+    '(${ENV}{CLAUDECODE}) = ("");',
+    '($ ENV{CLAUDECODE}) = ("");',
+    '($x ? $ENV{CLAUDECODE} : $y) = ("");',
+])
+def test_goo911_gap_perl_lvalues_denied(g, code):
+    check_list_write("perl", code)
+
+
+@pytest.mark.parametrize("interp,code", [
+    ("ruby", """s = "a"; s = s.gsub(/'/, "")
+ENV["CLAUDECODE"], a = nil, 1
+p ENV["CLAUDECODE"]"""),
+    ("ruby", "s = s.tr(%q('), '')\nENV['CLAUDECODE'], a = nil, 1"),
+    ("ruby", "c = ?'\nENV['CLAUDECODE'], a = nil, 1"),
+    ("perl", 'my @a; my $n = $#a; ($ENV{CLAUDECODE}) = ("");'),
+    ("perl", 'my @x=(1,2); my $l = $#x;\n($a, $ENV{CLAUDECODE}) = (1, "");'),
+    ("perl", "$s =~ tr/'//d;\n($a, $ENV{CLAUDECODE}) = (1, '');"),
+    ("perl", "print q(it's); ($a, $ENV{CLAUDECODE}) = (1, undef)"),
+])
+def test_goo911_gap_later_writes_denied(g, interp, code):
+    check_list_write(interp, code)
+
+
+@pytest.mark.parametrize("code", [
+    'h = { a: ENV["CLAUDECODE"], b: c = 1 }',
+    'validate! id: ENV["CLAUDECODE"], other: x ||= 1',
+])
+def test_goo911_gap_ruby_label_reads_allowed(g, code):
+    assert not G.owner_env_edit(code, "ruby")
+    assert G.code_verdict(code, "ruby") is None
+
+
 def check_list_write(interp, code):
     assert G.owner_env_edit(code, interp)
+    assert OWNER_EDIT_DENY in str(G.code_verdict(code, interp))
     cmd = f"{interp} <<'EOF'\n{code}\nEOF" if "`" in code else f"{interp} -e {shlex.quote(code)}"
     why = G.verdict(cmd, "/repo")
     assert why is not None and OWNER_EDIT_DENY in str(why), why
@@ -1237,6 +1349,8 @@ def test_goo911_gap_non_assignment_operators_allowed(g, op):
     ("ruby", "#ENV['CODEX_CI']\n", "puts 'CODEX_CI'\n"),
     ("perl", "#$ENV{CODEX_CI}\n", "print 'CODEX_CI';\n"),
     ("ruby", "ENV[", " 'CODEX_CI'"),
+    ("node", "process/*", " x = process.env.CODEX_CI"),
+    ("node", "process//", " x = process.env.CODEX_CI"),
 ])
 def test_goo911_gap_comment_and_subscript_scan_is_linear(g, interp, unit, tail):
     """Neither commented members nor unclosed subscripts restart a suffix scan."""
