@@ -399,7 +399,12 @@ ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(|"
 # module by reflection, unsetenv/putenv named without a call, a del target
 # list, environ[...] in a target list, `process?.env`, `{env} = process`,
 # `require("process")`, `process.env.valueOf()` and perl's `$::ENV` all
-# count, so an alias cannot hide the edit.
+# count, so an alias cannot hide the edit. Round 2: code that names them
+# only in reads (OWNER_READS) passes; going through the environment counts
+# with a test that leaves a name out or an edit of the copy; shell text
+# (`unset X`, `X=`) counts only where the code can run it; a child started
+# with a built environment beside the old edit words, and the os module by
+# reflection with a name spelt in pieces, count too.
 _OWNER_ID = r"(?:%s)\b" % "|".join(OWNER_ENV)
 # blanks and comments between a call's ( and its argument
 _GAP = r"(?:\s|#[^\n]*\n|//[^\n]*\n|/\*(?:[^*]|\*(?!/)){0,400}\*/)*"
@@ -449,28 +454,47 @@ ENV_DIRECT_EDIT = re.compile("|".join((
 OWNER_KEY_EDIT = re.compile("|".join((
     # e.pop("CLAUDECODE"), h.delete("X"), d.update({"X": ""}), Reflect.deleteProperty(e, "X")
     r"(?:\.\s*(?:pop|remove|discard|delete|delete_if|set|store|update|merge!?|except|without|"
-    r"omit|assign|__delitem__|__setitem__)|\b(?:unsetenv|setenv|putenv|omit|deleteProperty|"
-    r"__delitem__|__setitem__))\s*\(" + _GAP + r"(?:[^,()]{0,120}," + _GAP + r")?"
+    r"omit|assign|__delitem__|__setitem__)|\b(?:unsetenv|setenv|delenv|putenv|omit|"
+    r"deleteProperty|__delitem__|__setitem__))\s*\(" + _GAP + r"(?:[^,()]{0,120}," + _GAP + r")?"
     r"(?:\{\s*|\[\s*|dict\s*\(\s*)?" + _KEY_OPEN + _OWNER_ID,
-    # del e["X"], delete e.X, delete $h{X}, unset($e['X']), unset env(X), unset X
-    r"\b(?:del|delete|unset)\b\s*\(?\s*(?:-\w+\s+)*[$@%]?(?:[\w.$:>?-]*?\s*(?:\[|\{|\(|\.|->)"
+    # del e["X"], delete e.X, delete $h{X}, del X
+    r"\b(?:del|delete)\b\s*\(?\s*(?:-\w+\s+)*[$@%]?(?:[\w.$:>?-]*?\s*(?:\[|\{|\(|\.|->)"
     + _GAP + r"(?:qw\s*[(\[{/]\s*)?)?" + _KEY_OPEN + _OWNER_ID,
+    # unset($e['X']), unset env(X); a bare `unset X` is shell text (OWNER_SHELL_TEXT)
+    r"\bunset\b\s*\(?\s*(?:-\w+\s+)*[$@%]?[\w.$:>?-]*?\s*(?:\[|\{|\(|\.|->)" + _GAP
+    + _KEY_OPEN + _OWNER_ID,
     # ruby's spawn env hash and js env objects: {"CLAUDECODE" => nil}, {CLAUDECODE: undefined}
     r"\b" + _OWNER_ID + r"['\"`]?\s*(?:=>|:(?!:))\s*(?:nil|undefined)\b",
     # e["X"] = "", e.X = '', $h{X} = '', set e(X) ""
     r"(?:\[\s*['\"`]?" + _OWNER_ID + r"['\"`]?\s*\]|\{\s*['\"`]?" + _OWNER_ID +
     r"['\"`]?\s*\}|\.\s*" + _OWNER_ID + r")\s*" + _ASSIGN_OP,
     r"\bset\s+(?:::)?\w*\(\s*" + _OWNER_ID,
-    # shell text in the code (osascript's do shell script, expect's exec):
-    # env -u X, export X, X=value
+    # a keyword argument: dict(CLAUDECODE=''), e.update(X=''), os.execle(p, a, dict(X=''))
+    r"[(,]\s*" + _OWNER_ID + r"\s*=(?!=)",
+)), re.M)
+# Round 2: shell text in the code (osascript's do shell script, expect's
+# send, os.system, a subprocess list): env -u X, export X, X=value, unset X.
+# The same text in a print, an f-string or a help string runs nothing, so it
+# counts only when the code can hand text to a shell or a terminal
+# (SHELL_RUN; for ruby and perl, also a backtick).
+OWNER_SHELL_TEXT = re.compile("|".join((
     r"(?:\s-u\s*|--unset[=\s]+)['\"]?" + _OWNER_ID,
     r"\bexport\s+(?:-\w+\s+)*" + _OWNER_ID,
+    r"\bunset\s+(?:-\w+\s+)*['\"]?" + _OWNER_ID,
     r"(?:^|[\s;&|(\"'`])" + _OWNER_ID + r"=(?!=)",
 )), re.M)
+SHELL_RUN = re.compile(
+    r"\b(?:system|popen\w*|Popen|check_output|check_call|getoutput|getstatusoutput|call|run|"
+    r"Command|passthru|shell_exec|proc_open|ioctl|send|keystroke)\s*[(\"'\[{]|"
+    r"\b\w*(?:exec|spawn)\w*\b\s*[(\"'\[{\w$-]|\w*subprocess\w*|\b(?:Open3|pty|qx|TIOCSTI|"
+    r"doShellScript|doScript)\b|\bdo\s+(?:shell\s+)?script\b|%x|\$\s*`|\bopen\b[^;\n]*\|")
 # (c) a copy of the environment built by going through it
 ENV_FILTER = re.compile("|".join((
     r"\benvironb?\s*\.\s*(?:items|keys|values)\s*\(",
-    r"\bfor\s+\(?\s*\w+(?:\s*,\s*\w+)*\s*\)?\s+in\s+(?:os\s*\.\s*)?environb?\b",
+    # for k in os.environ, for(k)in os.environ, for k in sorted(os.environ), not
+    # for d in os.environ["PATH"].split(":") or [k for k in A if k in os.environ]
+    r"\bfor\b(?:(?!\b(?:if|in|for)\b)[^\n;:]){0,80}?\bin\b(?:(?!\b(?:if|in|for)\b)[^\n;:]){0,80}?"
+    r"\benvironb?\b(?!\s*(?:\[|\.\s*(?:get|setdefault)\b))",
     r"\b(?:filter|map)\s*\([^;\n]{0,200}?\benvironb?\b",
     r"\bObject\s*\.\s*(?:entries|keys|values|getOwnPropertyNames)\s*\(\s*(?:globalThis\s*\.\s*)?"
     + _JS_ENV,
@@ -483,11 +507,19 @@ ENV_FILTER = re.compile("|".join((
     r"\s*\(\s*(?:getenv\s*\(\s*\)|\$_(?:ENV|SERVER)\b)",
     r"\barray\s+(?:get|names)\s+(?:::)?env\b",
 )))
+# Round 2: going through the environment drops a name only with a test that
+# leaves it out (not in, !=, ne, continue, reject, a rest pattern, ...) or
+# with an edit of the copy; a count, a sorted dump or a print of the keys that
+# match is no edit.
+FILTER_EXCLUDE = re.compile(
+    r"\bnot\b|!|==|\.\.\.|\b(?:ne|eq|continue|next|else|unless|reject|except|omit|without|"
+    r"difference|diff\w*|filter|select|grep|delete\w*|pop|del|remove|discard|include|includes)\b|"
+    r"-\s*[{\[(%]|\^")
 # (d) the whole environment, not a read of one variable: dict(os.environ),
 # os.environ.copy(), {**os.environ}, e = os.environ, {...process.env},
 # Object.assign({}, process.env), ENV.to_h, %h = %ENV, getenv(), ...
 ENV_WHOLE = re.compile("|".join((
-    r"(?<!\bin\s)(?<!\bin\sos\.)\benvironb?\b(?!\s*\.\s*"
+    r"(?<!\bin\s)(?<!\bin\sos\.)(?<!\blen\()(?<!\blen\(os\.)\benvironb?\b(?!\s*\.\s*"
     r"(?:get|setdefault|__contains__|__getitem__)\s*\(|\s*\[[^\]]*\](?!\s*" + _ASSIGN_OP + r"))",
     r"(?<!\bin\s)" + _JS_ENV + r"(?!\s*(?:\??\.\s*[\w$]+(?![\w$])(?!\s*\()|\?\.\s*\[|\[))",
     r"(?<![$\w])ENV\b(?!\s*[\[{]|\s*\.\s*(?:fetch|key\?|has_key\?|include\?|member\?|values_at|"
@@ -502,6 +534,11 @@ ENV_WHOLE = re.compile("|".join((
     # `process.env` text. python: the os module by reflection
     r"\b__dict__\b|\bvars\s*\(|\bsys\s*\.\s*modules\b|\b__import__\b|\bimportlib\b|"
     r"\bgetattr\s*\(\s*(?:os|posix|nt)\b",
+    # round 2: a function's __globals__, __getattribute__, operator.attrgetter,
+    # inspect.getmembers, globals() after `from os import *`
+    r"\b__globals__\b|\b__getattribute__\b|\b__getattr__\b|\b__builtins__\b|\battrgetter\b|"
+    r"\bmethodcaller\b|\bgetmembers\b|\bgetattr_static\b|\b(?:globals|locals)\s*\(|"
+    r"\bfrom\s+(?:os|posix|nt)\s+import\s+\*",
     # js: the process object under another name
     r"['\"`](?:node:)?process['\"`]",
     r"\bglobal(?:This)?\s*\??\.\s*process\b",
@@ -514,57 +551,146 @@ ENV_HANDLE_EDIT = re.compile(
     r"\.\s*(?:update|popitem|remove|discard|__delitem__|__setitem__|replace|reject!?|"
     r"select!?|delete_if|keep_if|filter!?|except|without|omit|assign|merge!?|store|shift|"
     r"splice)\s*\(")
-_PY_STMT_END = re.compile(r"[\n;]")
+_PY_ENV_SUB = re.compile(r"\benvironb?\s*\[")
+# for os.environ['X'] in ..., with f as os.environ['X'] (not `for d in os.environ[...]`)
+_PY_FOR_AS_TARGET = re.compile(
+    r"\b(?:for|as)\b(?:(?!\bin\b)[^\n;:=]){0,200}?\benvironb?\s*\[")
+_PY_HEADER = re.compile(r"[ \t]*(?:if|elif|while|else|try|finally|except|with|for|def|class|"
+                        r"async)\b")
+_PY_TRIPLE = ('"' * 3, "'" * 3)
 
 
 def _py_env_target(code: str) -> bool:
     """GOO-911 review: os.environ[...] as an assignment, for or `as` target
     anywhere in the target list (`os.environ['X'], y = '', 0`,
-    `[os.environ['X']] = ['']`, `for os.environ['X'] in ['']`)."""
-    if not re.search(r"\benvironb?\s*\[", code):
+    `[os.environ['X']] = ['']`, `for os.environ['X'] in ['']`). Round 2: one
+    pass over the code (no rescan per `=`), brackets span lines, and a
+    compound statement's body after its `:` (`if os.environ['X']: m = 1`) is
+    a statement of its own."""
+    subs = [m.start() for m in _PY_ENV_SUB.finditer(code)]
+    if not subs:
         return False
-    if re.search(r"\b(?:for|as)\b[^\n;:]*?\benvironb?\s*\[[^\n;:]*?(?:\bin\b|:)", code):
+    if _PY_FOR_AS_TARGET.search(code):
         return True
-    for stmt in _PY_STMT_END.split(code):
-        if "environ" not in stmt:
+    n, i, k, depth, quote, start = len(code), 0, 0, 0, "", 0
+    header = bool(_PY_HEADER.match(code))
+    while i < n:
+        c = code[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if code.startswith(quote, i):
+                i += len(quote)
+                quote = ""
+                continue
+            if c == "\n" and len(quote) == 1:
+                quote = ""
+            else:
+                i += 1
+                continue
+        if c in "'\"":
+            quote = code[i:i + 3] if code[i:i + 3] in _PY_TRIPLE else c
+            i += len(quote)
             continue
-        depth, quote, i, n = 0, "", 0, len(stmt)
-        while i < n:
-            c = stmt[i]
-            if quote:
-                if c == "\\":
-                    i += 1
-                elif c == quote:
-                    quote = ""
-            elif c in "'\"":
-                quote = c
-            elif c == "#":
-                break
-            elif c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth -= 1
-            elif c == "=" and depth == 0:
-                if stmt[i + 1:i + 2] == "=" or (i and stmt[i - 1] in "=!<>:"):
-                    i += 2
-                    continue
-                if re.search(r"\benvironb?\s*\[", stmt[:i]):
-                    return True
-            i += 1
+        if c == "#":
+            j = code.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == "\\" and code[i + 1:i + 2] == "\n":
+            i += 2
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and (c in ";\n" or (c == ":" and header and code[i + 1:i + 2] != "=")):
+            start = i + 1
+            header = c != ":" and bool(_PY_HEADER.match(code, start))
+        elif c == "=" and depth == 0:
+            if code[i + 1:i + 2] == "=" or (i and code[i - 1] in "=!<>:"):
+                i += 2
+                continue
+            while k < len(subs) and subs[k] < start:
+                k += 1
+            if k < len(subs) and subs[k] < i:
+                return True
+        i += 1
     return False
 # the identity name as a mapping key or keyword: {**os.environ, "X": ""}, dict(os.environ, X="")
 OWNER_KEY_SET = re.compile(r"\b" + _OWNER_ID + r"['\"`]?\s*(?::(?!:)|=>|=(?![=~]))")
+# Round 2: reads of one identity variable. Code whose every mention of the
+# names is one of these does no more than code that never names them (which
+# this rule leaves alone: the names can be spelt in pieces), so it is not
+# refused for an edit elsewhere (a copy with PYTHONPATH set, str.replace, a
+# count of os.environ). A read stops counting where it could be a target:
+# beside an assignment, del, delete, for, or perl's aliasing words.
+_ID_CAP = r"(" + "|".join(OWNER_ENV) + r")\b"
+_NO_SET = (r"(?!\s*(?:" + _ASSIGN_OP + r"|(?:\*\*|//|>>|<<|[-+*/%&^@|])=|\+\+|--))"
+           r"(?!\s*[\]})][\s\]})]*=(?![=>]))")
+_SQ = r"[rRbBuU]{0,2}['\"]"
+OWNER_READS = (
+    # python, php: os.environ.get("X"), os.getenv("X"), "X" in os.environ / process.env
+    (re.compile(r"\benvironb?\s*\.\s*(?:get|__contains__|__getitem__)\s*\(\s*" + _SQ + _ID_CAP
+                + r"['\"]|\bgetenv\s*\(\s*" + _SQ + _ID_CAP + r"['\"]|[rRbBuU]{0,2}['\"`]"
+                + _ID_CAP + r"['\"`]\s+(?:not\s+)?in\s+(?:(?:os\s*\.\s*)?environb?|"
+                r"process\s*\.\s*env)\b(?!\s*[.\[(])"), None),
+    # python: os.environ["X"]
+    (re.compile(r"\benvironb?\s*\[\s*" + _SQ + _ID_CAP + r"['\"]\s*\]" + _NO_SET),
+     lambda code: not re.search(r"\bdel\b", code) and not _py_env_target(code)),
+    # node, bun: process.env.X, process.env["X"]
+    (re.compile(_JS_ENV + r"\s*(?:\??\.\s*" + _ID_CAP + r"|(?:\?\.)?\s*\[\s*['\"`]" + _ID_CAP
+                + r"['\"`]\s*\])" + _NO_SET),
+     lambda code: not re.search(r"\bdelete\b|\bfor\s*\(\s*(?:\[|\{)?\s*" + _JS_ENV, code)),
+    # ruby: ENV["X"], ENV.fetch("X"), ENV.key?("X")
+    (re.compile(r"(?<![$\w])ENV\s*(?:\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]" + _NO_SET
+                + r"|\.\s*(?:fetch|key\?|has_key\?|include\?|member\?)\s*\(\s*['\"]" + _ID_CAP
+                + r"['\"])"), None),
+    # perl: $ENV{X}
+    (re.compile(r"\$(?:(?:main)?::)?ENV\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}" + _NO_SET),
+     lambda code: not re.search(r"\b(?:delete|local|undef|chop|chomp|substr|for|foreach|map|"
+                                r"grep|sort|splice|tie|sub)\b|=~|\\\s*[$@%(]|\$_\b|@_", code)),
+)
 
 
-def owner_env_edit(code: str) -> bool:
+def _owner_named_beyond_reads(code: str) -> bool:
+    """Round 2: does code name an identity variable other than in a read?"""
+    read: set[int] = set()
+    for rx, valid in OWNER_READS:
+        if valid is not None and not valid(code):
+            continue
+        for m in rx.finditer(code):
+            read.update(m.start(g) for g in range(1, rx.groups + 1) if m.group(g))
+    return any(m.start() not in read for m in OWNER_ENV_RE.finditer(code))
+# Round 2: a child started with an environment the code built (os.execve,
+# posix_spawn, env=..., {env: ...}); beside the old edit words and a name
+# that is not read, the built environment is the one that leaves it out.
+CHILD_ENV = re.compile(r"\b\w*exec\w*e\s*\(|\b\w*spawn\w*\s*\(|\benv\s*=(?!=)\s*(?!None\b)"
+                       r"[\w{(\[]|[{,]\s*env\s*[:,}]|['\"]env['\"]\s*(?::|=>)")
+# Round 2: the os module reached by reflection with a name spelt in pieces
+# ('envir' 'on', 'put' + 'env'): the split hides which function or mapping
+PY_REFLECT = re.compile(r"\b(?:__globals__|__getattribute__|__getattr__|__dict__|__builtins__|"
+                        r"__import__|importlib|attrgetter|methodcaller|getmembers|getattr\w*|"
+                        r"vars|globals|locals)\b|\bsys\s*\.\s*modules\b")
+SPLIT_NAME = re.compile(r"\w['\"]\s*\+?\s*[rRbBuUfF]{0,2}['\"]\w")
+
+
+def owner_env_edit(code: str, interp: str = "") -> bool:
     """GOO-911: does code that names a session identity variable edit the
     environment (or a copy of it) so that the variable can go or go blank?"""
-    if not OWNER_ENV_RE.search(code):
+    if not OWNER_ENV_RE.search(code) or not _owner_named_beyond_reads(code):
         return False
+    whole = ENV_WHOLE.search(code)
+    shell_run = SHELL_RUN.search(code) or (re.match(r"(?:ruby|perl)", interp) and "`" in code)
     return bool(ENV_DIRECT_EDIT.search(code) or OWNER_KEY_EDIT.search(code)
-                or ENV_FILTER.search(code) or _py_env_target(code)
-                or (ENV_WHOLE.search(code)
-                    and (ENV_HANDLE_EDIT.search(code) or OWNER_KEY_SET.search(code))))
+                or (shell_run and OWNER_SHELL_TEXT.search(code))
+                or (ENV_FILTER.search(code)
+                    and (FILTER_EXCLUDE.search(code) or ENV_HANDLE_EDIT.search(code)
+                         or OWNER_KEY_SET.search(code)))
+                or _py_env_target(code)
+                or (whole and (ENV_HANDLE_EDIT.search(code) or OWNER_KEY_SET.search(code)))
+                or (CHILD_ENV.search(code) and ENV_EDIT.search(code))
+                or (PY_REFLECT.search(code) and SPLIT_NAME.search(code)))
 UNSETTERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 PTY_WRAPPERS = {"script", "unbuffer", "expect", "socat", "tmux", "screen", "osascript",
                 "empty", "pty", "ptyrun", "zellij", "herdr"}  # herdr: fix round 4
@@ -3238,7 +3364,7 @@ def code_verdict(code: str, interp: str, cwd: str | None = None,
     reads that brought it are nested (spawn_verdict)."""
     if HELPER.search(code) and (interp in ("osascript", "expect") or PTY_CODE.search(code)):
         return deny("the factory helper run under a pseudo-terminal", OWNER_HINT)
-    if owner_env_edit(code):  # GOO-911: an edit, not a mention
+    if owner_env_edit(code, interp):  # GOO-911: an edit, not a mention
         return deny("code that removes a session identity variable", OWNER_HINT)
     why = cred_code_verdict(code, interp)  # GOO-1073 (gap 2)
     if why:
