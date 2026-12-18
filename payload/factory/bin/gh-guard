@@ -711,8 +711,9 @@ def _js_env_aliases(code: str) -> set[str]:
     return names
 
 
-_PL_POD_WORD = (r"^=(?:pod|head[1-6]|over|item|back|cut|begin|end|for|encoding)"
-                r"(?=[^\S\n]|\r?$)")
+# Perl takes any line-start '=' plus a letter as a POD command (=head1,
+# =item, Pod::Weaver's =method, a =comment block) where a statement can begin.
+_PL_POD_WORD = r"^=[A-Za-z]\w*(?=[^\S\n]|\r?$)"
 
 
 def _list_token_re(lang: str, member: str, raw: bool):
@@ -721,19 +722,15 @@ def _list_token_re(lang: str, member: str, raw: bool):
     if lang == "pl":
         # The '=' that opens a POD directive is not an assignment, so a
         # paragraph ending in a parenthesised list is not a list target.
-        # Only the directive word is read as a statement end: Perl reads
-        # POD just where a statement can begin, and finding that needs a
-        # full Perl lexer, so the rest of the line and the text after it
-        # stay code here.
+        # Only the directive word is taken out: Perl reads POD just where
+        # a statement can begin, and finding that needs a full Perl lexer,
+        # so the rest of the line and the text after it stay code here.
         skip = _PL_POD_WORD + "|" + skip
     if lang == "rb":
         word = r"@@?\w+|::|[\w$]+"
         if raw:
             # Even in the fallback scan a full comment line has no targets.
             skip = r"^[^\S\n]*#[^\n]*|" + skip
-            # A label after an argument's comma continues the call. Keep
-            # scanning ambiguous text such as a regex or interpolation.
-            skip = r"(?<=,)[ \t]*#[\w .\t-]*(?=\r?$)|" + skip
     if lang == "js":
         # In the raw scan every word in a comment is a possible new
         # member. Stop a gap at the next candidate so repeated process//
@@ -803,9 +800,7 @@ def _list_tokens(code: str, lang: str, raw: bool = False, aliases=()):
         i = m.end()
         if m.lastgroup == "skip":
             if lang == "pl" and code.startswith("=", m.start()):
-                # A directive ends the paragraph before it, so a list
-                # there cannot join the code after the documentation.
-                yield ";"
+                yield "<pod>"
             continue
         if m.lastgroup == "member":
             yield "<member>"
@@ -948,6 +943,12 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
                     ruby_body = True
             if ruby_body and t == "end":
                 return True
+        if t == "<pod>":
+            # A directive ends the paragraph before it, so a list there
+            # cannot join the code after the documentation. Inside
+            # brackets it only ends an item: the enclosing list stays a
+            # list, and a target before the directive still counts.
+            t = "," if stack else ";"
         if t == "\n":
             if js and prev != "binding":  # let/var without an initializer ends here
                 continue
