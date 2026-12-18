@@ -1040,6 +1040,17 @@ def test_goo911_round2_target_scan_is_linear(g):
     ("ruby", 'a, ENV["CLAUDECODE"] = 1, nil'),
     ("perl", '($ENV{CLAUDECODE}, $x) = ("", 1);'),
     ("perl", '($x, $ENV{CLAUDECODE}) = (1, "");'),
+    # an object pattern, a list over lines, comments, items with calls
+    ("node", '({a: process.env.CLAUDECODE, b} = {a: "", b: 1})'),
+    ("node", '[\n  process.env.CLAUDECODE,\n  x,\n] = ["", 1]'),
+    ("node", "[process.env.CLAUDECODE /**/, x] = ['', 1]"),
+    ("node", "[x, process.env.CLAUDECODE /**/] = [1, '']"),
+    ("node", "[process.env.CLAUDECODE, obj.f().x] = ['', 1]"),
+    ("node", "[process.env.CLAUDECODE, (x)] = ['', 1]"),
+    ("ruby", "x = 1; ENV['CLAUDECODE'],\n a = nil, 1"),
+    ("ruby", 'if true then ENV["CLAUDECODE"], a = nil, 1 end'),
+    ("perl", "($ENV{CLAUDECODE},\n $x) = ('', 1);"),
+    ("perl", "($ENV{CLAUDECODE}, f($x)) = ('', 1);"),
 ])
 def test_goo911_gap_list_assignment_targets_denied(g, interp, code):
     why = G.code_verdict(code, interp)
@@ -1057,6 +1068,19 @@ def test_goo911_gap_list_assignment_targets_denied(g, interp, code):
     ("perl", 'my ($a, $b) = ($ENV{CLAUDECODE}, 1); print $a;'),
     ("perl", 'my %h = (a => $ENV{CLAUDECODE}, b => 1); print %h;'),
     ("perl", 'printf("%s %s", $ENV{CLAUDECODE}, $x);'),
+    # a list with no closing bracket before `=` only reads the member:
+    # a declaration list, defaults, a for-loop initializer, a call
+    ("node", 'const a = process.env.CLAUDECODE, b = 2; console.log(a, b)'),
+    ("node", 'const agent = process.env.CLAUDECODE, home = process.env.HOME; console.log(agent)'),
+    ("node", 'function f(a = process.env.CLAUDECODE, b = 1) { return a }; console.log(f())'),
+    ("node", 'for (let i = 0, c = process.env.CLAUDECODE, n = 3; i < n; i++) console.log(c)'),
+    ("node", 'const {x = process.env.CLAUDECODE, y = 1} = {}; console.log(x)'),
+    ("node", 'const [a = process.env.CLAUDECODE, b] = []; console.log(a)'),
+    ("node", 'const a = f(process.env.CLAUDECODE, g(1)), b = 2; console.log(a)'),
+    ("node", 'console.log(process.env.CLAUDECODE,\n  1)\nx = 2'),
+    ("ruby", "foo(ENV['CLAUDECODE'], b = 1)"),
+    ("ruby", 'puts ENV["CLAUDECODE"], 1'),
+    ("perl", 'my $a = $ENV{CLAUDECODE}, $b = 1; print $a'),
 ])
 def test_goo911_gap_list_assignment_reads_allowed(g, interp, code):
     why = G.code_verdict(code, interp)
@@ -1071,6 +1095,25 @@ def test_goo911_gap_list_target_scan_is_linear(g):
         code = "console.log(" + item * (size // len(item)) + "1)\n"
         assert not G.owner_env_edit(code, "node")
     assert_linear_time(call, "list of reads")
+
+
+@pytest.mark.parametrize("cmd", [
+    "node -e 'const agent = process.env.CLAUDECODE, home = process.env.HOME; console.log(agent)'",
+    "node -e 'function f(a = process.env.CLAUDECODE, b = 1) { return a }; console.log(f())'",
+    "perl -e 'my $a = $ENV{CLAUDECODE}, $b = 1; print $a'",
+])
+def test_goo911_gap_list_reads_pass_the_guard(g, cmd):
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+def test_goo911_gap_ruby_bare_list_target_scan_is_linear(g):
+    """Many ruby statements that start with the member and a `,`: the
+    bracket-free list lookahead is bounded per statement."""
+    def call(size):
+        item = "\nENV['CLAUDECODE'], "
+        code = item * (size // len(item)) + "1\n"
+        G.owner_env_edit(code, "ruby")
+    assert_linear_time(call, "ruby statements of reads")
 
 
 @pytest.mark.parametrize("cmd", [

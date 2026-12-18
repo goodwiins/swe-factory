@@ -415,12 +415,21 @@ _JS_ENV = r"\b(?:process|Bun)\s*(?:\??\.\s*env\b|(?:\?\.)?\s*\[\s*['\"`]env['\"`
 _PL_ENV = r"[$@%](?:(?:main)?::)?ENV\b"
 _ASSIGN_OP = r"(?:=(?![=~>])|\?\?=|\|\|=|&&=|//=|\.=|\|=)"
 # GOO-911 gap: an env member as a target of a list assignment: then
-# `, more targets` and at most one closing bracket, or closing brackets
-# only, and `=` ([process.env.X, x] = ..., [x, process.env.X] = ...,
-# ruby's ENV["X"], a = ..., perl's ($ENV{X}, $x) = ...). Bounded, so a line
-# of many reads stays linear.
-_LIST_SET = (r"(?:\s*,(?:[^;\n=!<>()\[\]{}]|[\[{][^\[\]{}\n;=]{0,30}[\]}]){0,60}"
-             r"[\]})]?|\s*[\]})][\s\]})]*)\s*=(?![=>~])")
+# `, more targets` and a closing bracket, or closing brackets only, and `=`
+# ([process.env.X, x] = ..., [x, process.env.X] = ..., perl's
+# ($ENV{X}, $x) = ...). Destructuring and perl's list assignment always end
+# in a bracket; a list without one (const a = process.env.X, b = 2, a
+# default f(a = process.env.X, b = 1), a for-loop initializer) only reads
+# the member. Comments may sit between the member and the `,` or bracket,
+# and a list may go over lines. Bounded, so a line of many reads stays linear.
+_LIST_GAP = r"(?:\s|#[^\n]*\n|//[^\n]*\n|/\*(?:[^*]|\*(?!/)){0,400}\*/)"
+_LIST_ITEM = r"(?:[^;=!<>()\[\]{}]|[\[{(][^\[\]{}()\n;=]{0,30}[\]})])"
+_LIST_SET = (_LIST_GAP + r"*(?:," + _LIST_ITEM + r"{0,200})?[\]})](?:[\]})]|" + _LIST_GAP
+             + r")*=(?![=>~])")
+# ruby's multiple assignment needs no bracket (ENV["X"], a = nil, 1), so
+# there the member must start the statement: foo(ENV["X"], b = 1) reads it.
+_LIST_SET_RB = _LIST_GAP + r"*," + _LIST_ITEM + r"{0,200}=(?![=>~])"
+_RB_STMT = r"(?:(?<![^;\n])|\b(?:then|do|else|begin)\b)[ \t]*"
 # (a) the environment object, in each interpreter code_verdict reads
 ENV_DIRECT_EDIT = re.compile("|".join((
     # python: os.environ, environ, os.environb
@@ -439,7 +448,9 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     r"\bdelete\s*\(?\s*(?:global(?:This)?\s*\??\.\s*)?" + _JS_ENV,
     _JS_ENV + r"\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*" + _ASSIGN_OP,
     _JS_ENV + r"\s*=(?![=>])",
-    _JS_ENV + r"\s*(?:\??\.\s*[\w$]+|(?:\?\.)?\s*\[[^\]]*\])" + _LIST_SET,
+    # not a default value: [a = process.env.X, b] = ... only reads it
+    r"(?:(?<=[^=\s])|^)\s*" + _JS_ENV + r"\s*(?:\??\.\s*[\w$]+|(?:\?\.)?\s*\[[^\]\n]{0,80}\])"
+    + _LIST_SET,
     r"\b(?:Reflect\s*\.\s*(?:deleteProperty|set|defineProperty)|Object\s*\.\s*(?:assign|"
     r"defineProperty|defineProperties|setPrototypeOf))\s*\(\s*(?:globalThis\s*\.\s*)?" + _JS_ENV,
     r"\bDeno\s*\.\s*env\s*\.\s*(?:delete|set)\s*\(",
@@ -447,11 +458,12 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     r"(?<![$\w])ENV\s*\.\s*(?:delete(?:_if)?|clear|reject!|select!|filter!|keep_if|replace|"
     r"update|merge!|store|shift)",
     r"(?<![$\w])ENV\s*\[[^\]]*\]\s*" + _ASSIGN_OP,
-    r"(?<![$\w])ENV\s*\[[^\]]*\]" + _LIST_SET,
+    r"(?<![$\w])ENV\s*\[[^\]\n]{0,80}\]" + _LIST_SET,
+    _RB_STMT + r"ENV\s*\[[^\]\n]{0,80}\]" + _LIST_SET_RB,
     # perl
     r"\b(?:delete|local|undef)\s*\(?\s*" + _PL_ENV,
     r"[$@](?:(?:main)?::)?ENV\s*\{[^}]*\}\s*(?:" + _ASSIGN_OP + r"|x=)",
-    r"[$@](?:(?:main)?::)?ENV\s*\{[^}]*\}" + _LIST_SET,
+    r"[$@](?:(?:main)?::)?ENV\s*\{[^}\n]{0,80}\}" + _LIST_SET,
     r"%(?:(?:main)?::)?ENV\s*=(?![=~>])",
     # php
     r"\bunset\s*\(\s*\$_(?:ENV|SERVER)\b",
@@ -639,6 +651,7 @@ _ID_CAP = r"(" + "|".join(OWNER_ENV) + r")\b"
 _NO_SET = (r"(?!\s*(?:" + _ASSIGN_OP + r"|(?:\*\*|//|>>|<<|[-+*/%&^@|])=|\+\+|--))"
            r"(?!\s*[\]})][\s\]})]*=(?![=>]))")
 _NO_LIST_SET = r"(?!" + _LIST_SET + r")"  # node, ruby, perl reads
+_NO_LIST_SET_RB = r"(?!" + _LIST_SET_RB + r")"  # ruby: wider than its edit rule
 _SQ = r"[rRbBuU]{0,2}['\"]"
 OWNER_READS = (
     # python, php: os.environ.get("X"), os.getenv("X"), "X" in os.environ / process.env
@@ -655,6 +668,7 @@ OWNER_READS = (
      lambda code: not re.search(r"\bdelete\b|\bfor\s*\(\s*(?:\[|\{)?\s*" + _JS_ENV, code)),
     # ruby: ENV["X"], ENV.fetch("X"), ENV.key?("X")
     (re.compile(r"(?<![$\w])ENV\s*(?:\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]" + _NO_SET + _NO_LIST_SET
+                + _NO_LIST_SET_RB
                 + r"|\.\s*(?:fetch|key\?|has_key\?|include\?|member\?)\s*\(\s*['\"]" + _ID_CAP
                 + r"['\"])"), None),
     # perl: $ENV{X}
