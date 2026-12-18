@@ -2049,10 +2049,17 @@ def reqs_digest(sha: str) -> str:
 
 
 def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
-                      deadline: float | None = None) -> str | None:
+                      deadline: float | None = None, build: bool = True) -> str | None:
     """The builder's recipe with the CI extras, from the side's requirement
     files at `sha`. Returns why it failed, or None. Reused when its stamp
-    says it was built from the same files."""
+    says it was built from the same files.
+
+    The install runs outside the sandbox with the real HOME, and building a
+    source distribution runs its code there (setup.py, a PEP 517 backend, a
+    git or local-path requirement). `build=False` (requirement files the
+    head changed, which the base never had) adds `--no-build`: wheels only,
+    so no code the head's dependency changes name runs before the sandbox;
+    a requirement that needs a build fails the venv instead."""
     digest = reqs_digest(sha)
     stamp_f = venv / ".factory-verify-reqs"
     if venv_has_extras(venv) and stamp_f.exists() and stamp_f.read_text().strip() == digest:
@@ -2071,6 +2078,7 @@ def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
     env = dict(os.environ)  # installs run with the real HOME for their caches
     for args in (["uv", "venv", "--quiet", "--python", "3.11", str(venv)],
                  ["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python"),
+                  *(() if build else ("--no-build",)),
                   "-r", str(lock_f), "-r", str(ci_f), *VERIFY_VENV_EXTRAS]):
         t = prep_budget(VERIFY_PREP_TIMEOUT["venv"], deadline)
         if t < 5:
@@ -2080,7 +2088,9 @@ def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
             return f"venv build timed out after {round(t)}s"
         if res is None or res.returncode != 0:
             tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
-            return f"venv build failed: {scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
+            pre = "" if build else ("the head's requirement files differ from the base's, so no "
+                                    "source distribution is built outside the sandbox: ")
+            return f"venv build failed: {pre}{scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
     stamp_f.write_text(digest + "\n")
     return None
 
@@ -2105,7 +2115,11 @@ def choose_venvs(job: str, key: str, rec: dict,
     out = {}
     for side, sha, dg in (("head", head_sha, hd), ("base", base, bd)):
         v = VENVS / f"{job}-verify-{dg[:8]}"
-        why = build_verify_venv(job, key, v, sha, work, deadline)
+        # Only the base's requirement files (reviewed, merged) may build a
+        # source distribution outside the sandbox; the head's changed ones
+        # install wheels only.
+        why = (build_verify_venv(job, key, v, sha, work, deadline) if side == "base"
+               else build_verify_venv(job, key, v, sha, work, deadline, build=False))
         if why:
             return None, why
         out[side] = str(v)

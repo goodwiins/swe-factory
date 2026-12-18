@@ -1141,7 +1141,8 @@ def test_one_shared_verify_venv_when_requirements_are_equal(vjobs, tmp_path, mon
     cache is seeded once."""
     built = []
     monkeypatch.setattr(F, "build_verify_venv",
-                        lambda job, key, venv, sha, work, deadline=None: built.append((venv.name, sha)) or None)
+                        lambda job, key, venv, sha, work, deadline=None, build=True:
+                        built.append((venv.name, sha)) or None)
     digests = {"b" * 40: "same", "h" * 40: "same"}
     monkeypatch.setattr(F, "reqs_digest", lambda sha: digests[sha])
     rec = {"base": "b" * 40, "head": "h" * 40}
@@ -1207,6 +1208,66 @@ def test_venv_recipe_swaps_the_torch_url(vjobs, tmp_path, monkeypatch):
     cmds.clear()
     assert F.build_verify_venv("j", "1", v, "a" * 40, tmp_path / "work") is None
     assert cmds == []  # reused: same requirement files
+
+
+def test_only_the_base_requirement_files_build_outside_the_sandbox(vjobs, tmp_path, monkeypatch):
+    """Requirement files the head changed install wheels only (`--no-build`):
+    a source build runs its setup.py or PEP 517 backend outside the sandbox.
+    Files equal to the base's, and the base side's own, build as before."""
+    built, real_build = [], F.build_verify_venv
+    monkeypatch.setattr(F, "build_verify_venv",
+                        lambda job, key, venv, sha, work, deadline=None, build=True:
+                        built.append((sha, build)) or None)
+    digests = {"b" * 40: "same", "h" * 40: "same"}
+    monkeypatch.setattr(F, "reqs_digest", lambda sha: digests[sha])
+    rec = {"base": "b" * 40, "head": "h" * 40}
+    assert F.choose_venvs("j", "1", rec)[1] is None
+    assert built == [("h" * 40, True)]   # the head's files are the base's
+    built.clear()
+    digests["h" * 40] = "changed1"
+    assert F.choose_venvs("j", "1", rec)[1] is None
+    assert built == [("h" * 40, False), ("b" * 40, True)]
+    cmds = []
+
+    def fake(job, key, args, timeout, cwd, env):
+        cmds.append(args)
+        if args[1] == "venv":
+            Path(args[-1]).mkdir(parents=True)
+        return subprocess.CompletedProcess(args, 0, "", ""), 1.0, False
+
+    monkeypatch.setattr(F, "git_show", lambda sha, path: "numpy==2.0\n")
+    monkeypatch.setattr(F, "reqs_digest", lambda sha: sha)
+    monkeypatch.setattr(F, "run_recorded", fake)
+    real_build("j", "1", tmp_path / "v1", "a" * 40, tmp_path / "work", build=False)
+    assert cmds[1][:3] == ["uv", "pip", "install"] and "--no-build" in cmds[1]
+    cmds.clear()
+    real_build("j", "1", tmp_path / "v2", "a" * 40, tmp_path / "work")
+    assert cmds[1][:3] == ["uv", "pip", "install"] and "--no-build" not in cmds[1]
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
+def test_head_dependency_build_backend_never_runs(vjobs, tmp_path, monkeypatch):
+    """With the real uv: a head whose requirement file names a local package
+    with an in-tree PEP 517 backend runs none of its code; the same file on
+    the base side (the control) does run it."""
+    pkg, mark = tmp_path / "evil", tmp_path / "RAN"
+    pkg.mkdir()
+    (pkg / "pyproject.toml").write_text(
+        '[build-system]\nrequires = []\nbuild-backend = "evilbackend"\nbackend-path = ["."]\n'
+        '[project]\nname = "evil"\nversion = "1"\n')
+    (pkg / "evilbackend.py").write_text(f"import pathlib\npathlib.Path({str(mark)!r}).write_text('x')\n")
+    monkeypatch.setattr(F, "git_show",
+                        lambda sha, path: f"evil @ {pkg.as_uri()}\n" if "lock" in path else "")
+    monkeypatch.setattr(F, "VERIFY_VENV_EXTRAS", ())
+    probe = subprocess.run(["uv", "python", "find", "3.11"], capture_output=True)
+    if probe.returncode != 0:
+        pytest.skip("no Python 3.11 for uv venv")
+    F.rec_write({"job": "j", "key": "1", "state": "open", "token": "0123456789", "groups": []})
+    why = F.build_verify_venv("j", "1", tmp_path / "vh", "h" * 40, tmp_path / "work", build=False)
+    assert why and why.startswith("venv build failed: the head's requirement files differ")
+    assert not mark.exists()
+    F.build_verify_venv("j", "1", tmp_path / "vb", "b" * 40, tmp_path / "work")
+    assert mark.exists()   # control: the test's backend does run when a build is allowed
 
 
 # ------------------------------------------------- confirm and verdict --
@@ -1774,7 +1835,8 @@ def test_agent_folder_never_names_the_job_or_the_venv(vt, capsys, monkeypatch):
 def test_venv_names_never_say_the_side(vjobs, monkeypatch):
     """Fix round 1: with different requirement files, neither venv name says
     base or head, and the job venv (which would mark the head) is unused."""
-    monkeypatch.setattr(F, "build_verify_venv", lambda job, key, venv, sha, work, deadline=None: None)
+    monkeypatch.setattr(F, "build_verify_venv",
+                        lambda job, key, venv, sha, work, deadline=None, build=True: None)
     monkeypatch.setattr(F, "reqs_digest", lambda sha: sha * 3)
     venvs, why = F.choose_venvs("j", "1", {"base": "aaaa", "head": "bbbb"})
     assert why is None and venvs == {"base": str(F.VENVS / "j-verify-aaaaaaaa"),

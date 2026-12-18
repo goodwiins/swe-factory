@@ -1830,6 +1830,14 @@ private record.
   `torch @ https://download.pytorch.org/...` line replaced by
   `torch==2.6.0` (repo:backend/requirements-cpu-lock.txt:237);
   `uv pip install --python <dir>/bin/python -r <lock copy> -r backend/requirements-ci.txt pytest-xdist "respx>=0.22.0,<0.23" hypothesis==6.112.2`.
+  The install runs outside the sandbox, and building a source
+  distribution runs its code (setup.py, a PEP 517 backend, a git or
+  local-path requirement). So only requirement files equal to the base's
+  may build: the head side's venv, when its files differ from the base's,
+  installs with `--no-build` (wheels only), and a requirement that needs a
+  build fails the venv. NOUS's lock needs one build today (gevent 26.9.0
+  has no macOS arm64 wheel for Python 3.11), so a head that changes those
+  files gets that refusal.
   Without `respx` the repo's respx tests module-skip with exit 5, and a
   respx reproduction fails with `ModuleNotFoundError`. No
   `--compile-bytecode`: with `PYTHONPYCACHEPREFIX` the venv's bytecode is
