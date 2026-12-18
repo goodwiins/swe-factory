@@ -2282,8 +2282,11 @@ def test_set_guards_owner_fields_and_waivers(jobs, monkeypatch):
 def recording_run(seen):
     """subprocess.run that keeps each call in `seen` and succeeds, all but
     the publication commands' own reads of the git config and of the nested
-    repositories (publication_refresh)."""
+    repositories (publication_refresh), and of origin's URLs, which name the
+    profile's GitHub repository (publication_remote_check, GOO-1070)."""
     def run(*a, **k):
+        if list(a[0][:3]) == ["git", "remote", "get-url"]:
+            return subprocess.CompletedProcess(a, 0, f"https://github.com/{F.CTX.GH_REPO}.git\n", "")
         if list(a[0][:3]) != ["git", "config", "--list"] and list(a[0][-3:]) != ["ls-files", "--stage", "-z"]:
             seen.append(a)
         return subprocess.CompletedProcess(a, 0, "", "")
@@ -3742,7 +3745,7 @@ def test_push_and_escalate_record_when_the_owner_was_asked(jobs, monkeypatch):
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run([]))
     (jobs / "j" / "round-1").mkdir()
     for lens in ("code", "security"):
         (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
@@ -4627,7 +4630,7 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))  # GitHub has what was pushed
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run([]))
     (jobs / "j" / "round-1").mkdir()
     for lens in ("code", "security"):
         (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
@@ -5080,7 +5083,7 @@ def test_approve_push_clears_the_old_question(jobs, monkeypatch, capsys):
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))  # GitHub has what was pushed
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run([]))
     (jobs / "j" / "round-1").mkdir()
     for lens in ("code", "security"):
         (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
@@ -6549,7 +6552,7 @@ def test_a_pr_asked_before_asked_q_asks_again_on_a_new_question(jobs, monkeypatc
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run([]))
     (jobs / "j" / "round-1").mkdir()
     for lens in ("code", "security"):
         (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")

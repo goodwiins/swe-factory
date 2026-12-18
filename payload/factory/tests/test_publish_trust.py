@@ -211,11 +211,16 @@ def evil_bare(tmp_path, marks):
     return evil
 
 
+@pytest.mark.parametrize("check", [True, False])
 @pytest.mark.parametrize("how", ["pushurl", "pushInsteadOf"])
-def test_publication_push_reaches_no_local_repository(tmp_path, how):
+def test_publication_push_reaches_no_local_repository(tmp_path, monkeypatch, how, check):
     """A local push runs git-receive-pack, and that repository's hooks, as
     the owner with none of the pins (git drops GIT_CONFIG_* for local
-    transport): a publication command never uses the file transport."""
+    transport): a publication command never uses the file transport. Two
+    layers each stop it: the origin URL check (GOO-1070), which exits before
+    git runs, and, with that check off, GIT_ALLOW_PROTOCOL."""
+    if not check:
+        monkeypatch.setattr(F, "publication_remote_check", lambda args, cwd: None)
     wt = git_repo(tmp_path)
     marks = tmp_path / "marks"
     marks.mkdir()
@@ -233,7 +238,11 @@ def test_publication_push_reaches_no_local_repository(tmp_path, how):
         return F._git_run(["push", "--no-follow-tags", "--recurse-submodules=no", "origin",
                            "HEAD:refs/heads/factory/j"], wt)
 
-    assert publish().returncode != 0
+    try:
+        refused = publish().returncode != 0
+    except SystemExit as e:
+        refused = check and e.code == 1
+    assert refused
     assert marked(marks) == []
     assert sh("git", "for-each-ref", cwd=evil) == ""
 
@@ -371,3 +380,86 @@ def test_pr_create_needs_a_pushed_head(jobs, monkeypatch):
     F.STORE.docs["j"]["pushed_head"] = None
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 1
     assert calls == [] and F.load("j")["pr"] is None
+
+
+# GOO-1070 (owner decision 2026-12-18): publication talks only to
+# github.com/<gh_repo>, never over the file transport, and commit.gpgsign is
+# the owner's.
+
+def test_goo1070_publication_urls_name_only_the_profiles_repository(jobs, monkeypatch):
+    repo = F.CTX.GH_REPO
+    monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", DEFAULT_PROTOCOLS)
+    for url in (f"https://github.com/{repo}", f"https://github.com/{repo}.git", f"git@github.com:{repo}.git",
+                f"ssh://git@github.com/{repo}", f"https://x-access-token@github.com/{repo}.git",
+                f"HTTPS://GitHub.com/{repo.upper()}/"):
+        assert F.publication_url_problem(url) is None, url
+    for url in (f"https://evil.example/{repo}.git", f"https://github.com.evil.example/{repo}",
+                f"https://github.com/{repo}-fork", "https://github.com/someone/else", f"git@evil:{repo}",
+                f"ssh://git@github.com:2222/{repo}", "/tmp/origin.git", f"file:///tmp/{repo}",
+                f"https://evil.example/github.com/{repo}"):
+        assert F.publication_url_problem(url), url
+    # Only where the file transport is allowed (the tests' fake GitHub).
+    monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", "https:ssh:file")
+    assert F.publication_url_problem("/tmp/origin.git") is None
+    assert F.publication_url_problem("https://evil.example/x.git")
+
+
+@pytest.mark.parametrize("how", ["pushurl", "pushInsteadOf", "insteadOf"])
+def test_goo1070_push_goes_nowhere_but_the_profiles_repository(jobs, tmp_path, monkeypatch, how):
+    """A planted push URL or rewrite to another host: push refuses before it
+    talks to any remote, records nothing and escalates."""
+    wt = git_repo(tmp_path)
+    approved(jobs, wt, monkeypatch)
+    url = sh("git", "config", "remote.origin.url", cwd=wt)
+    if how == "pushurl":
+        sh("git", "config", "remote.origin.pushurl", "https://evil.example/x/y.git", cwd=wt)
+    else:
+        sh("git", "config", f"url.https://evil.example/.{how}", url, cwd=wt)
+    calls = []
+    real = F.subprocess.run
+
+    def run(cmd, *a, **kw):
+        if isinstance(cmd, list) and cmd[:1] == ["git"] and {"push", "ls-remote", "fetch"} & set(cmd[1:3]):
+            calls.append(cmd)
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(F.subprocess, "run", run)
+    assert call(F.cmd_push, "j") == 1
+    assert calls == []
+    assert not F.load("j").get("pushed_head")
+    assert sh("git", f"--git-dir={url}", "for-each-ref", "refs/heads/factory", cwd=tmp_path) == ""
+
+
+def test_goo1070_the_callers_protocols_narrow_never_widen(jobs, tmp_path, monkeypatch):
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", DEFAULT_PROTOCOLS)
+    seen = {}
+
+    @F.publication_scope
+    def publish():
+        F.publication_git(wt)
+        seen["allow"] = os.environ.get("GIT_ALLOW_PROTOCOL")
+
+    for caller, want in (("file:https:ssh:ext", "https:ssh"), ("https", "https"), ("file", "none"),
+                         (None, "https:ssh")):
+        if caller is None:
+            monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
+        else:
+            monkeypatch.setenv("GIT_ALLOW_PROTOCOL", caller)
+        publish()
+        assert seen["allow"] == want, caller
+        assert os.environ.get("GIT_ALLOW_PROTOCOL") == caller
+
+
+def test_goo1070_commit_signs_as_the_owner_says_not_the_repository(jobs, tmp_path, monkeypatch):
+    """commit.gpgsign set in the repository's config goes back to the owner's
+    value (none here: off), so a planted signing setting cannot make the
+    factory's commit fail or sign with something else."""
+    wt = git_repo(tmp_path)
+    sh("git", "config", "commit.gpgsign", "true", cwd=wt)
+    sh("git", "config", "user.signingkey", "0000000000000000", cwd=wt)
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    pins = F.publication_git_pins(wt)
+    assert ("commit.gpgsign", "false") in pins
+    assert call(F.cmd_commit, "j", ["-m", "feat: add a"]) == 0
+    assert sh("git", "log", "-1", "--format=%s %G?", cwd=wt) == "feat: add a N"

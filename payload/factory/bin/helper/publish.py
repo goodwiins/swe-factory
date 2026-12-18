@@ -613,7 +613,8 @@ PUBLISH_GIT_COMMAND_KEYS = re.compile(
     r"(?i)^(?:core\.(?:sshcommand|askpass|alternaterefscommand)|diff\.external"
     r"|gpg\.(?:[^.]+\.)?program|gpg\.ssh\.defaultkeycommand|credential\.(?:.+\.)?helper"
     r"|(?:diff|merge|filter)\..+\.(?:textconv|command|driver|clean|smudge|process|required)"
-    r"|remote\..+\.(?:uploadpack|receivepack))$")
+    r"|remote\..+\.(?:uploadpack|receivepack)"
+    r"|commit\.gpgsign)$")   # GOO-1070: not a command, but pinned to the owner's value too
 PUBLISH_GIT_TRUSTED = ("system", "global", "command")
 _PUB_ENV: dict = {}   # environment publication_git changed: name -> old value (None: unset)
 _PUB_DEPTH = [0]
@@ -623,7 +624,7 @@ _PUB_CWDS: list = []  # folders whose git config the pins cover (publication_git
 def publish_git_default(key: str) -> str:
     """The value of a command key that runs nothing (or git's own program)."""
     k = key.lower()
-    if k.endswith(".required"):
+    if k.endswith(".required") or k == "commit.gpgsign":
         return "false"
     return {"core.sshcommand": "ssh", "gpg.program": "gpg", "gpg.openpgp.program": "gpg",
             "gpg.x509.program": "gpgsm", "gpg.ssh.program": "ssh-keygen"}.get(k) or (
@@ -708,10 +709,59 @@ def publication_refresh() -> None:
     env = {"GIT_CONFIG_COUNT": str(n0 + len(pins))}
     for k, (key, value) in enumerate(pins, n0):
         env[f"GIT_CONFIG_KEY_{k}"], env[f"GIT_CONFIG_VALUE_{k}"] = key, value
-    env["GIT_ALLOW_PROTOCOL"] = base.get("GIT_ALLOW_PROTOCOL") or PUBLISH_GIT_PROTOCOLS
+    # GOO-1070: the caller's GIT_ALLOW_PROTOCOL can narrow the list, never
+    # widen it (no file transport for a caller that allows it).
+    allowed = PUBLISH_GIT_PROTOCOLS.split(":")
+    caller = base.get("GIT_ALLOW_PROTOCOL")
+    env["GIT_ALLOW_PROTOCOL"] = (":".join(p for p in caller.split(":") if p in allowed) or "none"
+                                 if caller else PUBLISH_GIT_PROTOCOLS)
     for name, value in env.items():
         _PUB_ENV.setdefault(name, os.environ.get(name))
         os.environ[name] = value
+
+
+# GOO-1070 (owner decision, 2026-12-18): a publication command talks only to
+# github.com/<the profile's gh_repo>. Before each fetch, ls-remote or push in
+# one, every URL git would use for origin (fetch and push, after insteadOf
+# and pushInsteadOf, which `git remote get-url` applies) must name that
+# repository: a planted url, pushurl or rewrite to another https or ssh host
+# would otherwise receive the push or feed the checks a different base.
+PUBLISH_ORIGIN_URL = re.compile(
+    r"(?i)^(?:(?:https://(?:[^@/\s]+@)?|ssh://git@)github\.com/|git@github\.com:)"
+    r"(?P<repo>[a-z0-9][a-z0-9-]*/[a-z0-9._-]+?)(?:\.git)?/?$")
+
+
+def publication_url_problem(url: str) -> str | None:
+    """Why `url` is not github.com/<GH_REPO>, or None. A local path passes
+    only where the file transport is allowed, which the tests' fake GitHub
+    does (PUBLISH_GIT_PROTOCOLS), never the installed helper."""
+    m = PUBLISH_ORIGIN_URL.match(url)
+    if m and m["repo"].lower() == CTX.GH_REPO.lower():
+        return None
+    if "file" in PUBLISH_GIT_PROTOCOLS.split(":") and (url.startswith("/") or url.startswith("file:///")):
+        return None
+    return f"origin's URL {url!r} is not github.com/{CTX.GH_REPO}"
+
+
+def publication_remote_check(args, cwd) -> None:
+    """Refuse a network git call of a publication command (_git_run) whose
+    remote is not origin, or whose origin URLs are not the profile's repo."""
+    rest = [a for a in list(args)[1:] if not a.startswith("-")]
+    name = rest[0] if rest else "origin"
+    probs = [] if name == "origin" else [f"the remote is {name!r}, not origin"]
+    for flags in ((), ("--push",)):
+        res = subprocess.run(["git", "remote", "get-url", "--all", *flags, "origin"], cwd=cwd,
+                             capture_output=True, text=True, errors="replace")
+        urls = res.stdout.splitlines() if res.returncode == 0 else []
+        if not urls:
+            probs.append(f"git remote get-url {' '.join(flags)} origin failed: "
+                         f"{res.stderr.strip()[-200:]}")
+        probs += [p for p in map(publication_url_problem, urls) if p]
+    if probs:
+        next_is("escalate")
+        die(f"publication refused (GOO-1070): {'; '.join(dict.fromkeys(probs))}. A planted remote "
+            "URL or url.*.insteadOf in the repository's config; never change it to get past this: "
+            "escalate DEFECT with this message.", 1)
 
 
 def publication_env() -> dict:
