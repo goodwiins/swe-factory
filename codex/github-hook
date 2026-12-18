@@ -43,9 +43,12 @@ def check(event):
             branch = gh_read(f"repos/{repo}", "--jq", ".default_branch") or None
         return guard["branch_reason"](action, branch, branches, repo)
     # As gh-guard's merge_verdict: a factory PR, or one the guard cannot
-    # classify, is merged and marked ready (or back to draft) only by the
-    # helper, which checks F evidence on its head first. Other PRs pass.
-    gate = action == "merge_pull_request" or (action == "update_pull_request" and "draft" in args)
+    # classify, is merged (now or by auto-merge) and marked ready (or back to
+    # draft) only by the helper, which checks F evidence on its head first.
+    # The connector changes draft state only through its own tools;
+    # update_pull_request has no draft field. Other PRs pass.
+    gate = action in {"merge_pull_request", "enable_auto_merge",
+                      "mark_pull_request_ready_for_review", "convert_pull_request_to_draft"}
     # The shared gh guard allows plain approvals and metadata-only edits.
     if not text and not gate and action in {"add_review_to_pr", "update_issue", "update_pull_request"}:
         return None

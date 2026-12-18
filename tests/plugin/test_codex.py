@@ -153,17 +153,28 @@ def test_native_shell_guard_uses_workdir(tmp_path):
     ("update_issue_comment", {"comment_id": 9, "comment": "New text"}, True),
     ("dismiss_pull_request_review", {"review_id": "PRR_demo", "message": "Reviewed"}, True),
     # A factory PR is merged, or marked ready, only by the helper, which checks
-    # F evidence on its head first (as gh-guard denies `gh pr merge|ready`).
+    # F evidence on its head first (as gh-guard denies `gh pr merge|ready`,
+    # `gh pr merge --auto` and `gh pr ready --undo`).
     ("merge_pull_request", {"pr_number": 12}, True),
     ("merge_pull_request", {"pr_number": 12, "merge_method": "squash"}, True),
     ("merge_pull_request", {"pr_number": 70}, True),  # head factory/other, found by lookup
     ("merge_pull_request", {"pr_number": 99}, True),  # the lookup fails
     ("merge_pull_request", {"pr_number": 67}, False),
     ("merge_pull_request", {"pr_number": 67, "commit_title": "Merge feature"}, False),
-    ("update_pull_request", {"pr_number": 12, "draft": False}, True),
-    ("update_pull_request", {"pr_number": 12, "draft": True}, True),
-    ("update_pull_request", {"pr_number": 67, "draft": False}, False),
     ("update_pull_request", {"pr_number": 12, "state": "closed"}, False),
+    # The connector's own tools for ready, draft and auto-merge changes
+    # (review of the Codex merge gate: none of them was hooked).
+    ("mark_pull_request_ready_for_review", {"pr_number": 12}, True),
+    ("mark_pull_request_ready_for_review", {"pr_number": 70}, True),
+    ("mark_pull_request_ready_for_review", {"pr_number": 99}, True),
+    ("mark_pull_request_ready_for_review", {"pr_number": 67}, False),
+    ("convert_pull_request_to_draft", {"pr_number": 12}, True),
+    ("convert_pull_request_to_draft", {"pr_number": 99}, True),
+    ("convert_pull_request_to_draft", {"pr_number": 67}, False),
+    ("enable_auto_merge", {"pr_number": 12, "merge_method": "squash"}, True),
+    ("enable_auto_merge", {"pr_number": 70}, True),
+    ("enable_auto_merge", {"pr_number": 99, "merge_method": None}, True),
+    ("enable_auto_merge", {"pr_number": 67, "merge_method": "merge"}, False),
 ])
 def test_native_github_guard(tmp_path, action, args, denied):
     jobs = tmp_path / ".claude/factory/jobs/example"
@@ -191,10 +202,11 @@ esac
 """)
     gh.chmod(0o755)
     if action != "dismiss_pull_request_review":
-        args = {"repo_full_name": "org/repo", **args}
+        args = {"repository_full_name": "org/repo", **args}
     result = hook(tmp_path, "PreToolUse", "mcp__codex_apps__github_" + action, args)
     assert result.returncode == (2 if denied else 0), result.stderr
-    if denied and action in {"merge_pull_request", "update_pull_request"}:
+    if denied and action in {"merge_pull_request", "enable_auto_merge",
+                             "mark_pull_request_ready_for_review", "convert_pull_request_to_draft"}:
         assert "F evidence" in result.stderr, result.stderr
 
 
