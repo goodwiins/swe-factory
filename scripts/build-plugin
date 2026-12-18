@@ -246,10 +246,11 @@ GUARD_REWRITES = [
      + fail_closed("gh-guard") + '; else cat >/dev/null; fi',
      'f=' + PLUGIN_GUARD + 'gh-guard"; '
      '/usr/bin/python3 -I "$f"' + fail_closed("gh-guard")),
+    # The file tools' hooks (Write|Edit|..., and GOO-1073's Read|Grep|NotebookRead)
     ('f="$HOME/.claude/factory/bin/gh-guard"; [ -f "$f" ] || exit 0; printf "%s" "$input" | python3 "$f"'
      + fail_closed("gh-guard"),
      'f=' + PLUGIN_GUARD + 'gh-guard"; '
-     'printf "%s" "$input" | /usr/bin/python3 -I "$f"' + fail_closed("gh-guard")),
+     'printf "%s" "$input" | /usr/bin/python3 -I "$f"' + fail_closed("gh-guard"), 2),
     ('f="$HOME/.claude/factory/bin/linear-guard"; if [ -f "$f" ]; then python3 "$f"'
      + fail_closed("linear-guard") + '; else cat >/dev/null; exit 0; fi',
      'f=' + PLUGIN_GUARD + 'linear-guard"; '
@@ -309,10 +310,10 @@ GATE_REWRITES = [
 
 def rewrite(hooks: dict, rewrites: list, what: str) -> dict:
     text = json.dumps(hooks)
-    for old, new in rewrites:
-        o, n = json.dumps(old)[1:-1], json.dumps(new)[1:-1]
-        if text.count(o) != 1:
-            raise SystemExit(f"build-plugin: {what} hook not found exactly once "
+    for old, new, *times in rewrites:  # times: how many hooks hold it (default 1)
+        o, n, want = json.dumps(old)[1:-1], json.dumps(new)[1:-1], times[0] if times else 1
+        if text.count(o) != want:
+            raise SystemExit(f"build-plugin: {what} hook not found exactly {want} time(s) "
                              f"(the source hook changed; update the rewrites): {old[:60]}...")
         text = text.replace(o, n)
     return json.loads(text)

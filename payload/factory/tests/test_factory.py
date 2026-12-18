@@ -2597,7 +2597,9 @@ def test_adopted_job_keeps_its_decision(jobs, tmp_path, monkeypatch):
     ("xargs -I{} sh -c 'gh pr comment {} -b x'", True),
     ("gh pr view 2352 --comments 2>&1 | head", False),
     ("gh pr list --search '\"GOO-452\"' --json number", False),
-    ("cat > f.py <<'EOF'\ngh pr comment 2352 -b x\nEOF\npython3 f.py", False),
+    # GOO-1073 (gap 6): a script the call writes is read as its inline code is
+    ("cat > f.py <<'EOF'\ngh pr comment 2352 -b x\nEOF\npython3 f.py", True),
+    ("cat > f.py <<'EOF'\nprint(1)\nEOF\npython3 f.py", False),
     ("bash <<'EOF'\ngh pr comment 2352 -b x\nEOF", True),
 ])
 def test_guard_closes_bypasses(guard, cmd, blocked):

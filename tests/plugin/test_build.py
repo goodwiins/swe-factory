@@ -41,7 +41,7 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
     assert "scripts/factory-sync" in first["command"] and "--session-start" in first["command"]
     src = json.loads((REPO / "payload" / "settings" / "factory-hooks.json").read_text())["hooks"]
     build = runpy.run_path(str(REPO / "scripts" / "build-plugin"))
-    rewritten = [old for old, _ in build["GUARD_REWRITES"] + build["GATE_REWRITES"]]
+    rewritten = [old for old, *_ in build["GUARD_REWRITES"] + build["GATE_REWRITES"]]
     for event, entries in src.items():
         for e in entries:
             cmds = " ".join(k["command"] for k in e["hooks"])
@@ -68,7 +68,7 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
                     assert b["timeout"] == k["timeout"], (k, b)
     guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
               if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
-    assert len(guards) == 3
+    assert len(guards) == 4  # GOO-1073 (gap 2): gh-guard on Read|Grep|NotebookRead too
     for cmd in guards:
         assert '/usr/bin/python3 -I "$f"' in cmd
         assert 'f="${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/' in cmd
@@ -269,7 +269,78 @@ GUARD_CASES = [
      '{"tool_name": "Write", "tool_input": {"file_path": "/x/.claude/projects/-p/a.jsonl"}}'),
     ("^mcp__.+_(save_comment|save_diff_comment|submit_diff_review|update_diff|merge_diff)$",
      "linear-guard", '{"tool_name": "mcp__claude_ai_Linear__save_comment", "tool_input": {"body": "x"}}'),
+    ("Read|Grep|NotebookRead", "gh-guard",
+     '{"tool_name": "Read", "tool_input": {"file_path": "/x/.config/gh/hosts.yml"}}'),
 ]
+
+
+READ_PREFILTER = [
+    # GOO-1073 (gap 2): (tool_input, cwd, whether the hook runs gh-guard).
+    # A read of a credential store, or a Grep over a folder that holds one,
+    # reaches the guard; an ordinary read never starts python.
+    ({"file_path": "HOME/.config/gh/hosts.yml"}, "/repo", True),
+    ({"file_path": "HOME/.Config/GH/config.yml"}, "/repo", True),
+    ({"file_path": "HOME/.git-credentials"}, "/repo", True),
+    ({"file_path": "HOME/.netrc"}, "/repo", True),
+    ({"file_path": "HOME/.config/git/credentials"}, "/repo", True),
+    ({"file_path": "/repo/../HOME/x"}, "/repo", True),
+    ({"notebook_path": "HOME/.config/gh/n.ipynb"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "HOME"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "HOME/.config"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "/"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "/Users"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "~/.config/gh"}, "/repo", True),
+    ({"pattern": "oauth_token"}, "HOME", True),
+    ({"pattern": "\\bx\\b", "path": "/repo"}, "/repo", True),  # JSON escapes: python decides
+    ({"file_path": "/repo/README.md"}, "/repo", False),
+    ({"file_path": "/repo/vite.config.ts"}, "/repo", False),
+    ({"file_path": "HOME/proj/README.md"}, "/repo", False),
+    # GOO-1073 review round 1: the pre-filter decides nothing about Grep's
+    # path (`HOME/.config/.`, a link to ~/.config, a case variant of HOME,
+    # /System/Volumes/Data/...): the guard reads every Grep. A Read runs it
+    # for any file under ~/.config, a link, a second name, the firmlink, a
+    # case variant of HOME, and a path with `/.`, `/..` or `//`.
+    ({"pattern": "def main", "path": "/repo/src"}, "/repo", True),
+    ({"pattern": "TODO"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "HOME/.config/."}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "HOME/./"}, "/repo", True),
+    ({"pattern": "oauth_token", "path": "/tmp/c"}, "/repo", True),
+    ({"file_path": "HOME/.config/git/config"}, "/repo", True),
+    ({"file_path": "/System/Volumes/DataHOME/.config/gh/hosts.yml"}, "/repo", True),
+    ({"file_path": "UPHOME/.config/gh/hosts.yml"}, "/repo", True),
+    ({"file_path": "HOME/proj/../.config/gh/hosts.yml"}, "/repo", True),
+    ({"file_path": "HOME//.netrc"}, "/repo", True),
+    ({"file_path": "HOME/link/hosts"}, "/repo", True),
+    # GOO-1073 review round 3: a name APFS folds to a credential file's
+    # (.git-credentialſ, ſ folds to s) has a byte outside ASCII: the guard runs
+    ({"file_path": "HOME/.git-credential\u017f"}, "/repo", True),
+    ({"file_path": "HOME/.config/git/credential\u017f"}, "/repo", True),
+    ({"file_path": "/repo/caf\u00e9.md"}, "/repo", True),
+]
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+@pytest.mark.parametrize("tool_input, cwd, runs", READ_PREFILTER)
+def test_read_hook_runs_the_guard_only_on_credential_paths(tmp_path: Path, shell, tool_input,
+                                                           cwd, runs) -> None:
+    home, plugin_root = tmp_path / "home", tmp_path / "plugin"
+    home.mkdir()
+    (home / "proj").mkdir()
+    (home / ".config/gh").mkdir(parents=True)
+    (home / ".config/gh/hosts.yml").write_text("github.com:\n")
+    (home / "link").symlink_to(home / ".config/gh")
+    path = plugin_root / "payload/factory/bin/gh-guard"
+    path.parent.mkdir(parents=True)
+    path.write_text("import sys\nsys.stdin.read()\nprint('gh-guard ran')\n")
+    ti = {k: v.replace("UPHOME", str(home).upper()).replace("HOME", str(home))
+          for k, v in tool_input.items()}
+    tool = "NotebookRead" if "notebook_path" in ti else "Grep" if "pattern" in ti else "Read"
+    stdin = json.dumps({"session_id": "s", "cwd": cwd.replace("HOME", str(home)),
+                        "transcript_path": f"{home}/.claude/projects/-repo/s.jsonl",
+                        "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti})
+    res = run_gate(gate_command("PreToolUse", "Read|Grep|NotebookRead", "gh-guard"), stdin,
+                   home, plugin_root, shell)
+    assert res.returncode == 0 and ("gh-guard ran" in res.stdout) == runs, (res, ti)
 
 
 @pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no /usr/bin/python3")

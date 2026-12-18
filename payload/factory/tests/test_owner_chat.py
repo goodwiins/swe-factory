@@ -892,7 +892,8 @@ def test_settings_register_existing_factory_and_owner_chat_hooks():
     assert ask["matcher"] == preflight["matcher"] == "AskUserQuestion"
     assert ups["matcher"] is None
     assert startup["matcher"] is None
-    files = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] != "Bash"]
+    files = [e for e in hook_entries("PreToolUse", "gh-guard")
+             if e["matcher"] not in ("Bash", "Read|Grep|NotebookRead")]  # GOO-1073 (gap 2)
     assert [e["matcher"] for e in files] == ["Write|Edit|MultiEdit|NotebookEdit"]
     bash = [e for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] == "Bash"]
     # Case-insensitive (fix round 1: APFS ignores case).
@@ -935,7 +936,7 @@ def test_settings_chat_hook_records_and_fails_safe(tmp_path):
 @needs_sys_py
 def test_settings_file_guard_denies_and_fails_safe(tmp_path):
     (cmd,) = [e["command"] for e in hook_entries("PreToolUse", "gh-guard")
-              if e["matcher"] != "Bash"]
+              if e["matcher"] == "Write|Edit|MultiEdit|NotebookEdit"]
     home = tmp_path / "home"
     home.mkdir()
     env = {"HOME": str(home), "PATH": os.environ["PATH"]}
@@ -1225,7 +1226,8 @@ def test_settings_prefilters_send_case_variants_to_the_guard(tmp_path, path):
     shutil.copy(BIN / "gh-guard", home / ".claude" / "factory" / "bin" / "gh-guard")
     env = {"HOME": str(home), "PATH": os.environ["PATH"]}
     full = path.replace("~", str(home))
-    (fcmd,) = [e["command"] for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] != "Bash"]
+    (fcmd,) = [e["command"] for e in hook_entries("PreToolUse", "gh-guard")
+               if e["matcher"] == "Write|Edit|MultiEdit|NotebookEdit"]
     bcmd = [e["command"] for e in hook_entries("PreToolUse", "gh-guard") if e["matcher"] == "Bash"][0]
     for cmd, payload in (
             (fcmd, file_payload("Write", full)),
