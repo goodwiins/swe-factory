@@ -414,6 +414,13 @@ _JS_ENV = r"\b(?:process|Bun)\s*(?:\??\.\s*env\b|(?:\?\.)?\s*\[\s*['\"`]env['\"`
 # perl's %ENV, also package-qualified: $::ENV{X}, @main::ENV{...}
 _PL_ENV = r"[$@%](?:(?:main)?::)?ENV\b"
 _ASSIGN_OP = r"(?:=(?![=~>])|\?\?=|\|\|=|&&=|//=|\.=|\|=)"
+# GOO-911 gap: an env member as a target of a list assignment: then
+# `, more targets` and at most one closing bracket, or closing brackets
+# only, and `=` ([process.env.X, x] = ..., [x, process.env.X] = ...,
+# ruby's ENV["X"], a = ..., perl's ($ENV{X}, $x) = ...). Bounded, so a line
+# of many reads stays linear.
+_LIST_SET = (r"(?:\s*,(?:[^;\n=!<>()\[\]{}]|[\[{][^\[\]{}\n;=]{0,30}[\]}]){0,60}"
+             r"[\]})]?|\s*[\]})][\s\]})]*)\s*=(?![=>~])")
 # (a) the environment object, in each interpreter code_verdict reads
 ENV_DIRECT_EDIT = re.compile("|".join((
     # python: os.environ, environ, os.environb
@@ -432,6 +439,7 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     r"\bdelete\s*\(?\s*(?:global(?:This)?\s*\??\.\s*)?" + _JS_ENV,
     _JS_ENV + r"\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*" + _ASSIGN_OP,
     _JS_ENV + r"\s*=(?![=>])",
+    _JS_ENV + r"\s*(?:\??\.\s*[\w$]+|(?:\?\.)?\s*\[[^\]]*\])" + _LIST_SET,
     r"\b(?:Reflect\s*\.\s*(?:deleteProperty|set|defineProperty)|Object\s*\.\s*(?:assign|"
     r"defineProperty|defineProperties|setPrototypeOf))\s*\(\s*(?:globalThis\s*\.\s*)?" + _JS_ENV,
     r"\bDeno\s*\.\s*env\s*\.\s*(?:delete|set)\s*\(",
@@ -439,9 +447,11 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     r"(?<![$\w])ENV\s*\.\s*(?:delete(?:_if)?|clear|reject!|select!|filter!|keep_if|replace|"
     r"update|merge!|store|shift)",
     r"(?<![$\w])ENV\s*\[[^\]]*\]\s*" + _ASSIGN_OP,
+    r"(?<![$\w])ENV\s*\[[^\]]*\]" + _LIST_SET,
     # perl
     r"\b(?:delete|local|undef)\s*\(?\s*" + _PL_ENV,
     r"[$@](?:(?:main)?::)?ENV\s*\{[^}]*\}\s*(?:" + _ASSIGN_OP + r"|x=)",
+    r"[$@](?:(?:main)?::)?ENV\s*\{[^}]*\}" + _LIST_SET,
     r"%(?:(?:main)?::)?ENV\s*=(?![=~>])",
     # php
     r"\bunset\s*\(\s*\$_(?:ENV|SERVER)\b",
@@ -628,6 +638,7 @@ OWNER_KEY_SET = re.compile(r"\b" + _OWNER_ID + r"['\"`]?\s*(?::(?!:)|=>|=(?![=~]
 _ID_CAP = r"(" + "|".join(OWNER_ENV) + r")\b"
 _NO_SET = (r"(?!\s*(?:" + _ASSIGN_OP + r"|(?:\*\*|//|>>|<<|[-+*/%&^@|])=|\+\+|--))"
            r"(?!\s*[\]})][\s\]})]*=(?![=>]))")
+_NO_LIST_SET = r"(?!" + _LIST_SET + r")"  # node, ruby, perl reads
 _SQ = r"[rRbBuU]{0,2}['\"]"
 OWNER_READS = (
     # python, php: os.environ.get("X"), os.getenv("X"), "X" in os.environ / process.env
@@ -640,14 +651,14 @@ OWNER_READS = (
      lambda code: not re.search(r"\bdel\b", code) and not _py_env_target(code)),
     # node, bun: process.env.X, process.env["X"]
     (re.compile(_JS_ENV + r"\s*(?:\??\.\s*" + _ID_CAP + r"|(?:\?\.)?\s*\[\s*['\"`]" + _ID_CAP
-                + r"['\"`]\s*\])" + _NO_SET),
+                + r"['\"`]\s*\])" + _NO_SET + _NO_LIST_SET),
      lambda code: not re.search(r"\bdelete\b|\bfor\s*\(\s*(?:\[|\{)?\s*" + _JS_ENV, code)),
     # ruby: ENV["X"], ENV.fetch("X"), ENV.key?("X")
-    (re.compile(r"(?<![$\w])ENV\s*(?:\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]" + _NO_SET
+    (re.compile(r"(?<![$\w])ENV\s*(?:\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]" + _NO_SET + _NO_LIST_SET
                 + r"|\.\s*(?:fetch|key\?|has_key\?|include\?|member\?)\s*\(\s*['\"]" + _ID_CAP
                 + r"['\"])"), None),
     # perl: $ENV{X}
-    (re.compile(r"\$(?:(?:main)?::)?ENV\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}" + _NO_SET),
+    (re.compile(r"\$(?:(?:main)?::)?ENV\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}" + _NO_SET + _NO_LIST_SET),
      lambda code: not re.search(r"\b(?:delete|local|undef|chop|chomp|substr|for|foreach|map|"
                                 r"grep|sort|splice|tie|sub)\b|=~|\\\s*[$@%(]|\$_\b|@_", code)),
 )

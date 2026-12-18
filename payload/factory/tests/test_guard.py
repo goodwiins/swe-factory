@@ -1028,6 +1028,51 @@ def test_goo911_round2_target_scan_is_linear(g):
     assert_linear_time(call, "chained assignment")
 
 
+# GOO-911 gap (PR #140): the env member as a target of a list assignment
+# (destructuring in node, multiple assignment in ruby, list assignment in
+# perl) counted as a read, so nothing refused it; main's old rule missed it too.
+@pytest.mark.parametrize("interp,code", [
+    ("node", '[process.env.CLAUDECODE, x] = ["", 1]'),
+    ("node", '[process.env["CLAUDECODE"], x] = ["", 1]'),
+    ("node", '[x, process.env.CLAUDECODE] = [1, ""]'),
+    ("node", '[process.env.CLAUDECODE] = [""]'),
+    ("ruby", 'ENV["CLAUDECODE"], a = nil, 1'),
+    ("ruby", 'a, ENV["CLAUDECODE"] = 1, nil'),
+    ("perl", '($ENV{CLAUDECODE}, $x) = ("", 1);'),
+    ("perl", '($x, $ENV{CLAUDECODE}) = (1, "");'),
+])
+def test_goo911_gap_list_assignment_targets_denied(g, interp, code):
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("interp,code", [
+    # the same shapes with the env member on the value side: reads
+    ("node", 'const [a, b] = [process.env.CLAUDECODE, 1]; console.log(a, b)'),
+    ("node", 'let x, y; [x, y] = [process.env.CLAUDECODE, 1]; console.log(x)'),
+    ("node", 'console.log(process.env.CLAUDECODE, a == b, c != d)'),
+    ("node", 'const a = String(process.env.CLAUDECODE), b = 2; console.log(a, b)'),
+    ("ruby", 'a, b = ENV["CLAUDECODE"], 1; puts a'),
+    ("ruby", 'h = {"a" => ENV["CLAUDECODE"], "b" => 1}; puts h'),
+    ("perl", 'my ($a, $b) = ($ENV{CLAUDECODE}, 1); print $a;'),
+    ("perl", 'my %h = (a => $ENV{CLAUDECODE}, b => 1); print %h;'),
+    ("perl", 'printf("%s %s", $ENV{CLAUDECODE}, $x);'),
+])
+def test_goo911_gap_list_assignment_reads_allowed(g, interp, code):
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+def test_goo911_gap_list_target_scan_is_linear(g):
+    """A line of many reads, each followed by `, `: the list-target lookahead
+    is bounded, so it does not rescan the rest of the line per read."""
+    def call(size):
+        item = "process.env.CLAUDECODE, "
+        code = "console.log(" + item * (size // len(item)) + "1)\n"
+        assert not G.owner_env_edit(code, "node")
+    assert_linear_time(call, "list of reads")
+
+
 @pytest.mark.parametrize("cmd", [
     "exec -c bash",
     "exec -cl bash",
