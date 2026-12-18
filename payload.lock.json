@@ -148,7 +148,7 @@
     {
       "src": "payload/factory/bin/factory-up",
       "dst": ".claude/factory/bin/factory-up",
-      "sha256": "ec859218676abe7dcf667c3e276ebbc175a96e0a52ccbef4a4a0c686ff7624a2",
+      "sha256": "0426da0b276000ed239edc6a75a01fbfa5dad95674e278188989fa74775b487f",
       "mode": 493
     },
     {
@@ -1258,7 +1258,7 @@
     {
       "src": "payload/factory/tests/test_up.py",
       "dst": ".claude/factory/tests/test_up.py",
-      "sha256": "3454fd0cbd8f4784a9a3bf971c842cbb18cae169951f94eff1363161c96d2a92",
+      "sha256": "1fc6c6fd616c46bd9629198dff3926e29a9678240bb660058dbad96baebcec99",
       "mode": 420
     },
     {
