@@ -1,5 +1,5 @@
 {
-  "version": "0.2.149",
+  "version": "0.2.150",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1420,7 +1420,7 @@
     {
       "src": "ui/factory_ui/readers/reviews.py",
       "dst": ".claude/factory/ui/factory_ui/readers/reviews.py",
-      "sha256": "490c0f9f40e89462f1eb625edffd51a6f04df27680bfc1e650179b43dd704529",
+      "sha256": "24a8ad05970f7434c6f99deadc08231b8c5ce9613ac884c9a2dbe6abaadc8c77",
       "mode": 420
     },
     {
@@ -1906,6 +1906,7 @@
       "1ed5a4577445fe39a4441901fa3465032209293dc20da7e84e06e2797957af24",
       "25347c77240667a4325c4d846ff080ad1c9d38af897c572659d6e8d102c87f90",
       "2a7abd1c30546107e9cbcf7ded6f563f70cf3013d7499f1991718d40e7348f8e",
+      "2ffcfe83c45651682e9ee357d4ac91aa7750b41ea166f0243df45dc70c6e3d87",
       "342784e832382598a0495cc2c663289e101ee8879168c11bef988d0e86bf07ad",
       "46dbf433024cc8a9bfa14f7262f49c0d58df77600f4be50872eea3ec6c276486",
       "4bb4d29b7c50b2ab925584c8ab605e039f88e79dbf2b9b28be0ba22a2539f211",
@@ -2845,6 +2846,7 @@
       "ae7a44a19bb818382754ab706cde9dfc0e5c81d41923e994d38259970d6e8f0e",
       "b5d0bf0c9b624eac2b298f65abce2c040e4052f1a3adb15b96be25fe08de4ad5",
       "c16f3d142eb698b485e2d2d5596e4725baf62735d06f0a987dfa021e285a2054",
+      "c1a60c59ddefdc7d5117328aa69a445d6ee9a049b917b133e7e12ce97370b5fc",
       "c7d26531e8afcd1d4298c2fd2151eb9de5da7729eb3c1cd3c18f3d16dfaf4b80",
       "c86269a8c17df6972ce447316ac88dc80ee411e6d9258e35f112b82e72454954",
       "caab168f189ba385f1ba7c5f9bab62d9fd295dd3886873a9e77afb2644a188c1",
