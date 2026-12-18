@@ -1231,6 +1231,37 @@ GOO877_LANES = [{"name": "plugin", "paths": ["scripts/"], "argv": LANE_RED, "tim
 
 
 @needs_builder_sandbox
+def test_goo1111_a_path_outside_every_lane_runs_the_unit_lane_beside_a_lane_it_hits(tmp_path):
+    """GOO-1111 (owner decision, 2026-12-18): a path no lane takes ran no
+    test when another path of the change hit a lane. Now the unit lane runs
+    too; without a unit lane the report names the uncovered paths."""
+    lanes = [GOO877_LANES[0], dict(GOO877_LANES[1], argv=LANE_OK)]
+    job = swe_job(tmp_path, lanes, change="ui/app.py", unit_lane="plugin")
+    (job["wt"] / ".circleci").mkdir()
+    (job["wt"] / ".circleci" / "config.yml").write_text("version: 2.1\n")
+    for staged in (False, True):
+        r = check(job, staged)
+        rep = (job["folder"] / "related-tests.md").read_text()
+        assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+        assert "## plugin" in rep and "## ui" in rep
+        assert "no lane covers .circleci/config.yml: ran the unit lane (plugin)" in rep
+    # the ui lane alone: green, no unit lane
+    job = swe_job(tmp_path / "ui-only", lanes, change="ui/app.py", unit_lane="plugin")
+    r = check(job, staged=True)
+    rep = (job["folder"] / "related-tests.md").read_text()
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
+    assert "## plugin" not in rep and "## ui" in rep
+    # no unit lane: the lane it hits decides, and the report names the rest
+    job = swe_job(tmp_path / "no-unit", lanes, change="ui/app.py")
+    (job["wt"] / ".circleci").mkdir()
+    (job["wt"] / ".circleci" / "config.yml").write_text("version: 2.1\n")
+    r = check(job, staged=True)
+    rep = (job["folder"] / "related-tests.md").read_text()
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
+    assert "no lane covers .circleci/config.yml and the profile names no related_tests.unit_lane" in rep
+
+
+@needs_builder_sandbox
 def test_goo877_a_change_outside_every_lane_runs_the_unit_lane(tmp_path):
     """GOO-877: a change no lane's paths take reported `RELATED: SKIPPED no
     changed file maps to a test` and the commit gate passed it untested.
