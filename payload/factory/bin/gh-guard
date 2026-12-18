@@ -10104,6 +10104,12 @@ GROUP_VARIANTS = 64
 GROUP_QUALIFIERS = re.compile(r"\((?:#[^()]*|[^()|]+)\)$")
 
 
+# Bash's extglob operators and what each reads its alternative a as
+# (`!(x)`: any name but x, so a wildcard).
+EXTGLOB = {"@": lambda a: [a], "?": lambda a: [a, ""], "+": lambda a: [a, a + a],
+           "*": lambda a: ["", a, a + a], "!": lambda a: ["*"]}
+
+
 def glob_qualifiers(word: str) -> tuple[str, str]:
     """(the word without its zsh glob qualifier list, the list); the list is
     empty when the word has none."""
@@ -10128,7 +10134,10 @@ def group_variants(word: str) -> list[str] | None:
         if not p or before in ("$", "<", ">", "=", "{", "[", "`"):
             return None
         alts = [] if p.startswith("#") else p.split("|")
-        out = [o + a for o in out for a in dict.fromkeys([*alts, ""])][:GROUP_VARIANTS]
+        new = [o + a for o in out for a in dict.fromkeys([*alts, ""])]
+        if before in EXTGLOB and alts:  # bash's extglob: `@(gh)`, `+(g)h`, `!(x)`
+            new = [o[:-1] + r for o in out for a in alts for r in EXTGLOB[before](a)] + new
+        out = list(dict.fromkeys(new))[:GROUP_VARIANTS]
     return list(dict.fromkeys(out))
 
 
@@ -10150,11 +10159,14 @@ def zsh_groups(command: str) -> str:
             # `~/*(D)`: zsh glob qualifiers, so the plain word; bash's extglob
             # reads `*(gh)`, `@(gh)` as a group: kept when a variant names gh
             # by more than a wildcard (`~/*` names any file)
-            ext = group_variants(word) if base[-1:] in "@+?*!" else None
-            if not any(v and fnmatch.fnmatchcase("gh", base_name(v.rstrip("/"))) and
-                       re.sub(r"\[[^]]*\]|[*?]", "", base_name(v.rstrip("/")))
+            ext = group_variants(word) if base[-1:] in EXTGLOB else None
+            if not any(v and (fnmatch.fnmatchcase("gh", base_name(v.rstrip("/"))) and
+                              re.sub(r"\[[^]]*\]|[*?]", "", base_name(v.rstrip("/"))) or
+                              CRED_RISKY.search(v) or CRED_BARE.search(v))
                        for v in ext or ()):
-                out += [command[last:m.start()], raw[:len(base)]]
+                # `!(x)`: any name but x, as `*` names any
+                plain = raw[:len(base) - 1] + "*" if base.endswith("!") else raw[:len(base)]
+                out += [command[last:m.start()], plain]
                 last = m.end()
                 continue
             variants = ext
@@ -10169,6 +10181,102 @@ def zsh_groups(command: str) -> str:
         last = m.end()
     return "".join(out) + command[last:] if out else command
 
+
+# zsh glob qualifiers that run code: `*(e:'cmd':)` (any separator; `[`,
+# `{` and `<` close with `]`, `}` and `>`), `*(+func)`, the sort keys
+# `oe`, `o+`, `Oe`, `O+`, and the same in `(#q..)`; `P` puts its string
+# in the command line as a word. A qualifier list is a word's last (..) with
+# no `|`, or a `(#q..)` anywhere in it; a (..) after `$`, `<`, `>`, `{`, `[`
+# or a blank, one inside `(( ))` and an array's `a=(..)` is none.
+QUALIFIER_OPEN = re.compile(r"(?<=[^\s;&|<>(${\[`])\(([^()]*)\)")
+ARITH = re.compile(r"\(\((?:[^()]|\([^()]*\))*\)\)")
+ARRAY_OPEN = re.compile(r"(?:^|[\s;&|(])[A-Za-z_]\w*(?:\[[^]]*\])?\+?=$")
+QUALIFIER_CLOSE = {"[": "]", "{": "}", "<": ">"}
+QUALIFIER_HINT = ("write the test as a plain command (find, a for loop over the files) or in a "
+                  "function the same call defines: the guard reads code before it runs, and "
+                  "refuses code a glob qualifier runs that it cannot read.")
+QUALIFIER_ARG = {"l": r"[-+]?\d*", "L": r"[kKmMpPgGtT]?[-+]?\d*", "a": r"[Mwhms]?[-+]?\d*",
+                 "m": r"[Mwhms]?[-+]?\d*", "c": r"[Mwhms]?[-+]?\d*", "d": r"\d*", "Y": r"\d*",
+                 "%": r"[bc]?", "[": r"[^]]*\]?", "f": r"[=+-]?[0-7?]+", "u": r"\d+",
+                 "g": r"\d+"}
+
+
+def qualifier_runs(q: str) -> list[tuple[str, str]]:
+    """What a zsh glob qualifier list q (quotes removed) runs: ("code",
+    text) for each e string, read up to its first separator (as zsh
+    does, after quote removal) and up to its last (fail closed), ("func",
+    name) for each +name, ("words", text) for each P string."""
+    out, i, n = [], 0, len(q)
+    while i < n:
+        c = q[i]
+        if c == ":":  # the rest are modifiers (`:h`, `:s/a/b/`)
+            break
+        if c in "oO" and q[i + 1:i + 2] in ("e", "+"):
+            i, c = i + 1, q[i + 1]
+        elif c in "oO":
+            i += 2
+            continue
+        if c == "+":
+            name = re.match(r"\w*", q[i + 1:]).group(0)
+            out.append(("func", name))
+            i += 1 + len(name)
+            continue
+        arg = QUALIFIER_ARG.get(c)
+        m = re.match(arg, q[i + 1:]) if arg else None
+        if m and m.group(0):
+            i += 1 + len(m.group(0))
+            continue
+        if c in "ePfug" and i + 1 < n:
+            sep = QUALIFIER_CLOSE.get(q[i + 1], q[i + 1])
+            first, last = q.find(sep, i + 2), q.rfind(sep, i + 2)
+            first, last = (n, n) if first < 0 else (first, last)
+            if c in "eP":
+                for end in dict.fromkeys([first, last]):
+                    out.append(("code" if c == "e" else "words", q[i + 2:end]))
+            i = first + 1
+            continue
+        i += 1
+    return out
+
+
+def qualifier_verdict(command: str, cwd: str, depth: int, dotglob: bool) -> Reason | None:
+    """Deny a zsh glob qualifier that runs code the guard cannot read: an e
+    string whose code (each reading) the guard denies as a command, a +name
+    with no function name the call defines, a P string (words the guard
+    cannot place)."""
+    masked = mark_quoted(command, QUOTED_OP)
+    arith = [m.span() for m in ARITH.finditer(masked)]
+    for m in QUALIFIER_OPEN.finditer(masked):
+        body, end = m.group(1), m.end()
+        if any(a <= m.start() < b for a, b in arith) or ARRAY_OPEN.search(masked, 0, m.start()):
+            continue  # `(( x=(a+b) ))`, `names=(Peter Paul)`
+        if body.startswith("#q"):
+            body, raw = body[2:], command[m.start(1) + 2:m.end(1)]
+        elif body and "|" not in body and not body.startswith("#") and (
+                end == len(masked) or masked[end] in " \t\n;&|<>)}"):
+            raw = command[m.start(1):m.end(1)]
+        else:
+            continue
+        if not re.search(r"[eP+]", body):
+            continue
+        try:
+            q = " ".join(shlex.split(raw, posix=True)) if raw.strip() else ""
+        except ValueError:
+            return deny("a zsh glob qualifier list the guard cannot read", QUALIFIER_HINT)
+        for kind, text in qualifier_runs(q):
+            if kind == "func" and (not text or text not in FUNC_TEXT):
+                return deny(f"a zsh glob qualifier +{text} that runs {text or 'code'} for each "
+                            "file, with no function of that name in the same call for the "
+                            "guard to read", QUALIFIER_HINT)
+            if kind == "words":
+                return deny("a zsh glob qualifier P that puts its own words in the command "
+                            "line, where the guard cannot place them", QUALIFIER_HINT)
+            if kind == "code":
+                why = reread_later(text, cwd or None, depth, dotglob)
+                if why:
+                    return deny(f"a zsh glob qualifier e that runs code the guard denies: {why}",
+                                getattr(why, "hint", "") or QUALIFIER_HINT)
+    return None
 
 def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Reason | None:
     """A reason to deny, or None to allow. dotglob: an outer call may have
@@ -10208,6 +10316,10 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     CALL_STATE.setdefault("arrays", set()).update(ARRAY_SET.findall(command))
     if "(" in command:
         note_functions(command)
+    if "(" in unglobbed:  # zsh glob qualifiers that run code
+        why = qualifier_verdict(unglobbed, cwd, depth, dotglob)
+        if why:
+            return why
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
     why = chat_verdict(unglobbed, cwd, bodies, whole, dotglob)

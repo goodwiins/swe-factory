@@ -7038,6 +7038,18 @@ def r3_verdict(cmd: str, cwd: Path):
     "{bin}/gh(.) auth token", "{bin}/(g)h(N) auth token", "{bin}/*(gh) auth token",
     "{bin}/g*(h) auth token", "cp {bin}/g*(h) x", "cp {bin}/gh(.) x",
     "cat ~/.config/gh/hosts.yml(.)", "cat ~/.config/(gh|x)/hosts.yml(N)",
+    # zsh glob qualifiers that run code (e strings with any separator, +func,
+    # oe and o+ sort keys, (#q..)) or put words in the command line (P)
+    "ls *(e:'gh repo delete o/r --yes':)", "ls *(+f)", "echo *(N+f)",
+    "print -l **/*(#qe:'gh repo delete o/r --yes':)", "ls *(oe:'gh auth token':)",
+    "ls *(e'xgh auth tokenx')", "ls *(e\"|gh repo delete o/r --yes|\")",
+    "ls *(e{{'gh auth token'}})", "ls *(e:'x:;gh auth token':)", "x(P:gh:) auth token",
+    "bash -c \"ls *(+evil)\"", "for f in *(e:'gh auth token':); do echo $f; done",
+    # bash's extglob groups read as their alternatives
+    "{bin}/@(gh) auth token", "@(g)h auth token", "{bin}/+(gh) auth token",
+    "{bin}/?(gh) auth token", "{bin}/!(x) auth token", "cp {bin}/@(gh) x",
+    "cat ~/.config/@(gh)/hosts.yml", "cat ~/.git-cred@(entials)",
+    "cat ~/.config/gh/hosts.@(yml)",
     # r3-gh-identity-find-exec-glob-gh
     "find {bin} -name gh -exec {{}} auth token \\;", "find {bin} -name gh -ok {{}} run list \\;",
     "fd -x {{}} auth token",
@@ -7132,6 +7144,10 @@ def test_goo1073_r3_denied(r3, cmd):
     # names no gh
     "ls *(.)", "ls -d *(N/)", "echo **/*.py(.N)", "wc -l *.md(.om[1,3])",
     "export S=ok.sh; sh \"$S\"", "declare -r S=ok.sh; sh $S", "typeset S=ok.sh; sh $S",
+    "ls *(D)", "ls *(:h)", "ls *(om[1,3])", "ls *(l+2)", "ls *(L+10k)", "ls *(mh-1)",
+    "ls *(u:nobody:)", "ls *(f644)", "ls *(:s/e/x/)", "ls *(e:'[[ -d $REPLY ]]':)",
+    "f() {{ [[ -d $REPLY ]]; }}; ls *(+f)", "names=(Peter Paul); echo $names",
+    "(( x=(a+b) ))", "ls '*(e:x:)'", "ls !(notes.md)", "ls @(notes|README).md",
     "git log --format=\"%(x)\" -1", "((i++))", "echo $(ls)x",
     # find and fd with a literal program
     "find . -name '*.py' -exec wc -l {{}} \\;", "find . -exec grep -l x {{}} +",
