@@ -218,6 +218,9 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "CLAUDE_SESSIONS", tmp_path / "claude-sessions", raising=False)
     monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
+    # The tests' origins are local folders: publication commands allow only
+    # https and ssh (test_publish_trust tests that).
+    monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", "https:ssh:file", raising=False)
     (tmp_path / "jobs").mkdir()
     # GOO-906: no writers.mode now checks who wrote each gate record. These
     # tests test other gates; test_gate_writers removes or rewrites the file.
@@ -2139,9 +2142,10 @@ def test_set_guards_owner_fields_and_waivers(jobs, monkeypatch):
 
 def recording_run(seen):
     """subprocess.run that keeps each call in `seen` and succeeds, all but
-    the publication commands' own read of the git config (publication_git)."""
+    the publication commands' own reads of the git config and of the nested
+    repositories (publication_refresh)."""
     def run(*a, **k):
-        if list(a[0][:3]) != ["git", "config", "--list"]:
+        if list(a[0][:3]) != ["git", "config", "--list"] and list(a[0][-3:]) != ["ls-files", "--stage", "-z"]:
             seen.append(a)
         return subprocess.CompletedProcess(a, 0, "", "")
     return run

@@ -550,6 +550,9 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
     # Session history is tested separately and did not exist in the reference helper.
     if hasattr(M, "note_session"):
         monkeypatch.setattr(M, "note_session", lambda job, sid: None)
+    # The origin here is a local folder: publication allows only https and ssh.
+    if hasattr(M, "PUBLISH_GIT_PROTOCOLS"):
+        monkeypatch.setattr(M, "PUBLISH_GIT_PROTOCOLS", "https:ssh:file")
     root.mkdir()
     origin, repo = root / "origin.git", root / "repo"
     sh("git", "init", "-q", "--bare", "-b", "develop", str(origin), cwd=root)
@@ -693,13 +696,14 @@ GOO_868_NAMES = ["diff", "--cached", "--name-only", "-z", "--no-renames", "--dif
 def pre_goo_868(calls: list) -> list:
     """A commit's git trace as it was before GOO-868: no file-name scan,
     and the staged diff read with textconv and external diff drivers. And
-    before the publication pins: no read of the git config's scopes."""
+    before the publication pins: no read of the git config's scopes or of
+    the nested repositories' gitlinks."""
     out = []
     for c in map(json.loads, calls):
         argv = c[1]
         if any(argv[i:i + len(GOO_868_NAMES)] == GOO_868_NAMES for i in range(len(argv))):
             continue
-        if argv[:3] == ["git", "config", "--list"]:
+        if argv[:3] == ["git", "config", "--list"] or argv[-3:] == ["ls-files", "--stage", "-z"]:
             continue
         if "--cached" in argv and "--text" in argv:
             c[1] = [x for x in argv if x not in ("--no-ext-diff", "--no-textconv")]

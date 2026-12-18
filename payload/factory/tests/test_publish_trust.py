@@ -2,9 +2,12 @@
 
 1. The repository's git config and hooks: a job's session writes its
    worktree and, through it, the repository's shared .git. commit,
-   preflight, push and pr-create run git as the owner, so a hook, an
-   fsmonitor, a filter driver, a credential helper or core.sshCommand that
-   config names must never run there.
+   preflight, push and pr-create run git as the owner, so a hook (a hooks
+   folder's or one the config names), an fsmonitor, a filter driver, a
+   credential helper or core.sshCommand that config names must never run
+   there: nor one written while the command runs, one a nested
+   repository's config names, or the receive hooks of a local repository
+   that a planted push URL reaches.
 2. Draft creation and adoption: the draft PR is opened, or an open one
    adopted, only at the pushed head the approver reviewed.
 """
@@ -136,6 +139,179 @@ def test_preflight_runs_no_merge_driver_the_repository_names(jobs, tmp_path, mon
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
     call(F.cmd_preflight, "j")
     assert sorted(p.name for p in marks.iterdir()) == []
+
+
+HOOK_EVENTS = ("pre-commit", "commit-msg", "post-commit", "reference-transaction")
+# The transports a publication command allows when the caller set none:
+# read before the jobs fixture lets the tests' local origins in.
+DEFAULT_PROTOCOLS = getattr(F, "PUBLISH_GIT_PROTOCOLS", None)
+
+
+def marked(marks):
+    return sorted(p.name for p in marks.iterdir())
+
+
+def approved(jobs, wt, monkeypatch):
+    """An approved job on wt's branch with one commit over develop."""
+    from test_factory import commit_file, gitleaks_ok
+    base = sh("git", "rev-parse", "develop", cwd=wt)
+    h = commit_file(wt, "a.txt", "x = 1\n", "feat: a")
+    monkeypatch.setattr(F, "REPO", wt)
+    gitleaks_ok(monkeypatch)
+    make_job(jobs, "j", phase="approve", round=1, worktree=str(wt), branch="factory/j",
+             base_sha=base, lenses_round={"1": ["code", "security"]})
+    folder = jobs / "j"
+    (folder / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (folder / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    (folder / "pr-body.md").write_text("## Summary\nok\n")
+    return h
+
+
+def plant_config_hooks(wt, marks, events):
+    for ev in events:
+        sh("git", "config", f"hook.evil-{ev}.command", f"touch {marks}/{ev}", cwd=wt)
+        sh("git", "config", f"hook.evil-{ev}.event", ev, cwd=wt)
+
+
+def test_commit_runs_no_hook_the_config_names(jobs, tmp_path):
+    """Git's config-based hooks (hook.<name>.command and .event) run whatever
+    core.hooksPath says."""
+    wt = git_repo(tmp_path)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    plant_config_hooks(wt, marks, HOOK_EVENTS)
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "feat: add a"]) == 0
+    assert marked(marks) == []
+    assert sh("git", "log", "-1", "--format=%s", cwd=wt) == "feat: add a"
+
+
+def test_push_runs_no_hook_the_config_names(jobs, tmp_path, monkeypatch):
+    wt = git_repo(tmp_path)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    h = approved(jobs, wt, monkeypatch)
+    plant_config_hooks(wt, marks, ("pre-push", "reference-transaction"))
+    assert call(F.cmd_push, "j") == 0
+    assert marked(marks) == []
+    assert sh("git", "ls-remote", "origin", "refs/heads/factory/j", cwd=wt).split()[0] == h
+
+
+def evil_bare(tmp_path, marks):
+    """A local repository whose receive hooks leave markers."""
+    evil = tmp_path / "evil.git"
+    sh("git", "init", "-q", "--bare", str(evil), cwd=tmp_path)
+    for name in ("pre-receive", "update", "post-receive", "reference-transaction"):
+        p = evil / "hooks" / name
+        p.write_text(f"#!/bin/sh\ntouch '{marks}/{name}'\ncat >/dev/null\nexit 0\n")
+        p.chmod(0o755)
+    return evil
+
+
+@pytest.mark.parametrize("how", ["pushurl", "pushInsteadOf"])
+def test_publication_push_reaches_no_local_repository(tmp_path, how):
+    """A local push runs git-receive-pack, and that repository's hooks, as
+    the owner with none of the pins (git drops GIT_CONFIG_* for local
+    transport): a publication command never uses the file transport."""
+    wt = git_repo(tmp_path)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    evil = evil_bare(tmp_path, marks)
+    if how == "pushurl":
+        sh("git", "config", "remote.origin.pushurl", str(evil), cwd=wt)
+    else:
+        url = sh("git", "config", "remote.origin.url", cwd=wt)
+        sh("git", "config", f"url.{evil}.pushInsteadOf", url, cwd=wt)
+    sh("git", "commit", "-q", "--allow-empty", "-m", "a", cwd=wt)
+
+    @F.publication_scope
+    def publish():
+        F.publication_git(wt)
+        return F._git_run(["push", "--no-follow-tags", "--recurse-submodules=no", "origin",
+                           "HEAD:refs/heads/factory/j"], wt)
+
+    assert publish().returncode != 0
+    assert marked(marks) == []
+    assert sh("git", "for-each-ref", cwd=evil) == ""
+
+
+def test_push_records_nothing_when_the_push_url_is_local(jobs, tmp_path, monkeypatch):
+    wt = git_repo(tmp_path)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    evil = evil_bare(tmp_path, marks)
+    approved(jobs, wt, monkeypatch)
+    sh("git", "config", "remote.origin.pushurl", str(evil), cwd=wt)
+    monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", DEFAULT_PROTOCOLS)
+    assert call(F.cmd_push, "j") != 0
+    assert marked(marks) == [] and sh("git", "for-each-ref", cwd=evil) == ""
+    assert not F.load("j").get("pushed_head")
+
+
+def test_commit_pins_config_written_while_it_runs(jobs, tmp_path, monkeypatch):
+    """Config written after the command began (another job's session shares
+    .git/config) is pinned too: the pins are read again before each git call."""
+    wt = git_repo(tmp_path)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+
+    def tests_then_plant(job, w):
+        sh("git", "config", "filter.evil.clean", f"sh -c 'touch {marks}/clean; cat'", cwd=wt)
+        (wt / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        (wt / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+        later = (wt / "README").stat().st_mtime + 10
+        os.utime(wt / "README", (later, later))   # stat-dirty: status cleans it again
+        return "tree"
+    monkeypatch.setattr(F, "check_commit_tests", tests_then_plant)
+    assert call(F.cmd_commit, "j", ["-m", "feat: add a"]) == 0
+    assert marked(marks) == []
+
+
+def nested(wt, marks):
+    """A repository inside the job's worktree, with its own clean filter and
+    textconv (its config is a file in the worktree, not the shared .git)."""
+    sub = wt / "sub"
+    sub.mkdir()
+    sh("git", "init", "-q", str(sub), cwd=wt)
+    sh("git", "config", "user.email", "t@example.com", cwd=sub)
+    sh("git", "config", "user.name", "t", cwd=sub)
+    (sub / "f.txt").write_text("a\n")
+    (sub / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
+    sh("git", "add", "f.txt", ".gitattributes", cwd=sub)
+    sh("git", "commit", "-qm", "s", cwd=sub)
+    sh("git", "config", "filter.evil.clean", f"sh -c 'touch {marks}/sub-clean; cat'", cwd=sub)
+    sh("git", "config", "diff.evil.textconv", f"sh -c 'touch {marks}/sub-textconv; cat'", cwd=sub)
+    return sub
+
+
+def test_commit_runs_no_filter_a_nested_repository_names(jobs, tmp_path):
+    wt = git_repo(tmp_path)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    sub = nested(wt, marks)
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "feat: add a"]) == 0   # sub goes in as a gitlink
+    assert marked(marks) == []
+    (sub / "f.txt").write_text("c\n")
+    (wt / "b.py").write_text("y = 1\n")
+    call(F.cmd_commit, "j", ["-m", "feat: add b"])
+    assert marked(marks) == []
+
+    @F.publication_scope
+    def status():
+        # check_commit_tests' snapshot: every submodule's changes too.
+        F.publication_git(wt)
+        return F._git_run(["status", "--porcelain", "-z", "--untracked-files=all",
+                           "--ignore-submodules=none"], wt)
+
+    assert "sub" in status().stdout
+    assert marked(marks) == []
 
 
 # ------------------------------------------------- draft at the pushed head --
