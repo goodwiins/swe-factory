@@ -8,6 +8,7 @@
 # here calls any other part's names directly. Run the helper, not this file.
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import mimetypes
@@ -524,6 +525,127 @@ def refuse(label: str, bad: list[str]) -> None:
     sys.exit(1)
 
 
+# --- git config a job can write (publication helpers trust repository Git
+# config and hooks)
+#
+# A job's session writes its worktree, and through it the repository's
+# shared .git (config, hooks/, a worktree's config.worktree, a file an
+# include.path or includeIf names). commit, preflight, push and pr-create
+# run git as the owner, past every session check, so a hook, core.fsmonitor,
+# a filter, diff or merge driver, a gpg program, a credential helper,
+# core.sshCommand, a remote's upload or receive pack, or a transport that
+# config names would run there. publication_git() pins them, for the
+# command's git calls and gitleaks' own, at command scope
+# (GIT_CONFIG_COUNT/KEY_n/VALUE_n), which wins over every config file:
+# hooks and fsmonitor off; each command key the repository's own config
+# (local or worktree scope, includes too) sets goes back to the owner's
+# value (system or global config, or the caller's command scope) or to one
+# that runs nothing; and only the https, ssh and file transports.
+PUBLISH_GIT_FIXED = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"))
+PUBLISH_GIT_COMMAND_KEYS = re.compile(
+    r"(?i)^(?:core\.(?:sshcommand|askpass|alternaterefscommand)|diff\.external"
+    r"|gpg\.(?:[^.]+\.)?program|gpg\.ssh\.defaultkeycommand|credential\.(?:.+\.)?helper"
+    r"|(?:diff|merge|filter)\..+\.(?:textconv|command|driver|clean|smudge|process|required)"
+    r"|remote\..+\.(?:uploadpack|receivepack))$")
+PUBLISH_GIT_TRUSTED = ("system", "global", "command")
+_PUB_ENV: dict = {}   # environment publication_git changed: name -> old value (None: unset)
+_PUB_DEPTH = [0]
+
+
+def publish_git_default(key: str) -> str:
+    """The value of a command key that runs nothing (or git's own program)."""
+    k = key.lower()
+    if k.endswith(".required"):
+        return "false"
+    return {"core.sshcommand": "ssh", "gpg.program": "gpg", "gpg.openpgp.program": "gpg",
+            "gpg.x509.program": "gpgsm", "gpg.ssh.program": "ssh-keygen"}.get(k) or (
+        "git-upload-pack" if k.endswith(".uploadpack") else
+        "git-receive-pack" if k.endswith(".receivepack") else "")
+
+
+def publication_git_pins(cwd) -> list[tuple[str, str]]:
+    """The command-scope config that keeps git in `cwd` from running what
+    the repository's own config names (PUBLISH_GIT_FIXED, then each command
+    key set at local or worktree scope pinned to its trusted value)."""
+    try:
+        res = subprocess.run(["git", "config", "--list", "--show-scope", "-z"], cwd=cwd,
+                             capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        die(f"could not read the git config in {cwd}: {e}", 1)
+    if res.returncode:
+        die(f"could not read the git config in {cwd}: {res.stderr.strip()[-200:]}", 1)
+    parts = res.stdout.split("\0")
+    entries = [(scope, *entry.partition("\n")[::2]) for scope, entry in zip(parts[0::2], parts[1::2])]
+    trusted = [(k, v) for s, k, v in entries if s in PUBLISH_GIT_TRUSTED and PUBLISH_GIT_COMMAND_KEYS.match(k)]
+    planted = list(dict.fromkeys(k for s, k, _ in entries
+                                 if s not in PUBLISH_GIT_TRUSTED and PUBLISH_GIT_COMMAND_KEYS.match(k)))
+    pins = list(PUBLISH_GIT_FIXED)
+    if any(k.lower().startswith("credential.") for k in planted):
+        # An empty credential.helper clears every helper read before it (URL-
+        # scoped ones too); the owner's then come back in their own order.
+        pins += [("credential.helper", "")] + [(k, v) for k, v in trusted
+                                                if k.lower().startswith("credential.")]
+    for key in planted:
+        if not key.lower().startswith("credential."):
+            own = [v for k, v in trusted if k == key]
+            pins.append((key, own[-1] if own else publish_git_default(key)))
+    return pins
+
+
+def publication_git(*cwds) -> None:
+    """Pin the git config of this process's git calls in `cwds` (each that
+    is a folder) for the rest of the publication command (publication_scope
+    puts the environment back)."""
+    pins = [p for cwd in cwds if cwd and Path(cwd).is_dir() for p in publication_git_pins(cwd)]
+    try:
+        n0 = max(int(os.environ.get("GIT_CONFIG_COUNT") or 0), 0)
+    except ValueError:
+        n0 = 0
+    env = {"GIT_CONFIG_COUNT": str(n0 + len(pins))}
+    for k, (key, value) in enumerate(pins, n0):
+        env[f"GIT_CONFIG_KEY_{k}"], env[f"GIT_CONFIG_VALUE_{k}"] = key, value
+    if not os.environ.get("GIT_ALLOW_PROTOCOL"):
+        env["GIT_ALLOW_PROTOCOL"] = RO_GIT_PROTOCOLS
+    for name, value in env.items():
+        _PUB_ENV.setdefault(name, os.environ.get(name))
+        os.environ[name] = value
+
+
+def publication_env() -> dict:
+    """os.environ as it was before publication_git: for the job's own code
+    (its related tests), which the pins are not for."""
+    env = dict(os.environ)
+    for name, old in _PUB_ENV.items():
+        if old is None:
+            env.pop(name, None)
+        else:
+            env[name] = old
+    return env
+
+
+def publication_scope(fn):
+    """A publication command: its git calls run under publication_git (the
+    repository's config, and the job worktree's where the command adds it);
+    the environment comes back when the outermost such command ends."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        _PUB_DEPTH[0] += 1
+        try:
+            publication_git(CTX.REPO)
+            return fn(*args, **kwargs)
+        finally:
+            _PUB_DEPTH[0] -= 1
+            if not _PUB_DEPTH[0]:
+                for name, old in _PUB_ENV.items():
+                    if old is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = old
+                _PUB_ENV.clear()
+    return run
+
+
+@publication_scope
 def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | None = None,
                   expected_remote: str | None = None, approved_rev: int | None = None) -> None:
     """content_only: only what GitHub shows (commits, messages, diff,
@@ -531,6 +653,7 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
     worktree's state and develop's moves since cannot undo that push."""
     d = load(job)
     wt = job_worktree(d)
+    publication_git(wt)
     current = approved_head if approved_head is not None else head(d)
     fails = []
     git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
@@ -705,7 +828,7 @@ def check_commit_tests(job: str, wt: Path) -> str:
     try:
         result = subprocess.run(
             [sys.executable, "-I", str(BIN / "factory-related-tests"), "--check-staged", job],
-            cwd=wt, env={**os.environ, "FACTORY_HOME": str(FACTORY)})
+            cwd=wt, env={**publication_env(), "FACTORY_HOME": str(FACTORY)})
     except OSError as err:
         refuse("COMMIT", [f"could not start related tests: {err.strerror or err}"])
     if result.returncode:
@@ -753,12 +876,14 @@ def checkpoint_current(d: dict) -> bool:
     return status.returncode == 0 and not status.stdout
 
 
+@publication_scope
 def cmd_commit(job: str, argv: list[str]) -> None:
     """The builder never commits. The orchestrator commits through here."""
     d = load(job)
     if d.get("phase") not in ACTIVE:
         die(f"job is {d.get('phase')}; reopen it before committing", 1)
     wt = job_worktree(d)
+    publication_git(wt)
     take_lease(d)
     save(d)
     msg = None
@@ -1233,6 +1358,7 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
     return probs + writer_problems(d, first, kind, lenses, rnd, shas)
 
 
+@publication_scope
 def cmd_push(job: str) -> None:
     d = load(job)
     if d.get("phase") not in ("approve", "pushed"):
@@ -1417,6 +1543,7 @@ def decided_title(d: dict, title: str) -> str:
     return NEEDS_DECISION + bare if verdict.startswith("ESCALATE") else bare
 
 
+@publication_scope
 def cmd_pr_create(job: str, argv: list[str]) -> None:
     if argv == ["--confirm-absent"]:
         refusal = "only the owner at their own terminal can clear an unresolved draft"
@@ -1450,13 +1577,19 @@ def create_legacy_draft(d: dict, title: str) -> None:
     if d.get("phase") != "pushed":
         die(f"job is {d.get('phase')}; push it first", 1)
     take_lease(d)
+    # The draft is of the head the approver reviewed and push published
+    # (pushed_head), never of whatever the branch holds by now: a PR at any
+    # other head is neither adopted nor recorded.
+    pushed = d.get("pushed_head")
+    if not pushed:
+        die("draft creation needs a recorded pushed head; push it first", 1)
     # An earlier run may have opened the PR and then failed to record it:
     # adopt that PR instead of opening a second one.
     # Only a PR from the repository's own branch into develop: on a public
     # repo anyone can open a PR from a fork branch named factory/<job>.
     base = d["base"].split("/", 1)[-1]
     found = gh_pr("pr", "list", "--repo", CTX.GH_REPO, "--head", d["branch"], "--base", base,
-                  "--state", "open", "--json", "number,url,title,headRepositoryOwner,baseRefName")
+                  "--state", "open", "--json", "number,url,title,headRepositoryOwner,baseRefName,headRefOid")
     if found.returncode != 0:
         die("gh pr list failed (GitHub unreachable?): " + found.stderr.strip()[-200:]
             + "; run again later", 5)
@@ -1465,6 +1598,10 @@ def create_legacy_draft(d: dict, title: str) -> None:
            and p.get("baseRefName") == base]
     if prs:
         p = prs[0]
+        if p.get("headRefOid") != pushed:
+            next_is("escalate")
+            die(f"open PR #{p.get('number')} is at {str(p.get('headRefOid') or '?')[:9]}, not the "
+                f"pushed head {pushed[:9]} the approver reviewed: never adopt it; report it", 1)
         d["pr"], d["pr_title"], d["phase"] = int(p["number"]), p.get("title") or title, "pr-open"
         save(d)
         print(f"PR #{d['pr']} {p.get('url', '')} (already open; recorded)")
@@ -1473,6 +1610,11 @@ def create_legacy_draft(d: dict, title: str) -> None:
     bad += scan(title, "PR title") + secrets(title, "PR title") + ci_skip_problems(title, "PR title")
     if bad:
         refuse("PR", bad)
+    remote = remote_head(d)
+    if remote != pushed:
+        next_is("escalate")
+        die(f"the PR branch is at {(remote or 'nothing')[:9]}, not the pushed head {pushed[:9]} "
+            "the approver reviewed: someone else changed it; no draft was opened", 1)
     res = gh_pr("pr", "create", "--repo", CTX.GH_REPO, "--draft",
                 "--base", d["base"].split("/", 1)[-1], "--head", d["branch"],
                 "--title", title, "--body-file", "-", input=text)
@@ -1484,6 +1626,14 @@ def create_legacy_draft(d: dict, title: str) -> None:
     m = re.search(r"/pull/(\d+)", url)
     if not m:
         die(f"could not read the PR number from {url!r}", 1)
+    # The branch can move between the check above and the create: record
+    # the draft only at the reviewed head (a rerun adopts it on the same check).
+    opened = pr_view_checked(d, m.group(1), ("headRefOid",)).get("headRefOid")
+    if opened != pushed:
+        next_is("escalate")
+        die(f"draft PR #{m.group(1)} opened at {str(opened or '?')[:9]}, not the pushed head "
+            f"{pushed[:9]} the approver reviewed: someone else changed the branch; it is not "
+            "recorded: report it", 1)
     d["pr"], d["pr_title"], d["phase"] = int(m.group(1)), title, "pr-open"
     save(d)
     print(f"PR #{d['pr']} {url}")

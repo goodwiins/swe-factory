@@ -692,11 +692,14 @@ GOO_868_NAMES = ["diff", "--cached", "--name-only", "-z", "--no-renames", "--dif
 
 def pre_goo_868(calls: list) -> list:
     """A commit's git trace as it was before GOO-868: no file-name scan,
-    and the staged diff read with textconv and external diff drivers."""
+    and the staged diff read with textconv and external diff drivers. And
+    before the publication pins: no read of the git config's scopes."""
     out = []
     for c in map(json.loads, calls):
         argv = c[1]
         if any(argv[i:i + len(GOO_868_NAMES)] == GOO_868_NAMES for i in range(len(argv))):
+            continue
+        if argv[:3] == ["git", "config", "--list"]:
             continue
         if "--cached" in argv and "--text" in argv:
             c[1] = [x for x in argv if x not in ("--no-ext-diff", "--no-textconv")]

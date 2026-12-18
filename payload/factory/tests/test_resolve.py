@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from test_factory import (F, recorded_note, LINEAR_ME, FakeLinear, as_owner, call, evidence_job,  # noqa: F401
-                          jobs, make_job)
+                          jobs, make_job, recording_run)
 
 H = "c" * 40          # the job's head, on the PR too
 OTHER = "d" * 40      # another head
@@ -518,8 +518,7 @@ def test_evidence_and_push_accept_a_lens_waived_on_the_current_head(jobs, monkey
     monkeypatch.setattr(F, "changed_files", lambda d, **k: ["backend/x.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run",
-                        lambda *a, **k: pushed.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run(pushed))
     (jobs / "p" / "round-1").mkdir()
     (jobs / "p" / "round-1" / "review-code.md").write_text(f"VERDICT: PASS\nHEAD: {H}\nBASE: b\n")
     (jobs / "p" / "round-1" / "review-security.md").write_text(f"VERDICT: CHANGES\nHEAD: {H}\nBASE: b\n")
