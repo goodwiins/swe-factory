@@ -711,15 +711,26 @@ def _js_env_aliases(code: str) -> set[str]:
     return names
 
 
+_PL_POD_WORD = (r"^=(?:pod|head[1-6]|over|item|back|cut|begin|end|for|encoding)"
+                r"(?=[^\S\n]|\r?$)")
+
+
 def _list_token_re(lang: str, member: str, raw: bool):
     skip = r"[^\S\n]+|\\\n"
     word = r"[\w$]+"
-    if raw and lang in ("rb", "pl"):
-        # Even in the fallback scan a full comment line has no targets.
-        skip = r"^[^\S\n]*#[^\n]*|" + skip
+    if lang == "pl":
+        # The '=' that opens a POD directive is not an assignment, so a
+        # paragraph ending in a parenthesised list is not a list target.
+        # Only the directive word is read as a statement end: Perl reads
+        # POD just where a statement can begin, and finding that needs a
+        # full Perl lexer, so the rest of the line and the text after it
+        # stay code here.
+        skip = _PL_POD_WORD + "|" + skip
     if lang == "rb":
         word = r"@@?\w+|::|[\w$]+"
         if raw:
+            # Even in the fallback scan a full comment line has no targets.
+            skip = r"^[^\S\n]*#[^\n]*|" + skip
             # A label after an argument's comma continues the call. Keep
             # scanning ambiguous text such as a regex or interpolation.
             skip = r"(?<=,)[ \t]*#[\w .\t-]*(?=\r?$)|" + skip
@@ -747,15 +758,11 @@ _LIST_TOKEN = {
 _RB_BLOCK_ARGS = re.compile(r"[ \t]*\|[^|]*\|")
 _RB_NAME_TAIL = re.compile(r"[ \t]*=(?![=~>])|[ \t]+\[")
 _RB_HEREDOC = re.compile(r"""<<([-~]?)(?:([A-Za-z_]\w*)|(['"`])([^\n]*?)\3)""")
-_PL_HEREDOC = re.compile(r"""<<(~?)(?:\\?([A-Za-z_]\w*)|[ \t]*(['"`])([^\n]*?)\3)""")
-_PL_POD = re.compile(r"^=[A-Za-z]", re.M)
-_PL_CUT = re.compile(r"^=cut(?=\s|\Z)[^\n]*(?:\n|\Z)", re.M)
-_PL_DATA = re.compile(r"^__(?:END|DATA)__[ \t]*\r?$", re.M)
 _SIMPLE_STRING = re.compile(
     r"""(?<![^\s(=,:\[])(?:"[^"\\;\r\n]*"|'[^'\\;\r\n]*')(?=[ \t]*(?:[,;)\]}\[]|\r?$))""", re.M)
 
 
-def _list_heredoc_end(code: str, i: int, markers: list) -> int:
+def _ruby_heredoc_end(code: str, i: int, markers: list) -> int:
     """Consume queued bodies in order, looking at each line once."""
     for indent, marker in markers:
         while i < len(code):
@@ -769,20 +776,10 @@ def _list_heredoc_end(code: str, i: int, markers: list) -> int:
     return i
 
 
-def _list_tokens(code: str, lang: str, raw: bool = False, aliases=(), pod=None):
+def _list_tokens(code: str, lang: str, raw: bool = False, aliases=()):
     """Keep operators, brackets and identity members. An interpolation
     contains code, but the text after its closing brace is still a string."""
     token = _LIST_TOKEN[lang, raw]
-    perl_pod = lang == "pl" and _PL_POD.search(code) is not None
-    # Both passes skip exactly the documentation found outside literals.
-    # A standalone raw scan must first locate it, just like the paired scan.
-    if perl_pod and pod is None:
-        pod = {}
-        if raw:
-            for _ in _list_tokens(code, lang, pod=pod):
-                pass
-    heredoc = _PL_HEREDOC if perl_pod else _RB_HEREDOC
-    statement_start = True
     interpolation = "${" if lang == "js" else "#{"
     braces, heredocs = [], []
     ruby_locals = set()
@@ -805,24 +802,15 @@ def _list_tokens(code: str, lang: str, raw: bool = False, aliases=(), pod=None):
         m = token.match(code, i)
         i = m.end()
         if m.lastgroup == "skip":
+            if lang == "pl" and code.startswith("=", m.start()):
+                # A directive ends the paragraph before it, so a list
+                # there cannot join the code after the documentation.
+                yield ";"
             continue
-        t = m.group()
-        if perl_pod and t != "\n":
-            # Look at the last code token, so blank lines and comments
-            # cannot turn the '=' after a continued list into a directive.
-            if t == "=" and _PL_POD.match(code, m.start()):
-                if not raw and statement_start:
-                    cut = _PL_CUT.search(code, m.start())
-                    pod[m.start()] = cut.end() if cut else len(code)
-                if m.start() in pod:
-                    i = pod[m.start()]
-                    yield ";"
-                    continue
-            statement_start = t in (";", "{", "}") or (
-                t in ("__END__", "__DATA__") and _PL_DATA.match(code, m.start()))
         if m.lastgroup == "member":
             yield "<member>"
             continue
+        t = m.group()
         if lang == "rb" and t.isidentifier() and (tail := _RB_NAME_TAIL.match(code, i)):
             # In `print [a], ENV["X"], b = 1` the array is a separate
             # argument. A previously assigned local can still be indexed
@@ -846,39 +834,31 @@ def _list_tokens(code: str, lang: str, raw: bool = False, aliases=(), pod=None):
             else:
                 yield t
             continue
-        if lang == "rb" or perl_pod:
-            if t == "<" and (marker := heredoc.match(code, i - 1)):
+        if lang == "rb":
+            if (t == "%" and (literal := _RB_QUOTE.match(code, i - 1))
+                    and literal[1] in ("q", "w", "i")):
+                i = _delimited(code, literal.end() - 1, literal[2])
+                if i < 0:
+                    yield "<unclosed>"
+                    return
+                yield "<literal>"
+                continue
+            if t == "<" and (marker := _RB_HEREDOC.match(code, i - 1)):
                 heredocs.append((marker[1], marker[2] or marker[4]))
                 i = marker.end()
                 yield "<literal>"
                 continue
             if t == "\n" and heredocs:
-                end = _list_heredoc_end(code, i, heredocs)
-                heredocs.clear()
-                if end >= 0:
-                    i = end
-                elif lang == "rb":
+                i = _ruby_heredoc_end(code, i, heredocs)
+                if i < 0:
                     yield "<unclosed>"
                     return
-                else:
-                    raw, token = True, _LIST_TOKEN[lang, True]
-        # A literal containing a line like '=pod' must not hide code
-        # after the literal from the tokenized scan.
-        if (lang == "rb" and t == "%" and (literal := _RB_QUOTE.match(code, i - 1))
-                and literal[1] in ("q", "w", "i")):
-            end = _delimited(code, literal.end() - 1, literal[2])
-        elif perl_pod and (pq := _PL_QUOTE.match(code, m.start())):
-            end = _perl_quote_end(code, pq)
-        elif perl_pod and t == "/" and _REGEX_BEFORE.search(code[max(0, m.start() - 40):m.start()]):
-            end = _delimited(code, i - 1, t)
-        elif t in ("'", '"', "`"):
+                heredocs.clear()
+        if t in ("'", '"', "`"):
             if (lang == "js" and t == "`") or (lang == "rb" and t != "'"):
                 quote = t
                 continue
             end = _delimited(code, i - 1, t)
-        else:
-            end = None
-        if end is not None:
             if end < 0:
                 # No second search for a closer in this suffix.
                 if lang == "rb":
@@ -924,7 +904,7 @@ def _ruby_lvalue(prev: str, t: str) -> bool:
 
 
 def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
-                 retry_loops: bool = False, pod=None) -> bool | None:
+                 retry_loops: bool = False) -> bool | None:
     """Reduce a closed pattern to one item in its parent. Only a whole
     item can carry a write out of a pattern. Calls, indexes and defaults
     consume their arguments as values. Each level keeps constant state.
@@ -936,7 +916,7 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
     kind, prev, items, rhs = "statement", "", False, False
     index_after, before_comment = "", ""
     ruby_body, last = False, "\n"
-    for t in _list_tokens(code, lang, raw, aliases, pod):
+    for t in _list_tokens(code, lang, raw, aliases):
         if js and raw:
             # A regex can look like a comment, so keep inspecting its
             # contents. At a real line break discard the comment's words,
@@ -1072,10 +1052,8 @@ def _owner_list_target(code: str, interp: str) -> bool:
     for lang in langs:
         if lang in _LIST_MEMBER:
             aliases = _js_env_aliases(code) if lang == "js" else ()
-            pod = {} if lang == "pl" else None
-            found = _list_target(code, lang, aliases=aliases, pod=pod)
-            if found or _list_target(code, lang, True, aliases=aliases, pod=pod,
-                                     retry_loops=found is None):
+            found = _list_target(code, lang, aliases=aliases)
+            if found or _list_target(code, lang, True, aliases=aliases, retry_loops=found is None):
                 return True
     return False
 
@@ -8004,19 +7982,6 @@ def _delimited(code: str, i: int, open_: str) -> int:
     return -1
 
 
-def _perl_quote_end(code: str, match: re.Match) -> int:
-    """Include both parts of a substitution, as in s/a/b/ or s{a}{b}."""
-    op, d = match.groups()
-    j = _delimited(code, match.end() - 1, d)
-    if j < 0 or op not in ("s", "tr", "y"):
-        return j
-    if d not in _PAIRS:
-        return _delimited(code, j - 1, d)
-    while j < len(code) and code[j].isspace():
-        j += 1
-    return _delimited(code, j, code[j]) if j < len(code) else -1
-
-
 def code_strings(code: str, lang: str) -> tuple[str, list] | None:
     """GOO-1073 (gap 5a): (code with each string literal put as \\x01N\\x02
     and each comment as a blank, [(value, interpolated, kind)]) for lang py,
@@ -8083,12 +8048,22 @@ def code_strings(code: str, lang: str) -> tuple[str, list] | None:
             continue
         pq = _PL_QUOTE.match(code, i) if lang == "pl" else None
         if pq:
-            op = pq[1]
-            j = _perl_quote_end(code, pq)
+            op, d = pq.group(1), pq.group(2)
+            j = _delimited(code, pq.end() - 1, d)
             if j < 0:
                 return None
+            body = code[pq.end():j - 1]
+            if op in ("s", "tr", "y"):  # a second part: s/a/b/, s{a}{b}
+                if d in _PAIRS:
+                    k = j
+                    while k < n and code[k].isspace():
+                        k += 1
+                    j = _delimited(code, k, code[k]) if k < n else -1
+                else:
+                    j = _delimited(code, j - 1, d)
+                if j < 0:
+                    return None
             if op in ("q", "qq", "qx", "qw"):
-                body = code[pq.end():j - 1]
                 interp = op != "q" and re.search(r"(?<!\\)[$@][\w{:]", body) is not None
                 lit(_unescape(body) if op != "q" else body, interp,
                     {"qx": "`", "qw": "w"}.get(op, "'"))

@@ -1251,35 +1251,67 @@ def test_goo911_gap_perl_pod_reads_allowed(g, tmp_path, doc):
     check_list_read(tmp_path, "perl", doc + "\n\nprint $ENV{CLAUDECODE} // '', \"\\n\";")
 
 
-@pytest.mark.parametrize("header", [
-    "# Agent markers: ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n\n=head1 NAME\n\nmarkers\n\n=cut",
-    "# ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n=pod\n\ntext\n\n=cut",
-    "  # ($ENV{CLAUDECODE}) = ();",
-], ids=["P6", "P7", "indented"])
-def test_goo911_gap_perl_header_reads_allowed(g, tmp_path, header):
-    check_list_read(tmp_path, "perl", header + "\n\nprint $ENV{CLAUDECODE} // '', \"\\n\";")
-
-
-@pytest.mark.parametrize("prefix", ["", "print 1;", "sub f {", "sub f { 1 }", "__END__", "__DATA__"])
-def test_goo911_gap_perl_pod_boundaries(g, prefix):
-    code = prefix + "\n  # header\n\n=pod\n\n($ENV{CLAUDECODE}) = ();\n\n=head1 NOTES\n"
-    for raw in (False, True):
-        assert not G._list_target(code, "pl", raw)
+@pytest.mark.parametrize("prefix", [
+    "use Getopt::Std;\nmy %opts;\ngetopts('qv', \\%opts);\nprint \"quiet\\n\" if $opts{q};\n",
+    "my %opt;\nmy $size = $opt{s} || 10;\n",
+    "my %point = (x => 1, y => 2);\n",
+    "my @items = (1, 2);\nmy $last = $#items;\n",
+    "die \"usage\\n\" if $#ARGV < 0;\n",
+    "my $r = $s{ok} / $s{n};\n",
+    "printf \"%.1f\\n\", 100 * $count{ok} / ($count{total} || 1);\n\n__END__\n",
+    "local $\" = \", \";\n",
+    "print while <DATA>;\n__DATA__\nclaude CLAUDECODE\ncodex CODEX_CI\n",
+    "format STDOUT =\n@<<<<<<<<<\n$v\n.\n",
+    "# Agent markers: ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n",
+    "# ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n",
+])
+def test_goo911_gap_perl_pod_after_code_allowed(g, tmp_path, prefix):
+    # The third landing check: ordinary Perl before the POD must not change
+    # how the directive after a parenthesised list is read.
+    pod = ("\n=head1 ENVIRONMENT\n\nAgent markers: ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n\n"
+           "=head1 AUTHOR\n\nOps team\n\n=cut\n")
+    check_list_read(tmp_path, "perl", "print $ENV{CLAUDECODE} ? 1 : 0;\n" + prefix + pod)
 
 
 @pytest.mark.parametrize("code", [
-    "exit 0 if ($ENV{CLAUDECODE})\n\n=head1 X",
-    "($ENV{CLAUDECODE})\n# note\n=cut",
-    "($ENV{CLAUDECODE}) # punctuation in a comment;\n=head1 X",
-    "($ENV{CLAUDECODE}, $x)\n  # comment ending in ;\n\n=pod",
-    "=pod\n\nDon't parse this: (\n\n=cut\n($ENV{CLAUDECODE}) = ();",
+    "=pod\n\nNot a call: (\n\n=cut\n($ENV{CLAUDECODE}) = ();",
     "($ENV{CLAUDECODE}) = ();\n__END__\n=head1 NAME\n\n=cut",
     "sub f {\n=pod\n\ntext\n\n=cut\n(@ENV{qw(CLAUDECODE CODEX_CI)}) = ();\n}",
     "($x,\n# ($ENV{CODEX_CI})\n$ENV{CLAUDECODE})\n# note\n= (1, '');",
+    # Only the directive word is skipped, never the rest of its line or
+    # the text after it, so none of these can hide a write.
+    "$x\n=cut ; ($ENV{CLAUDECODE}) = ();",
+    "my %h;\n$h{a}\n=undef;\n($ENV{CLAUDECODE}) = ();",
+    "=pod\n\n=cut9\n($ENV{CLAUDECODE}) = ();",
+    "=head1 NAME\n\nx - y\n\n=cut.\n($ENV{CLAUDECODE}) = ();",
+    "my $s = q{\n# }; ($ENV{CLAUDECODE}) = ();",
+    "my $p = $'; my $s = '\n;\n=pod\n'; ($ENV{CLAUDECODE}) = ();",
+    "$_ = ''; warn /;\n=pod\n/ ? 1 : 0; ($ENV{CLAUDECODE}) = ();",
+    "format STDOUT =\n;\n=pod\n.\n($ENV{CLAUDECODE}) = ();",
+    "($ENV{CLAUDECODE})\n=cut;",
+    "($ENV{CLAUDECODE})\n= ();",
+    "=pod\n\n($ENV{CLAUDECODE}) = ();\n\n=head1 NOTES\n",
+    # A directive ends the paragraph before it: a list there is not the
+    # callee of the code after the documentation.
+    "=pod\n\nAgent markers: ($ENV{CODEX_CI})\n\n=cut\n\n($ENV{CLAUDECODE}, $x) = ('', 1);",
+    "sub f {\n=over 4\n\n=item Claude\n\nmarkers\n($ENV{CODEX_CI})\n\n=back\n\n=cut\n\n($ENV{CLAUDECODE}) = ();\n}",
 ])
 def test_goo911_gap_perl_pod_writes_denied(g, code):
-    assert G._list_target(code, "pl")
     check_list_write("perl", code)
+
+
+@pytest.mark.parametrize("code", [
+    "($ENV{CLAUDECODE})\n=cut\n;",
+    "exit 0 if ($ENV{CLAUDECODE})\n\n=head1 X",
+    "($ENV{CLAUDECODE}, $x)\n\n=item\n&& ();",
+])
+def test_goo911_gap_perl_directive_word_after_list_is_not_seen(g, code):
+    # Known limit, as on main: where no statement can begin, Perl reads a
+    # line-start '=' plus a directive name as an assignment from a bareword.
+    # Telling that from POD needs a full Perl lexer, so the guard reads the
+    # word as documentation. Main allows every list-target write.
+    for raw in (False, True):
+        assert not G._list_target(code, "pl", raw)
 
 
 @pytest.mark.parametrize("literal", [
@@ -1296,7 +1328,6 @@ def test_goo911_gap_perl_pod_writes_denied(g, code):
 def test_goo911_gap_perl_pod_in_literal_denied(g, literal):
     sep = "" if literal.endswith("\n") else ";\n"
     code = "my $s = " + literal + sep + "($ENV{CLAUDECODE}, $x) = ('', 1);"
-    assert G._list_target(code, "pl")
     assert G.owner_env_edit(code, "perl")
     assert OWNER_EDIT_DENY in str(G.code_verdict(code, "perl"))
     assert OWNER_EDIT_DENY in str(G.verdict(f"perl <<'EOF'\n{code}\nEOF", "/repo"))
