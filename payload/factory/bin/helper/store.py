@@ -597,11 +597,15 @@ class LinearStore:
         not job state. Anyone who can edit the issue can write an attachment
         under a job url, so the document must name the job its url names
         (`url` + id) and carry well-formed fields the helper builds paths
-        and git arguments from."""
+        and git arguments from. LOCAL_FIELDS (a worktree path, a folder, a
+        port) are this Mac's own and never read from Linear: save strips them
+        on write, so a shared copy can only be forged."""
         meta = node.get("metadata")
         if not isinstance(meta, dict) or meta.get("schema") != SCHEMA:
             return None
-        return meta if node.get("url") == url + str(meta.get("id")) and job_state_ok(meta) else None
+        if node.get("url") != url + str(meta.get("id")) or not job_state_ok(meta):
+            return None
+        return {k: v for k, v in meta.items() if k not in LOCAL_FIELDS}
 
     def get(self, job: str, linear: str | None = None) -> dict | None:
         """The job's document, looked up under the current repo's url first,
@@ -610,7 +614,7 @@ class LinearStore:
         job of that repo. `linear`: only a document of that issue (two inits
         on two Macs that picked one id each wrote one on their own issue)."""
         for name, url in job_urls():
-            data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id metadata}}}",
+            data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id url metadata}}}",
                             {"u": url + job})
             for n in data["attachmentsForURL"]["nodes"]:
                 doc = self._doc(n, url)

@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -858,7 +859,8 @@ def test_profile_prints_what_the_skills_read(fx, monkeypatch, capsys):
 # --------------------------------------------------------------- store --
 
 class GqlStore(F.LinearStore):
-    """LinearStore with gql answered from attachments keyed by url."""
+    """LinearStore with gql answered from attachments keyed by url. Like
+    Linear, a node carries only the fields the query selects."""
 
     def __init__(self, att):
         super().__init__()
@@ -866,13 +868,16 @@ class GqlStore(F.LinearStore):
 
     def gql(self, query, variables=None):
         v = variables or {}
+        fields = re.search(r"nodes\{([^}]*)\}", query).group(1).split()
+
+        def node(u, m):
+            return {k: {"id": u, "url": u, "metadata": m}[k] for k in fields}
         if "attachmentsForURL" in query:
             return {"attachmentsForURL": {"nodes": [
-                {"id": u, "url": u, "metadata": m} for u, m in self.att.items() if u == v["u"]]}}
+                node(u, m) for u, m in self.att.items() if u == v["u"]]}}
         if "attachments(" in query:
             return {"attachments": {"nodes": [
-                {"id": u, "url": u, "metadata": m} for u, m in self.att.items()
-                if u.startswith(v["p"])],
+                node(u, m) for u, m in self.att.items() if u.startswith(v["p"])],
                 "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         raise AssertionError(query)
 
@@ -920,6 +925,33 @@ def test_store_skips_attachments_whose_metadata_is_not_job_state(fx):
     with pytest.raises(SystemExit):
         F.load("x")
     assert not (F.JOBS / "../../escape").resolve().exists()
+    assert F.load("ok")["id"] == "ok"   # get() reads the url it checks
+
+
+def test_store_never_reads_local_fields_from_linear(fx, monkeypatch, tmp_path):
+    """worktree, folder and port are this Mac's own: save strips them, so a
+    shared copy carrying one is forged and must not point gc at another
+    worktree."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    sh("git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+       "--allow-empty", "-m", "x", cwd=repo)
+    victim = tmp_path / "victim-active-job-worktree"
+    sh("git", "worktree", "add", "-q", "-b", "other", str(victim), cwd=repo)
+    monkeypatch.setattr(F.CTX, "REPO", repo)
+    forged = {"schema": 1, "id": "forged", "phase": "merged", "worktree": str(victim),
+              "folder": "/tmp/elsewhere", "port": 1}
+    F.STORE = GqlStore({F.JOB_URL + "forged": forged})
+    got = F.STORE.get("forged")
+    assert got is not None and not set(F.LOCAL_FIELDS) & set(got)
+    jobs = F.all_jobs()
+    assert [d.get("worktree") for d in jobs] == [None]
+    assert jobs[0]["folder"] == str(F.JOBS / "forged") and "port" not in jobs[0]
+    acts = []
+    with F.gc_git_soft():
+        F.gc_worktrees(jobs, {d["id"]: d for d in jobs}, True, acts)
+    assert victim.exists() and not any("victim" in a for a in acts)
 
 
 # -------------------------------------------------------------- lenses --
