@@ -1066,12 +1066,13 @@ def run_group(args: list[str], timeout: int, cwd: Path, env: dict | None = None,
     caller can record the group (verify runs, section 4.7); if it raises, the
     group is killed first. A child env that names FACTORY_VERIFY_REPORT_FD
     (the helper's report pipe of a verify run: pytest since GOO-863, vitest
-    and playwright since GOO-874) gets that fd and no other."""
+    and playwright since GOO-874) gets that fd and, with
+    FACTORY_VERIFY_NONCE_FD, the nonce pipe, and no other."""
     stdin = subprocess.PIPE if input_text is not None else subprocess.DEVNULL
-    fd = str((env or {}).get("FACTORY_VERIFY_REPORT_FD") or "")
+    fds = [str((env or {}).get(k) or "") for k in ("FACTORY_VERIFY_REPORT_FD", "FACTORY_VERIFY_NONCE_FD")]
     p = subprocess.Popen(args, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, start_new_session=True, env=env,
-                         errors="replace", pass_fds=(int(fd),) if fd.isdigit() else ())
+                         errors="replace", pass_fds=tuple(int(fd) for fd in fds if fd.isdigit()))
     if on_start is not None:
         try:
             on_start(p.pid)

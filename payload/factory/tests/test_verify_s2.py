@@ -109,13 +109,31 @@ def clone_remove(path) -> None:
         subprocess.run(["git", "worktree", "prune"], cwd=F.REPO, capture_output=True)
 
 
+_RUN_NONCES: dict = {}
+
+
+def run_nonce(env: dict) -> str:
+    """The run's nonce, as the plugin or the Node preload reads it: from the
+    nonce pipe FACTORY_VERIFY_NONCE_FD names (the helper never puts the
+    nonce itself in the child's environment). A fake runs in this process,
+    so the nonce is kept per descriptor and a fake may ask for it again:
+    the pipe's write end is already closed, so a read of a pipe drained
+    before gives b"" at once."""
+    assert "FACTORY_VERIFY_NONCE" not in env
+    fd = int(env["FACTORY_VERIFY_NONCE_FD"])
+    got = os.read(fd, 256)
+    if got:
+        _RUN_NONCES[fd] = got.decode()
+    return _RUN_NONCES[fd]
+
+
 def plugin_report(env: dict, report: dict) -> None:
     """Write a fake plugin report as the plugin does (GOO-863 (1)): to the
     helper's report pipe with the run's nonce, or to FACTORY_VERIFY_OUT
     when the helper gave no pipe."""
     fd = (env or {}).get("FACTORY_VERIFY_REPORT_FD")
     if fd:
-        os.write(int(fd), json.dumps({**report, "nonce": env["FACTORY_VERIFY_NONCE"]}).encode())
+        os.write(int(fd), json.dumps({**report, "nonce": run_nonce(env)}).encode())
     else:
         Path(env["FACTORY_VERIFY_OUT"]).write_text(json.dumps(report))
 
@@ -1622,7 +1640,8 @@ def test_review_file_holds_whole_files_and_a_rerun_block(vt, capsys):
                 "## Re-run", "## Evidence"):
         assert f"\n{sec}\n" in text, sec
     assert f"### {REPRO}\n```python\n{REPRO_BODY}```" in text
-    assert "`<venv>/bin/python -P -m pytest -c backend/pytest.ini -p no:cacheprovider" in text
+    assert (f"`<venv>/bin/python -P -c '{F.VERIFY_PYTEST_BOOT}' -c backend/pytest.ini -p no:cacheprovider"
+            in text)
     assert '"HOME": "<env>/home"' in text and '"PATH": "' + F.VERIFY_PATH in text
     assert str(vt.tmp) not in text and os.path.realpath(str(F.HOME)) not in text
     assert "| confirm | base | `<venv>" in text and "| confirm | head (2) | same |" in text
@@ -3313,7 +3332,7 @@ def test_a_report_without_the_runs_nonce_is_refused(vjobs, tmp_path, monkeypatch
 
     def fake(j, key, full, timeout, cwd, env, partial=None):
         fd = int(env["FACTORY_VERIFY_REPORT_FD"])
-        nonce = env["FACTORY_VERIFY_NONCE"] if step["nonce"] else "0" * 32
+        nonce = run_nonce(env) if step["nonce"] else "0" * 32
         os.write(fd, json.dumps({**rep, "nonce": nonce}).encode())
         # the report file is not read any more
         Path(env["FACTORY_VERIFY_OUT"]).write_text(json.dumps({**rep, "tests": {}}))

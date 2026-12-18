@@ -6,11 +6,12 @@
 // report goes to FACTORY_VERIFY_REPORT_FD, the write end of a pipe the helper
 // holds, with FACTORY_VERIFY_NONCE in it, as the pytest plugin's does since
 // GOO-863. It never goes to a file: the run's out folder is one the test
-// process may write. This module reads both variables when Playwright loads
-// it, before any worker or the dev server starts, and takes them out of
-// process.env, so those processes never see them. On macOS Node gives a child
-// process no descriptor beyond its stdio, so they have no handle on the pipe
-// either. The helper needs exactly one JSON document with the nonce.
+// process may write. The Node preload (lib/verify_net_guard.cjs) takes both
+// variables out of process.env before Playwright's CLI runs and hands them to
+// this module only, so no worker or dev server ever sees them. On macOS Node
+// gives a child process no descriptor beyond its stdio, so they have no
+// handle on the pipe either. The helper needs exactly one JSON document with
+// the nonce.
 //
 // The report has the shape of Playwright's JSON reporter, the part the helper
 // reads: {config: {version}, suites, errors}. Each suite is {title, file,
@@ -25,7 +26,15 @@ import path from 'node:path';
 
 const WRITE_WAIT_MS = 30000;
 
+// The channel comes from the Node preload (lib/verify_net_guard.cjs), which
+// took it out of the environment before the runner's or the repo's code
+// ran; without the preload (the reporter's own tests), from the environment.
 function channel() {
+  const take = globalThis[Symbol.for('factory.verify.reportChannel')];
+  if (typeof take === 'function') {
+    const held = take();
+    return held ? { fd: held.fd, nonce: held.nonce || '' } : { fd: null, nonce: '' };
+  }
   const raw = process.env.FACTORY_VERIFY_REPORT_FD;
   const nonce = process.env.FACTORY_VERIFY_NONCE;
   delete process.env.FACTORY_VERIFY_REPORT_FD;

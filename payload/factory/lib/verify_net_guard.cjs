@@ -53,6 +53,64 @@
 // It is defence in depth for Playwright, whose `next dev` must listen: code
 // outside this file (a child process without NODE_OPTIONS, a native addon)
 // is not covered (VERIFIER-SPEC risk R15).
+//
+// The report pipe (runner startup code): Node loads this file before the
+// runner's CLI and before any of the repo's code (vitest's config, its
+// plugins, globalSetup), which used to find FACTORY_VERIFY_REPORT_FD and
+// FACTORY_VERIFY_NONCE in process.env and could write a passing report
+// before the reporter loaded. This file takes both out of the environment
+// first, in every Node process (the nonce from FACTORY_VERIFY_NONCE_FD, the
+// helper's nonce pipe), and keeps them for the helper's reporter
+// (lib/verify_vitest_reporter.mjs, lib/verify_pw_reporter.mjs), which takes
+// them once through globalThis[Symbol.for('factory.verify.reportChannel')].
+// Code that reaches for that key on purpose stays a known limit, as test
+// code that reaches into the pytest plugin's state does.
+
+// The nonce from the helper's nonce pipe, read to its end and closed: the
+// helper never puts the nonce itself in the exec environment, which
+// `ps -wwE` shows for the whole run.
+function readNonce(fd) {
+  const fs = require('node:fs');
+  const buf = Buffer.alloc(257);
+  let got = 0;
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buf, got, buf.length - got, null);
+      if (n <= 0) break;
+      got += n;
+      if (got >= buf.length) break;
+    }
+  } catch (e) {
+    // no nonce: the helper refuses the report
+  }
+  try {
+    fs.closeSync(fd);
+  } catch (e) {
+    // already closed
+  }
+  return buf.subarray(0, got).toString('latin1').trim();
+}
+
+(function holdReportChannel() {
+  const KEY = Symbol.for('factory.verify.reportChannel');
+  if (Object.prototype.hasOwnProperty.call(globalThis, KEY)) return;
+  const raw = process.env.FACTORY_VERIFY_REPORT_FD;
+  let nonce = process.env.FACTORY_VERIFY_NONCE;
+  const nfd = process.env.FACTORY_VERIFY_NONCE_FD;
+  delete process.env.FACTORY_VERIFY_REPORT_FD;
+  delete process.env.FACTORY_VERIFY_NONCE;
+  delete process.env.FACTORY_VERIFY_NONCE_FD;
+  if (/^\d+$/.test(String(nfd ?? '').trim())) nonce = readNonce(Number(nfd));
+  let held = /^\d+$/.test(String(raw ?? '').trim()) ? { fd: Number(raw), nonce: nonce || '' } : null;
+  Object.defineProperty(globalThis, KEY, {
+    value: function take() {
+      const c = held;
+      held = null;
+      return c;
+    },
+  });
+})();
+
 (function install() {
   const out = process.env.VERIFY_NET_LOG;
   if (!out || globalThis.__factoryVerifyNetGuard) return;
