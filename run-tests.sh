@@ -73,6 +73,10 @@ mkdir -p "$home/development/RAG_system"
 git init -q "$home/development/RAG_system"
 
 echo "test home: $home"
+# GOO-1043: each run gets its own pytest temp root (--basetemp, inside $run,
+# removed on exit), so concurrent local runs never share
+# $TMPDIR/pytest-of-<user>, where pytest also prunes other runs' folders. A
+# --basetemp in the arguments wins: pytest takes the last one.
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$real_home/.cache/uv}"
 # GOO-1040: the suite runs on Python 3.12 here as in CI (factory-payload-linux,
@@ -107,11 +111,13 @@ export FACTORY_SOURCE_REPO="$repo"
     fi
     if [[ -n "$pytest_python" ]]; then
         export UV_PYTHON_INSTALL_DIR="$runtimes"
-        exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
+        exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors \
+          --basetemp="$run/pytest" "$@"
     fi
 
     # GOO-1040: the pinned pytest, the same as CI's.
     exec "$uv" run -q --no-project --with-requirements "$repo/.circleci/test-requirements.txt" \
       env UV_PYTHON_INSTALL_DIR="$runtimes" \
-      python -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
+      python -m pytest -q -p no:cacheprovider --continue-on-collection-errors \
+      --basetemp="$run/pytest" "$@"
 )
