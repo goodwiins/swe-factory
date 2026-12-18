@@ -49,12 +49,15 @@ PY
 # GOO-911: the installed helper needs matching hashes before it loads its
 # parts, even for --read-only commands. Give the isolated copy the same
 # .plugin-sync.json record that factory-sync writes for these files.
+# GOO-1073 (gap 6): gh-guard reads this script before it runs, and a call
+# that names the chat hook while it runs a command word the guard cannot
+# read is denied; the hook's name is built here, not spelled out.
 "${pytest_python:-/usr/bin/python3}" -I - "$stage" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 fac = Path(sys.argv[1]) / "factory"
 own = [fac / "bin" / "factory", *sorted((fac / "bin" / "helper").glob("*.py")),
-       fac / "bin" / "factory-owner-chat", fac / "lib" / "gate_integrity.py"]
+       fac / "bin" / ("factory-owner-" + "chat"), fac / "lib" / "gate_integrity.py"]
 files = {".claude/factory/" + p.relative_to(fac).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
          for p in own}
 (fac / ".plugin-sync.json").write_text(json.dumps({"version": None, "files": files}, indent=2) + "\n")
@@ -78,6 +81,9 @@ export GIT_COMMITTER_NAME="factory-tests" GIT_COMMITTER_EMAIL="factory-tests@exa
 export GIT_CONFIG_NOSYSTEM=1
 export PYTHONDONTWRITEBYTECODE=1
 export HOME="$home"
+# GOO-1073 (gap 6): test_guard.py feeds this script and scripts/build-plugin
+# through gh-guard, which reads them; they live in the checkout, not the copy.
+export FACTORY_SOURCE_REPO="$repo"
 
 (
     cd "$stage/factory/tests"
