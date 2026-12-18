@@ -7033,6 +7033,11 @@ def r3_verdict(cmd: str, cwd: Path):
     # r3-credentials-cred-zsh-alternation-glob
     "cat ~/.config/(gh)/hosts.yml", "cat ~/.config/g(h|x)/hosts.yml",
     "cat ~/.config/gh/(hosts|x).yml",
+    # GOO-1073 review: a zsh glob qualifier list (`(.)`, `(N)`) is no group;
+    # the word without it is read, and bash's extglob `*(gh)` still names gh
+    "{bin}/gh(.) auth token", "{bin}/(g)h(N) auth token", "{bin}/*(gh) auth token",
+    "{bin}/g*(h) auth token", "cp {bin}/g*(h) x", "cp {bin}/gh(.) x",
+    "cat ~/.config/gh/hosts.yml(.)", "cat ~/.config/(gh|x)/hosts.yml(N)",
     # r3-gh-identity-find-exec-glob-gh
     "find {bin} -name gh -exec {{}} auth token \\;", "find {bin} -name gh -ok {{}} run list \\;",
     "fd -x {{}} auth token",
@@ -7123,6 +7128,10 @@ def test_goo1073_r3_denied(r3, cmd):
     "gh run view 5",
     # zsh and bash forms with parentheses
     "f() {{ ls; }}; f", "arr=(a b); echo $arr", "diff <(ls) <(ls)", "(ls)",
+    # GOO-1073 review: zsh glob qualifiers are no `(a|b)` group, and a bare `*`
+    # names no gh
+    "ls *(.)", "ls -d *(N/)", "echo **/*.py(.N)", "wc -l *.md(.om[1,3])",
+    "export S=ok.sh; sh \"$S\"", "declare -r S=ok.sh; sh $S", "typeset S=ok.sh; sh $S",
     "git log --format=\"%(x)\" -1", "((i++))", "echo $(ls)x",
     # find and fd with a literal program
     "find . -name '*.py' -exec wc -l {{}} \\;", "find . -exec grep -l x {{}} +",

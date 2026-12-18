@@ -8528,7 +8528,9 @@ SAFE_NAMERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", 
                "shellcheck", "readlink", "realpath", "basename", "dirname", "cd", "pushd",
                "type", "which", "command", "du", "bat", "nl", "od", "xxd", "hexdump",
                "strings", "source", ".", "exec", "time", "nohup", "timeout", "env", "sudo",
-               "black", "ruff", "flake8", "mypy", "pyright", "eslint", "tsc", "prettier"}
+               "black", "ruff", "flake8", "mypy", "pyright", "eslint", "tsc", "prettier",
+               # set a variable to the script's path (`export F=~/bin/f; $F`), write no file
+               "export", "declare", "typeset", "local", "readonly"}
 REWRITERS = {"unzip", "tar", "gtar", "bsdtar", "cpio", "pax", "ditto", "7z", "7za", "7zz",
              "patch", "rsync", "unar", "gunzip", "bunzip2", "xz", "unxz", "zstd", "unzstd",
              "jar", "ar"}
@@ -10096,6 +10098,19 @@ def read_tool_verdict(tool: str, tool_input: dict, cwd: str) -> Reason | None:
 GROUP_WORD = re.compile(r"[^\s;&|<>()]*(?:\([^()\s;&<>]*\)[^\s;&|<>()]*)+")
 GROUP_PART = re.compile(r"\(([^()]*)\)")
 GROUP_VARIANTS = 64
+# A word's last (..) with no `|`, or one that starts with `#` (`(#q..)`), is
+# a zsh glob qualifier list (`*(D)`, `*(ND)`, `*(.)`, `*(^^D)`, `*(#qD)`,
+# `x(:h)`), not a group: zsh errors on `g(h)` ("unknown file attribute").
+GROUP_QUALIFIERS = re.compile(r"\((?:#[^()]*|[^()|]+)\)$")
+
+
+def glob_qualifiers(word: str) -> tuple[str, str]:
+    """(the word without its zsh glob qualifier list, the list); the list is
+    empty when the word has none."""
+    m = GROUP_QUALIFIERS.search(word)
+    if not m or m.start() == 0 or word[m.start() - 1] in "$<>={[`":
+        return word, ""
+    return word[:m.start()], word[m.start():]
 
 
 def group_variants(word: str) -> list[str] | None:
@@ -10128,10 +10143,23 @@ def zsh_groups(command: str) -> str:
         word = m.group(0)
         if word.startswith("(") and word.endswith(")") and word.count("(") == 1:
             continue  # `(cmd)`: a subshell, not a glued group
-        variants = group_variants(word)
+        raw = command[m.start():m.end()]
+        base, qual = glob_qualifiers(word)
+        variants = group_variants(base) if "(" in base else None
+        if qual and "(" not in base:
+            # `~/*(D)`: zsh glob qualifiers, so the plain word; bash's extglob
+            # reads `*(gh)`, `@(gh)` as a group: kept when a variant names gh
+            # by more than a wildcard (`~/*` names any file)
+            ext = group_variants(word) if base[-1:] in "@+?*!" else None
+            if not any(v and fnmatch.fnmatchcase("gh", base_name(v.rstrip("/"))) and
+                       re.sub(r"\[[^]]*\]|[*?]", "", base_name(v.rstrip("/")))
+                       for v in ext or ()):
+                out += [command[last:m.start()], raw[:len(base)]]
+                last = m.end()
+                continue
+            variants = ext
         if variants is None:
             continue
-        raw = command[m.start():m.end()]
         if any(v and fnmatch.fnmatchcase("gh", base_name(v.rstrip("/"))) for v in variants) \
                 and not any(".config" in v for v in variants):
             new = GH_PATH
@@ -10154,6 +10182,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         TARGETS.update(factory=FACTORY, targets=factory_targets())
     prs, branches = TARGETS["targets"]
     command, bodies = heredocs(command)
+    unglobbed = command  # the owner-chat check reads (..) groups as globs itself
     command = zsh_groups(command)  # review round 3
     if depth == 0:
         CALL_TEXT[0], CALL_WHOLE[0] = command, whole
@@ -10181,7 +10210,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         note_functions(command)
     call_text = command  # GOO-872: assignments included, heredoc data not
     dotglob = dotglob or bool(DOTGLOB.search(whole))
-    why = chat_verdict(command, cwd, bodies, whole, dotglob)
+    why = chat_verdict(unglobbed, cwd, bodies, whole, dotglob)
     if why:
         return why
     # heredoc data written to a file is text, not a command: check what runs

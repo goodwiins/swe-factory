@@ -4607,6 +4607,16 @@ def test_r6_a_variable_keeps_the_words_quoting(g6, cmd, cwd, denied):
     ("rm -rf ~/*(.D)", "/tmp", True),
     ("rm -rf ~/*(^^D)", "/tmp", True),
     ("rm -rf ~/*(#qD)", "/tmp", True),
+    # GOO-1073 review: the guard's zsh group expansion (`(a|b)`) read a
+    # qualifier list as a group and a `*` variant as gh; the owner-chat
+    # check reads the call as written
+    ("rm -rf ~/*(DN.)", "/tmp", True),
+    ("rm -rf ~/.claude/*(D)", "/tmp", True),
+    ("rm -rf ~/(x|.c)*", "/tmp", True),
+    ("rm -rf ~/(gh|.claude)", "/tmp", True),
+    ("rm -rf ~/.claude/factory/(owner-chat|gh)", "/tmp", True),
+    ("cat ~/.claude/projects/-p/(abc|gh).jsonl", "/tmp", True),
+    ("rm -rf ~/*(N)", "/tmp", False),
     ("(du -sh ~/* > /tmp/du)", "/tmp", False),
     ("rm -rf ~/*", "/tmp", False),
 ])
