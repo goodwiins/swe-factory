@@ -152,6 +152,18 @@ def test_native_shell_guard_uses_workdir(tmp_path):
     ("update_issue", {"issue_number": 67, "body": "Regular update"}, False),
     ("update_issue_comment", {"comment_id": 9, "comment": "New text"}, True),
     ("dismiss_pull_request_review", {"review_id": "PRR_demo", "message": "Reviewed"}, True),
+    # A factory PR is merged, or marked ready, only by the helper, which checks
+    # F evidence on its head first (as gh-guard denies `gh pr merge|ready`).
+    ("merge_pull_request", {"pr_number": 12}, True),
+    ("merge_pull_request", {"pr_number": 12, "merge_method": "squash"}, True),
+    ("merge_pull_request", {"pr_number": 70}, True),  # head factory/other, found by lookup
+    ("merge_pull_request", {"pr_number": 99}, True),  # the lookup fails
+    ("merge_pull_request", {"pr_number": 67}, False),
+    ("merge_pull_request", {"pr_number": 67, "commit_title": "Merge feature"}, False),
+    ("update_pull_request", {"pr_number": 12, "draft": False}, True),
+    ("update_pull_request", {"pr_number": 12, "draft": True}, True),
+    ("update_pull_request", {"pr_number": 67, "draft": False}, False),
+    ("update_pull_request", {"pr_number": 12, "state": "closed"}, False),
 ])
 def test_native_github_guard(tmp_path, action, args, denied):
     jobs = tmp_path / ".claude/factory/jobs/example"
@@ -169,7 +181,11 @@ case "$1 $2" in
   "api repos/org/repo/issues/comments/9") echo 'https://api.github.com/repos/org/repo/issues/12' ;;
   "api repos/org/repo") echo 'trunk' ;;
   "api graphql") printf 'org/repo\\t12\\n' ;;
-  "pr view") echo '{"headRefName":"feature"}' ;;
+  "pr view") case "$3" in
+      70) echo '{"headRefName":"factory/other"}' ;;
+      99) exit 1 ;;
+      *) echo '{"headRefName":"feature"}' ;;
+    esac ;;
   *) exit 1 ;;
 esac
 """)
@@ -178,6 +194,8 @@ esac
         args = {"repo_full_name": "org/repo", **args}
     result = hook(tmp_path, "PreToolUse", "mcp__codex_apps__github_" + action, args)
     assert result.returncode == (2 if denied else 0), result.stderr
+    if denied and action in {"merge_pull_request", "update_pull_request"}:
+        assert "F evidence" in result.stderr, result.stderr
 
 
 def start_owner_bridge(home, forms=True, fixture=True):

@@ -42,8 +42,12 @@ def check(event):
         if not branch and action in {"create_file", "update_file", "delete_file"}:
             branch = gh_read(f"repos/{repo}", "--jq", ".default_branch") or None
         return guard["branch_reason"](action, branch, branches, repo)
-    # The shared gh guard allows plain approvals, merges and metadata-only edits.
-    if not text and action in {"add_review_to_pr", "merge_pull_request", "update_issue", "update_pull_request"}:
+    # As gh-guard's merge_verdict: a factory PR, or one the guard cannot
+    # classify, is merged and marked ready (or back to draft) only by the
+    # helper, which checks F evidence on its head first. Other PRs pass.
+    gate = action == "merge_pull_request" or (action == "update_pull_request" and "draft" in args)
+    # The shared gh guard allows plain approvals and metadata-only edits.
+    if not text and not gate and action in {"add_review_to_pr", "update_issue", "update_pull_request"}:
         return None
     if action in {"update_issue_comment", "update_review_comment"}:
         # The connector identifies an existing comment only by its own ID.
@@ -55,7 +59,8 @@ def check(event):
         number = parent_url.rsplit("/", 1)[-1]
     if not str(number).isdecimal():
         return "Cannot identify the issue or pull request for this write."
-    return guard["factory_reason"](action, str(number), prs, branches, repo, event["cwd"])
+    reason = guard["factory_reason"](action, str(number), prs, branches, repo, event["cwd"])
+    return f"{reason}: {guard['MERGE_HINT']}" if reason and gate else reason
 
 
 if __name__ == "__main__":
