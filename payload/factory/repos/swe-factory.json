@@ -69,6 +69,24 @@
         "timeout": 300
       },
       {
+        "name": "dashboard-fields",
+        "paths": [
+          "payload/factory/bin/factory",
+          "payload/factory/bin/helper/",
+          "ui/factory_ui/readers/jobs.py"
+        ],
+        "pytest_python": "3.12",
+        "argv": [
+          "{pytest-python}",
+          "-m",
+          "pytest",
+          "ui/tests/test_job_detail.py::test_every_helper_field_is_shown_or_never_shown",
+          "-q"
+        ],
+        "timeout": 300,
+        "note": "GOO-1042: a new job.json field the helper writes must be listed in ui/factory_ui/readers/jobs.py (SUMMARY_CACHE or SUMMARY_NEVER); CI's dashboard job fails otherwise."
+      },
+      {
         "name": "build-check",
         "paths": [
           "scripts/",

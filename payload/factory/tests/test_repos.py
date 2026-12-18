@@ -155,6 +155,15 @@ def test_shipped_profiles_load_and_nous_mirrors_the_builtin_constants():
     # GOO-877: a change outside every lane runs the plugin tests
     assert swe["related_tests"]["unit_lane"] == "plugin"
     assert "plugin" in [lane["name"] for lane in swe["related_tests"]["lanes"]]
+    # GOO-1042: a helper change runs the dashboard's field-list test, which
+    # CI ran only in its dashboard job, after the push.
+    lanes = swe["related_tests"]["lanes"]
+    for f in ("payload/factory/bin/factory", "payload/factory/bin/helper/jobs.py",
+              "ui/factory_ui/readers/jobs.py"):
+        hit = [lane for lane in lanes if f.startswith(tuple(lane["paths"]))
+               and "ui/tests/test_job_detail.py::test_every_helper_field_is_shown_or_never_shown"
+               in lane["argv"]]
+        assert len(hit) == 1 and hit[0]["pytest_python"] == "3.12", (f, hit)
     # NOUS's build prompt is the text related-tests reads as `Backend venv:`.
     assert nous["build_prompt"].startswith("Backend venv: the shared backend/.venv is stale")
 

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.135",
+  "version": "0.2.136",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -328,7 +328,7 @@
     {
       "src": "payload/factory/repos/swe-factory.json",
       "dst": ".claude/factory/repos/swe-factory.json",
-      "sha256": "eef229f61a66a1adbfe79d6d33c075a58a5eb90d83da44d385e335c5cd14d491",
+      "sha256": "a300bdbd0fe1e72d0582ea5a7396740f90cad04fa852d18b8f3de64bdbfc2e56",
       "mode": 420
     },
     {
@@ -1210,7 +1210,7 @@
     {
       "src": "payload/factory/tests/test_repos.py",
       "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "caeeddbe219fc2cda8fc1d07661211371371a41123166d31a28ac771bf1cbee8",
+      "sha256": "57adf69a7a67dc23d2da8daa0183e57030d39e40bbe2a6946a160b1862337960",
       "mode": 420
     },
     {
@@ -3554,6 +3554,7 @@
       "c28a94a6188dd33cc943e4260754f4f85098ea323c49e4ac7f7455a071c30139",
       "c89dde7bff1cc03e8e6e8b4ce32b29d37b1b2fd0145bdc1f7a9e34f90960dc0c",
       "cf10d68b250bee98b8914d28008f69fe19ab6c16088be7cda36f3e367c873ca6",
+      "d674cf35183ac9856784dd4bd977a7cd4a2496d7fe3d720d9d2ca7208a11b069",
       "df41f7f7667c8ab8a8865c29196791b66130a8842d7cd10efd76fc84ea580eb8",
       "e95817306a6fae9b7fd2642e0fc1614646103a188a6b4fdbb898deba9c6f94ee",
       "e98349da93d639ea52b40db763f376b575a16ae12bbb079372cbab4b0fe2cf6a",
