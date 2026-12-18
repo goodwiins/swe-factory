@@ -9,6 +9,7 @@ from typing import Any
 
 from .. import paths
 from . import as_list, is_round, loads, natural
+from .jobs import verify_entry
 
 ROW_FIELDS = (
     "job",
@@ -88,7 +89,10 @@ def _count(lines: list[str]) -> dict[str, Any]:
     }
     for line in lines:
         try:
-            r = loads(line)
+            # GOO-828: NaN and Infinity parse, as in the helper's json.loads,
+            # so a row the helper counts is counted here too. Only counts
+            # leave this function, never a value.
+            r = loads(line, finite=False)
         except ValueError:
             continue
         if not isinstance(r, dict):
@@ -131,7 +135,12 @@ def _rows(lines: list[str], truncated: bool) -> dict[str, Any]:
         if not isinstance(r, dict):
             skipped += 1
             continue
-        rows.append({k: r.get(k) for k in ROW_FIELDS})
+        row = {k: r.get(k) for k in ROW_FIELDS}
+        if row["flags"] is not None:
+            # GOO-828: a list of strings, whatever the line holds, so the
+            # Flags cell never iterates a number, an object or a string.
+            row["flags"] = [str(f) for f in as_list(row["flags"])]
+        rows.append(row)
     return {
         "rows": rows,
         "skipped": skipped,
@@ -160,17 +169,20 @@ def round_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for rnd, e in sorted(rounds, key=lambda kv: int(kv[0])):
                     if not isinstance(e, dict):
                         continue
-                    flags = as_list(e.get("flags"))
+                    # GOO-828: strings only, and a skip or a disputed plan
+                    # named as such (readers.jobs.verify_entry).
+                    v = verify_entry(e)
                     out.append(
                         {
                             "job": job.get("id"),
                             "round": str(rnd),
                             "respec": respec,
                             "field": field,
-                            "mode": e.get("mode"),
-                            "verdict": e.get("verdict"),
-                            "why": e.get("why"),
-                            "diff_finding": "diff-finding" in flags,
+                            "mode": v["mode"],
+                            "verdict": v["verdict"],
+                            "why": v["why"],
+                            "diff_finding": "diff-finding" in v["flags"],
+                            **{k: v[k] for k in ("skipped", "plan_disputed") if k in v},
                         }
                     )
     return out

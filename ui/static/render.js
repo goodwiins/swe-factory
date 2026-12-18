@@ -165,10 +165,13 @@
           if (it[1].length >= 2) li.className = "nested";
           let body = it[3];
           i++;
+          // GOO-828: an indented fence ends the item, so the block after it
+          // renders as code rather than as text joined into the item.
           while (
             i < lines.length &&
             /^\s{2,}\S/.test(lines[i]) &&
-            !ITEM.test(lines[i])
+            !ITEM.test(lines[i]) &&
+            !FENCE.test(lines[i])
           ) {
             body += " " + lines[i].trim();
             i++;

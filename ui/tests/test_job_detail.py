@@ -409,3 +409,77 @@ def test_rerun_hidden_whatever_the_line_ends(factory: Factory, eol: str) -> None
     text = art.json()["text"]
     assert reviews.HIDDEN_NOTICE in text
     assert "after the hidden section" in text
+
+
+def test_fence_indented_under_a_list_item_renders_as_code(tmp_path: Path) -> None:
+    """GOO-828: a fenced block indented under a list item is a code block,
+    not text joined into the item."""
+    out = render("markdown", {"text": "- step\n  ```\n  echo hi\n  ```\n- next\n"}, tmp_path)
+    assert "<pre><code>" in out["html"]
+    code = out["html"].split("<pre><code>")[1].split("</code></pre>")[0]
+    assert "echo hi" in code
+    items = [li.split("</li>")[0] for li in out["html"].split("<li>")[1:]]
+    assert items and all("```" not in li and "echo hi" not in li for li in items)
+
+
+def test_opened_artifact_renders_loading_text_and_raw(running: Running, tmp_path: Path) -> None:
+    """GOO-828: an opened artifact shows "loading" until its text arrives,
+    then the rendered text with a raw toggle, or the raw text."""
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    key = "round-1/review-verify"
+    view = {"detail": detail, "texts": {}, "open": [key], "raw": []}
+    out = render("job", view, tmp_path)
+    assert '<p class="note">loading</p>' in out["html"]
+    view["texts"] = {key: {"key": key, "text": "# H\n- a", "truncated": False}}
+    out = render("job", view, tmp_path)
+    assert "<h1>H</h1>" in out["html"] and "<li>a</li>" in out["html"]
+    assert "Show raw" in out["text"] and "loading" not in out["text"]
+    view["raw"] = [key]
+    out = render("job", view, tmp_path)
+    assert '<pre class="raw"># H\n- a</pre>' in out["html"]
+    assert "Show rendered" in out["text"] and "<h1>H</h1>" not in out["html"]
+
+
+def test_job_page_names_a_skipped_verify_run(factory: Factory, tmp_path: Path) -> None:
+    """GOO-828: a verify_shadow entry the helper wrote for a skip or a
+    disputed plan shows its reason on the job page, not an empty verdict."""
+    path = factory.root / "jobs" / ESCALATED / "job.json"
+    doc = json.loads(path.read_text())
+    doc["cache"]["verify_shadow"] = {
+        "2": {"skipped": "not needed: Kind docs", "head": "abc"},
+        "3": {"plan_disputed": "the plan misses the error path"},
+    }
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        detail = running.get(f"/api/jobs/{ESCALATED}").json()
+    v = {r["round"]: r["verify"] for r in detail["rounds"]}
+    assert v["2"]["verdict"] is None and v["2"]["skipped"] == "not needed: Kind docs"
+    assert v["3"]["verdict"] is None and v["3"]["plan_disputed"] == "the plan misses the error path"
+    text = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["text"]
+    assert "Round 2 verify (shadow): skipped: not needed: Kind docs" in text
+    assert "Round 3 verify (shadow): plan disputed: the plan misses the error path" in text
+
+
+def test_shadow_entry_is_not_paired_with_the_gate_file(factory: Factory) -> None:
+    """GOO-828: a verify_shadow entry reads round-N/shadow-verify, never the
+    gate's round-N/review-verify, so the gate file's flag stays off it."""
+    from conftest import SHADOW_CLEAN, VERIFY_FLAGGED
+
+    folder = factory.root / "jobs" / ESCALATED
+    (folder / "round-2").mkdir()
+    (folder / "round-2" / "review-verify.md").write_text(VERIFY_FLAGGED)
+    path = folder / "job.json"
+    doc = json.loads(path.read_text())
+    doc["cache"]["verify_shadow"] = {"2": {"verdict": "PASS", "why": "flip", "mode": "shadow"}}
+    path.write_text(json.dumps(doc))
+    for running in start(factory):
+        detail = running.get(f"/api/jobs/{ESCALATED}").json()
+    v = {r["round"]: r for r in detail["rounds"]}["2"]["verify"]
+    assert v["field"] == "verify_shadow"
+    assert v["diff_finding"] is False
+    assert v["key"] is None
+    (folder / "round-2" / "shadow-verify.md").write_text(SHADOW_CLEAN)
+    for running in start(factory):
+        detail = running.get(f"/api/jobs/{ESCALATED}").json()
+    v = {r["round"]: r for r in detail["rounds"]}["2"]["verify"]
+    assert v["key"] == "round-2/shadow-verify" and v["diff_finding"] is False

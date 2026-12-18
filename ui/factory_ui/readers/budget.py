@@ -57,8 +57,11 @@ def _readings(root: Path, windows: tuple[str, ...] = ()) -> list[tuple[str, dict
         try:
             data = loads(read.text)
             seen = int(data.get("seen_at") or 0)
+            # GOO-828: a seen_at too large for a float (400 digits, say)
+            # would overflow the age arithmetic; such a reading is dropped.
+            float(seen)
             limits = data.get("rate_limits") or {}
-        except (ValueError, AttributeError, TypeError):
+        except (ValueError, AttributeError, TypeError, OverflowError):
             continue
         if not isinstance(limits, dict):
             continue
@@ -103,7 +106,11 @@ def recent_readings(root: Path, now: float, rules: dict[str, Any]) -> list[dict[
     return out
 
 
-_PATH = re.compile(r"(?<![\w.])/[^\s'\"]+")  # an absolute path
+# GOO-828: a path starts with /, ~/, ./ or ../. Quoted (as an OSError
+# quotes it), it is hidden whole up to the closing quote, spaces and all;
+# unquoted, up to the first space or quote.
+_PATH = re.compile(r"(?<![\w.])(?:~|\.{1,2})?/[^\s'\"]+")
+_QUOTED_PATH = re.compile(r"'(?:~|\.{1,2})?/[^'\n]*'|\"(?:~|\.{1,2})?/[^\"\n]*\"")
 
 
 def scrub(value: Any, sid: str | None) -> Any:
@@ -113,6 +120,7 @@ def scrub(value: Any, sid: str | None) -> Any:
         return value
     if sid:
         value = value.replace(sid, short(sid) + "...")
+    value = _QUOTED_PATH.sub(lambda m: m[0][0] + "<path>" + m[0][0], value)
     return _PATH.sub("<path>", value)
 
 

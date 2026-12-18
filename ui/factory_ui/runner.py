@@ -51,6 +51,26 @@ CHILD_ENV_NAMES = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME"
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 TERM_GRACE = 5
 
+# GOO-828: every child still running. Each leads its own process group, so
+# the Ctrl-C that stops the server never reaches it: stop_all() does.
+_LIVE: set[subprocess.Popen[bytes]] = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def stop_all() -> None:
+    """Stop every helper and gh run still going, as the server stops:
+    SIGTERM to each group, SIGKILL to those still there TERM_GRACE s later."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE)
+    for proc in procs:
+        _signal(proc, signal.SIGTERM)
+    deadline = time.monotonic() + TERM_GRACE
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            _signal(proc, signal.SIGKILL)
+
 
 def argv_for(name: str, root: Path) -> tuple[str, ...]:
     """The fixed argv of an allowed command, with the helper under `root`."""
@@ -186,20 +206,49 @@ def _spawn(
     except OSError as e:
         out["error"] = f"could not start {what}: {e.strerror or type(e).__name__}"
         return out, None
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
+    try:
+        return _wait(proc, out, timeout)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
+
+
+def _wait(
+    proc: subprocess.Popen[bytes], out: dict[str, Any], timeout: float
+) -> tuple[dict[str, Any], str | None]:
+    """_spawn's wait for a started child: drains its pipes, stops it on a
+    timeout or an oversize output, and fills in `out`."""
     assert proc.stdout is not None and proc.stderr is not None
-    stdout = _Drain(
-        proc.stdout, config.STDOUT_CAP, lambda: _signal(proc, signal.SIGTERM)
-    )
+    kill: list[threading.Timer] = []
+
+    def on_over() -> None:
+        # GOO-828: SIGTERM, then SIGKILL after TERM_GRACE s, so a child
+        # that ignores SIGTERM does not hold the request to the timeout.
+        _signal(proc, signal.SIGTERM)
+        timer = threading.Timer(TERM_GRACE, _signal, (proc, signal.SIGKILL))
+        timer.daemon = True
+        kill.append(timer)
+        timer.start()
+
+    stdout = _Drain(proc.stdout, config.STDOUT_CAP, on_over)
     stderr = _Drain(proc.stderr, config.STDERR_CAP * 4, None)
+    timed_out = False
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _stop_group(proc)
-        _finish(proc, stdout, stderr)
+        timed_out = True
+    _finish(proc, stdout, stderr)
+    for timer in kill:
+        timer.cancel()  # the drains are done: no more on_over
+    # GOO-828: an output already over the cap reads as oversized (stdout
+    # None below), not as a timeout.
+    if timed_out and not stdout.over:
         out["status"] = "timeout"
         out["error"] = f"no answer within {timeout:g} s"
         return out, None
-    _finish(proc, stdout, stderr)
     out["exit"] = proc.returncode
     out["stderr"] = stderr.text()[: config.STDERR_CAP]
     return out, None if stdout.over else stdout.text()

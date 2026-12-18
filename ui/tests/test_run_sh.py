@@ -45,14 +45,16 @@ def _home(tmp_path: Path) -> Path:
     return home
 
 
-def _run(tmp_path: Path, *args: str, home: Path | None = None) -> str:
+def _run(
+    tmp_path: Path, *args: str, home: Path | None = None, extra_env: dict[str, str] | None = None
+) -> str:
     home = home or _home(tmp_path)
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     shim = bindir / "python3"
     shim.write_text(SHIM)
     shim.chmod(0o755)
-    env = {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin"}
+    env = {"HOME": str(home), "PATH": f"{bindir}:/usr/bin:/bin", **(extra_env or {})}
     out = subprocess.run(
         ["/bin/bash", str(RUN_SH), *args],
         capture_output=True,
@@ -144,6 +146,20 @@ def test_the_server_reads_nothing_from_the_terminal(tmp_path: Path) -> None:
     """GOO-828: run.sh gives the server /dev/null on stdin, so nothing the
     server starts can read what the owner types in that terminal."""
     out = _run(tmp_path, "--no-sandbox")
+    assert "stdin: \n" in out
+    assert TYPED.strip() not in out
+
+
+def test_the_reloaded_server_reads_nothing_from_the_terminal(tmp_path: Path) -> None:
+    """GOO-828: under --reload the server runs as a background child, also
+    with /dev/null on stdin. Bash gives a background job /dev/null by itself
+    only while job control is off, so BASH_ENV turns it on (set -m): the
+    test then fails if run.sh's own redirect is removed. The stub server
+    exits at once, and run.sh ends after a first start that ends."""
+    rc = tmp_path / "job-control.sh"
+    rc.write_text("set -m\n")
+    out = _run(tmp_path, "--no-sandbox", "--reload", extra_env={"BASH_ENV": str(rc)})
+    assert "args: -B -m factory_ui" in out
     assert "stdin: \n" in out
     assert TYPED.strip() not in out
 

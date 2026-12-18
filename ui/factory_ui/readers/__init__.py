@@ -43,12 +43,17 @@ def _finite(text: str) -> float:
     return value
 
 
-def loads(text: str) -> Any:
+def loads(text: str, finite: bool = True) -> Any:
     """json.loads that refuses NaN, Infinity and numbers that overflow to
     them: Python accepts them, but they break age arithmetic and cannot be
-    sent back as JSON. Nesting too deep for the decoder is malformed too."""
+    sent back as JSON. Nesting too deep for the decoder is malformed too.
+    `finite=False` accepts them as the helper's plain json.loads does, for a
+    caller that only counts and returns none of the values."""
     try:
-        value = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
+        if finite:
+            value = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
+        else:
+            value = json.loads(text)
     except RecursionError as e:
         raise ValueError("JSON nested too deeply") from e
     _check_depth(value)

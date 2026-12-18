@@ -380,3 +380,59 @@ def test_budget_without_reading_ages_keeps_the_limits(factory: Factory, tmp_path
     )
     text = render("budget", data, tmp_path)["text"]
     assert "Default limit" in text and "Readings" in text
+
+
+def test_a_seen_at_too_large_for_a_float_is_dropped(factory: Factory) -> None:
+    """GOO-828: a 400-digit seen_at parses as an int, but its age overflows
+    a float. That reading is dropped; /api/budget still answers."""
+    huge = "huge-seen-at-0006"
+    (factory.root / "usage" / f"{huge}.json").write_text(
+        '{"seen_at": ' + "9" * 400 + ', "rate_limits": {}}'
+    )
+    for running in start(factory):
+        res = running.get("/api/budget")
+    assert res.status == 200
+    data = res.json()
+    assert huge[:8] not in [r["session"] for r in data["readings"]]
+    assert [c["session"] for c in factory.calls() if c["name"] == "budget"] == [NEWEST_SESSION]
+
+
+def test_a_bare_session_id_in_the_answer_is_shortened(factory: Factory) -> None:
+    """GOO-828: the session id outside any path is shortened by
+    budget.scrub itself, not hidden by the path pattern."""
+    factory.set_control(
+        "budget", out={"go": True, "why": f"session {NEWEST_SESSION} has no reading", "reading": "none"}
+    )
+    for running in start(factory):
+        res = running.get("/api/budget")
+    assert NEWEST_SESSION.encode() not in res.body
+    assert res.json()["answer"]["why"] == f"session {NEWEST_SESSION[:8]}... has no reading"
+
+
+@pytest.mark.parametrize(
+    "text,want",
+    [
+        ("[Errno 2] No such file: '/srv/my dir/usage/x.json'", "[Errno 2] No such file: '<path>'"),
+        ('open "/srv/my dir/x.json" failed', 'open "<path>" failed'),
+        ("cannot read ~/.claude/factory/usage/x.json", "cannot read <path>"),
+        ("cannot read ./usage/x.json or ../usage/y.json", "cannot read <path> or <path>"),
+        ("cannot read '~/my dir/x.json'", "cannot read '<path>'"),
+        ("under limits: 40% < 75%", "under limits: 40% < 75%"),
+        ("a 'quoted' word and it's fine", "a 'quoted' word and it's fine"),
+    ],
+)
+def test_scrub_hides_quoted_and_relative_paths(text: str, want: str) -> None:
+    """GOO-828: a quoted path is hidden whole, spaces and all, and a path
+    starting with ~/, ./ or ../ is hidden too."""
+    from factory_ui.readers import budget
+
+    assert budget.scrub(text, None) == want
+
+
+def test_a_path_with_a_space_never_reaches_the_page(factory: Factory) -> None:
+    reading = "[Errno 2] No such file: '/srv/my dir/usage/x.json'"
+    factory.set_control("budget", out={"go": True, "why": "starting", "reading": reading})
+    for running in start(factory):
+        res = running.get("/api/budget")
+    assert b"my dir" not in res.body
+    assert res.json()["answer"]["reading"] == "[Errno 2] No such file: '<path>'"

@@ -53,7 +53,8 @@ again. The watch runs outside the sandbox and writes only a marker file in
 code; an open page that sees it change reloads itself. Ctrl-C stops both.
 
 Then open `http://127.0.0.1:9417/`. The server runs in the foreground; Ctrl-C
-stops it. There is no launch agent and no background mode.
+(or SIGTERM, or SIGHUP) stops it, and it stops any helper or gh run still
+going as it does. There is no launch agent and no background mode.
 
 `run.sh` starts the server under `/usr/bin/sandbox-exec` with a profile that
 denies every file write under `$HOME/.claude` and `$HOME/.config` (built from
@@ -306,7 +307,8 @@ from it leaves `listing` out (or keeps reading the rows from the file).
   A failure or timeout is cached like a result. On timeout the server sends
   SIGTERM to the process group it started (SIGKILL after 5 s if it is still
   there). Output is read with bounded buffers; stdout over 1 MB stops the
-  group and is an error. File views refetch every 15 s
+  group the same way (SIGTERM, SIGKILL after 5 s) and is an error, even
+  when the timeout comes first. File views refetch every 15 s
   while the tab is visible.
 
 ## Live list and this Mac's cache

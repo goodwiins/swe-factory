@@ -264,22 +264,35 @@ def _pre_respec(value: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def verify_entry(e: dict[str, Any]) -> dict[str, Any]:
+    """One verify round entry as the pages show it: verdict, why and mode
+    when they are strings (GOO-828: an object there broke the job page),
+    flags as strings. An entry with no verdict is no run: the helper's skip
+    record (`skipped`) or disputed plan (`plan_disputed`), kept when set."""
+    verdict = _text(e.get("verdict")) or None
+    out: dict[str, Any] = {
+        "verdict": verdict,
+        "why": _text(e.get("why")),
+        "mode": _text(e.get("mode")),
+        "flags": [str(f) for f in as_list(e.get("flags"))],
+    }
+    if verdict is None:
+        for k in ("skipped", "plan_disputed"):
+            if _text(e.get(k)):
+                out[k] = e[k]
+    return out
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _verify_entries(value: Any) -> dict[str, dict[str, Any]]:
-    """Round entries of verify_runs or verify_shadow: verdict, why, mode and
-    flags. Other keys (a plan, say) are skipped, as the helper skips them."""
+    """Round entries of verify_runs or verify_shadow (verify_entry). Other
+    keys (a plan, say) are skipped, as the helper skips them."""
     if not isinstance(value, dict):
         return {}
-    out = {}
-    for rnd, e in value.items():
-        if isinstance(e, dict) and is_round(rnd):
-            flags = as_list(e.get("flags"))
-            out[str(rnd)] = {
-                "verdict": e.get("verdict"),
-                "why": e.get("why"),
-                "mode": e.get("mode"),
-                "flags": [str(f) for f in flags],
-            }
-    return out
+    return {str(rnd): verify_entry(e) for rnd, e in value.items() if isinstance(e, dict) and is_round(rnd)}
 
 
 def read_jobs(root: Path, now: float | None = None) -> list[dict[str, Any]]:
@@ -417,7 +430,14 @@ def _verify_round(
     file_flags: list[str] = []
     header: dict[str, object] = {}
     key = None
-    for cand in (f"round-{n}/review-verify", f"round-{n}/shadow-verify"):
+    # GOO-828: an entry reads its own field's file (verify_runs the gate's
+    # review-verify, verify_shadow shadow-verify), so a shadow result never
+    # takes the gate file's flags. A file with no entry: the first present.
+    cands = {
+        "verify_runs": (f"round-{n}/review-verify",),
+        "verify_shadow": (f"round-{n}/shadow-verify",),
+    }.get(field or "", (f"round-{n}/review-verify", f"round-{n}/shadow-verify"))
+    for cand in cands:
         if cand in files:
             key = cand
             parts = paths.key_parts(cand)
@@ -431,7 +451,7 @@ def _verify_round(
         return None
     entry = entry or {}
     # The recorded entry first; the file's header fills what it lacks.
-    return {
+    out = {
         "field": field,
         "verdict": entry.get("verdict") or header.get("VERDICT"),
         "why": entry.get("why") or header.get("WHY"),
@@ -440,6 +460,10 @@ def _verify_round(
         "diff_finding": "diff-finding" in (entry.get("flags") or [])
         or "diff-finding" in file_flags,
     }
+    if out["verdict"] is None:
+        # GOO-828: no run, and why: a skip or a disputed plan.
+        out.update({k: entry[k] for k in ("skipped", "plan_disputed") if k in entry})
+    return out
 
 
 def job_detail(root: Path, job: str, now: float | None = None) -> dict[str, Any]:

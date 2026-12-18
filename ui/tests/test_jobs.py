@@ -80,6 +80,17 @@ def test_rendered_jobs_view(running: Running, tmp_path: Path) -> None:
     assert ">-<" in html
 
 
+def test_jobs_outside_the_cache_link_to_their_page(running: Running, tmp_path: Path) -> None:
+    """GOO-828: a job not in the cache, or with an unreadable job.json,
+    links to its detail page, which handles both."""
+    data = running.get("/api/jobs").json()
+    data["rows"].append({"id": "<b>not-an-id", "group": "unreadable"})
+    html = render("jobs", data, tmp_path)["html"]
+    for job in (NO_CACHE, BROKEN):
+        assert f'<a href="#/jobs/{job}">{job}</a>' in html, job
+    assert 'href="#/jobs/<b>' not in html and "&lt;b&gt;not-an-id: unreadable" in html
+
+
 def test_odd_values_make_one_job_unreadable_not_the_list(
     factory: Factory,
 ) -> None:
