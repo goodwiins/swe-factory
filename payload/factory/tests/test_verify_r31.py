@@ -510,6 +510,40 @@ def test_read_draft_reads_fences_in_list_items():
             assert (got["claim"], got["observes"]) == ("PASS", "real"), text
 
 
+def test_a_fence_on_an_indented_line_its_item_never_closes_ends_with_the_item():
+    """Review of the PR #137 follow-up: the usual way to write a fence in a
+    list item puts its opening line on an indented line under the item
+    (`- Example:` then `  ````). When the item never closed it, every
+    reading took that line for a top-level fence's and the next top-level
+    fence's opening line for its closing line, so an example inside that
+    fence flagged and read_draft took its CLAIM:. The fence ends with its
+    item (CommonMark), in every reading and in read_draft."""
+    import tempfile
+    example = "DIFF-FINDING: R1: example"
+    for item in ("- Example:\n  ```\n  code\n", "- Example:\n\n  ```\n  code\n\n",
+                 "1. Example:\n   ~~~\n   code\n", "> - Example:\n>   ```\n>   code\n",
+                 "- Example\nlazy text\n  ```\n  code\n"):
+        fence = "~~~" if "~" in item else "```"
+        text = f"## Findings\n{item}{fence}\n{example}\n{fence}\n"
+        assert F.draft_diff_findings({"text": text}) == [], item
+        # A finding after the top-level fence still flags.
+        assert _flags(f"{text}DIFF-FINDING: R2: real\n") == ["diff-finding"], item
+    # A finding right after the item is outside every fence and flags; before,
+    # the unclosed fence hid it from every reading.
+    assert F.draft_diff_findings({"text": f"## Findings\n- Example:\n  ```\n  code\n{example}\n"}) == [
+        "R1: example"]
+    # The other forms of PR #137's review still flag.
+    text = "## Findings\n- ~~~\nDIFF-FINDING: L1: x\n- item\n  ~~~\n    ```\nDIFF-FINDING: L5: x\n- ```\n"
+    assert F.draft_diff_findings({"text": text}) == ["L1: x", "L5: x"]
+    real, quoted = "CLAIM: PASS\nOBSERVES: real\n", "CLAIM: CHANGES\nOBSERVES: quoted\n"
+    with tempfile.TemporaryDirectory() as d:
+        for item in ("- Example:\n  ```\n  code\n```\n", "1. Example:\n\n   ~~~\n   code\n~~~\n"):
+            fence = "~~~" if "~" in item else "```"
+            (Path(d) / "draft.md").write_text(f"{item}{quoted}{fence}\n{real}")
+            got = F.read_draft(Path(d))
+            assert (got["claim"], got["observes"]) == ("PASS", "real"), item
+
+
 @pytest.mark.timing
 def test_read_draft_time_is_linear_in_fenced_claim_lines():
     """PR #137 known gap: read_draft counted the newlines before every

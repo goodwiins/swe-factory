@@ -2641,38 +2641,16 @@ def _container_lines(lines: list[str]) -> list[str]:
     a fence opened inside a list item or block quote reads as one at the
     top level (`- ```` then an indented closing line). A line the section
     reading (fenced_lines) puts inside a fence is kept as written: a
-    top-level fence that quotes `- ```` stays one fence.
-
-    A fence opened in a list item or block quote ends with it, as in
-    CommonMark: at the first non-blank line not indented under the item
-    or without the quote's `>`. One its container does not close is kept
-    as written, its lines too, so its opening line opens no fence and the
-    next top-level fence's opening line does not close it (PR #137)."""
+    top-level fence that quotes `- ```` stays one fence."""
     out, indent = [], 0
-    held = None     # a fence opened in a container: (its line, `>` prefixes, indent, fence)
-    for i, (line, fenced) in enumerate(zip(lines, fenced_lines(lines, DRAFT_HEADING))):
-        if not line.strip():
+    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
+        if fenced or not line.strip():
             out.append(line)
             continue
-        quotes, rest = 0, line
-        m = CONTAINER_QUOTE.match(rest)
+        m = CONTAINER_QUOTE.match(line)
         while m:
-            quotes, rest = quotes + 1, rest[m.end():]
-            m = CONTAINER_QUOTE.match(rest)
-        if held:
-            start, q, k, fence = held
-            if quotes >= q and (not rest.strip() or not k or rest[:k].isspace()):
-                line = line if fenced else rest[k:]
-                out.append(line)
-                if _fence_closes(line, fence):
-                    held = None
-                continue
-            out[start:i] = lines[start:i]
-            held, indent = None, 0
-        if fenced:
-            out.append(line)
-            continue
-        line = rest
+            line = line[m.end():]
+            m = CONTAINER_QUOTE.match(line)
         if indent and line[:indent].isspace():
             line = line[indent:]
         else:
@@ -2682,18 +2660,109 @@ def _container_lines(lines: list[str]) -> list[str]:
             indent += m.end()
             line = line[m.end():]
             m = CONTAINER_ITEM.match(line)
-        fence = _fence_opening(line)
-        if fence:
-            held = (i, quotes, indent, fence)
         out.append(line)
     return out
+
+
+def _item_fences(lines: list[str], wrapped: bool = False) -> list[bool]:
+    """PR #137 follow-up: for each line, whether it is in a code fence
+    opened in a list item or block quote that the item or quote ends
+    before any line closes it. As in CommonMark, such a fence ends with
+    its container: at the first non-blank line not indented under the item
+    (a new item at the list's indent too) or without the quote's `>`, or
+    at a blank line without it. Its opening line can be the item's or
+    quote's own (`- ````, `> ````) or an indented line under the item
+    (`- Example:` then `  ````). The lines are read once, top-level fences
+    as the section reading reads them (fenced_lines), so a `- ```` line
+    quoted in a top-level fence opens nothing. A paragraph's lazy
+    continuation line (not indented under the item, and opening no list
+    item, quote, fence or heading) keeps its containers open."""
+    out = [False] * len(lines)
+    filled = [i for i, x in enumerate(lines) if x.strip()]
+    top = _fence_opening(lines[filled[0]]) if filled and not wrapped else None
+    if top:
+        a = filled[0]
+        end = next((j for j in range(a + 1, len(lines)) if _fence_closes(lines[j], top)), None)
+        if end == filled[-1]:       # a draft wrapped whole in one fence (fenced_lines)
+            out[a + 1:end] = _item_fences(lines[a + 1:end], True)
+            return out
+    closed = _fences_closed(lines, True)
+    stack: list[int] = []           # the open containers: -1 a block quote, else a list item's indent
+    fence = None                    # the open fence: (character, length), its depth, its line, held
+    para = False                    # the last line was a paragraph's
+    for i, line in enumerate(lines):
+        rest, depth = line, 0
+        for k in stack:
+            if k < 0:
+                m = CONTAINER_QUOTE.match(rest)
+                if not m:
+                    break
+                rest = rest[m.end():]
+            elif rest.strip() and not rest[:k].isspace():
+                break
+            else:
+                rest = rest[k:]
+            depth += 1
+        if fence:
+            marks, d, start, held = fence
+            if depth >= d and (held or not DRAFT_HEADING.match(line)):
+                if _fence_closes(rest, marks):
+                    fence = None
+                continue
+            if d:
+                out[start:i] = [True] * (i - start)
+            fence = None
+        elif (depth < len(stack) and para and rest.strip() and not CONTAINER_QUOTE.match(rest)
+              and not CONTAINER_ITEM.match(rest) and not _fence_opening(rest)
+              and not ITEM_FENCE_BLOCK.match(rest)):
+            continue                # a paragraph's lazy continuation line: its containers stay open
+        del stack[depth:]
+        while True:
+            m = CONTAINER_QUOTE.match(rest)
+            if m:
+                stack.append(-1)
+            else:
+                m = CONTAINER_ITEM.match(rest)
+                if not m:
+                    break
+                stack.append(m.end())
+            rest = rest[m.end():]
+        marks = _fence_opening(rest)
+        if marks:
+            fence = (marks, len(stack), i, bool(stack) or closed[i])
+        para = not marks and bool(rest.strip())
+    if fence and fence[1]:
+        out[fence[2]:] = [True] * (len(lines) - fence[2])
+    return out
+
+
+# A line that opens a heading, a thematic break or an indented code block,
+# and so is no paragraph's lazy continuation line (_item_fences).
+ITEM_FENCE_BLOCK = re.compile(r"^(?: {0,3}(?:#{1,6}(?:[ \t]|$)|(?:[-*_][ \t]*){3,}$)| {4})")
+
+
+# A line _item_fences puts in a fence its container ends, as the readings
+# read it: every character but a space, a tab or a `>` becomes a `.`, so
+# it opens, closes and flags nothing and keeps its place in the text.
+ITEM_FENCE_TEXT = re.compile(r"[^\s>]")
+
+
+def _item_fence_read(lines: list[str]) -> tuple[list[str], list[bool]]:
+    """The lines with those _item_fences finds read as `.`s, and its marks."""
+    box = _item_fences(lines)
+    return [ITEM_FENCE_TEXT.sub(".", x) if b else x for x, b in zip(lines, box)], box
 
 
 def draft_fences(lines: list[str], first: bool = True, nested: bool = False) -> list[bool]:
     """For each draft line, whether it is in a code fence: fenced_lines with
     the draft's `## ` lines, of the lines as written or (`nested`) of the
-    lines _container_lines gives. draft_parts and read_draft read with it."""
-    return fenced_lines(_container_lines(lines) if nested else lines, DRAFT_HEADING, first)
+    lines _container_lines gives. A line in a fence opened in a list item or
+    block quote that its container ends first (_item_fences) is fenced and
+    read as `.`s in each, so the next top-level fence's opening line opens
+    a fence. draft_parts and read_draft read with it."""
+    read, box = _item_fence_read(lines)
+    fenced = fenced_lines(_container_lines(read) if nested else read, DRAFT_HEADING, first)
+    return [a or b for a, b in zip(fenced, box)]
 
 
 def draft_parts(text: str, first: bool = True,
@@ -2787,7 +2856,10 @@ def draft_diff_findings(draft: dict) -> list[str]:
       block quote prefixes (draft_parts, nested=True): a fence opened on a
       `- ` line and closed on an indented line ends there, so a finding
       after it flags.
-    Each reading leaves out its own `## Reproduction`. Listed in draft
+    In each, the lines of a fence that its list item or block quote ends
+    before any line closes it are fenced and open or close no fence
+    (_item_fences), so an example inside the next top-level fence gives no
+    flag. Each reading leaves out its own `## Reproduction`. Listed in draft
     order, a line once."""
     text = draft.get("text") or ""
     found: dict[int, str] = {}
@@ -2808,7 +2880,10 @@ def draft_diff_findings(draft: dict) -> list[str]:
                 for part in line.splitlines(True):
                     whole.append((pos, part.splitlines()[0]))
                     pos += len(part)
-    for pos, line in whole + list(_section_reading(text)):
+    # _section_reading reads the lines in a fence its list item or block
+    # quote ends (_item_fences) as `.`s, as draft_fences does.
+    boxed = "\n".join(_item_fence_read(text.split("\n"))[0])
+    for pos, line in whole + list(_section_reading(boxed)):
         m = VERIFY_DIFF_LINE.match(line)
         if not m or pos in found:
             continue
