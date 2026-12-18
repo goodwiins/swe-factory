@@ -1376,12 +1376,63 @@ def decision_verdict(d: dict) -> str:
 def waits_on_owner(d: dict) -> bool:
     """The job waits on an owner answer: escalated POLICY or DEFECT, or a
     [needs decision] PR (pr-open, decision ESCALATE, POLICY or DEFECT).
-    Both loops collect replies before the transition clears the label."""
+    Both loops collect replies before the transition clears the label.
+    A pr-open job whose last push asked the owner (asked_at, which F push
+    sets only for ESCALATE / KIND: POLICY and clears on APPROVE) waits
+    whatever decision.md says now: the session can rewrite that file, and a
+    rewritten verdict never takes the PR's question back."""
+    if d.get("phase") == "pr-open" and d.get("asked_at"):
+        return True
     if escalation_kind(d) not in ("POLICY", "DEFECT"):
         return False
     if d.get("phase") == "escalated":
         return True
     return d.get("phase") == "pr-open" and decision_verdict(d).startswith("ESCALATE")
+
+
+def question_changed(d: dict) -> bool:
+    """decision.md asks something other than the question put to the owner
+    (asked_q, recorded by F escalate and F push)."""
+    return bool(d.get("asked_q")) and d["asked_q"] != chat_qhash(chat_question(d))
+
+
+def question_rewritten(d: dict) -> bool:
+    """Like question_changed, for a job asked before asked_q was recorded,
+    which has no record of its question: decision.md was written after the
+    ask (the approver writes it before F escalate or F push), so it may ask
+    something else."""
+    if "asked_q" in d:
+        return question_changed(d)
+    asked = epoch(d.get("escalated_at") or d.get("asked_at"))
+    try:
+        written = os.stat(JOBS / d["id"] / "decision.md").st_mtime
+    except OSError:
+        return False   # no question on this Mac: nothing to compare
+    return asked is not None and written > asked + QUESTION_SLACK
+
+
+def archived_question(d: dict) -> str | None:
+    """The hash of the question in the decision the last reopen set aside
+    (decision-<k>.md, the highest k), else None."""
+    folder = JOBS / d["id"]
+    ks = [int(m.group(1)) for p in folder.glob("decision-*.md")
+          if (m := re.fullmatch(r"decision-(\d+)\.md", p.name))]
+    if not ks:
+        return None
+    try:
+        fd = _artifact_job_fd(d["id"])
+        try:
+            text = _artifact_text(fd, f"decision-{max(ks)}.md") or ""
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+    return chat_qhash(section(text, "For the human"))
+
+
+# Seconds a decision.md may be stamped after the ask it was written for
+# (asked_at has whole seconds).
+QUESTION_SLACK = 2
 
 
 def human_question(d: dict, width: int = 160) -> str:
@@ -1960,7 +2011,7 @@ def missing_replies(rec: dict, rows: list) -> bool:
 def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -> bool:
     """Read-only discovery. Skip GitHub on a Linear match except when a
     legacy job needs its PR creation time to determine the answer window."""
-    if d.get("asked_q") and d["asked_q"] != chat_qhash(chat_question(d)):
+    if question_changed(d):
         return False  # the question changed after it was asked: nothing answers it yet
     asked = epoch(d.get("escalated_at") or d.get("asked_at"))
     if edited:
@@ -2157,7 +2208,7 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
     The Codex bridge returns a receipt without exposing the body."""
     job = d["id"]
     scope = answer_scope(d)
-    if d.get("asked_q") and waits_on_owner(d) and scope["question"] != d["asked_q"]:
+    if waits_on_owner(d) and question_changed(d):
         # decision.md asks something other than what the owner was asked:
         # no answer counts for it until it is asked (F escalate, F push).
         return {"answers": [], "file": None,

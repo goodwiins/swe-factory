@@ -779,12 +779,14 @@ def cmd_escalate(job: str, kind: str) -> None:
         if escalation_kind(d) != kind:
             die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
         question = chat_qhash(chat_question(d))
-        if d.get("asked_q") and question != d["asked_q"]:
-            # decision.md asks something else now: a new ask. An answer to
-            # the old question never counts for this one.
+        if question_rewritten(d):
+            # decision.md asks something else now (or, for a job asked before
+            # asked_q was recorded, may): a new ask. An answer to the old
+            # question never counts for this one.
             if not question:
                 die("decision.md needs a `## For the human` section", 1)
             flag_issue()
+            settle_open_question(d)
             d.pop("answered", None)
             d.pop("answer_cleanup", None)
             d.update(escalated_at=dt.datetime.now(dt.timezone.utc).isoformat(), asked_q=question)
@@ -814,6 +816,7 @@ def cmd_escalate(job: str, kind: str) -> None:
         die(f"spec.md's decisions cite {', '.join(cited_rules(needed))}: escalate SENSITIVE, "
             f"not {kind}", 1)
     flag_issue()
+    settle_open_question(d)
     d.pop("answered", None)
     d.pop("answer_cleanup", None)
     d.update(phase="escalated", kind=kind, escalated_stage=d["phase"],
@@ -849,6 +852,8 @@ def escalation_kind(d: dict) -> str | None:
     lines = dec.read_text().splitlines()[:2] if dec.exists() else []
     m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip()) if len(lines) > 1 else None
     kind = m.group(1).upper() if m else None
+    if kind not in KINDS and d.get("phase") == "pr-open" and d.get("asked_at"):
+        return "POLICY"   # the PR asked one (F push), whatever decision.md says now
     return kind if kind in KINDS else None
 
 
@@ -1001,6 +1006,20 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
             die("write your decision and pass it with --note", 1)
     if decision and rec.get("deferred") and current_answer(d):
         owner_only("this answer was deferred; wait for a new decision or waiver")
+    # A CI or review rework of a [needs decision] PR that does not carry the
+    # owner's answer leaves its question open (open_question). The owner's
+    # own reopen carries their decision instead. A session never reworks
+    # past an answer the owner gave: it reopens with that answer, and a
+    # deferred one waits for a new decision.
+    open_q = ph == "pr-open" and to in ("build", "review") and waits_on_owner(d) and not answered
+    if open_q and current_answer(d):
+        owner_only("this answer was deferred; wait for a new decision or waiver"
+                   if rec.get("deferred") else
+                   f"the owner answered the PR's question: reopen with the answer F answers {job} "
+                   f"recorded (--note {artifact})")
+    if open_q and owner:
+        needs.append(f"rework job {job}'s [needs decision] PR on your decision, in the note")
+        open_q = False
     cleanup = bool((decision or (ph == "escalated" and kind == "SENSITIVE"))
                    and d.get("linear") and not resolving(d))
     rnd, cap = d.get("round", 0), d.get("max_rounds", MAX_ROUNDS)
@@ -1087,11 +1106,20 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job
                for o in inventory):
             d["port"] = allocate_port(job)
-        if ph == "pr-open" and to in ("build", "review") and waits_on_owner(d) and not answered:
+        if open_q:
             # A CI or review rework of a [needs decision] PR before the owner
             # answered: the question stays open, so the next APPROVE needs
-            # an owner answer given after it was asked (provisional_problem).
-            d["open_question"] = {"asked": answer_scope(d)["asked"] or stamp(), "kind": kind}
+            # an owner answer given after it was asked (provisional_problem),
+            # and after any answer already on record, which this rework
+            # did not take.
+            asked = answer_scope(d)["asked"] or stamp()
+            if (epoch(rec.get("at")) or 0) > (epoch(asked) or 0):
+                asked = rec["at"]
+            d["open_question"] = {"asked": asked, "kind": kind}
+        elif answered or (needs and ph == "pr-open"):
+            # The owner's answer, or their own authenticated reopen of the
+            # PR, settles the question.
+            d.pop("open_question", None)
         reopens.append({"from": ph, "to": to,
                         "note": dest.name if (note or to in ("build", "review")) else None,
                         "at": dt.datetime.now().isoformat(timespec="seconds"),
