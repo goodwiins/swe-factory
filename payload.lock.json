@@ -1,5 +1,5 @@
 {
-  "version": "0.2.134",
+  "version": "0.2.135",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1510,7 +1510,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "50f8429214a77bc58d7104ac81114b252ca6857d03dfcf44864a0f7e599fc0b2",
+      "sha256": "d674cf35183ac9856784dd4bd977a7cd4a2496d7fe3d720d9d2ca7208a11b069",
       "mode": 420
     },
     {
