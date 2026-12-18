@@ -2984,32 +2984,41 @@ def draft_diff_findings(draft: dict) -> list[str]:
 
     # A real duplicate keeps the example's place at the cap, but appears
     # at the real line's position. Never reserve space for an example alone.
+    # The list holds cleaned text, so an example and a real line are the
+    # same finding when they clean to the same text, whatever the raw
+    # lines hold. Repeated copies need only one scrub.
+    cleaned: dict[str, str] = {}
+
+    def clean(raw: str) -> str:
+        if raw not in cleaned:
+            cleaned[raw] = agent_text(raw, VERIFY_DIFF_LINE_MAX).replace("\n", " ")
+        return cleaned[raw]
+
     visible: dict[str, int] = {}
     if has_examples:
         for reading in (found, extra):
-            for pos, value in reading.items():
+            for pos, raw in reading.items():
                 if not excluded[pos]:
+                    value = clean(raw)
                     visible[value] = min(pos, visible.get(value, pos))
 
     # Preserve a possible match, or all the original flags if removing
     # the examples would leave an unread finding with no flag at all.
-    unresolved = set(unread.values())
+    unresolved = {clean(raw) for raw in unread.values()}
     keep_originals = bool(unresolved and not visible)
     # An earlier new finding must not evict the tenth original one.
-    # Repeated copies of a reserved example need only one scrub.
-    cleaned: dict[str, str] = {}
     chosen: dict[str, int] = {}
     for reading in (found, extra):
         for pos in sorted(reading):
-            raw = reading[pos]
-            if excluded[pos] and not keep_originals:
-                if raw in visible:
-                    pos = visible[raw]
-                elif raw not in unresolved:
+            drop = excluded[pos] and not keep_originals
+            if drop and not visible and not unresolved:
+                continue  # nothing it could match: no scrub needed
+            value = clean(reading[pos])
+            if drop:
+                if value in visible:
+                    pos = visible[value]
+                elif value not in unresolved:
                     continue
-            if raw not in cleaned:
-                cleaned[raw] = agent_text(raw, VERIFY_DIFF_LINE_MAX).replace("\n", " ")
-            value = cleaned[raw]
             chosen[value] = min(pos, chosen.get(value, pos))
             if len(chosen) == VERIFY_DIFF_MAX:
                 break

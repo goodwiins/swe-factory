@@ -1148,6 +1148,18 @@ def test_excluded_example_cannot_displace_its_real_duplicate_at_the_cap():
     assert F.draft_diff_findings({"text": text + "DIFF-FINDING: v: x\n"}) == [*values[:9], "v: x"]
 
 
+def test_excluded_example_keeps_a_real_line_that_cleans_to_the_same_text():
+    # The list holds cleaned text, so a real line that differs from the
+    # example only in characters the cleaning removes is the same finding.
+    unread = ("- ```\n  DIFF-FINDING: R1: ex\nDIFF-FINDING: R2: l\n## Notes\n<div>\n~~~\n\n"
+              "DIFF-FINDING: R1: ex\x01\n")
+    assert F.draft_diff_findings({"text": unread}) == ["R1: ex", "R2: l"]
+    values = [f"F{i}: x" for i in range(10)]
+    capped = ("- ```\n  DIFF-FINDING: R1: ex\x01\ntext\n"
+              + "".join(f"DIFF-FINDING: {v}\n" for v in values) + "DIFF-FINDING: R1: ex\n")
+    assert F.draft_diff_findings({"text": capped}) == [*values[:9], "R1: ex"]
+
+
 def test_wrapped_reproduction_before_the_paired_block_adds_no_finding():
     text = "```\n## Reproduction\n- t\n  ~~~\n~~~\nx\n~~~\nDIFF-FINDING: a: b\n```"
     assert F.draft_diff_findings({"text": text}) == []

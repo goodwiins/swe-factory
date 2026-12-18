@@ -995,9 +995,10 @@ itself adds no finding.
 
 The helper applies exclusions by original character offset and lists each
 cleaned finding once. It reserves the ten places for original findings
-before filling unused places with additions. If an excluded example has
-the same text as a visible finding, that finding keeps the earlier place
-at the limit. The helper displays it at the visible line's position in
+before filling unused places with additions. Two lines hold the same
+finding when their cleaned texts are equal, whatever the raw lines hold.
+If an excluded example has the same text as a visible finding, that
+finding keeps the earlier place at the limit. The helper displays it at the visible line's position in
 draft order. The scans take time proportional to the length of the draft.
 
 Every section titled exactly `Findings` (or `Notes`,
