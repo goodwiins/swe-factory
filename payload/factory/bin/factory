@@ -52,6 +52,8 @@ Commands:
                                   Keys may be added; none changes meaning
   waiting                         one line per job waiting on a human (escalated,
                                   or a [needs decision] PR), with its question
+                                  or next action. Delivery and cleanup appear
+                                  separately under FACTORY PROCESSING.
   active                          the unfinished job to drive, as JSON
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its
@@ -195,9 +197,15 @@ Commands:
                                   POLICY|DEFECT|SENSITIVE. It first puts the
                                   label factory-escalated on the job's issue
                                   and moves it to Todo (exit 4, job unchanged,
-                                  when Linear does not confirm both). On an
-                                  escalated job of that KIND it only puts the
+                                  when Linear does not confirm both). Once
+                                  parked, POLICY and DEFECT get a question
+                                  thread (retry answers <job> --ask on a
+                                  failed post). On an already escalated
+                                  job of that KIND it only puts the
                                   label and Todo back
+  reopen <job>                    resume an escalation with its recorded
+                                  answer and clear factory-escalated after
+                                  the job moves
   reopen <job> --to spec|build|review|approve [--note FILE]
                                   send a parked job back into the pipeline
                                   (review: re-review commits pushed to its PR
@@ -268,9 +276,9 @@ Commands:
                                   (dry run without --apply)
   claimable GOO-n [GOO-m ...]     which issues are free to start or to resume
                                   (escalated jobs homed on the other Mac or on
-                                  hold are listed under elsewhere / held; one
-                                  whose issue still carries factory-escalated
-                                  is taken: the owner has not answered). The
+                                  hold are listed under elsewhere / held.
+                                  Check replies even with factory-escalated
+                                  present. Always collect before reopening). The
                                   autonomous loop's check: an issue with a job
                                   of a manual-only profile, or in its Linear
                                   project, is taken; under --repo of such a
@@ -351,26 +359,26 @@ Commands:
                                   keep an outside review (independent agent,
                                   /code-review, Codex rescue) in the job folder's
                                   external/, not a scratchpad
-  answers <job>                   collect the owner's `Owner:` answers (Linear, and
-                                  OWNER-authored PR comments) given after the
+  answers <job>                   collect replies in the current Linear thread,
+                                  verified Claude Code and Codex forms and older
+                                  `Owner:` comments on Linear or by the GitHub
+                                  repository OWNER, given after the
                                   question into answers.md (exit 0 some, 1 none,
-                                  4 Linear/GitHub failing). Owner answers from
-                                  chat (owner-chat/, bin/factory-owner-chat)
-                                  whose session transcript holds them are posted
-                                  once to Linear as `Owner:` comments first, and
-                                  factory-escalated comes off a job waiting on
-                                  the owner (escalated POLICY/DEFECT, or a
-                                  [needs decision] PR): `chat` in the output
+                                  4 Linear/GitHub failing, 5 question or job
+                                  changed). Verified dialog answers on the
+                                  job's Mac stay local. Check
+                                  deferred before using the file. Chat details
                                   (new, accepted, rejected with reasons). Without a recorded ask
                                   it counts from the PR's (else the job's)
                                   creation: `"asked_from": "fallback"`.
                                   `asked_at` is printed in UTC (`...Z`)
-  chat-pending                    jobs waiting on the owner (escalated POLICY or
-                                  DEFECT, or a [needs decision] PR) with owner
-                                  answers from chat on this Mac not yet posted
-                                  (exit 0 some, 1 none, 4 Linear failing); the
-                                  loops run `answers <job>` for each. Writes
-                                  nothing
+  answers <job> --ask             post the current question once on Linear
+  answers <job> --defer           wait for a newer decision or owner waiver
+  answers <job> --cleanup         retry pending label removal and confirmation
+  chat-pending                    uncollected chat records or pending cleanup.
+                                  Run answers <job> for each row, adding
+                                  --cleanup only when cleanup is true.
+                                  Read-only. Exit 1 none, 4 Linear failing.
   chat-ready                      check this Claude session's owner-chat hook
                                   and print the collection start timestamp
   answers <job> --asked-since TIME
@@ -1085,7 +1093,7 @@ def stamp() -> str:
 # reads VERIFY_LENS (verify) and CTX.CI_WORKFLOW (ci); jobs and parallel
 # decorate functions with store's in_job_repo.
 HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews",
-                "sandbox", "repro", "publish", "chat")
+                "sandbox", "repro", "publish", "chat", "choice")
 
 
 # ------------------------------------------------------ the self-check --
@@ -1662,6 +1670,11 @@ def dispatch(a: list) -> None:
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
     elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])
+    elif c == "answers" and len(rest) == 2 and rest[1] == "--ask":
+        print(json.dumps({"id": rest[0], "thread": post_question(load(rest[0]))}))
+    elif c == "answers" and len(rest) == 2 and rest[1] == "--defer": cmd_defer_answer(rest[0])
+    elif c == "answers" and len(rest) == 2 and rest[1] == "--cleanup":
+        print(json.dumps({"id": rest[0], "removed": finish_answer_label(load(rest[0]))}))
     elif c == "answers" and len(rest) == 3 and rest[1] == "--asked-since": cmd_answers(rest[0], asked_since=rest[2])
     elif c == "claimable" and rest: cmd_claimable(rest)
     elif c == "chat-pending" and not rest: cmd_chat_pending()

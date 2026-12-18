@@ -141,7 +141,9 @@ def doc_bodies(job: str, *, require_spec: bool = False) -> dict[str, str]:
         ])
 
     groups = {
-        "spec": ("spec.md", "provisional.md", "answers-*.md", "answers.md"),
+        # Keep answers.md and its archives local. A dialog answer must not
+        # be copied to Linear and a thread reply needs no second copy.
+        "spec": ("spec.md", "provisional.md"),
         "build": ("build.md", "rework-*.md", "rework-note.md"),
         "reviews": ("pr-review-*.md",),
         "decision": ("decision-*.md", "decision.md"),
@@ -198,7 +200,12 @@ def doc_bodies(job: str, *, require_spec: bool = False) -> dict[str, str]:
             for name in matching:
                 if lengths[kind] == DOC_MAX:
                     break
-                add(kind, name, spec if name == "spec.md" else _artifact_text(fd, name))
+                text = spec if name == "spec.md" else _artifact_text(fd, name)
+                if text and name.startswith("rework-") and "## The owner answered" in text:
+                    # Rework may include earlier CI notes. Preserve those
+                    # without reposting the collected answer to Linear.
+                    text = text.partition("## The owner answered")[0] + "Owner decision recorded locally."
+                add(kind, name, text)
     except OSError:
         return {}
     finally:
@@ -1309,6 +1316,7 @@ def cmd_push(job: str) -> None:
         # from this moment on. A rework of it keeps the first ask, so an
         # answer given in between still counts.
         d["asked_at"] = stamp()
+        d.pop("answer_cleanup", None)
     elif verdict.startswith("APPROVE"):
         # The question went away: a later ESCALATE asks anew, and an answer
         # to the old question never counts for the new one.

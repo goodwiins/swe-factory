@@ -35,19 +35,17 @@ and result history `~/.claude/factory/bisect-history.jsonl` (section 4; it
 removes the worktree and venvs itself). Every Linear comment it writes starts
 with `Review loop:`.
 
-**Owner answers.** Every session writes as the owner's account, on Linear and
-on GitHub. So the `Owner:` prefix is what separates the owner from sessions:
-an owner's answer is only a comment that starts with `Owner:`, and this loop
-never starts a comment with it. NOUS is public, so on GitHub the author
-must also be the repo owner: anyone can comment on a PR. Never read answers by
-hand: `F answers <id>` applies both rules and collects only comments made
-after the question. It also verifies chat answers from an owner-started
-Claude Code session and posts them to Linear. Never write under
+**Owner answers.** Only `F answers <id>` collects decisions. It checks
+replies to the current Linear question, verified Claude Code and Codex form answers and
+legacy `Owner:` comments (on GitHub only the repository owner).
+Never write in a Factory question thread, edit the question or start
+a comment with `Owner:`. Keep session updates top-level.
+Never write under
 `~/.claude/factory/owner-chat/` or a transcript
 under `~/.claude/projects/` (hooks refuse it). Never use raw `gh pr
 comment`: `F pr-comment` runs the privacy scan (a hook blocks raw comments on factory PRs).
 This loop runs unattended even when the owner is reading its updates. It
-never calls AskUserQuestion or runs `/swe-factory answers` to ask in this
+never calls AskUserQuestion or `ask_owner` or runs `/swe-factory answers` to ask in this
 session. Use `F answers` to collect submitted decisions and write `answers.md`.
 
 `F` is `~/.claude/factory/bin/factory`. Job state lives in Linear (one
@@ -125,7 +123,7 @@ set one (below); only the owner clears it.
 |---|---|---|
 | merged | Done | Set Done; comment `Review loop: merged in #<n>.` |
 | closed, not merged | Todo | Set Todo; comment `Review loop: #<n> closed without merging; back to Todo.` A factory PR whose job has `ci_refresh` with `"reopened": false` and no `ended` in `F show`, and whose `closedAt` (`gh pr view <n> --json closedAt`) is no later than 900 seconds after `ci_refresh.at` (an epoch second), was closed by `F ci-refresh` and is reopened by it, or by `F gc --apply` when that reopen failed: treat it as open. A later close is someone's own: this row as usual. |
-| open, factory job `escalated`, kind POLICY or DEFECT | Todo | Set Todo if it is In Review or In Progress. Keep every label as it is (never add or remove `factory-escalated` here). Comment once `Review loop: #<n>'s factory job is escalated; back to Todo, where the factory resumes it once the factory-escalated label is gone.` |
+| open, factory job `escalated`, kind POLICY or DEFECT | Todo | Set Todo if it is In Review or In Progress. Keep every label as it is (never add or remove `factory-escalated` here). Comment once `Review loop: #<n>'s factory job is escalated; back to Todo, where the factory resumes it after you reply under the Factory question.` |
 | open, factory job `escalated`, kind SENSITIVE or none | (leave) | The human does that work; the factory never resumes it. |
 | open, anything else | In Review | Set In Review if it is not. |
 | none found | (leave) | Report it under "no PR". Don't change the state. |
@@ -149,10 +147,13 @@ and then to section 3, only once the state, the label and the comment ID are
 confirmed. If one is unconfirmed, stop the pass with the stopped-pass report
 before any PR maintenance or another issue.
 
-On a merged or closed PR, also remove the label `factory-escalated` if the
-issue carries it (`F gc` moves such a job to merged/closed, but never touches
-labels). Change a state only when it disagrees with the table, and comment
-once per change. Never touch Canceled or Duplicate issues.
+On a merged or closed PR with a recorded answer thread, the home Mac's
+`F gc --apply` confirms the closure in that thread after saving the job.
+Skip the table's comment and leave label cleanup to the helper for these
+jobs. For other closed or merged PRs, remove `factory-escalated` only
+when no other job on the issue is waiting on the owner. Change a state
+only when it disagrees with the table, and comment at most once per change.
+Never touch Canceled or Duplicate issues.
 
 ## 3. Open factory PRs: rework
 
@@ -282,19 +283,14 @@ its last line, `NEXT: {"next": ...}`:
    <the decision you need: raise the round cap, take the fix by hand, or close the PR>
    ```
 
-2. `F escalate <id> DEFECT`. It adds the label `factory-escalated` and sets
-   the state to **Todo** (section 2 keeps it there) itself, before it parks
-   the job; never write them yourself. Exit 4: Linear did not confirm them
-   and the job is unchanged; stop the pass with the stopped-pass report.
-3. On the Linear issue, comment `Review loop: #<pr>
-   escalated: <why>. Answer in a comment that starts with "Owner:" (or say
-   nothing, for a plain retry), then remove the factory-escalated label. To
-   answer in chat, start Claude Code directly and run /swe-factory answers.` This is a required Linear write (above): if the
-   comment ID is unconfirmed, stop the pass with the
-   stopped-pass report.
-4. Once it is confirmed, report it under "Needs your decision".
+2. `F escalate <id> DEFECT` adds `factory-escalated` and sets **Todo**
+   before parking. It then posts the question itself and returns `thread`.
+   Never duplicate the question. On exit 4 stop the pass with the stopped-pass
+   report. If the job is parked, retry only `F answers <id> --ask` for an
+   unconfirmed thread. Otherwise the job is unchanged.
+3. Once confirmed, report it under "Needs your decision".
 
-The factory loop finds the issue in Todo once the label is gone (`F
+The factory loop finds the issue in Todo once a reply arrives (`F
 claimable` → `resume`), collects the answer with `F answers` and reopens the
 job.
 
@@ -602,37 +598,27 @@ through the factory like any other issue.
 
 ## 6. Owner answers and screenshots
 
-**Owner answers from chat.** First run `F chat-pending`: it lists the jobs
-waiting on the owner (escalated POLICY or DEFECT, or a `[needs decision]`
-PR) that have owner answers from chat on this Mac not yet posted. For each
-job it lists, run `F answers <id>`, whatever its home: it checks each
-answer against its session transcript, posts the accepted ones to Linear as
-`Owner:` comments and takes `factory-escalated` off, so the steps below (and
-the factory loop, and the job's home Mac) see an answered question. Report
-answers it rejected (`chat.rejected`, with the reasons) under "Needs your
-decision" with the relevant Linear issue links. For a session ancestry
-rejection, direct the owner to comment with `Owner:` and remove
-`factory-escalated`, or start Claude Code directly and run `/swe-factory answers`.
-Continue the review pass. Exit 1: nothing waits. Exit 4: end the pass, as for
-any `F` exit 4.
+**Owner answers from chat.** Run `F chat-pending`. For `"cleanup": true`
+run only `F answers <id> --cleanup`. For each other row run `F answers <id>`
+on this Mac to collect verified chat answers once. Report `chat.rejected`
+under "Needs your decision" with the issue link and the reason. The owner
+can reply on Linear or start Claude Code directly and run `/swe-factory answers`.
+Exit 1 means nothing waits. End the pass on exit 4.
 
 **Answered decisions.** For each open `[needs decision]` factory PR (job
-`pr-open`, `"here": true`, no `hold`, `decision.md` line 1 `ESCALATE`): if its
-Linear issue no longer carries `factory-escalated`, the owner may have
-answered. Run `F answers <id>`:
+`pr-open`, `"here": true`, no `hold`, `decision.md` line 1 `ESCALATE`),
+run `F answers <id>` even with `factory-escalated` on the issue.
 
-- exit 0: it wrote `<job folder>/answers.md` (the question, with
-  decision.md's reasons under `### Why`, then every `Owner:` answer from
-  Linear and from the repo owner's PR comments, oldest first). Read it. An answer that declines the change → don't reopen; report
-  `declined, close #<pr>?` under "Needs your decision". Otherwise `F reopen
-  <id> --to approve --note <job folder>/answers.md`: pass that file itself,
-  never a copy or a summary (`F reopen` saves it as `answers-<k>.md`, which
-  the approver reads). The factory re-runs the approver with the answer; on
-  APPROVE the merge loop can merge. A refusal follows "Reopen refusals"
-  (section 3).
+- On exit 0 with a file, read `answers.md`. For a decline, run
+  `F answers <id> --defer` and report `declined, close #<pr>?` under
+  "Needs your decision". For a decision within the spec, run
+  `F reopen <id> --to approve`. It uses the recorded file and clears the
+  label after saving. On a cleanup failure retry only
+  `F answers <id> --cleanup`. If the decision requires owner action,
+  defer it and report the refusal.
   A spec change is a new job (GOO-827): an answer that adds, drops or
   changes a requirement or an acceptance criterion never reopens the job,
-  in any round. Don't reopen; re-add the label, and report `#<pr>: the
+  in any round. Run `F answers <id> --defer` and report `#<pr>: the
   answer changes the spec; a spec change is a new job (abandon for a
   narrow rebuild, or a new issue)` under "Needs your decision". An answer
   that ships the head over a
@@ -640,28 +626,23 @@ answered. Run `F answers <id>`:
   their own terminal; `F resolve` acts only on an escalated job, not on a
   `pr-open` one. When `F show` already has the waiver on the PR head
   (`pr_review` is `waived:<head>`, or `waived.<lens>.head` is the head),
-  reopen `--to approve` as above. Otherwise don't reopen: re-add the label,
+  reopen `--to approve` as above. Otherwise use `F answers <id> --defer`,
   comment `Review loop: #<pr> waits for your waiver from your own
   terminal: F set <id> pr_review=waived (the review) or F set <id>
-  waive:<lens>=<head> (a lens). Then remove the label again.`, and report
+  waive:<lens>=<head> (a lens).`, and report
   the same under "Needs your decision".
   One exception, for a PR from "Rules the owner delegated" in policy.md
   (`F show` has `provisional`, or `xmodel_dissent` for the job's round):
   when the answer picks an option other than the one built, asks to rework
   the cross-model findings, or you cannot tell, run `F reopen <id> --to
-  build --note <job folder>/answers.md` instead; the factory loop rebuilds
-  it (one round past the cap, once per job).
-- exit 1 (no answer after the question): re-add the label and comment
-  `Review loop: no reply starting with "Owner:" found on #<pr> or this issue
-  after the question; still waiting. Answer in a comment that starts with
-  "Owner:", then remove the label, or start Claude Code directly and run
-  /swe-factory answers.`
+  build` instead. The factory loop rebuilds it once past the cap.
+- On exit 1 with `needs_question` run `F answers <id> --ask` once to
+  restore the thread. Include any `reply_problem` under "Needs your decision".
+  On any other exit 1 or `deferred`, leave the issue and PR alone.
 - exit 2 (no question on record: no recorded ask, no PR and no job creation
   time): report `#<pr>: no question on record` under "Stale".
 - exit 4: end the pass, as for any `F` exit 4.
-- exit 5 (it wrote `answers.md`, but a concurrent write kept the record a
-  job built on a rule the owner delegated needs): no reopen this pass; the
-  next pass runs `F answers` again.
+- On exit 5, collect again next pass before any reopen.
 
 A job asked before the helper recorded the ask time is counted from the PR's
 creation (else the job's): the output then carries `"asked_from":
@@ -702,7 +683,7 @@ Write `~/.claude/factory/review-digest.md` (overwrite each pass) and print it:
 ```markdown
 # Review digest <date time>
 ## Needs your decision
-<factory PRs titled [needs decision] or whose job decision is ESCALATE. Include the PR, Linear issue link, job ID, and one line from "For the human". The owner can post an `Owner:` comment on the issue and remove `factory-escalated`, or start Claude Code directly and run `/swe-factory answers`.>
+<factory PRs titled [needs decision] or whose job decision is ESCALATE. Include the PR, Linear issue link, job ID, and one line from "For the human". Click Reply under the Factory question in Linear, or run `/swe-factory answers` in the Claude Code app or CLI.>
 <each pr-open job whose verify_runs.<round>.verdict is INCONCLUSIVE and whose verify_ok is not waived:<PR head>: "#<pr>: not reproduced (<reason>); waive from your terminal (F set <id> verify_ok=waived), or answer with steps">
 <each pr-open job whose verify_runs.<round> is a PASS with flags holding diff-finding and whose verify_ok is not waived:<PR head>: "#<pr>: verifier diff-finding; read round-<N>/review-verify.md, then waive from your terminal (F set <id> verify_ok=waived) or send it back">
 ## CI failing

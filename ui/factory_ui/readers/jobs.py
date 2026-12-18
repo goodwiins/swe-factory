@@ -129,6 +129,7 @@ SUMMARY_NEVER = (
     "init_id",  # internal token linking a job to its issue reservation
     "write_token",  # a credential-like token: who may write the document
     "docs",  # the Linear document links of the owner's workspace
+    "answer_cleanup",  # local label retry marker
     "retry_push",  # internal checkpoint, not a push authorization or a pending action
 )
 # Within `lease` and each `sessions` row: never the session that holds the

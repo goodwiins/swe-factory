@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse hook for the Linear MCP tools.
 
-Every Claude session posts as the owner's account, and the factory reads a
-comment that starts with `Owner:` as the owner's answer. So a session never
-writes one: `save_comment` is denied when its body is owner-prefixed, after
+Factory sessions share the owner's account. The helper reserves question
+threads for direct owner replies. Legacy `Owner:` comments also count, so
+a session never writes one: `save_comment` is denied when its body is owner-prefixed, after
 stripping leading whitespace, zero-width and BOM characters, markdown
 decoration (`> * _ # ` ~ -`, list markers) and HTML tags and comments,
 with a fullwidth colon or letters, in any case.
@@ -81,6 +81,10 @@ def verdict(tool: str, args: dict) -> str | None:
         return None
     if not isinstance(args, dict):
         return "a Linear save_comment whose input the guard cannot read"
+    # The helper's question_id reserves these thread roots on every Mac.
+    # The owner replies directly in Linear. Other threads are unaffected.
+    if any(str(args.get(k, "")).lower().startswith("fac70a11-") for k in ("parentId", "id")):
+        return "a write to a Factory decision thread reserved for the owner's reply"
     if any(owner_prefixed(s) for s in strings(args)):
         return ("a Linear comment that starts like an owner answer (`Owner:`): those "
                 "are the owner's own words, and a session never writes one.")

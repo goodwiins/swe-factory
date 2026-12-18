@@ -1,0 +1,111 @@
+#!/usr/bin/python3 -IS
+"""Codex stdio MCP bridge. The only tool input is a job ID.
+A selection can arrive only on the response channel for the open form.
+Load the checked Factory runtime per call, after the SessionStart sync.
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import runpy
+import sys
+from pathlib import Path
+
+
+JOB = r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}"
+TOOL = {
+    "name": "ask_owner",
+    "description": ("Ask the owner once about a pending ordinary Factory decision on this Mac. "
+                    "Use only in an attended answers session. Return status without repeating the answer."),
+    "inputSchema": {"type": "object", "properties": {"job": {"type": "string", "pattern": "^" + JOB + "$"}},
+                    "required": ["job"], "additionalProperties": False},
+}
+FALLBACK = "Use Reply under the current Factory question in Linear."
+
+
+class Bridge:
+    def __init__(self, source, sink):
+        self.source, self.sink = source, sink
+        self.forms = False
+
+    def send(self, ident, **packet):
+        print(json.dumps(dict(jsonrpc="2.0", id=ident, **packet)), file=self.sink, flush=True)
+
+    def receive(self):
+        for line in self.source:
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(msg, dict) and msg.get("jsonrpc") == "2.0":
+                yield msg
+
+    def elicit(self, call, form):
+        token = os.urandom(16).hex()
+        self.send(token, method="elicitation/create", params=form)
+        for msg in self.receive():
+            method = msg.get("method")
+            if "method" not in msg and msg.get("id") == token:
+                return msg.get("result") if "error" not in msg else None
+            if method == "notifications/cancelled" and msg.get("params", {}).get("requestId") == call:
+                return None
+            if method and "id" in msg:
+                if method == "ping":
+                    self.send(msg["id"], result={})
+                else:
+                    self.send(msg["id"], error={"code": -32000, "message": "A decision is already open."})
+        return None
+
+    def ask(self, call, params):
+        args, meta = params.get("arguments"), params.get("_meta")
+        if (params.get("name") != TOOL["name"] or not isinstance(args, dict) or set(args) != {"job"}
+                or not isinstance(args["job"], str) or not re.fullmatch(JOB, args["job"])):
+            return {"status": "rejected", "message": "Request one exact Factory job ID only."}
+        if not self.forms or not isinstance(meta, dict) or not isinstance(meta.get("threadId"), str):
+            return {"status": "rejected", "message": "Codex did not offer an interactive form. " + FALLBACK}
+        try:
+            # Nothing written by a helper, even an unexpected exception,
+            # may reach the protocol stream or include the owner's decision.
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                runtime = runpy.run_path(str(Path.home() / ".claude/factory/bin/factory"))
+                return runtime["codex_choice"](args["job"], meta["threadId"],
+                                               lambda form: self.elicit(call, form))
+        except (Exception, SystemExit):
+            return {"status": "unconfirmed", "message": (
+                "Factory could not confirm delivery. Check F answers for this job before asking again. " + FALLBACK)}
+
+    def serve(self):
+        for msg in self.receive():
+            if "id" not in msg or "method" not in msg:
+                continue
+            ident, method, params = msg["id"], msg["method"], msg.get("params", {})
+            if not isinstance(params, dict):
+                self.send(ident, error={"code": -32602, "message": "Invalid parameters."})
+                continue
+            if method == "initialize":
+                caps = params.get("capabilities")
+                offered = caps.get("elicitation") if isinstance(caps, dict) else None
+                self.forms = isinstance(offered, dict) and isinstance(offered.get("form"), dict)
+                result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "factory-owner", "version": "1"}}
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": [TOOL]}
+            elif method == "resources/list":
+                result = {"resources": []}
+            elif method == "resources/templates/list":
+                result = {"resourceTemplates": []}
+            elif method == "tools/call":
+                status = self.ask(ident, params)
+                result = {"content": [{"type": "text", "text": json.dumps(status)}],
+                          "isError": status["status"] in ("rejected", "unconfirmed")}
+            else:
+                self.send(ident, error={"code": -32601, "message": "Unknown method."})
+                continue
+            self.send(ident, result=result)
+
+
+if __name__ == "__main__":
+    Bridge(sys.stdin, sys.stdout).serve()

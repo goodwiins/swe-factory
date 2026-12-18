@@ -73,3 +73,13 @@ To let Claude Code or Codex choose one open issue, paste this prompt as written.
    is in scope, add that evidence to the issue once. If an external dependency
    or owner decision prevents further progress, report the exact blocker,
    what remains unverified, and what would unblock it. Leave the issue open.
+
+### Improving owner decisions
+
+For an owner decision regression, follow the [offline replay](README.md#owner-decision-replay)
+before changing the runtime. Capture a failing synthetic case first. Never put
+real replies, transcripts, job identifiers or credentials into fixtures.
+Use `python3 -I evals/owner_loop.py --baseline "$baseline"` to choose the
+next failing case. Fix one cause at a time and rerun the full replay against
+the original baseline. Stop when all cases pass or report the blocker.
+Keep the regression in the runtime suite and finish the checks above.

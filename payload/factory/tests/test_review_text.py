@@ -303,7 +303,7 @@ def test_escalation_label_and_needs_decision_prefix_are_the_helpers():
             "when decision.md is `ESCALATE` and drop it when it is `APPROVE`.") in s6
     auto = flat(sf_file("loop.md").split("## Autonomous mode: `/swe-factory next`", 1)[1])
     assert "re-add `factory-escalated`" not in auto
-    assert "run `F escalate <job> <KIND>` again" in auto
+    assert "`F answers <job> --defer`" in auto and "retry only `F answers <job> --cleanup`" in auto
 
 
 # --- GOO-881 ---------------------------------------------------------------
@@ -398,16 +398,12 @@ STEP_POINTER = re.compile(rf"\b[Ss]teps? ({_NUM}(?:(?:, | and | or | to ){_NUM})
 # Mentions of a step that a run which loads the file does not load. None is
 # a step to follow there: each says what the other part does.
 SF_POINTER_MENTIONS = {
-    ("job.md", "A7's no-reply note, holds no owner answer)"):
-        "names the one answers.md the loop writes, to say it holds no owner answer",
     ("job.md", "A3, swe-review section 6), so an answer"):
         "says the loops post chat answers too; a job session does nothing there",
     ("loop.md", "its session runs steps 2 to 7 of `## Steps`"):
         "says what the dispatched session runs; the loop itself does not",
     ("reference.md", "step 4 Rework), `lenses:<N>`"):
         "`F set`'s list names the step that sets the field",
-    ("reference.md", "the no-reply case of autonomous A7;"):
-        "Ground rules: names who may write answers.md",
     ("reference.md", "`rework-<N>.md` (steps 4 and 5)"):
         "Ground rules: names the steps that write the file",
     ("reference.md", "  A4)."):

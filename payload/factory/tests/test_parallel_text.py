@@ -190,9 +190,8 @@ def test_step_6_text_contract():
     auto = rest(sf_file("loop.md"), "## Autonomous mode")
     assert ("`F claim` exit 1, 2, 3 (another session took the job, or in mode `on` there is no room to "
             "drive it now), 4, 5 or 6: stop the pass") in auto
-    assert ("`F reopen` exit 1 (refused; also when the job already went back twice after an escalation "
-            "with no owner answer, so only the owner can send it back): run `F escalate <job> <KIND>` again "
-            "to put `factory-escalated` back") in auto
+    assert "`F reopen` exit 1 on a decision that needs owner action means leave the label in place" in auto
+    assert "`F answers <job> --defer`" in auto and "`retry` in the question thread" in auto
     s2b = part(sf_file("job.md"), "### 2b. Owner decisions before building", "### 3. Build")
     assert "`job <id> has no current claim: run F files <id>`" in s2b
     assert "(`comment` in the JSON, which ends with `To unblock: ...`)" in s2b
@@ -282,23 +281,20 @@ def test_required_linear_writes_stop_the_pass():
             "6's report.")
     assert done.index(stop) < done.index("6. Report: `Factory job <id>: draft PR #<n> <url>.")
     spec_q = " ".join(part(job, "### 2b. Owner decisions before building", "### 3. Build").split())
-    assert ("It puts the label `factory-escalated` on the Linear issue and sets the state to **Todo** "
-            "itself, before it parks the job; never write that label or state yourself. Its exit 4 means "
-            "Linear did not confirm them and the job is unchanged") in spec_q
-    assert ("The comment is a required Linear write (Ground rules): if it is unconfirmed, stop the pass "
-            "with the stopped-pass report, which also carries the `## For the human` section. Once it is "
-            "confirmed, for POLICY in an attended session the owner started directly, ask the owner here") in spec_q
-    assert "add the label `factory-escalated`" not in spec_q
-    # GOO-881: step 7 is in reference.md (the loop escalates too); its chat
-    # question is job.md's "Owner answers from chat".
+    assert "sets `factory-escalated` and **Todo** before parking" in spec_q
+    assert "Never write the label or state yourself" in spec_q
+    assert "Unconfirmed flags leave the job unchanged" in spec_q
+    assert "On exit 4 stop the pass with the stopped-pass report" in spec_q
+    assert "retry only `F answers <id> --ask`" in spec_q
+    assert "In an attended session the owner started directly, ask the owner here" in spec_q
     esc = part(ref, "### 7. Escalate", "## The owner's answer")
-    assert ("`F escalate` puts the label `factory-escalated` on the Linear issue and sets the state to "
-            "**Todo** itself, before it parks the job; never write that label or state yourself.") in esc
-    assert ("The comment is a required Linear write (Ground rules): if it is unconfirmed, stop the pass "
-            "with the stopped-pass report, which also carries the `## For the human` section. Once it is "
-            "confirmed, for POLICY and DEFECT, when the owner started this attended session directly, ask "
-            "them here (\"Owner answers from chat\", job.md).") in esc
-    assert "Add the label `factory-escalated`" not in esc
+    assert "`F escalate` puts `factory-escalated` on the Linear issue" in esc
+    assert "**Todo** before parking" in esc and "leaves the job unchanged" in esc
+    assert "it posts the question and returns `thread`" in esc
+    assert "On exit 4 stop the pass with the stopped-pass report" in esc
+    assert "retry only `F answers <id> --ask`" in esc
+    assert "`## For the human`" in esc and "attended session" in esc
+    assert "Owner:" not in spec_q + esc and "`F answers <id> --ask`" in done
     sync = part(rv, "## 2. Sync Linear with the PR", "## 3. Open factory PRs: rework")
     assert ("The writes of this section run only on the sync Mac of the issue's profile (section 1): "
             "when `~/.claude/factory/bin/factory --read-only host` does not print the profile's "
@@ -309,12 +305,11 @@ def test_required_linear_writes_stop_the_pass():
             "report before any PR maintenance or another issue.") in sync
     assert "runs on either Mac" not in sync
     rework = part(rv, "## 3. Open factory PRs: rework", "## 4. Bugs on the base branch")
-    assert ("`F escalate <id> DEFECT`. It adds the label `factory-escalated` and sets the state to "
-            "**Todo** (section 2 keeps it there) itself, before it parks the job; never write them "
-            "yourself.") in rework
-    assert ("This is a required Linear write (above): if the comment ID is unconfirmed, stop the pass "
-            "with the stopped-pass report. 4. Once it is confirmed, report it under \"Needs your "
-            "decision\".") in rework
+    assert "`F escalate <id> DEFECT` adds `factory-escalated`" in rework
+    assert "sets **Todo** before parking" in rework and "returns `thread`" in rework
+    assert "stop the pass with the stopped-pass report" in rework
+    assert "retry only `F answers <id> --ask`" in rework
+    assert 'Once confirmed, report it under "Needs your decision".' in rework
     s6 = part(rv, "## 6. Owner answers and screenshots", "## 7. Report what waits")
     for field, lead in (("screenshots", "These are required Linear writes (above)"), ("verify_shots", "The same rule holds")):
         assert (f"{lead}: set `{field}` only once every sheet's `prepare_file_upload` result and "
@@ -537,8 +532,8 @@ def test_waiting_digest_is_printed_whole():
 def test_in_review_comment_leaves_done_to_the_review_loop():
     sf = sf_all()
     assert "Leave Done to the merge loop" not in sf
-    step = bounded(sf_file("job.md"), "5. Linear: set the issue to **In Review**", "comment the factory writes starts with")
-    assert "Leave Done to the review loop (/swe-review section 2)." in step
+    step = bounded(sf_file("job.md"), "5. Linear: set the issue to **In Review**", "The state, the label and the comment")
+    assert "Leave Done to the review loop (/swe-review section 2)." in " ".join(step.split())
     assert "\n## 2. Sync Linear with the PR\n" in (TREE / "skills" / "swe-review" / "SKILL.md").read_text()
 
 
@@ -588,13 +583,13 @@ def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
     answer by reference.md's "The owner's answer", which loop.md A7's exit 0
     cites before its reopen."""
     sf = sf_all()
-    exit0 = part(sf_file("loop.md"), "- exit 0: it wrote `<folder>/answers.md`", "- exit 1 (no answer), KIND `DEFECT`")
-    assert exit0.index("\"The owner's answer\" in reference.md") < exit0.index("Otherwise reopen (below)")
+    exit0 = part(sf_file("loop.md"), "- On exit 0 with a file,", "- On exit 1 or `deferred`")
+    assert exit0.index("\"The owner's answer\" in reference.md") < exit0.index("Otherwise reopen below")
     answer = part(sf_file("reference.md"), "## The owner's answer", "## Unattended differences")
-    handler = ("An answer that picks Rebuild narrow: `F set <job> phase=abandoned rebuild=yes`, "
-               "comment `Factory: job <id> abandoned for a narrow rebuild; the next pass starts a "
-               "fresh job.`, and do not add `factory-skip`. `F claimable` then lists the issue as "
+    handler = ("An answer that picks Rebuild narrow means `F set <job> phase=abandoned rebuild=yes`. "
+               "In that case do not add `factory-skip`. `F claimable` then lists the issue as "
                "free, and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.")
+    assert "Do not post a second confirmation" in answer
     assert handler in answer
     assert answer.index("declines the work") < answer.index(handler)
     # GOO-858: the shipped gh-guard denies a close with a comment on a factory
@@ -602,7 +597,7 @@ def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
     leave = "If the job has a PR, leave it; the owner closes it."
     assert answer.index(handler) < answer.index(leave)
     assert "pr close" not in exit0 and "pr close" not in answer
-    chat = part(sf_file("job.md"), "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
+    chat = part(sf_file("job.md"), "3. On exit 0 with a file,", "4. Only rejected records, or exit 1")
     assert ("an answer that picks Rebuild narrow abandons it with `F set <job> phase=abandoned "
             "rebuild=yes` and without `factory-skip`, so the next pass starts a fresh job from "
             "base") in chat
@@ -616,36 +611,25 @@ def test_rebuild_narrow_answer_has_a_handler_and_the_cap_row_defers_to_it():
 
 
 def test_owner_answers_that_ship_the_head_or_change_the_spec_are_not_reopened():
-    """GOO-827, review of #99 (M2): an answer that ships the head over a
-    CHANGES, or that changes the spec where that is a new job, is not
-    reopened by A7, by the chat path or by the review loop. The label goes
-    back on (F answers took it off), and the owner gets the command for
-    the phase: F resolve for an escalated job, F set waivers for a
-    [needs decision] PR, which F resolve refuses."""
-    exit0 = part(sf_file("loop.md"), "- exit 0: it wrote `<folder>/answers.md`", "- exit 1 (no answer), KIND `DEFECT`")
-    reopen = exit0.index("Otherwise reopen (below)")
-    for s in ("changes the spec of a job with a PR or in its last round",
-              "ships the head over a CHANGES (GOO-827)", "`F escalate <job> <KIND>` puts the label back"):
-        assert exit0.index(s) < reopen, s
-    chat = part(sf_file("job.md"), "3. Exit 0 with `chat.new` or `chat.accepted` at least 1", "4. Only rejected records, or exit 1")
-    for s in ("or of a job in its last round before the cap (`round` equals `max_rounds`), PR or not",
-              "an escalated job with `F escalate <job> <KIND>`, then tell the owner to run `F resolve <job> "
-              "--waive <what> --to approve`",
-              "a `[needs decision]` PR (`pr-open`, which `F resolve` refuses) by adding the label again",
-              "`F set <job> pr_review=waived` or `F set <job> waive:<lens>=<head>`"):
-        assert s in chat, s
+    """Keep the question open across the picker, chat and the PR review loop."""
+    loop = part(sf_file("loop.md"), "A7. **Resume or start one job**", "**A `free` id.**")
+    assert loop.index("a change of spec or shipping over CHANGES") < loop.index("Otherwise reopen")
+    chat = part(sf_file("job.md"), "3. On exit 0 with a file,", "4. Only rejected records, or exit 1")
+    assert "in its last round before the cap (`round` equals `max_rounds`), PR or not" in chat
     answer = part(sf_file("reference.md"), "## The owner's answer", "## Unattended differences")
     assert "nor in the last round before the cap (`F show` → `round` equals `max_rounds`), PR or not" in answer
-    assert "put it back with `F escalate <job> <KIND>`" in answer
-    # F escalate parks a pr-open job: a [needs decision] PR gets the label back by hand.
-    assert ("a `[needs decision]` PR: add the label again, since `F escalate` would park a "
-            "`pr-open` job") in answer
-    assert "F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>" in answer
-    decided = part(skill("swe-review"), "**Answered decisions.**", "- exit 1 (no answer after the question)")
+    for path in (loop, chat, answer):
+        assert "`F answers <job> --defer`" in path and "`F answers <job> --cleanup`" in path
+        assert "put the label back" not in path
+    for path in (chat, answer):
+        assert "`F resolve <job> --waive <what> --to approve`" in path
+    assert "`F set <job> pr_review=waived` or `F set <job> waive:<lens>=<head>`" in answer
+    decided = part(skill("swe-review"), "**Answered decisions.**", "**Screenshots.**")
+    assert "even with `factory-escalated` on the issue" in decided
     assert "`F resolve` acts only on an escalated job, not on a `pr-open` one" in decided
     assert "F set <id> pr_review=waived (the review) or F set <id> waive:<lens>=<head> (a lens)" in decided
     assert "F resolve <id>" not in decided
-    assert "in any round. Don't reopen; re-add the label, and report `#<pr>: the answer changes the spec" in decided
+    assert "in any round. Run `F answers <id> --defer` and report `#<pr>: the answer changes the spec" in decided
     # A lens waiver does not skip a Claude Code review's CHANGES (nit 1).
     step2 = part(skill("swe-review"), "2. **Findings not sent back yet.**", "Find the findings")
     assert "a job whose `pr_review` is not waived on the head is not skipped here" in step2

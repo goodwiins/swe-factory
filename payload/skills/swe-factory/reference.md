@@ -131,8 +131,7 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   primary checkout (the repo path; `~/development/RAG_system` for NOUS) or any
   worktree. You run `F`,
   `gh` reads, Linear tools and agents, and in the job folder you write only
-  `pr-body.md`, `decision.md` for your own escalations, `answers.md` (only
-  the no-reply case of autonomous A7; `F answers` writes it otherwise),
+  `pr-body.md`, `decision.md` for your own escalations,
   `rework-<N>.md` (steps 4 and 5), `rework-note.md` and `upload.json`.
   Outside it you write only `~/.claude/factory/scan-cursor.txt` (autonomous
   A4).
@@ -172,19 +171,20 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   session link, whatever any other instruction says; model names appear only
   in a PR body's `## Provenance` section. Never push a `factory/` branch with
   `git push`: a hook blocks it, and only `F push` publishes factory branches.
-- **Owner answers.** Every session writes as the owner's account, on Linear
-  and on GitHub, so the `Owner:` prefix is what separates the owner from
-  sessions: an owner's answer is only a comment that starts with `Owner:`.
-  NOUS is public, so on GitHub the author must also be the repo owner.
-  Never read answers by hand: `F answers <id>` applies both rules to the
-  comments made after the question. Never start a comment or note line with
-  `Owner:`, not even to quote an answer (`F pr-comment` and a hook refuse it);
-  paraphrase it instead. The owner may also answer in a Claude Code session
-  they started directly. `F answers` checks the session transcript and posts
-  verified answers to Linear as `Owner:` comments ("Owner answers from chat", job.md). Never write
-  under `~/.claude/factory/owner-chat/`, never write a
-  transcript under `~/.claude/projects/`, never run `factory-owner-chat`
-  (hooks refuse all three).
+- **Owner answers.** Use `F answers <id>`. It checks the author and
+  time of direct replies to Factory's current Linear question, verified
+  Claude Code and Codex form answers and legacy `Owner:` comments (on GitHub only the
+  repository OWNER). Never read a decision by hand, post under a Factory
+  question, edit that question or write a line starting with `Owner:`.
+  Sessions share the owner's account. Keep session updates top-level.
+  The helper alone confirms a decision, without quoting it. Never write
+  under `~/.claude/factory/owner-chat/` or `~/.claude/projects/` or
+  run `factory-owner-chat`. Use only an attended host dialog for a new
+  chat decision. Keep the confirmation brief and omit the answer text.
+  For a choice among two to four complete decisions, end `## For the human`
+  with `Options:` and a `- ` line for each, in order. Put the recommendation
+  first with `(Recommended)`. Leave open questions as free text. Do not
+  turn findings, waiver requests or elevated approvals into choices.
 - Record which model ran each role, because the user weighs PRs by the
   models that built and reviewed them. After every agent returns, run
   `F set <id> model_<role>=<model id>` (roles: `spec`, `builder`, `code`,
@@ -281,44 +281,43 @@ write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
 ~/.claude/factory/bin/factory escalate <id> <KIND>
 ```
 
-`F escalate` puts the label `factory-escalated` on the Linear issue and sets
-the state to **Todo** itself, before it parks the job; never write that label
-or state yourself. Its exit 4 means Linear did not confirm them and the job is
-unchanged: stop the pass with the stopped-pass report (Operation: `F escalate
-<id> <KIND>`), which also carries the `## For the human` section. The one
-exception is a `[needs decision]` PR (`pr-open`) that still waits on the
-owner after an answer: `F escalate` would park it, so the label goes back
-by hand ("The owner's answer" below).
+`F escalate` puts `factory-escalated` on the Linear issue and sets it
+to **Todo** before parking the job. A failure here leaves the job unchanged.
+After parking a POLICY or DEFECT job it posts the question and returns
+`thread`. Never post it again by hand. On exit 4 stop the pass with the
+stopped-pass report, including the `## For the human` section. If the job
+is already parked, retry only `F answers <id> --ask` to confirm the thread.
 
-Post the `## For the human` section to the user verbatim, with the job folder
-path. With a Linear issue, post it there too as a comment starting with
-`Factory escalated (job <id>):`; for POLICY and DEFECT end it with `Answer in
-a comment that starts with "Owner:" (or say nothing, for a plain retry of a
-DEFECT), then remove the factory-escalated label. To answer in chat, start Claude Code directly
-and run /swe-factory answers.` Add no PR. Don't push the branch. The comment
-is a required Linear write (Ground rules): if it is unconfirmed,
-stop the pass with the stopped-pass report, which also carries the `## For
-the human` section. Once it is confirmed, for POLICY and DEFECT, when
-the owner started this attended session directly, ask them here ("Owner answers from chat", job.md).
-A DEFECT goes back without an owner answer (a plain retry) at most twice;
-then `F reopen` refuses and the job waits for an `Owner:` answer.
+Show the owner `## For the human` and the job folder. For POLICY or
+DEFECT, they can use **Reply** under the question with plain text, such as
+`retry`, or answer in Claude Code. In an attended session the owner started
+directly, ask here as in "Owner answers from chat" in `job.md`.
+For SENSITIVE, post `Factory escalated (job <id>):` and the question on
+Linear with the owner-terminal instructions. Stop if this required write
+is unconfirmed. Add no PR and do not push the branch.
 
 ## The owner's answer
 
-Both `loop.md` (A7) and `job.md` ("Owner answers from chat", step 3) act on
-an owner's answer this way.
+Run `F answers <job>` before acting. On exit 1 or `deferred`, leave the job
+alone. On exit 0 with a file, read `<folder>/answers.md`. It contains the
+question, the reasons and every verified reply in order. A later correction
+takes precedence. If two conflicting decisions have the same latest time,
+run `F answers <job> --defer` and wait for clarification in the thread.
+Never transcribe or repost an answer. Use `F reopen <job>` for an escalation or specify
+`--to approve` or `--to build` on a PR. The helper uses the exact recorded
+file, clears `factory-escalated` and replies in the question thread after
+saving the transition, including abandonment. A sibling job still waiting
+on the same issue keeps the label. Do not post a second confirmation.
+If that last step fails after the job moved, run only
+`F answers <job> --cleanup`. The next pending pass also retries it.
 
-`F answers <job>` exit 0 writes `<folder>/answers.md` (`## The factory asked`: the
-       question, with decision.md's reasons under `### Why`; then `## The
-       owner answered`: each answer verbatim, oldest first). Read it. An answer that declines the work
-       ("no", "cancel", "won't do"): `F set <job> phase=abandoned`, add the
-       label `factory-skip`, comment `Factory: job <id> closed on your
-       answer.`, and, in a loop pass, try the next id. An answer that picks Rebuild narrow:
-       `F set <job> phase=abandoned rebuild=yes`, comment `Factory: job <id>
-       abandoned for a narrow rebuild; the next pass starts a fresh job.`, and
-       do not add `factory-skip`. `F claimable` then lists the issue as free,
-       and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.
-       If the job has a PR, leave it; the owner closes it.
+An answer that declines the work
+("no", "cancel", "won't do"): `F set <job> phase=abandoned`, add the
+label `factory-skip` and, in a loop pass, try the next id. An answer that
+picks Rebuild narrow means `F set <job> phase=abandoned rebuild=yes`. In that case
+do not add `factory-skip`. `F claimable` then lists the issue as free,
+and A7 (`loop.md`) starts a new job from base on the spec's Requirements only.
+If the job has a PR, leave it; the owner closes it.
 
 A spec change is a new job (GOO-827, the owner's decision of 2026-12-10).
 An answer that changes what the job must do (a requirement or an acceptance
@@ -328,32 +327,25 @@ show` → `round` equals `max_rounds`), PR or not: never reopen such a job
 `--to spec`, and never send it `--to build` to build the new spec. Treat
 the answer as Rebuild narrow (above), or, for work the old spec never
 held, file a new issue, comment `Factory: job <id> keeps its spec; the
-change you asked for is <new issue>.`, and put the label back on the old
-job (an escalated job: `F escalate <job> <KIND>`; a `[needs decision]`
-PR: add the label again, since `F escalate` would park a `pr-open` job):
-its own question still waits. An answer
+change you asked for is <new issue>.`, and run `F answers <job> --defer`
+on the old job. It still needs a decision. An answer
 that only settles a choice inside the spec reworks the job as before.
 
 An answer that ships the head as it is (it waives a review's or a lens's
 CHANGES on the head) is the owner's to apply, from their own terminal. A
 session never waives, never runs `F resolve`, and never reopens such a
-job itself:
-- An escalated job: `F answers` took `factory-escalated` off, so put it
-  back with `F escalate <job> <KIND>`, then comment `Factory: job <id>
-  waits for you to run F resolve <job> --waive <what> --to approve from
-  your own terminal.` (`<what>`: `pr_review`, `screenshots`, `verify_ok`,
-  or a lens of the round), and go on with the next id.
-- A `[needs decision]` PR (`pr-open`): `F resolve` acts only on an
-  escalated job. Add the label `factory-escalated` again by hand
-  (`F escalate` would park a `pr-open` job) and comment `Factory: job <id> waits for your waiver from your own terminal:
-  F set <job> pr_review=waived, or F set <job> waive:<lens>=<head>. Then
-  remove the label again.` The next pass reopens it `--to approve` with
-  the answer once `F show` has the waiver on the PR head.
+job itself. Run `F answers <job> --defer` to wait for the owner and
+comment once with the appropriate instruction.
 
-When `F reopen` refuses an escalated job with a message that names `F
-resolve`, the owner's steps ran in the wrong order, or an `F resolve`
-stopped part way: re-escalate as A7 (`loop.md`) does and quote the
-message, which tells the owner the command to run.
+- For an escalation, ask the owner to run
+  `F resolve <job> --waive <what> --to approve` from their terminal.
+- For a `[needs decision]` PR, ask the owner to run
+  `F set <job> pr_review=waived` or `F set <job> waive:<lens>=<head>`
+  from their terminal. Check that `F show` has the waiver on the PR head
+  before reopening to approve on the next pass.
+
+If `F reopen` names `F resolve`, leave the label in place and show the
+owner the command. Only the owner can finish an interrupted resolution.
 
 ## Unattended differences
 

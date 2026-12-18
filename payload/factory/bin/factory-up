@@ -372,7 +372,8 @@ def post_answers() -> None:
             f"{_last(err) or _last(out)}")
         return
     try:
-        jobs = [j["id"] for j in json.loads(out)["pending"] if isinstance(j.get("id"), str)]
+        jobs = {j["id"]: j.get("cleanup") is True for j in json.loads(out)["pending"]
+                if isinstance(j.get("id"), str)}
     except (ValueError, KeyError, TypeError, AttributeError):
         log("answers: chat-pending printed no job list")
         return
@@ -386,10 +387,11 @@ def post_answers() -> None:
     except (OSError, ValueError):
         seen = {}
     now = {}
-    for job in jobs:
+    for job, cleanup in jobs.items():
+        args = ["answers", job] + (["--cleanup"] if cleanup else [])
         tries = []
         for _ in range(2):  # exit 5: a concurrent write; run it again once
-            rc, out, err = _helper("answers", job, timeout=ANSWERS_TIMEOUT)
+            rc, out, err = _helper(*args, timeout=ANSWERS_TIMEOUT)
             tries.append(rc)
             if rc != 5:
                 break

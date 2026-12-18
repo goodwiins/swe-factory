@@ -940,7 +940,7 @@ def _files_on(d: dict) -> None:
     sys.exit(1)
 
 
-def unblock_action(h: dict | None, waiter: str = "<waiter>") -> str:
+def unblock_action(h: dict | None, waiter: str = "<waiter>", *, processing: bool | None = None) -> str:
     """What would free a waiting job from holder `h` (wait/wake polish,
     2026-12-01): one line for F wake's refusal, the park comment, F waiting
     and the UI. The holder keeps its claim in every case below (see
@@ -950,6 +950,10 @@ def unblock_action(h: dict | None, waiter: str = "<waiter>") -> str:
         return "the holder is gone: F wake will pass"
     tag, ph = h.get("linear") or h.get("id"), h.get("phase")
     if ph == "escalated" or waits_on_owner(h):
+        if processing is None:
+            processing = bool(answer_processing(h))
+        if processing:
+            return f"let Factory finish processing the answer for {tag}"
         how = f"answer {tag}'s question (F waiting)"
     elif ph == "pr-open":
         how = f"merge or close {tag}'s PR #{h.get('pr')}" if h.get("pr") else f"merge or close {tag}'s PR"
@@ -2345,7 +2349,7 @@ def decision_head(lines: list[str]) -> str | None:
     return None
 
 
-def archive_decision(folder: Path, k: int) -> None:
+def archive_decision(folder: Path, k: int) -> Path | None:
     """Move decision.md aside as decision-<k>.md (the next free k), so a later
     round never inherits an older verdict."""
     old = folder / "decision.md"
@@ -2353,7 +2357,7 @@ def archive_decision(folder: Path, k: int) -> None:
         return
     while (folder / f"decision-{k}.md").exists():
         k += 1
-    old.replace(folder / f"decision-{k}.md")
+    return old.replace(folder / f"decision-{k}.md")
 
 
 def ui_changed(files: list[str]) -> list[str]:

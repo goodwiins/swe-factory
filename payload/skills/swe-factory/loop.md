@@ -149,13 +149,11 @@ A2. **Check the usage budget** before starting new work. Run `F budget` from
      - exit 4 (Linear down) or 6: as in A1.
    - exit 0 otherwise: go on. With `"new": false`, A7 takes `resume` ids
      only; name `why` in the idle line.
-A3. **Find candidates.** First post owner answers from chat: run
-   `F chat-pending`. Exit 0: for each job it lists, run `F answers <job id>`
-   (whatever its home; it posts the chat answer to Linear as an `Owner:`
-   comment and takes `factory-escalated` off), and do nothing more with its
-   output here: an escalated job then comes back through `F claimable` →
-   `resume` (A5) on its home Mac, and a `[needs decision]` PR through
-   the review loop. Exit 1: none. Exit 4 or 6: as in A1. Then read the
+A3. **Find candidates.** Run `F chat-pending`. For each `"cleanup": true`
+   row run only `F answers <job id> --cleanup`. For other rows run
+   `F answers <job id>` on this Mac to collect verified chat answers once.
+   The home Mac picks them up through A5 or the PR review loop. Exit 1
+   means nothing waits. Handle exits 4 and 6 as in A1. Then read the
    profiles with `F --read-only profile --list`, and run Linear
    `list_issues` with team `<linear.team>` (once per distinct team of the
    autonomous profiles; `GOO` in every shipped profile), state
@@ -175,14 +173,15 @@ A3. **Find candidates.** First post owner answers from chat: run
    its `F claimable` and `F init` below take `--repo NAME`. Every other
    issue is the default profile's, `nous`, without `--repo`.
    Skip issues that:
-   - carry the label `factory-skip` (the user's opt-out) or
-     `factory-escalated` (waiting for the owner);
+   - carry the label `factory-skip` (the user's opt-out);
    - carry the label `Security`. NOUS is public, so a PR for an unfixed
      vulnerability discloses it. Security fixes stay with the human;
    - have sub-issues, or bundle several findings in one issue ("Medium and low
      findings", "Remaining ... gaps"). They are too broad for one job;
    - start with `[Owner]`, or ask for a deploy or a production check.
 
+   Keep `factory-escalated` issues for `resume` only. Never start a fresh
+   job on a labeled issue.
    Keep single-scope CI timing and re-measurement issues in the list. A
    reproducible, dated audit is a repository change. Do not require a code fix.
 
@@ -205,14 +204,17 @@ A4. **Windows.** Check the list in windows of 15 ids, at most 4 windows (60
 A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    profile among them, as A3 says) prints `{"cap_left",
    "free", "resume", "elsewhere", "held", "taken"}`. `resume` maps an issue to
-   its escalated POLICY or DEFECT job, homed here and not on hold, whose
-   issue no longer carries `factory-escalated`: the owner removed it, which
-   means "answered, go on". A job whose issue still carries the label is
-   under `taken` (it waits on the owner), and so is an issue of a
+   its home POLICY or DEFECT escalation. The helper checks replies even
+   while `factory-escalated` is present. Jobs with no reply are
+   under `taken`. For each job in `needs_question` run `F answers <job> --ask`
+   once to repair a missing thread or replace an old question that required a
+   prefix. Keep the job parked. On exit 4 use the stopped-pass report.
+   For `reply_problem`, include the issue and reason in the idle report.
+   The label alone never authorizes work. Also under `taken` is an issue of a
    manual-only profile (its job's, or its Linear project's). `elsewhere`
    (homed on the other Mac: resumed there), `held` (on hold) and `taken` are
    skipped; name them in the idle line. Only `resume` ids go to `F reopen`.
-   If `unchecked` lists ids, GitHub did not confirm their PRs. This includes
+   If `unchecked` lists ids, PRs or owner replies could not be confirmed. This includes
    incomplete rows, searches at the 200-result cap and the 60-second
    shared PR search deadline for a window. Keep those
    ids out of dispatch. Continue with confirmed candidates. If all windows
@@ -228,6 +230,7 @@ A6. **Linear-side check**, for each `resume` and `free` id in priority order:
    `get_issue` with `includeRelations: true`. For candidates from A3's
    scan, reapply the project exclusion to the current issue and discard any
    match. Skip any remaining issue when:
+   - it carries `factory-skip`, or is `free` and carries `factory-escalated`;
    - any `blockedBy` issue is not Done or Canceled;
    - the description says to wait for another PR or issue ("wait for",
      "after #", "blocked on") and that PR is not merged or that issue is not
@@ -247,60 +250,24 @@ A6. **Linear-side check**, for each `resume` and `free` id in priority order:
    trigger a run, spend credits, split a bundle or change production for
    this route. If the evidence is not available, name what is missing.
 A7. **Resume or start one job**, the first id that passes:
-   - **A `resume` id.** Run `F answers <job>`. It collects the owner's answers
-     given after the question: Linear comments that start with `Owner:`, and
-     PR comments that start with `Owner:` written by the repo owner's account
-     (NOUS is public), after posting this Mac's accepted owner answers
-     from chat to Linear (`chat` in its output). Never read comments for
-     answers yourself.
-     - exit 0: it wrote `<folder>/answers.md`. Read it and act on it as "The
-       owner's answer" in reference.md says: a declining answer, or one that
-       picks Rebuild narrow, is handled there and not reopened. Nor is one
-       that changes the spec of a job with a PR or in its last round, or
-       one that ships the head over a CHANGES (GOO-827): reference.md says
-       how; for the head, `F escalate <job> <KIND>` puts the label back and
-       a comment names the command the owner runs.
-       Otherwise reopen (below).
-     - exit 1 (no answer), KIND `DEFECT`, and no comment on the issue after
-       the `asked_at` that `F answers` printed other than the factory's or
-       the review loop's own (`Factory...`, `Review loop:`): a plain retry.
-       KIND is `F show` → `kind`, else `F show` → `decision.kind`, else the
-       `KIND:` line (line 2) of the current `<folder>/decision.md`. `asked_at`
-       is UTC (`2026-11-24T10:00:00Z`), and Linear's comment `createdAt` is
-       UTC too: compare them as UTC times, never against a local clock.
-       Write `<folder>/answers.md`:
-
-       ```markdown
-       ## The factory asked
-       <decision.md's "For the human" section, verbatim>
-
-       ### Why
-       <decision.md's "Why" section, verbatim; leave out this heading when there is none>
-
-       ## The owner answered
-       The owner removed the label without a reply: try again.
-       ```
-
-       Then reopen (below).
-     - exit 1 otherwise (KIND `POLICY`, or a DEFECT with other comments but
-       no answer): run `F escalate <job> <KIND>` again (on an escalated job
-       it only puts `factory-escalated` back and sets **Todo**; exit 4: stop
-       the pass, as in A1), comment `Factory: no reply
-       starting with "Owner:" found after the question; still waiting.
-       Answer in a comment that starts with "Owner:", then remove the
-       label.`, and try the next id.
+   - **A `resume` id.** Run `F answers <job>`. Only the helper collects
+     owner comments made after the question. Never copy an answer.
+     - On exit 0 with a file, read it. Follow "The owner's answer" in
+       reference.md for a decline, Rebuild narrow, a change of spec or
+       shipping over CHANGES. Otherwise reopen below.
+     - On exit 1 or `deferred`, leave the job and issue alone. Try the
+       next id. A DEFECT retry needs an explicit answer such as `retry` in the question thread.
      - exit 2 (no question on record: no recorded ask, no PR and no job
        creation time): as a refused reopen, below.
      - exit 4 or 6: as in A1.
-     - exit 5 (`answers.md` written, the `answered` record lost to a
-       concurrent write): run `F answers <job>` again; no reopen before it
-       exits 0.
+     - exit 5 (the question or job changed during collection): run
+       `F answers <job>` again. Reopen only after exit 0 with a file.
      - `"asked_from": "fallback"` in the output (a job asked before the
        helper recorded the ask time; it counts from the PR's creation, else
        the job's): fine, go on as for that exit code.
 
-     **Reopen**: `F reopen <job> --note <folder>/answers.md`, passing that
-     file itself, never a copy or a summary. It sends the job back to the
+     **Reopen** with `F reopen <job>`. It selects the exact recorded
+     `answers.md`, verifies the question and sends the job back to the
      spec when it stopped there (the answers become `answers-<k>.md`).
      If an approved push failed solely on a dirty worktree, a recorded
      `Retry` on the same clean head returns to `approve` in the same round.
@@ -308,8 +275,7 @@ A7. **Resume or start one job**, the first id that passes:
      Never clean a job worktree yourself. Other retries return
      to build with the answers as the rework (`rework-<round>.md`), and it
      also saves them as `answers-<k>.md`, which the approver reads. Set the
-     issue In Progress,
-     comment `Factory job <id> resumed with your answer.`, and dispatch the
+     issue In Progress. The helper replies in the thread. Dispatch the
      job (Dispatch, step 1); its session continues at
      the new phase (Resuming a job). `F reopen` ends with `next`: act on
      it as on the exit code it stands for below (`continue` exit 0, `report`
@@ -322,9 +288,8 @@ A7. **Resume or start one job**, the first id that passes:
      session took the job, or in mode `on` there is no room to drive it
      now), 4, 5 or 6: stop the pass (4 and 6 are reported as in A1);
      the job is queued and a later `F active` hands it out. `F reopen`
-     exit 1 (refused; also when the job already went back twice after an
-     escalation with no owner answer, so only the owner can send it back):
-     run `F escalate <job> <KIND>` again to put `factory-escalated` back,
+     exit 1 on a decision that needs owner action means leave the label
+     in place. Run `F answers <job> --defer` for that decision and
      comment once `Factory: cannot resume job <id>:
      <message>` (unless that comment is already there), and try the next id.
      Never retry it in the same pass. A refusal whose message names `F
@@ -335,9 +300,9 @@ A7. **Resume or start one job**, the first id that passes:
      file ... not found`): this pass built the command wrong. Check that
      `<folder>/answers.md` exists and that the command has no other flag,
      and run it once more, corrected. A second exit 2 is handled like exit
-     1. Exit 4 or 6: as in A1. Exit 5 (a concurrent write, or GitHub
-     unreachable): print `Factory paused: <message>` and wake in 1800
-     seconds; the next pass finds the same `resume` id and runs it again.
+     1. If the job already moved and label removal failed, retry only
+     `F answers <job> --cleanup`. Never repeat the transition. Otherwise
+     handle 4 or 6 as in A1 and retry a concurrent write on the next tick.
    - **A `free` id.** Step 1 (reference.md: `F init` and the issue update),
      with the issue title plus the full
      description as the request; on `F init` exit 0, dispatch the new job
@@ -381,7 +346,9 @@ A8. **Nothing eligible** in any window. Before reporting idle, reconcile
 with the digest `~/.claude/factory/bin/factory --read-only waiting` prints:
 its first line `WAITING ON HUMAN: <n>`, then one line per job that waits on
 a human (escalated, or a `[needs decision]` draft PR), with its id, issue,
-kind, where it waits and the question from decision.md. Print it verbatim
+kind, where it waits and the question or required action. A separate
+`FACTORY PROCESSING` block shows pending deliveries or cleanup. Leave those
+to the collector and the eligible worker. Print the digest verbatim
 and add nothing; print every line, the `WAITING ON JOB` block included.
 Exit 4 (Linear down) still prints this Mac's cached digest: print it with its
 `STALE` note. The digest only reads; it never notifies, so the

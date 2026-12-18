@@ -808,7 +808,7 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
 
 def owner_answered_after(d: dict, rec: dict | None) -> bool:
     """Whether `F answers` recorded an owner answer (`answered`, helper-kept,
-    from `Owner:` comments only) given after `rec` was put to the owner on a
+    from a verified reply) given after `rec` was put to the owner on a
     [needs decision] draft PR (`rec.asked`, set by F push). `rec` is the
     `provisional` record or one `xmodel_dissent` entry."""
     asked = epoch((rec or {}).get("asked"))

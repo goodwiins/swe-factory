@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import BIN, F, FakeLinear, as_owner, call, jobs, make_job  # noqa: F401
+from test_factory import BIN, F, FakeLinear, as_owner, call, jobs, make_job, recorded_note  # noqa: F401
 
 STAGE = BIN.parent.parent  # mirrors ~/.claude
 SYS_PY = "/usr/bin/python3"
@@ -283,6 +283,7 @@ def test_reopen_to_spec_clears_the_pin_and_verify_reproducible(vjobs, tmp_path):
              verify_pin=PIN, verify_reproducible="no:" + "5" * 64,
              verify_shadow={"1": {"skipped": "budget"}})
     (tmp_path / "a.md").write_text("Owner: it answers 500 today; 200 after.")
+    recorded_note("j", tmp_path / "a.md")
     assert call(F.cmd_reopen, "j", ["--to", "spec", "--note", str(tmp_path / "a.md")]) == 0
     d = F.load("j")
     assert "verify_pin" not in d and "verify_reproducible" not in d

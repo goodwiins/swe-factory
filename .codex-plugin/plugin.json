@@ -1,9 +1,10 @@
 {
   "name": "swe-factory",
-  "version": "0.2.113",
+  "version": "0.2.115",
   "description": "Run a Factory job from a feature request or Linear issue to a reviewed draft PR.",
   "author": { "name": "goodwiins" },
   "skills": "./codex/skills/",
   "hooks": "./codex/hooks.json",
+  "mcpServers": "./codex/mcp.json",
   "interface": { "displayName": "SWE Factory", "shortDescription": "Build and review one Factory job in Codex" }
 }

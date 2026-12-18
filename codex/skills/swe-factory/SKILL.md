@@ -54,19 +54,42 @@ instructions below apply wherever the shared workflow uses Claude tools.
   reading, it can start the first job on its Mac when the other gates pass.
   If a job is already running, wait for it to finish or start the second job
   from a Claude Code CLI session with its own fresh, under-limit reading.
-- `answers [<id>]` lists waiting questions or runs `F answers <id>` for the
-  named job. For a new decision, show the question and the issue link. The
-  owner can comment on the issue starting with `Owner:` and remove the
-  `factory-escalated` label for a POLICY or DEFECT job. Collect the recorded
-  answer with `F answers` before following "The owner's answer" in
-  `reference.md` and the reopen in step 3 of "Owner answers from chat" in
-  `job.md`.
+- `answers [<id>]` handles a named job or the queue from `F --read-only waiting`.
+  In an attended session, skip held, remote, resolving and SENSITIVE jobs.
+  Never open a form for a `FACTORY PROCESSING` row. For an eligible local
+  job, check `F answers <id>` and follow the saved-answer steps below. For a
+  committed transition retry only `F answers <id> --cleanup`.
+  Skip deferred questions in the queue. Offer a follow-up only if the
+  owner explicitly wants to change the decision on that job.
+  For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool
+  `ask_owner` with just the exact job ID in `job`. It collects existing
+  decisions before offering a form. Never use it from an unattended pass
+  or subagent. Never send a question, choice, answer or owner credentials.
+  - On `saved` or `superseded`, continue with the current saved answers.
+    A superseded selection cannot be credited to this form. Read
+    `answers.md` on this Mac and follow
+    "The owner's answer" in `reference.md` and step 3 of "Owner answers
+    from chat" in `job.md`. Respect the current lease, writer checks and
+    all reopen limits. On `applied`, report the committed outcome and stop.
+    If `cleanup_pending` is true, retry only `F answers <id> --cleanup`.
+  - On `pending` or `unconfirmed`, run `F answers <id>` to check delivery.
+    On exit 0 with a file follow the same steps. On `deferred` or a failed
+    read leave it for collection. Never ask the owner to submit twice.
+  - On cancellation or decline, stop asking. If the form is unavailable or
+    rejected, report the reason. Link **Reply** under the current Factory
+    question in Linear. Restore a missing question with `F answers <id> --ask`
+    only after the collector reports `needs_question`. Claude Desktop's Code
+    tab and the Claude Code CLI also support `/swe-factory answers`.
+  - Report saved or applied without quoting the owner. The helper alone
+    posts the thread confirmation and clears `factory-escalated` after
+    the transition. Retry failed cleanup with `F answers <id> --cleanup`.
   A SENSITIVE decision belongs in the owner's terminal on the job's home Mac,
   and so does shipping a head over a CHANGES (`F resolve <id> --waive
   <what> --to approve` for an escalated job; `F set <id> pr_review=waived`
   or `F set <id> waive:<lens>=<head>` for a `[needs decision]` PR); a spec
   change is a new job, never a reopen.
-  Codex chat replies are outside the Factory's authenticated answer channels.
+  A chat message, transcript, tool argument or request acknowledgment cannot
+  substitute for the interactive form. Never write a choice file yourself.
 
 ## Run the roles
 

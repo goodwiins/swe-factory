@@ -516,6 +516,9 @@ def linear_messages(text: str) -> list[str]:
     return msgs or [text]
 
 
+COMMENT_FIELDS = "id parentId body createdAt editedAt user{id} botActor{id} onBehalfOf{id} externalUser{id}"
+
+
 class LinearStore:
     def __init__(self) -> None:
         self._key: str | None = None
@@ -665,22 +668,54 @@ class LinearStore:
                      {"in": {"title": title, "content": content, "issueId": iss["id"]}})
         return r["documentCreate"]["document"]
 
+    @staticmethod
+    def comment_rows(page: dict) -> list[dict]:
+        return [{"id": n.get("id"), "parentId": n.get("parentId"), "editedAt": n.get("editedAt"),
+                 "body": n.get("body") or "", "createdAt": n.get("createdAt"),
+                 "user": (n.get("user") or {}).get("id"),
+                 "bot": any(n.get(k) is not None for k in ("botActor", "onBehalfOf", "externalUser"))}
+                for n in page["nodes"]]
+
+    def comment_window(self, issues: list[str]) -> dict[str, list]:
+        """One read for a normal picker window. Fall back to the paginated
+        reader for long threads. Missing issues stay unchecked."""
+        out = {}
+        for start in range(0, len(issues), 15):
+            ids = {f"i{k}": v for k, v in enumerate(issues[start:start + 15])}
+            args = ",".join(f"${k}:String!" for k in ids)
+            fields = " ".join(f"{k}:issue(id:${k})" +
+                              "{comments(first:20){nodes{" + COMMENT_FIELDS +
+                              "}pageInfo{hasNextPage}}}" for k in ids)
+            data = self.gql(f"query({args}){{viewer{{id}} {fields}}}", ids)
+            viewer = (data.get("viewer") or {}).get("id")
+            if isinstance(viewer, str) and viewer:
+                self._viewer = viewer
+            for k, issue in ids.items():
+                page = (data.get(k) or {}).get("comments")
+                if page:
+                    out[issue] = (self.comments(issue) if page["pageInfo"]["hasNextPage"]
+                                  else self.comment_rows(page))
+        return out
+
     def comments(self, linear: str) -> list[dict]:
-        """Every comment on the issue: [{body, createdAt, user, bot}], oldest
+        """Every comment on the issue, including replies, oldest
         first. `user`: the author's user id (None for an integration's);
         `bot`: an integration or bot wrote it (GOO-868: answers count only
         the key's own user, never a bot)."""
         out, after = [], None
         while True:
-            data = self.gql("query($i:String!,$a:String){issue(id:$i){comments(first:100,after:$a)"
-                            "{nodes{body createdAt user{id} botActor{id}}pageInfo{hasNextPage endCursor}}}}",
+            viewer = "viewer{id} " if self._viewer is None else ""
+            data = self.gql("query($i:String!,$a:String){" + viewer +
+                            "issue(id:$i){comments(first:100,after:$a)"
+                            "{nodes{" + COMMENT_FIELDS + "}pageInfo{hasNextPage endCursor}}}}",
                             {"i": linear, "a": after})
+            vid = (data.get("viewer") or {}).get("id")
+            if isinstance(vid, str) and vid:
+                self._viewer = vid
             page = (data.get("issue") or {}).get("comments")
             if page is None:
                 raise StoreError(f"Linear issue {linear} not found")
-            out += [{"body": n.get("body") or "", "createdAt": n.get("createdAt"),
-                     "user": (n.get("user") or {}).get("id"), "bot": n.get("botActor") is not None}
-                    for n in page["nodes"]]
+            out += self.comment_rows(page)
             if not page["pageInfo"]["hasNextPage"]:
                 return sorted(out, key=lambda c: c["createdAt"] or "")
             after = page["pageInfo"]["endCursor"]
@@ -710,7 +745,8 @@ class LinearStore:
         return out
 
     def post_comment(self, linear: str, body: str, cid: str | None = None,
-                     marker: str | None = None) -> str:
+                     marker: str | None = None, *, factory: bool = False,
+                     parent_id: str | None = None) -> str:
         """A comment on the issue (owner answers from chat, cmd_answers).
         Returns the comment id. GOO-889: with `cid` (a UUID v4 the caller
         derives from what it posts) Linear creates the comment under that
@@ -722,12 +758,14 @@ class LinearStore:
         when it is on this issue, by the key's own user, still an `Owner:`
         answer, and carries `marker` (chat_marked; with no marker: the same
         body). Any other comment there
-        fails the post (StoreError), so nothing is recorded as posted."""
-        iss = self.gql("query($i:String!){issue(id:$i){id}}", {"i": linear}).get("issue")
-        if not iss:
-            raise StoreError(f"Linear issue {linear} not found")
+        fails the post (StoreError), so nothing is recorded as posted.
+        Factory questions and confirmations require a stable ID, the exact
+        thread and their own text, including on recovery after a lost write."""
+        issue_id = self.issue_id(linear)
         q = "mutation($in:CommentCreateInput!){commentCreate(input:$in){success comment{id}}}"
-        inp = {"issueId": iss["id"], "body": body}
+        inp = {"issueId": issue_id, "body": body}
+        if parent_id:
+            inp["parentId"] = parent_id
         try:
             r = self.gql(q, {"in": {**inp, "id": cid} if cid else inp})
         except StoreError as e:
@@ -735,22 +773,26 @@ class LinearStore:
                 raise
             # GOO-898: matched on each whole message, not the display cut,
             # with the input Linear repeats (the answer) cut out.
-            if any(ID_FIELD_REFUSED.search(LINEAR_ECHO.sub("", m))
-                   for m in getattr(e, "messages", None) or [str(e)]):
+            if not factory and any(ID_FIELD_REFUSED.search(LINEAR_ECHO.sub("", m))
+                                   for m in getattr(e, "messages", None) or [str(e)]):
                 r = self.gql(q, {"in": inp})
             else:
                 try:
-                    got = self.gql("query($c:String!){comment(id:$c){id body issue{id} user{id} "
-                                   "botActor{id}}}", {"c": cid}).get("comment")
+                    got = self.gql("query($c:String!){comment(id:$c){issue{id} " + COMMENT_FIELDS +
+                                   "}}", {"c": cid}).get("comment")
                 except StoreError:
                     got = None
                 if not got or got.get("id") != cid:
                     raise
                 text = got.get("body") or ""
-                if ((got.get("issue") or {}).get("id") != iss["id"]
-                        or (got.get("user") or {}).get("id") != self.viewer_id()
-                        or got.get("botActor") is not None
-                        or not owner_prefixed(text)   # the owner edited it away from an answer
+                row = self.comment_rows({"nodes": [got]})[0]
+                same = (got.get("issue") or {}).get("id") == issue_id and owner_linear(row, self.viewer_id())
+                if factory:
+                    if (not same or row["parentId"] != parent_id or row["editedAt"]
+                            or not same_factory_text(text, body)):
+                        raise StoreError(f"Linear could not confirm the Factory comment on {linear}") from None
+                    return cid
+                if (not same or not owner_prefixed(text)
                         or not (chat_marked(text, marker) if marker else text.strip() == body.strip())):
                     want = f"the marker `{marker}`" if marker else "the same body"
                     raise StoreError(
@@ -762,7 +804,10 @@ class LinearStore:
         res = r.get("commentCreate") or {}
         if not res.get("success"):
             raise StoreError(f"Linear did not create the comment on {linear}")
-        return (res.get("comment") or {}).get("id") or ""
+        written = (res.get("comment") or {}).get("id") or ""
+        if factory and (not written or written != cid):
+            raise StoreError(f"Linear did not confirm the Factory comment ID on {linear}")
+        return written
 
 
     def remove_label(self, linear: str, name: str) -> bool:
@@ -772,6 +817,7 @@ class LinearStore:
         iss = data.get("issue")
         if not iss:
             raise StoreError(f"Linear issue {linear} not found")
+        self._issue_ids[linear] = iss["id"]  # reuse for the in-thread confirmation
         ids = [n["id"] for n in (iss.get("labels") or {}).get("nodes") or []
                if n.get("name") == name and n.get("id")]
         for lid in ids:
@@ -790,6 +836,7 @@ class LinearStore:
         iss = data.get("issue")
         if not iss:
             raise StoreError(f"Linear issue {linear} not found")
+        self._issue_ids[linear] = iss["id"]  # reuse for the question
         if any(n.get("name") == name for n in (iss.get("labels") or {}).get("nodes") or []):
             return False
         team = (iss.get("team") or {}).get("id")

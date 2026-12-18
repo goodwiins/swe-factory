@@ -630,8 +630,10 @@ def test_a_codex_session_may_not_start_a_job_the_check_would_refuse(jobs, tmp_pa
 
 
 def test_picker_separates_writer_handoff_from_taken_and_unchecked(jobs, monkeypatch, capsys):
+    from test_factory import picker_reply
     make_job(jobs, "p", linear="GOO-1", phase="escalated", kind="POLICY", writers_pin=True)
     make_job(jobs, "d", linear="GOO-2", phase="escalated", kind="DEFECT", writers_off=True)
+    picker_reply("p", "d")
     mode(jobs, "on 2020-01-01")
     monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
@@ -651,6 +653,8 @@ def test_picker_separates_writer_handoff_from_taken_and_unchecked(jobs, monkeypa
     assert pick("GOO-4", "GOO-5")["next"] == "retry_next_tick"
     assert pick("GOO-4")["next"] == "none"
     F.STORE.tags["GOO-1"] = ["factory-escalated"]
+    assert pick("GOO-1")["needs_claude"] == {"GOO-1": "p"}
+    F.STORE.notes.clear()
     assert "needs_claude" not in pick("GOO-1")
     mode(jobs, "shadow")
     assert pick("GOO-3")["free"] == ["GOO-3"]

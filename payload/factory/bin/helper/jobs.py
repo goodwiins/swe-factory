@@ -375,8 +375,8 @@ HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated
                "files", "waits_on", "waiting_since", "overlaps",
                # Rules the owner delegated (2026-11-29): F decisions, F cap;
                # cap_auto_repair: F cap's automatic repair round (GOO-1047).
-               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered", "review_rework",
-               "cap_auto_repair",
+               "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered",
+               "answer_cleanup", "review_rework", "cap_auto_repair",
                # GOO-906: set through `writers_pin=off`.
                "writers_off",
                # GOO-827: the owner's lens waivers (set through
@@ -670,10 +670,18 @@ def cmd_set(job: str, pairs: list[str]) -> None:
         # it again (reopen archives the same way).
         archive_decision(JOBS / job, len(d.get("reopens") or []) + 1)
         d["decision"] = None
+    closing = after == "abandoned" and queue_answer_closure(
+        d, "rebuild" if updates.get("rebuild") else "abandoned")
+    if (before == "pr-open" and (d.get("answered") or {}).get("deferred") is True
+            and (any(v != "null" for v in lens_waives.values())
+                 or str(updates.get("pr_review", "")).startswith("waived:"))):
+        d["answered"].pop("deferred")
     d.update(updates)
     for rnd, lenses in lens_updates.items():
         d.setdefault("lenses_round", {})[rnd] = lenses
     save(d)
+    if closing:
+        finish_answer_label(d)
     if remote_abandon:
         print(f"factory: job {job} abandoned from {host()}; nothing on {d.get('home')} was "
               f"touched. Commits never pushed are not deleted: they stay on {d.get('home')}'s "
@@ -748,11 +756,7 @@ def cmd_escalate(job: str, kind: str) -> None:
     d = load(job)
 
     def flag_issue() -> None:
-        # GOO-869 (P0): the helper, not the session, puts factory-escalated
-        # on the issue and moves it to Todo, before the job parks. `claimable`
-        # resumes an escalation only once that label is off again (the
-        # owner's answer), so an escalation never waits without it: a write
-        # Linear does not confirm exits 4 with the job unchanged.
+        # The label indicates a pending decision. Only a reply can settle it.
         if not d.get("linear"):
             return
         try:
@@ -763,9 +767,7 @@ def cmd_escalate(job: str, kind: str) -> None:
                 "again", 4)
 
     if d.get("phase") == "escalated":
-        # On a parked escalation the call only puts the label and the Todo
-        # state back (the owner took the label off without an answer, or a
-        # resume was refused); the ask time and everything else stay.
+        # Repair missing flags without changing the recorded decision.
         if escalation_kind(d) != kind:
             die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
         flag_issue()
@@ -789,8 +791,10 @@ def cmd_escalate(job: str, kind: str) -> None:
         die(f"spec.md's decisions cite {', '.join(cited_rules(needed))}: escalate SENSITIVE, "
             f"not {kind}", 1)
     flag_issue()
+    d.pop("answered", None)
+    d.pop("answer_cleanup", None)
     d.update(phase="escalated", kind=kind, escalated_stage=d["phase"],
-             escalated_at=dt.datetime.now().isoformat(timespec="seconds"))
+             escalated_at=dt.datetime.now(dt.timezone.utc).isoformat())
     if not d.get("asked_at"):
         d["asked_at"] = stamp()
     grant = active_repair_grant(d)
@@ -803,8 +807,9 @@ def cmd_escalate(job: str, kind: str) -> None:
     escalated_attempt = d.copy()
     save(d)
     timing_event("owner-escalated", escalated_attempt)
+    thread = post_question(d) if not dialog_unavailable(d) and question_id(d) else None
     print(json.dumps({"id": job, "phase": "escalated", "kind": kind,
-                      "stage": d["escalated_stage"]}))
+                      "stage": d["escalated_stage"], **({"thread": thread} if thread else {})}))
 
 
 def escalation_kind(d: dict) -> str | None:
@@ -813,6 +818,9 @@ def escalation_kind(d: dict) -> str | None:
     decision.md line 2."""
     if d.get("kind"):
         return d["kind"]
+    shared = d.get("decision")
+    if isinstance(shared, dict) and shared.get("kind") in KINDS:
+        return shared["kind"]
     dec = JOBS / d["id"] / "decision.md"
     lines = dec.read_text().splitlines()[:2] if dec.exists() else []
     m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip()) if len(lines) > 1 else None
@@ -854,11 +862,6 @@ def sync_worktree(d: dict) -> str | None:
     return f"worktree moved from {local[:9]} to the PR head {remote[:9]}"
 
 
-# GOO-869 (P0): how often a session may send an escalation back without an
-# owner answer (a plain DEFECT retry) before only the owner can.
-ESCALATED_RESUMES = 2
-
-
 def cmd_reopen(job: str, argv: list[str]) -> None:
     """Send a parked job back: CI or review rework on an open PR (--to build),
     a fresh review of commits pushed to its PR outside the factory (--to
@@ -879,6 +882,12 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         die(f"job is {ph}; only pr-open, escalated or blocked jobs reopen", 1)
     if is_waiting(d) and par_mode()[0] == "on":
         die(f"job {job} waits: only F wake sends it back", 1)
+    # Reuse the exact artifact the collector produced. Never pick an
+    # arbitrary answers.md left behind by an older question.
+    rec = d.get("answered") or {}
+    artifact = JOBS / job / "answers.md"
+    if not note and rec.get("sha") and waits_on_owner(d) and to != "review" and current_answer(d):
+        note = str(artifact)
     # GOO-907: the note is read once, here, and the reopen writes those
     # bytes: a file changed later, or during the owner's prompt, changes
     # nothing. A session is refused each owner-only step where it meets it,
@@ -923,7 +932,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         # decision in writing.
         owner_only("SENSITIVE or unclassified escalations reopen only from the owner's own "
                    "terminal")
-        if not note:
+        if not note or (note_raw is not None and not note_raw.strip()):
             die("write your decision to a file and pass it with --note: the approver reads it", 1)
         if note_raw is not None and chat_only(note_raw.decode(errors="replace")):
             # Fix round 4 (design review D-e): chat-tier answers never decide
@@ -935,20 +944,15 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     if to == "review" and (ph != "pr-open" or not d.get("pr")):
         die("--to review re-reviews new commits on an open PR; this job has none", 1)
     if to in ("build", "review") and not note:
+        if ph == "escalated" and not owner:
+            die(f"{kind} needs the current answer recorded by F answers {job}", 1)
         next_is("fix_input")
         die(f"reopen --to {to} needs --note with the reason", 1)
     if note and note_raw is None:
         die(f"note file {note} not found")
-    answered = retry_approval = False
+    answered = bool(note_sha and note_sha == rec.get("sha") and current_answer(d))
+    retry_approval = False
     if ph == "escalated":
-        # GOO-869 (P0): an escalation goes back on the owner's answer, the
-        # answers.md that F answers recorded (`answered`, after the ask). A
-        # resume without one (a DEFECT retried because the label came off
-        # with no reply) is capped: past ESCALATED_RESUMES of them a session's
-        # reopen refuses, and the job waits for the owner.
-        rec = d.get("answered") or {}
-        answered = (note_sha is not None and note_sha == rec.get("sha")
-                    and (epoch(rec.get("at")) or 0) > (epoch(d.get("escalated_at")) or 0))
         retry = d.get("retry_push")
         retry_approval = (default_target and answered
                           and kind == "DEFECT" and d.get("escalated_stage") == "approve"
@@ -958,15 +962,23 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                           and retry.get("head") == head(d))
         if retry_approval:
             to = "approve"
-        bare = sum(1 for r in d.get("reopens") or []
-                   if r.get("from") == "escalated" and r.get("answered") is False)
-        if not answered and bare >= ESCALATED_RESUMES:
-            owner_only(f"job {job} went back {bare} times after an escalation with no owner "
-                       "answer; it waits for the owner: an answer in a comment that starts with "
-                       "\"Owner:\", or a reopen from the owner's own terminal")
         why = resolve_order_problem(d, to)
         if why:
             die(why, 1)
+        if resolving(d) and _OWNER_GRANT.get("job") != job:
+            owner_only(f"finish the interrupted F resolve {job} from the owner's terminal")
+    # A session needs the collected reply for either escalation, even if
+    # someone cleared the label. Explicit PR CI/review rework is separate.
+    decision = waits_on_owner(d) and (ph == "escalated" or to == "approve" or answered
+                                      or (note and Path(note).absolute() == artifact.absolute()))
+    if decision and not answered:
+        owner_only(f"{kind} needs the current answer recorded by F answers {job}")
+        if not note_raw or not note_raw.strip():
+            die("write your decision and pass it with --note", 1)
+    if decision and rec.get("deferred") and current_answer(d):
+        owner_only("this answer was deferred; wait for a new decision or waiver")
+    cleanup = bool((decision or (ph == "escalated" and kind == "SENSITIVE"))
+                   and d.get("linear") and not resolving(d))
     rnd, cap = d.get("round", 0), d.get("max_rounds", MAX_ROUNDS)
     # Rules the owner delegated (2026-11-29): the owner's answer on a
     # [needs decision] PR that the factory built on a recommended option, or
@@ -976,8 +988,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     # Only the owner's answer opens it: the PR still asks (decision ESCALATE),
     # and the note is the answers.md whose answer F answers recorded.
     owner_round = (to == "build" and ph == "pr-open" and rnd >= cap and not d.get("answer_round")
-                   and waits_on_owner(d) and note_sha is not None
-                   and note_sha == (d.get("answered") or {}).get("sha")
+                   and waits_on_owner(d) and answered
                    and (owner_answered_after(d, d.get("provisional"))
                         or (dis.get("head") == d.get("pushed_head")
                             and owner_answered_after(d, dis))))
@@ -1048,9 +1059,9 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if note_raw is not None and dest != ans and b"## The owner answered" in note_raw:
             # An `answers` file sent as rework: the approver reads answers-*.md.
             ans.write_bytes(note_raw)
-        archive_decision(folder, k)
+        inventory = all_jobs()
         if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job
-               for o in all_jobs()):
+               for o in inventory):
             d["port"] = allocate_port(job)
         reopens.append({"from": ph, "to": to,
                         "note": dest.name if (note or to in ("build", "review")) else None,
@@ -1059,7 +1070,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         d["phase"], d["lease"] = to, None
         d["decision"] = None
         stale = ("kind", "escalated_stage", "escalated_at")
-        if to in ("approve", "spec") or ph == "escalated":
+        if to in ("approve", "spec") or ph == "escalated" or answered:
             # The answers are consumed. A CI or review rework of an open PR keeps
             # the ask: the owner may answer while it runs.
             stale += ("asked_at",)
@@ -1092,7 +1103,18 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                     + (f", verify records {', '.join(recs)} (in {VERIFY_PRIV})" if recs else "")
                     + f". Fix the cause and run the reopen again, or move each round folder to "
                     f"round-<N>.pre-respec-{k}/ by hand first.", 1)
-        save(d)
+        if cleanup:
+            queue_answer_label(d)
+        archived = archive_decision(folder, k)
+        try:
+            save(d)
+        except (SystemExit, OSError):
+            # A refused save leaves the parked question available for retry.
+            if archived and not (folder / "decision.md").exists() and archived.exists():
+                archived.replace(folder / "decision.md")
+            raise
+    if cleanup:
+        finish_answer_label(d, jobs=inventory)
     print(json.dumps(with_next({"id": job, "phase": to, "round": d.get("round"),
                                 "note": reopens[-1]["note"], **({"synced": synced} if synced else {}),
                                 **({"set_aside": moved} if moved else {}),
@@ -1324,7 +1346,7 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
         with contextlib.redirect_stdout(io.StringIO()) as out:
             # M1 (review of #99): answers from chat are posted, and the label
             # stays on until step 5.
-            cmd_answers(job, posted=[body], keep_label=True)
+            cmd_answers(job, posted=[body])
         steps[step] = json.loads(out.getvalue() or "{}").get("file") or "written"
         step = RESOLVE_STEPS[3]
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -1797,6 +1819,7 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
                 return
         if new:
             acts.append(f"{d['id']}: PR #{d['pr']} {state.lower()} -> phase {new}")
+            closing = apply and queue_answer_closure(d, new)
             d["phase"] = new  # in memory too, so a dry run shows what follows
             if ci_refresh_pending(d):
                 # Fix round 2 (minor 4): no reader takes the PR as open now.
@@ -1804,6 +1827,8 @@ def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
             d["finished"] = dt.datetime.now().isoformat(timespec="seconds")
             if apply:
                 save(d)
+                if closing:
+                    finish_answer_label(d)
 
 
 def cmd_gc(apply: bool) -> None:
@@ -1860,10 +1885,8 @@ def cmd_claimable(issues: list[str]) -> None:
     the orchestrator's job. An issue is free only if no factory job ever
     touched it, no local branch or worktree names it, and no PR claims it
     (the PR of a job abandoned for a narrow rebuild does not count).
-    An issue whose job is escalated POLICY or DEFECT is resumable only once
-    the `factory-escalated` label that F escalate put on it is off again (the
-    owner answered, or took it off for a retry): this command reads the label
-    itself (GOO-869), and lists the issue as taken while the label is on.
+    For POLICY and DEFECT, check current replies regardless of label.
+    Discovery never writes the answer or updates the issue.
     It is the autonomous loop's check (GOO-879): under a manual-only profile
     (`autonomous: false`) every issue is taken, and so is an issue with a
     job of such a profile or one in such a profile's Linear project. GOO-899:
@@ -1934,6 +1957,7 @@ def cmd_claimable(issues: list[str]) -> None:
     # Share a deadline across the batch. Local decisions and verified hits
     # still count when a GitHub outage consumes the remaining search budget.
     search_deadline = time.monotonic() + 60
+    waiting = {}
     for iss in issues:
         key = iss.lower()
         why = None
@@ -1961,18 +1985,10 @@ def cmd_claimable(issues: list[str]) -> None:
                 elif last.get("home") not in (None, host()):
                     res["elsewhere"][iss] = (f"{last['id']} escalated on {last.get('home')}: "
                                              "resume it there")
+                elif resolving(last):
+                    res["taken"][iss] = f"{last['id']} waits for the owner to finish F resolve"
                 else:
-                    try:
-                        flagged = ESCALATED_LABEL in STORE.issue_labels(iss)
-                    except StoreError as e:
-                        store_fail(e)
-                    if flagged:
-                        res["taken"][iss] = (f"factory job {last['id']} is escalated ({kind}) and "
-                                             f"waits on the owner: {ESCALATED_LABEL} is on {iss}")
-                    elif codex_writers_problem(last):
-                        res.setdefault("needs_claude", {})[iss] = last["id"]
-                    else:
-                        res["resume"][iss] = last["id"]
+                    waiting[iss] = last
                 continue
             why = f"factory job {last['id']} is {last.get('phase')}" + (
                 f" ({kind or 'unclassified'}; the human does it)"
@@ -1996,6 +2012,34 @@ def cmd_claimable(issues: list[str]) -> None:
             res["taken"][iss] = why
         else:
             res["free"].append(iss)
+    if waiting:
+        try:
+            comments = STORE.comment_window(list(waiting))
+        except StoreError as e:
+            store_fail(e)
+        for iss, job in waiting.items():
+            try:
+                edited = last_thread_edit(job, comments.get(iss, []))
+                reply = has_new_reply(job, comments[iss], search_deadline, edited) if iss in comments else None
+            except SystemExit as exc:
+                if exc.code != 4:
+                    raise
+                reply = None
+            if reply is None:
+                res.setdefault("unchecked", []).append(iss)
+                res["taken"][iss] = "owner replies unavailable; treat as taken"
+            elif not reply:
+                status = None if edited else answer_processing(job)
+                res["taken"][iss] = (f"factory job {job['id']}: {status}" if status else
+                                     f"factory job {job['id']} is escalated and waits on the owner")
+                if missing_question(job, comments[iss]):
+                    res.setdefault("needs_question", {})[iss] = job["id"]
+                elif edited:
+                    res.setdefault("reply_problem", {})[iss] = EDIT_NOTICE
+            elif codex_writers_problem(job):
+                res.setdefault("needs_claude", {})[iss] = job["id"]
+            else:
+                res["resume"][iss] = job["id"]
     titles = {}
     for iss, name in manual_project_issues(res["free"], titles=titles).items():
         res["free"].remove(iss)

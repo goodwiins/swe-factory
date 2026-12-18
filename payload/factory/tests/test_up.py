@@ -126,7 +126,7 @@ class World:
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
             rc, out, *err = self.chat_pending
             return subprocess.CompletedProcess(argv, rc, out, err[0] if err else "")
-        if h[0].endswith("/factory") and h[1] == "answers" and len(h) == 3:
+        if h[0].endswith("/factory") and h[1] == "answers" and (len(h) == 3 or h[3:] == ["--cleanup"]):
             got = self.answers[h[2]].pop(0)
             if got == "timeout":
                 raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
@@ -576,6 +576,13 @@ def test_watchdog_posts_nothing_when_nothing_waits(tmp_path, monkeypatch, capsys
     lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
     assert _answer_calls(w) == [["chat-pending"]]
     assert not [ln for ln in lines if ln.startswith("answers:")]
+
+
+def test_watchdog_retries_only_label_cleanup(tmp_path, monkeypatch, capsys):
+    pending = (0, json.dumps({"pending": [{"id": "j", "cleanup": True}]}))
+    w = alive_world(chat_pending=pending, answers={"j": [(5, ""), (0, '{"removed": true}')]})
+    run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert _answer_calls(w) == [["chat-pending"]] + [["answers", "j", "--cleanup"]] * 2
 
 
 def test_watchdog_posts_each_waiting_job_and_logs_what_it_posted(tmp_path, monkeypatch, capsys):
