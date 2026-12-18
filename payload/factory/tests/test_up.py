@@ -879,6 +879,9 @@ def test_watchdog_logs_strays(tmp_path, monkeypatch, capsys):
 def test_watchdog_says_nothing_when_no_job_session_is_finished(tmp_path, monkeypatch, capsys):
     lines, _ = run_up(UP_PATH, tmp_path, alive_world(), monkeypatch, capsys)
     assert not [ln for ln in lines if ln.startswith("job-sessions:")]
+    # GOO-1069: nothing printed and nothing kept writes no up-sessions.json
+    # (the process differential compares the files a run adds).
+    assert not list(tmp_path.rglob("up-sessions.json"))
 
 
 @pytest.mark.parametrize("answer, want", [

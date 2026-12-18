@@ -327,7 +327,7 @@ def _repeats(key: str, lines: list) -> set:
         seen = {}
     before = seen.get(key)
     before = {ln for ln in before if isinstance(ln, str)} if isinstance(before, list) else set()
-    if seen.get(key) != lines:
+    if seen.get(key, []) != lines:  # nothing printed and nothing kept: no file
         seen[key] = lines
         try:
             path.write_text(json.dumps(seen, indent=2) + "\n")
