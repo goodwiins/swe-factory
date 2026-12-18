@@ -1092,6 +1092,8 @@ def health_problems(h: dict | None, pin: dict | None, side: str, values: list | 
     ends with `(404 on the base)` and names that path."""
     if not isinstance(h, dict):
         return ["no health row"]
+    if h.get(HEALTH_DUPLICATE):
+        return ["more than one health row for this test and repeat"]
     pin = pin or {}
     out = []
     # Fix round 2 of step 4: the row is written inside the sandbox; a field
@@ -1120,8 +1122,17 @@ def health_problems(h: dict | None, pin: dict | None, side: str, values: list | 
     return out
 
 
+# GOO-1076: the template's fixture writes one row per test and repeat
+# (retries 0, one worker). A second row for the same key can only come from
+# code in the out folder, such as a test appending a clean row after an
+# unclean one, so the key's row is replaced by this marker and stays
+# unclean; it is never read back as the later row.
+HEALTH_DUPLICATE = "factory-duplicate-health-row"
+
+
 def health_read(text: str) -> dict:
-    """{(test, repeat): row} from health.jsonl."""
+    """{(test, repeat): row} from health.jsonl. A key with more than one row
+    gets a HEALTH_DUPLICATE marker row, which health_problems calls unclean."""
     out = {}
     for line in (text or "").splitlines():
         try:
@@ -1134,7 +1145,8 @@ def health_read(text: str) -> dict:
             rep = int(row.get("repeat") or 0)
         except (TypeError, ValueError):
             continue   # fix round 2 of step 4: that test then has no health row (unclean)
-        out[(str(row.get("test")), rep)] = row
+        key = (str(row.get("test")), rep)
+        out[key] = {HEALTH_DUPLICATE: True, "test": key[0], "repeat": rep} if key in out else row
     return out
 
 

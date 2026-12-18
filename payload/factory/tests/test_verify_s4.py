@@ -379,6 +379,24 @@ def health_row(test: str, repeat: int, **kw) -> dict:
     return h
 
 
+def test_goo1076_a_second_health_row_for_a_test_is_unclean():
+    """GOO-1076: the fixture writes one row per test and repeat, so a clean
+    row appended after an unclean one (code in the out folder) no longer
+    replaces it: the key reads as unclean, whatever the rows' order, and
+    other keys are unchanged."""
+    key = "calc.spec.ts > Calc > shows 0"
+    bad = health_row(key, 0, documents=[{"path": "/visual-test/verify-calc", "status": 500}])
+    good = health_row(key, 0)
+    other = health_row(key, 1)
+    for rows in ([bad, good, other], [good, bad, other], [good, good, other]):
+        got = F.health_read("".join(json.dumps(r) + "\n" for r in rows))
+        assert F.health_problems(got[(key, 0)], {}, "base") == [
+            "more than one health row for this test and repeat"], rows
+        assert F.health_problems(got[(key, 1)], {}, "base") == []
+    one = F.health_read(json.dumps(good) + "\n")
+    assert F.health_problems(one[(key, 0)], {}, "base") == []
+
+
 def test_playwright_health_rules_nested_describes_404_and_overlay_labels():
     """9.1 test 34, the health rules: nested describes map to the health
     row's title path; the S2 overlay check (labels, and `dialog` alone on
