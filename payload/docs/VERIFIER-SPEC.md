@@ -693,13 +693,15 @@ What you tried that did not work. A `Proof:` you could not follow, and why.
 
 The draft supplies prose only. `CLAIM:` is kept to count how often the
 agent's reading differs from the runs; it never changes the verdict.
-The helper reads the first `CLAIM:` and the first `OBSERVES:` line
-outside a code fence (the section reading, section 4.6), so a quoted one
-inside a fence is an example; a draft that has the line only inside a
-fence keeps it (GOO-824 follow-up). It reads the fences in list items and
-block quotes as the flag read's fourth reading does, a fence its list item
-or block quote ends first included (section 4.6), in one pass over the
-draft.
+The helper takes the first `CLAIM:` and the first `OBSERVES:` outside a
+code fence. If every occurrence of a field is fenced, it keeps the first.
+The header uses the section reading (section 4.6) with the list and quote
+fences identified by `_item_fences`, including explicitly closed ones.
+If recovering sections at headings or unwrapping the draft would change
+which lines are fenced after that step, the header keeps the section
+reading of the original lines. The extra flag reading that strips markers
+cannot choose a claim. Matching both fields takes linear time because
+each search counts newlines only since its preceding match.
 
 Since 1.4 (R3-1) the helper copies `## Findings` and `## Notes` into the
 review file (section 4.6) for every verdict. A requirement or acceptance
@@ -909,15 +911,11 @@ draft or repro.json). The `no-committed-test` finding quotes repro.json's
 value the same way. Neither is cut before the cleaning, so no cut splits a
 secret (GOO-910).
 
-Since 1.4.1 every `## ` line of the draft opens a section, as the helper's
-`section()` reads it. Since GOO-824 a `## ` line inside a closed code
-fence does not. The helper reads the fences once for the whole draft
-(`draft_parts`, `fenced_lines`: CommonMark's rules for a fence at the top
-level). The sections do not track fences inside list items or block
-quotes: a fence opened on a `- ` line, with an indented closing line, is
-read wrongly, as 1.4.1 read it. Since the GOO-824 follow-up the flag read
-tracks them (the fourth reading below), so a `DIFF-FINDING:` line after
-such a fence flags.
+The helper reads the fences across the whole draft before splitting it at
+`## ` headings (`draft_parts`, `fenced_lines`). A heading inside a closed
+fence stays in its section. The section and flag readings share the rules
+below for fences that end with a list item or block quote. The fourth
+flag reading also tracks explicitly closed fences in those containers.
 
 The section reading. Each fence is one of two kinds, decided once, at its
 opening line. A fence is *closed* when the first later line that could
@@ -957,37 +955,38 @@ lines, the fence lines after it open in one and close in the other.
    CommonMark's, except that a fence no later line closes ends at the next
    `## ` line. It flags a line after a fence that closes past a later code
    block's opening line.
-3. 1.4.1's (`_section_reading`): every `## ` line opens a section and each
-   section reads its own fences, its lines split also at `\x0c` or U+2028
-   (`splitlines()`). It keeps every flag 1.4.1 gave.
-4. The section reading of the lines without their block quote `>`
-   prefixes and list item markers (`-`, `*`, `+`, or up to nine digits and
-   `.` or `)`), and without a list item's indent on its later lines
-   (`_container_lines`, `draft_parts` with `nested=True`). A line the
-   section reading puts inside a fence is read as written, so a top-level
-   fence that quotes a `- ```` line stays one fence. It flags a line after
-   a fence opened in a list item or block quote and closed on an indented
-   or quoted line.
-Before the four readings, one pass over the draft (`_item_fences`) finds
-each fence opened in a list item or block quote, on the item's or quote's
-own line (`- ````) or on an indented line under the item (`- Example:`
-then `  ````), that its container ends before any line closes it. As in
-CommonMark, the fence ends with its container: at the first non-blank line
-not indented under the item (a new item at the list's indent too) or
-without the quote's `>`; a paragraph's lazy continuation line keeps the
-container open, and a heading or a thematic break in the item is no
-paragraph. Also as in CommonMark, a tab moves to the next multiple of four
-columns, only spaces and tabs indent a line or leave it blank, a thematic
-break (`* * *`) opens no item, an ordered item that does not start at 1
-does not interrupt a paragraph, and five or more spaces after a marker
-start an indented code block, not a fence. The pass costs time in the
-draft's length only, however deep its containers nest. Every reading reads
-that fence's lines as fenced and opens or closes no fence at them, so the
-next top-level fence's opening line opens a fence: an example
-`DIFF-FINDING:` line inside that fence gives no flag, and a line after the
-item flags. The fourth reading ends a list item at a top-level fence line
-not indented under it, and reads a top-level fence indented under the item
-without the item's indent.
+3. The per-section reading from 1.4.1 (`_section_reading`) splits at
+   every `## ` heading and also splits lines at characters such as `\x0c`
+   and U+2028. It contributes a finding only if the same position is
+   visible both in the original and after accounting for container ends.
+   This keeps a fence with an info string from becoming a new closing
+   line solely because an earlier opener was masked.
+4. The nested reading (`draft_parts` with `nested=True`) pairs each item's
+   opener with its own indented or quoted closer. When there are no
+   spans to mask it keeps the earlier flag check (`_container_lines`).
+   That check skips prefixes by advancing an offset and leaves lines
+   fenced by the section reading intact, including their indentation.
+
+For each reading, `_item_fences` tracks list items and block quotes in
+nesting order. A fence can open on the marker line or on a continuation
+line, including the first line under an empty item. It ends when its item
+or quote ends, even without a closing delimiter. For example, after
+`- Example` and an indented `~~~`, an unindented `~~~` starts a separate
+code block. An example `DIFF-FINDING:` inside that block gives no flag.
+A real finding after the block still flags. The readings mask the item
+fence without changing any later line's position. Inside a whole-draft
+wrapper, the flag readings apply this correction before a paired inner
+code block and leave unmatched trailing delimiters as written.
+
+A tab advances to the next multiple of four columns. Five or more spaces
+after a list marker start indented code. Thematic breaks open no item,
+and only an ordered marker starting at 1 can interrupt a paragraph.
+A paragraph can continue lazily across a missing prefix. Empty quotes,
+headings and thematic breaks leave no paragraph to continue. Fence and
+heading delimiters in HTML blocks are literal until the block ends.
+Scanning the containers and reading the fences take time proportional
+to the length of the draft, including deeply nested prefixes.
+
 A missed flag hides a finding and a spare one costs a look, so a line that
 any reading shows is flagged. The notes copy the sections of the section
 reading only.

@@ -900,3 +900,108 @@ def test_item_fences_time_is_linear_in_open_containers():
         if large < 8 * small:
             break
     assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize("text", [
+    "-     ```\nCLAIM: CHANGES\n```\nCLAIM: PASS\n```\n",
+    "* * *\n    - ```\nCLAIM: CHANGES\n```\nCLAIM: PASS\n```",
+    "```\nCLAIM: CHANGES\n10. ```\nCLAIM: PASS\n```",
+    "-     ```\nCLAIM: CHANGES\n## Findings\nCLAIM: PASS",
+], ids=["indented-code", "thematic-break", "wrapped-paragraph", "heading"])
+def test_marker_like_text_cannot_replace_a_real_claim(text):
+    assert _read(text)[0] == "CHANGES"
+    annotated = text.replace("CHANGES", "CHANGES\nOBSERVES: real").replace("PASS", "PASS\nOBSERVES: quoted")
+    assert _read(annotated) == ("CHANGES", "real")
+
+
+def test_nested_item_closer_cannot_hide_the_next_finding():
+    text = "- ```\n  ```\n  - ```\n    ```\nDIFF-FINDING: a: b"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+    assert _read(text + "\nCLAIM: CHANGES\n```\nCLAIM: PASS\n```") == ("CHANGES", None)
+
+
+def test_an_empty_quote_does_not_start_a_lazy_paragraph():
+    text = "- >\nplain\n  ```\nx\n```\nDIFF-FINDING: a: b"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+
+
+def test_an_empty_item_can_start_with_a_fence_on_the_next_line():
+    for marker, pad in (("-", "  "), ("1.", "   ")):
+        item = f"{marker}\n{pad}```\n"
+        assert F.draft_diff_findings({"text": item + "DIFF-FINDING: a: b"}) == ["a: b"]
+        assert F.draft_diff_findings({"text": item + "```\nDIFF-FINDING: a: b\n```"}) == []
+    # An empty item cannot swallow a blank line and the block after it.
+    assert F.draft_diff_findings({"text": "-\n\n  ```\nDIFF-FINDING: a: b\n```"}) == []
+
+
+def test_html_block_markers_cannot_hide_a_finding():
+    for opening in ("<div>", "<!--"):
+        text = f"{opening}\n- ```\n  code\n```\nDIFF-FINDING: a: b\n```"
+        assert F.draft_diff_findings({"text": text}) == ["a: b"]
+
+
+@pytest.mark.parametrize("marker", ["- ", ">"])
+def test_container_prefixes_only_copy_linear_text(marker):
+    """Count the characters sliced, independent of machine speed. Copying
+    the remaining line after each marker used to cost quadratic time."""
+    copied = 0
+
+    class Line(str):
+        def __getitem__(self, key):
+            nonlocal copied
+            result = super().__getitem__(key)
+            if isinstance(key, slice):
+                copied += len(result)
+                return Line(result)
+            return result
+
+    line = Line(marker * 2000 + " ```")
+    assert F._container_lines([line])[0].strip() == "```"
+    assert copied <= 4 * len(line)
+
+
+@pytest.mark.parametrize("underline", ["=", "--"])
+def test_setext_heading_ends_the_item_paragraph(underline):
+    text = f"- Title\n  {underline}\nplain\n  ~~~\nx\n~~~\nDIFF-FINDING: a: b\n"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+    assert _read(text + "CLAIM: CHANGES\n~~~\nCLAIM: PASS\n~~~") == ("CHANGES", None)
+
+
+def test_html_after_an_item_does_not_turn_literal_fences_into_code():
+    text = "- ~~~\n<!--\n~~~\nDIFF-FINDING: a: b\n~~~\n-->\n"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+    # The next item and example are Markdown again.
+    for html in ("<!-- comment -->\n", "<div>\n\n"):
+        example = html + "- ~~~\n~~~\nDIFF-FINDING: a: b\n~~~"
+        assert F.draft_diff_findings({"text": example}) == []
+
+
+def test_uncertain_heading_recovery_keeps_the_section_claim():
+    text = "- Example\n  ~~~\n~~~\nCLAIM: CHANGES\n## Findings\nCLAIM: PASS"
+    assert _read(text) == ("CHANGES", None)
+
+
+def test_per_section_read_does_not_promote_an_info_string_to_a_closer():
+    text = "- Example\n  ~~~\n~~~py\n  ~~~py\nDIFF-FINDING: a: b"
+    assert F.draft_diff_findings({"text": text}) == []
+    # Direct callers of the old reading must also see the item end.
+    text = "- Example\n  ~~~\n~~~\nDIFF-FINDING: a: b\n~~~"
+    assert "DIFF-FINDING: a: b" not in dict(F._section_reading(text)).values()
+
+
+def test_per_section_positions_cannot_restore_masked_item_text():
+    text = ("- ~~~\n  DIFF-FINDING: item: example\nplain\n"
+            "~~~\nDIFF-FINDING: top: example\n~~~\nDIFF-FINDING: real: x\n")
+    assert F.draft_diff_findings({"text": text}) == ["real: x"]
+
+
+def test_wrapped_item_fence_ends_before_the_next_example():
+    text = ("````markdown\n- Example\n  ~~~\n~~~\nDIFF-FINDING: example: x\n~~~\n"
+            "DIFF-FINDING: real: x\n````")
+    assert F.draft_diff_findings({"text": text}) == ["real: x"]
+
+
+@pytest.mark.parametrize("prefix", ["<div>\n", "- Example\n"])
+def test_a_wrapper_alone_cannot_expose_an_unmatched_inner_example(prefix):
+    text = f"````markdown\n{prefix}  ~~~\nDIFF-FINDING: example: x\n````"
+    assert F.draft_diff_findings({"text": text}) == []
