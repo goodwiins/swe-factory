@@ -1252,7 +1252,7 @@
     {
       "src": "payload/factory/tests/test_stress_shell.py",
       "dst": ".claude/factory/tests/test_stress_shell.py",
-      "sha256": "46e739226b82bab986a3fa941e200b378b54dd43fe9b3d971fa0e1d14c9eaade",
+      "sha256": "90830da463ed37a86dfa3f536ccda77dadaf3a94c6bf1ff081ef041205f98426",
       "mode": 420
     },
     {
