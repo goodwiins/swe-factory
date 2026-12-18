@@ -6504,6 +6504,44 @@ def test_goo1073_read_tools_denied_credential_files(g, cred_home, tmp_path, monk
         assert why.startswith(f"Blocked {tool} ") and "gh auth status" in why, (tool, ti, why)
 
 
+def case_sensitive_samefile(real):
+    """os.path.samefile as a case-sensitive file system (Linux) answers it:
+    a path whose letters differ in case from the names on disk is missing."""
+    def strict(a, b):
+        for p in (a, b):
+            here = os.sep
+            for part in os.path.normpath(os.path.abspath(p)).split(os.sep)[1:]:
+                if part not in os.listdir(here):
+                    raise FileNotFoundError(p)
+                here = os.path.join(here, part)
+        return real(a, b)
+    return strict
+
+
+def test_goo1043_hard_link_found_on_a_case_sensitive_file_system(g, tmp_path, monkeypatch,
+                                                                  capsys):
+    """GOO-1043 follow-up: the hard-link check stat'ed the case-folded
+    credential paths. On Linux a home such as /home/Alice (or a pytest temp
+    folder with a capital letter) then named no file, samefile failed and a
+    second name of ~/.git-credentials was readable. The check now uses the
+    paths as the file system names them."""
+    home = tmp_path / "Alice"
+    (home / "proj").mkdir(parents=True)
+    (home / ".git-credentials").write_text("https://u:x@github.com\n")
+    os.link(home / ".git-credentials", tmp_path / "notes.txt")
+    for v in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(G.os.path, "samefile", case_sensitive_samefile(os.path.samefile))
+    G.cred_places.cache_clear()
+    try:
+        why = read_hook(monkeypatch, capsys, "Read", {"file_path": str(tmp_path / "notes.txt")},
+                        home / "proj")
+    finally:
+        G.cred_places.cache_clear()
+    assert why.startswith("Blocked Read ") and "hard link" in why, why
+
+
 def test_goo1073_read_tools_allow_ordinary_reads(g, cred_home, monkeypatch, capsys):
     h = cred_home
     for tool, ti, cwd in [
