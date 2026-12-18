@@ -11,9 +11,11 @@ The job controls both folders, so no link is followed: each folder of both
 paths is opened with O_NOFOLLOW (the helper passes real paths, which have no
 link in them), a screenshot must be a plain file with one link and at most
 SHOT_MAX bytes (only that much is read), and every output is removed and
-created anew (O_EXCL). With <root> (a real path above both folders, which
-the job does not control) the walk starts there instead of at /, so a folder
-above it only has to be passable, not listable.
+created anew (O_EXCL). The walk starts at <root> (a real path above both
+folders, which the job does not control), so a folder above it only has to
+be passable, not listable. Without <root>, as in a run by hand, it is the
+factory jobs folder (~/.claude/factory/jobs), and a folder outside it is
+refused.
 """
 import io
 import json
@@ -28,6 +30,7 @@ SHOT_MAX = 32 * 1024 * 1024  # bytes per screenshot; a larger file is refused un
 PAD, HEAD = 16, 40
 BG, FG = (24, 24, 27), (230, 230, 230)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+JOBS = os.path.join(os.path.expanduser("~"), ".claude", "factory", "jobs")
 
 
 def font():
@@ -108,7 +111,7 @@ def write(dfd, name, data):
 
 def main():
     try:
-        root = sys.argv[3] if len(sys.argv) > 3 else "/"
+        root = sys.argv[3] if len(sys.argv) > 3 else os.path.realpath(JOBS)
         src = open_dir(sys.argv[1], root=root)
         out = open_dir(sys.argv[2], create=True, root=root)
     except OSError as e:
