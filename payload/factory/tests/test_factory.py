@@ -1107,6 +1107,45 @@ def test_sheets_follow_no_link_the_job_planted(jobs, tmp_path, capsys):
     assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
 
 
+def test_sheets_refuse_a_screenshot_too_large_to_read(jobs, capsys):
+    """Review of the link fix: sheets.py read a whole screenshot into memory
+    before Pillow saw it, so a sparse file the job planted (free on disk)
+    asked the owner's Mac for as much memory as its size. A screenshot past
+    SHOT_MAX is refused unread."""
+    make_job(jobs, "j")
+    shots = jobs / "j" / "screenshots"
+    shots.mkdir()
+    png(shots / "a-after.png", 8, 8, (0, 200, 0))
+    with open(shots / "a-before.png", "wb") as fh:
+        fh.truncate(64 * 1024 * 1024 + 1)  # sparse: costs no disk
+    assert call(F.cmd_sheets, "j") == 1
+    err = capsys.readouterr().err
+    assert "screenshot refused" in err and "a-before.png is larger than" in err
+
+
+def test_sheets_pass_a_folder_above_jobs_that_cannot_be_listed(jobs, tmp_path, capsys, monkeypatch):
+    """Review of the link fix: sheets.py walked from / and opened every folder
+    above JOBS for reading, so one the user may pass through but not list (an
+    0711 /home) stopped sheets. The walk starts at JOBS."""
+    base = tmp_path / "x"
+    base.mkdir()
+    monkeypatch.setattr(F, "JOBS", base / "jobs")
+    (base / "jobs").mkdir()
+    make_job(base / "jobs", "j")
+    shots = base / "jobs" / "j" / "screenshots"
+    shots.mkdir()
+    png(shots / "a-before.png", 40, 30, (200, 0, 0))
+    png(shots / "a-after.png", 40, 30, (0, 200, 0))
+    os.chmod(base, 0o311)
+    try:
+        rc = call(F.cmd_sheets, "j")
+    finally:
+        os.chmod(base, 0o755)
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    assert json.loads(out.out)["states"] == {"sheet-01.png": ["a"]}
+
+
 def test_put_upload_only_sends_factory_files(jobs, tmp_path, monkeypatch, capsys):
     inside = tmp_path / "jobs" / "j" / "screenshots" / "sheets" / "s.png"
     inside.parent.mkdir(parents=True)

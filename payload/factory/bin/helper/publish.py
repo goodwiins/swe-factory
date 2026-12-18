@@ -1926,7 +1926,7 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
     real = Path(os.path.realpath(JOBS))
     res = subprocess.run(["uv", "run", "-q", "--no-project", "--with", "pillow", "python",
                           "-I", str(BIN / "sheets.py"), str(real.joinpath(*src)),
-                          str(real.joinpath(*out))],
+                          str(real.joinpath(*out)), str(real)],
                          cwd=FACTORY, capture_output=True, text=True)
     if res.returncode != 0:
         die("sheets failed: " + (res.stderr or res.stdout).strip()[-400:], 1)
