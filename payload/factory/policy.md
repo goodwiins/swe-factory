@@ -204,6 +204,11 @@ counts once, however many records name it.
 A verified dialog answer stays on the home Mac. The legacy explicit
 `owner:` prompt and a cross-Mac handoff use a single Linear `Owner:`
 comment ending `(from chat, <host>, <time>, q=<hash>, ref <record>)`.
+GOO-821: above that last line the comment names the conversation the answer
+came from, `Conversation: <its Remote Control page, else claude --resume
+<session id>>`, an audit aid that grants nothing. answers.md and what
+`F answers` prints leave it out, and the privacy scan refuses either link in
+commits and PR bodies.
 Every chat answer keeps the `(from chat)` heading in answers.md.
 It never decides a SENSITIVE escalation or opens the approver's flagged-PASS exit.
 

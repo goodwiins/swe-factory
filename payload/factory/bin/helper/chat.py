@@ -67,6 +67,14 @@ CHAT_TRAILER = re.compile(r"^\(from chat, .+?, [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]
 # Review of #73: only where a line starts with it, so a written answer that
 # quotes a chat answer (`> (from chat, ...)`, or inline) stays written.
 CHAT_TRAILER_ANY = re.compile(r"^[ \t]*" + CHAT_TRAILER.pattern[1:-1], re.S | re.M)
+# GOO-821: the line `chat_post` puts above the trailer, naming the
+# conversation the answer came from (chat_link). An audit aid for the owner on
+# Linear, not evidence: it grants nothing, and `F answers` leaves it out of
+# answers.md and of what it prints (sessions copy those into commits and PR
+# bodies, which never carry a session link). Only that line: directly above
+# the trailer, naming a Remote Control page or a `claude --resume`.
+CHAT_LINK_LINE = re.compile(r"^[ \t]*Conversation:[^\n]*(?:claude\.ai/code/|--resume)[^\n]*\n+"
+                            r"(?=[ \t]*\\*\(from chat, )", re.M)
 # GOO-898: Markdown backslash escapes Linear may add on save (`\(`, `\)`,
 # `\_`, `\*`, `\[`, ...): any run of backslashes before ASCII punctuation.
 # Removed only to read the trailer, which only ever makes an answer chat-tier.
@@ -1592,6 +1600,22 @@ def chat_marked(body: str, marker: str) -> bool:
                      body) is not None
 
 
+def chat_link(rec: dict) -> str | None:
+    """GOO-821: the conversation a record came from: its Remote Control page
+    when the session has one on this Mac, else the command that resumes it.
+    None for a Codex record or a session id that is not one (CHAT_SESSION_ID)."""
+    sid = rec.get("session_id")
+    if rec.get("source") == "codex" or not isinstance(sid, str) or not CHAT_SESSION_ID.fullmatch(sid):
+        return None
+    rc = remote_control_id(sid)
+    return f"https://claude.ai/code/{rc}" if rc else f"claude --resume {sid}"
+
+
+def chat_unlinked(body: str) -> str:
+    """GOO-821: a chat answer's body without its conversation line."""
+    return CHAT_LINK_LINE.sub("", body) if chat_tier(body) else body
+
+
 def chat_post(d: dict, chat: dict) -> dict:
     """Mirror verified chat replies once. A post never releases a job.
     GOO-876: idempotent as pr-comment is: before each post, the owner's own
@@ -1613,7 +1637,14 @@ def chat_post(d: dict, chat: dict) -> dict:
         question = chat_question(d)
         qh = chat_qhash(question)
         marker = chat_marker(a["key"])
-        body = (f"Owner: {chat_text(a['rec'], question)}\n\n(from chat, {trailer_host()}, {at}"
+        # GOO-821: the conversation link on its own line above the trailer,
+        # which stays the last line (older helpers read it there). Only this
+        # Linear transport (a legacy `owner:` prompt or a cross-Mac handoff)
+        # carries it; a dialog answer kept on the home Mac posts nothing.
+        link = chat_link(a["rec"])
+        body = (f"Owner: {chat_text(a['rec'], question)}\n\n"
+                + (f"Conversation: {link}\n\n" if link else "")
+                + f"(from chat, {trailer_host()}, {at}"
                 + (f", q={qh}" if qh else "") + f", {marker})")
         # The post may be on Linear already (fix round 3: a run died between
         # the post and its mark). GOO-876: looked up before every post, not
@@ -2320,7 +2351,9 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
         # to a superseded decision, including a prior local dialog.
         extra["reply_problem"] = "The latest reply is missing. Factory will check again."
         found = []
-    answers = [{k: a[k] for k in ("source", "at", "body")} for a in found]
+    # GOO-821: the conversation link stays on Linear.
+    answers = [{"source": a["source"], "at": a["at"], "body": chat_unlinked(a["body"])}
+               for a in found]
     in_resolve = _OWNER_GRANT.get("job") == job
     local = d.get("home") in (None, host()) and not d.get("hold") and (in_resolve or not resolving(d))
     if scope != answer_scope(d):
@@ -2408,7 +2441,8 @@ def plain_push_retry(answers: list[dict]) -> bool:
         # A multiline question or its options cannot add a retry instruction.
         body = (answers[0].get("dialog_answer") or "").strip()
     elif chat_tier(body):
-        choice, _, context = body.partition("\n\nQuestion: ")
+        # GOO-821: read without the conversation line above the trailer.
+        choice, _, context = chat_unlinked(body).partition("\n\nQuestion: ")
         question, _, trailer = context.partition("\n\n")
         if not question or "\n" in question or not CHAT_TRAILER.fullmatch(trailer):
             return False
