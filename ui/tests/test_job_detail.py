@@ -355,6 +355,58 @@ def test_late_artifact_response_does_not_replace_another_view(
     assert out == {"elsewhere": 0, "onPage": 1}
 
 
+OTHER_LINE_BREAKS = ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+
+
+@pytest.mark.parametrize("brk", OTHER_LINE_BREAKS, ids=lambda c: f"U+{ord(c):04X}")
+def test_hide_rerun_hides_heading_text_after_another_line_break(brk: str) -> None:
+    """GOO-828 b8: str.splitlines(), a browser and an editor end a line at
+    these characters, so text after one in the heading line reads as body."""
+    out = reviews.hide_rerun(f"# T\n## Re-run{brk}TOKEN=s3cret\nA=1\n## Next\nkeep\n")
+    assert out == f"# T\n## Re-run\n\n{reviews.HIDDEN_NOTICE}\n## Next\nkeep\n"
+    # The heading's own words stay; only what follows the break is hidden.
+    out = reviews.hide_rerun(f"## Re-run (round 2){brk}TOKEN=s3cret\nA=1\n")
+    assert out == f"## Re-run (round 2)\n\n{reviews.HIDDEN_NOTICE}\n"
+    assert reviews.hide_rerun(f"## Re-run{brk}TOKEN=s3cret") == (
+        f"## Re-run\n\n{reviews.HIDDEN_NOTICE}\n"
+    )
+
+
+@pytest.mark.parametrize("brk", OTHER_LINE_BREAKS, ids=lambda c: f"U+{ord(c):04X}")
+def test_hide_rerun_body_does_not_end_at_another_line_break(brk: str) -> None:
+    """Only LF (and CR, made LF) starts a heading, as in the helper's
+    section(): `## ` after one of these characters stays in the hidden body."""
+    text = f"## Re-run\nA=1{brk}## Fake\nTOKEN=s3cret\n{brk}## Fake\nB=2\n## Next\nkeep\n"
+    out = reviews.hide_rerun(text)
+    assert out == f"## Re-run\n\n{reviews.HIDDEN_NOTICE}\n## Next\nkeep\n"
+    # Outside a Re-run section nothing changes.
+    plain = f"# T\nline{brk}more\n## Notes{brk}x\nbody\n"
+    assert reviews.hide_rerun(plain) == plain
+
+
+@pytest.mark.parametrize("brk", ["\u2028", "\v"], ids=["U+2028", "VT"])
+def test_rerun_heading_tail_is_hidden_on_both_routes(factory: Factory, brk: str) -> None:
+    """The artifact route and the job-detail verify row never return the
+    text that follows a line break inside the `## Re-run` heading line."""
+    marker = "LS-RERUN-MARKER-5b9e"
+    folder = factory.root / "jobs" / ESCALATED
+    (folder / "round-4").mkdir()
+    (folder / "round-4" / "shadow-verify.md").write_text(
+        "VERDICT: PASS\nHEAD: x\nBASE: y\nMODE: shadow\n"
+        f"## Re-run{brk}WHY: {marker}{brk}TOKEN={marker}\nENV={marker}\n## Notes\nafter\n",
+        encoding="utf-8",
+    )
+    for running in start(factory):
+        detail = running.get(f"/api/jobs/{ESCALATED}")
+        art = running.get(f"/api/jobs/{ESCALATED}/artifact/round-4/shadow-verify")
+    assert marker.encode() not in detail.body
+    assert marker.encode() not in art.body
+    v = {r["round"]: r for r in detail.json()["rounds"]}["4"]["verify"]
+    assert (v["verdict"], v["mode"], v["why"]) == ("PASS", "shadow", None)
+    assert reviews.HIDDEN_NOTICE in art.json()["text"]
+    assert "after" in art.json()["text"]
+
+
 def test_rerun_with_tab_heading_is_hidden_on_both_routes(factory: Factory) -> None:
     """`##<tab>Re-run`: the artifact route and the job-detail verify row see
     the same section boundary, so no value from the hidden body escapes."""
