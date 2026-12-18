@@ -296,7 +296,7 @@ OWNER_NAME = HOME.name.lower()  # the owner's account name, in any form
 # such as `session_configuration` are not session ids. GOO-821: also the
 # command that resumes a session (`claude --resume <session id>`), the link an
 # owner answer from chat carries when the session has no Remote Control page.
-SESSION_LINK = re.compile(r"claude\.ai/code/session|\bsession_01[0-9A-Za-z]{18,}\b"
+SESSION_LINK = re.compile(r"(?i:claude\.ai)/code/session|\bsession_01[0-9A-Za-z]{18,}\b"
                           r"|\bclaude\s+--resume\s+(?i:[0-9a-f-]{36})\b")
 # Repo file names are not model names (GOO-790, gap G7): the agent files
 # `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md` and `GEMINI.md` (also under a
@@ -309,11 +309,52 @@ MODEL_ID = re.compile(r"\b((?<!\.)claude(?!-shared\b)(?!(?:\.local)?\.md\b)|(?:c
 PROVENANCE = re.compile(r"(?ms)^## Provenance\n.*?(?=^## |\Z)")
 
 
+# GOO-1077: characters GitHub renders as nothing (zero-width, soft hyphen,
+# bidi controls, variation selectors, fillers). A word split by one reads,
+# and copies, as the whole word.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+                       "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]")
+PERCENT = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def canonical(text: str) -> str:
+    """GOO-1077: the text as GitHub renders it and a browser follows it: HTML
+    entities unescaped, Unicode in NFKC form (fullwidth `＠` is `@`), invisible
+    characters removed and %-escapes decoded, each repeated until nothing
+    changes (`&amp;#64;`, `%2540`). The text itself when none applies."""
+    if text.isascii() and "&" not in text and "%" not in text:
+        return text
+    import html
+    import urllib.parse
+    out = text
+    for _ in range(8):
+        nxt = INVISIBLE.sub("", unicodedata.normalize("NFKC", html.unescape(out)))
+        if PERCENT.search(nxt):
+            nxt = urllib.parse.unquote(nxt)
+        if nxt == out:
+            break
+        out = nxt
+    return out
+
+
 def scan(text: str, where: str, *, me: str = "", models: bool = True,
          provenance_ok: bool = False, sessions: bool = True) -> list[str]:
-    """Privacy problems in plain text bound for the public repo. Callers strip
+    """Privacy problems in plain text bound for the public repo, read both as
+    written and in its canonical form (GOO-1077), so an entity, a %-escape,
+    a fullwidth letter or an invisible character hides nothing. Callers strip
     diff markers first: a leading `+` read as part of the text turns
     `+@decorator.name` into an email address."""
+    bad = scan_view(text, where, me=me, models=models, provenance_ok=provenance_ok, sessions=sessions)
+    canon = canonical(text)
+    if canon != text:
+        bad += [b for b in scan_view(canon, where, me=me, models=models, provenance_ok=provenance_ok,
+                                     sessions=sessions) if b not in bad]
+    return bad
+
+
+def scan_view(text: str, where: str, *, me: str, models: bool, provenance_ok: bool,
+              sessions: bool) -> list[str]:
+    """scan's checks on one reading of the text."""
     bad = []
     if HOME_PATH.search(text):
         bad.append(f"absolute home path in {where}")
