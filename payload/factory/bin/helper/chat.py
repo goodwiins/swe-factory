@@ -1950,7 +1950,11 @@ def missing_replies(rec: dict, rows: list) -> bool:
     """An equal-time correction can disappear without changing the newest
     timestamp. Require all the previously observed reply IDs at that time."""
     expected = rec.get("last_replies") or ([rec["latest_reply_id"]] if rec.get("latest_reply_id") else [])
-    return bool(set(expected) - {a.get("reply_id") or a.get("comment_ref") for a in rows})
+    at = epoch(rec.get("at"))
+    # On older services the same text can have the same fallback reference
+    # at different times. Only the recorded instant can complete this set.
+    visible = {a.get("reply_id") or a.get("comment_ref") for a in rows if a["t"] == at}
+    return bool(set(expected) - visible)
 
 
 def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -> bool:

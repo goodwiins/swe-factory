@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "d9b6b07e50f32f1e06a88f3a363f145d26a3f270349c9e47564a049a3a126bac",
+      "sha256": "4f89132cd334012c588784eb783d513351345d71a9507aa81e8fd95da0004799",
       "mode": 420
     },
     {
@@ -1174,7 +1174,7 @@
     {
       "src": "payload/factory/tests/test_owner_loop.py",
       "dst": ".claude/factory/tests/test_owner_loop.py",
-      "sha256": "8bf3c4b5c6050055181d7d1ed4b5713c9b4ef20d7999aea2b65852bf7b7f5a7c",
+      "sha256": "9950e8912093e2832a386eb37b35ea887eb48579b2068173968b5f4d32695c31",
       "mode": 420
     },
     {

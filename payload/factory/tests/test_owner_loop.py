@@ -356,11 +356,16 @@ def test_mixed_reply_tie(chat, monkeypatch, capsys, absent):
     root["createdAt"] = ASKED
     rows.append(reply(root, "first", PRIVATE, LATER))
     pr = [gh_comment("Owner: " + CORRECTION, LATER)]
-    if absent != "legacy":
+    if absent == "legacy":
+        # Without a comment ID the text can be identical to an earlier
+        # reply. That earlier occurrence cannot prove the latest is visible.
+        pr.insert(0, dict(pr[0], createdAt="2026-11-24T10:30:00Z"))
+    else:
         pr[0]["id"] = "IC_2"
+    expected = len(pr) + 1
     monkeypatch.setattr(F, "answer_pr", lambda *a: {"comments": pr})
     capsys.readouterr()
-    assert len(answers(capsys)[1]["answers"]) == 2
+    assert len(answers(capsys)[1]["answers"]) == expected
     assert "latest_reply_id" not in F.load(JOB)["answered"]
     part = rows if absent == "linear" else pr
     missing = part.pop()
@@ -369,7 +374,7 @@ def test_mixed_reply_tie(chat, monkeypatch, capsys, absent):
         assert not F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
     part.append(missing)
     assert F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
-    assert len(answers(capsys)[1]["answers"]) == 2
+    assert len(answers(capsys)[1]["answers"]) == expected
     assert "latest_reply_id" not in F.load(JOB)["answered"]
     assert call(F.cmd_defer_answer, JOB) == 0
     assert not F.has_new_reply(F.load(JOB), rows, F.time.monotonic() + 5)
