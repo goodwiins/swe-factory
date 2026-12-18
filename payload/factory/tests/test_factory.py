@@ -1175,6 +1175,33 @@ def test_sheets_pass_a_folder_above_jobs_that_cannot_be_listed(jobs, tmp_path, c
     assert json.loads(out.out)["states"] == {"sheet-01.png": ["a"]}
 
 
+def test_sheets_by_hand_stay_under_the_jobs_root(tmp_path):
+    """PR #132 follow-up: sheets.py run by hand without the root argument
+    walked from /, so it read and wrote any folder it was given. Without a
+    root it now walks from the factory jobs folder (~/.claude/factory/jobs)
+    and refuses a folder outside it."""
+    home = Path(os.path.realpath(tmp_path)) / "home"
+    jobs_root = home / ".claude" / "factory" / "jobs"
+    inside = jobs_root / "j" / "screenshots"
+    outside = Path(os.path.realpath(tmp_path)) / "elsewhere"
+    for shots in (inside, outside):
+        shots.mkdir(parents=True)
+        png(shots / "a-before.png", 40, 30, (200, 0, 0))
+        png(shots / "a-after.png", 40, 30, (0, 200, 0))
+    env = {**os.environ, "HOME": str(home)}
+
+    def sheets(src):
+        return subprocess.run(["uv", "run", "-q", "--no-project", "--with", "pillow", "python",
+                               "-I", str(F.BIN / "sheets.py"), str(src), str(src / "sheets")],
+                              cwd=tmp_path, env=env, capture_output=True, text=True)
+    res = sheets(outside)
+    assert res.returncode == 1 and "is not under" in res.stderr, res.stderr
+    assert not (outside / "sheets").exists()
+    res = sheets(inside)
+    assert res.returncode == 0, res.stderr
+    assert json.loads((inside / "sheets" / "index.json").read_text()) == {"sheet-01.png": ["a"]}
+
+
 def test_put_upload_only_sends_factory_files(jobs, tmp_path, monkeypatch, capsys):
     inside = tmp_path / "jobs" / "j" / "screenshots" / "sheets" / "s.png"
     inside.parent.mkdir(parents=True)

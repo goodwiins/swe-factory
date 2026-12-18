@@ -1,5 +1,5 @@
 {
-  "version": "0.2.132",
+  "version": "0.2.133",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -94,7 +94,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "8eb8e1f696ee28e0b46015e06b0bd04a50ecc1ce2e582699fe10903f6f270053",
+      "sha256": "962769d18c619782d632f79b8367d5b3f8889e6be01ad0929bccc2dae985f5db",
       "mode": 420
     },
     {
@@ -244,7 +244,7 @@
     {
       "src": "payload/factory/bin/sheets.py",
       "dst": ".claude/factory/bin/sheets.py",
-      "sha256": "8b382e9ca95af82160042fe1112bfeb3bf37367e3d84f4aa07f8480b191ecdeb",
+      "sha256": "b7234329bb36cdb276f27d2597d240b1cef1690a318028e9a7a3958c338fa241",
       "mode": 420
     },
     {
@@ -1120,7 +1120,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "8ac5fa3cf560617e44a2ff358f6f3590df6de64a72dddc8f178e06763631caec",
+      "sha256": "746a3022c1f293e09131137dc9ebc5ed148444ceb46f02bc5471deb092b08feb",
       "mode": 420
     },
     {
@@ -1888,6 +1888,7 @@
       "09513aede9d16d96d6df94db578631ee70c19353607939eb11c184470e6ec210",
       "10343ec2a65d2a7ae7bef4ee86135345869c77f87352bbc0e7af0b2cda5edd37",
       "13b8d71a3e0911918a56058be503b6f0d5aff8fe36b9d7f9499a86d5046c6d61",
+      "13f8d8051363a8e07d0a30ed7cd59f3d1a32359be29f95da9508e1b20db073ce",
       "16b4517938fda8678cee493d718f84a1fd7fe2ed588e6b229d3a79f718c62419",
       "1b508f7b08652ad2ae969a105183ff1e4d03d376ff650f29d22d6c1947ffda18",
       "1d3e73f25e064ec7f37ec6a257689780e038e9639d1519c55471a34da8a0ea0c",
@@ -2786,6 +2787,7 @@
       "0488f5c6a6b868429a9107c6a7d70a10e5cafa4a6aedeb7e97ec0021b57813d2",
       "0c4b7b9b6d23ce0e41fbcc60638b036c2035d11f953c435778b71042e2a510e3",
       "152062006aa4d3abc69e586d6cafc7308129c064c1a0e53629ab30a6121c9733",
+      "15e4510be2ddbe521b66e29c3a97123045938dc91d1aa5525f94444db18445f4",
       "17566317925ea216dcdf19080c066346f66144ccff4750e7156d558c6d5fa1b9",
       "1a7ad63ebf0bc8afdcb05cd53bfcc0201bb623a8806f31d3f324f6c74576ea48",
       "2ccf093154e7a8e7a51d58c73568693cc884afb1091588aa2922afe828054791",
