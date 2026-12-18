@@ -330,7 +330,10 @@ job's (`pr-open`, `escalated`, `blocked`) a day after it first sees it parked.
 `/swe-factory:factory-setup` to show them) and logs what drifted
 (`factory-job-session status --strays`: two workspaces with one label, an
 `fjob-` workspace no record names, a record whose workspace is gone) to
-`~/.claude/factory/logs/up.log` as `job-sessions: ...` lines.
+`~/.claude/factory/logs/up.log` as `job-sessions: ...` lines. A line that
+the previous run logged too (a session left alone, a stray that persists) is
+not logged again; run `factory-job-session status --strays` for the current
+list. Past 1 MiB, `up.log` moves to `up.log.1` (one old file is kept).
 Check it with `launchctl list | grep swe-factory`.
 
 ## Install details

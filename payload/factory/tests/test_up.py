@@ -976,3 +976,64 @@ def test_watchdog_never_logs_gc_next_line(monkeypatch, res, want):
         run=lambda argv, **k: subprocess.CompletedProcess(argv, *res)))
     mod.gc()
     assert lines == want
+
+
+# GOO-1069: the watchdog's log (items 1, 2 and 5).
+STRAY = "stray record fjob-a-1234 (job 2026-12-01-a): its workspace is gone"
+LEFT = "left alone fjob-b-1234 (job 2026-12-01-b, escalated): the agent is at a dialog"
+
+
+def test_goo1069_a_repeated_session_line_is_logged_once(tmp_path, monkeypatch, capsys):
+    """A strays or `left alone` line the step printed in the previous run
+    too is not logged again; one that goes away and comes back is. A dry
+    run logs every line and keeps nothing."""
+    def once(status, close="", dry=False, tag="new"):
+        w = alive_world(job_sessions=(0, close), session_out={"status": (0, status)})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, dry=dry, tag=tag)
+        return [ln for ln in lines if ln.startswith("job-sessions:")]
+    assert once(STRAY + "\n", LEFT + "\n") == [f"job-sessions: {LEFT}", f"job-sessions: {STRAY}"]
+    assert once(STRAY + "\n", LEFT + "\n") == []
+    other = "duplicate label merge: w7, w8"
+    assert once(STRAY + "\n" + other + "\n", LEFT + "\n") == [f"job-sessions: {other}"]
+    assert once("", "") == []
+    assert once(STRAY + "\n", LEFT + "\n") == [f"job-sessions: {LEFT}", f"job-sessions: {STRAY}"]
+    kept = (tmp_path / "new" / "up-sessions.json").read_text()
+    assert once(STRAY + "\n", dry=True, tag="new") == [f"job-sessions: {STRAY}"]
+    assert (tmp_path / "new" / "up-sessions.json").read_text() == kept
+
+
+def test_goo1069_a_failed_step_keeps_the_last_lines(tmp_path, monkeypatch, capsys):
+    """A step that timed out printed nothing: the next run compares with the
+    lines of the last run that did print."""
+    def once(status):
+        w = alive_world(session_out={"status": status})
+        lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+        return [ln for ln in lines if ln.startswith("job-sessions:")]
+    assert once((0, STRAY + "\n")) == [f"job-sessions: {STRAY}"]
+    assert once("timeout") == ["job-sessions: status: timed out after 120 s"]
+    assert once((0, STRAY + "\n")) == []
+
+
+@pytest.mark.parametrize("case", ["big", "small", "elsewhere", "dry"])
+def test_goo1069_up_log_rotates_past_its_limit(tmp_path, monkeypatch, case):
+    """up.log moves to up.log.1 when this run's output is up.log (launchd)
+    and it has passed LOG_ROTATE bytes; the run's own line goes to the moved
+    file. Not under the limit, not when the output is another file (a run
+    from a terminal), not in a dry run."""
+    mod = _load(UP_PATH)
+    log_file = tmp_path / "logs" / "up.log"
+    log_file.parent.mkdir()
+    log_file.write_text("x" * 100)
+    monkeypatch.setattr(mod, "UP_LOG", log_file)
+    monkeypatch.setattr(mod, "LOG_ROTATE", 50 if case != "small" else 1000)
+    monkeypatch.setattr(mod, "DRY", case == "dry")
+    target = tmp_path / "other.log" if case == "elsewhere" else log_file
+    with open(target, "a") as out:
+        monkeypatch.setattr(sys, "stdout", out)
+        mod.rotate_log()
+    old = log_file.with_name("up.log.1")
+    if case == "big":
+        assert not log_file.exists() and old.exists()
+        assert "up.log: 100 bytes, moved to up.log.1" in old.read_text()
+    else:
+        assert log_file.read_text() == "x" * 100 and not old.exists()

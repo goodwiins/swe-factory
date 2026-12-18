@@ -44,7 +44,8 @@ its session was closed, `open` makes a new one.
   factory-job-session label [--dry-run]
       Report each recorded session's sidebar tokens to herdr (`issue`,
       `phase`, `pr`; display only). The watchdog runs it after
-      close-finished. `open` reports `phase=dispatched` itself.
+      close-finished, and it reuses the job list close-finished read
+      (LIST_REUSE). `open` reports `phase=dispatched` itself.
 
 Rules:
 
@@ -110,6 +111,10 @@ EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
 STUCK_AFTER = 30 * 60     # a job's agent busy this long while the loop holds the job
 PARKED_GRACE = 24 * 3600  # a parked job's session stays this long, then is closed
 PATH_SHOWN = 120          # characters of a profile's `path` a message shows
+# GOO-1069 (item 6): `label` reuses the job list `close-finished` read this
+# long ago (seconds) instead of asking Linear again; the watchdog runs them
+# back to back. Display only: a stale list never closes anything.
+LIST_REUSE = 600
 # GOO-911: the helper's own refusal prefix (its files are not what
 # factory-sync installed, so it answered nothing).
 REFUSED = "factory: refused: "
@@ -363,20 +368,51 @@ def room(job: str):
     return True, 0, ""
 
 
-def list_rows():
-    """GOO-891: the jobs of one `factory --read-only list --json`, each with
-    its id, phase and lease, or why there are none (a string): a failed
-    helper, its offline cache (exit 4), or a shape this file does not know."""
-    rc, out = helper("--read-only", "list", "--json")
-    if rc != 0:
-        return f"factory list {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
+def list_cache() -> Path:
+    """GOO-1069: the last job list close-finished read, for label."""
+    return STATE.with_name("job-sessions-list.json")
+
+
+def parse_rows(out: str):
+    """The rows of `factory --read-only list --json` output, or None."""
     try:
         doc = json.loads(out)
-        rows = [{"id": r["id"], "phase": r["phase"], "lease": r.get("lease"),
+        return [{"id": r["id"], "phase": r["phase"], "lease": r.get("lease"),
                  "pr": r.get("pr"), "linear": r.get("linear")}
                 for r in doc["jobs"] if isinstance(r["id"], str) and isinstance(r["phase"], str)]
     except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def list_rows(save: bool = False, reuse: float = 0):
+    """GOO-891: the jobs of one `factory --read-only list --json`, each with
+    its id, phase and lease, or why there are none (a string): a failed
+    helper, its offline cache (exit 4), or a shape this file does not know.
+    GOO-1069 (item 6): with save, a good list is also kept in list_cache();
+    with reuse, a kept list at most `reuse` seconds old is read instead of
+    asking the helper (a missing, odd or older one is not)."""
+    if reuse > 0:
+        try:
+            kept = json.loads(list_cache().read_text())
+            age = time.time() - kept["at"]
+            rows = parse_rows(kept["out"]) if 0 <= age <= reuse else None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            rows = None
+        if rows is not None:
+            return rows
+    rc, out = helper("--read-only", "list", "--json")
+    if rc != 0:
+        return f"factory list {'exit ' + str(rc) if rc is not None else 'failed: ' + out}"
+    rows = parse_rows(out)
+    if rows is None:
         return "factory list --json: output this file cannot read"
+    if save:
+        tmp = list_cache().with_name(list_cache().name + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"at": time.time(), "out": out}) + "\n")
+            os.replace(tmp, list_cache())
+        except OSError:
+            pass
     return rows
 
 
@@ -652,7 +688,7 @@ def cmd_label(dry: bool) -> None:
         if snap is None:
             print("herdr is not reachable; nothing labelled")
             sys.exit(4)
-        rows = list_rows()
+        rows = list_rows(reuse=LIST_REUSE)
         if isinstance(rows, str):
             print("factory list failed; nothing labelled")
             sys.exit(4)
@@ -669,10 +705,11 @@ def cmd_label(dry: bool) -> None:
                 print(f"not labelled {name} (job {job}): herdr workspace report-metadata failed")
 
 
-def phases() -> dict | None:
+def phases(save: bool = False) -> dict | None:
     """Every job's phase, from one `factory --read-only list --json`; None when
-    the helper failed or printed its offline cache (exit 4)."""
-    rows = list_rows()
+    the helper failed or printed its offline cache (exit 4). With save, the
+    list is kept for label (list_rows)."""
+    rows = list_rows(save=save)
     if isinstance(rows, str):
         return None
     return {r["id"]: r["phase"] for r in rows if r["phase"] in ACTIVE + PARKED + DONE}
@@ -695,7 +732,7 @@ def cmd_close_finished(dry: bool) -> None:
             print("herdr is not reachable; nothing closed")
             sys.exit(4)
         agents, spaces = snap
-        known = phases()
+        known = phases(save=not dry)
         if known is None:
             print("factory list failed; nothing closed")
             sys.exit(4)

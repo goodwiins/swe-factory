@@ -1178,6 +1178,44 @@ def test_label_with_herdr_down_or_no_list_reports_nothing(js, monkeypatch, capsy
     assert code == 4 and "herdr is not reachable" in out
 
 
+LIST = ["--read-only", "list", "--json"]
+
+
+def test_goo1069_label_reuses_the_list_close_finished_read(js, monkeypatch, capsys):
+    """GOO-1069 (item 6): the watchdog runs close-finished, then label; label
+    reads the list close-finished kept instead of asking Linear again."""
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("build", "free"), JOB2: ("pr-open", "-")})
+    w.prs = {JOB2: 7}
+    w.meta.clear()
+    assert run(js, w, monkeypatch, capsys, "close-finished") == (0, "")
+    assert w.helper_calls().count(LIST) == 1
+    assert run(js, w, monkeypatch, capsys, "label") == (0, "")
+    assert w.helper_calls().count(LIST) == 1
+    assert w.meta["w2"] == {"issue": "-", "phase": "pr-open", "pr": "#7"}
+
+
+@pytest.mark.parametrize("how", ["old", "future", "odd", "none", "dry"])
+def test_goo1069_label_asks_again_without_a_fresh_kept_list(js, monkeypatch, capsys, how):
+    """A kept list past LIST_REUSE (or stamped later than now), one this file
+    cannot read, none, or a dry close-finished (which keeps nothing): label
+    asks the helper."""
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("build", "free")})
+    assert run(js, w, monkeypatch, capsys, "close-finished", *(["--dry-run"] if how == "dry" else [])) == (0, "")
+    kept = js.list_cache()
+    assert kept.exists() == (how != "dry")
+    if how == "old":
+        monkeypatch.setattr(js.time, "time", lambda: CLOCK[0] + js.LIST_REUSE + 1)
+    elif how == "future":
+        monkeypatch.setattr(js.time, "time", lambda: CLOCK[0] - 5)
+    elif how == "odd":
+        kept.write_text('{"at": "x", "out": 3}')
+    elif how == "none":
+        kept.unlink()
+    w.calls.clear()
+    assert run(js, w, monkeypatch, capsys, "label") == (0, "")
+    assert w.helper_calls() == [LIST]
+
+
 @pytest.mark.parametrize("argv", [[], ["open"], ["open", "a", "b"], ["close"], ["status", "a", "b"],
                                   ["close-finished", "x"], ["status", "--dry-run"], ["label", "x"],
                                   ["status", "--strays", "--dry-run"], ["status", "--strays", "x"]])

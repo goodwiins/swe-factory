@@ -19,7 +19,9 @@ name is ever closed. After that it runs `factory-job-session label`, which
 only reports display tokens to herdr, and `factory-job-session status
 --strays`, which only reads and logs what drifted (two workspaces with one
 label, an `fjob-` workspace no record names, a record whose workspace is gone
-or relabelled).
+or relabelled). GOO-1069: a line one of these steps printed in the
+previous run too is not logged again (up-sessions.json keeps the last run's
+lines), and up.log moves to up.log.1 once it passes LOG_ROTATE bytes.
 Then, even when herdr is down or a step before failed, it posts the owner's
 answers from chat that wait (`factory chat-pending`, then `factory answers
 <job>` for each job it lists; the owner's decision of 2026-11-30, so posting
@@ -52,6 +54,12 @@ HOME = Path.home()
 REPO = HOME / "development" / "RAG_system"
 STATE = HOME / ".claude" / "factory" / "up-state.json"
 LOCK = HOME / ".claude" / "factory" / ".up.lock"
+# GOO-1069 (item 5): launchd sends this script's output here
+# (local.swe-factory.up.plist) and opens it again for each run, so a run
+# that finds it past LOG_ROTATE bytes moves it to up.log.1 (one old file
+# kept): this run's lines go to up.log.1, the next run's to a new up.log.
+UP_LOG = HOME / ".claude" / "factory" / "logs" / "up.log"
+LOG_ROTATE = 1 << 20
 # A /loop wakes at least every 30 min, so an agent whose state has not changed
 # for this long has lost its loop.
 STALE_SECONDS = 2 * 3600
@@ -237,6 +245,7 @@ def main() -> None:
         LOCK.rmdir(); LOCK.mkdir()  # stale lock from a crashed run
     posting = True
     try:
+        rotate_log()
         if herdr("workspace", "list") is None:
             log("herdr server not reachable; nothing to do until it runs"); return
         state = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -284,9 +293,53 @@ def gc() -> None:
             log(f"gc: {line}")
 
 
+def rotate_log() -> None:
+    """GOO-1069 (item 5): move up.log to up.log.1 once it passes LOG_ROTATE
+    bytes, only when this run's output is that file (launchd's run, not one
+    from a terminal) and never in a dry run."""
+    if DRY:
+        return
+    try:
+        out, st = os.fstat(sys.stdout.fileno()), os.stat(UP_LOG)
+    except (OSError, ValueError, AttributeError):
+        return
+    if (out.st_dev, out.st_ino) != (st.st_dev, st.st_ino) or st.st_size < LOG_ROTATE:
+        return
+    try:
+        os.replace(UP_LOG, UP_LOG.with_name("up.log.1"))
+    except OSError as e:
+        log(f"up.log: not rotated: {type(e).__name__}: {e.strerror or e}"); return
+    log(f"up.log: {st.st_size} bytes, moved to up.log.1; the next run starts a new up.log")
+
+
+def _repeats(key: str, lines: list) -> set:
+    """GOO-1069 (items 1 and 2): the lines of `key`'s step that its previous
+    run printed too, which are not logged again; this run's lines are kept
+    for the next (up-sessions.json). A dry run logs them all and keeps
+    nothing. A line that goes away and comes back is logged again."""
+    if DRY:
+        return set()
+    path = STATE.with_name("up-sessions.json")
+    try:
+        seen = json.loads(path.read_text()) if path.exists() else {}
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    before = seen.get(key)
+    before = {ln for ln in before if isinstance(ln, str)} if isinstance(before, list) else set()
+    if seen.get(key) != lines:
+        seen[key] = lines
+        try:
+            path.write_text(json.dumps(seen, indent=2) + "\n")
+        except OSError:
+            pass
+    return before & set(lines)
+
+
 def job_sessions(*cmd: str, timeout: float = SESSIONS_TIMEOUT) -> None:
-    """Run `factory-job-session <cmd>` beside this file and log its lines;
-    a failure is logged with the command's name and never fails the run."""
+    """Run `factory-job-session <cmd>` beside this file and log its lines,
+    except those it printed the run before (_repeats); a failure is logged
+    with the command's name and never fails the run."""
     args = [sys.executable, str(Path(__file__).resolve().parent / "factory-job-session"), *cmd]
     try:
         res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
@@ -294,8 +347,11 @@ def job_sessions(*cmd: str, timeout: float = SESSIONS_TIMEOUT) -> None:
         log(f"job-sessions: {cmd[0]}: timed out after {timeout:.0f} s"); return
     except (OSError, subprocess.SubprocessError) as e:
         log(f"job-sessions: {cmd[0]}: failed: {type(e).__name__}"); return
-    for line in (res.stdout or "").strip().splitlines():
-        log(f"job-sessions: {line}")
+    lines = (res.stdout or "").strip().splitlines()
+    again = _repeats(" ".join(c for c in cmd if c != "--dry-run"), lines)
+    for line in lines:
+        if line not in again:
+            log(f"job-sessions: {line}")
     if res.returncode != 0 and not (res.stdout or "").strip():
         log(f"job-sessions: {cmd[0]}: exit {res.returncode}: {_last(res.stderr or '')}")
 
