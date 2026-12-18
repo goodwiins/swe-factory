@@ -1176,8 +1176,14 @@ def agent_ancestor() -> int | None:
             return 0
         seen += 1
         try:
-            res = subprocess.run([PS, "-o", "ppid=,comm=", "-p", str(pid)],
-                                 capture_output=True, text=True, errors="replace", timeout=5)
+            # Each call names ps as a literal path: gh-guard reads this file
+            # when an agent runs it and refuses a program it cannot read.
+            if PS == "/usr/bin/ps":
+                res = subprocess.run(["/usr/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                                     capture_output=True, text=True, errors="replace", timeout=5)
+            else:
+                res = subprocess.run(["/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                                     capture_output=True, text=True, errors="replace", timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             return 0
         parts = res.stdout.strip().split(None, 1)
