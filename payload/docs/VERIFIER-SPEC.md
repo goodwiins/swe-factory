@@ -1863,13 +1863,12 @@ Function `cmd_verify_prep`. Local: no lease, no Linear. It prepares what
 the agent's runs need and writes `prep: {state, why, secs}` into the
 private record.
 
-- pytest: choose the venvs. The head side uses the job's venv
-  `VENVS/<job>` when it exists and has the CI extras (`respx`,
-  `hypothesis`, `xdist`); 13 of 16 job venvs lack `respx` today (M22).
-  The base side uses it too when
+- pytest: choose the venvs. When
   `git diff --quiet <base> <head> -- backend/requirements-cpu-lock.txt backend/requirements-ci.txt`
-  is clean. Otherwise, when the files are equal, build **one**
-  `VENVS/<job>-verify` for both sides. Only a side whose files differ gets
+  is clean, build **one** `VENVS/<job>-verify` for both sides. The job's
+  own venv `VENVS/<job>` is never used (GOO-1071, 2026-12-18): the builder
+  session makes it, with whatever it chose to install, so the verifier
+  runs only venvs the helper built from the requirement files. Only a side whose files differ gets
   its own (`<job>-verify-base`). A build takes 0.8 s with a warm uv cache
   (M22). The recipe is the builder's (SKILL:230-234) with the extras CI
   installs (repo:.github/workflows/test-pipeline.yml:484):
