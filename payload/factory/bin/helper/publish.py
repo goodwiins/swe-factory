@@ -1897,35 +1897,65 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
     from `<job>/verify/screenshots/` into `<job>/verify/screenshots/sheets/`.
     Without pairs there it exits 1 with nothing on stdout, and it never
     falls back to the builder's screenshots/. Any other extra argument is a
-    usage error."""
+    usage error.
+
+    The job writes these folders, so no link in them is followed: a folder
+    reached through a link counts as missing, sheets.py gets real paths and
+    opens every folder and file with O_NOFOLLOW, and the results are read
+    the same way (a linked screenshot would put another file in a sheet that
+    goes to Linear; a linked sheets/ or index.json would write elsewhere)."""
     if extra and extra != ["--verify"]:
         die("usage: sheets <job> [--verify]", 2)
     if not JOB_ID.fullmatch(job):  # GOO-868: `F sheets ../../x` was a path
         die(f"bad job id {job!r}", 2)
-    folder = JOBS / job
     if extra:
-        src = folder / "verify" / "screenshots"
-        if not (src.is_dir() and any(src.glob("*-before.png"))):
-            die("no verifier screenshot pairs in verify/screenshots/", 1)
-        out = src / "sheets"
+        src = [job, "verify", "screenshots"]
+        if not _sheet_pairs_in(src):
+            die("no verifier screenshot pairs in verify/screenshots/ (links are not followed)", 1)
+        out = src + ["sheets"]
     else:
-        src = next((p for p in (folder / "screenshots", folder / "scratch")
-                    if p.is_dir() and any(p.glob("*-before.png"))), None)
+        src = next((p for p in ([job, "screenshots"], [job, "scratch"]) if _sheet_pairs_in(p)), None)
         if not src:
-            die("no <state>-before.png / <state>-after.png pairs in screenshots/", 1)
-        out = folder / "screenshots" / "sheets"
-    out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob("sheet-*.png"):
-        old.unlink()
+            die("no <state>-before.png / <state>-after.png pairs in screenshots/ "
+                "(links are not followed)", 1)
+        out = [job, "screenshots", "sheets"]
+    try:
+        os.close(_dir_chain(JOBS, out, create=True))
+    except OSError as e:
+        die(f"cannot make {'/'.join(out[1:])}/ without following a link: {e}", 1)
+    real = Path(os.path.realpath(JOBS))
     res = subprocess.run(["uv", "run", "-q", "--no-project", "--with", "pillow", "python",
-                          "-I", str(BIN / "sheets.py"), str(src), str(out)],
+                          "-I", str(BIN / "sheets.py"), str(real.joinpath(*src)),
+                          str(real.joinpath(*out)), str(real)],
                          cwd=FACTORY, capture_output=True, text=True)
     if res.returncode != 0:
         die("sheets failed: " + (res.stderr or res.stdout).strip()[-400:], 1)
-    sheets = sorted(out.glob("sheet-*.png"))
-    print(json.dumps({"sheets": [str(s) for s in sheets],
-                      "sizes": [s.stat().st_size for s in sheets],
-                      "states": json.loads((out / "index.json").read_text())}))
+    try:
+        fd = _dir_chain(JOBS, out)
+        try:
+            names = sorted(n for n in os.listdir(fd) if n.startswith("sheet-") and n.endswith(".png"))
+            sizes = [os.stat(n, dir_fd=fd, follow_symlinks=False).st_size for n in names]
+            index = _artifact_raw(fd, "index.json")
+        finally:
+            os.close(fd)
+        states = json.loads(index)
+    except (OSError, TypeError, ValueError) as e:
+        die(f"sheets wrote no readable index.json ({type(e).__name__})", 1)
+    print(json.dumps({"sheets": [str(JOBS.joinpath(*out, n)) for n in names],
+                      "sizes": sizes, "states": states}))
+
+
+def _sheet_pairs_in(parts: list[str]) -> bool:
+    """Whether JOBS/<parts> is a folder, reached without following a link,
+    with a <state>-before.png in it."""
+    try:
+        fd = _dir_chain(JOBS, parts)
+    except OSError:
+        return False
+    try:
+        return any(n.endswith("-before.png") for n in os.listdir(fd))
+    finally:
+        os.close(fd)
 
 
 # GOO-868: put-upload sends a job's screenshots (what `F sheets` writes, in

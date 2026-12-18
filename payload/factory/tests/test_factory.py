@@ -1063,6 +1063,89 @@ def test_sheets_pair_before_and_after(jobs, capsys):
     assert len(out["sheets"]) == 1 and Path(out["sheets"][0]).read_bytes()[:4] == b"\x89PNG"
 
 
+def test_sheets_follow_no_link_the_job_planted(jobs, tmp_path, capsys):
+    """Security backlog: sheets followed links in the job's folders. A linked
+    <state>-before.png put another file into a sheet that goes to Linear; a
+    linked screenshots/ or sheets/ read, wrote and deleted elsewhere; a
+    linked index.json was overwritten in place."""
+    make_job(jobs, "j")
+    shots = jobs / "j" / "screenshots"
+    shots.mkdir()
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    png(secret / "s-before.png", 40, 30, (1, 2, 3))
+    png(secret / "s-after.png", 40, 30, (1, 2, 3))
+    png(secret / "sheet-01.png", 4, 4, (9, 9, 9))
+    kept = {p.name: p.read_bytes() for p in secret.iterdir()}
+    # 1: a screenshot that is a link to a file outside the job
+    (shots / "s-before.png").symlink_to(secret / "s-before.png")
+    png(shots / "s-after.png", 40, 30, (0, 200, 0))
+    assert call(F.cmd_sheets, "j") == 1
+    assert "s-before.png" in capsys.readouterr().err
+    assert not list((shots / "sheets").glob("sheet-*.png"))
+    # 2: sheets/ is a link to a folder outside the job
+    (shots / "s-before.png").unlink()
+    png(shots / "s-before.png", 40, 30, (200, 0, 0))
+    (shots / "sheets").rmdir()
+    (shots / "sheets").symlink_to(secret)
+    assert call(F.cmd_sheets, "j") == 1
+    capsys.readouterr()
+    assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
+    # 3: index.json in a real sheets/ is a link to a file outside the job
+    (shots / "sheets").unlink()
+    (shots / "sheets").mkdir()
+    (shots / "sheets" / "index.json").symlink_to(secret / "sheet-01.png")
+    assert call(F.cmd_sheets, "j") == 0
+    assert json.loads(capsys.readouterr().out)["states"] == {"sheet-01.png": ["s"]}
+    assert not (shots / "sheets" / "index.json").is_symlink()
+    assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
+    # 4: screenshots/ itself is a link to a folder of pairs outside the job
+    shutil.rmtree(shots)
+    shots.symlink_to(secret)
+    assert call(F.cmd_sheets, "j") == 1
+    assert "links are not followed" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
+
+
+def test_sheets_refuse_a_screenshot_too_large_to_read(jobs, capsys):
+    """Review of the link fix: sheets.py read a whole screenshot into memory
+    before Pillow saw it, so a sparse file the job planted (free on disk)
+    asked the owner's Mac for as much memory as its size. A screenshot past
+    SHOT_MAX is refused unread."""
+    make_job(jobs, "j")
+    shots = jobs / "j" / "screenshots"
+    shots.mkdir()
+    png(shots / "a-after.png", 8, 8, (0, 200, 0))
+    with open(shots / "a-before.png", "wb") as fh:
+        fh.truncate(64 * 1024 * 1024 + 1)  # sparse: costs no disk
+    assert call(F.cmd_sheets, "j") == 1
+    err = capsys.readouterr().err
+    assert "screenshot refused" in err and "a-before.png is larger than" in err
+
+
+def test_sheets_pass_a_folder_above_jobs_that_cannot_be_listed(jobs, tmp_path, capsys, monkeypatch):
+    """Review of the link fix: sheets.py walked from / and opened every folder
+    above JOBS for reading, so one the user may pass through but not list (an
+    0711 /home) stopped sheets. The walk starts at JOBS."""
+    base = tmp_path / "x"
+    base.mkdir()
+    monkeypatch.setattr(F, "JOBS", base / "jobs")
+    (base / "jobs").mkdir()
+    make_job(base / "jobs", "j")
+    shots = base / "jobs" / "j" / "screenshots"
+    shots.mkdir()
+    png(shots / "a-before.png", 40, 30, (200, 0, 0))
+    png(shots / "a-after.png", 40, 30, (0, 200, 0))
+    os.chmod(base, 0o311)
+    try:
+        rc = call(F.cmd_sheets, "j")
+    finally:
+        os.chmod(base, 0o755)
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    assert json.loads(out.out)["states"] == {"sheet-01.png": ["a"]}
+
+
 def test_put_upload_only_sends_factory_files(jobs, tmp_path, monkeypatch, capsys):
     inside = tmp_path / "jobs" / "j" / "screenshots" / "sheets" / "s.png"
     inside.parent.mkdir(parents=True)
