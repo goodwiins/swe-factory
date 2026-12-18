@@ -1047,7 +1047,7 @@ def test_sheets_refuses_verify_until_step_4(jobs, capsys, monkeypatch):
 
     def fake_run(args, **k):
         runs.append(args)
-        out = Path(args[-1])
+        out = Path(args[-2])  # sheets.py <source> <output> <root>
         (out / "sheet-01.png").write_bytes(b"x")
         (out / "index.json").write_text(json.dumps({"sheet-01.png": ["login"]}))
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -1064,7 +1064,7 @@ def test_sheets_refuses_verify_until_step_4(jobs, capsys, monkeypatch):
         assert o.out == "" and err in o.err
         assert not runs and not (shots / "sheets").exists()
     monkeypatch.setattr(F.sys, "argv", ["factory", "sheets", "j"])
-    assert call(F.main) == 0 and len(runs) == 1 and runs[0][-2] == str(shots)
+    assert call(F.main) == 0 and len(runs) == 1 and runs[0][-3] == str(shots)
     assert json.loads(capsys.readouterr().out)["states"] == {"sheet-01.png": ["login"]}
 
 
