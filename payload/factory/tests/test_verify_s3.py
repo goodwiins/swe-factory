@@ -26,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from test_factory import BIN, F, as_host, call, jobs, make_job, recorded_note  # noqa: F401
+from test_factory import (BIN, F, as_host, call, jobs, make_job, recorded_note,  # noqa: F401
+                          recording_run)
 from test_verify_s1 import set_mode, spec_text, vjobs  # noqa: F401
 from test_verify_s2 import JID, snapshot_entry, to_red_and_flip, vt  # noqa: F401
 
@@ -516,8 +517,7 @@ def test_push_needs_verify_pass_on_the_head_when_gated(gated, monkeypatch, capsy
     pushed = []
     monkeypatch.setattr(F, "remote_head", lambda d: None)
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: pushed.append(a)
-                        or subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run(pushed))
     d = job(gated, phase="approve", lenses=("code", "security"))
     approve(gated)
     for lens in ("code", "security"):
@@ -693,7 +693,7 @@ def test_pr_body_needs_the_verification_line_when_gated(gated, monkeypatch, caps
     """9.1 test 61: when the round recorded the verify lens, pr-body.md must
     hold verify_runs.<round>.pr_line on a line of its own; `pr-create` and
     `pr-edit` refuse without it."""
-    job(gated, phase="pushed")
+    job(gated, phase="pushed", pushed_head=H)
     verify_result(gated, "j", "PASS")
     d = F.load("j")
     line = d["verify_runs"]["1"]["pr_line"]

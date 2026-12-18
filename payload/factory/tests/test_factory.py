@@ -218,6 +218,9 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "CLAUDE_SESSIONS", tmp_path / "claude-sessions", raising=False)
     monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)
     monkeypatch.setenv("FACTORY_HOST", "mini")
+    # The tests' origins are local folders: publication commands allow only
+    # https and ssh (test_publish_trust tests that).
+    monkeypatch.setattr(F, "PUBLISH_GIT_PROTOCOLS", "https:ssh:file", raising=False)
     (tmp_path / "jobs").mkdir()
     # GOO-906: no writers.mode now checks who wrote each gate record. These
     # tests test other gates; test_gate_writers removes or rewrites the file.
@@ -2137,6 +2140,17 @@ def test_set_guards_owner_fields_and_waivers(jobs, monkeypatch):
     assert d["pr_review"] == d["screenshots"] == f"waived:{h}"
 
 
+def recording_run(seen):
+    """subprocess.run that keeps each call in `seen` and succeeds, all but
+    the publication commands' own reads of the git config and of the nested
+    repositories (publication_refresh)."""
+    def run(*a, **k):
+        if list(a[0][:3]) != ["git", "config", "--list"] and list(a[0][-3:]) != ["ls-files", "--stage", "-z"]:
+            seen.append(a)
+        return subprocess.CompletedProcess(a, 0, "", "")
+    return run
+
+
 def test_push_needs_approval_on_head_and_untouched_branch(jobs, monkeypatch):
     h = "c" * 40
     make_job(jobs, "j", phase="approve", round=1, lenses_round={"1": ["code", "security"]})
@@ -2145,8 +2159,7 @@ def test_push_needs_approval_on_head_and_untouched_branch(jobs, monkeypatch):
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/x.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run",
-                        lambda *a, **k: pushed.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run(pushed))
     folder = jobs / "j"
     review = folder / "round-1" / "review-code.md"
     review.parent.mkdir()
@@ -2185,8 +2198,7 @@ def test_push_never_recreates_a_pr_branch_deleted_on_github(jobs, monkeypatch):
     monkeypatch.setattr(F, "changed_files", lambda d: ["backend/x.py"])
     monkeypatch.setattr(F, "remote_head", lambda d: None)
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run",
-                        lambda *a, **k: pushed.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run(pushed))
     folder = jobs / "j"
     (folder / "round-1").mkdir()
     for lens in ("code", "security"):
@@ -3661,8 +3673,7 @@ def test_push_records_an_earlier_push_it_failed_to_save(jobs, monkeypatch):
     monkeypatch.setattr(F, "remote_head", lambda d: h)  # pushed, never recorded
     ran = []
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: ran.append(("preflight", k)))
-    monkeypatch.setattr(F.subprocess, "run",
-                        lambda *a, **k: ran.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run(ran))
     assert call(F.cmd_push, "j") == 0
     d = F.load("j")
     # H7: the content checks still ran; only the git push was skipped.
@@ -3685,12 +3696,13 @@ def test_pr_create_adopts_an_open_pr_it_failed_to_record(jobs, monkeypatch, caps
             assert "--head" in a and "factory/j" in a and "open" in a
             return subprocess.CompletedProcess(a, 0, json.dumps(
                 [{"number": 77, "url": "https://github.com/o/r/pull/77", "title": "fix: x",
-                  "headRepositoryOwner": {"login": "goodwiins"}, "baseRefName": "develop"}]), "")
+                  "headRepositoryOwner": {"login": "goodwiins"}, "baseRefName": "develop",
+                  "headRefOid": "a" * 40}]), "")
         made.append(a)
         return subprocess.CompletedProcess(a, 1, "", 'a pull request for branch "factory/j" '
                                            'into branch "develop" already exists')
     monkeypatch.setattr(F, "gh", fake_gh)
-    make_job(jobs, "j", phase="pushed", pr=None)
+    make_job(jobs, "j", phase="pushed", pr=None, pushed_head="a" * 40)
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0
     d = F.load("j")
@@ -4574,10 +4586,15 @@ def test_pr_create_adopts_only_its_own_pr_into_develop(jobs, monkeypatch):
         if a[:2] == ("pr", "list"):
             listed.append(a)
             return subprocess.CompletedProcess(a, 0, json.dumps(prs), "")
+        if a[:2] == ("pr", "view"):
+            return subprocess.CompletedProcess(a, 0, json.dumps({
+                "headRefName": "factory/j", "headRepository": {"nameWithOwner": F.GH_REPO},
+                "headRefOid": "a" * 40}), "")
         made.append(a)
         return subprocess.CompletedProcess(a, 0, "https://github.com/o/r/pull/90\n", "")
     monkeypatch.setattr(F, "gh", fake_gh)
-    make_job(jobs, "j", phase="pushed", pr=None)
+    monkeypatch.setattr(F, "remote_head", lambda d: "a" * 40)
+    make_job(jobs, "j", phase="pushed", pr=None, pushed_head="a" * 40)
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0
     assert F.load("j")["pr"] == 90 and len(made) == 1
@@ -4596,7 +4613,7 @@ def test_repo_identity_follows_the_owner_rename_and_ignores_case(jobs, monkeypat
     for other in ("mallory/NOUS-Research-Assistant", "goodwiins/other", "", None, "goodwiins",
                   "goodwiin\u017f/NOUS-Research-Assistant"):   # GOO-898: casefold() reads `ſ` as `s`
         assert not F.same_gh_repo(other), other
-    d = make_job(jobs, "j", phase="pushed")
+    d = make_job(jobs, "j", phase="pushed", pushed_head="a" * 40)
     rows = [{"number": 7, "headRepository": {"nameWithOwner": "goodwiins/NOUS-Research-Assistant"},
              "headRefName": "factory/j"},
             {"number": 8, "headRepository": {"nameWithOwner": "mallory/NOUS-Research-Assistant"},
@@ -4607,7 +4624,7 @@ def test_repo_identity_follows_the_owner_rename_and_ignores_case(jobs, monkeypat
     # `gh_owner` as written).
     monkeypatch.setattr(F, "GH_OWNER", "GoodWiins")
     prs = [{"number": 66, "url": "u", "title": "t", "headRepositoryOwner": {"login": "goodwiins"},
-            "baseRefName": "develop"}]
+            "baseRefName": "develop", "headRefOid": "a" * 40}]
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(prs), ""))
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
     assert call(F.cmd_pr_create, "j", ["--title", "fix: x"]) == 0 and F.load("j")["pr"] == 66
@@ -5652,7 +5669,8 @@ def test_init_refuses_an_option_as_an_option_value(jobs, monkeypatch, capsys, ar
 @pytest.mark.parametrize("action", ["create", "edit", "comment"])
 def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
     make_job(jobs, "j", phase="pushed" if action == "create" else "pr-open",
-             pr=None if action == "create" else 5)
+             pr=None if action == "create" else 5, pushed_head="a" * 40)
+    monkeypatch.setattr(F, "remote_head", lambda d: "a" * 40)
     body = jobs / "j" / "pr-body.md"
     original = "Checked café text.\r\n"
     body.write_bytes(original.encode("utf-8"))
@@ -5684,18 +5702,18 @@ def test_pr_publication_sends_the_checked_buffer(jobs, monkeypatch, action):
         assert supplied == original
 
 
-def pr_gh(sent, *, head="factory/j", repo=None, comments=None):
+def pr_gh(sent, *, head="factory/j", repo=None, comments=None, oid="a" * 40):
     """gh for the PR commands: `pr view` answers the PR's head branch, head
-    repository and comments; `pr list` finds none; every other call is
-    kept in `sent` as (args, kwargs) and succeeds. A comment posted joins
-    `comments`, as on GitHub."""
+    repository, head commit (`oid`) and comments; `pr list` finds none;
+    every other call is kept in `sent` as (args, kwargs) and succeeds. A
+    comment posted joins `comments`, as on GitHub."""
     comments = [] if comments is None else comments
 
     def gh(*a, **k):
         if a[:2] == ("pr", "view"):
             return subprocess.CompletedProcess(a, 0, json.dumps({
                 "headRefName": head, "headRepository": {"nameWithOwner": repo or F.GH_REPO},
-                "comments": [{"body": b} for b in comments]}), "")
+                "headRefOid": oid, "comments": [{"body": b} for b in comments]}), "")
         if a[:2] == ("pr", "list"):
             return subprocess.CompletedProcess(a, 0, "[]", "")
         sent.append((a, k))
@@ -5810,7 +5828,8 @@ def test_pr_commands_put_a_timeout_on_every_github_call(jobs, monkeypatch, tmp_p
     monkeypatch.setattr(F, "gh", gh)
     make_job(jobs, "j", phase="pushed" if action == "create" else "pr-open",
              pr=None if action == "create" else 5, decision={"verdict": "APPROVE"},
-             escalated_at="2026-11-24T10:00:00+00:00")
+             escalated_at="2026-11-24T10:00:00+00:00",
+             pushed_head="a" * 40 if action == "create" else None)
     (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
     (jobs / "j" / "pr-review.md").write_text(f"VERDICT: PASS\nHEAD: {'a' * 40}\n")
     note = tmp_path / "c.md"
@@ -5843,7 +5862,8 @@ def test_needs_decision_prefix_follows_the_decision(jobs, monkeypatch):
             return subprocess.CompletedProcess(args, 0, "[]", "")
         if args[:2] == ("pr", "view"):  # GOO-868: pr-edit checks the PR is the job's
             return subprocess.CompletedProcess(args, 0, json.dumps(
-                {"headRefName": "factory/j", "headRepository": {"nameWithOwner": F.GH_REPO}}), "")
+                {"headRefName": "factory/j", "headRepository": {"nameWithOwner": F.GH_REPO},
+                 "headRefOid": "a" * 40}), "")
         sent.append(args)
         return subprocess.CompletedProcess(args, 0, "https://github.com/o/r/pull/5\n", "")
 
@@ -5851,7 +5871,8 @@ def test_needs_decision_prefix_follows_the_decision(jobs, monkeypatch):
         args = sent[-1]
         return args[args.index("--title") + 1] if "--title" in args else None
     monkeypatch.setattr(F, "gh", gh)
-    make_job(jobs, "j", phase="pushed", pr=None)
+    monkeypatch.setattr(F, "remote_head", lambda d: "a" * 40)
+    make_job(jobs, "j", phase="pushed", pr=None, pushed_head="a" * 40)
     (jobs / "j" / "pr-body.md").write_text("Summary\n")
     dec = jobs / "j" / "decision.md"
     dec.write_text("ESCALATE\nKIND: POLICY\nHEAD: x\n")

@@ -981,6 +981,7 @@ def _git_run(args, cwd: Path, errors: str | None = None, env=_ENV_UNSET) -> subp
     stage-final; None, so inherit, outside the flag). An `env` given (git()
     passes stage-ro's env=ro_call_env(cwd)) goes to the call as it is."""
     kw = {"errors": errors} if errors else {}
+    publication_refresh()   # a publication command's pins, read again (no-op elsewhere)
     if env is _ENV_UNSET:
         env = ro_call_env(cwd)
         if env is not None:
