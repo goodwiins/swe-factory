@@ -693,10 +693,18 @@ What you tried that did not work. A `Proof:` you could not follow, and why.
 
 The draft supplies prose only. `CLAIM:` is kept to count how often the
 agent's reading differs from the runs; it never changes the verdict.
-The helper reads the first `CLAIM:` and the first `OBSERVES:` line
-outside a code fence (the section reading, section 4.6), so a quoted one
-inside a fence is an example; a draft that has the line only inside a
-fence keeps it (GOO-824 follow-up).
+The helper first reads the original draft with the section rules in
+section 4.6. It takes the first unfenced `CLAIM:` and `OBSERVES:`. If all
+matches for a field are fenced, it keeps the first match for that field.
+
+A list or quote can put the original reading out of step with the code
+examples. Only when that reading gives `PASS` can the separate container
+scan below change the claim. Its first visible claim must be `CHANGES`
+or `INCONCLUSIVE`. In that case the helper also takes the observation
+from that scan when available. A fenced fallback or an uncertain line
+cannot override the original claim. Even when a list makes a different
+`PASS` look plausible, the helper keeps the original non-PASS header.
+Each field search counts newlines only since its preceding match.
 
 Since 1.4 (R3-1) the helper copies `## Findings` and `## Notes` into the
 review file (section 4.6) for every verdict. A requirement or acceptance
@@ -707,13 +715,14 @@ does>` at a line start (a list marker before it is allowed), under
 `## Findings` or `## Notes`. Since 1.4.1 the helper reads the form in every
 section of the draft except `## Reproduction` (any title, such as
 `## Findings (diff)`, every section of the same name, and the lines before
-the first section), so a line under another heading still flags. The
-helper trusts only that form, never prose:
-on a PASS it records the flag `diff-finding` (section 4.6). A line without
-both parts, a decorated form (`**DIFF-FINDING:**`, backticks), the form
-in mid-line, a line inside a code fence (between ```` ``` ```` or `~~~`
-lines: an example, not a finding) and the template line copied with both
-parts still `<...>` placeholders are not read. The agent never writes the
+the first section), so a line under another heading still flags. On a
+PASS the helper records `diff-finding` for that form alone. It ignores
+prose, lines missing either part, decorated forms (`**DIFF-FINDING:**`,
+backticks), the form in mid-line and the two `<...>` placeholders copied
+together. Fenced lines are examples. When the fence readings disagree,
+the container scan can exclude an example only if it stays certain to
+the next visible `## ` heading or the end of the draft (section 4.6).
+Otherwise an example can still trigger the flag. The agent never writes the
 form for a behaviour that `answers.md` or the spec's `## Decisions made`
 explicitly allows: the owner already decided it (section 6.9).
 
@@ -906,15 +915,10 @@ draft or repro.json). The `no-committed-test` finding quotes repro.json's
 value the same way. Neither is cut before the cleaning, so no cut splits a
 secret (GOO-910).
 
-Since 1.4.1 every `## ` line of the draft opens a section, as the helper's
-`section()` reads it. Since GOO-824 a `## ` line inside a closed code
-fence does not. The helper reads the fences once for the whole draft
-(`draft_parts`, `fenced_lines`: CommonMark's rules for a fence at the top
-level). The sections do not track fences inside list items or block
-quotes: a fence opened on a `- ` line, with an indented closing line, is
-read wrongly, as 1.4.1 read it. Since the GOO-824 follow-up the flag read
-tracks them (the fourth reading below), so a `DIFF-FINDING:` line after
-such a fence flags.
+The helper reads the fences across the whole draft before splitting it at
+`## ` headings (`draft_parts`, `fenced_lines`). A heading inside a closed
+fence stays in its section. List and quote corrections to the flags do
+not change which sections the review copies.
 
 The section reading. Each fence is one of two kinds, decided once, at its
 opening line. A fence is *closed* when the first later line that could
@@ -943,31 +947,59 @@ under the earlier heading. The flag read below does not rely on this
 reading alone. The read is one pass over the lines from the end and one
 from the start (`_fences_closed`): its time grows with the draft's size.
 
-The flag read. A `DIFF-FINDING:` line flags when it is outside a fence in
-any of four readings (`draft_diff_findings`). Each reading leaves out the
-sections it reads as `## Reproduction`. The four are kept side by side
-because none covers another: once two readings end one fence at different
-lines, the fence lines after it open in one and close in the other.
-1. The section reading above. It flags a line after a fenced `## ` line
-   and the fence's closing line.
-2. The first GOO-824 reading (`fenced_lines` with `first=False`):
-   CommonMark's, except that a fence no later line closes ends at the next
-   `## ` line. It flags a line after a fence that closes past a later code
-   block's opening line.
-3. 1.4.1's (`_section_reading`): every `## ` line opens a section and each
-   section reads its own fences, its lines split also at `\x0c` or U+2028
-   (`splitlines()`). It keeps every flag 1.4.1 gave.
-4. The section reading of the lines without their block quote `>`
-   prefixes and list item markers (`-`, `*`, `+`, or up to nine digits and
-   `.` or `)`), and without a list item's indent on its later lines
-   (`_container_lines`, `draft_parts` with `nested=True`). A line the
-   section reading puts inside a fence is read as written, so a top-level
-   fence that quotes a `- ```` line stays one fence. It flags a line after
-   a fence opened in a list item or block quote and closed on an indented
-   or quoted line.
-A missed flag hides a finding and a spare one costs a look, so a line that
-any reading shows is flagged. The notes copy the sections of the section
-reading only.
+The flag read. The helper gathers candidate `DIFF-FINDING:` lines from
+four independent readings. Each skips its own `## Reproduction` sections.
+They all retain their original delimiters, even in HTML. Omitting a
+single delimiter can change every later fence pairing.
+
+1. The section reading above.
+2. The first GOO-824 reading (`fenced_lines` with `first=False`). Any
+   later matching closer keeps the fence open across headings, even
+   when an intervening line looks like a new opener with an info string.
+3. The per-section reading from 1.4.1 (`_section_reading`). It splits at
+   every `## ` heading and also splits lines at characters such as `\x0c`
+   and U+2028.
+4. The section reading after `_container_lines` removes list and quote
+   prefixes and a list item's continuation indent. It leaves lines in
+   section fences intact and advances offsets through nested prefixes
+   so it copies each line only once.
+
+The separate container scan (`_item_fences`) follows list and quote
+prefixes from the start of the draft. A top-level fence runs to its
+matching closing line or the end of the draft. Neither a heading nor a
+line with an info string can end it early. Where the scan can establish
+that a line is visible outside Reproduction, it can add a finding.
+
+Only two kinds of examples qualify for exclusion. One is inside a fence
+that ends with its item or quote. The other is in the following top-level
+block whose opener could be mistaken for that fence's closer. For example,
+after `- Example` and an indented `~~~`, an unindented `~~~` starts a
+separate code block. A heading or another fence marker inside that block
+ends the exclusion so independent per-section flags survive. An explicitly
+closed item fence alone removes no flags. Inside a whole-draft wrapper the
+scan tracks section headings from the start, including `## Reproduction`,
+but adds findings only after a paired block closes.
+
+The scan applies those exclusions only if it stays certain through the
+rest of the section, up to the next visible `## ` heading or the end of
+the draft. Then it can omit the example and flag a visible finding after
+the block. A line starting with `**` or `(`, a tab in a container prefix,
+a tight sibling list item or ambiguous indentation can stop the scan.
+If it stops, the helper keeps all four readings' original flags for that
+section. They may have seen only the example and missed the real line.
+Even a later section can have a separate fence mismatch. If the scan
+cannot classify a line of the fixed form that all four readings missed,
+the helper keeps any matching original value. It keeps all the original
+flags if excluding the examples would leave none. The unclassified line
+itself adds no finding.
+
+The helper applies exclusions by original character offset and lists each
+cleaned finding once. It reserves the ten places for original findings
+before filling unused places with additions. Two lines hold the same
+finding when their cleaned texts are equal, whatever the raw lines hold.
+If an excluded example has the same text as a visible finding, that
+finding keeps the earlier place at the limit. The helper displays it at the visible line's position in
+draft order. The scans take time proportional to the length of the draft.
 
 Every section titled exactly `Findings` (or `Notes`,
 or `Reproduction`) is read, joined in draft order (an empty or `None.` one

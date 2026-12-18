@@ -472,6 +472,96 @@ def test_a_fence_in_a_list_item_or_block_quote_hides_no_flag():
     assert _flags(f"## Reproduction\n- ```\n  code\n  ```\n{finding}\n") == []
 
 
+def test_a_list_item_fence_its_item_never_closes_ends_with_the_item():
+    """PR #137 known gap: a fence opened on a list item's line and never
+    closed inside the item took the next top-level fence's opening line as
+    its closing line, so the example inside that top-level fence read as
+    outside a fence and flagged. The item, and its fence, end at the first
+    line that is not indented under it (CommonMark)."""
+    finding = "DIFF-FINDING: R1: bypass"
+    for item in ("- ```\n  code\n", "- ```\n  code\n\n", "> ```\n> code\n", "1. ~~~\n   code\n"):
+        fence = "~~~" if "~" in item else "```"
+        text = f"## Findings\n{item}{fence}\n{finding}\n{fence}\n"
+        assert _flags(text) == [], item
+        # A finding after the top-level fence still flags.
+        assert _flags(f"{text}{finding}\n") == ["diff-finding"], item
+    # A new item at the list's indent ends the item and its fence too.
+    assert _flags(f"## Findings\n- ```\n  code\n- next\n```\n{finding}\n```\n") == []
+
+
+def test_list_item_reading_cannot_promote_a_pass():
+    # The original reading takes the indented closer for an opener, so
+    # its first visible claim is CHANGES. Even a plausible correction to
+    # PASS must keep the original header. The reverse correction is safe.
+    real, quoted = "CLAIM: PASS\nOBSERVES: real\n", "CLAIM: CHANGES\nOBSERVES: quoted\n"
+    prefix = "- ```\n  code\n  ```\n"
+    assert _read(f"{prefix}{real}```\n{quoted}```\n") == ("CHANGES", "quoted")
+    assert _read(f"{prefix}{quoted}```\n{real}```\n") == ("CHANGES", "quoted")
+    # Both readings agree on these headers.
+    assert _read(f"> ```\n> code\n> ```\n{real}```\n{quoted}```\n") == ("PASS", "real")
+    assert _read(f"- ```\n  code\n```\n{quoted}```\n{real}") == ("PASS", "real")
+
+
+def test_a_fence_on_an_indented_line_its_item_never_closes_ends_with_the_item():
+    """Review of the PR #137 follow-up: the usual way to write a fence in a
+    list item puts its opening line on an indented line under the item
+    (`- Example:` then `  ````). When the item never closed it, every
+    reading took that line for a top-level fence's and the next top-level
+    fence's opening line for its closing line, so an example inside that
+    fence flagged. The extra reading can correct a quoted PASS, but
+    cannot replace the original CHANGES with a PASS."""
+    example = "DIFF-FINDING: R1: example"
+    for item in ("- Example:\n  ```\n  code\n", "- Example:\n\n  ```\n  code\n\n",
+                 "1. Example:\n   ~~~\n   code\n", "> - Example:\n>   ```\n>   code\n",
+                 "- Example\nlazy text\n  ```\n  code\n"):
+        fence = "~~~" if "~" in item else "```"
+        text = f"## Findings\n{item}{fence}\n{example}\n{fence}\n"
+        assert F.draft_diff_findings({"text": text}) == [], item
+        # A finding after the top-level fence still flags.
+        assert _flags(f"{text}DIFF-FINDING: R2: real\n") == ["diff-finding"], item
+    # A finding right after the item is outside every fence and flags; before,
+    # the unclosed fence hid it from every reading.
+    assert F.draft_diff_findings({"text": f"## Findings\n- Example:\n  ```\n  code\n{example}\n"}) == [
+        "R1: example"]
+    # The other forms of PR #137's review still flag.
+    text = "## Findings\n- ~~~\nDIFF-FINDING: L1: x\n- item\n  ~~~\n    ```\nDIFF-FINDING: L5: x\n- ```\n"
+    assert F.draft_diff_findings({"text": text}) == ["L1: x", "L5: x"]
+    real, quoted = "CLAIM: PASS\nOBSERVES: real\n", "CLAIM: CHANGES\nOBSERVES: quoted\n"
+    for item in ("- Example:\n  ```\n  code\n```\n", "1. Example:\n\n   ~~~\n   code\n~~~\n"):
+        fence = "~~~" if "~" in item else "```"
+        assert _read(f"{item}{quoted}{fence}\n{real}") == ("CHANGES", "quoted")
+        assert _read(f"{item}{real}{fence}\n{quoted}") == ("CHANGES", "quoted")
+
+
+@pytest.mark.timing
+def test_read_draft_time_is_linear_in_fenced_claim_lines():
+    """PR #137 known gap: read_draft counted the newlines before every
+    CLAIM: and OBSERVES: match to find its line, so a draft with many of
+    them inside fences took quadratic time (80k lines: 12 s). 4x the lines
+    costs under 8x the CPU time (a quadratic read costs 16x), the least of
+    up to five measurements."""
+    import tempfile
+    import time
+
+    def cost(folder: Path, n: int) -> float:
+        (folder / "draft.md").write_text(
+            "```\n" + "CLAIM: CHANGES\nOBSERVES: quoted\n" * n + "```\nCLAIM: PASS\nOBSERVES: real\n")
+        start = time.thread_time()
+        got = F.read_draft(folder)
+        spent = time.thread_time() - start
+        assert (got["claim"], got["observes"]) == ("PASS", "real")
+        return spent
+
+    with tempfile.TemporaryDirectory() as d:
+        small = large = float("inf")
+        for _ in range(5):
+            small = min(small, cost(Path(d), 4000))
+            large = min(large, cost(Path(d), 16000))
+            if large < 8 * small:
+                break
+    assert large < 8 * small, (small, large)
+
+
 def test_a_fence_that_never_closes_ends_at_the_next_heading():
     """As before GOO-824: CommonMark would run it to the end of the draft,
     and the sections after it would give no flag."""
@@ -711,3 +801,385 @@ def test_repro_json_observes_cut_names_repro_json_and_keeps_the_cap(vt, capsys, 
     assert hdr.startswith("word word ") and hdr.endswith(" more characters in repro.json]")
     line = F.observes_line("x" * 800, "repro.json")
     assert line.endswith(" [cut: 541 more characters in repro.json]") and len(line) == F.VERIFY_DIFF_LINE_MAX
+
+
+def _read(text: str) -> tuple:
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "draft.md").write_text(text)
+        got = F.read_draft(Path(d))
+    return got["claim"], got["observes"]
+
+
+def test_a_heading_or_thematic_break_in_an_item_is_no_paragraph():
+    """Second review of the PR #137 follow-up: _item_fences took a heading
+    or a thematic break inside a list item (`- ### Example`, `- # T`,
+    `- ***`, and `* * *`, a thematic break rather than three items) for a
+    paragraph, so the next unindented line kept the item open as a lazy
+    continuation line. An indented opening line after it then opened a
+    fence in the item, the real top-level closing line ended that item
+    and opened a fence in every reading: read_draft took a quoted example
+    CLAIM: (a forged PASS) and a real DIFF-FINDING line gave no flag. In
+    CommonMark nothing continues a heading or a thematic break lazily."""
+    tail = "```\nCLAIM: CHANGES\nOBSERVES: real\n```\nCLAIM: PASS\nOBSERVES: quoted\n```\n"
+    for item in ("- ### Example\nSee below.\n", "- # Title\nlazy text\n", "- ***\nlazy text\n",
+                 "* * *\nlazy text\n"):
+        assert _read(f"{item}  ```\n  x\n{tail}") == ("CHANGES", "real"), item
+        text = f"## Findings\n{item}  ```\n  example\n```\nDIFF-FINDING: R1: head drops the check\n"
+        assert F.draft_diff_findings({"text": text}) == ["R1: head drops the check"], item
+    # A paragraph in an item still keeps it open (the lazy line).
+    assert _read(f"- Example\nlazy text\n  ```\n  x\n```\nCLAIM: PASS\nOBSERVES: quoted\n```\n"
+                 "CLAIM: CHANGES\nOBSERVES: real\n") == ("CHANGES", "real")
+
+
+def test_item_fences_count_columns_and_marker_rules_as_commonmark_does():
+    """Second review of the PR #137 follow-up: CommonMark puts each of these
+    DIFF-FINDING lines outside every fence and the base flagged them, but
+    _item_fences kept them in a list item's fence. A tab after the marker
+    reaches column 4 (not 2); an ordered item that does not start at 1
+    cannot interrupt a paragraph; five spaces after the marker start an
+    indented code block, not a fence; a line indented with no-break spaces
+    is not indented."""
+    finding = "DIFF-FINDING: R1: head drops the check"
+    for text in (f"## Findings\n-\t```\n  {finding}\n```\nx\n```\n",
+                 f"## Findings\nSome text\n2. ```\n   {finding}\nnext para\n",
+                 f"## Findings\n-     ```\n      {finding}\nnext\n"):
+        assert F.draft_diff_findings({"text": text}) == ["R1: head drops the check"], text
+    # The no-break spaces end the item, so `  ```` opens a top-level fence.
+    real, quoted = "CLAIM: CHANGES\nOBSERVES: real\n", "CLAIM: PASS\nOBSERVES: quoted\n"
+    assert _read(f"- ```\n  x\n  ```\n{quoted}```\n{real}```\n") == ("CHANGES", "real")
+
+
+def test_a_top_level_fence_ends_the_list_item_for_the_nested_reading():
+    """Second review of the PR #137 follow-up: _container_lines kept a list
+    item's indent across the lines of a top-level fence the item did not
+    hold, so a later 4-space indented ```` ``` ```` line (an indented code
+    block) lost three spaces and opened a fence in the nested reading,
+    which read_draft now uses: the real CLAIM: read as fenced."""
+    text = ("1. Example:\n  ```\n  x\n```\n    ```\nCLAIM: CHANGES\nOBSERVES: real\n```\n"
+            "CLAIM: PASS\nOBSERVES: quoted\n```\n")
+    assert _read(text) == ("CHANGES", "real")
+    # A fence indented under the item is read in the item: a finding after
+    # its closing line, still in the item, flags.
+    text = ("## Findings\n- ```\n- DIFF-FINDING: R1: x\n- DIFF-FINDING: R2: x\n   ```\n    ```\n"
+            "  DIFF-FINDING: R3: x\n")
+    assert F.draft_diff_findings({"text": text}) == ["R1: x", "R2: x", "R3: x"]
+
+
+@pytest.mark.timing
+def test_item_fences_time_is_linear_in_open_containers():
+    """Second review of the PR #137 follow-up: _item_fences walked every
+    open container on each line, slicing the line once per container, so
+    a line of n list markers then n blank or indented lines took time in
+    n squared (n=8000: 1.6 s for read_draft, 6.5 s for the flags; 32000
+    did not finish in 120 s). 4x n costs under 8x the CPU time, the least
+    of up to five measurements."""
+    import time
+
+    def cost(n: int) -> float:
+        lines = ("- " * n + "x\n" + "\n" * n + ("  " * n + "y\n") * 20).split("\n")
+        start = time.thread_time()
+        F._item_fences(lines)
+        return time.thread_time() - start
+
+    small = large = float("inf")
+    for _ in range(5):
+        small = min(small, cost(2000))
+        large = min(large, cost(8000))
+        if large < 8 * small:
+            break
+    assert large < 8 * small, (small, large)
+
+
+@pytest.mark.parametrize("text", [
+    "-     ```\nCLAIM: CHANGES\n```\nCLAIM: PASS\n```\n",
+    "* * *\n    - ```\nCLAIM: CHANGES\n```\nCLAIM: PASS\n```",
+    "```\nCLAIM: CHANGES\n10. ```\nCLAIM: PASS\n```",
+    "-     ```\nCLAIM: CHANGES\n## Findings\nCLAIM: PASS",
+], ids=["indented-code", "thematic-break", "wrapped-paragraph", "heading"])
+def test_marker_like_text_cannot_replace_a_real_claim(text):
+    assert _read(text)[0] == "CHANGES"
+    annotated = text.replace("CHANGES", "CHANGES\nOBSERVES: real").replace("PASS", "PASS\nOBSERVES: quoted")
+    assert _read(annotated) == ("CHANGES", "real")
+
+
+def test_nested_item_closer_cannot_hide_the_next_finding():
+    text = "- ```\n  ```\n  - ```\n    ```\nDIFF-FINDING: a: b"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+    assert _read(text + "\nCLAIM: CHANGES\n```\nCLAIM: PASS\n```") == ("CHANGES", None)
+
+
+def test_an_empty_quote_does_not_start_a_lazy_paragraph():
+    text = "- >\nplain\n  ```\nx\n```\nDIFF-FINDING: a: b"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+
+
+def test_an_empty_item_can_start_with_a_fence_on_the_next_line():
+    for marker, pad in (("-", "  "), ("1.", "   ")):
+        item = f"{marker}\n{pad}```\n"
+        assert F.draft_diff_findings({"text": item + "DIFF-FINDING: a: b"}) == ["a: b"]
+        assert F.draft_diff_findings({"text": item + "```\nDIFF-FINDING: a: b\n```"}) == []
+    # An empty item cannot swallow a blank line and the block after it.
+    assert F.draft_diff_findings({"text": "-\n\n  ```\nDIFF-FINDING: a: b\n```"}) == []
+
+
+def test_html_block_markers_cannot_hide_a_finding():
+    for opening in ("<div>", "<!--"):
+        text = f"{opening}\n- ```\n  code\n```\nDIFF-FINDING: a: b\n```"
+        assert F.draft_diff_findings({"text": text}) == ["a: b"]
+
+
+@pytest.mark.parametrize("marker", ["- ", ">"])
+def test_container_prefixes_only_copy_linear_text(marker):
+    """Count the characters sliced, independent of machine speed. Copying
+    the remaining line after each marker used to cost quadratic time."""
+    copied = 0
+
+    class Line(str):
+        def __getitem__(self, key):
+            nonlocal copied
+            result = super().__getitem__(key)
+            if isinstance(key, slice):
+                copied += len(result)
+                return Line(result)
+            return result
+
+    line = Line(marker * 2000 + " ```")
+    assert F._container_lines([line])[0].strip() == "```"
+    assert copied <= 4 * len(line)
+
+
+@pytest.mark.parametrize("underline", ["=", "--"])
+def test_setext_heading_ends_the_item_paragraph(underline):
+    text = f"- Title\n  {underline}\nplain\n  ~~~\nx\n~~~\nDIFF-FINDING: a: b\n"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+    assert _read(text + "CLAIM: CHANGES\n~~~\nCLAIM: PASS\n~~~") == ("CHANGES", None)
+
+
+def test_html_after_an_item_does_not_turn_literal_fences_into_code():
+    text = "- ~~~\n<!--\n~~~\nDIFF-FINDING: a: b\n~~~\n-->\n"
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
+    # The next item and example are Markdown again.
+    for html in ("<!-- comment -->\n", "<div>\n\n"):
+        example = html + "- ~~~\n~~~\nDIFF-FINDING: a: b\n~~~"
+        assert F.draft_diff_findings({"text": example}) == []
+
+
+def test_uncertain_heading_recovery_keeps_the_section_claim():
+    text = "- Example\n  ~~~\n~~~\nCLAIM: CHANGES\n## Findings\nCLAIM: PASS"
+    assert _read(text) == ("CHANGES", None)
+
+
+def test_per_section_read_does_not_promote_an_info_string_to_a_closer():
+    text = "- Example\n  ~~~\n~~~py\n  ~~~py\nDIFF-FINDING: a: b"
+    assert F.draft_diff_findings({"text": text}) == []
+    # Direct callers of the old reading must also see the item end.
+    text = "- Example\n  ~~~\n~~~\nDIFF-FINDING: a: b\n~~~"
+    assert "DIFF-FINDING: a: b" not in dict(F._section_reading(text)).values()
+
+
+def test_per_section_positions_cannot_restore_masked_item_text():
+    text = ("- ~~~\n  DIFF-FINDING: item: example\nplain\n"
+            "~~~\nDIFF-FINDING: top: example\n~~~\nDIFF-FINDING: real: x\n")
+    assert F.draft_diff_findings({"text": text}) == ["real: x"]
+
+
+def test_wrapped_item_fence_ends_before_the_next_example():
+    text = ("````markdown\n- Example\n  ~~~\n~~~\nDIFF-FINDING: example: x\n~~~\n"
+            "DIFF-FINDING: real: x\n````")
+    assert F.draft_diff_findings({"text": text}) == ["real: x"]
+
+
+@pytest.mark.parametrize("prefix", ["<div>\n", "- Example\n"])
+def test_a_wrapper_alone_cannot_expose_an_unmatched_inner_example(prefix):
+    text = f"````markdown\n{prefix}  ~~~\nDIFF-FINDING: example: x\n````"
+    assert F.draft_diff_findings({"text": text}) == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    pytest.param(
+        '<details>\n<summary>Example draft</summary>\n```\nCLAIM: PASS\n```\n</details>\n\nCLAIM: CHANGES\nOBSERVES: x\n\n## Findings\nNone.\n',
+        'CHANGES', id="details-1"),
+    pytest.param(
+        '<details>\n```\nCLAIM: CHANGES\n```\n</details>\n\nCLAIM: PASS\nOBSERVES: x\n\n## Findings\nNone.\n',
+        'PASS', id="details-2"),
+    pytest.param('<details>\n```\nCLAIM: CHANGES\n\n## Notes\nCLAIM: PASS\n', 'PASS', id="details-3"),
+    pytest.param('<y>\n```\nCLAIM:CHANGES\n\n## \nCLAIM:PASS', 'PASS', id="min-01"),
+    pytest.param('~~~\nCLAIM:INCONCLUSIVE\n~~~\n<v>\n```\nCLAIM:PASS', 'INCONCLUSIVE', id="min-02"),
+    pytest.param('```\nCLAIM:INCONCLUSIVE\n```\n<d>\n```\nCLAIM:PASS', 'INCONCLUSIVE', id="min-03"),
+    pytest.param('```\nCLAIM:CHANGES\n```\n<v>\n```\nCLAIM:PASS', 'CHANGES', id="min-04"),
+    pytest.param('```\nCLAIM:INCONCLUSIVE\n```\n<d>\n```\nCLAIM:CHANGES', 'INCONCLUSIVE', id="min-05"),
+    pytest.param('```\nCLAIM:PASS\n```\n<s>\n```\nCLAIM:CHANGES', 'PASS', id="min-06"),
+    pytest.param('<d>\n```\nCLAIM:PASS\n\n## \nCLAIM:INCONCLUSIVE', 'INCONCLUSIVE', id="min-07"),
+    pytest.param('```\nCLAIM:PASS\n```\n -\n   ```\n<summary\nCLAIM:CHANGES', 'PASS', id="min-08"),
+    pytest.param('```\nCLAIM:PASS\n```\n<p\n```\nCLAIM:INCONCLUSIVE', 'PASS', id="min-09"),
+    pytest.param('<v>\n```\nCLAIM:PASS\n\n-\n  ```\nCLAIM:INCONCLUSIVE', 'INCONCLUSIVE', id="min-10"),
+    pytest.param('```\nCLAIM:PASS\n```\n+\n  ```\n<y>\nCLAIM:CHANGES', 'PASS', id="min-11"),
+    pytest.param('```\nCLAIM:CHANGES\n```\n~~~\n~~~\n<v>\n```\nCLAIM:INCONCLUSIVE', 'CHANGES', id="min-12"),
+])
+def test_html_preserves_the_original_claim(text, expected):
+    assert _read(text)[0] == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    pytest.param('```\n## Reproduction\n<d>\n```n\n```\nDIFF-FINDING:F3X: e', 'F3X: e', id="min-01"),
+    pytest.param('```\n```x\n## \n1.\n   ```\n   DIFF-FINDING:F3X: h', 'F3X: h', id="min-02"),
+    pytest.param('```\n## \n<v>\n```n\n```\n\n~~~\n~~~\n```\n```a`\n```\nDIFF-FINDING:F9X: r', 'F9X: r', id="min-03"),
+    pytest.param('~~~\n~~~m\n## \n~~~\n```\n## Reproduction\n<s>\n```\nDIFF-FINDING:F0X: r', 'F0X: r', id="min-04"),
+    pytest.param('```\n```m\n## Reproduction\n```\n```\n<p\n```\nDIFF-FINDING:F5X: e', 'F5X: e', id="min-05"),
+    pytest.param('```\n```x\n## \n+\n  ```\n  DIFF-FINDING:F0X: d', 'F0X: d', id="min-06"),
+    pytest.param('6\n```\n## \n<div\n```n\n```d\n```\n\nDIFF-FINDING:F6X: e\n```', 'F6X: e', id="min-07"),
+    pytest.param('~~~\n~~~x\n## \n```\n```\n+\n  ~~~\n  1. DIFF-FINDING:F6X: e', 'F6X: e', id="min-08"),
+    pytest.param('```\n## Reproduction\n2. n\n```a`\n   ```\nDIFF-FINDING:F0X: e', 'F0X: e', id="min-09"),
+    pytest.param('*\n    ~~~\n  ~~~\n  ~~~\n~~~\n## \n```\n~~~m\n~~~\nDIFF-FINDING:F0X: a', 'F0X: a', id="min-10"),
+    pytest.param('```\n## Reproduction\n<p\n```m\n```\nDIFF-FINDING:F9X: h', 'F9X: h', id="min-11"),
+    pytest.param('~~~\n## Reproduction\n<s>\n~~~t\n~~~\nDIFF-FINDING:F0X: a', 'F0X: a', id="min-12"),
+    pytest.param('```\n## \n<v>\n~~~\n```n\n```\n\n3)\tDIFF-FINDING:F7X: a\n```\n9', 'F7X: a', id="min-13"),
+    pytest.param('```\n```x\n## \n1.\n   ```\n   DIFF-FINDING:F7X: e', 'F7X: e', id="min-14"),
+    pytest.param('```\n## Reproduction\n<d>\n```b\n```\nDIFF-FINDING:F4X: e', 'F4X: e', id="min-15"),
+    pytest.param('```\n```m\n## Reproduction\n+\n  ```\nDIFF-FINDING:F7X: h', 'F7X: h', id="min-16"),
+    pytest.param('```\n```d\n## Reproduction\n<d>\n```\nDIFF-FINDING:F8X: a', 'F8X: a', id="min-17"),
+    pytest.param('```\n```x\n## \n+\n  ```\n  DIFF-FINDING:F7X: b', 'F7X: b', id="min-18"),
+    pytest.param('```\n```x\n## \n-\n  ```\n  DIFF-FINDING:F4X: a', 'F4X: a', id="min-19"),
+    pytest.param('```\n## Reproduction\n<d>\n```d\n```\nDIFF-FINDING:F8X: r', 'F8X: r', id="min-20"),
+    pytest.param(
+        'CLAIM: PASS\n\n## Findings\n```\n## Reproduction\n<details>\n```text\n```\nDIFF-FINDING: Req F1X: head grows the set past the cap\n',
+        'Req F1X: head grows the set past the cap', id="details"),
+    pytest.param(
+        'CLAIM: PASS\n\n## Findings\n```\n```text\n## Notes\n1. step\n   ```\n   DIFF-FINDING: Req F1X: head grows the set past the cap\n',
+        'Req F1X: head grows the set past the cap', id="ordered-item"),
+])
+def test_fence_recovery_preserves_the_original_finding(text, expected):
+    assert F.draft_diff_findings({"text": text}) == [expected]
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param('<p\n```\nDIFF-FINDING:F7X: h', id="backticks"),
+    pytest.param('<p\n~~~\nDIFF-FINDING:F2X: h', id="tildes"),
+])
+def test_html_keeps_literal_example_fences(text):
+    assert F.draft_diff_findings({"text": text}) == []
+
+
+def test_additional_finding_cannot_displace_an_original_at_the_cap():
+    prefix = "- Example\n  ~~~\nDIFF-FINDING: add: early\n## Findings\n"
+    original = [f"R{i}: retained" for i in range(F.VERIFY_DIFF_MAX)]
+    lines = [f"DIFF-FINDING: {value}\n" for value in original]
+    assert F.draft_diff_findings({"text": prefix + "".join(lines)}) == original
+    assert F.draft_diff_findings({"text": prefix + "".join(lines[:-1])}) == ["add: early", *original[:-1]]
+
+
+def test_container_end_does_not_remove_independent_per_section_flags():
+    # A heading inside a top-level example also flags in 1.4.1, even
+    # without the preceding item. Keep that independent source of flags.
+    text = "- ~~~\n~~~\n## Notes\nDIFF-FINDING: keep: independent\n~~~\n"
+    assert F.draft_diff_findings({"text": text}) == ["keep: independent"]
+    assert F.draft_diff_findings({"text": "- ~~~\n  DIFF-FINDING: item: example"}) == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    pytest.param("- a\n  ~~~\n~~~\nDIFF-FINDING: a: b\n~~~\n(\nDIFF-FINDING: a: b",
+                 "a: b", id="same"),
+    pytest.param("## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
+                 "**Finding:**\nDIFF-FINDING: R1: example\n", "R1: example", id="same-headed"),
+    pytest.param("## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
+                 "**Finding:**\nDIFF-FINDING: R2: real\n", "R1: example", id="different"),
+    pytest.param("- ~~~\n  DIFF-FINDING:r1: x\n<!--\n```\nDIFF-FINDING:r1: x",
+                 "r1: x", id="comment"),
+    pytest.param("* t\n  ```\n```\nDIFF-FINDING:r3: x\n```\n    x\nDIFF-FINDING:r3: x",
+                 "r3: x", id="indent"),
+    pytest.param("-\n  ~~~\n~~~\nDIFF-FINDING:2: x\n~~~\n~\nDIFF-FINDING:3: x",
+                 "2: x", id="empty-item"),
+    pytest.param("1.\n   ~~~\n~~~\nDIFF-FINDING:2: x\n~~~\n->\nDIFF-FINDING:5: x",
+                 "2: x", id="ordered"),
+    pytest.param("CLAIM: PASS\nOBSERVES: bounded\n\n## Findings\n- ~~~\n"
+                 "  DIFF-FINDING: quoted: example\n- `x` output:\n  ```\n  some text\n"
+                 "- DIFF-FINDING: Requirement 1: the head skips the cap\n",
+                 "quoted: example", id="item-only"),
+    pytest.param("- ```\n\n  - DIFF-FINDING: quoted: example\n\n  > <!-- c -->\n   ~~~\n"
+                 "1. ## Reproduction\n\n-DIFF-FINDING: req 1: head breaks it\n"
+                 "    - DIFF-FINDING: quoted: example\n", "quoted: example", id="nested-quote"),
+])
+def test_uncertain_section_retains_the_original_finding(text, expected):
+    draft = {"text": text}
+    assert F.draft_diff_findings(draft) == [expected]
+    assert F.verify_flags({"verdict": "PASS"}, draft) == ["diff-finding"]
+
+
+@pytest.mark.parametrize("tail", [
+    "(from change.diff)\n", "`_BACKGROUND_TASKS` grows:\n", '"never grows past the cap"\n',
+    "Note:\n\tsee diff\n\n", "- note\n- ", "1. note\n2. ", "Note:\n2. next\n",
+])
+def test_scan_stop_after_paired_block_keeps_the_flag(tail):
+    text = ("## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
+            + tail + "DIFF-FINDING: R2: real\n")
+    assert F.draft_diff_findings({"text": text}) == ["R1: example"]
+    assert "DIFF-FINDING: R1: example" in dict(F._section_reading(text)).values()
+
+
+def test_uncertainty_only_cancels_exclusions_in_its_own_section():
+    example = "## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
+    real = "DIFF-FINDING: R2: real\n"
+    for prefix in ("", "## Notes\n", "## Notes\n**Finding:**\n"):
+        assert F.draft_diff_findings({"text": example + prefix + real}) == ["R2: real"]
+    # A later stop cancels every exclusion back to this heading, even
+    # if the scan had already found a visible line after the first pair.
+    text = example + real + "\n- ~~~\n  DIFF-FINDING: R3: item\nplain\n(\n"
+    assert not any(F._item_fences(text.split("\n"))[1])
+    assert F.draft_diff_findings({"text": text}) == ["R1: example", "R2: real"]
+
+
+def test_unread_finding_in_a_later_section_cannot_cost_the_last_flag():
+    # The apparent fence is part of an HTML block. The blank ends the
+    # block, but all four original readings miss the following line.
+    text = "- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n## Notes\n<details>\n```\n\n"
+    assert F.draft_diff_findings({"text": text}) == []
+    assert F.draft_diff_findings({"text": text + "DIFF-FINDING: R2: real\n"}) == ["R1: example"]
+    # Even with another flag, preserve a value that might be real.
+    text = "DIFF-FINDING: R0: visible\n\n" + text + "DIFF-FINDING: R1: example\n"
+    assert F.draft_diff_findings({"text": text}) == ["R0: visible", "R1: example"]
+
+
+def test_excluded_example_cannot_displace_its_real_duplicate_at_the_cap():
+    prefix = "- Example\n  ~~~\n~~~\nDIFF-FINDING: v: x\n~~~\n## Notes\n"
+    values = [f"a{i}: x" for i in range(10)]
+    text = prefix + "".join(f"DIFF-FINDING: {v}\n" for v in values)
+    assert F.draft_diff_findings({"text": text}) == values
+    assert F.draft_diff_findings({"text": text + "DIFF-FINDING: v: x\n"}) == [*values[:9], "v: x"]
+
+
+def test_excluded_example_keeps_a_real_line_that_cleans_to_the_same_text():
+    # The list holds cleaned text, so a real line that differs from the
+    # example only in characters the cleaning removes is the same finding.
+    unread = ("- ```\n  DIFF-FINDING: R1: ex\nDIFF-FINDING: R2: l\n## Notes\n<div>\n~~~\n\n"
+              "DIFF-FINDING: R1: ex\x01\n")
+    assert F.draft_diff_findings({"text": unread}) == ["R1: ex", "R2: l"]
+    values = [f"F{i}: x" for i in range(10)]
+    capped = ("- ```\n  DIFF-FINDING: R1: ex\x01\ntext\n"
+              + "".join(f"DIFF-FINDING: {v}\n" for v in values) + "DIFF-FINDING: R1: ex\n")
+    assert F.draft_diff_findings({"text": capped}) == [*values[:9], "R1: ex"]
+
+
+def test_wrapped_reproduction_before_the_paired_block_adds_no_finding():
+    text = "```\n## Reproduction\n- t\n  ~~~\n~~~\nx\n~~~\nDIFF-FINDING: a: b\n```"
+    assert F.draft_diff_findings({"text": text}) == []
+    assert F.verify_flags({"verdict": "PASS"}, {"text": text}) == []
+    assert F.draft_diff_findings({"text": text.replace("## Reproduction", "## Notes")}) == ["a: b"]
+
+
+@pytest.mark.timing
+def test_finding_time_is_linear_in_internal_spaces():
+    import time
+
+    def cost(n):
+        text = "DIFF-FINDING: a: b" + " " * n + "c"
+        start = time.thread_time()
+        result = F.draft_diff_findings({"text": text})
+        elapsed = time.thread_time() - start
+        assert len(result) == 1 and result[0].startswith("a: b [cut:")
+        return elapsed
+
+    small = min(cost(2000) for _ in range(3))
+    large = min(cost(8000) for _ in range(3))
+    assert large < 8 * small, (small, large)
+    assert F.draft_diff_findings({"text": "DIFF-FINDING: a: b  c \t "}) == ["a: b  c"]
