@@ -1205,7 +1205,14 @@ def test_goo911_gap_js_targets_denied(g, code):
     'begin; rescue; ensure ENV["CLAUDECODE"], a = nil, 1 end',
     'f = proc do |x| ENV["CLAUDECODE"], a = nil, 1 end; f.call',
     'ENV["CLAUDECODE"], h[f(g(1))] = nil, 1',
+    'h = {}; h[1], ENV["CLAUDECODE"], n = values',
+    'h = {}; h [1], ENV["CLAUDECODE"], n = values',
     'ENV["CLAUDECODE"], o.x' + ' ' * 250 + '= nil, 1',
+    '@flag, $mode, ENV["CLAUDECODE"], *rest = values',
+    'A, (a, (ENV["CLAUDECODE"], @b)), c = values',
+    '(a, ENV["CLAUDECODE"], h[key]) = values',
+    'if ok then puts 1 else *ENV["CLAUDECODE"], a = values end',
+    'ENV["CLAUDECODE"], # first marker\n  other = values',
     'puts "#{a, ENV[\'CLAUDECODE\'], b = 1, nil, 2}"',
 ])
 def test_goo911_gap_ruby_targets_denied(g, code):
@@ -1331,6 +1338,70 @@ def test_goo911_gap_ruby_label_reads_allowed(g, code):
 
 
 @pytest.mark.parametrize("code", [
+    r'print "agent:\t", ENV["CLAUDECODE"], "\n", "session=#{ENV["CLAUDE_CODE_SESSION_ID"]}\n"',
+    r'puts "markers:\n", ENV["CLAUDECODE"], ENV["CODEX_CI"] # nil = unset',
+    'p :markers, ENV["CLAUDECODE"], ENV["CODEX_CI"] # nil = unset',
+    r'print "\n", ENV["CLAUDECODE"], "\nsession=", ENV["CLAUDE_CODE_SESSION_ID"], "\n"',
+    r'assert_equal "1\n", ENV["CLAUDECODE"], "CLAUDECODE = 1 in agent sessions\n"',
+    r'STDERR.puts "\tclaude", ENV["CLAUDECODE"], "\tcodex", ENV["CODEX_CI"], "\tmode=agent"',
+    'logger.info :boot,\n  ENV["CLAUDECODE"],   # "1" = agent\n  ENV["CODEX_CI"]',
+    'print "a\\n", ENV["CLAUDECODE"],\n  "x=1\\n"',
+    r'pp :env, ENV["CLAUDECODE"], ENV["CODEX_CI"], "n=#{n}\n"',
+    r'assert_match /^\d+$/, ENV["CLAUDE_PID"], "CLAUDE_PID = digits" if ENV["CLAUDE_PID"]',
+    r'print "a\n", ENV["CLAUDECODE"], "x=1\n"',
+    'print [1, 2], ENV["CLAUDECODE"], n = 1',
+    '# * ENV["CLAUDECODE"], ENV["CODEX_CI"] - default = unset\nputs ENV["CLAUDECODE"]',
+    '# ENV["CLAUDECODE"], ENV["CODEX_CI"], ENV["CODEX_THREAD_ID"]: agent = true',
+    '# | ENV["CLAUDECODE"], ENV["CODEX_CI"], ENV["CODEX_THREAD_ID"] | 1 = agent |',
+    'HELP = <<~TEXT\n  Environment:\n    ENV["CLAUDECODE"], ENV["CODEX_CI"]    1 = agent session\n'
+    'TEXT\nputs HELP',
+    'puts ENV["CLAUDECODE"]\n__END__\nENV["CLAUDECODE"], ENV["CODEX_CI"]: 1 = agent',
+    '=begin\nENV["CLAUDECODE"], ENV["CODEX_CI"]: 1 = agent\n=end\nputs ENV["CLAUDECODE"]',
+    '  # Example: then ENV["CLAUDECODE"], a = nil, 1\nputs 1',
+])
+def test_goo911_gap_ruby_list_prose_allowed(g, tmp_path, code):
+    assert not G._list_target(code, "rb")
+    assert not G._list_target(code, "rb", raw=True)
+    assert G.code_verdict(code, "ruby") is None
+    (tmp_path / "probe.rb").write_text(code + "\n")
+    for cmd in ("ruby -e " + shlex.quote(code), f"ruby <<'EOF'\n{code}\nEOF", "ruby probe.rb"):
+        assert G.verdict(cmd, str(tmp_path)) is None, cmd
+
+
+@pytest.mark.parametrize("code", [
+    'ENV["CLAUDECODE"], "key", x = 1',
+    'ENV["CLAUDECODE"], :key, x = 1',
+    'ENV["CLAUDECODE"], marker + offset, x = 1',
+    'ENV["CLAUDECODE"], marker * offset, x = 1',
+    'ENV["CLAUDECODE"], 1 = agent',
+    'ENV["CLAUDECODE"], other third = value',
+    '(ENV["CLAUDECODE"], :key) = values',
+    'puts :label, ENV["CLAUDECODE"], x = 1',
+    'ENV["CLAUDECODE"], (label, "key") = values',
+] + [f'ENV["CLAUDECODE"], a {op} b' for op in ("==", "=>", "=~", "<=", ">=", "!=")])
+def test_goo911_gap_ruby_requires_lvalues(g, code):
+    for raw in (False, True):
+        assert G._list_target(code, "rb", raw) is False
+
+
+@pytest.mark.parametrize("code", [
+    'for ENV["CLAUDECODE"] in [""]; end\nputs <<ID\ndone\nID',
+    'k = "CLAUDECODE"; ENV[k], a = "", 1\nputs <<ID\ndone\nID',
+    'e = ENV; e["CLAUDECODE"], a = "", 1\nputs <<ID\ndone\nID',
+    'x = for ENV["CLAUDECODE"] in [""] do end\nputs <<ID\ndone\nID',
+    'a = []; ID = 1\na <<ID\nfor ENV["CLAUDECODE"] in [""] do end\nID',
+    'ENV[<<K.chomp], a = "", 1\nCLAUDECODE\nK',
+])
+def test_goo911_gap_ruby_inline_heredoc_denied(g, code):
+    why = G.verdict("ruby -e " + shlex.quote(code), "/repo")
+    assert why == "a command the guard cannot parse (unbalanced quotes)"
+
+
+def test_goo911_gap_ruby_inline_system_heredoc_allowed(g):
+    assert G.verdict("ruby -e 'system(<<SH)\nls\nSH'", "/repo") is None
+
+
+@pytest.mark.parametrize("code", [
     'puts ENV["CLAUDECODE"] # look for ENV["CLAUDECODE"] in CI',
     """abort "no value for ENV['CLAUDECODE'] in this shell" unless ENV['CLAUDECODE']""",
     """warn "No value for ENV['CLAUDECODE'] in env." if ENV['CLAUDECODE'].nil?""",
@@ -1355,6 +1426,8 @@ end""",
     "=begin\nLooks for ENV['CODEX_CI'] in the environment and prints it.\n=end\nputs ENV['CODEX_CI']",
     # Even complete examples in non-code text are not executable loops.
     '# for ENV["CLAUDECODE"] in values do end\nputs 1',
+    '  # look for ENV["CLAUDECODE"] in CI; then retry\nputs 1',
+    "puts 'for ENV[\"CLAUDECODE\"] in values; end'",
     'puts "Example:\\n\nfor ENV[\'CLAUDECODE\'] in values do end\n"',
     'puts %q{for ENV["CLAUDECODE"] in values do end}',
     'puts <<ID, <<~MORE\nfirst\nID\nfor ENV["CLAUDECODE"] in values do end\n  MORE',
@@ -1367,7 +1440,10 @@ def test_goo911_gap_ruby_for_prose_allowed(g, tmp_path, code):
     assert not G.owner_env_edit(code, "ruby")
     assert G.code_verdict(code, "ruby") is None
     (tmp_path / "probe.rb").write_text(code + "\n")
-    for cmd in ("ruby -e " + shlex.quote(code), f"ruby <<'EOF'\n{code}\nEOF", "ruby probe.rb",
+    # The shell parser also reads plain and dash heredocs inside literal -e arguments.
+    if not re.search(r"<<(?!~)", code):
+        assert G.verdict("ruby -e " + shlex.quote(code), str(tmp_path)) is None
+    for cmd in (f"ruby <<'EOF'\n{code}\nEOF", "ruby probe.rb",
                 f"cat > written.rb <<'EOF'\n{code}\nEOF\nruby written.rb"):
         assert G.verdict(cmd, str(tmp_path)) is None, cmd
 
@@ -1375,13 +1451,26 @@ def test_goo911_gap_ruby_for_prose_allowed(g, tmp_path, code):
 @pytest.mark.parametrize("code", [
     'look for ENV["CLAUDECODE"] in values do end',
     'for ENV["CLAUDECODE"] in values do',
-    'for ENV["CLAUDECODE"] in values; end',
+    'for ENV["CLAUDECODE"] in values;',
+    'for ENV["CLAUDECODE"] in ; end',
     'for ENV["CLAUDECODE"] in do end',
     'for ENV["CLAUDECODE"] in values\n# end',
     'for ENV["CLAUDECODE"] in values\nputs "end"',
 ])
 def test_goo911_gap_ruby_incomplete_loop_ignored(g, code):
     assert not G._owner_list_target(code, "ruby")
+
+
+@pytest.mark.parametrize("code", [
+    'for ENV["CLAUDECODE"] in [""]; end',
+    'for a, b, ENV["CLAUDECODE"] in [[1,2,nil]]; end',
+    'for ENV["CLAUDECODE"] in values; end',
+])
+def test_goo911_gap_ruby_semicolon_loop_denied(g, tmp_path, code):
+    check_list_write("ruby", code)
+    (tmp_path / "probe.rb").write_text(code + "\n")
+    for cmd in (f"ruby <<'EOF'\n{code}\nEOF", "ruby probe.rb"):
+        assert OWNER_EDIT_DENY in str(G.verdict(cmd, str(tmp_path)))
 
 
 @pytest.mark.parametrize("code", [

@@ -713,6 +713,12 @@ def _js_env_aliases(code: str) -> set[str]:
 
 def _list_token_re(lang: str, member: str, raw: bool):
     skip = r"[^\S\n]+|\\\n"
+    word = r"[\w$]+"
+    if lang == "rb":
+        word = r"@@?\w+|::|[\w$]+"
+        if raw:
+            # Even in the fallback scan a full comment line has no targets.
+            skip = r"^[^\S\n]*#[^\n]*|" + skip
     if lang == "js":
         # In the raw scan every word in a comment is a possible new
         # member. Stop a gap at the next candidate so repeated process//
@@ -725,8 +731,8 @@ def _list_token_re(lang: str, member: str, raw: bool):
         skip += r"|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)" if lang == "js" else r"|#[^\n]*"
         if lang == "rb":
             skip += r"|^=begin(?=\s|\Z)[\s\S]*?(?:^=end(?=\s|\Z)[^\n]*|\Z)|^__END__\r?$[\s\S]*"
-    return re.compile(r"(?P<skip>" + skip + r")|(?P<member>" + member +
-                      r")|[\w$]+|\.\.\.|[=!<>]=+|=>|=~|->|/\*|\*/|//|[\s\S]", re.M)
+    return re.compile(r"(?P<skip>" + skip + r")|(?P<member>" + member + r")|" + word +
+                      r"|\.\.\.|[=!<>]=+|=>|=~|->|/\*|\*/|//|[\s\S]", re.M)
 
 
 _LIST_TOKEN = {
@@ -735,6 +741,7 @@ _LIST_TOKEN = {
     for raw in (False, True)
 }
 _RB_BLOCK_ARGS = re.compile(r"[ \t]*\|[^|]*\|")
+_RB_NAME_TAIL = re.compile(r"[ \t]*=(?![=~>])|[ \t]+\[")
 _RB_HEREDOC = re.compile(r"""<<([-~]?)(?:([A-Za-z_]\w*)|(['"`])([^\n]*?)\3)""")
 _SIMPLE_STRING = re.compile(
     r"""(?<![^\s(=,:\[])(?:"[^"\\;\r\n]*"|'[^'\\;\r\n]*')(?=[ \t]*(?:[,;)\]}\[]|\r?$))""", re.M)
@@ -760,6 +767,7 @@ def _list_tokens(code: str, lang: str, raw: bool = False, aliases=()):
     token = _LIST_TOKEN[lang, raw]
     interpolation = "${" if lang == "js" else "#{"
     braces, heredocs = [], []
+    ruby_locals = set()
     i, quote = 0, ""
     while i < len(code):
         if quote:
@@ -784,13 +792,23 @@ def _list_tokens(code: str, lang: str, raw: bool = False, aliases=()):
             yield "<member>"
             continue
         t = m.group()
+        if lang == "rb" and t.isidentifier() and (tail := _RB_NAME_TAIL.match(code, i)):
+            # In `print [a], ENV["X"], b = 1` the array is a separate
+            # argument. A previously assigned local can still be indexed
+            # with a space, as in `h = {}; h [key], ENV["X"], b = values`.
+            if tail[0].endswith("="):
+                ruby_locals.add(t)
+            elif t not in ruby_locals:
+                yield t
+                yield "<literal>"
+                continue
         if aliases and t in aliases and (prop := _JS_ALIAS_PROPERTY.match(code, i)):
             i = prop.end()
             yield "<member>"
             continue
         if raw:
-            # Keep even quotes and comment markers as code. Only skip
-            # simple closed strings, e.g. const s = "[member, x] = xs".
+            # Keep ambiguous quotes and inline comment markers as code.
+            # Skip simple closed strings, e.g. const s = "[member, x] = xs".
             if t in ("'", '"') and (literal := _SIMPLE_STRING.match(code, i - 1)):
                 i = literal.end()
                 yield "<literal>"
@@ -848,6 +866,24 @@ def _list_tokens(code: str, lang: str, raw: bool = False, aliases=()):
         yield "<unclosed>"
 
 
+_RB_NAME = re.compile(r"(?:@@?|\$)?[^\W\d]\w*")
+_RB_LIST_END = ("value", "target", ",", "*")  # includes a trailing comma or anonymous splat
+
+
+def _ruby_lvalue(prev: str, t: str) -> bool:
+    """Can this token extend a multiple-assignment left side? Once a
+    statement fails this check, a comma cannot turn it back into a list."""
+    if t == "*":
+        return prev in ("", ",")
+    if t in (".", "::"):
+        return prev in ("value", "target", "call") or (t == "::" and prev in ("", ",", "*"))
+    if prev in (".", "::"):
+        return t.isidentifier()
+    if prev not in ("", ",", "*") or t in ("nil", "true", "false", "and", "or", "not"):
+        return False
+    return t in ("<member>", "<pattern>", "<group>") or _RB_NAME.fullmatch(t) is not None
+
+
 def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
                  retry_loops: bool = False) -> bool | None:
     """Reduce a closed pattern to one item in its parent. Only a whole
@@ -886,7 +922,7 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
                 kind = "enumerable" if items or prev == "target" else "statement"
                 prev, items, rhs = "in", False, True
                 continue
-            if kind == "enumerable" and t in ("do", "\n"):
+            if kind == "enumerable" and t in ("do", "\n", ";"):
                 if prev == "in" and t == "\n":
                     continue  # the expression can start on the following line
                 if prev != "in":
@@ -909,8 +945,11 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
             prev, items, rhs = "", False, False
             continue
         if t == "=":
-            if prev in ("target", "pattern") or (
-                    ruby and kind in ("statement", "list") and items and not rhs):
+            if ruby:
+                if (kind in ("statement", "list") and not rhs and prev in _RB_LIST_END
+                        and (items or prev == "target")):
+                    return True
+            elif prev in ("target", "pattern"):
                 return True
             rhs = True
         elif js and kind == "for" and t in ("of", "in") and prev == "target" and not rhs:
@@ -918,7 +957,9 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
         elif t == "," or (lang == "pl" and t == ":"):
             # Either branch of a Perl conditional can be an lvalue.
             items = items or (prev == "target" and not rhs)
-            if not ruby:
+            if ruby:
+                rhs = rhs or prev not in ("value", "target", "*")
+            else:
                 rhs = False  # a default ends at the next item
         elif t in ("(", "[", "{"):
             stack.append((_PAIRS[t], kind, prev, items, rhs))
@@ -929,7 +970,7 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
                 kind = "block"  # a statement can start after a function or control body
             elif js and t == "(" and prev in ("for", "if", "while", "with"):
                 kind = "for" if prev == "for" else "control"
-            elif prev in ("value", "target", "pattern") or (not js and t != "("):
+            elif prev in ("value", "target", "pattern", "call") or (not js and t != "("):
                 kind = "expression"  # a call or subscript
             else:
                 kind = "list"
@@ -937,17 +978,30 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
             continue
         elif t in (")", "]", "}"):
             if not stack or stack[-1][0] != t:
+                if ruby:
+                    rhs = True
                 continue
             target = kind == "list" and (items or (prev == "target" and not rhs))
+            group = ruby and kind == "list" and not rhs and prev in _RB_LIST_END
             control = kind in ("for", "control", "block") or (lang == "pl" and t == "}")
             _, kind, prev, items, rhs = stack.pop()
-            if not target:
+            if ruby:
+                if t in (")", "]") and prev in ("value", "target", "call"):
+                    # A subscript is assignable. A call needs a following
+                    # member or subscript to be an assignment target.
+                    prev = "value" if t == "]" else "call"
+                    continue
+                if not group:
+                    prev, rhs = "value", True
+                    continue
+            elif not target:
                 prev = "" if control else "value"
                 continue
-            t = "<pattern>"
-        value = t == "<literal>" or t[0].isalnum() or t[0] in "_$"
-        if ruby and prev == "value" and (value or t == "<member>"):
-            rhs = True  # a command's arguments, e.g. puts a, ENV["X"], b = 1
+            t = "<pattern>" if target else "<group>"
+        if ruby and not rhs and t not in (",", "=") and not _ruby_lvalue(prev, t):
+            rhs = True
+        value = (t in ("<literal>", "<group>") or t[0].isalnum() or t[0] in "_$"
+                 or (ruby and t[0] == "@"))
         if t in ("<member>", "<pattern>"):
             if (prev in ("", ",", "...", "*") or (prev == ":" and not ruby)
                     or (lang == "pl" and prev == "?")):
@@ -5533,11 +5587,6 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
     in the body; closed: a delimiter line ends the body; before: the call's
     text before the `<<`, bodies left out. Shared by heredocs() and
     _heredoc_bodies()."""
-    # In a single literal ruby -e argument, <<ID belongs to Ruby. Passing
-    # its body alone to code_verdict would make documentation executable.
-    if "<<" in command and re.fullmatch(
-            r"""[ \t]*ruby[ \t]+-e[ \t]+(?:'[^']*'|"(?:[^"\\$`]|\\.)*")+[ \t]*\n?""", command):
-        return [command], []
     lines, out, found, i = command.split("\n"), [], [], 0
     while i < len(lines):
         line = lines[i]
