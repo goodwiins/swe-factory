@@ -3102,13 +3102,19 @@ def test_report_evidence_names_no_job(vjobs, tmp_path, monkeypatch):
                                            "<venv>/lib/python3.11/site-packages/y.py")
 
 
-def test_kill_groups_sends_sigkill_when_ps_gives_no_table(monkeypatch):
+def test_kill_groups_sends_sigkill_when_ps_gives_no_table(monkeypatch, tmp_path):
     """Final review, minor: when `ps` fails (an empty table), kill_groups
     used to read every group as dead after SIGTERM and never sent SIGKILL.
     A group that ignores SIGTERM is now killed."""
-    p = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; sleep 30; :"], start_new_session=True)
+    ready = tmp_path / "trapped"
+    p = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; : > \"$1\"; sleep 30; :", "sh", str(ready)],
+                         start_new_session=True)
     try:
-        time.sleep(0.3)
+        # GOO-1043: SIGTERM before the trap is set would end the shell itself.
+        end = time.monotonic() + 60
+        while not ready.exists():
+            assert p.poll() is None and time.monotonic() < end, "the shell never set its trap"
+            time.sleep(0.02)
         monkeypatch.setattr(F, "proc_table", lambda: [])
         assert F.kill_groups({p.pid}, grace=0.5) == {p.pid}
         assert p.wait(timeout=5) == -signal.SIGKILL
