@@ -3928,12 +3928,21 @@ reporter then sends nothing to contradict it), and needs no channel at
 all to turn a failure into a pass (a `pytest_pyfunc_call` hook in a
 plugin the ini names; a vite plugin that transforms the test file). The
 review of this change reproduced the first two with the real runners.
-Closing it takes a decision: set the runner's own config (`pytest.ini`,
-the plugin modules its `addopts` names, `vitest.config.*`, the
-Playwright config) back to the base in the fix-only control, as
-`VERIFY_TEST_INFRA` does for `conftest.py`; or override the repo's
-`addopts` and config; or accept repo code in the runner's process as
-trusted. Code that runs before the plugin's import (the interpreter's
+The owner chose (GOO-1072, 2026-12-18) to treat the runner's own config
+as test infrastructure: the fix-only control sets it back to the base, as
+`VERIFY_TEST_INFRA` does for `conftest.py`, and no mutant is drawn from
+it. That covers `pytest.ini` and `.pytest.ini`; a `pyproject.toml`,
+`tox.ini` or `setup.cfg` whose pytest section the change alters; the
+modules (or files of the packages) that `-p` in `addopts` loads, in the
+config at the base or the head (`-p no:x` loads nothing); and
+`vitest.config.*`, `vitest.workspace.*`, `vite.config.*` (vitest reads it
+when there is no vitest config) and `playwright*.config.*`
+(`verify_runner_infra`). So a change whose reproduction only passes
+because the runner's config or plugins changed fails the fix-only control
+and is INCONCLUSIVE `depends-on-test-files`. Code the base already had in
+those places still runs in the runner process, trusted as the base's
+tests are; so do plugins loaded another way (`pytest_plugins` in a module
+other than a conftest, an installed entry point). Code that runs before the plugin's import (the interpreter's
 `.pth` files and `sitecustomize`, from the venv's install) stays a known
 limit. `net.jsonl`, `health.jsonl` and the screenshots still come from
 the out folder, which the test may write: a test that truncates
