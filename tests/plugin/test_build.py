@@ -539,3 +539,19 @@ def test_the_sync_reports_a_changed_part_as_it_reports_the_helper(tmp_path: Path
     path.unlink()
     assert sync("--session-start").returncode == 0
     assert path.read_bytes() == shipped
+
+
+def test_version_change_records_every_committed_lock_of_the_old_version(monkeypatch) -> None:
+    """A branch merged without a squash leaves several locks of one version on
+    main; a bump past that version records the files of each of them."""
+    mod = runpy.run_path(str(REPO / "scripts" / "build-plugin"), run_name="build_plugin")
+    f = lambda sha: [{"dst": ".claude/factory/bin/x", "sha256": sha}]
+    locks = [{"version": "1.0.1", "files": f("c")}, {"version": "1.0.1", "files": f("b")},
+             {"version": "1.0.0", "files": f("a")}]
+    mod["history"].__globals__["committed_locks"] = lambda: locks
+    old = {"version": "1.0.1", "files": f("c"), "history": {".claude/factory/bin/x": ["a"]}}
+    got = mod["history"]({"version": "1.0.2", "files": f("d")}, old)
+    assert got == {".claude/factory/bin/x": ["a", "b", "c"]}
+    # Rebuilding one version still records no work-in-progress hash.
+    same = mod["history"]({"version": "1.0.1", "files": f("d")}, old)
+    assert same == {".claude/factory/bin/x": ["a"]}

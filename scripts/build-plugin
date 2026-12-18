@@ -173,7 +173,8 @@ def committed_locks() -> list:
 def history(lock: dict, old: dict) -> dict:
     """Per path, every hash an earlier release shipped there. Carried from the
     current lock; when the version changes, the current lock's files join it
-    (so rebuilding one version never records its work-in-progress hashes).
+    (so rebuilding one version never records its work-in-progress hashes),
+    with the files of every committed lock of the old version.
     A lock from before the history existed seeds it from git."""
     seen: dict = {}
 
@@ -187,6 +188,10 @@ def history(lock: dict, old: dict) -> dict:
             seen.setdefault(dst, set()).update(hashes)
         if old.get("version") != lock["version"]:
             add(old.get("files", []))
+            # A branch merged with a merge commit (not squashed) leaves its own
+            # locks of the old version on main; every one of them shipped there.
+            add(e for past in committed_locks() if isinstance(past, dict)
+                and past.get("version") == old.get("version") for e in past.get("files", []))
     else:
         for past in committed_locks() + [old]:
             add(past.get("files", []) if isinstance(past, dict) else [])
