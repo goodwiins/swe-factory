@@ -2674,7 +2674,11 @@ def test_check_with_device_and_fifo_links_finishes(job):
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.splitlines()[0] == "RELATED: GREEN" and time.monotonic() - t0 < 30
     assert re.search(r"^Tree: diff=[0-9a-f]{24} untracked=[0-9a-f]{24}$", report(job), re.M)
-    assert "backend/tests/unit/services/test_foo.py" in calls(job["log"])[0]["argv"]
+    # GOO-1111: zero.bin and pipe.link map to no test, so the unit lane runs,
+    # and it holds foo's tests
+    assert calls(job["log"])[0]["argv"][12:] == ["backend/tests"]
+    assert "no test maps to zero.bin, pipe.link: ran the unit lane" in report(job) \
+        or "no test maps to pipe.link, zero.bin: ran the unit lane" in report(job)
 
 
 # ---- 4: a shared library older than the script is refused, not half-used
@@ -3277,6 +3281,35 @@ def test_goo864_unmapped_non_doc_change_runs_the_unit_lane(job):
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.splitlines()[0] == "RELATED: SKIPPED no changed file maps to a test"
     assert pytest_calls(job) == n and len(calls(job["vlog"])) == 1
+
+
+def test_goo1111_an_unmapped_path_runs_the_unit_lane_beside_mapped_tests(job):
+    """GOO-1111 (owner decision, 2026-12-18): when part of a change mapped to
+    tests, its other paths ran no test at all. Now every path that maps to
+    no test adds the unit lane, as a change of only such paths does."""
+    change_foo(job)
+    ci = job["wt"] / ".github" / "workflows" / "ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_text("on: push\n")
+    r = run_check("--check-staged", JOB, env=job["env"], cwd=job["wt"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
+    assert calls(job["log"])[-1]["argv"][12:] == ["backend/tests"]  # it holds foo's tests too
+    assert "no test maps to .github/workflows/ci.yml: ran the unit lane (backend/tests)" in report(job)
+    # a backend module no test imports, beside a module that maps
+    ci.unlink()
+    lonely = job["wt"] / "backend" / "src" / "services" / "lonely.py"
+    lonely.write_text("Y = 1\n")
+    r = run_check("--check-staged", JOB, env=dict(job["env"], FAKE_PYTEST_RC="1"), cwd=job["wt"])
+    assert r.returncode == 1 and r.stdout.splitlines()[0] == "RELATED: RED", r.stdout + r.stderr
+    assert calls(job["log"])[-1]["argv"][12:] == ["backend/tests"]
+    assert "no test maps to backend/src/services/lonely.py: ran the unit lane" in report(job)
+    # only paths that map: their tests alone, as before
+    lonely.unlink()
+    r = run_check("--check-staged", JOB, env=job["env"], cwd=job["wt"])
+    assert r.returncode == 0 and r.stdout.splitlines()[0] == "RELATED: GREEN", r.stdout + r.stderr
+    targets = calls(job["log"])[-1]["argv"][12:]
+    assert "backend/tests" not in targets and "backend/tests/unit/services/test_foo.py" in targets
+    assert "ran the unit lane" not in report(job)
 
 
 def test_goo864_forged_merge_head_is_not_the_diff_base(job):

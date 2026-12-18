@@ -26,12 +26,16 @@ def test_shell_prerequisite(job, script_changed, name, why, required):
     script = w / "run-ci.sh"
     script.write_text("echo original\n")
     h.git(w, "add", "run-ci.sh")
+    # GOO-1111: run-ci.sh maps to no test, so a change to it runs the unit
+    # lane (backend/tests). The fixture's other test files are stubs real
+    # pytest cannot import; the shell test is the only test left.
+    h.git(w, "rm", "-rq", "backend/tests")
     h.git(w, "commit", "-qm", "existing script")
     h.git(w, "update-ref", "refs/remotes/origin/develop", "HEAD")
     if script_changed:
         script.write_text("echo new\n")
     t = w / "backend/tests/unit/ci/test_cli.py"
-    t.parent.mkdir()
+    t.parent.mkdir(parents=True)
     t.write_text(
         "import pytest\n\ndef test_static():\n    assert True\n\n"
         f"def {name}():\n    pytest.skip(" + repr(why) + ")\n"
@@ -50,6 +54,8 @@ def test_shell_prerequisite(job, script_changed, name, why, required):
     assert log.exists(), result.stdout + result.stderr
     out = log.read_text()
     assert "1 passed, 1 skipped" in out, out[-500:]
+    if script_changed:
+        assert "no test maps to run-ci.sh: ran the unit lane (backend/tests)" in h.report(job)
     print(
         "AUDIT",
         json.dumps(

@@ -1155,8 +1155,8 @@ def test_classify_pytest_rules():
 
 
 def test_one_shared_verify_venv_when_requirements_are_equal(vjobs, tmp_path, monkeypatch):
-    """9.1 test 37; a job venv without respx is not reused; the tiktoken
-    cache is seeded once."""
+    """9.1 test 37; the tiktoken cache is seeded once. GOO-1071: the job's
+    own venv (the builder session's) is never used, even with every extra."""
     built = []
     monkeypatch.setattr(F, "build_verify_venv",
                         lambda job, key, venv, sha, work, deadline=None, **kw:
@@ -1177,7 +1177,9 @@ def test_one_shared_verify_venv_when_requirements_are_equal(vjobs, tmp_path, mon
     (site / "respx").mkdir()
     built.clear()
     venvs, _ = F.choose_venvs("j", "1", rec)
-    assert venvs == {"base": str(jv), "head": str(jv)} and built == []
+    assert venvs == {"base": str(F.VENVS / "j-verify"), "head": str(F.VENVS / "j-verify")}
+    assert built == [("j-verify", "h" * 40)]
+    built.clear()
     digests["b" * 40] = "other123ffff"
     venvs, _ = F.choose_venvs("j", "1", rec)
     # Fix round 1: different requirement files give one venv per side, each

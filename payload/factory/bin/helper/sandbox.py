@@ -2187,7 +2187,10 @@ def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
 def choose_venvs(job: str, key: str, rec: dict,
                  deadline: float | None = None) -> tuple[dict | None, str | None]:
     """{base, head} venv paths. Equal requirement files: one venv for both
-    sides, the job's own when it has the CI extras, else `<job>-verify`.
+    sides, `<job>-verify`, which the helper builds from those files. Never
+    the job's own (VENVS/<job>): the builder session makes that one, with
+    whatever it chose to install (GOO-1071: the verifier runs only venvs the
+    helper built from the base's or the head's requirement files).
     Different files: one `<job>-verify-<digest>` per side, named by its
     requirement files, never by its side, so a test cannot tell the base
     from the head by `sys.executable` (fix round 1)."""
@@ -2195,9 +2198,6 @@ def choose_venvs(job: str, key: str, rec: dict,
     bd, hd = reqs_digest(base), reqs_digest(head_sha)
     work = verify_store(job, key) / "venv-work"
     if bd == hd:
-        jv = VENVS / job
-        if venv_has_extras(jv):
-            return {"base": str(jv), "head": str(jv)}, None
         v = VENVS / f"{job}-verify"
         why = build_verify_venv(job, key, v, head_sha, work, deadline)
         return (None, why) if why else ({"base": str(v), "head": str(v)}, None)
