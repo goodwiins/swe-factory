@@ -696,7 +696,9 @@ agent's reading differs from the runs; it never changes the verdict.
 The helper reads the first `CLAIM:` and the first `OBSERVES:` line
 outside a code fence (the section reading, section 4.6), so a quoted one
 inside a fence is an example; a draft that has the line only inside a
-fence keeps it (GOO-824 follow-up).
+fence keeps it (GOO-824 follow-up). It reads the fences in list items and
+block quotes as the flag read's fourth reading does (section 4.6), in one
+pass over the draft.
 
 Since 1.4 (R3-1) the helper copies `## Findings` and `## Notes` into the
 review file (section 4.6) for every verdict. A requirement or acceptance
@@ -964,7 +966,10 @@ lines, the fence lines after it open in one and close in the other.
    section reading puts inside a fence is read as written, so a top-level
    fence that quotes a `- ```` line stays one fence. It flags a line after
    a fence opened in a list item or block quote and closed on an indented
-   or quoted line.
+   or quoted line. A fence opened in a list item or block quote ends with
+   it, at the first non-blank line not indented under the item or without
+   the quote's `>`; one its container never closes is read as written, so
+   the next top-level fence's opening line does not close it.
 A missed flag hides a finding and a spare one costs a look, so a line that
 any reading shows is flagged. The notes copy the sections of the section
 reading only.

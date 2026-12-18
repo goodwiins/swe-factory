@@ -2417,12 +2417,20 @@ def read_draft(folder: Path) -> dict:
     # fenced_lines); before, a quoted CLAIM: or OBSERVES: line inside a
     # fence came first and fed the overclaim and the review's header. A
     # draft that has the line only inside a fence keeps it, as before.
-    fenced = fenced_lines(text.split("\n"), DRAFT_HEADING)
+    # The fences in list items and block quotes are read as the flag read
+    # reads them (draft_fences, nested). One pass: each match's line is
+    # counted on from the last one's, not from the start (an 80k-line draft
+    # with its CLAIM: lines in fences took 12 s).
+    fenced = draft_fences(text.split("\n"), nested=True)
 
     def first(pattern: str) -> re.Match | None:
-        found = list(re.finditer(pattern, text))
-        return next((m for m in found if not fenced[text.count("\n", 0, m.start())]),
-                    found[0] if found else None)
+        found, row, at = None, 0, 0
+        for m in re.finditer(pattern, text):
+            row, at = row + text.count("\n", at, m.start()), m.start()
+            if not fenced[row]:
+                return m
+            found = found or m
+        return found
 
     m = first(r"(?m)^CLAIM:\s*(PASS|CHANGES|INCONCLUSIVE)\b")
     o = first(r"(?m)^OBSERVES:\s*(.+)$")
@@ -2633,16 +2641,38 @@ def _container_lines(lines: list[str]) -> list[str]:
     a fence opened inside a list item or block quote reads as one at the
     top level (`- ```` then an indented closing line). A line the section
     reading (fenced_lines) puts inside a fence is kept as written: a
-    top-level fence that quotes `- ```` stays one fence."""
+    top-level fence that quotes `- ```` stays one fence.
+
+    A fence opened in a list item or block quote ends with it, as in
+    CommonMark: at the first non-blank line not indented under the item
+    or without the quote's `>`. One its container does not close is kept
+    as written, its lines too, so its opening line opens no fence and the
+    next top-level fence's opening line does not close it (PR #137)."""
     out, indent = [], 0
-    for line, fenced in zip(lines, fenced_lines(lines, DRAFT_HEADING)):
-        if fenced or not line.strip():
+    held = None     # a fence opened in a container: (its line, `>` prefixes, indent, fence)
+    for i, (line, fenced) in enumerate(zip(lines, fenced_lines(lines, DRAFT_HEADING))):
+        if not line.strip():
             out.append(line)
             continue
-        m = CONTAINER_QUOTE.match(line)
+        quotes, rest = 0, line
+        m = CONTAINER_QUOTE.match(rest)
         while m:
-            line = line[m.end():]
-            m = CONTAINER_QUOTE.match(line)
+            quotes, rest = quotes + 1, rest[m.end():]
+            m = CONTAINER_QUOTE.match(rest)
+        if held:
+            start, q, k, fence = held
+            if quotes >= q and (not rest.strip() or not k or rest[:k].isspace()):
+                line = line if fenced else rest[k:]
+                out.append(line)
+                if _fence_closes(line, fence):
+                    held = None
+                continue
+            out[start:i] = lines[start:i]
+            held, indent = None, 0
+        if fenced:
+            out.append(line)
+            continue
+        line = rest
         if indent and line[:indent].isspace():
             line = line[indent:]
         else:
@@ -2652,8 +2682,18 @@ def _container_lines(lines: list[str]) -> list[str]:
             indent += m.end()
             line = line[m.end():]
             m = CONTAINER_ITEM.match(line)
+        fence = _fence_opening(line)
+        if fence:
+            held = (i, quotes, indent, fence)
         out.append(line)
     return out
+
+
+def draft_fences(lines: list[str], first: bool = True, nested: bool = False) -> list[bool]:
+    """For each draft line, whether it is in a code fence: fenced_lines with
+    the draft's `## ` lines, of the lines as written or (`nested`) of the
+    lines _container_lines gives. draft_parts and read_draft read with it."""
+    return fenced_lines(_container_lines(lines) if nested else lines, DRAFT_HEADING, first)
 
 
 def draft_parts(text: str, first: bool = True,
@@ -2675,8 +2715,7 @@ def draft_parts(text: str, first: bool = True,
     lines = text.split("\n")
     parts: list[tuple[str | None, list[tuple[str, bool, int]]]] = [(None, [])]
     pos = 0
-    read = _container_lines(lines) if nested else lines
-    for line, fenced in zip(lines, fenced_lines(read, DRAFT_HEADING, first)):
+    for line, fenced in zip(lines, draft_fences(lines, first, nested)):
         m = None if fenced else DRAFT_HEADING.match(line)
         if m:
             parts.append((m.group(1).strip(), []))

@@ -472,6 +472,73 @@ def test_a_fence_in_a_list_item_or_block_quote_hides_no_flag():
     assert _flags(f"## Reproduction\n- ```\n  code\n  ```\n{finding}\n") == []
 
 
+def test_a_list_item_fence_its_item_never_closes_ends_with_the_item():
+    """PR #137 known gap: a fence opened on a list item's line and never
+    closed inside the item took the next top-level fence's opening line as
+    its closing line, so the example inside that top-level fence read as
+    outside a fence and flagged. The item, and its fence, end at the first
+    line that is not indented under it (CommonMark)."""
+    finding = "DIFF-FINDING: R1: bypass"
+    for item in ("- ```\n  code\n", "- ```\n  code\n\n", "> ```\n> code\n", "1. ~~~\n   code\n"):
+        fence = "~~~" if "~" in item else "```"
+        text = f"## Findings\n{item}{fence}\n{finding}\n{fence}\n"
+        assert _flags(text) == [], item
+        # A finding after the top-level fence still flags.
+        assert _flags(f"{text}{finding}\n") == ["diff-finding"], item
+    # A new item at the list's indent ends the item and its fence too.
+    assert _flags(f"## Findings\n- ```\n  code\n- next\n```\n{finding}\n```\n") == []
+
+
+def test_read_draft_reads_fences_in_list_items():
+    """PR #137 known gap: read_draft read only the top-level fences. A list
+    item's indented closing line opened a fence that a later example
+    fence's opening line closed, so the real CLAIM: read as fenced and the
+    example's as outside. It now reads the fences draft_diff_findings
+    reads in list items and block quotes."""
+    import tempfile
+    real, example = "CLAIM: PASS\nOBSERVES: real\n", "CLAIM: CHANGES\nOBSERVES: quoted\n"
+    drafts = [
+        f"- ```\n  code\n  ```\n{real}```\n{example}```\n",
+        f"> ```\n> code\n> ```\n{real}```\n{example}```\n",
+        # An item's fence that the item never closes ends with the item.
+        f"- ```\n  code\n```\n{example}```\n{real}",
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        for text in drafts:
+            (Path(d) / "draft.md").write_text(text)
+            got = F.read_draft(Path(d))
+            assert (got["claim"], got["observes"]) == ("PASS", "real"), text
+
+
+@pytest.mark.timing
+def test_read_draft_time_is_linear_in_fenced_claim_lines():
+    """PR #137 known gap: read_draft counted the newlines before every
+    CLAIM: and OBSERVES: match to find its line, so a draft with many of
+    them inside fences took quadratic time (80k lines: 12 s). 4x the lines
+    costs under 8x the CPU time (a quadratic read costs 16x), the least of
+    up to five measurements."""
+    import tempfile
+    import time
+
+    def cost(folder: Path, n: int) -> float:
+        (folder / "draft.md").write_text(
+            "```\n" + "CLAIM: CHANGES\nOBSERVES: quoted\n" * n + "```\nCLAIM: PASS\nOBSERVES: real\n")
+        start = time.thread_time()
+        got = F.read_draft(folder)
+        spent = time.thread_time() - start
+        assert (got["claim"], got["observes"]) == ("PASS", "real")
+        return spent
+
+    with tempfile.TemporaryDirectory() as d:
+        small = large = float("inf")
+        for _ in range(5):
+            small = min(small, cost(Path(d), 4000))
+            large = min(large, cost(Path(d), 16000))
+            if large < 8 * small:
+                break
+    assert large < 8 * small, (small, large)
+
+
 def test_a_fence_that_never_closes_ends_at_the_next_heading():
     """As before GOO-824: CommonMark would run it to the end of the draft,
     and the sections after it would give no flag."""
