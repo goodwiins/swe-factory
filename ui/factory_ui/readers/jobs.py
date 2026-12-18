@@ -94,6 +94,10 @@ SUMMARY_CACHE = (
     "answer_round",
     "answered",
     "review_rework",
+    # The hash of the question F escalate or F push asked, and a [needs
+    # decision] PR's rework that went back before the owner answered.
+    "asked_q",
+    "open_question",
     # RESPEC_ARCHIVED, beyond the above.
     "lenses_round",
     "xmodel_skipped",

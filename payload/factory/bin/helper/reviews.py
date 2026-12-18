@@ -819,7 +819,13 @@ def owner_answered_after(d: dict, rec: dict | None) -> bool:
 def provisional_problem(d: dict) -> str | None:
     """Why an APPROVE may not stand on a job built on provisional decisions,
     or None: the owner has not answered them since they were asked, or the
-    spec changed after F decisions recorded them."""
+    spec changed after F decisions recorded them. The same for the question
+    of a [needs decision] PR that went back for rework before the owner
+    answered it (`open_question`, set by F reopen)."""
+    q = d.get("open_question")
+    if q and (not owner_answered_after(d, q) or (d.get("answered") or {}).get("deferred")):
+        return (f"the job's [needs decision] PR went back for rework before the owner answered "
+                f"its {q.get('kind') or 'POLICY'} question: ESCALATE / KIND: POLICY asks it again")
     p = d.get("provisional")
     if not p:
         return None
@@ -831,6 +837,15 @@ def provisional_problem(d: dict) -> str | None:
         return ("the job built provisional decisions (provisional.md) and no owner answer "
                 "came after they were asked: ESCALATE / KIND: POLICY asks them")
     return None
+
+
+def settle_open_question(d: dict) -> None:
+    """Drop `open_question` once an owner answer given after it (and not
+    deferred) satisfies it, before a step drops that answer (F escalate):
+    a later ask never revives a question the owner already answered."""
+    q = d.get("open_question")
+    if q and owner_answered_after(d, q) and not (d.get("answered") or {}).get("deferred"):
+        d.pop("open_question")
 
 
 def dissent_ok(d: dict, rnd: str, head_sha: str, verdict: str, kind: str | None) -> bool:

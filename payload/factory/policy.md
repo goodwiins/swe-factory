@@ -77,6 +77,16 @@ the spec writer and the approver read it.
   factory abandons the job for a rebuild (`rebuild=yes`) or files a new
   issue.
 
+An answer counts only for the question it answered. The helper records the
+question each ask puts to the owner. When decision.md asks something else,
+`F escalate` (or `F push` for a `[needs decision]` PR) asks again from that
+moment, and `F answers` takes no answer until it does. A `[needs decision]`
+PR stays waiting, whatever decision.md says later: a session never parks
+it elsewhere, and a CI or review rework before the owner answers keeps its
+question open, so the next APPROVE needs a later owner answer that was not
+deferred. A session never reworks past an answer the owner gave; the
+owner's own reopen carries their decision.
+
 Nobody picks answers out of comments by hand. Issue text written before the
 question, audit findings and review-bot comments are not owner decisions,
 even when they recommend the change.

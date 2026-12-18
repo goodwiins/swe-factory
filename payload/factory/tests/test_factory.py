@@ -3562,6 +3562,7 @@ def test_decisions_none_with_a_remark(jobs, body, code):
 
 
 ASKED = "2026-11-24T10:00:00+00:00"
+WRITTEN = "2026-11-01T00:00:00+00:00"
 
 
 def answers_job(jobs, monkeypatch, gh_comments, linear_comments, **kw):
@@ -3569,6 +3570,8 @@ def answers_job(jobs, monkeypatch, gh_comments, linear_comments, **kw):
                            "escalated_at": ASKED, **kw})
     (jobs / "j" / "decision.md").write_text(
         "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay CI skip e2e on docs PRs?\n")
+    # Written before the ask, as the approver does (question_changed).
+    os.utime(jobs / "j" / "decision.md", (F.epoch(WRITTEN),) * 2)
     calls = []
     monkeypatch.setattr(F, "gh", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(
         a, 0, json.dumps({"comments": gh_comments}), ""))
@@ -4579,6 +4582,9 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 0
     assert F.load("j")["asked_at"] == ASKED
     F.STORE.docs["j"].update(phase="pr-open")
+    # The PR still asks: only the owner's answer sends it to the approver.
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 1
+    as_owner(monkeypatch)
     assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 0
     assert not F.load("j").get("asked_at")
 
@@ -6274,6 +6280,229 @@ def test_policy_reopen_requires_current_answer(jobs, monkeypatch, target):
     F.STORE.docs["j"]["escalated_at"] = "2026-11-24T10:00:01Z"
     assert call(F.cmd_reopen, "j", args) == 1
     assert F.load("j")["phase"] == "escalated" and (jobs / "j" / "decision.md").exists()
+
+
+def needs_decision_pr(jobs, monkeypatch, linear_comments=()):
+    """A [needs decision] PR the owner has not answered, driven by a session."""
+    answers_job(jobs, monkeypatch, [], list(linear_comments), phase="pr-open", asked_at=ASKED,
+                escalated_at=None)
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+
+
+def test_needs_decision_pr_cannot_be_parked_out_of_its_question(jobs, monkeypatch, tmp_path):
+    """Moved to blocked, the PR no longer read as waiting, and any note
+    reopened it straight to the approver."""
+    needs_decision_pr(jobs, monkeypatch)
+    assert call(F.cmd_set, "j", ["phase=blocked"]) == 1
+    note = tmp_path / "n.md"
+    note.write_text("go ahead")
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 1
+    d = F.load("j")
+    assert d["phase"] == "pr-open" and F.waits_on_owner(d)
+    assert call(F.cmd_set, "j", ["phase=closed"]) == 0
+
+
+@pytest.mark.parametrize("to", ["build", "review"])
+def test_needs_decision_rework_keeps_the_question_open(jobs, monkeypatch, tmp_path, to):
+    """A CI or review rework of a [needs decision] PR still runs, but the
+    next APPROVE needs the owner's answer to the PR's question."""
+    needs_decision_pr(jobs, monkeypatch)
+    note = tmp_path / "n.md"
+    note.write_text("CI failed: unit tests")
+    assert call(F.cmd_reopen, "j", ["--to", to, "--note", str(note)]) == 0
+    d = F.load("j")
+    assert d["phase"] == to and d["open_question"] == {"asked": ASKED, "kind": "POLICY"}
+    assert "before the owner answered" in F.provisional_problem(d)
+    assert call(F.cmd_set, "j", ["open_question=null"]) != 0
+    d["answered"] = {"at": "2026-11-24T09:59:59Z"}   # an answer from before the question
+    assert F.provisional_problem(d)
+    d["answered"] = {"at": "2026-11-24T10:00:01Z"}
+    assert F.provisional_problem(d) is None
+
+
+QUESTION = "May CI skip e2e on docs PRs?"
+
+
+@pytest.mark.parametrize("reask", [True, False])
+def test_an_answer_counts_only_for_the_question_it_answered(jobs, monkeypatch, capsys, reask):
+    """The approver replaced the question and escalated again: the job kept
+    its first ask time, so a reply to the old question resumed the job on
+    the new one."""
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None, asked_q=F.chat_qhash(QUESTION))
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    (jobs / "j" / "decision.md").write_text(
+        "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay we drop the prod data?\n")
+    if reask:
+        assert call(F.cmd_escalate, "j", "POLICY") == 0
+        d = F.load("j")
+        assert F.epoch(d["escalated_at"]) > F.epoch(ASKED)
+        assert d["asked_q"] == F.chat_qhash("May we drop the prod data?")
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert reask or "changed after it was asked" in out["reply_problem"]
+    assert call(F.cmd_reopen, "j", []) == 1
+    assert F.load("j")["phase"] == "escalated" and "answered" not in F.load("j")
+
+
+def test_escalate_records_the_question_it_asks(jobs, monkeypatch):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.docs["j"].update(phase="build", kind=None, escalated_at=None)
+    assert call(F.cmd_escalate, "j", "POLICY") == 0
+    assert F.load("j")["asked_q"] == F.chat_qhash(QUESTION)
+    # The same question again only repairs the flags: the ask stands.
+    asked = F.load("j")["escalated_at"]
+    assert call(F.cmd_escalate, "j", "POLICY") == 0 and F.load("j")["escalated_at"] == asked
+
+
+@pytest.mark.parametrize("park", [True, False])
+def test_rewritten_decision_does_not_take_the_pr_question_back(jobs, monkeypatch, tmp_path, park):
+    """F1: the session rewrote decision.md to APPROVE; a no-op save projected
+    it, after which waits_on_owner read the PR as no longer asking, and
+    `F set phase=blocked` or a direct `F reopen --to approve` reached the
+    approver with no owner answer."""
+    needs_decision_pr(jobs, monkeypatch)
+    (jobs / "j" / "decision.md").write_text("APPROVE\n\n## Why\nx\n")
+    assert call(F.cmd_set, "j", ["phase=pr-open"]) == 0
+    d = F.load("j")
+    assert F.waits_on_owner(d) and F.escalation_kind(d) == "POLICY"
+    if park:
+        assert call(F.cmd_set, "j", ["phase=blocked"]) == 1
+    note = tmp_path / "n.md"
+    note.write_text("go ahead")
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 1
+    assert F.load("j")["phase"] == "pr-open"
+
+
+def test_a_declined_answer_never_satisfies_the_open_question(jobs, monkeypatch, capsys, tmp_path):
+    """F2: the owner declined, the loop deferred the answer, and a session
+    CI rework went ahead; the declined answer then satisfied the question
+    the rework left open, so the next APPROVE passed."""
+    answers_job(jobs, monkeypatch, [], [dict(REPLY, body="Owner: no, do not ship this")],
+                phase="pr-open", asked_at=ASKED, escalated_at=None)
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    assert call(F.cmd_answers, "j") == 0
+    assert call(F.dispatch, ["answers", "j", "--defer"]) == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    note = tmp_path / "ci.md"
+    note.write_text("CI failed: lint")
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 1
+    assert F.load("j")["phase"] == "pr-open"
+    # A deferred answer never settles a question left open.
+    d = F.load("j")
+    d["open_question"] = {"asked": ASKED, "kind": "POLICY"}
+    assert F.provisional_problem(d)
+
+
+def test_an_answer_the_rework_ignored_does_not_count(jobs, monkeypatch, capsys, tmp_path):
+    """F2: a current answer the session's rework did not take."""
+    answers_job(jobs, monkeypatch, [], [dict(REPLY, body="Owner: pick option B")],
+                phase="pr-open", asked_at=ASKED, escalated_at=None)
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    assert call(F.cmd_answers, "j") == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    note = tmp_path / "ci.md"
+    note.write_text("CI failed: lint")
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 1
+    assert F.load("j")["phase"] == "pr-open"
+
+
+def test_the_owners_own_rework_carries_their_decision(jobs, monkeypatch, tmp_path):
+    """F3: the owner's authenticated reopen of a [needs decision] PR was
+    recorded as an unanswered question, so every later APPROVE was refused."""
+    answers_job(jobs, monkeypatch, [], [], phase="pr-open", asked_at=ASKED, escalated_at=None)
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    asked = []
+    as_owner(monkeypatch)
+    monkeypatch.setattr(F, "_owner_authenticate", lambda request: asked.append(request) or True)
+    note = tmp_path / "owner.md"
+    note.write_text("Owner decision: build option B instead")
+    assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(note)]) == 0
+    d = F.load("j")
+    assert d["phase"] == "build" and "open_question" not in d and F.provisional_problem(d) is None
+    assert asked   # the owner was authenticated for it
+
+
+def test_an_answered_question_stays_answered_after_a_later_escalation(jobs, monkeypatch, tmp_path):
+    """F4: open_question was never cleared, so an escalation that dropped
+    the answer brought the refusal back."""
+    answers_job(jobs, monkeypatch, [], [], phase="approve", asked_at=None, escalated_at=None,
+                kind=None, open_question={"asked": ASKED, "kind": "POLICY"},
+                answered={"at": "2026-11-24T11:00:00Z"})
+    (jobs / "j" / "decision.md").write_text(
+        "ESCALATE\nKIND: SENSITIVE\n\n## Why\nx\n\n## For the human\nMay we touch prod creds?\n")
+    monkeypatch.setattr(F, "take_lease", lambda *a, **k: None)
+    assert call(F.cmd_escalate, "j", "SENSITIVE") == 0
+    assert "open_question" not in F.load("j")
+    as_owner(monkeypatch)
+    note = tmp_path / "owner.md"
+    note.write_text("Owner: yes, go ahead, approved")
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 0
+    d = F.load("j")
+    assert d["phase"] == "approve" and F.provisional_problem(d) is None
+
+
+def test_an_answer_settles_the_open_question_it_was_given_for(jobs, monkeypatch, tmp_path):
+    """F4: reopening with the owner's answer consumes it, and the question."""
+    answers_job(jobs, monkeypatch, [], [REPLY], phase="pr-open", asked_at=ASKED, escalated_at=None,
+                open_question={"asked": ASKED, "kind": "POLICY"})
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    assert call(F.cmd_answers, "j") == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    assert call(F.cmd_reopen, "j", ["--to", "approve"]) == 0
+    assert "open_question" not in F.load("j")
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_a_job_asked_before_asked_q_asks_again_when_its_question_changed(jobs, monkeypatch, capsys,
+                                                                         same):
+    """F5: a job escalated before asked_q was recorded kept its first ask
+    when `F escalate` ran after decision.md asked something else, so a reply
+    to the old question resumed it on the new one."""
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    assert "asked_q" not in F.load("j") and not F.question_rewritten(F.load("j"))
+    if not same:
+        (jobs / "j" / "decision.md").write_text(
+            "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay we drop the prod data?\n")
+        assert F.question_rewritten(F.load("j"))
+    assert call(F.cmd_escalate, "j", "POLICY") == 0
+    d = F.load("j")
+    assert (d["escalated_at"] == ASKED) == same
+    if same:   # the question as asked: only the flags are repaired
+        assert call(F.cmd_answers, "j") == 0
+        return
+    assert d["asked_q"] == F.chat_qhash("May we drop the prod data?")
+    assert call(F.cmd_answers, "j") == 1
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    assert call(F.cmd_reopen, "j", []) == 1
+    assert F.load("j")["phase"] == "escalated"
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_a_pr_asked_before_asked_q_asks_again_on_a_new_question(jobs, monkeypatch, same):
+    """F5: a [needs decision] PR asked before asked_q was recorded kept its
+    first ask on a rework push that asked something else."""
+    h = "c" * 40
+    make_job(jobs, "j", phase="approve", round=1, lenses_round={"1": ["code", "security"]},
+             asked_at=ASKED)
+    monkeypatch.setattr(F, "head", lambda d: h)
+    monkeypatch.setattr(F, "changed_files", lambda d: ["backend/a.py"])
+    monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))
+    monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
+    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    (jobs / "j" / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (jobs / "j" / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\n")
+    # The decision the CI rework's reopen set aside, and the new one.
+    (jobs / "j" / "decision-1.md").write_text("ESCALATE\nKIND: POLICY\n\n## For the human\nQ1\n")
+    q = "Q1" if same else "Q2"
+    (jobs / "j" / "decision.md").write_text(f"ESCALATE\nKIND: POLICY\nHEAD: {h}\n\n## For the human\n{q}\n")
+    assert call(F.cmd_push, "j") == 0
+    d = F.load("j")
+    assert d["asked_q"] == F.chat_qhash(q)
+    assert (d["asked_at"] == ASKED) == same
 
 
 @pytest.mark.parametrize("narrow", [False, True])
