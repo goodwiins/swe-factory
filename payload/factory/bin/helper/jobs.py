@@ -779,10 +779,10 @@ def cmd_escalate(job: str, kind: str) -> None:
         if escalation_kind(d) != kind:
             die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
         question = chat_qhash(chat_question(d))
-        if question_rewritten(d):
-            # decision.md asks something else now (or, for a job asked before
-            # asked_q was recorded, may): a new ask. An answer to the old
-            # question never counts for this one.
+        if question_rewritten(d) or (ANSWER_NEEDS_ASKED_Q and not d.get("asked_q")):
+            # decision.md asks something else now, or (GOO-1083) the job was
+            # asked before asked_q was recorded: a new ask. An answer to the
+            # old question never counts for this one.
             if not question:
                 die("decision.md needs a `## For the human` section", 1)
             flag_issue()
@@ -1051,6 +1051,21 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
     d["home"] = host()
     ensure_worktree(d)
     synced = sync_worktree(d)
+    bound = ((rec.get("scope") or {}).get("head") if answered else None) or d.get("pushed_head")
+    if answered and bound != d.get("pushed_head"):
+        # GOO-1083 (owner decision 2026-12-18): the PR head moved after the
+        # owner answered, so the answer was given about other code. The new
+        # head is saved and the question asked again on it; this reopen
+        # waits for a new answer.
+        d.pop("answered", None)
+        d.pop("answer_cleanup", None)
+        d["escalated_at" if ph == "escalated" else "asked_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        save(d)
+        if not dialog_unavailable(d) and question_id(d):
+            post_question(d)
+        die(f"the PR head moved to {d['pushed_head'][:9]} after the owner answered about "
+            f"{bound[:9]}: the question is asked again on the new head. Wait for a new answer "
+            f"(F answers {job}), then reopen with it.", 1)
     if retry_approval:
         if head(d) != retry["head"]:
             die("the reviewed head moved during reopen; check the branch before retrying", 1)
