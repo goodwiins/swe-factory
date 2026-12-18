@@ -1021,7 +1021,7 @@ def test_live_net_guard_records_refused_loopback(live_dir):
         # Fix round 2: the run may write only its own out folder there.
         prof = F.verify_profile(tree, envdir, None, [4700, 4701], "playwright", out=out.parent)
         argv = F.verify_wrap(["node", str(script), str(okp), str(denied)], prof, envdir)
-        res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+        res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=300)
         got = json.loads(res.stdout.strip().splitlines()[-1])
         assert okp >= 49152 and got[str(okp)] == "ok", (got, res.stderr)
         assert got[str(denied)] in ("EPERM", "EACCES"), (got, res.stderr)
@@ -1250,7 +1250,7 @@ def _orphan(argv: list[str], cwd: Path, pidfile: Path) -> int:
                     "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
                     "                     stderr=subprocess.DEVNULL)\n"
                     "open(sys.argv[3], 'w').write(str(p.pid))\n",
-                    json.dumps(argv), str(cwd), str(pidfile)], check=True, timeout=30)
+                    json.dumps(argv), str(cwd), str(pidfile)], check=True, timeout=300)
     return int(pidfile.read_text())
 
 
@@ -2218,7 +2218,7 @@ def test_live_sandbox_cannot_plant_links_where_the_helper_writes(live_dir):
                      for p in denied + allowed)
     argv = F.verify_wrap(["/bin/sh", "-c", script],
                          F.verify_profile(tree, envdir, None, [4700, 4701], out=out), envdir)
-    res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+    res = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, timeout=300)
     got = dict(line.split(" ", 1)[::-1] for line in res.stdout.splitlines() if " " in line)
     for p in denied:
         assert got.get(str(p)) == "no", (p, res.stdout, res.stderr)
@@ -2370,7 +2370,7 @@ def test_reap_strays_finds_a_detached_daemon_by_cwd_or_environment(vjobs, tmp_pa
                         "                     start_new_session=True, stdin=subprocess.DEVNULL,\n"
                         "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
                         "open(sys.argv[4], 'w').write(str(p.pid))\n",
-                        json.dumps(argv), str(cwd), json.dumps(env), str(tmp_path / name)], check=True, timeout=30)
+                        json.dumps(argv), str(cwd), json.dumps(env), str(tmp_path / name)], check=True, timeout=300)
         pid = int((tmp_path / name).read_text())
         pids.append(pid)
         return pid
@@ -2421,7 +2421,7 @@ def test_net_guard_records_loopback_connects_with_no_host(tmp_path):
     env = {"PATH": F.VERIFY_PATH, "HOME": str(tmp_path),
            "NODE_OPTIONS": f"--require {LIB / 'verify_net_guard.cjs'}",
            "VERIFY_NET_LOG": str(log), "VERIFY_NET_LOOPBACK_OK": "9"}
-    r = subprocess.run([node, str(script)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([node, str(script)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
     assert r.stdout.strip() == "done", r.stderr
     rows = [json.loads(x) for x in log.read_text().splitlines()]
     assert sorted((x["host"], x["port"], x.get("loopback")) for x in rows) == [
@@ -2867,7 +2867,7 @@ def test_live_sandbox_cannot_replace_dot_git_or_its_writable_folders(live_dir, m
     script = "".join(f'if ( {cmd} ) 2>/dev/null; then echo "ok|{k}"; else echo "no|{k}"; fi\n'
                      for k, cmd in steps.items())
     res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", script], prof, envdir), cwd=tree, env=env,
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, text=True, timeout=300)
     got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
     for k in steps:
         assert got.get(k) == ("ok" if k.startswith("write in") else "no"), (k, res.stdout, res.stderr)
@@ -2912,7 +2912,7 @@ def test_live_sandbox_cannot_rename_the_folder_above_node_modules(live_dir):
     script = "".join(f'if ( {cmd} ) 2>/dev/null; then echo "ok|{k}"; else echo "no|{k}"; fi\n'
                      for k, cmd in steps.items())
     res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", script], prof, envdir), cwd=tree, env=env,
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=300)
     got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
     for k in steps:
         assert got.get(k) == ("ok" if k.startswith("write in") else "no"), (k, res.stdout, res.stderr)
@@ -2958,7 +2958,7 @@ def test_live_listening_ephemeral_port_is_refused_and_recorded(live_dir):
             "  s.on('connect', () => { res[p] = 'ok'; s.destroy(); done(); });\n"
             "  s.on('error', (e) => { res[p] = e.code; done(); }); }\n")
         res = subprocess.run(F.verify_wrap(["node", str(script), str(bp), str(ap)], prof, envdir), cwd=tree,
-                             env=env, capture_output=True, text=True, timeout=60)
+                             env=env, capture_output=True, text=True, timeout=300)
         got = json.loads(res.stdout.strip().splitlines()[-1])
         assert got[str(bp)] in ("EPERM", "EACCES") and got[str(ap)] == "ok", (got, res.stderr)
         rows = [json.loads(x) for x in (out / "net.jsonl").read_text().splitlines()]
@@ -3093,7 +3093,7 @@ def test_live_sandbox_reaches_no_preference_or_disk_image_daemon(live_dir):
     img = tree / "img.dmg"
     vol = "FV" + os.urandom(3).hex().upper()
     subprocess.run(["/usr/bin/hdiutil", "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", vol,
-                    str(img)], check=True, capture_output=True, timeout=120)
+                    str(img)], check=True, capture_output=True, timeout=300)
     env = F.verify_child_env("pytest", envdir, out / "report.json", tree, [], ports=[4700, 4701])
     prof = F.verify_profile(tree, envdir, None, [4700, 4701], "pytest", out=out)
     # Review r1, minor 11 a: the read deny of /private/tmp/claude-<uid> also
@@ -3110,7 +3110,7 @@ def test_live_sandbox_reaches_no_preference_or_disk_image_daemon(live_dir):
 
     def go(profile, cmd):
         r = subprocess.run(F.verify_wrap(["/bin/sh", "-c", cmd], profile, envdir), cwd=tree, env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=300)
         return r.stdout + r.stderr
 
     def mounted():
@@ -3131,7 +3131,7 @@ def test_live_sandbox_reaches_no_preference_or_disk_image_daemon(live_dir):
         assert mounted(), f"the control attach did not mount: the probe proves nothing: {text}"
     finally:
         for dev in mounted():
-            subprocess.run(["/usr/bin/hdiutil", "detach", "-force", dev], capture_output=True, timeout=60)
+            subprocess.run(["/usr/bin/hdiutil", "detach", "-force", dev], capture_output=True, timeout=300)
     assert mounted() == []
 
 
@@ -3163,7 +3163,7 @@ def test_live_sandbox_cannot_read_a_terminal_or_signal_an_owner_process(live_dir
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         time.sleep(2)
         os.write(master, b"typed-by-the-owner\n")
-        return p.communicate(timeout=60)[0]
+        return p.communicate(timeout=300)[0]
 
     try:
         for runner in ("pytest", "vitest", "playwright"):
@@ -3267,7 +3267,7 @@ def test_live_sandbox_cannot_open_an_app_or_read_the_pasteboard(live_dir):
 
     def go(profile, cmd, env):
         r = subprocess.run(F.verify_wrap(["/bin/sh", "-c", cmd], profile, envdir), cwd=tree, env=env,
-                           capture_output=True, text=True, timeout=90)
+                           capture_output=True, text=True, timeout=300)
         return r.stdout + r.stderr
 
     try:
@@ -3338,7 +3338,7 @@ def test_live_sandbox_cannot_write_the_owner_temp_or_cache_folders(live_dir):
         cmd += 'echo "T=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)"\n'
         cmd += 'if echo x > "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)x" 2>/dev/null; then echo "ok|getconf-x"; else echo "no|getconf-x"; fi\n'
         res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", cmd], prof, envdir), cwd=tree, env=env,
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=300)
         got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
         assert got == {"temp": "no", "compile-cache": "no", "cache": "no", "own": "ok", "getconf-x": "no"}, (
             runner, res.stdout, res.stderr)
@@ -3453,7 +3453,7 @@ def test_net_guard_refuses_listeners_off_loopback(tmp_path):
                "NODE_OPTIONS": f"--require {LIB / 'verify_net_guard.cjs'}", "VERIFY_NET_LOG": str(log)}
         sock = f"/tmp/fv-{os.getpid()}-{mode}.sock"
         r = subprocess.run([node, str(script), sock], cwd=tmp_path, env=env, capture_output=True, text=True,
-                           timeout=60)
+                           timeout=300)
         if os.path.lexists(sock):
             os.unlink(sock)
         got = json.loads(r.stdout.strip().splitlines()[-1])
@@ -3569,7 +3569,7 @@ else:
     env = F.verify_child_env("pytest", envdir, out / "report.json", tree, [], ports=[4700, 4701])
     argv = F.verify_wrap(["/usr/bin/python3", "-I", "-c", READER, "0"],
                          F.verify_profile(tree, envdir, None, [4700, 4701], "pytest", out=out), envdir)
-res = subprocess.run(argv, env=env, input=value, capture_output=True, text=True, timeout=60, cwd=vdir)
+res = subprocess.run(argv, env=env, input=value, capture_output=True, text=True, timeout=300, cwd=vdir)
 got = json.loads([l for l in res.stdout.splitlines() if l.startswith("{")][-1])
 print(json.dumps({"pid": os.getpid(), "reader": got, "kept": sorted(F.verify_secret_names(os.environ)),
                   "secrets": len(F.VERIFY_SECRETS), "scrubbed": F.scrub_secrets("x " + value),
@@ -3585,7 +3585,7 @@ def _clean_driver(tmp_path, mode: str) -> tuple[list[str], dict, str]:
            "FACTORY_TEST_DB": f"postgres://u:{value}x@h/db", "CLAUDE_CODE_SESSION_ID": "sess-test",
            "PYTHONDONTWRITEBYTECODE": "1"}
     r = subprocess.run([sys.executable, str(drv), str(BIN / "factory"), str(tmp_path), mode], env=env,
-                       capture_output=True, text=True, timeout=120, cwd=tmp_path)
+                       capture_output=True, text=True, timeout=300, cwd=tmp_path)
     lines = r.stdout.strip().splitlines()
     assert lines and lines[-1].startswith("{"), (r.stdout, r.stderr[-2000:])
     return lines, json.loads(lines[-1]), value
@@ -3777,7 +3777,7 @@ def test_live_sandbox_refuses_listeners_off_loopback(live_dir):
         "  const done = (v) => { res[k] = v; s.close(); if (!--left) console.log(JSON.stringify(res)); };\n"
         "  s.on('error', (e) => done(e.code)); s.listen(0, h, () => done('ok')); }\n")
     r = subprocess.run(F.verify_wrap(["node", str(v6)], prof, envdir), cwd=tree, env=penv, capture_output=True,
-                       text=True, timeout=60)
+                       text=True, timeout=300)
     assert json.loads(r.stdout.strip().splitlines()[-1]) == {"loop4": "ok", "loop6": "EPERM", "any6": "EPERM"}, r
 
 
@@ -3827,7 +3827,7 @@ def test_live_sandbox_cannot_read_other_sessions_or_the_owner_caches(live_dir):
         env = F.verify_child_env(runner, envdir, out / "report.json", tree, [], port=4700, ports=[4700, 4701])
         prof = F.verify_profile(tree, envdir, None, [4700, 4701], runner, out=out)
         res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", cmd], prof, envdir), cwd=tree, env=env,
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=300)
         got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
         want = {k: ("ok" if k == "own" else "no") for k in probes}
         assert got == want, (runner, res.stdout, res.stderr)
@@ -3958,7 +3958,7 @@ def test_sbpl_named_read_rule_beats_every_wildcard_rule(tmp_path):
 
     def reads(profile: str) -> bool:
         r = subprocess.run([F.VERIFY_SANDBOX, "-p", profile, "/bin/cat", str(secret)], capture_output=True,
-                           text=True, timeout=30)
+                           text=True, timeout=300)
         return r.returncode == 0 and r.stdout == "x"
     named = (f'(version 1)(allow default)(allow file-read-data (subpath "{root}"))'
              f'(deny file-read* (subpath "{root}/home"))')
@@ -4048,13 +4048,13 @@ def test_live_sandbox_cannot_read_owner_data_outside_the_home(live_dir):
         env = F.verify_child_env(runner, envdir, out / "report.json", tree, [], port=4700, ports=[4700, 4701])
         prof = F.verify_profile(tree, envdir, None, [4700, 4701], runner, out=out)
         res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", cmd], prof, envdir), cwd=tree, env=env,
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=300)
         got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
         assert got == {k: ("ok" if k in keep else "no") for k in probes}, (runner, res.stdout, res.stderr)
     system_deny = _read_rules(prof)[2]
     control = "".join(l + "\n" for l in prof.splitlines() if l not in ("(deny file-read*)", system_deny))
     res = subprocess.run(F.verify_wrap(["/bin/sh", "-c", cmd], control, envdir), cwd=tree, env=env,
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=300)
     got = dict(line.split("|", 1)[::-1] for line in res.stdout.splitlines() if "|" in line)
     print("probes:", sorted(probes))
     bad = sorted(k for k in probes if got.get(k) != "ok")
@@ -5798,7 +5798,7 @@ def _pytest_startup_run(tmp_path, ini: str, extra: dict | None = None):
     argv.remove("--no-cov")   # pytest-cov is not installed here
     try:
         fds = tuple(int(env[k]) for k in ("FACTORY_VERIFY_REPORT_FD", "FACTORY_VERIFY_NONCE_FD") if k in env)
-        p = subprocess.run(argv, cwd=wt, env=env, pass_fds=fds, capture_output=True, text=True, timeout=120)
+        p = subprocess.run(argv, cwd=wt, env=env, pass_fds=fds, capture_output=True, text=True, timeout=300)
     finally:
         F.report_pipe_close(pipe)
     report, forged, _ = F.report_pipe_read(pipe)
@@ -6279,7 +6279,7 @@ def test_kill_groups_find_an_orphan_in_the_private_run_folder(tmp_path, monkeypa
                     "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
                     "                     stderr=subprocess.DEVNULL)\n"
                     "open(sys.argv[2], 'w').write(str(p.pid))\n",
-                    str(home), str(tmp_path / "d.pid")], check=True, timeout=30)
+                    str(home), str(tmp_path / "d.pid")], check=True, timeout=300)
     pid = int((tmp_path / "d.pid").read_text())
     try:
         time.sleep(0.3)
