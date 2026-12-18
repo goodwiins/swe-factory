@@ -1,0 +1,4 @@
+# GOO-1040: the pytest every CI job and ./run-tests.sh install. pytest 9 needs
+# Python 3.10 or later, so the packaging job on 3.9 gets the last 8.x.
+pytest==9.2.0 ; python_version >= "3.10"
+pytest==8.4.2 ; python_version < "3.10"

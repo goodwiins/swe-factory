@@ -45,7 +45,7 @@ fi
 
 env -u CLAUDECODE UV_PYTHON=3.12 ./run-tests.sh "$@" \
     --junitxml="$results/runtime.xml"
-uv run --no-project --python 3.12 --with pytest python -m pytest \
+uv run --no-project --python 3.12 --with-requirements .circleci/test-requirements.txt python -m pytest \
     ui/tests/test_run_sh.py -q -rs --junitxml="$results/dashboard-sandbox.xml"
 
 if [[ "$(git rev-parse HEAD)" != "$head" || -n "$(git status --porcelain)" ]]; then
