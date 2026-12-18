@@ -657,6 +657,10 @@ def nt(vjobs, tmp_path, monkeypatch):
     monkeypatch.setattr(F, "port_free", lambda port: True)
     monkeypatch.setattr(F, "chromium_missing", lambda: False)
     monkeypatch.setattr(F, "node_version", lambda deadline=None: "24.11.0")
+    # GOO-1076: these flows test collection, controls and scrubbing up to a
+    # PASS; test_playwright_pass_needs_a_differing_screenshot_pair pins that
+    # a Playwright flip is INCONCLUSIVE untrusted-evidence today.
+    monkeypatch.setattr(F, "VERIFY_PW_EVIDENCE_TRUSTED", True)
     set_mode("shadow")
     t.installs = []
 
@@ -926,20 +930,26 @@ def flip_rec(runner: str, proof: str, shots: dict | None) -> dict:
             "runs": [red, green], "confirm": conf, "targets": [t.split("::")[0]]}
 
 
-def test_playwright_pass_needs_a_differing_screenshot_pair(tmp_path):
+def test_playwright_pass_needs_a_differing_screenshot_pair(tmp_path, monkeypatch):
     """9.1 test 40: flip rule 6. No pair, a pair with no difference, or a
     pair whose base page was not clean: INCONCLUSIVE no-visible-difference.
-    One differing pair from a clean base page: PASS. Other runners are not
-    affected."""
+    One differing pair from a clean base page: PASS once the evidence is
+    trusted; until then (GOO-1076) INCONCLUSIVE untrusted-evidence. Other
+    runners are not affected."""
     pair = {"before": "b.png", "after": "a.png", "before_sha": "1", "after_sha": "2"}
     for shots in (None, {}, {"x": {**pair, "diff": 0.0, "base_clean": True}},
                   {"x": {**pair, "diff": 0.3, "base_clean": False}},
                   {"x": {**pair, "diff": "error: OSError", "base_clean": True}}):
         v = F.verify_verdict(flip_rec("playwright", "playwright", shots))
         assert (v["verdict"], v["why"], v["row"]) == ("INCONCLUSIVE", "no-visible-difference", 7), shots
-    v = F.verify_verdict(flip_rec("playwright", "playwright", {"x": {**pair, "diff": 0.0, "base_clean": True},
-                                                               "y": {**pair, "diff": 0.02, "base_clean": True}}))
+    differs = {"x": {**pair, "diff": 0.0, "base_clean": True}, "y": {**pair, "diff": 0.02, "base_clean": True}}
+    v = F.verify_verdict(flip_rec("playwright", "playwright", differs))
+    assert (v["verdict"], v["why"], v["row"]) == ("INCONCLUSIVE", "untrusted-evidence", 7)
+    assert "GOO-1076" in v["detail"]
+    monkeypatch.setattr(F, "VERIFY_PW_EVIDENCE_TRUSTED", True)
+    v = F.verify_verdict(flip_rec("playwright", "playwright", differs))
     assert (v["verdict"], v["why"]) == ("PASS", "flip")
+    monkeypatch.setattr(F, "VERIFY_PW_EVIDENCE_TRUSTED", False)
     v = F.verify_verdict(flip_rec("vitest", "vitest", None))
     assert (v["verdict"], v["why"]) == ("PASS", "flip")
     # The real comparison, through uv and Pillow (as sheets.py).
@@ -957,15 +967,17 @@ def test_playwright_pass_needs_a_differing_screenshot_pair(tmp_path):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_playwright_proof_cannot_be_downgraded():
+def test_playwright_proof_cannot_be_downgraded(monkeypatch):
     """9.1 test 41: a pinned playwright proof met by a vitest or pytest
     reproduction that flips is INCONCLUSIVE runner-downgrade (row 7); the
-    reverse is allowed."""
+    reverse is allowed (a PASS once Playwright evidence is trusted, GOO-1076)."""
     for runner in ("vitest", "pytest"):
         v = F.verify_verdict(flip_rec(runner, "playwright", None))
         assert (v["verdict"], v["why"], v["row"]) == ("INCONCLUSIVE", "runner-downgrade", 7), runner
-    v = F.verify_verdict(flip_rec("playwright", "vitest", {"x": {"diff": 0.5, "base_clean": True}}))
-    assert v["verdict"] == "PASS"
+    up = flip_rec("playwright", "vitest", {"x": {"diff": 0.5, "base_clean": True}})
+    assert (F.verify_verdict(up)["verdict"], F.verify_verdict(up)["why"]) == ("INCONCLUSIVE", "untrusted-evidence")
+    monkeypatch.setattr(F, "VERIFY_PW_EVIDENCE_TRUSTED", True)
+    assert F.verify_verdict(up)["verdict"] == "PASS"
 
 
 def test_phase_worst_counts_one_playwright_invocation():
