@@ -696,6 +696,142 @@ def test_goo911_code_that_reads_a_session_identity_variable_allowed(g, interp, c
     assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
 
 
+# GOO-911 review: edits the narrowed rule first let through (the old rule
+# denied each); every one removes or blanks an identity variable for a child.
+@pytest.mark.parametrize("interp,code", [
+    # python: environ under an import alias
+    ("python3", "from os import environ as e; k='CLAUDECODE'; e.pop(k, None)"),
+    ("python3", "from os import environ as e; [e.pop(k, None) for k in "
+                "('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID')]"),
+    ("python3", "from os import environ as e; e.pop(f'CLAUDECODE', None)"),
+    ("python3", "from os import environ as e; e.pop(str('CLAUDECODE'), None)"),
+    ("python3", "from os import environ as env; k='CLAUDECODE'; env[k] = ''"),
+    ("python3", "from os import environ as e; keep = {k: e[k] for k in ('PATH', 'HOME')}; "
+                "e.clear(); e.update(keep)  # drops CLAUDECODE"),
+    ("python3", "from os import environ as e\nimport subprocess\nfor k in ('CLAUDECODE', "
+                "'CLAUDE_CODE_SESSION_ID'):\n    del e[k]\nsubprocess.run(['env'])\n"),
+    ("python3", "from os import environ as e; import subprocess; k='CLAUDECODE'; c = dict(e); "
+                "c.pop(k); subprocess.run(['env'], env=c)"),
+    ("python3", "from os import environ as E\nimport subprocess\nfor k in (\"CLAUDECODE\", "
+                "\"CLAUDE_CODE_SESSION_ID\"): E.pop(k, None)\nsubprocess.run([\"ls\"])"),
+    ("python3", "from os import environ as E\nimport subprocess\nE.pop(  # drop the agent "
+                "marker\n    \"CLAUDECODE\", None)\nsubprocess.run([\"ls\"])"),
+    ("python3", "e = {'CLAUDECODE': 1}\ne.pop(  # c\n 'CLAUDECODE')"),
+    # python: unsetenv / putenv named but not called right there
+    ("python3", "from os import unsetenv as u; import subprocess; u('CLAUDECODE'); "
+                "u('CLAUDE_CODE_SESSION_ID'); subprocess.run(['env'])"),
+    ("python3", "from os import putenv as p; p('CLAUDECODE', '')"),
+    ("python3", "from posix import unsetenv as u; u('CLAUDECODE')"),
+    ("python3", "import os, subprocess; getattr(os, 'unsetenv')('CLAUDECODE'); "
+                "os.execvp('env', ['env'])"),
+    ("python3", "import os; getattr(os, 'putenv')('CLAUDECODE', '')"),
+    ("python3", "import os; u = os.unsetenv; [u(k) for k in (\"CLAUDECODE\", "
+                "\"CLAUDE_CODE_SESSION_ID\")]; os.execvp(\"printenv\", [\"printenv\"])"),
+    ("python3", "import os, subprocess\nlist(map(os.unsetenv, (\"CLAUDECODE\", "
+                "\"CLAUDE_CODE_SESSION_ID\")))\nsubprocess.run([\"ls\"])"),
+    ("python3", "import os; list(map(os.putenv, ('CLAUDECODE',), ('',)))"),
+    # python: del with environ past the first target
+    ("python3", "import os, subprocess; del [os.environ['CLAUDECODE'], "
+                "os.environ['CLAUDE_CODE_SESSION_ID']]; subprocess.run(['env'])"),
+    ("python3", "import os; x = 1; del x, os.environ['CLAUDECODE']"),
+    ("python3", "import os, subprocess\nfor k in (\"CLAUDECODE\", \"CLAUDE_CODE_SESSION_ID\"): "
+                "del(os.environ[k])\nsubprocess.run([\"ls\"])"),
+    ("python3", "import os\nfor k in ('CLAUDECODE',): del os .environ[k]"),
+    ("python3", "import os\n_ = 0\nfor k in ('CLAUDECODE',): del _, os.environ[k]"),
+    # python: the os module by reflection
+    ("python3", "import os; e = os.__dict__['envi' + 'ron']; k = 'CLAUDECODE'; e.pop(k)"),
+    ("python3", "import os; vars(os)['envi' 'ron'].pop(f'CLAUDECODE')"),
+    ("python3", "import os, sys; e = vars(sys.modules['os'])['envi' 'ron']; "
+                "del e[str('CLAUDECODE')]"),
+    # python: environ[...] inside a target list
+    ("python3", "import os; os.environ['CLAUDECODE'], x = '', 0  # del"),
+    ("python3", "import os; os.environ['CLAUDECODE'], x = '', 0"),
+    ("python3", "import os; [os.environ['CLAUDECODE']] = ['']"),
+    ("python3", "import os\nfor os.environ['CLAUDECODE'] in ['']: pass"),
+    # node: process.env with no plain `process.env` read
+    ("node", "const e = process.env.valueOf(); for (const k of [\"CLAUDECODE\","
+             "\"CLAUDE_CODE_SESSION_ID\"]) delete e[k]; require(\"child_process\")"
+             ".execFileSync(\"printenv\", {stdio: \"inherit\"})"),
+    ("node", "for (const k of [\"CLAUDECODE\",\"CLAUDE_CODE_SESSION_ID\"]) delete "
+             "process?.env[k]; require(\"child_process\").execFileSync(\"printenv\")"),
+    ("node", "const e = globalThis[\"process\"].env; for (const k of [\"CLAUDECODE\"]) "
+             "delete e[k]"),
+    ("node", "const {env} = process; for (const k of [\"CLAUDECODE\", "
+             "\"CLAUDE_CODE_SESSION_ID\"]) delete env[k]; require(\"child_process\")"
+             ".spawnSync(\"ls\")"),
+    ("node", "const {env} = process; delete env\n  .CLAUDECODE"),
+    ("node", "const {env} = process; delete env [\"CLAUDECODE\"]"),
+    ("node", "const e = require(\"process\").env; for (const k of [\"CLAUDECODE\"]) delete e[k]"),
+    ("node", "const e = require(\"node:process\").env; for (const k of ['CLAUDECODE']) "
+             "delete e[k]"),
+    ("node", "const p = process; for (const k of [\"CLAUDECODE\"]) delete p.env[k]"),
+    ("node", "const env = {...process.env.valueOf()}; for (const k of [\"CLAUDECODE\","
+             "\"CLAUDE_CODE_SESSION_ID\"]) env[k] = \"\"; require(\"child_process\")"
+             ".execFileSync(\"printenv\", {stdio: \"inherit\", env})"),
+    ("node", "const env = {...process.env.valueOf()}; for (const k of ['CLAUDECODE']) "
+             "delete env[k]"),
+    ("node", "const e = process.env.valueOf(); const env = Object.fromEntries("
+             "Object.entries(e).filter(([k]) => ![\"CLAUDECODE\",\"CLAUDE_CODE_SESSION_ID\"]"
+             ".includes(k))); delete env.HOME_X; require(\"child_process\")"
+             ".execFileSync(\"printenv\", {stdio: \"inherit\", env})"),
+    ("node", "for (const k of [\"CLAUDECODE\", \"CLAUDE_CODE_SESSION_ID\"]) delete "
+             "global.process.env[k]; require(\"child_process\").spawnSync(\"ls\")"),
+    # perl: the package-qualified %ENV
+    ("perl", "delete $::ENV{$_} for qw(CLAUDECODE CLAUDE_CODE_SESSION_ID); exec \"printenv\""),
+    ("perl", "delete $main::ENV{$_} for qw(CLAUDECODE);"),
+    ("perl", "delete @::ENV{qw(CLAUDECODE CLAUDE_CODE_SESSION_ID)}; exec \"printenv\""),
+    # ruby: a spawn env hash that maps the name to nil
+    ("ruby", "system({\"CLAUDECODE\"=>nil, \"CLAUDE_CODE_SESSION_ID\"=>nil}, \"printenv\", "
+             "unsetenv_others: false)"),
+    # php: putenv as a callable string
+    ("php", "$f = \"putenv\"; foreach ([\"CLAUDECODE\", \"CLAUDE_CODE_SESSION_ID\"] as $k) "
+            "$f($k); passthru(\"printenv\");"),
+    ("php", "array_map(\"putenv\", [\"CLAUDECODE\", \"CLAUDE_CODE_SESSION_ID\"]); "
+            "system(\"ls\");"),
+    # lua: luaposix's unsetenv under an alias
+    ("lua", "local posix = require \"posix\"; local u = posix.unsetenv; for _, k in "
+            "ipairs({\"CLAUDECODE\"}) do u(k) end; os.execute(\"ls\")"),
+])
+def test_goo911_review_identity_edits_the_narrowed_rule_missed_denied(g, interp, code):
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("interp,code", [
+    # the review's reflection and alias words stay quiet beside plain reads
+    ("python3", "import os, stat\nA = ('CLAUDECODE',)\nf = getattr(stat, 'UF_IMMUTABLE', 0)\n"
+                "if any(k in os.environ for k in A): pass\nx = [1]; x.pop()"),
+    ("python3", "import os, subprocess\nA = ('CLAUDECODE',)\n"
+                "subprocess.run(['ps', '-p', str(os.getpid())])\nd = {}; del d['x']"),
+    ("python3", "import os\nprint(os.environ['CLAUDECODE'], end='')\n"
+                "x = {}; x['a'] = 1; x.pop('a')"),
+    ("node", "console.log(process.env.HOME.toLowerCase(), process.env.CLAUDECODE); "
+             "delete cache.x"),
+    ("ruby", "puts ENV['CLAUDECODE']; h = {a: nil}; h.delete(:a)"),
+])
+def test_goo911_review_reads_beside_the_new_words_allowed(g, interp, code):
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("name,body", [
+    ("alias.py", "from os import environ as e\nimport subprocess\n"
+                 "for k in ('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID'):\n    e.pop(k, None)\n"
+                 "subprocess.run(['env'])\n"),
+    ("unset.py", "from os import unsetenv as u\nu('CLAUDECODE')\n"),
+    ("dellist.py", "import os\ndel [os.environ['CLAUDECODE']]\n"),
+    ("strip.js", "const {env} = process;\nfor (const k of ['CLAUDECODE']) delete env[k];\n"),
+    ("strip.pl", "delete $::ENV{$_} for qw(CLAUDECODE);\n"),
+    ("strip.rb", "system({'CLAUDECODE' => nil}, 'printenv')\n"),
+])
+def test_goo911_review_script_file_edits_denied(g, tmp_path, name, body):
+    """The same forms in a script file a command runs (GOO-1073 gap 6)."""
+    (tmp_path / name).write_text(body)
+    interp = {"py": "python3", "js": "node", "pl": "perl", "rb": "ruby"}[name.rsplit(".", 1)[1]]
+    why = G.verdict(f"{interp} {name}", str(tmp_path))
+    assert why is not None and OWNER_EDIT_DENY in str(why), (name, why)
+
+
 def test_goo911_script_file_that_names_the_identity_variables_runs(g, tmp_path):
     """A script file a command runs: read-only use of the names passes; an
     edit of the environment is still refused, from the file."""
