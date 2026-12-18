@@ -9790,11 +9790,13 @@ def token_in_env() -> bool:
     return any(os.environ.get(v) for v in TOKEN_VAR_NAMES)
 
 
-@functools.lru_cache(maxsize=1)
-def cred_places() -> tuple:
+@functools.lru_cache(maxsize=2)
+def cred_places(fold: bool = True) -> tuple:
     """(folders, files): gh's config folders and git's credential files,
     each as written and with links resolved, case folded (APFS ignores
-    case)."""
+    case). With fold False, as the file system names them: what os.stat
+    and os.path.samefile need on a case-sensitive file system (Linux), where
+    a folded /home/Alice/.git-credentials names no file (GOO-1043)."""
     home = os.path.expanduser("~")
     xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     dirs = [os.path.join(home, ".config", "gh"), os.path.join(xdg, "gh")]
@@ -9809,8 +9811,9 @@ def cred_places() -> tuple:
         for p in ps:
             p = os.path.normpath(os.path.abspath(p))
             for f in (p, os.path.realpath(p)):
-                if _fold(f) not in out:
-                    out.append(_fold(f))
+                f = _fold(f) if fold else f
+                if f not in out:
+                    out.append(f)
         return tuple(out)
     return forms(dirs), forms(files)
 
@@ -10380,8 +10383,8 @@ def read_tool_verdict(tool: str, tool_input: dict, cwd: str) -> Reason | None:
         except (OSError, ValueError):
             continue
         if _st.S_ISREG(st.st_mode):  # review round 3: or a name APFS folds to one
-            for f in (*cred_places()[1], *(os.path.join(d, "hosts.yml")
-                                          for d in cred_places()[0])):
+            dirs, files = cred_places(fold=False)  # unfolded: samefile stats them
+            for f in (*files, *(os.path.join(d, "hosts.yml") for d in dirs)):
                 try:
                     if os.path.samefile(word, f):
                         return deny(f"{tool} of a second name (hard link) of {f}", CRED_HINT)
