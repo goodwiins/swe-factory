@@ -982,6 +982,8 @@ def _git_run(args, cwd: Path, errors: str | None = None, env=_ENV_UNSET) -> subp
     passes stage-ro's env=ro_call_env(cwd)) goes to the call as it is."""
     kw = {"errors": errors} if errors else {}
     publication_refresh()   # a publication command's pins, read again (no-op elsewhere)
+    if _PUB_CWDS and _git_net(args):
+        publication_remote_check(args, cwd)   # GOO-1070: origin is github.com/<GH_REPO>
     if env is _ENV_UNSET:
         env = ro_call_env(cwd)
         if env is not None:

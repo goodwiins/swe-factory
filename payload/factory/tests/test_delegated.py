@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from test_factory import (F, recorded_note, LINEAR_ME, as_owner, call, git_repo, jobs, make_job, answers_job,  # noqa: F401
+from test_factory import (F, recorded_note, recording_run, LINEAR_ME, as_owner, call, git_repo, jobs, make_job, answers_job,  # noqa: F401
                           gh_comment, gui_terminal, sh)
 
 H = "c" * 40
@@ -795,7 +795,7 @@ def test_push_records_when_the_delegated_questions_were_asked(jobs, monkeypatch)
     F.STORE.docs["j"]["xmodel_dissent"] = {"1": {"head": H, "at": "2026-11-29T10:00:00+00:00"}}
     monkeypatch.setattr(F, "remote_head", lambda d: d.get("pushed_head"))  # GitHub has what was pushed
     monkeypatch.setattr(F, "cmd_preflight", lambda job, **k: None)
-    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(F.subprocess, "run", recording_run([]))
     F.STORE.docs["j"]["lenses_round"]["1"] = ["code", "security"]
     assert call(F.cmd_push, "j") == 0
     d = F.load("j")
