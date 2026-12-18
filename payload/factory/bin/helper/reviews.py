@@ -819,7 +819,13 @@ def owner_answered_after(d: dict, rec: dict | None) -> bool:
 def provisional_problem(d: dict) -> str | None:
     """Why an APPROVE may not stand on a job built on provisional decisions,
     or None: the owner has not answered them since they were asked, or the
-    spec changed after F decisions recorded them."""
+    spec changed after F decisions recorded them. The same for the question
+    of a [needs decision] PR that went back for rework before the owner
+    answered it (`open_question`, set by F reopen)."""
+    q = d.get("open_question")
+    if q and not owner_answered_after(d, q):
+        return (f"the job's [needs decision] PR went back for rework before the owner answered "
+                f"its {q.get('kind') or 'POLICY'} question: ESCALATE / KIND: POLICY asks it again")
     p = d.get("provisional")
     if not p:
         return None

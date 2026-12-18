@@ -1502,16 +1502,22 @@ def cmd_push(job: str) -> None:
         for rec in (d.get("provisional"), e if e.get("head") == d.get("pushed_head") else None):
             if rec is not None and not rec.get("asked"):
                 rec["asked"] = stamp()
-    if verdict.startswith("ESCALATE") and not d.get("asked_at"):
+    if verdict.startswith("ESCALATE"):
         # A [needs decision] PR asks the owner now: `answers` counts replies
         # from this moment on. A rework of it keeps the first ask, so an
-        # answer given in between still counts.
-        d["asked_at"] = stamp()
-        d.pop("answer_cleanup", None)
+        # answer given in between still counts, but only for the same
+        # question: a new question is a new ask. (A PR asked before
+        # asked_q was recorded keeps its ask.)
+        question = chat_qhash(chat_question(d))
+        if not d.get("asked_at") or d.get("asked_q", question) != question:
+            d["asked_at"] = stamp()
+            d.pop("answer_cleanup", None)
+        d["asked_q"] = question
     elif verdict.startswith("APPROVE"):
         # The question went away: a later ESCALATE asks anew, and an answer
         # to the old question never counts for the new one.
         d["asked_at"] = None
+        d.pop("asked_q", None)
     save(d)
     print(f"PUSHED {d['branch']} {d['pushed_head']}")
 

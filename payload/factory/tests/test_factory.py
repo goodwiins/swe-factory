@@ -6276,6 +6276,80 @@ def test_policy_reopen_requires_current_answer(jobs, monkeypatch, target):
     assert F.load("j")["phase"] == "escalated" and (jobs / "j" / "decision.md").exists()
 
 
+def needs_decision_pr(jobs, monkeypatch, linear_comments=()):
+    """A [needs decision] PR the owner has not answered, driven by a session."""
+    answers_job(jobs, monkeypatch, [], list(linear_comments), phase="pr-open", asked_at=ASKED,
+                escalated_at=None)
+    F.STORE.docs["j"]["decision"] = {"verdict": "ESCALATE", "kind": "POLICY", "round": 1}
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+
+
+def test_needs_decision_pr_cannot_be_parked_out_of_its_question(jobs, monkeypatch, tmp_path):
+    """Moved to blocked, the PR no longer read as waiting, and any note
+    reopened it straight to the approver."""
+    needs_decision_pr(jobs, monkeypatch)
+    assert call(F.cmd_set, "j", ["phase=blocked"]) == 1
+    note = tmp_path / "n.md"
+    note.write_text("go ahead")
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 1
+    d = F.load("j")
+    assert d["phase"] == "pr-open" and F.waits_on_owner(d)
+    assert call(F.cmd_set, "j", ["phase=closed"]) == 0
+
+
+@pytest.mark.parametrize("to", ["build", "review"])
+def test_needs_decision_rework_keeps_the_question_open(jobs, monkeypatch, tmp_path, to):
+    """A CI or review rework of a [needs decision] PR still runs, but the
+    next APPROVE needs the owner's answer to the PR's question."""
+    needs_decision_pr(jobs, monkeypatch)
+    note = tmp_path / "n.md"
+    note.write_text("CI failed: unit tests")
+    assert call(F.cmd_reopen, "j", ["--to", to, "--note", str(note)]) == 0
+    d = F.load("j")
+    assert d["phase"] == to and d["open_question"] == {"asked": ASKED, "kind": "POLICY"}
+    assert "before the owner answered" in F.provisional_problem(d)
+    assert call(F.cmd_set, "j", ["open_question=null"]) != 0
+    d["answered"] = {"at": "2026-11-24T09:59:59Z"}   # an answer from before the question
+    assert F.provisional_problem(d)
+    d["answered"] = {"at": "2026-11-24T10:00:01Z"}
+    assert F.provisional_problem(d) is None
+
+
+QUESTION = "May CI skip e2e on docs PRs?"
+
+
+@pytest.mark.parametrize("reask", [True, False])
+def test_an_answer_counts_only_for_the_question_it_answered(jobs, monkeypatch, capsys, reask):
+    """The approver replaced the question and escalated again: the job kept
+    its first ask time, so a reply to the old question resumed the job on
+    the new one."""
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None, asked_q=F.chat_qhash(QUESTION))
+    F.STORE.tags["GOO-1"] = [F.ESCALATED_LABEL]
+    (jobs / "j" / "decision.md").write_text(
+        "ESCALATE\nKIND: POLICY\n\n## Why\nx\n\n## For the human\nMay we drop the prod data?\n")
+    if reask:
+        assert call(F.cmd_escalate, "j", "POLICY") == 0
+        d = F.load("j")
+        assert F.epoch(d["escalated_at"]) > F.epoch(ASKED)
+        assert d["asked_q"] == F.chat_qhash("May we drop the prod data?")
+    assert not discover_reply(monkeypatch, capsys)
+    assert call(F.cmd_answers, "j") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert reask or "changed after it was asked" in out["reply_problem"]
+    assert call(F.cmd_reopen, "j", []) == 1
+    assert F.load("j")["phase"] == "escalated" and "answered" not in F.load("j")
+
+
+def test_escalate_records_the_question_it_asks(jobs, monkeypatch):
+    answers_job(jobs, monkeypatch, [], [REPLY], pr=None)
+    F.STORE.docs["j"].update(phase="build", kind=None, escalated_at=None)
+    assert call(F.cmd_escalate, "j", "POLICY") == 0
+    assert F.load("j")["asked_q"] == F.chat_qhash(QUESTION)
+    # The same question again only repairs the flags: the ask stands.
+    asked = F.load("j")["escalated_at"]
+    assert call(F.cmd_escalate, "j", "POLICY") == 0 and F.load("j")["escalated_at"] == asked
+
+
 @pytest.mark.parametrize("narrow", [False, True])
 def test_one_reply_abandonment_clears_only_the_escalation_label(jobs, monkeypatch, narrow):
     answers_job(jobs, monkeypatch, [], [dict(REPLY, body="Owner: rebuild narrow" if narrow else "Owner: cancel")],

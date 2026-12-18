@@ -377,6 +377,9 @@ HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated
                # cap_auto_repair: F cap's automatic repair round (GOO-1047).
                "provisional", "cap_extended", "xmodel_dissent", "answer_round", "answered",
                "answer_cleanup", "review_rework", "cap_auto_repair",
+               # The question each ask put to the owner (its hash), and a
+               # [needs decision] question a rework left unanswered.
+               "asked_q", "open_question",
                # GOO-906: set through `writers_pin=off`.
                "writers_off",
                # GOO-827: the owner's lens waivers (set through
@@ -579,6 +582,11 @@ def cmd_set(job: str, pairs: list[str]) -> None:
     if before == "escalated" and after not in ("escalated", *DONE):
         owner_only(f"an escalated job moves on only through `reopen {job}` or to "
                    f"{'/'.join(DONE)}")
+    elif before == "pr-open" and after not in ("pr-open", *DONE) and waits_on_owner(d):
+        # A [needs decision] PR waits on the owner like an escalation: a
+        # move to blocked made `reopen` read it as no longer waiting.
+        owner_only(f"job {job}'s [needs decision] PR waits on the owner's answer: it moves on "
+                   f"only through `reopen {job}` or to {'/'.join(DONE)}")
     if before in DONE and after != before:
         owner_only(f"job is {before}: finished jobs stay finished; the owner decides otherwise")
     if ("round" in updates and after not in CLAIM_PHASES
@@ -770,6 +778,21 @@ def cmd_escalate(job: str, kind: str) -> None:
         # Repair missing flags without changing the recorded decision.
         if escalation_kind(d) != kind:
             die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
+        question = chat_qhash(chat_question(d))
+        if d.get("asked_q") and question != d["asked_q"]:
+            # decision.md asks something else now: a new ask. An answer to
+            # the old question never counts for this one.
+            if not question:
+                die("decision.md needs a `## For the human` section", 1)
+            flag_issue()
+            d.pop("answered", None)
+            d.pop("answer_cleanup", None)
+            d.update(escalated_at=dt.datetime.now(dt.timezone.utc).isoformat(), asked_q=question)
+            save(d)
+            thread = post_question(d) if not dialog_unavailable(d) and question_id(d) else None
+            print(json.dumps({"id": job, "phase": "escalated", "kind": kind, "asked": d["escalated_at"],
+                              **({"thread": thread} if thread else {})}))
+            return
         flag_issue()
         print(json.dumps({"id": job, "phase": "escalated", "kind": kind, "flagged": d.get("linear")}))
         return
@@ -794,7 +817,8 @@ def cmd_escalate(job: str, kind: str) -> None:
     d.pop("answered", None)
     d.pop("answer_cleanup", None)
     d.update(phase="escalated", kind=kind, escalated_stage=d["phase"],
-             escalated_at=dt.datetime.now(dt.timezone.utc).isoformat())
+             escalated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+             asked_q=chat_qhash(chat_question(d)))
     if not d.get("asked_at"):
         d["asked_at"] = stamp()
     grant = active_repair_grant(d)
@@ -1063,6 +1087,11 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if any(o.get("port") == d.get("port") and o.get("phase") in ACTIVE and o["id"] != job
                for o in inventory):
             d["port"] = allocate_port(job)
+        if ph == "pr-open" and to in ("build", "review") and waits_on_owner(d) and not answered:
+            # A CI or review rework of a [needs decision] PR before the owner
+            # answered: the question stays open, so the next APPROVE needs
+            # an owner answer given after it was asked (provisional_problem).
+            d["open_question"] = {"asked": answer_scope(d)["asked"] or stamp(), "kind": kind}
         reopens.append({"from": ph, "to": to,
                         "note": dest.name if (note or to in ("build", "review")) else None,
                         "at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -1073,7 +1102,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if to in ("approve", "spec") or ph == "escalated" or answered:
             # The answers are consumed. A CI or review rework of an open PR keeps
             # the ask: the owner may answer while it runs.
-            stale += ("asked_at",)
+            stale += ("asked_at", "asked_q")
         if to != "approve":  # the code may change: reviews and screenshots of the old head lapse
             stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots",
                       "waived")

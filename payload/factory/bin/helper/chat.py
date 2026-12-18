@@ -1960,6 +1960,8 @@ def missing_replies(rec: dict, rows: list) -> bool:
 def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -> bool:
     """Read-only discovery. Skip GitHub on a Linear match except when a
     legacy job needs its PR creation time to determine the answer window."""
+    if d.get("asked_q") and d["asked_q"] != chat_qhash(chat_question(d)):
+        return False  # the question changed after it was asked: nothing answers it yet
     asked = epoch(d.get("escalated_at") or d.get("asked_at"))
     if edited:
         asked = max(asked or 0, edited)
@@ -2155,6 +2157,12 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
     The Codex bridge returns a receipt without exposing the body."""
     job = d["id"]
     scope = answer_scope(d)
+    if d.get("asked_q") and waits_on_owner(d) and scope["question"] != d["asked_q"]:
+        # decision.md asks something other than what the owner was asked:
+        # no answer counts for it until it is asked (F escalate, F push).
+        return {"answers": [], "file": None,
+                "reply_problem": (f"The question changed after it was asked. Ask it again: "
+                                  f"F escalate {job} {escalation_kind(d)}.")}
     asked_s = d.get("escalated_at") or d.get("asked_at")
     # Jobs parked before asked_at existed: count from the PR's creation, else
     # the job's. `asked_from` in the output says so.
