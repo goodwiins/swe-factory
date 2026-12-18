@@ -71,6 +71,10 @@ The skills (`swe-factory`, `swe-review`) own the flow and call the helper.
 
 ## Quick start
 
+Requires Claude Code 2.1.295 or later. Older versions ignore the guards'
+`onFailure: "block"`, so a guard that times out lets the tool call run.
+`/swe-factory:factory-setup` checks the version.
+
 ```bash
 claude plugin marketplace add goodwiins/swe-factory
 claude plugin install swe-factory@swe-factory

@@ -1906,8 +1906,9 @@ def guard_hooks() -> list:
             if "gh-guard" in h["command"]]
 
 
-def guard_with_slow_start(monkeypatch, tmp_path, startup: float):
-    """GOO-1049: a fresh copy of gh-guard (GH_GUARD) on a FakeClock of its
+def guard_with_slow_start(monkeypatch, tmp_path, startup: float, path: Path = GH_GUARD):
+    """GOO-1049: a fresh copy of gh-guard (GH_GUARD; GOO-1054: or the guard
+    at path) on a FakeClock of its
     own, loaded as the hook loads the script, whose start-up takes `startup`
     seconds: the first import other than `time` takes them (a loaded Mac
     slow to load the modules). Returns the module and the clock's reading at
@@ -1925,13 +1926,14 @@ def guard_with_slow_start(monkeypatch, tmp_path, startup: float):
             slowed.append(name)
             clock.sleep(startup)
         return real_import(name, globals, locals, fromlist, level)
-    loader = importlib.machinery.SourceFileLoader("gh_guard_slow_start", str(GH_GUARD))
+    loader = importlib.machinery.SourceFileLoader(path.name.replace("-", "_") + "_slow_start",
+                                                  str(path))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     mod.__dict__["__builtins__"] = {**vars(builtins), "__import__": slow_import}
     loader.exec_module(mod)
     assert slowed, "the script imported nothing but time"
     monkeypatch.setattr(mod, "__name__", "__main__")
-    monkeypatch.setattr(mod, "LOG", tmp_path / "gh-guard.log")
+    monkeypatch.setattr(mod, "LOG", tmp_path / f"{path.name}.log")
     return mod, first_line
 
 
@@ -1966,6 +1968,82 @@ def test_goo1049_slow_start_is_denied_before_the_hook_timeout(monkeypatch, capsy
     for h in hooks:
         assert h.get("onFailure") == "block", h
         assert end + UNCOUNTED <= h["timeout"], (end, h["timeout"])
+
+
+def linear_guard_hook() -> dict:
+    """GOO-1054: the one hook entry that runs linear-guard, as settings.json
+    has it."""
+    hooks = [h for e in settings()["hooks"]["PreToolUse"] for h in e["hooks"]
+             if "linear-guard" in h["command"]]
+    assert len(hooks) == 1, hooks
+    return hooks[0]
+
+
+LINEAR_QUESTION = {"tool_name": "mcp__claude_ai_Linear__save_comment",
+                   "tool_input": {"issueId": "GOO-1", "body": "Factory question (job x): may it?"}}
+
+
+@pytest.mark.timing
+@pytest.mark.skipif(L is None, reason="no linear-guard")
+@pytest.mark.parametrize("startup,check,denied", [
+    (0.0, 0.0, False), (3.0, 0.0, False), (3.0, 3.9, False),
+    (9.0, 0.0, True), (7.0, 0.0, True), (3.0, 4.0, True), (0.0, 30.0, True),
+])
+def test_goo1054_linear_guard_decides_before_its_hook_timeout(monkeypatch, capsys, tmp_path,
+                                                              startup, check, denied):
+    """GOO-1054: linear-guard had no deadline and a 10 s hook timeout with
+    no onFailure: on a loaded Mac the hook timed out and the Linear write
+    ran unchecked. Its START is now its first line, before the other
+    imports. On a fake clock, with a start-up of `startup` s and checks that
+    take `check` s, an allowed comment stays allowed only when the verdict
+    comes within DEADLINE of the first line; past it (or a start-up that
+    took it all) the call is denied. The hook's timeout, read from
+    settings, leaves UNCOUNTED after the deadline, and onFailure "block"
+    refuses a call whose hook times out anyway."""
+    mod, first_line = guard_with_slow_start(monkeypatch, tmp_path, startup, LINEAR_GUARD)
+    assert mod.START == first_line, ("START is not the script's first line",
+                                     mod.START - first_line)
+    clock, real, ran = mod.time, mod.verdict, []
+
+    def slow(*a):
+        ran.append(clock.now - first_line)
+        clock.sleep(check)
+        return real(*a)
+    monkeypatch.setattr(mod, "verdict", slow)
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(LINEAR_QUESTION)))
+    assert mod.main() == 0
+    out = capsys.readouterr().out
+    if denied:
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert f"could not check within {mod.DEADLINE:g} s" in reason, reason
+        assert "deadline:" in (tmp_path / "linear-guard.log").read_text()
+        # a start-up that took the whole deadline is denied before any check
+        assert ran == ([] if startup >= mod.DEADLINE else [startup]), ran
+    else:
+        assert out == "", out
+    h = linear_guard_hook()
+    assert h.get("onFailure") == "block", h
+    assert mod.DEADLINE + UNCOUNTED <= h["timeout"], (mod.DEADLINE, h["timeout"])
+
+
+@pytest.mark.timing
+@pytest.mark.skipif(L is None, reason="no linear-guard")
+def test_goo1054_linear_guard_alarm_stops_a_check_at_its_deadline(monkeypatch, capsys, tmp_path):
+    """GOO-1054: a check that never returns (here a 30 s sleep in the
+    verdict) is stopped by the alarm at DEADLINE and the call is denied; the
+    alarm is off again afterwards."""
+    monkeypatch.setattr(L, "LOG", tmp_path / "linear-guard.log")
+    monkeypatch.setattr(L, "DEADLINE", 0.3)
+    monkeypatch.setattr(L, "verdict", lambda *a: time.sleep(30))
+    monkeypatch.setattr(L.sys, "stdin", StringIO(json.dumps(LINEAR_QUESTION)))
+    t0 = time.monotonic()
+    assert L.main() == 0
+    took = time.monotonic() - t0
+    reason = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "could not check within 0.3 s" in reason, reason
+    assert took < 5, took
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+    assert signal.getsignal(signal.SIGALRM) is not L._alarm
 
 
 def test_hook_denies_when_the_checks_die(g, monkeypatch, capsys):

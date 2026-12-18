@@ -56,19 +56,25 @@ def test_hooks_carry_the_sync_first_and_every_factory_hook() -> None:
         assert f"/factory/bin/{name}" in text, name
     # GOO-1049: the gh-guard entries keep the source's timeout and onFailure
     # "block" (a hook that times out refuses the call): a plugin update
-    # brings both to an installed Mac.
+    # brings both to an installed Mac. GOO-1054: linear-guard's too, so
+    # every guard entry in the built hooks.json fails closed on a timeout.
+    checked = 0
     for event, entries in src.items():
         for e in entries:
             for k in e["hooks"]:
-                if "gh-guard" in k["command"]:
+                if "gh-guard" in k["command"] or "linear-guard" in k["command"]:
+                    checked += 1
                     built = [b for b in hooks[event] if b.get("matcher") == e.get("matcher")]
                     assert len(built) == 1 and len(built[0]["hooks"]) == 1, built
                     b = built[0]["hooks"][0]
                     assert k["onFailure"] == b["onFailure"] == "block", (k, b)
                     assert b["timeout"] == k["timeout"], (k, b)
-    guards = [k["command"] for e in hooks["PreToolUse"] for k in e["hooks"]
-              if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
-    assert len(guards) == 4  # GOO-1073 (gap 2): gh-guard on Read|Grep|NotebookRead too
+    guard_hooks = [k for e in hooks["PreToolUse"] for k in e["hooks"]
+                   if "gh-guard" in k["command"] or "linear-guard" in k["command"]]
+    assert checked == len(guard_hooks) == 4  # GOO-1073 (gap 2): gh-guard on Read|Grep|NotebookRead too
+    for k in guard_hooks:  # GOO-1054
+        assert k.get("onFailure") == "block" and k["timeout"] >= 20, k
+    guards = [k["command"] for k in guard_hooks]
     for cmd in guards:
         assert '/usr/bin/python3 -I "$f"' in cmd
         assert 'f="${CLAUDE_PLUGIN_ROOT}/payload/factory/bin/' in cmd
