@@ -1219,6 +1219,106 @@ def test_goo911_gap_ruby_targets_denied(g, code):
     check_list_write("ruby", code)
 
 
+def check_list_read(tmp_path, interp, code):
+    lang = G.code_lang(interp)
+    for raw in (False, True):
+        assert G._list_target(code, lang, raw) is False
+    assert not G.owner_env_edit(code, interp)
+    assert G.code_verdict(code, interp) is None
+    script = "probe." + lang
+    (tmp_path / script).write_text(code + "\n")
+    for cmd in (f"{interp} -e {shlex.quote(code)}", f"{interp} <<'EOF'\n{code}\nEOF",
+                f"{interp} {script}"):
+        assert G.verdict(cmd, str(tmp_path)) is None, cmd
+
+
+@pytest.mark.parametrize("doc", [
+    "=head1 ENVIRONMENT\n\nAgent markers: ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n\n"
+    "=head1 AUTHOR\n\nSomeone\n\n=cut",
+    "=head1 ENVIRONMENT\n\nThis script only reads the agent session markers\n"
+    "($ENV{CLAUDECODE}, $ENV{CODEX_CI}, $ENV{CODEX_THREAD_ID})\n\n=cut",
+    "=over 4\n\n=item Claude Code\n\nSets these: ($ENV{CLAUDECODE}, $ENV{CLAUDE_CODE_SESSION_ID})\n\n"
+    "=item Codex\n\nSets these: ($ENV{CODEX_CI}, $ENV{CODEX_THREAD_ID})\n\n=back\n\n=cut",
+    "print $ENV{CLAUDECODE} // '', \"\\n\";\n\n__END__\n\n=head1 ENVIRONMENT\n\n"
+    "Read, never written: ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n\n=cut",
+    "=head1 ENVIRONMENT\n\nAgent markers: (@ENV{qw(CLAUDECODE CODEX_CI)})\n\n=cut",
+    "=over\n\n=item B<CLAUDECODE> ($ENV{CLAUDECODE})\n\n=item B<CODEX_CI> ($ENV{CODEX_CI})\n\n=back\n\n=cut",
+    "=head1 SYNOPSIS\n\n    print join ',', ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n\n"
+    "=head1 DESCRIPTION\n\nPrints the markers.\n\n=cut",
+    "=head1 ENVIRONMENT\n\nRead only: ($ENV{CLAUDECODE})\n\n=cut",
+], ids=["P1", "P3", "P5", "P8", "P9", "P10", "P11", "P12"])
+def test_goo911_gap_perl_pod_reads_allowed(g, tmp_path, doc):
+    check_list_read(tmp_path, "perl", doc + "\n\nprint $ENV{CLAUDECODE} // '', \"\\n\";")
+
+
+@pytest.mark.parametrize("header", [
+    "# Agent markers: ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n\n=head1 NAME\n\nmarkers\n\n=cut",
+    "# ($ENV{CLAUDECODE}, $ENV{CODEX_CI})\n=pod\n\ntext\n\n=cut",
+    "  # ($ENV{CLAUDECODE}) = ();",
+], ids=["P6", "P7", "indented"])
+def test_goo911_gap_perl_header_reads_allowed(g, tmp_path, header):
+    check_list_read(tmp_path, "perl", header + "\n\nprint $ENV{CLAUDECODE} // '', \"\\n\";")
+
+
+@pytest.mark.parametrize("prefix", ["", "print 1;", "sub f {", "sub f { 1 }", "__END__", "__DATA__"])
+def test_goo911_gap_perl_pod_boundaries(g, prefix):
+    code = prefix + "\n  # header\n\n=pod\n\n($ENV{CLAUDECODE}) = ();\n\n=head1 NOTES\n"
+    for raw in (False, True):
+        assert not G._list_target(code, "pl", raw)
+
+
+@pytest.mark.parametrize("code", [
+    "exit 0 if ($ENV{CLAUDECODE})\n\n=head1 X",
+    "($ENV{CLAUDECODE})\n# note\n=cut",
+    "($ENV{CLAUDECODE}) # punctuation in a comment;\n=head1 X",
+    "($ENV{CLAUDECODE}, $x)\n  # comment ending in ;\n\n=pod",
+    "=pod\n\nDon't parse this: (\n\n=cut\n($ENV{CLAUDECODE}) = ();",
+    "($ENV{CLAUDECODE}) = ();\n__END__\n=head1 NAME\n\n=cut",
+    "sub f {\n=pod\n\ntext\n\n=cut\n(@ENV{qw(CLAUDECODE CODEX_CI)}) = ();\n}",
+    "($x,\n# ($ENV{CODEX_CI})\n$ENV{CLAUDECODE})\n# note\n= (1, '');",
+])
+def test_goo911_gap_perl_pod_writes_denied(g, code):
+    assert G._list_target(code, "pl")
+    check_list_write("perl", code)
+
+
+@pytest.mark.parametrize("literal", [
+    '"text;\n=head1 NAME\nmore"',
+    "'text;\n=pod\nmore'",
+    "q{title;\n=pod\nmore}",
+    "<<E;\n=pod\nE\n",
+    "<<'TEXT';\nline;\n=pod\nTEXT\n",
+    "<<~TEXT;\n  header;\n=head1 NAME\n  TEXT\n",
+    "/match;\n=head1 NAME\nmore/",
+    "qr{match;\n=pod\nmore}",
+    "s{match}{replacement;\n=pod\nmore}",
+])
+def test_goo911_gap_perl_pod_in_literal_denied(g, literal):
+    sep = "" if literal.endswith("\n") else ";\n"
+    code = "my $s = " + literal + sep + "($ENV{CLAUDECODE}, $x) = ('', 1);"
+    assert G._list_target(code, "pl")
+    assert G.owner_env_edit(code, "perl")
+    assert OWNER_EDIT_DENY in str(G.code_verdict(code, "perl"))
+    assert OWNER_EDIT_DENY in str(G.verdict(f"perl <<'EOF'\n{code}\nEOF", "/repo"))
+
+
+def test_goo911_gap_perl_pod_raw_fallback_denied(g):
+    # The tokenized scan reads the '#' in $#a as a comment. The raw scan
+    # must not lose the same write to a directive inside an earlier string.
+    code = 'my $s = "text;\n=pod\nmore";\nmy $n = $#a; ($ENV{CLAUDECODE}) = ();'
+    assert G._list_target(code, "pl", raw=True)
+    check_list_write("perl", code)
+
+
+@pytest.mark.parametrize("code", [
+    'assert_equal "1",   # expected\n             ENV["CLAUDECODE"], msg = "CLAUDECODE should be 1"',
+    'puts ENV["HOME"], # home\n     ENV["CLAUDECODE"], total = 1',
+    'log_markers(\n  "agent",            # label\n  ENV["CLAUDECODE"],\n  quiet = false\n)',
+], ids=["A3", "A8", "A1"])
+def test_goo911_gap_ruby_argument_comments_allowed(g, tmp_path, code):
+    check_list_read(tmp_path, "ruby", code)
+
+
 @pytest.mark.parametrize("code", [
     '($ENV{CLAUDECODE}, $o->{x}) = ("", 1);',
     '($ENV{CLAUDECODE}, $x->[0]) = ("", 1);',
@@ -1574,6 +1674,7 @@ def test_goo911_gap_non_assignment_operators_allowed(g, op):
     ("ruby", "puts <<~HELP\nfor ENV['CODEX_CI'] in CI\nHELP\n", ""),
     ("ruby", "for ENV['CODEX_CI'] in values do\n", ""),
     ("perl", "#$ENV{CODEX_CI}\n", "print 'CODEX_CI';\n"),
+    ("perl", "print 1;\n# note\n\n=pod\n\nRead: ($ENV{CODEX_CI})\n\n=cut\n", ""),
     ("perl", "@ENV{", " 'CODEX_CI'"),
     ("ruby", "ENV[", " 'CODEX_CI'"),
     ("node", "process/*", " x = process.env.CODEX_CI"),
