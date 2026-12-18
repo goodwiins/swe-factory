@@ -54,7 +54,16 @@ VERIFY_IGNORED_OK = ("node_modules/", "frontend/.next/", "frontend/test-results/
                      "/data/arxiv/", "/uploads/",   # backend import side effects, at the worktree root only
                      ".hypothesis/")   # hypothesis's example database (fix round 1)
 VERIFY_TEST_INFRA = re.compile(r"(^|/)(conftest\.py|__mocks__/|fixtures?/|mocks?/)|^frontend/src/test/"
-                               r"|^frontend/app/visual-test/|^frontend/e2e/")   # the fix-only control sets these back
+                               r"|^frontend/app/visual-test/|^frontend/e2e/"
+                               # GOO-1072 (owner decision (a), 2026-12-18): the runners' own config
+                               r"|(^|/)(\.?pytest\.ini|(vitest|vite)\.(config|workspace)\.[cm]?[jt]s"
+                               r"|playwright(\.[\w-]+)?\.config\.[cm]?[jt]s)$")   # the fix-only control sets these back
+# GOO-1072: config files pytest reads, and the section it reads in each. A
+# change to that section makes the whole file test-side (verify_runner_infra),
+# and the plugin modules its addopts load (-p) are test-side too.
+VERIFY_PYTEST_CONFIGS = {"pytest.ini": "pytest", ".pytest.ini": "pytest", "pyproject.toml": "tool.pytest.ini_options",
+                         "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
+VERIFY_ADDOPTS_PLUGIN = re.compile(r"""-p(?:\s+|["']\s*,\s*["']|(?=[A-Za-z_]))([A-Za-z_][\w.:]*)""")
 VERIFY_NEXT_BUILD_ERR = re.compile(r"^\[WebServer\] (?!\[browser\])(?:⨯ \./\S+:\d+:\d+$|Error: Module not found"
                                    r"|Parsing ecmascript source code failed)", re.M)   # M20
 VERIFY_INSTRUCTION_FILES = re.compile(r"(^|/)(AGENTS|CLAUDE)\.md$|^docs/engineering/testing\.md$|^\.claude/")
@@ -2098,11 +2107,57 @@ def mutant_outcome(result: dict | None, flips: list[str]) -> str:
     return f"not killed ({bad})"
 
 
+def _pytest_section(text: str, name: str) -> str | None:
+    """The body of the `[name]` section of an ini or toml file, or None."""
+    m = re.search(rf"(?ms)^\[{re.escape(name)}\][^\n]*\n?(.*?)(?=^\[|\Z)", text)
+    return m.group(1) if m else None
+
+
+def verify_runner_infra(base: str, head_sha: str, files: list[str]) -> set[str]:
+    """GOO-1072 (owner decision (a)): the changed files that are the pytest
+    runner's own config or code, beyond VERIFY_TEST_INFRA's names: a
+    pyproject.toml, tox.ini or setup.cfg whose pytest section the change
+    alters, and a module (or a package's file) that the `-p` options of
+    addopts load, in the config at the base or the head. Code there runs in
+    the runner process before any test, so the fix-only control sets it back
+    like conftest.py. A loose match only sets back more files (a PASS is
+    harder, never easier)."""
+    out, mods = set(), set()
+    for rev in (base, head_sha):
+        names = git("ls-tree", "-r", "--name-only", rev, cwd=CTX.REPO, check=False).splitlines()
+        for path in names:
+            section = VERIFY_PYTEST_CONFIGS.get(path.rsplit("/", 1)[-1])
+            if section is None:
+                continue
+            blob = git_blob(rev, path)
+            body = _pytest_section(blob.decode("utf-8", "replace"), section) if blob is not None else None
+            if body is None:
+                continue
+            m = re.search(r"(?ms)^addopts\s*[=:](.*?)(?=^[A-Za-z_][\w.-]*\s*[=:]|\Z)", body)
+            mods |= {p for p in VERIFY_ADDOPTS_PLUGIN.findall(m.group(1) if m else "") if ":" not in p}
+    for path in files:
+        section = VERIFY_PYTEST_CONFIGS.get(path.rsplit("/", 1)[-1])
+        if section is not None:
+            def body(rev):
+                blob = git_blob(rev, path)
+                return _pytest_section(blob.decode("utf-8", "replace"), section) if blob is not None else None
+            if body(base) != body(head_sha):
+                out.add(path)
+        if path.endswith(".py"):
+            dotted = "." + path[:-3].replace("/", ".") + "."
+            if any(f".{mod}." in dotted or f".{mod}.__init__." in dotted for mod in mods):
+                out.add(path)
+    return out
+
+
 def fix_only_paths(base: str, head_sha: str) -> list[str]:
-    """The test-side paths the change touches (VERIFY_TEST_INFRA), renames
-    split into a deletion and an addition, so both ends are set back."""
+    """The test-side paths the change touches (VERIFY_TEST_INFRA, and the
+    runner config and plugins of verify_runner_infra), renames split into a
+    deletion and an addition, so both ends are set back."""
     out = git("diff", "--name-only", "--no-renames", f"{base}...{head_sha}", cwd=CTX.REPO, check=False)
-    return [f for f in out.splitlines() if f and VERIFY_TEST_INFRA.search(f)]
+    files = [f for f in out.splitlines() if f]
+    runner = verify_runner_infra(base, head_sha, files)
+    return [f for f in files if VERIFY_TEST_INFRA.search(f) or f in runner]
 
 
 def verify_mutants(job: str, runner: str, base: str, head_sha: str) -> list[dict]:
@@ -2114,8 +2169,10 @@ def verify_mutants(job: str, runner: str, base: str, head_sha: str) -> list[dict
     diff = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", f"{base}...{head_sha}",
                cwd=CTX.REPO, check=False)
     py = runner == "pytest"
+    infra = set(fix_only_paths(base, head_sha))   # GOO-1072: the runner's plugins too
     cands = [c for c in mutation_candidates(diff)
-             if not VERIFY_TEST_INFRA.search(c["file"]) and not VERIFY_INSTRUCTION_FILES.search(c["file"])
+             if not VERIFY_TEST_INFRA.search(c["file"]) and c["file"] not in infra
+             and not VERIFY_INSTRUCTION_FILES.search(c["file"])
              and c["file"].endswith(".py") == py]
     return sorted(cands, key=lambda c: hashlib.sha256(
         f"{job}\0{head_sha}\0{c['file']}\0{c['line']}\0{c['op']}".encode()).hexdigest())
