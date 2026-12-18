@@ -1830,6 +1830,23 @@ private record.
   `torch @ https://download.pytorch.org/...` line replaced by
   `torch==2.6.0` (repo:backend/requirements-cpu-lock.txt:237);
   `uv pip install --python <dir>/bin/python -r <lock copy> -r backend/requirements-ci.txt pytest-xdist "respx>=0.22.0,<0.23" hypothesis==6.112.2`.
+  The install runs outside the sandbox, and building a source
+  distribution runs its code (setup.py, a PEP 517 backend, a git or
+  local-path requirement). So only requirement files equal to the base's
+  may build: the head side's venv, when its files differ from the base's,
+  installs with `--no-build` (wheels only), and a requirement that needs a
+  build fails the venv. uv lets a `--no-binary <pkg>` line in a requirements
+  file override `--no-build` and does not apply it to `-e`, so those head
+  files may carry no option but a wheel source (`-i`, `--index-url`,
+  `--extra-index-url`, `--no-index`, `-f`, `--find-links`,
+  `--trusted-host`, `--pre`) and `--hash`; any other (`--no-binary`,
+  `-e`, `-r`, `-c`, ...) refuses the venv before uv runs. When the head's
+  index options equal the base's, its plain `name==version` pins that the
+  base has too are installed first with builds and `--no-deps` (the base's
+  own venv builds them), then the rest with `--no-build`. So NOUS's one
+  build today (gevent 26.9.0 has no macOS arm64 wheel for Python 3.11)
+  still runs for a head that keeps that pin, and only a requirement the
+  head added or changed that needs a build gets the refusal.
   Without `respx` the repo's respx tests module-skip with exit 5, and a
   respx reproduction fails with `ModuleNotFoundError`. No
   `--compile-bytecode`: with `PYTHONPYCACHEPREFIX` the venv's bytecode is

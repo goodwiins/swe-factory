@@ -2048,29 +2048,115 @@ def reqs_digest(sha: str) -> str:
     return h.hexdigest()
 
 
+# The only options a head's changed requirement file may carry: where wheels
+# come from. uv lets a `--no-binary <pkg>` line in a requirements file
+# override `--no-build`, does not apply `--no-build` to `-e`, and `-r`/`-c`
+# read a file not checked here; so any other option refuses the venv.
+VERIFY_HEAD_REQ_OPTIONS = frozenset({"-i", "--index-url", "--extra-index-url", "--no-index",
+                                     "-f", "--find-links", "--trusted-host", "--pre"})
+VERIFY_REQ_PIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._, -]*\])? ?== ?[A-Za-z0-9._+!-]+")
+
+
+def req_lines(text: str) -> list[str]:
+    """A requirements file's physical lines with comments (a `#` at the
+    start or after whitespace, as uv reads them) and blank lines dropped,
+    whitespace collapsed. A continuation's next line stays its own line,
+    so an option on it is still seen."""
+    out = []
+    for line in text.splitlines():
+        line = " ".join(re.sub(r"(^|\s)#.*", "", line).rstrip("\\").split())
+        if line:
+            out.append(line)
+    return out
+
+
+def head_req_option(text: str) -> str | None:
+    """The first option in a head's requirement file that is not a wheel
+    source or a `--hash`, or None."""
+    for line in req_lines(text):
+        toks = line.split()
+        for i, tok in enumerate(toks):
+            if not tok.startswith("-") or tok == "-":
+                continue
+            name = tok.split("=", 1)[0] if tok.startswith("--") else tok[:2]
+            if name == "--hash":   # a requirement's (or its continuation's)
+                continue
+            if name not in VERIFY_HEAD_REQ_OPTIONS or i > 0 and not toks[0].startswith("-"):
+                return name
+    return None
+
+
+def base_equal_pins(head_text: str, base_text: str) -> str | None:
+    """A requirements file of the head's plain `name==version` pins that the
+    base pins the same way, with the base's index options, when the head's
+    index options equal the base's; else None. Building these runs only
+    what the base's own venv build runs."""
+    h, b = req_lines(head_text), req_lines(base_text)
+    opts = lambda ls: [x for x in ls if x.startswith("-") and not x.startswith("--hash")]  # noqa: E731
+    bopts = opts(b)
+    if opts(h) != bopts:
+        return None
+    base_pins = {x for x in b if VERIFY_REQ_PIN.fullmatch(x)}
+    pins = [x for x in h if x in base_pins]
+    return "\n".join(bopts + pins) + "\n" if pins else None
+
+
 def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
-                      deadline: float | None = None) -> str | None:
+                      deadline: float | None = None, build: bool = True,
+                      base: str | None = None) -> str | None:
     """The builder's recipe with the CI extras, from the side's requirement
     files at `sha`. Returns why it failed, or None. Reused when its stamp
-    says it was built from the same files."""
+    says it was built from the same files.
+
+    The install runs outside the sandbox with the real HOME, and building a
+    source distribution runs its code there (setup.py, a PEP 517 backend, a
+    git or local-path requirement). `build=False` (requirement files the
+    head changed, which the base never had) adds `--no-build`: wheels only,
+    so no code the head's dependency changes name runs before the sandbox;
+    a requirement that needs a build fails the venv instead. Its files may
+    name no option but a wheel source (`head_req_option`). With `base`, the
+    head's plain pins that the base pins the same way, from the same index,
+    are installed first, with builds and `--no-deps`: the base's own venv
+    builds those, so a head that leaves them alone still verifies."""
     digest = reqs_digest(sha)
     stamp_f = venv / ".factory-verify-reqs"
     if venv_has_extras(venv) and stamp_f.exists() and stamp_f.read_text().strip() == digest:
         return None
+    swap = lambda t: re.sub(r"(?m)^torch\s*@\s*https?://\S+.*$", "torch==2.6.0", t)  # noqa: E731
     lock = git_show(sha, VERIFY_REQ_FILES[0])
     ci = git_show(sha, VERIFY_REQ_FILES[1])
     if lock is None:
         return f"{VERIFY_REQ_FILES[0]} missing at {sha[:9]}"
+    lock = swap(lock)
+    pins = None
+    if not build:
+        for f, text in zip(VERIFY_REQ_FILES, (lock, ci or "")):
+            opt = head_req_option(text)
+            if opt:
+                return (f"venv build refused: the head's {f} differs from the base's and names "
+                        f"`{scrub_agent_value(opt)[:40]}`, which could build a source "
+                        "distribution outside the sandbox")
+        if base:
+            block = git_show(base, VERIFY_REQ_FILES[0])
+            pins = base_equal_pins(lock + "\n" + (ci or ""),
+                                   swap(block or "") + "\n" + (git_show(base, VERIFY_REQ_FILES[1]) or ""))
     workdir.mkdir(parents=True, exist_ok=True)
     lock_f, ci_f = workdir / f"lock-{sha[:9]}.txt", workdir / f"ci-{sha[:9]}.txt"
-    lock_f.write_text(re.sub(r"(?m)^torch\s*@\s*https?://\S+.*$", "torch==2.6.0", lock))
+    pins_f = workdir / f"pins-{sha[:9]}.txt"
+    lock_f.write_text(lock)
     ci_f.write_text(ci or "")
+    if pins:
+        pins_f.write_text(pins)
     if venv.exists():
         shutil.rmtree(venv, ignore_errors=True)
     venv.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)  # installs run with the real HOME for their caches
+    py = str(venv / "bin" / "python")
     for args in (["uv", "venv", "--quiet", "--python", "3.11", str(venv)],
-                 ["uv", "pip", "install", "--quiet", "--python", str(venv / "bin" / "python"),
+                 *([["uv", "pip", "install", "--quiet", "--python", py, "--no-deps", "-r", str(pins_f)]]
+                   if pins else []),
+                 ["uv", "pip", "install", "--quiet", "--python", py,
+                  *(() if build else ("--no-build",)),
                   "-r", str(lock_f), "-r", str(ci_f), *VERIFY_VENV_EXTRAS]):
         t = prep_budget(VERIFY_PREP_TIMEOUT["venv"], deadline)
         if t < 5:
@@ -2080,7 +2166,9 @@ def build_verify_venv(job: str, key: str, venv: Path, sha: str, workdir: Path,
             return f"venv build timed out after {round(t)}s"
         if res is None or res.returncode != 0:
             tail = ((res.stderr or res.stdout or "") if res else "").strip().splitlines()[-1:] or ["?"]
-            return f"venv build failed: {scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
+            pre = "" if build else ("the head's requirement files differ from the base's, so only "
+                                    "pins equal to the base's build outside the sandbox: ")
+            return f"venv build failed: {pre}{scrub_agent_value(tail[0])[:200]}"   # GOO-908: scrubbed, then cut
     stamp_f.write_text(digest + "\n")
     return None
 
@@ -2105,7 +2193,11 @@ def choose_venvs(job: str, key: str, rec: dict,
     out = {}
     for side, sha, dg in (("head", head_sha, hd), ("base", base, bd)):
         v = VENVS / f"{job}-verify-{dg[:8]}"
-        why = build_verify_venv(job, key, v, sha, work, deadline)
+        # Only the base's requirement files (reviewed, merged) may build a
+        # source distribution outside the sandbox; the head's changed ones
+        # install wheels only, but for the pins the base has too.
+        why = (build_verify_venv(job, key, v, sha, work, deadline) if side == "base"
+               else build_verify_venv(job, key, v, sha, work, deadline, build=False, base=base))
         if why:
             return None, why
         out[side] = str(v)
