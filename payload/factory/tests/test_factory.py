@@ -1063,6 +1063,50 @@ def test_sheets_pair_before_and_after(jobs, capsys):
     assert len(out["sheets"]) == 1 and Path(out["sheets"][0]).read_bytes()[:4] == b"\x89PNG"
 
 
+def test_sheets_follow_no_link_the_job_planted(jobs, tmp_path, capsys):
+    """Security backlog: sheets followed links in the job's folders. A linked
+    <state>-before.png put another file into a sheet that goes to Linear; a
+    linked screenshots/ or sheets/ read, wrote and deleted elsewhere; a
+    linked index.json was overwritten in place."""
+    make_job(jobs, "j")
+    shots = jobs / "j" / "screenshots"
+    shots.mkdir()
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    png(secret / "s-before.png", 40, 30, (1, 2, 3))
+    png(secret / "s-after.png", 40, 30, (1, 2, 3))
+    png(secret / "sheet-01.png", 4, 4, (9, 9, 9))
+    kept = {p.name: p.read_bytes() for p in secret.iterdir()}
+    # 1: a screenshot that is a link to a file outside the job
+    (shots / "s-before.png").symlink_to(secret / "s-before.png")
+    png(shots / "s-after.png", 40, 30, (0, 200, 0))
+    assert call(F.cmd_sheets, "j") == 1
+    assert "s-before.png" in capsys.readouterr().err
+    assert not list((shots / "sheets").glob("sheet-*.png"))
+    # 2: sheets/ is a link to a folder outside the job
+    (shots / "s-before.png").unlink()
+    png(shots / "s-before.png", 40, 30, (200, 0, 0))
+    (shots / "sheets").rmdir()
+    (shots / "sheets").symlink_to(secret)
+    assert call(F.cmd_sheets, "j") == 1
+    capsys.readouterr()
+    assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
+    # 3: index.json in a real sheets/ is a link to a file outside the job
+    (shots / "sheets").unlink()
+    (shots / "sheets").mkdir()
+    (shots / "sheets" / "index.json").symlink_to(secret / "sheet-01.png")
+    assert call(F.cmd_sheets, "j") == 0
+    assert json.loads(capsys.readouterr().out)["states"] == {"sheet-01.png": ["s"]}
+    assert not (shots / "sheets" / "index.json").is_symlink()
+    assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
+    # 4: screenshots/ itself is a link to a folder of pairs outside the job
+    shutil.rmtree(shots)
+    shots.symlink_to(secret)
+    assert call(F.cmd_sheets, "j") == 1
+    assert "links are not followed" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in secret.iterdir()} == kept
+
+
 def test_put_upload_only_sends_factory_files(jobs, tmp_path, monkeypatch, capsys):
     inside = tmp_path / "jobs" / "j" / "screenshots" / "sheets" / "s.png"
     inside.parent.mkdir(parents=True)
