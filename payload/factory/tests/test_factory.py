@@ -319,6 +319,35 @@ def test_session_links_refused_but_identifiers_pass():
     assert F.scan("renamed session_configuration and session_idempotencyKey", "c") == []
 
 
+@pytest.mark.parametrize("text,found", [
+    ("ask jane&#64;gmail.com", "email address in c: jane@gmail.com"),            # an entity
+    ("ask jane&#x40;gmail&period;com", "email address in c: jane@gmail.com"),
+    ("ask jane&amp;#64;gmail.com", "email address in c: jane@gmail.com"),         # nested
+    ("[x](mailto:jane%40gmail.com)", "email address in c: jane@gmail.com"),       # %-escape
+    ("[x](mailto:jane%2540gmail.com)", "email address in c: jane@gmail.com"),     # twice
+    ("ask jane＠gmail.com", "email address in c: jane@gmail.com"),                # fullwidth
+    ("[log](https://claude.ai/code%2Fsession_01ABCDEFGHIJKLMNOPQRSTUV)", "session link in c"),
+    ("[log](https://CLAUDE.AI/code/session_x)", "session link in c"),
+    ("open https:&#47;&#47;claude.ai&#47;code&#47;session", "session link in c"),
+    ("see %2FUsers%2Fjane%2Fsrc", "absolute home path in c"),
+    ("written by cla\u200bude", "model/tool identifier in c: claude"),           # zero-width
+    ("written by cl&shy;aude", "model/tool identifier in c: claude"),
+    ("written by ｃｌａｕｄｅ", "model/tool identifier in c: claude"),
+])
+def test_scan_reads_the_canonical_form_github_renders(text, found):
+    """GOO-1077: an encoded address, link, path or name renders or navigates
+    in its canonical form, so the scan reads that form too."""
+    bad = F.scan(text, "c")
+    assert any(b.startswith(found) for b in bad), bad
+
+
+def test_scan_of_plain_percent_and_ampersand_text_is_unchanged():
+    for text in ("coverage went from 80% to 95% & the gate passed", "a %zz b &bogus; c",
+                 "the url is https://example.com/a%20b?x=1&y=2", "café — naïve"):
+        assert F.scan(text, "c") == [], text
+    assert F.canonical("plain ascii text") == "plain ascii text"
+
+
 def test_commit_message_with_trailer_is_refused():
     bad = F.check_message("fix: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     assert any("one line" in b for b in bad) and any("claude" in b for b in bad)
