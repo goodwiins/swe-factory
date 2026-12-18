@@ -801,7 +801,7 @@ BASE: <40-hex base sha the runs used>
 MODE: agent | by-design
 PROOF: pytest | vitest | playwright | none
 REPRO-SHA: <sha256 of the reproduction> | none
-WHY: flip | still-fails | regression | no-committed-test | base-not-reproduced | flaky | invalid-on-head | no-visible-difference | runner-downgrade | depends-on-test-files | controls-not-run | no-mutant-killed | tampered | no-run | by-design:<reason>
+WHY: flip | still-fails | regression | no-committed-test | base-not-reproduced | flaky | invalid-on-head | no-visible-difference | runner-downgrade | depends-on-test-files | controls-not-run | no-mutant-killed | untrusted-evidence | tampered | no-run | by-design:<reason>
 CLAIMED: PASS | CHANGES | INCONCLUSIVE | -
 OBSERVES: <one sentence> | -
 FLAG: diff-finding                       (1.4: only on a flagged PASS)
@@ -877,7 +877,7 @@ The helper applies the first row that matches:
 | 4 | a test is `assert-fail` in every base result and `assert-fail` in every head result | CHANGES, finding "the reproduction still fails on the head: `<failure line>`" | `still-fails` |
 | 5 | a test passes in every base result and is `assert-fail` in every head result | CHANGES, finding "`<test>` passes on the base and fails on the head: `<failure line>`" | `regression` |
 | 6 | any other head result that is not a pass (`wrong-fail`, a skip) | INCONCLUSIVE | `invalid-on-head` |
-| 7 | every head result passes, at least one test flips, but flip rule 6, 7 or 8 fails, or (1.5) a control was not run or no mutant was killed | INCONCLUSIVE | `no-visible-difference`, `runner-downgrade`, `depends-on-test-files`, `controls-not-run`, `no-mutant-killed` |
+| 7 | every head result passes, at least one test flips, but flip rule 6, 7 or 8 fails, or (1.5) a control was not run or no mutant was killed, or (GOO-1076) the run is a Playwright run | INCONCLUSIVE | `no-visible-difference`, `runner-downgrade`, `depends-on-test-files`, `controls-not-run`, `no-mutant-killed`, `untrusted-evidence` |
 | 8 | the reproduction flips, the regression-test rule fails (section 5) | CHANGES, with the helper's finding | `no-committed-test` |
 | 9 | the reproduction flips, the regression-test rule holds | PASS | `flip` |
 
@@ -3993,3 +3993,15 @@ appended-row case. A test can still truncate or rewrite `health.jsonl`,
 collectors whose output the runner cannot write, or treating those files
 as advisory, which would leave every Playwright run without the visible
 difference rule 6 asks for. Both are owner decisions.
+
+### Playwright evidence is advisory (GOO-1076, owner decision 2026-12-18)
+
+The owner chose advisory for now. A Playwright run's screenshots,
+`health.jsonl` and `net.jsonl` are still read, and an unclean row, a
+blocked request or a missing visible difference still makes a result
+INCONCLUSIVE (or a test a wrong fail). None of them can lead to a PASS. A
+Playwright reproduction that passes every other rule of row 7 ends
+INCONCLUSIVE `untrusted-evidence` instead of PASS row 9.
+`VERIFY_PW_EVIDENCE_TRUSTED` (verify.py) turns the PASS back on once
+collectors exist whose output the runner cannot write. Other runners are
+not affected.

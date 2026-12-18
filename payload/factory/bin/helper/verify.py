@@ -312,6 +312,12 @@ VERIFY_LOG_MAX = 2 * 1024 * 1024   # bytes per log file; the middle is cut
 # the invocation invalid; a shot over its cap, or past the count, is skipped.
 VERIFY_OUT_MAX = 32 * 1024 * 1024    # bytes: report.json, net.jsonl, health.jsonl, .partial
 VERIFY_SHOT_MAX = 8 * 1024 * 1024    # bytes per screenshot
+# GOO-1076 (owner, 2026-12-18): a Playwright run's screenshots, health.jsonl
+# and net.jsonl are written where the test can write them, so they are
+# advisory: they can move a result toward INCONCLUSIVE, never to PASS. A
+# Playwright flip ends INCONCLUSIVE untrusted-evidence until helper-owned
+# collectors exist; then this turns True.
+VERIFY_PW_EVIDENCE_TRUSTED = False
 VERIFY_SHOTS_MAX = 20                # screenshots per invocation
 VERIFY_SHOT_PIXELS = 16_000_000      # Pillow's bomb limit for the comparison (an error at twice this)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -3243,6 +3249,12 @@ def verify_verdict(rec: dict) -> dict:
         return {**out, "verdict": "CHANGES", "why": "no-committed-test", "row": 8, "flip": True,
                 "finding": "No committed test of the change fails on the base by assertion and "
                            "passes on the head."}
+    if rec.get("runner") == "playwright" and not VERIFY_PW_EVIDENCE_TRUSTED:
+        # GOO-1076: the screenshot pair and the clean health rows that flip
+        # rule 6 rests on are the test's own files.
+        return {**out, "verdict": "INCONCLUSIVE", "why": "untrusted-evidence", "row": 7,
+                "detail": "a Playwright run's screenshots and health and network rows are written "
+                          "where the test can write them, so they cannot prove a PASS (GOO-1076)"}
     return {**out, "verdict": "PASS", "why": "flip", "row": 9, "flip": True}
 
 
