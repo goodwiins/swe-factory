@@ -75,6 +75,10 @@ git init -q "$home/development/RAG_system"
 echo "test home: $home"
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$real_home/.cache/uv}"
+# GOO-1040: the suite runs on Python 3.12 here as in CI (factory-payload-linux,
+# run-macos-tests.sh), not on whatever python3 the machine has first. Set
+# UV_PYTHON to run it on another version.
+export UV_PYTHON="${UV_PYTHON:-3.12}"
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$real_home/.local/share/uv/python}"
 export GIT_AUTHOR_NAME="factory-tests" GIT_AUTHOR_EMAIL="factory-tests@example.invalid"
 export GIT_COMMITTER_NAME="factory-tests" GIT_COMMITTER_EMAIL="factory-tests@example.invalid"
@@ -106,6 +110,8 @@ export FACTORY_SOURCE_REPO="$repo"
         exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
     fi
 
-    exec "$uv" run -q --no-project --with pytest env UV_PYTHON_INSTALL_DIR="$runtimes" \
+    # GOO-1040: the pinned pytest, the same as CI's.
+    exec "$uv" run -q --no-project --with-requirements "$repo/.circleci/test-requirements.txt" \
+      env UV_PYTHON_INSTALL_DIR="$runtimes" \
       python -m pytest -q -p no:cacheprovider --continue-on-collection-errors "$@"
 )

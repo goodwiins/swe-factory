@@ -7,7 +7,7 @@ commands:
           name: Check generated files and test plugin packaging
           command: |
             python -I scripts/build-plugin --check
-            python -m pip install --disable-pip-version-check pytest
+            python -m pip install --disable-pip-version-check -r .circleci/test-requirements.txt
             python -m pytest tests/plugin -q --junitxml=test-results/packaging.xml
 
   verify-checkout-base:
@@ -51,6 +51,12 @@ jobs:
     resource_class: medium
     steps:
       - checkout
+      - run:
+          # GOO-1040: the Macs run the helper, the guards and the hooks on
+          # /usr/bin/python3 (3.9); the payload suite runs on 3.12. Every
+          # tracked Python file must at least compile on 3.9.
+          name: Compile every Python file on Python 3.9
+          command: python -I .circleci/compile-py39.py
       - test-package
       - store_test_results:
           path: test-results
@@ -111,7 +117,7 @@ jobs:
             # uv's own Python 3.12 runs the suite, as the old GitHub job did.
             uv python install 3.12
             # The tests run with UV_OFFLINE=1; `factory sheets` runs uv with pillow.
-            uv run --no-project --with pytest python -I -c 'import pytest'
+            uv run --no-project --with-requirements .circleci/test-requirements.txt python -I -c 'import pytest'
             uv run --no-project --with pillow python -I -c 'from PIL import Image'
       - run:
           name: Test the factory payload on Linux
