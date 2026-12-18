@@ -3939,3 +3939,17 @@ limit. `net.jsonl`, `health.jsonl` and the screenshots still come from
 the out folder, which the test may write: a test that truncates
 `net.jsonl` after a blocked connect is read as an honest `assert-fail`
 (review of this change). That gap is not closed either.
+
+### A second health row for one test (GOO-1076, 2026-12-18)
+
+The template's fixture appends one row to `health.jsonl` for each test
+and repeat (Playwright runs with `retries: 0` and one worker).
+`health_read` kept the last row for a key, so a test that appended a
+clean row after its own unclean one was read as clean. Now a key with
+more than one row reads as unclean ("more than one health row for this
+test and repeat"), in whatever order the rows come. This closes only the
+appended-row case. A test can still truncate or rewrite `health.jsonl`,
+`net.jsonl` and the screenshots in the out folder. Closing that takes
+collectors whose output the runner cannot write, or treating those files
+as advisory, which would leave every Playwright run without the visible
+difference rule 6 asks for. Both are owner decisions.
