@@ -941,8 +941,9 @@ def live_venv5():
 
 
 @live
-def test_live_backtest_with_controls_real_pytest_sandbox_and_worktrees(live5, live_venv5, monkeypatch,
-                                                                         capsys):
+@pytest.mark.parametrize("flagged", [False, True], ids=["clean", "heading-variant"])
+def test_live_backtest_with_controls_real_pytest_sandbox_and_worktrees(
+        live5, live_venv5, monkeypatch, capsys, flagged):
     """9.1 tests 42, 43 and 62 live: a backtest of a merged job with no
     worktree, venv or Linear; real worktrees, real pytest under the real
     sandbox; the fix-only tree passes, two of three mutants are killed;
@@ -971,6 +972,12 @@ def test_live_backtest_with_controls_real_pytest_sandbox_and_worktrees(live5, li
     for want in ("red", "flip"):
         code, last, out = run(env["token"], capsys)
         assert (code, last["outcome"]) == (0, want), (out, last)
+    if flagged:
+        # GOO-824: a passing reproduction can still carry a diff-only finding.
+        (Path(env["folder"]) / "draft.md").write_text(
+            "CLAIM: PASS\nOBSERVES: add(2, 2) returns 4\n\n"
+            "## Findings (diff)\nDIFF-FINDING: Requirement 1: leaves a dead subtraction branch.\n"
+            "## Notes\nThe run covers addition.\n")
     assert call(F.cmd_verify_confirm, JID, BT) == 0, capsys.readouterr()
     capsys.readouterr()
     ctl = rec_of(BT)["confirm"]["controls"]
@@ -984,6 +991,12 @@ def test_live_backtest_with_controls_real_pytest_sandbox_and_worktrees(live5, li
     row = json.loads(F.VERIFY_BACKTEST.read_text())
     assert (row["verdict"], row["controls"]["killed"], row["controls"]["total"]) == ("PASS", 2, 3)
     text = (F.VERIFY_BACKTEST.parent / row["review"]).read_text()
+    if flagged:
+        assert row["match"] == "flagged-pass" and row["flags"] == ["diff-finding"]
+        assert "expected PASS: match, but flagged" in out
+        assert "FLAG: diff-finding" in text and "dead subtraction branch" in text
+    else:
+        assert row["match"] is True and not row["flags"]
     assert "Mutants: killed 2 of 3" in text and "python 3.11" in text
     wl = sh("git", "worktree", "list", "--porcelain", cwd=repo)
     assert "/wts/" not in wl and wl.count("worktree ") == 1
