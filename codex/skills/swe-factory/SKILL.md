@@ -61,6 +61,8 @@ instructions below apply wherever the shared workflow uses Claude tools.
   committed transition retry only `F answers <id> --cleanup`.
   When the collector requires a fresh question, follow the worker refresh
   steps in `job.md`. Skip the stale question and leave the new ask parked.
+  After a confirmed refresh, check `F answers <id>` once. Handle a saved
+  decision or use the `waiting_for_owner` handoff below.
   Skip deferred questions in the queue. Offer a follow-up only if the
   owner explicitly wants to change the decision on that job.
   For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool

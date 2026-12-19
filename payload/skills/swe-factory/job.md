@@ -960,7 +960,11 @@ verified, leave the job parked and report the missing branch. Retry when
 the reviewed revision is available on the home Mac. Never request a
 second answer to restore the same checkout.
 Leave the new question parked. Retry a failed thread post with
-`F answers <id> --ask`. A replacement requires its own thread reply or a
+`F answers <id> --ask`. In an attended session, after a confirmed refresh,
+run `F answers <id>` once. Follow step 3 for a saved answer. For
+`waiting_for_owner`, link **Reply** to the new `reply_url` immediately
+and end the attempt. Never poll for a person to answer.
+A replacement requires its own thread reply or a
 verified dialog. A standalone PR or issue comment cannot answer it.
 Never carry over an old reply or ask the owner to repair the record.
 If the decision file needs restoration, report that

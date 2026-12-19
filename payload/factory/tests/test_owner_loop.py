@@ -1105,8 +1105,9 @@ def test_legacy_requires_refresh(chat, monkeypatch, capsys, channel):
     store.docs[JOB].pop("asked_q")
     d = F.load(JOB)
     assert F.question_changed(d) and not F.current_answer(d)
+    rows[0]["issue_url"] = "https://linear.app/example/issue/GOO-1/decision"
     code, result = answers(capsys)
-    assert code == 1 and "F escalate" in result["reply_problem"]
+    assert code == 1 and "F escalate" in result["reply_problem"] and "reply_url" not in result
     assert not F.owner_replies(d, F.epoch(ASKED), [], rows)[0]
     assert call(F.cmd_chat_pending) == 1
     assert call(F.cmd_reopen, JOB, []) == 1
@@ -1116,9 +1117,11 @@ def test_legacy_requires_refresh(chat, monkeypatch, capsys, channel):
     assert current["rev"] == d["rev"] + 1 and not current.get("answered")
     root, = [r for r in rows if r["id"] == F.question_id(current)]
     assert root["id"] != rows[0]["id"] and not store.removed
+    root["issue_url"] = rows[0]["issue_url"]
     rows.append(reply(rows[0], "wrong", PRIVATE, "2099-12-04T12:02:00Z"))
     capsys.readouterr()
-    assert answers(capsys)[0] == 1
+    code, pending = answers(capsys)
+    assert code == 1 and pending.get("reply_url") == f"{root['issue_url']}#comment-{root['id']}"
     rows.append(reply(root, "new", CORRECTION, "2099-12-04T12:03:00Z"))
     assert [a["body"] for a in answers(capsys)[1]["answers"]] == [CORRECTION]
     assert call(F.cmd_reopen, JOB, []) == 0 and len(store.removed) == 1

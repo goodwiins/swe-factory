@@ -1345,11 +1345,14 @@ def chat_answers(d: dict, asked: float, others: list | None = None, *, records: 
             continue
         used_all.update(used)
         for r in captures:
+            previous_dialog = False
             try:
                 why = chat_problem(r, ident)
                 codex = not why and r["rec"].get("source") == "codex"
                 if not why and dialog_record(r["rec"]) and not dialog_matches(d, r["rec"]):
                     why = "the question, job or scope changed after the dialog opened"
+                    at = epoch(r["rec"].get("ts"))
+                    previous_dialog = at is not None and at < asked
                 if not why and ident != d["id"] and others:
                     why = (f"{ident} names more than one job ({', '.join(sorted(others + [d['id']]))}):"
                            " answer with the job id")
@@ -1375,7 +1378,8 @@ def chat_answers(d: dict, asked: float, others: list | None = None, *, records: 
             except CHAT_MALFORMED as e:
                 cands, why = [], f"malformed record ({type(e).__name__})"
             if why:
-                rejected.append({"file": r["file"], "line": r["line"], "why": why})
+                rejected.append({"file": r["file"], "line": r["line"], "why": why,
+                                 **({"previous_dialog": True} if previous_dialog else {})})
                 continue
             rows.append({**r, "ident": ident, "cands": cands, "used": used.get(r["key"])})
     posted_by: dict[str, str] = {}  # entry -> the key of the record posted for it
@@ -2636,8 +2640,10 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
             extra["needs_question"] = True
         # Only owner_replies can supply a verified root. A missing saved
         # answer or an interrupted delivery needs collection, not another ask.
+        # A rejected dialog from before a refresh belongs to the old question.
         if (handoff and thread and local and not in_resolve and not current and not edited
-                and "chat" not in extra and dialog_consistent(d) and not captured_dialog(d)):
+                and not chat["accepted"] and all(r.get("previous_dialog") for r in chat["rejected"])
+                and dialog_consistent(d) and not captured_dialog(d)):
             if url := linear_reply_url(d["linear"], thread, comments):
                 check_answer_revision(d)
                 extra.update(status="waiting_for_owner", reply_url=url)
