@@ -2629,6 +2629,42 @@ def test_goo911_unseen_writes_review7_still_denied(g, interp, code):
     assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
 
 
+# PR #173 review: an alias read that is the key or argument of another
+# for or `as` target only changes that other object.
+@pytest.mark.parametrize("code", [
+    "import os\ne = os.environ\nseen = {}\nfor seen[e['CLAUDECODE']] in [1, 2]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor seen[f(e['CLAUDECODE'])] in [1]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor seen [e['CLAUDECODE']] in [1]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor x.y[e['CLAUDECODE']] in [1]: pass",
+    "import os\ne = os.environ\nseen = {}\nwith open('a') as seen[e['CLAUDECODE']]: pass",
+    "import os\ne = os.environ\n" + "for seen[e['CLAUDECODE']] in [1]: pass\n" * 80,
+])
+def test_goo911_alias_read_inside_another_target_allowed(g, code):
+    assert not G.owner_env_edit(code, "python3")
+    why = G.code_verdict(code, "python3")
+    assert why is None or OWNER_EDIT_DENY not in str(why), (code, why)
+
+
+@pytest.mark.parametrize("code", [
+    "import os\ne = os.environ\nseen = {}\nfor seen[e['CLAUDECODE']], e['CLAUDECODE'] in [(1, '')]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor e['CLAUDECODE'] in ['']: pass",
+    "import os\ne = os.environ\nseen = {}\nfor (a, e['CLAUDECODE']) in [(1, '')]: pass",
+    "import os\ne = os.environ\nseen = {}\nprint([0 for e['CLAUDECODE'] in ['']])",
+    "import os\ne = os.environ\nseen = {}\nx = f(y for e['CLAUDECODE'] in [''])",
+    "import os\ne = os.environ\nseen = {}\nwith open('a') as f, open('b') as e['CLAUDECODE']: pass",
+    "import os\ne = os.environ\nseen = {}\nwith open('a') as (f, e['CLAUDECODE']): pass",
+    # PEP 701: an f-string nesting its own quote; the masker misreads it, so
+    # nothing is blanked
+    "import os\ne = os.environ\nd = {'k': 1}\na = {}\nfor a[f\"{d[\"k\"]}\"], e[\"CLAUDECODE\"] in [(0, \"v\")]: pass",
+    "import os\ne = os.environ\nd = {'k': 1}\na = {}\nfor (a[f\"{d[\"k\"]}\"], e[\"CLAUDECODE\"]) in [(0, \"v\")]: pass",
+    "import os\ne = os.environ\nd = {'k': 1}\na = {}\nprint([0 for a[f\"{d[\"k\"]}\"], e[\"CLAUDECODE\"] in [(0, \"v\")]])",
+])
+def test_goo911_alias_target_beside_another_target_denied(g, code):
+    assert G.owner_env_edit(code, "python3")
+    why = G.code_verdict(code, "python3")
+    assert why is not None and OWNER_EDIT_DENY in str(why), (code, why)
+
+
 @pytest.mark.parametrize("interp,unit,tail", [
     ("node", "//process.env.CODEX_CI\n", ""),
     ("ruby", "#ENV['CODEX_CI']\n", "x = 1\n"),

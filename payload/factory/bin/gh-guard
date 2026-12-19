@@ -917,6 +917,71 @@ def _py_for_as(sub: str) -> re.Pattern:
                       r"|\bas\b\s*(?:\((?:" + _PY_NO_KW + r"[^\n;:=)]){0,200}?|\[(?:" + _PY_NO_KW
                       + r"[^\n;:=\]]){0,200}?|(?:" + _PY_NO_KW + r"[^\n;:=,]){0,200}?)(?:" + sub + r")")
 
+_PY_OPEN_KW = frozenset(("for", "in", "as", "if", "elif", "else", "not", "and", "or",
+                         "is", "return", "yield", "lambda", "with", "await", "del"))
+
+
+def _py_alias_for_as(masked: str, sub: re.Pattern) -> bool:
+    """A for or `as` target that holds the alias subscript sub as a target
+    item of its own. An alias read used as the key or argument of another
+    target (`for seen[e['X']] in [1]`, `with f() as d[e['X']]:`) only
+    changes that other object, so it is no write of the environment. One
+    pass over the brackets blanks each subscript that sits inside a
+    subscript or call opened after the nearest for or `as` word; the for/as
+    pattern then runs once on what is left. When the brackets do not pair
+    up (a literal the masker misread, such as a PEP 701 f-string that nests
+    its own quote) nothing is blanked."""
+    pat = _py_for_as(sub.pattern)
+    # blanking only removes matches: no match now, none after
+    if not pat.search(masked):
+        return False
+    subs = [(m.start(), m.end()) for m in sub.finditer(masked)]
+    heads = [m.start() for m in _PY_FOR_AS_WORD.finditer(masked)]
+    stack = []  # per open bracket: (closer, where the innermost subscript or call opened, or -1)
+    blank, si, hi, last_head, paired = [], 0, 0, -1, True
+    for bm in _PY_BRACKET.finditer(masked):
+        i, c = bm.start(), bm.group()
+        while si < len(subs) and subs[si][0] < i:
+            start = subs[si][0]
+            while hi < len(heads) and heads[hi] < start:
+                last_head, hi = heads[hi], hi + 1
+            if stack and stack[-1][1] > last_head:
+                blank.append(subs[si])
+            si += 1
+        if c == "{":
+            stack.append(("}", stack[-1][1] if stack else -1))
+        elif c in "([":
+            k = i - 1
+            while k > i - 40 and k >= 0 and masked[k] in " \t":
+                k -= 1
+            prev = masked[k] if k >= 0 else ""
+            w = k
+            while w > k - 12 and w >= 0 and (masked[w].isalnum() or masked[w] == "_"):
+                w -= 1
+            access = (prev != "" and masked[w + 1:k + 1] not in _PY_OPEN_KW
+                      and (prev.isalnum() or prev in "_)]'\""))
+            stack.append((_PY_CLOSER[c], i if access else (stack[-1][1] if stack else -1)))
+        elif stack and stack[-1][0] == c:
+            stack.pop()
+        else:
+            paired = False
+            break
+    if paired and not stack and blank:
+        parts, at = [], 0
+        for start, stop in blank:
+            parts.append(masked[at:start])
+            parts.append(" " * (stop - start))
+            at = stop
+        parts.append(masked[at:])
+        masked = "".join(parts)
+    return bool(pat.search(masked))
+
+
+_PY_BRACKET = re.compile(r"[()\[\]{}]")
+_PY_CLOSER = {"(": ")", "[": "]", "{": "}"}
+_PY_FOR_AS_WORD = re.compile(r"\b(?:for|as)\b")
+
+
 _PY_HEADER = re.compile(r"[ \t]*(?:if|elif|while|else|try|finally|except|with|for|def|class|"
                         r"async|match|case)\b")
 _PY_LAMBDA = re.compile(r"(?<![\w.])lambda\b")
@@ -1138,7 +1203,7 @@ def _py_env_target(code: str, sub=_PY_ENV_SUB) -> bool:
     else:
         # round 6: code whose literals do not end shows no alias for target
         masked = _masked_code(code, "py", None)
-        if masked is not None and _py_for_as(sub.pattern).search(masked):
+        if masked is not None and _py_alias_for_as(masked, sub):
             return True
     n, i, k, depth, quote, start = len(code), 0, 0, 0, "", 0
     header = bool(_PY_HEADER.match(code))
