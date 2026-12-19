@@ -786,3 +786,101 @@ def test_migrate_is_the_owner_s(jobs, monkeypatch, capsys):
     as_owner(monkeypatch)
     assert call(F.cmd_migrate, []) == 0
     assert F.STORE.docs["old"]["writers_off"] is True
+
+
+@pytest.fixture
+def codex_job(jobs, monkeypatch, tmp_path):
+    no_mode(jobs)
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
+    sid = "codex-" + CODEX
+    make_job(jobs, "j", phase="review", writers_pin="on", lenses_round={"1": ["code", "security"]},
+             worktree=str(tmp_path), sessions=[{"host": "mini", "session": sid}],
+             lease={"host": "mini", "session": sid, "expires": F.now()+3600, "beat": F.now()})
+    monkeypatch.setattr(F, "head", lambda d: H)
+    monkeypatch.setattr(F, "git", lambda *args, **kwargs: H)
+    monkeypatch.setattr(F, "codex_writer_cli", lambda: "/signed/codex", raising=False)
+    monkeypatch.setattr(F, "codex_writer_prompt", lambda role: "Independent " + role, raising=False)
+    monkeypatch.setattr(F, "changed_files", lambda d, **kw: ["backend/a.py"])
+    return jobs / "j"
+
+
+def worker_output(body):
+    events = [{"type": "thread.started", "thread_id": "019a0b1c-2d3e-4f50-8a6b-7c8d9e0f1a2c"},
+              {"type": "turn.started"},
+              {"type": "item.completed", "item": {"type": "agent_message", "text": body}},
+              {"type": "turn.completed"}]
+    return subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, events)), "")
+
+
+def test_codex_independent_gate_writers(codex_job, monkeypatch):
+    assert F.codex_writers_problem() is None
+    assert F.codex_writers_problem(F.load("j")) is None
+    for lens in ("code", "security", "approve"):
+        approval = lens == "approve"
+        if approval:
+            F.STORE.docs["j"]["phase"] = "approve"
+        role = "factory-approver" if approval else "factory-reviewer-" + lens
+        body = f"APPROVE\nHEAD: {H}" if approval else f"VERDICT: PASS\nHEAD: {H}\nBASE: {B}"
+
+        def run(args, timeout, cwd, env=None, *, input_text):
+            assert args[:2] == ["/signed/codex", "exec"]
+            assert {"--ephemeral", "--ignore-user-config", "read-only", "--json"} <= set(args)
+            instruction, = [a for a in args if a.startswith("developer_instructions=")]
+            assert "Independent " + role in instruction and H not in instruction
+            assert H in input_text and B in input_text
+            assert set(env) == {"HOME", "PATH"}
+            assert cwd != codex_job.parent.parent and (cwd / ".git").is_dir()
+            assert "project_doc_max_bytes=0" in args and 'model_provider="openai"' in args
+            return worker_output(body)
+
+        monkeypatch.setattr(F, "run_group", run)
+        assert call(F.cmd_codex_writer, "j", lens) == 0
+    assert not writer_problems()
+    (codex_job / "decision.md").write_text(f"APPROVE\nHEAD: {H}\n\nedited\n")
+    assert "changed after its noted write" in writer_problems()[0]
+
+
+@pytest.mark.parametrize("case", ["failed", "wrong-head", "other-thread", "stale", "no-output",
+                                  "wrong-phase", "other-lease", "unselected", "missing-role", "race"])
+def test_codex_writer_refuses(codex_job, monkeypatch, case):
+    doc = F.STORE.docs["j"]
+    if case == "other-lease":
+        doc["lease"]["session"] = SID
+    if case == "missing-role":
+        monkeypatch.setattr(F, "codex_writer_prompt", lambda role: None)
+    if case == "race":
+        lib = F.gate_lib()
+        bind = lib.bind
+
+        def changed(*args, **kwargs):
+            (codex_job / "round-1/review-code.md").write_text("changed")
+            return bind(*args, **kwargs)
+
+        monkeypatch.setattr(lib, "bind", changed)
+
+    def run(*args, **kwargs):
+        assert case not in ("other-lease", "wrong-phase", "unselected", "missing-role")
+        if case == "stale":
+            doc["round"] = 2
+        h = B if case == "wrong-head" else H
+        p = worker_output(f"VERDICT: PASS\nHEAD: {h}\nBASE: {B}")
+        if case == "failed":
+            p.returncode = 1
+        if case == "no-output":
+            p.stdout = ""
+        if case == "other-thread":
+            p.stdout = p.stdout.replace("a2c", "a2b")
+        return p
+
+    monkeypatch.setattr(F, "run_group", run)
+    lens = {"wrong-phase": "approve", "unselected": "ui"}.get(case, "code")
+    assert call(F.cmd_codex_writer, "j", lens) != 0
+    assert F.record_writer(F.load("j"), "round-1/review-code.md")[0] is None
+    assert not (codex_job / "decision.md").exists()
+
+
+def test_codex_interim_verdict_is_not_a_completed_answer():
+    lines = worker_output(f"VERDICT: PASS\nHEAD: {H}\nBASE: {B}").stdout.splitlines()
+    lines.insert(-1, json.dumps({"type": "item.completed", "item": {"type": "command_execution"}}))
+    with pytest.raises(ValueError):
+        F.codex_final_message("\n".join(lines), "codex-" + CODEX)
