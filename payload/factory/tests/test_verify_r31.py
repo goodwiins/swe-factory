@@ -1072,6 +1072,35 @@ def test_additional_finding_cannot_displace_an_original_at_the_cap():
     assert F.draft_diff_findings({"text": prefix + "".join(lines[:-1])}) == ["add: early", *original[:-1]]
 
 
+@pytest.mark.parametrize("heading", ["# Findings", "##", " ## Findings", "   ## Findings"])
+def test_a_level_one_or_two_heading_ends_reproduction_for_flags_only(heading):
+    body = f"Steps\n{heading}\nDIFF-FINDING: R1: real"
+    text = f"## Reproduction\n{body}\n## Reproduction\nDIFF-FINDING: R2: step\n"
+    assert F.draft_sections(text)[1] == [("Reproduction", body), ("Reproduction", "DIFF-FINDING: R2: step")]
+    assert F.draft_diff_findings({"text": text}) == ["R1: real"]
+    assert _flags(text) == ["diff-finding"]
+    assert "From the draft's Findings:" not in _notes(text)
+
+
+@pytest.mark.parametrize("line", [
+    "### Details", "##Details", "    ## Findings", "```\n# Findings\n```", "<div>\n# Findings",
+])
+def test_only_a_visible_heading_can_end_reproduction_for_flags(line):
+    assert _flags(f"## Reproduction\n{line}\nDIFF-FINDING: R1: step\n") == []
+
+
+def test_a_finding_after_reproduction_cannot_displace_a_container_finding():
+    # Only the container scan sees the real lines after the item ends.
+    prefix = "## Reproduction\n# Findings\nDIFF-FINDING: add: early\n## Findings\n- Example\n  ~~~\n"
+    original = [f"R{i}: retained" for i in range(F.VERIFY_DIFF_MAX)]
+    lines = [f"DIFF-FINDING: {value}\n" for value in original]
+    assert F.draft_diff_findings({"text": prefix + "".join(lines)}) == original
+    assert F.draft_diff_findings({"text": prefix + "".join(lines[:-1])}) == ["add: early", *original[:-1]]
+    # A copy of the addition in an earlier example cannot reserve a place either.
+    example = "- ```\n  DIFF-FINDING: add: early\n"
+    assert F.draft_diff_findings({"text": example + prefix + "".join(lines)}) == original
+
+
 def test_container_end_does_not_remove_independent_per_section_flags():
     # A heading inside a top-level example also flags in 1.4.1, even
     # without the preceding item. Keep that independent source of flags.
@@ -1085,8 +1114,6 @@ def test_container_end_does_not_remove_independent_per_section_flags():
                  "a: b", id="same"),
     pytest.param("## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
                  "**Finding:**\nDIFF-FINDING: R1: example\n", "R1: example", id="same-headed"),
-    pytest.param("## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
-                 "**Finding:**\nDIFF-FINDING: R2: real\n", "R1: example", id="different"),
     pytest.param("- ~~~\n  DIFF-FINDING:r1: x\n<!--\n```\nDIFF-FINDING:r1: x",
                  "r1: x", id="comment"),
     pytest.param("* t\n  ```\n```\nDIFF-FINDING:r3: x\n```\n    x\nDIFF-FINDING:r3: x",
@@ -1095,22 +1122,51 @@ def test_container_end_does_not_remove_independent_per_section_flags():
                  "2: x", id="empty-item"),
     pytest.param("1.\n   ~~~\n~~~\nDIFF-FINDING:2: x\n~~~\n->\nDIFF-FINDING:5: x",
                  "2: x", id="ordered"),
-    pytest.param("CLAIM: PASS\nOBSERVES: bounded\n\n## Findings\n- ~~~\n"
-                 "  DIFF-FINDING: quoted: example\n- `x` output:\n  ```\n  some text\n"
-                 "- DIFF-FINDING: Requirement 1: the head skips the cap\n",
-                 "quoted: example", id="item-only"),
     pytest.param("- ```\n\n  - DIFF-FINDING: quoted: example\n\n  > <!-- c -->\n   ~~~\n"
                  "1. ## Reproduction\n\n-DIFF-FINDING: req 1: head breaks it\n"
                  "    - DIFF-FINDING: quoted: example\n", "quoted: example", id="nested-quote"),
 ])
-def test_uncertain_section_retains_the_original_finding(text, expected):
+def test_a_duplicate_or_an_uncertain_section_retains_the_original_finding(text, expected):
     draft = {"text": text}
     assert F.draft_diff_findings(draft) == [expected]
     assert F.verify_flags({"verdict": "PASS"}, draft) == ["diff-finding"]
 
 
+def test_inline_code_at_the_start_of_an_item_keeps_the_real_finding():
+    text = ("CLAIM: PASS\nOBSERVES: bounded\n\n## Findings\n- ~~~\n"
+            "  DIFF-FINDING: quoted: example\n- `x` output:\n  ```\n  some text\n"
+            "- DIFF-FINDING: Requirement 1: the head skips the cap\n")
+    assert F.draft_diff_findings({"text": text}) == ["Requirement 1: the head skips the cap"]
+    assert _flags(text) == ["diff-finding"]
+
+
 @pytest.mark.parametrize("tail", [
-    "(from change.diff)\n", "`_BACKGROUND_TASKS` grows:\n", '"never grows past the cap"\n',
+    "**Finding:**", "(from change.diff)", "`_BACKGROUND_TASKS` grows:", "_Finding_",
+])
+def test_a_paragraph_after_the_paired_block_keeps_only_the_real_finding(tail):
+    text = f"## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n{tail}\n"
+    assert F.draft_diff_findings({"text": text + "DIFF-FINDING: R2: real\n"}) == ["R2: real"]
+    assert _flags(text) == []
+    assert "DIFF-FINDING: R1: example" not in dict(F._section_reading(text)).values()
+
+
+@pytest.mark.parametrize("preamble", [
+    "**Example output:**", "(nothing else)", "`make check` printed this.", "_Example_ from the diff.",
+])
+def test_a_paragraph_before_the_item_does_not_expose_the_example(preamble):
+    text = f"## Findings\n{preamble}\n\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
+    assert _flags(text) == []
+    assert F.draft_diff_findings({"text": text + "DIFF-FINDING: R2: real\n"}) == ["R2: real"]
+
+
+def test_scanning_past_a_bold_label_can_correct_but_never_promote_a_pass():
+    prefix = "**Example:**\n- Example\n  ~~~\n~~~\n"
+    assert _read(prefix + "CLAIM: PASS\n~~~\nCLAIM: CHANGES\n")[0] == "CHANGES"
+    assert _read(prefix + "CLAIM: CHANGES\n~~~\nCLAIM: PASS\n")[0] == "CHANGES"
+
+
+@pytest.mark.parametrize("tail", [
+    '"never grows past the cap"\n', "***\n", "___\n", "---\n", "[link](url)\n", "| a | b |\n", "<b>note</b>\n",
     "Note:\n\tsee diff\n\n", "- note\n- ", "1. note\n2. ", "Note:\n2. next\n",
 ])
 def test_scan_stop_after_paired_block_keeps_the_flag(tail):
@@ -1127,7 +1183,7 @@ def test_uncertainty_only_cancels_exclusions_in_its_own_section():
         assert F.draft_diff_findings({"text": example + prefix + real}) == ["R2: real"]
     # A later stop cancels every exclusion back to this heading, even
     # if the scan had already found a visible line after the first pair.
-    text = example + real + "\n- ~~~\n  DIFF-FINDING: R3: item\nplain\n(\n"
+    text = example + real + "\n- ~~~\n  DIFF-FINDING: R3: item\nplain\n(\n[link](url)\n"
     assert not any(F._item_fences(text.split("\n"))[1])
     assert F.draft_diff_findings({"text": text}) == ["R1: example", "R2: real"]
 
@@ -1168,6 +1224,12 @@ def test_wrapped_reproduction_before_the_paired_block_adds_no_finding():
     assert F.draft_diff_findings({"text": text}) == []
     assert F.verify_flags({"verdict": "PASS"}, {"text": text}) == []
     assert F.draft_diff_findings({"text": text.replace("## Reproduction", "## Notes")}) == ["a: b"]
+
+
+def test_a_wrapped_heading_ends_reproduction_before_additions_are_allowed():
+    text = ("```\n## Reproduction\n# Findings\nDIFF-FINDING: too: early\n"
+            "- t\n  ~~~\n~~~\nx\n~~~\nDIFF-FINDING: a: b\n```")
+    assert F.draft_diff_findings({"text": text}) == ["a: b"]
 
 
 @pytest.mark.timing

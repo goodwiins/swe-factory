@@ -2515,6 +2515,8 @@ PLACEHOLDER = re.compile(r"<[^<>]*>")
 # `section()` reads it; same-named sections are read together. GOO-824: not
 # a `## ` line inside a code fence (fenced_lines).
 DRAFT_HEADING = re.compile(r"^##[ \t](.*)$")
+# A level one or two heading can also end Reproduction for flags alone.
+REPRODUCTION_END = re.compile(r"^ {0,3}#{1,2}(?: |$)")
 DRAFT_OWN = ("Reproduction", "Findings", "Notes")   # the template's own sections
 VERIFY_EXTRA_MAX = 5            # other draft sections the notes copy (each cut like one section)
 VERIFY_TITLE_MAX = 80           # characters of an other section's title in the notes
@@ -2819,9 +2821,10 @@ def _item_fences(lines: list[str], *, unwrap: bool = False,
             if DRAFT_HEADING.match(line):
                 section = i + 1
                 pending = None
+            if REPRODUCTION_END.match(line):
                 # Track Reproduction even before a wrapper permits additions.
                 code[i] = False
-        elif re.match(r"^ {0,3}[a-zA-Z0-9]", rest):
+        elif re.match(r"^ {0,3}(?:[(`]|(?:\*\*|_)?[a-zA-Z0-9])", rest):
             paragraph = True
             code[i] = prose
         elif not stack and (re.fullmatch(r"<!--[^<>]*-->", rest)
@@ -2945,6 +2948,7 @@ def draft_diff_findings(draft: dict) -> list[str]:
     code, examples = _item_fences(rows, unwrap=True)
     excluded = _example_offsets(rows, examples)
     extra: dict[int, str] = {}
+    after_reproduction: dict[int, str] = {}
     found: dict[int, str] = {}
 
     def record(target: dict[int, str], pos: int, line: str):
@@ -2979,14 +2983,17 @@ def draft_diff_findings(draft: dict) -> list[str]:
 
     has_examples = any(examples)
     unread: dict[int, str] = {}
-    pos, reproduction = 0, False
+    pos = 0
+    additions: dict[int, str] | None = extra
     for line, fenced in zip(rows, code):
         if fenced is False:
             heading = DRAFT_HEADING.match(line)
             if heading:
-                reproduction = heading[1].strip() == "Reproduction"
-            elif not reproduction:
-                record_line(extra, pos, line)
+                additions = None if heading[1].strip() == "Reproduction" else extra
+            elif additions is None and REPRODUCTION_END.match(line):
+                additions = after_reproduction
+            elif additions is not None:
+                record_line(additions, pos, line)
         elif fenced is None and has_examples and "DIFF-FINDING:" in line:
             # A later section can have its own fence mismatch. Lines no
             # reading saw can veto an exclusion, never add a finding.
@@ -3017,9 +3024,10 @@ def draft_diff_findings(draft: dict) -> list[str]:
     # the examples would leave an unread finding with no flag at all.
     unresolved = {clean(raw) for raw in unread.values()}
     keep_originals = bool(unresolved and not visible)
-    # An earlier new finding must not evict the tenth original one.
+    # A heading that only ends Reproduction for flags cannot reserve an
+    # example's place above or displace a finding the scan already saw.
     chosen: dict[str, int] = {}
-    for reading in (found, extra):
+    for reading in (found, extra, after_reproduction):
         for pos in sorted(reading):
             drop = excluded[pos] and not keep_originals
             if drop and not visible and not unresolved:

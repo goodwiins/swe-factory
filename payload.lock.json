@@ -1,5 +1,5 @@
 {
-  "version": "0.2.151",
+  "version": "0.2.152",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -94,7 +94,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "c50df5a6c567ab9be9119277e3efad76eae6b2d0743a4fd7f5df000b6270a3a0",
+      "sha256": "0cded33e08fd03499a55de72fbadd2245d3403c4d893dc901d1f501081b072ab",
       "mode": 420
     },
     {
@@ -232,7 +232,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "028182fed45db6247fa99d27cc0897d791f6c84e8c934f516f7a71bb9bf8ff14",
+      "sha256": "e4f28870f728bce8ba23ab12cb878fa8b5f8e54d3854c8e292d7feaf5222f00d",
       "mode": 420
     },
     {
@@ -1276,7 +1276,7 @@
     {
       "src": "payload/factory/tests/test_verify_r31.py",
       "dst": ".claude/factory/tests/test_verify_r31.py",
-      "sha256": "fea19e8569b79596a79b7f121edad9568ead4b62c26dcff26ebf11a9607f05cc",
+      "sha256": "5f57238333801ec4eba62408626bde61be0480a930e178d0dd196ec863e5f91f",
       "mode": 420
     },
     {
@@ -1965,6 +1965,7 @@
       "141b824b07be8140a0fc366f37dfcc8452155054328fd27d1594a8ca45db8c47",
       "146f85bea80f73a807cff24d09b7e668d2b2308c2170d485a78b7962fc41adb1",
       "16d378fd595558ee380c0aa60910ecd0b46d0ce808534e2876b9081bef8f1e61",
+      "1b2b0a16d4c0dd61e0e87492578effeac03ca2e4717c77662d7238964d7fbdb0",
       "1f4e81d67977dc85f91f04fcc8c42061909abc2122746ec2def97da206a5b19a",
       "21a5461dee32926708b9615dd74c7f9c9c65805568be9209ca915ec46e5e5a67",
       "2918836a2169e46c5c833795fce487d278cf9cf6785fb251eff181599d783a69",
@@ -2085,6 +2086,7 @@
       "d14fe974c69f7681d164921e150829d7255942915c128f92b7490533779506c8",
       "d45cd9ed50e21fa005f6e949983c4732d0f44cc7acc8a844fbd3ed55454d9409",
       "dd27c4967cc2372bced3dc9c46cd2d807a166870eafbdea4c3f17f130f26ea37",
+      "e154669fcb89b2861368fcaf83186cf43c27b9a42503e6c181f61c3f4a739e88",
       "f8d0ff6ef682f1868c10ba811897f64cdddf27f4ef6f67517f1f960e24d7863f"
     ],
     ".claude/factory/bin/helper/readonly.py": [
@@ -2163,6 +2165,7 @@
       "f8a480532cdf2fdd0cbcf2b88bdb3cbe7358da6476ce62a22c821b9bae109961"
     ],
     ".claude/factory/bin/helper/verify.py": [
+      "028182fed45db6247fa99d27cc0897d791f6c84e8c934f516f7a71bb9bf8ff14",
       "09041a6479dfedb4e239c7f2077beeb534a3e89037f218138648c29148ab6f0f",
       "09914c3ff070b2f201db5ec724468fd0c5736108a2a7c2db69cc045a147a210b",
       "190727930fc37675f9687e5d49a0e8f0ade9f860b2f633a0d41860dda49d1089",
@@ -2260,6 +2263,7 @@
     ".claude/factory/policy.md": [
       "2f461c5b892edbf105506003895d70e5085f4e0c622057771dfeb38dd10ed389",
       "30b529a384b21e0c649a38dc4232b71f82314271495f160ef4b543f0428b4d57",
+      "3f096549aac5aa20cda83b58f36bad64491a880bfeca4ce9c414f475ba294782",
       "41b1bc6df9116b8b71e656a5294425f1d1a54056469da29a3ae4310c1ed1e8de",
       "4bb0d56608d30ec56571e5d2114c9c657886f24e0bbc502b9a62a96877fe9cec",
       "737a3578ba9743876f43eaf443862b3b35ae8d7e8cda4ae91c36d58abf9f79f5",
@@ -2944,6 +2948,7 @@
       "e02a5574ba46ecf545fd5257829a7b0361e306be06d138def862d96e3fcbc100"
     ],
     ".claude/factory/tests/test_owner_chat.py": [
+      "09ee1983cfa56c91c103667579727c7fb6dc447758bf80891d57ef1f62b773e8",
       "0dcfa1be5824f33e3d7b6bc16685505aede9af5861e42a16a8845fc36d34ba73",
       "104ec37778166ee81673e2392c63baa9bdbfdbff20e1b35fda8cf89ca3bda671",
       "10b4497e76196deb0d44730443e1117aa19c741f7ac8cf0dac2e3540df6ab5e8",
@@ -3183,7 +3188,8 @@
       "ae05593366d8fc40a24b51e9e18d472a62067c02ab5749241ea063e506c55adf",
       "bdd4709d4634218b20d9f042a340bc47f450109babc5084f0708aaf4dd87903c",
       "e9f4c7215e96b4bd935231f54581baad2f41daec665e7a7b7ef0b208eab589a1",
-      "fa21df47d3d8fdefbe212caffb1b087f9305185d200fc28f8638063dd005411c"
+      "fa21df47d3d8fdefbe212caffb1b087f9305185d200fc28f8638063dd005411c",
+      "fea19e8569b79596a79b7f121edad9568ead4b62c26dcff26ebf11a9607f05cc"
     ],
     ".claude/factory/tests/test_verify_s1.py": [
       "02dcd6ac88b4bbd27e081086d2b1cb3144c1ffb1e52a748bedaa0f67beac5e71",
