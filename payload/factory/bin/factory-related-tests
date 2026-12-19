@@ -1489,7 +1489,8 @@ def tree_fingerprint(wt: str, inputs: tuple | None = ()) -> str | None:
     if head is None or diff is None or untracked is None:
         return None
     mh = git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}") or ""
-    d = hashlib.sha256("\0".join(("sandbox-v3", head.strip(), mh.strip(), diff, repr(inputs)))
+    # Reports from before the private SQLite temp directory may contain a spurious I/O failure.
+    d = hashlib.sha256("\0".join(("sandbox-v4", head.strip(), mh.strip(), diff, repr(inputs)))
                        .encode("utf-8", "replace"))
     u = hashlib.sha256()
     for name in sorted(n for n in untracked.split("\0") if n):

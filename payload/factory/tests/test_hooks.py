@@ -3114,10 +3114,13 @@ def test_builder_sandbox_env_extra_adds_but_never_replaces(root, monkeypatch):
     edit = load("factory_edit_env_extra", EDIT)
     seen = _capture_worktree_run(edit, monkeypatch, root)
     assert "TIKTOKEN_CACHE_DIR" not in seen["env"]
+    sqlite_tmp = Path(seen["env"]["SQLITE_TMPDIR"])
+    assert sqlite_tmp.parent == Path(seen["env"]["TMPDIR"])
+    assert not sqlite_tmp.exists()  # removed with this command's scratch directory
     seen = _capture_worktree_run(edit, monkeypatch, root, env_extra={"TIKTOKEN_CACHE_DIR": "/c"},
                                  reads=("/c",))
     assert seen["env"]["TIKTOKEN_CACHE_DIR"] == "/c" and '(subpath "/c")' in seen["cmd"][2]
-    for key in ("HOME", "TMPDIR", "PATH"):
+    for key in ("HOME", "TMPDIR", "SQLITE_TMPDIR", "PATH"):
         seen = _capture_worktree_run(edit, monkeypatch, root, env_extra={key: "/elsewhere"})
         assert seen["result"] == (None, "", f"builder command env may not override {key}")
         assert "cmd" not in seen
@@ -3165,6 +3168,26 @@ def test_builder_sandbox_command_reads_the_tiktoken_cache_live(root, monkeypatch
     assert (rc, out) == (0, "seeded\n"), err
     rc, out, err = edit.Procs(None, "test").run_worktree(read, str(wt), str(wt), 30)
     assert rc != 0 and out == "", (rc, out, err)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
+def test_builder_sandbox_sqlite_can_spill_to_disk(root):
+    """Force a disk spill in the Python SQLite library used by backend tests."""
+    edit = load("factory_edit_sqlite", EDIT)
+    wt = root / "repo" / ".claude" / "worktrees" / f"factory-{JOB}"
+    wt.mkdir(parents=True)
+    probe = """
+import sqlite3
+db = sqlite3.connect(":memory:")
+db.executescript("PRAGMA temp_store=FILE; PRAGMA temp.cache_size=4; CREATE TEMP TABLE spill(data);")
+db.execute("INSERT INTO spill VALUES (zeroblob(1048576))")
+print(db.execute("SELECT length(data) FROM spill").fetchone()[0])
+"""
+    rc, out, err = edit.Procs(None, "test").run_worktree(
+        [os.path.realpath(sys.executable), "-IS", "-c", probe], str(wt), str(wt), 30,
+        reads=(os.path.realpath(sys.base_prefix),))
+    assert (rc, out.strip()) == (0, "1048576"), err
 
 
 def test_builder_worktree_runner_refuses_unsupported_host(root, monkeypatch):
