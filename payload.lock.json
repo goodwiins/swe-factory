@@ -1,5 +1,5 @@
 {
-  "version": "0.2.165",
+  "version": "0.2.166",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1300,7 +1300,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "ff12598b58ef7d9bc257ffba281f6a4a9916560e322fc60fe4888dc93393e92f",
+      "sha256": "a4b2f6fe05c4e0019fa66c23172ccc2dd8057d53e568d9b386d0923b2626408d",
       "mode": 420
     },
     {
@@ -2177,7 +2177,8 @@
       "d1a4d5d65f1db61dd04d3787c158b0c38fd090c0de25b7916369497cfacb5aa4",
       "ee049960398d70479eacddfc2ae3937adb417601609ace037cd189e44e668c91",
       "f0197392fc28a47f2de12e9978adfae94aec474a71f73111206f5f68aa1e81b0",
-      "f8a480532cdf2fdd0cbcf2b88bdb3cbe7358da6476ce62a22c821b9bae109961"
+      "f8a480532cdf2fdd0cbcf2b88bdb3cbe7358da6476ce62a22c821b9bae109961",
+      "fba348bb360d39b2189a7097a477ee84499f3120a2df225e8164cb16c388ef44"
     ],
     ".claude/factory/bin/helper/verify.py": [
       "028182fed45db6247fa99d27cc0897d791f6c84e8c934f516f7a71bb9bf8ff14",
@@ -3138,6 +3139,7 @@
       "50164ee618ad527c56484af7ac0bdbf0b91e6ca00a9b75a151f578782146a334",
       "561e0f11daad315bac64dd0ee3fe2372da2628ab2573cae7d53deec816b66ece",
       "57adf69a7a67dc23d2da8daa0183e57030d39e40bbe2a6946a160b1862337960",
+      "5b64417a3f87cca466b845d7e16326c00188c17492d07b366aa062fd2c2a2446",
       "6135d07c23f28b22da6ea84a574afe054db320ce16ce0d5b0d4c0160d1964bda",
       "62ca9c3946629e9b52ecf7732fd34ad9e630f79b18bc984bdd201e5b9ea2d1e3",
       "76c05e0d7a63ddcbe66f1ceb44f8f97f1dc1f9d62e767d3406333b717e999fe3",
