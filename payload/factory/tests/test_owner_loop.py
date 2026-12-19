@@ -104,6 +104,65 @@ def digest(chat, monkeypatch, capsys):
     return text
 
 
+@pytest.mark.parametrize("case", ["claude", "codex", "edited", "other", "wrong-issue", "wrong-site", "moved", "held"])
+def test_owner_handoff(chat, monkeypatch, capsys, case):
+    """A parked builder needs one actionable handoff, without a second prompt or save."""
+    store = chat["store"]
+    doc = store.docs[JOB]
+    (chat["jobs"] / JOB / "decision.md").write_text(
+        "ESCALATE\nKIND: DEFECT\n\n## For the human\nRetry the unchanged checks?\n")
+    doc.update(kind="DEFECT", round=1, escalated_stage="build", asked_q=F.chat_qhash(F.chat_question(doc)))
+    root = F.post_question(F.load(JOB))
+    monkeypatch.setattr(F, "session_id", lambda: "codex-" + SID if case == "codex" else SID)
+    if case == "held":
+        doc["hold"] = True
+    url = "https://linear.app/example/issue/GOO-1/failed-check"
+    if case == "wrong-issue":
+        url = url.replace("GOO-1", "GOO-10")
+    if case == "wrong-site":
+        url = url.replace("linear.app", "example.org")
+    row, = store.notes["GOO-1"]
+    node = dict(row, user={"id": "another" if case == "other" else LINEAR_ME},
+                editedAt=LATER if case == "edited" else None, createdAt=ASKED)
+    linear = F.LinearStore()
+
+    nodes = [node]
+
+    def query(q, variables):
+        assert variables == {"i": "GOO-1", "a": None}
+        if case == "moved":
+            doc["rev"] += 1
+        return {"issue": {"url": url if "url" in q else None,
+                          "comments": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}}
+
+    monkeypatch.setattr(linear, "gql", query)
+    monkeypatch.setattr(store, "comments", linear.comments)
+    for _ in range(2):
+        code, result = answers(capsys)
+        if case in ("claude", "codex"):
+            assert code == 1 and result["answers"] == [] and result["file"] is None
+            assert result.get("status") == "waiting_for_owner"
+            assert result.get("reply_url") == f"{url}#comment-{root}"
+        else:
+            assert code == (5 if case == "moved" else 1) and "reply_url" not in result
+        assert len(store.notes["GOO-1"]) == 1 and not doc.get("answered")
+        assert not (chat["jobs"] / JOB / "answers.md").exists()
+        assert case == "moved" or doc["rev"] == 0
+
+    if case in ("claude", "codex"):
+        # The same Linear root may remain visible after a worker moves on.
+        with monkeypatch.context() as m:
+            m.setitem(doc, "phase", "build")
+            code, result = answers(capsys)
+            assert code == 1 and "reply_url" not in result and "status" not in result
+        nodes.append(dict(reply(row, "one", "retry", LATER), user={"id": LINEAR_ME}))
+        for _ in range(2):
+            code, result = answers(capsys)
+            assert code == 0 and result["status"] == "saved" and "reply_url" not in result
+            assert store.docs[JOB]["rev"] == 1 and store.docs[JOB]["answered"]["thread"] == root
+        assert (chat["jobs"] / JOB / "answers.md").read_text().count("retry") == 1
+
+
 @pytest.mark.parametrize("channel", CHANNELS)
 def test_mismatched_record(chat, monkeypatch, capsys, channel):
     """A matching file and saved receipt cannot contradict the recorded ask."""
@@ -1046,8 +1105,9 @@ def test_legacy_requires_refresh(chat, monkeypatch, capsys, channel):
     store.docs[JOB].pop("asked_q")
     d = F.load(JOB)
     assert F.question_changed(d) and not F.current_answer(d)
+    rows[0]["issue_url"] = "https://linear.app/example/issue/GOO-1/decision"
     code, result = answers(capsys)
-    assert code == 1 and "F escalate" in result["reply_problem"]
+    assert code == 1 and "F escalate" in result["reply_problem"] and "reply_url" not in result
     assert not F.owner_replies(d, F.epoch(ASKED), [], rows)[0]
     assert call(F.cmd_chat_pending) == 1
     assert call(F.cmd_reopen, JOB, []) == 1
@@ -1057,9 +1117,11 @@ def test_legacy_requires_refresh(chat, monkeypatch, capsys, channel):
     assert current["rev"] == d["rev"] + 1 and not current.get("answered")
     root, = [r for r in rows if r["id"] == F.question_id(current)]
     assert root["id"] != rows[0]["id"] and not store.removed
+    root["issue_url"] = rows[0]["issue_url"]
     rows.append(reply(rows[0], "wrong", PRIVATE, "2099-12-04T12:02:00Z"))
     capsys.readouterr()
-    assert answers(capsys)[0] == 1
+    code, pending = answers(capsys)
+    assert code == 1 and pending.get("reply_url") == f"{root['issue_url']}#comment-{root['id']}"
     rows.append(reply(root, "new", CORRECTION, "2099-12-04T12:03:00Z"))
     assert [a["body"] for a in answers(capsys)[1]["answers"]] == [CORRECTION]
     assert call(F.cmd_reopen, JOB, []) == 0 and len(store.removed) == 1

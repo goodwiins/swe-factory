@@ -61,6 +61,8 @@ instructions below apply wherever the shared workflow uses Claude tools.
   committed transition retry only `F answers <id> --cleanup`.
   When the collector requires a fresh question, follow the worker refresh
   steps in `job.md`. Skip the stale question and leave the new ask parked.
+  After a confirmed refresh, check `F answers <id>` once. Handle a saved
+  decision or use the `waiting_for_owner` handoff below.
   Skip deferred questions in the queue. Offer a follow-up only if the
   owner explicitly wants to change the decision on that job.
   For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool
@@ -77,11 +79,17 @@ instructions below apply wherever the shared workflow uses Claude tools.
   - On `pending` or `unconfirmed`, run `F answers <id>` to check delivery.
     On exit 0 with a file follow the same steps. On `deferred` or a failed
     read leave it for collection. Never ask the owner to submit twice.
-  - On cancellation or decline, stop asking. If the form is unavailable or
-    rejected, report the reason. Link **Reply** only for a current, eligible
-    Factory question in Linear. Restore a missing thread with `F answers <id> --ask`
-    only after the collector reports `needs_question`. Claude Desktop's Code
-    tab and the Claude Code CLI also support `/swe-factory answers`.
+  - On cancellation or decline, stop asking. If the form is unavailable
+    or rejected, report why and run `F answers <id>` once. Process any saved
+    answer first. On a delivery problem, leave it for collection.
+    On `waiting_for_owner`, say what is blocked and link **Reply** directly
+    to `reply_url` in the same response. State the decision needed in one
+    sentence. End this attempt without polling, reposting the question or
+    asking the owner to confirm in a second channel. An ordinary chat
+    message cannot answer the question. Restore a missing thread with
+    `F answers <id> --ask` only after the collector reports `needs_question`.
+    Claude Desktop's Code tab and the Claude Code CLI also support
+    `/swe-factory answers`.
   - Report saved or applied without quoting the owner. The helper alone
     posts the thread confirmation and clears `factory-escalated` after
     the transition. Retry failed cleanup with `F answers <id> --cleanup`.

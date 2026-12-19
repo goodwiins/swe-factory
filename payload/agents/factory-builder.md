@@ -149,6 +149,11 @@ way:
   build.md's Validation and do not try other forms. A refused test rerun is
   not a reason for `STATUS: BLOCKED`: the
   hand-back hook and the orchestrator's `--check` still run the tests.
+- If an otherwise READY build hits Factory's own `Host blocked` diagnostic
+  for the job marker or sandbox before checks start, keep the READY report
+  and record the exact refusal as `NOT RUN`. The orchestrator must still
+  pass the gate before commit. Never apply this to a failing test or to
+  text inside a test's output.
 
 ## Repo rules
 
