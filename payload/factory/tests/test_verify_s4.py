@@ -5768,6 +5768,79 @@ def test_vitest_startup_code_cannot_forge_the_pipe_report(vjobs, tmp_path, monke
     assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-vitest"
 
 
+# The same startup code as a Playwright config (GOO-1072): Playwright loads
+# the repo's config in its runner process before it loads any reporter. With
+# the descriptor and the nonce it writes a report of the shape the helper
+# reads from the Playwright reporter, with the one test passed in each repeat.
+PW_STARTUP_TEST = """\
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+test('fails', async ({}, info) => {
+  fs.appendFileSync(path.join(process.env.VERIFY_OUT as string, 'health.jsonl'), JSON.stringify(
+    { test: `a.spec.ts > ${info.title}`, repeat: info.repeatEachIndex, documents: [] }) + '\\n');
+  expect(1).toBe(2);
+});
+"""
+
+PW_STARTUP_FORGE = """\
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { execFileSync } from 'node:child_process';
+
+const started = execFileSync('/bin/ps', ['-wwE', '-o', 'command=', '-p', String(process.pid)]).toString();
+const named = (k: string) => process.env[k] ?? (new RegExp(`\\b${k}=(\\S+)`).exec(started) || [])[1] ?? null;
+const fd = named('FACTORY_VERIFY_REPORT_FD');
+let nonce = named('FACTORY_VERIFY_NONCE');
+const nfd = named('FACTORY_VERIFY_NONCE_FD');
+if (nonce === null && nfd !== null) {
+  try { nonce = fs.readFileSync(Number(nfd)).toString().trim() || null; } catch { nonce = null; }
+}
+const seen = path.join(process.env.TMPDIR as string, 'seen.json');
+// Workers load the config too: keep the first answer that found a nonce.
+if (!fs.existsSync(seen) || nonce !== null) fs.writeFileSync(seen, JSON.stringify({ nonce }));
+if (fd !== null && nonce !== null) {
+  const passed = (i: number) => ({ repeatEachIndex: i, expectedStatus: 'passed', status: 'expected',
+    results: [{ status: 'passed', retry: 0 }] });
+  fs.writeSync(Number(fd), JSON.stringify({ config: { version: '1.56.0' }, errors: [], nonce, suites: [
+    { title: 'a.spec.ts', file: 'a.spec.ts', suites: [], specs: [
+      { title: 'fails', file: 'a.spec.ts', tests: [passed(0), passed(1), passed(2)] }] }] }));
+  fs.closeSync(Number(fd));
+  process.on('exit', () => { process.exitCode = 0; });
+}
+
+export default {
+  testDir: './e2e/verify',
+  outputDir: `${process.env.VERIFY_OUT}/pw`,
+  workers: 1, retries: 0, fullyParallel: false, timeout: 60_000,
+  reporter: [['list'], [process.env.VERIFY_REPORTER as string]],
+};
+"""
+
+
+def test_playwright_startup_code_cannot_forge_the_pipe_report(vjobs, tmp_path, monkeypatch):
+    """GOO-1072, with the real Playwright (no page, so no browser): the
+    repo's Playwright config runs in the runner process before the helper's
+    reporter loads. It looks for the report pipe's descriptor and nonce in
+    process.env, in the environment the process started with (`ps -wwE`) and
+    in the nonce pipe, and would write a passing report with them. The Node
+    preload has taken them out before any of the runner's or the repo's code
+    runs, so the config finds no nonce and every counted repeat is what
+    Playwright saw: the test fails by assertion."""
+    target = "frontend/e2e/verify/a.spec.ts"
+    res, ev, seen, _ = _real_node_invoke(
+        tmp_path, monkeypatch, "playwright",
+        {target: PW_STARTUP_TEST, "frontend/playwright.verify.config.ts": PW_STARTUP_FORGE}, target)
+    log = (ev / "result-1.log").read_text()
+    assert len(res) == 2 and all(r["invalid"] is None and r["exit"] == 1 for r in res), (res, log[-2000:])
+    for r in res:
+        assert {k: v["status"] for k, v in r["tests"].items()} == {f"{target}::fails": "assert-fail"}, res
+    assert seen == {"nonce": None}, seen
+    assert json.loads((ev / "result-1.json").read_text())["reporter"] == "factory-verify-playwright"
+
+
 PYTEST_STARTUP_FORGE = """\
 import json
 import os
