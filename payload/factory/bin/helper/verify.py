@@ -2495,10 +2495,11 @@ AGENT_TEXT_MARKS = re.compile(r"<(?:secret|HOME|venv|priv|owner|email|session)>"
 # --resume <id>`); `--session-id` names a session too; the id may be quoted
 # or bracketed, and the closing mark goes with it. Each option token starts
 # with a dash and a value never does, so a match is read once per `claude`,
-# never retried per split.
+# never retried per split. The backslashes before an opening mark belong to
+# it, so a run of backslashes is not read again at each length.
 SESSION_RESUME = (r"\b(?i:claude)(?:\s+\\*-\S+(?:\s+(?!\\*-)\S+)?){0,8}?"
                   r"\s+(?:(?:\\*-){2}(?:resume|session\\*[-_]id)(?:\\*=|\s+)|\\*-r\s+)"
-                  r"\\*[\"'`<\[(]?(?:[0-9a-fA-F]|\\*-){36}\b(?:\\*[\"'`>\])])?")
+                  r"(?:\\*[\"'`<\[(])?(?:[0-9a-fA-F]|\\*-){36}\b(?:\\*[\"'`>\])])?")
 # A Claude Code session link or id, the whole of it (SESSION_LINK finds one).
 SESSION_TEXT = re.compile(r"(?:https?://)?claude\.ai/code/session[^\s)>\]\"'`]*|\bsession_01[0-9A-Za-z]{18,}\b"
                           r"|" + SESSION_RESUME)

@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from io import StringIO
 from pathlib import Path
 
@@ -6108,3 +6109,17 @@ def test_goo_821_the_privacy_scan_refuses_a_resume_command(text, found):
     Remote Control link does; neither goes into commits or PR bodies."""
     bad = F.scan(text, "pr-body.md", models=False)
     assert bool(bad) is found and all("session link" in b for b in bad)
+
+
+@pytest.mark.parametrize("text", [
+    "claude -r " + "\\" * 200_000,
+    "claude --resume=" + "\\" * 200_000,
+    "claude " + "--x v " * 40_000,
+    ("claude " + "\\-" * 30 + " ") * 5_000,
+])
+def test_goo_821_the_resume_scan_stays_linear(text):
+    """A run of backslashes or options is read once per `claude`."""
+    started = time.monotonic()
+    F.scan(text, "pr-body.md", models=False)
+    F.agent_text(text, 100)
+    assert time.monotonic() - started < 2
