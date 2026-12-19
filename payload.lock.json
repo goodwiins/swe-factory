@@ -1,5 +1,5 @@
 {
-  "version": "0.2.154",
+  "version": "0.2.155",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -1300,7 +1300,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "204945f72df9984a9f59ab74ac2603d990ca5fc41c45e7448081188243b87a19",
+      "sha256": "ff12598b58ef7d9bc257ffba281f6a4a9916560e322fc60fe4888dc93393e92f",
       "mode": 420
     },
     {
@@ -2034,6 +2034,7 @@
     ],
     ".claude/factory/bin/helper/lease.py": [
       "1de2a5fe570db5da0b1f34f066b8bc007f65f48e075a26ecb128296c83d7707d",
+      "1e7f89ecb94f8660bafd327f77a565d480ca7e212c498335a26f2ee724eda3a5",
       "25ec6a4030018ab7775918ebc0cfbe1a14842b60a716d6c9a097a5f813837578",
       "341ce6db5848dccbff43ee12175729099bc5db5a351bfdb433621f0041acc3e9",
       "3f95ad8d4b8a97ea5f591d226c9b451898a2f448d4bbf68050295bf7e79e908c",
@@ -2787,6 +2788,7 @@
       "746a3022c1f293e09131137dc9ebc5ed148444ceb46f02bc5471deb092b08feb",
       "7f69287ce358feaea5a571696abab1cbaf82a81662279f8795b7bb2c8fae34c5",
       "8731e8d92c433006b5fb3b89567d46c9d6f87cd9fa9da0e9413926af3edca2a5",
+      "886ebad4cfda6069483dfa0632abf7f8cfbe8d7e4ef71dbf75e87108be2ae679",
       "8ac5fa3cf560617e44a2ff358f6f3590df6de64a72dddc8f178e06763631caec",
       "93a993f81a24c5f26bc003424910dd4628faefdb766d27937905c683dd19f22a",
       "9de20567e587c1a15d3316848650ba83693a25602418e70c5e8c5fced6ef8f34",
