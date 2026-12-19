@@ -1,5 +1,5 @@
 {
-  "version": "0.2.150",
+  "version": "0.2.151",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "a30b13db8341e3e1ebaeab2e4c4ad355adbeac76f7107b7bcc4c7ec6a399cf61",
+      "sha256": "1b2b0a16d4c0dd61e0e87492578effeac03ca2e4717c77662d7238964d7fbdb0",
       "mode": 420
     },
     {
@@ -196,7 +196,7 @@
     {
       "src": "payload/factory/bin/helper/publish.py",
       "dst": ".claude/factory/bin/helper/publish.py",
-      "sha256": "d11aaabc32c69c3bebb4e48cbbc81e1389e7445baf87cedafae6cec246275289",
+      "sha256": "e154669fcb89b2861368fcaf83186cf43c27b9a42503e6c181f61c3f4a739e88",
       "mode": 420
     },
     {
@@ -232,7 +232,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "5037004791ac72381b4582a189f19bf663cb056fb6ad38a9e3482f35bc377552",
+      "sha256": "028182fed45db6247fa99d27cc0897d791f6c84e8c934f516f7a71bb9bf8ff14",
       "mode": 420
     },
     {
@@ -316,7 +316,7 @@
     {
       "src": "payload/factory/policy.md",
       "dst": ".claude/factory/policy.md",
-      "sha256": "8d33c2b404a8ab26ec675f730b71981e24eeee5ae64c38b43fe1925f86e6a10c",
+      "sha256": "3f096549aac5aa20cda83b58f36bad64491a880bfeca4ce9c414f475ba294782",
       "mode": 420
     },
     {
@@ -1168,7 +1168,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "40d92eb9cfcff133d4acf5e0c6b21d615788ba2d30282f64dd8671ec560c2fae",
+      "sha256": "09ee1983cfa56c91c103667579727c7fb6dc447758bf80891d57ef1f62b773e8",
       "mode": 420
     },
     {
@@ -1276,7 +1276,7 @@
     {
       "src": "payload/factory/tests/test_verify_r31.py",
       "dst": ".claude/factory/tests/test_verify_r31.py",
-      "sha256": "ae05593366d8fc40a24b51e9e18d472a62067c02ab5749241ea063e506c55adf",
+      "sha256": "fea19e8569b79596a79b7f121edad9568ead4b62c26dcff26ebf11a9607f05cc",
       "mode": 420
     },
     {
@@ -3369,6 +3369,7 @@
       "ecd925e2e29a1fd5501e25640ae5e118f669f456d1cec79ae28a66d8ddcbe542"
     ],
     ".claude/factory/ui/factory_ui/readers/reviews.py": [
+      "24a8ad05970f7434c6f99deadc08231b8c5ce9613ac884c9a2dbe6abaadc8c77",
       "490c0f9f40e89462f1eb625edffd51a6f04df27680bfc1e650179b43dd704529",
       "4e7fd8e333f2a913dd6ca08c53d21cf36aeef2ff7dfe7db6271a694dba2c63cd"
     ],

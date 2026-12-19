@@ -41,6 +41,7 @@ CLAUDE_PROJECTS = HOME / ".claude" / "projects"
 OWNER_CHAT_NAME = "owner-chat"
 CHAT_HOOK_REV = 2  # matched by HOOK_REV in bin/factory-owner-chat
 CHAT_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
+CHAT_SESSION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 CHAT_RETRY = "Retry from a fresh owner session or answer on the job's Linear issue."
 ESCALATED_LABEL = "factory-escalated"
 CHAT_ID = r"(?:\d{4}-\d{2}-\d{2}-[a-z0-9](?:[a-z0-9-]{0,100}[a-z0-9])?|goo-\d{1,7})"
@@ -72,9 +73,15 @@ CHAT_TRAILER_ANY = re.compile(r"^[ \t]*" + CHAT_TRAILER.pattern[1:-1], re.S | re
 # Linear, not evidence: it grants nothing, and `F answers` leaves it out of
 # answers.md and of what it prints (sessions copy those into commits and PR
 # bodies, which never carry a session link). Only that line: directly above
-# the trailer, naming a Remote Control page or a `claude --resume`.
-CHAT_LINK_LINE = re.compile(r"^[ \t]*Conversation:[^\n]*(?:claude\.ai/code/|--resume)[^\n]*\n+"
-                            r"(?=[ \t]*\\*\(from chat, )", re.M)
+# the trailer, naming a Remote Control page or a `claude --resume` (also
+# with Markdown-escaped dashes, or as `claude -r`).
+# The link test is a lookahead, so one long line is read once, not once per
+# place a link could start.
+CHAT_LINK_PATTERN = (r"^[ \t]*Conversation:(?=[^\n]*(?:claude\.ai/code/|%s))[^\n]*\n+"
+                     r"(?=[ \t]*\\*\(from chat, )")
+CHAT_LINK_LINE = re.compile(CHAT_LINK_PATTERN % r"-\\*-resume|\b(?i:claude)[ \t]+\\*-r[ \t]", re.M)
+# Stripping more forms from the output must not qualify more replies as retries.
+CHAT_RETRY_LINK_LINE = re.compile(CHAT_LINK_PATTERN % "--resume", re.M)
 # GOO-898: Markdown backslash escapes Linear may add on save (`\(`, `\)`,
 # `\_`, `\*`, `\[`, ...): any run of backslashes before ASCII punctuation.
 # Removed only to read the trailer, which only ever makes an answer chat-tier.
@@ -1611,13 +1618,15 @@ def chat_marked(body: str, marker: str) -> bool:
 
 def chat_link(rec: dict) -> str | None:
     """GOO-821: the conversation a record came from: its Remote Control page
-    when the session has one on this Mac, else the command that resumes it.
-    None for a Codex record or a session id that is not one (CHAT_SESSION_ID)."""
+    when the session has one on this Mac, else a resume command only for a
+    UUID the privacy scan can recognize. Codex records have no link."""
     sid = rec.get("session_id")
     if rec.get("source") == "codex" or not isinstance(sid, str) or not CHAT_SESSION_ID.fullmatch(sid):
         return None
     rc = remote_control_id(sid)
-    return f"https://claude.ai/code/{rc}" if rc else f"claude --resume {sid}"
+    if rc:
+        return f"https://claude.ai/code/{rc}"
+    return f"claude --resume {sid}" if CHAT_SESSION_UUID.fullmatch(sid) else None
 
 
 def chat_unlinked(body: str) -> str:
@@ -2453,7 +2462,7 @@ def plain_push_retry(answers: list[dict]) -> bool:
         body = (answers[0].get("dialog_answer") or "").strip()
     elif chat_tier(body):
         # GOO-821: read without the conversation line above the trailer.
-        choice, _, context = chat_unlinked(body).partition("\n\nQuestion: ")
+        choice, _, context = CHAT_RETRY_LINK_LINE.sub("", body).partition("\n\nQuestion: ")
         question, _, trailer = context.partition("\n\n")
         if not question or "\n" in question or not CHAT_TRAILER.fullmatch(trailer):
             return False

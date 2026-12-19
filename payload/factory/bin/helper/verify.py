@@ -2489,8 +2489,13 @@ VERIFY_DIFF_LINE_MAX = 300      # characters of one, as for OBSERVES and every o
 CONTROL_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 # What agent_text puts in place of a removed value; a cut never splits one.
 AGENT_TEXT_MARKS = re.compile(r"<(?:secret|HOME|venv|priv|owner|email|session)>")
+# GOO-821: redact the same resume commands that SESSION_LINK refuses.
+# Markdown may escape the dashes and the equals sign.
+SESSION_RESUME = (r"\b(?i:claude)\s+(?:(?:\\*-){2}resume(?:\\*=|\s+)|\\*-r\s+)"
+                  r"(?:[0-9a-fA-F]|\\*-){36}\b")
 # A Claude Code session link or id, the whole of it (SESSION_LINK finds one).
-SESSION_TEXT = re.compile(r"(?:https?://)?claude\.ai/code/session[^\s)>\]\"'`]*|\bsession_01[0-9A-Za-z]{18,}\b")
+SESSION_TEXT = re.compile(r"(?:https?://)?claude\.ai/code/session[^\s)>\]\"'`]*|\bsession_01[0-9A-Za-z]{18,}\b"
+                          r"|" + SESSION_RESUME)
 # GOO-824: CommonMark's code fence at the top level. An opening line is
 # three or more backticks or tildes after at most three spaces (a backtick
 # fence's info string holds no backtick); the closing line is the same
