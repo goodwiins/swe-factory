@@ -213,7 +213,7 @@ def jobs(tmp_path, monkeypatch):
         monkeypatch.setattr(F, name, tmp_path / rel, raising=False)
     monkeypatch.setattr(F, "STORE", FakeLinear())
     monkeypatch.setattr(F, "SETTLE", 0)
-    monkeypatch.setattr(F, "ensure_worktree", lambda d: None)
+    monkeypatch.setattr(F, "ensure_worktree", lambda d, *, retry_head=None: None)
     # Claude Code's session files: an empty folder here, never the live one.
     monkeypatch.setattr(F, "CLAUDE_SESSIONS", tmp_path / "claude-sessions", raising=False)
     monkeypatch.setattr(F, "_RC_CACHE", {}, raising=False)

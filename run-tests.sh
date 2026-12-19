@@ -15,6 +15,14 @@
 # FACTORY_LIVE=1, and then also set FACTORY_LIVE_TMP / FACTORY_LIVE_TMP_S5.
 set -euo pipefail
 
+# A caller in a Git hook or a source export can still point Git at the
+# original checkout. Even the fixture's git init could rewrite its config.
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE GIT_GRAFT_FILE
+# Git also inherits command-line settings across HOME changes. Keep the
+# caller's helper and other per-command options out of the test repos.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+
 pytest_python=""
 if [[ "${1:-}" == "--pytest-python" ]]; then
     pytest_python="$2"
@@ -84,8 +92,10 @@ export UV_CACHE_DIR="${UV_CACHE_DIR:-$real_home/.cache/uv}"
 # UV_PYTHON to run it on another version.
 export UV_PYTHON="${UV_PYTHON:-3.12}"
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$real_home/.local/share/uv/python}"
-export GIT_AUTHOR_NAME="factory-tests" GIT_AUTHOR_EMAIL="factory-tests@example.invalid"
-export GIT_COMMITTER_NAME="factory-tests" GIT_COMMITTER_EMAIL="factory-tests@example.invalid"
+# The verifier scrubs values of variables containing AUTH. Keep the synthetic
+# author name out of the temporary path so recorded worktrees remain usable.
+export GIT_AUTHOR_NAME="Factory Test Author" GIT_AUTHOR_EMAIL="factory-tests@example.invalid"
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 export GIT_CONFIG_NOSYSTEM=1
 export PYTHONDONTWRITEBYTECODE=1
 export HOME="$home"

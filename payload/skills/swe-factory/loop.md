@@ -209,6 +209,8 @@ A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    under `taken`. For each job in `needs_question` run `F answers <job> --ask`
    once to repair a missing thread or replace an old question that required a
    prefix. Keep the job parked. On exit 4 use the stopped-pass report.
+   When a taken escalation needs a fresh question, check `F answers <id>`
+   and follow the refresh steps in job.md. A refresh cannot resume a job.
    For `reply_problem`, include the issue and reason in the idle report.
    The label alone never authorizes work. Also under `taken` is an issue of a
    manual-only profile (its job's, or its Linear project's). `elsewhere`
@@ -347,7 +349,7 @@ with the digest `~/.claude/factory/bin/factory --read-only waiting` prints:
 its first line `WAITING ON HUMAN: <n>`, then one line per job that waits on
 a human (escalated, or a `[needs decision]` draft PR), with its id, issue,
 kind, where it waits and the question or required action. A separate
-`FACTORY PROCESSING` block shows pending deliveries or cleanup. Leave those
+`FACTORY PROCESSING` block shows pending deliveries, cleanup or recovery. Leave those
 to the collector and the eligible worker. Print the digest verbatim
 and add nothing; print every line, the `WAITING ON JOB` block included.
 Exit 4 (Linear down) still prints this Mac's cached digest: print it with its

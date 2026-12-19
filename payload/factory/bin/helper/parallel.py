@@ -949,10 +949,18 @@ def unblock_action(h: dict | None, waiter: str = "<waiter>", *, processing: bool
     if not isinstance(h, dict):
         return "the holder is gone: F wake will pass"
     tag, ph = h.get("linear") or h.get("id"), h.get("phase")
-    if ph == "escalated" or waits_on_owner(h):
+    if listed_question(h):
+        if h.get("hold"):
+            return f"{tag} is on hold"
+        if resolving(h):
+            return f"finish F resolve {h['id']} in the owner's terminal"
         if processing is None:
             processing = bool(answer_processing(h))
         if processing:
+            if h.get("home") not in (None, host()):
+                return f"check the status of {tag} on the home Mac"
+            if not waits_on_owner(h) or question_refresh(h):
+                return f"check the recovery step for {tag} in F waiting"
             return f"let Factory finish processing the answer for {tag}"
         how = f"answer {tag}'s question (F waiting)"
     elif ph == "pr-open":

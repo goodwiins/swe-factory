@@ -105,7 +105,13 @@ New Herdr workspaces show the Linear issue first when available, for example
 New Claude Code sessions get the issue key and a short subject in the
 terminal and resume picker. Dispatch, review and merge sessions use their
 role as the title, including the slot number for dispatch.
-For owner decisions, Claude checks the entire batch against the current
+
+For an ordinary decision, reply once under the current Factory question
+in Linear. Plain text works. Factory handles confirmation and the label.
+To correct a choice, send a new reply in that thread. Sensitive decisions,
+waivers and protected approvals still require the owner's terminal.
+
+Claude checks the entire batch against the current
 questions before opening the dialog. `factory ask-marker <job> --question`
 prints the question and its marker together. The issue number goes in
 the header and the reason for the recommendation belongs in the option
@@ -135,6 +141,28 @@ worker.
 confirmation appears under `FACTORY PROCESSING`. The next eligible worker
 checks it again. A delayed check is shown with a recovery command. You
 can leave the reply and the label alone.
+
+If an older job lacks its original question hash, the worker must ask
+again with `F escalate <job> <kind>` before collecting any answer. The same
+applies to a rewritten question. Restore a missing decision file first.
+When the PR changes after an answer, Factory parks the job and asks about
+the new revision. If the decision names an earlier commit, Factory waits
+for review of the new revision before asking. During rework, Factory can
+verify unpublished commits on top of an unchanged PR. A missing or
+conflicting branch stops the job before it asks. A failed question post can be retried with
+`F answers <job> --ask`. Keep the saved job and retry only the post.
+After a replacement, reply under the new Linear question or use a verified
+dialog. A standalone issue or PR comment cannot identify which question
+you answered, even if it has a later timestamp.
+
+For an interrupted approval, only the owner's terminal can continue.
+If the recorded question hash is missing, the next `F resolve` presents
+the fresh question together with the authorization request.
+If the PR moved, use the eligible `F reopen` path. A held waiver still
+requires `--to approve`. Outstanding requests for changes without a
+waiver require `--to build` with a rework note. For synchronization,
+confirm only when the terminal shows “Synchronize only” and the correct
+new commit. The job stays parked for a fresh decision.
 
 Factory serializes the builder hooks and command-line checks for each job.
 The commit check always runs on the staged tree. For NOUS shell tests,
@@ -526,6 +554,14 @@ For a new failure, reproduce it with synthetic data in
 in `CASES` in `evals/owner_loop.py`. Keep that test in the regular runtime
 suite. Reports include only fixed case names, outcomes, counters and replay
 guidance. The runner never changes a live job, calls a model or edits code.
+
+Keep the production question check enabled in this replay. Some shared
+fixtures disable it to isolate unrelated rules. Record the hash when
+creating a synthetic question, and remove it only to test an older job.
+Include the second attempt after a failure. Check the saved revision,
+remaining rounds and visible confirmation as well as the exit code.
+For PRs, include a retry after synchronization has already updated the
+stored revision. Identical question text can still refer to an old commit.
 
 ## Tests
 

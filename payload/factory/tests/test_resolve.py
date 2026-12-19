@@ -75,6 +75,7 @@ def esc(jobs, monkeypatch):
     store = ResolveLinear()
     monkeypatch.setattr(F, "STORE", store)
     monkeypatch.setattr(F, "head", lambda d: H)
+    monkeypatch.setattr(F, "local_rework_tip", lambda d: F.head(d), raising=False)
     monkeypatch.setattr(F, "pr_head", lambda d: H)
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"comments": []}', ""))
     make_job(jobs, "j", phase="escalated", kind="POLICY", round=3, max_rounds=3, pr=5,
