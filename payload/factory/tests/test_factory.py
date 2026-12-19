@@ -6806,6 +6806,23 @@ def test_direct_thread_one_reply_and_one_confirmation(jobs, monkeypatch, capsys,
     assert reply["body"] not in rows[-1]["body"]
 
 
+def test_direct_thread_defect_at_round_cap_gets_one_more_round(jobs, monkeypatch):
+    _, reply = direct_thread(jobs, monkeypatch, kind="DEFECT", round=3, max_rounds=3,
+                             escalated_stage="review", lenses_round={"3": ["code"]})
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "loop")
+    # The extra round needs the answer F answers collects: before it, no reopen.
+    assert call(F.cmd_reopen, "j", []) == 1
+    d = F.load("j")
+    assert (d["phase"], d["round"], d["max_rounds"]) == ("escalated", 3, 3)
+    assert call(F.cmd_answers, "j") == 0
+    assert F.ESCALATED_LABEL in F.STORE.tags["GOO-1"]
+    assert call(F.cmd_reopen, "j", []) == 0
+    d = F.load("j")
+    assert (d["phase"], d["round"], d["max_rounds"]) == ("build", 4, 4)
+    assert (jobs / "j" / "rework-4.md").read_text().count(reply["body"]) == 1
+    assert F.STORE.tags["GOO-1"] == ["Bug"]
+
+
 @pytest.mark.parametrize("change", [
     {"user": "other"}, {"bot": True}, {"parentId": None}, {"parentId": "unrelated"},
     {"createdAt": ASKED}, {"id": None}, {"body": "   "}, {"body": "> quoted only"},
