@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from io import StringIO
 from pathlib import Path
 
@@ -6087,11 +6088,41 @@ def test_goo_821_a_linked_chat_retry_still_reads_as_a_plain_retry(chat, monkeypa
     (f"Claude --resume {SID}", True),
     (f"claude --resume={SID}", True),
     (f"claude -r {SID}", True),
+    # Options before the resume flag, `--session-id`, a quoted or bracketed id.
+    (f"claude --bg --resume {SID}", True),
+    (f"claude --model opus --permission-mode plan --resume {SID}", True),
+    (rf"claude \-\-bg \-\-resume {SID}", True),
+    (f"claude -p --bg -r {SID}", True),
+    (f"claude --session-id {SID}", True),
+    (f"claude --session-id={SID}", True),
+    (f'claude --resume "{SID}"', True),
+    (f"claude --resume '{SID}'", True),
+    (f"claude --resume <{SID}>", True),
+    (rf"claude --resume \<{SID}\>", True),
+    (f"claude --resume [{SID}]", True),
+    (f"claude --resume `{SID}`", True),
     ("see https://claude.ai/code/" + RC, True),
     ("pass --resume to the runner; claude --resume reads a session id", False),
+    ("claude --bg --model opus --resume reads a session id", False),
+    (f"claude code --resume {SID}", False),
+    (f"claude --resume abc {SID}", False),
 ])
 def test_goo_821_the_privacy_scan_refuses_a_resume_command(text, found):
     """GOO-821: a `claude --resume <session id>` names a session as a
     Remote Control link does; neither goes into commits or PR bodies."""
     bad = F.scan(text, "pr-body.md", models=False)
     assert bool(bad) is found and all("session link" in b for b in bad)
+
+
+@pytest.mark.parametrize("text", [
+    "claude -r " + "\\" * 200_000,
+    "claude --resume=" + "\\" * 200_000,
+    "claude " + "--x v " * 40_000,
+    ("claude " + "\\-" * 30 + " ") * 5_000,
+])
+def test_goo_821_the_resume_scan_stays_linear(text):
+    """A run of backslashes or options is read once per `claude`."""
+    started = time.monotonic()
+    F.scan(text, "pr-body.md", models=False)
+    F.agent_text(text, 100)
+    assert time.monotonic() - started < 2
