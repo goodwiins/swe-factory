@@ -5985,6 +5985,42 @@ def test_goo_821_a_legacy_owner_prompt_links_its_conversation(chat, monkeypatch,
     assert (chat["jobs"] / JOB / "answers.md").read_text() == text
 
 
+@pytest.mark.parametrize("command", [
+    rf"claude \-\-resume {SID}",
+    f"Claude --resume={SID}",
+    f"claude -r {SID}",
+])
+def test_goo_821_answers_omit_the_stored_resume_command(chat, capsys, command):
+    answer = r"Owner: keep \*both\* checks"
+    trailer = f"(from chat, mini, 2026-11-24T11:00:00Z, q={QH}, ref 0123456789ab)"
+    body = f"{answer}\n\nConversation: {command}\n\n{trailer}"
+    chat["store"].notes["GOO-1"] = [{"body": body, "createdAt": LATER, "user": LINEAR_ME}]
+    code, out = answers(capsys)
+    assert code == 0, out
+    text = (chat["jobs"] / JOB / "answers.md").read_text()
+    assert answer in text and "Conversation:" not in text and SID not in text
+    assert [a["body"] for a in out["answers"]] == [f"{answer}\n\n{trailer}"]
+
+
+@pytest.mark.parametrize("flag", [r"\-\-resume", "-r"])
+def test_goo_821_stripping_more_links_does_not_authorize_a_retry(flag):
+    body = (f"Owner: retry\n\nQuestion: Retry?\n\nConversation: claude {flag} {SID}\n\n"
+            "(from chat, mini, 2026-11-24T11:00:00Z, ref 0123456789ab)")
+    assert not F.plain_push_retry([{"source": "Linear GOO-1 (from chat)", "body": body}])
+
+
+@pytest.mark.parametrize("sid", ["local-session", "a" * 36])
+def test_goo_821_a_non_uuid_session_posts_no_resume_command(chat, monkeypatch, capsys, sid):
+    tp = chat["tp"].with_name(f"{sid}.jsonl")
+    write_transcript(tp, [user_entry(PROMPT, sessionId=sid)])
+    hook(monkeypatch, capsys, prompt_payload(PROMPT, str(tp), sid))
+    code, out = answers(capsys)
+    assert code == 0, out
+    ((_, body),) = chat["store"].posted
+    assert body.startswith("Owner: yes, docs only") and F.chat_tier(body)
+    assert "Conversation:" not in body and sid not in body
+
+
 @pytest.mark.parametrize("rc", [None, RC])
 def test_goo_821_a_cross_mac_handoff_links_its_conversation(chat, monkeypatch, capsys, rc):
     """GOO-821: an ask answer for a job whose home is another Mac is handed
@@ -6043,6 +6079,11 @@ def test_goo_821_a_linked_chat_retry_still_reads_as_a_plain_retry(chat, monkeypa
 @pytest.mark.parametrize("text,found", [
     (f"resume it with claude --resume {SID}", True),
     (f"`claude  --resume {SID.upper()}`", True),
+    (rf"claude \-\-resume {SID}", True),
+    (r"Claude \-\-resume\=" + SID.replace("-", r"\-"), True),
+    (f"Claude --resume {SID}", True),
+    (f"claude --resume={SID}", True),
+    (f"claude -r {SID}", True),
     ("see https://claude.ai/code/" + RC, True),
     ("pass --resume to the runner; claude --resume reads a session id", False),
 ])

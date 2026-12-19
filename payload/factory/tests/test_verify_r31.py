@@ -367,15 +367,18 @@ def test_c1_bidi_owner_session_email_are_removed(monkeypatch):
     name, a session link or id and an email address `scan` refuses become
     marks, so `scan` finds nothing in the copy."""
     monkeypatch.setattr(F, "OWNER_NAME", "ownername")
+    sid = "8f0c2b1e-1111-2222-3333-444455556666"
     text = ("csi \x9b31m here, nel\x85, rlo ‮gnp.exe‬, iso ⁦x⁩.\n"
             "By OwnerName, see https://claude.ai/code/session_01ABCDEFGHIJKLMNOPQRSTUV and "
             "session_01ZYXWVUTSRQPONMLKJIHGFE.\n"
+            f"Run claude --resume {sid}, Claude --resume={sid}, claude \\-\\-resume {sid} or claude -r {sid}.\n"
             "Mail jane@corp-mail.com, keep bot@example.com and noreply@github.com.\n")
     out = F.agent_text(text, 4000)
     for gone in ("\x9b", "\x85", "‮", "‬", "⁦", "⁩", "OwnerName",
                  "claude.ai/code/session", "session_01", "jane@corp-mail.com"):
         assert gone not in out, gone
     assert "By <owner>, see <session> and <session>." in out
+    assert "Run <session>, <session>, <session> or <session>." in out
     assert "Mail <email>, keep bot@example.com and noreply@github.com." in out
     assert "csi 31m here, nel, rlo gnp.exe, iso x." in out
     assert F.scan(out, "review", models=False) == []

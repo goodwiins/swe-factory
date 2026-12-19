@@ -206,9 +206,12 @@ A verified dialog answer stays on the home Mac. The legacy explicit
 comment ending `(from chat, <host>, <time>, q=<hash>, ref <record>)`.
 GOO-821: above that last line the comment names the conversation the answer
 came from, `Conversation: <its Remote Control page, else claude --resume
-<session id>>`, an audit aid that grants nothing. answers.md and what
-`F answers` prints leave it out, and the privacy scan refuses either link in
-commits and PR bodies.
+<session id>>`, an audit aid that grants nothing. A session id that is not a
+UUID gets no resume command, so the line is left out. answers.md and what
+`F answers` prints leave the line out, and the privacy scan refuses either
+link in commits and PR bodies, the resume command also as `claude -r` or
+`--resume=`, in any letter case of `claude`, and with Markdown-escaped
+dashes.
 Every chat answer keeps the `(from chat)` heading in answers.md.
 It never decides a SENSITIVE escalation or opens the approver's flagged-PASS exit.
 
