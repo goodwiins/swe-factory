@@ -1828,6 +1828,14 @@ def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) ->
 @in_job_repo
 def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
     """A finished job's worktree, removed in its own repo."""
+    try:
+        resolved = wt.resolve(strict=True)
+        inside = CTX.WORKTREES in wt.parents and CTX.WORKTREES.resolve(strict=True) in resolved.parents
+    except (OSError, RuntimeError):
+        inside = False
+    if not inside:
+        acts.append(f"keep worktree {wt.name}: outside {CTX.WORKTREES} or cannot resolve path")
+        return
     if not apply:
         acts.append(f"remove worktree {wt.name} (if clean)")
         return
@@ -1836,7 +1844,7 @@ def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
         acts.append(f"keep worktree {wt.name}: lock busy")
         return
     try:
-        res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=CTX.REPO,
+        res = subprocess.run(["git", "worktree", "remove", str(resolved)], cwd=CTX.REPO,
                              capture_output=True, text=True)
     finally:
         _GIT_LOCK.release(took)
