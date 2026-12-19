@@ -715,8 +715,11 @@ does>` at a line start (a list marker before it is allowed), under
 `## Findings` or `## Notes`. Since 1.4.1 the helper reads the form in every
 section of the draft except `## Reproduction` (any title, such as
 `## Findings (diff)`, every section of the same name, and the lines before
-the first section), so a line under another heading still flags. On a
-PASS the helper records `diff-finding` for that form alone. It ignores
+the first section), so a line under another heading still flags. For
+flags alone, the container scan can also end Reproduction at a visible
+level-one or level-two heading such as `# Findings`, a bare `##` or an
+indented `## Findings`. This leaves the sections the review copies unchanged.
+On a PASS the helper records `diff-finding` for that form alone. It ignores
 prose, lines missing either part, decorated forms (`**DIFF-FINDING:**`,
 backticks), the form in mid-line and the two `<...>` placeholders copied
 together. Fenced lines are examples. When the fence readings disagree,
@@ -969,6 +972,11 @@ prefixes from the start of the draft. A top-level fence runs to its
 matching closing line or the end of the draft. Neither a heading nor a
 line with an info string can end it early. Where the scan can establish
 that a line is visible outside Reproduction, it can add a finding.
+For these additions only, a heading with one or two `#` marks outside a
+fence ends Reproduction. Up to three spaces can precede the marks, and
+a space or the end of the line must follow them. A deeper heading stays
+in Reproduction. Only the usual `## ` line in column zero opens a section
+or starts another `## Reproduction`.
 
 Only two kinds of examples qualify for exclusion. One is inside a fence
 that ends with its item or quote. The other is in the following top-level
@@ -983,8 +991,10 @@ but adds findings only after a paired block closes.
 The scan applies those exclusions only if it stays certain through the
 rest of the section, up to the next visible `## ` heading or the end of
 the draft. Then it can omit the example and flag a visible finding after
-the block. A line starting with `**` or `(`, a tab in a container prefix,
-a tight sibling list item or ambiguous indentation can stop the scan.
+the block. After checking for fences, the scan accepts a paragraph that
+starts with `(` or a backtick, or with `**` or `_` followed by an ASCII
+letter or digit. A thematic break, a tab in a container prefix, a tight
+sibling list item or ambiguous indentation can still stop the scan.
 If it stops, the helper keeps all four readings' original flags for that
 section. They may have seen only the example and missed the real line.
 Even a later section can have a separate fence mismatch. If the scan
@@ -994,12 +1004,14 @@ flags if excluding the examples would leave none. The unclassified line
 itself adds no finding.
 
 The helper applies exclusions by original character offset and lists each
-cleaned finding once. It reserves the ten places for original findings
-before filling unused places with additions. Two lines hold the same
-finding when their cleaned texts are equal, whatever the raw lines hold.
-If an excluded example has the same text as a visible finding, that
-finding keeps the earlier place at the limit. The helper displays it at the visible line's position in
-draft order. The scans take time proportional to the length of the draft.
+cleaned finding once. Two lines hold the same finding when their cleaned
+texts are equal, whatever the raw lines hold. The ten places go first to
+the four original readings, then to additions from the container scan.
+If an excluded example matches a visible finding, the finding keeps the
+earlier place at the limit but appears at the visible line's position in
+draft order. Findings exposed only by the extra headings that end
+Reproduction take any places left after that, even if an earlier example
+has the same text. The scans take time proportional to the length of the draft.
 
 Every section titled exactly `Findings` (or `Notes`,
 or `Reproduction`) is read, joined in draft order (an empty or `None.` one
