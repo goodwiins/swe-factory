@@ -1,5 +1,5 @@
 {
-  "version": "0.2.153",
+  "version": "0.2.154",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -184,7 +184,7 @@
     {
       "src": "payload/factory/bin/helper/lease.py",
       "dst": ".claude/factory/bin/helper/lease.py",
-      "sha256": "c40fef38e99b9562123d94217c50dc13e071846de932d59efaf1cd3c9934846a",
+      "sha256": "1e7f89ecb94f8660bafd327f77a565d480ca7e212c498335a26f2ee724eda3a5",
       "mode": 420
     },
     {
@@ -1120,7 +1120,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "8731e8d92c433006b5fb3b89567d46c9d6f87cd9fa9da0e9413926af3edca2a5",
+      "sha256": "886ebad4cfda6069483dfa0632abf7f8cfbe8d7e4ef71dbf75e87108be2ae679",
       "mode": 420
     },
     {
@@ -2029,7 +2029,8 @@
       "d4405e0c6d9e6409d0226ea6fa1e841b04feef5a30d9e876837971541bfc2220",
       "d6072c1c69d9d931ecc438cbbc20cce04b9ea0316852d54b8f93734ccd0e87e8",
       "da26af5c7bf560a7ee123a952795af47fbc9fd02db4bf379c4bbefd9e11b3f6e",
-      "e10cf805f71a0d00cfebf7954d11fcb1159f374940270b0e5691aaad82df9a8a"
+      "e10cf805f71a0d00cfebf7954d11fcb1159f374940270b0e5691aaad82df9a8a",
+      "ef1a38acf0a9073f5161425f6bedf48efeb13ef50ca889ab087f7173ed11f6d1"
     ],
     ".claude/factory/bin/helper/lease.py": [
       "1de2a5fe570db5da0b1f34f066b8bc007f65f48e075a26ecb128296c83d7707d",
@@ -2149,6 +2150,7 @@
       "09effcc3aa6b35c3a2ca99898257f471bf502edcae3c5d78b6bb058ca2766d06",
       "1ef541e468c247c6cab73de76b77e3469fa3d2f6e9bf2a6c986ab2923c51cb22",
       "278613ed1dfc0b2ee656f6aaf039336276948eca4dbdd317cf36676868f82b8e",
+      "3400f6390344e2b30196a57948ef4ad3cd082ef87c1a22eb51fcbddb0292831d",
       "4427daa090877c9ed78e8df1ca0dcb6c0627d03c9fdc62a8c25e79d753331a66",
       "7827f72a2144ad8dae2037a431dbdc8465ec4b28b4529565238aa50075c98588",
       "898f562ee4bebac9fb42a47382c39a04c307bfa009a97b658ade0c0216eaa17b",
@@ -2784,6 +2786,7 @@
       "73ce535bafe2beace66fe4ca0afa3d6ba5e371099675228447e445b33c01ff0a",
       "746a3022c1f293e09131137dc9ebc5ed148444ceb46f02bc5471deb092b08feb",
       "7f69287ce358feaea5a571696abab1cbaf82a81662279f8795b7bb2c8fae34c5",
+      "8731e8d92c433006b5fb3b89567d46c9d6f87cd9fa9da0e9413926af3edca2a5",
       "8ac5fa3cf560617e44a2ff358f6f3590df6de64a72dddc8f178e06763631caec",
       "93a993f81a24c5f26bc003424910dd4628faefdb766d27937905c683dd19f22a",
       "9de20567e587c1a15d3316848650ba83693a25602418e70c5e8c5fced6ef8f34",
@@ -3020,6 +3023,7 @@
       "c30d83e81a78052dfd31040d0d8e30d7342e2baadaf23ccc7c231705aeb11de7",
       "c6c22ed83357b02b37bb15992623b23593029f810cb3293733d889877d54efe8",
       "cbb0562cdb47352a184879d7578e58b99fceba2f6caf4604068c280915b7aa6a",
+      "ce7e61e69f7244db7514e43538b4bd51d5957bc0d0a7a569b6b89d0d5a9593b3",
       "cf89bf61aadf1d14222618bc479dc1239de35a8b2b0a9aaf3b64f6d18e525ae6",
       "cf8e44023e5c2f1deb91e5d61ea901748ebe79d64b0e35c5f3e0982e0b6f8b41",
       "d26dc1ccde13aeef20f6472fcbfc583f31ef6940d2d3c7ef6e8ea0ec7f2e0c6b",
@@ -3121,6 +3125,7 @@
       "c3fd319715ce34cb2c3070fad17f7f641ccdb66f4e132be62b609f6766d8ce58",
       "caeeddbe219fc2cda8fc1d07661211371371a41123166d31a28ac771bf1cbee8",
       "e88bd7033886f388858f4b9cde356a15b26e8d46d440c142f2169c7e5225e6bf",
+      "ea55dd2f3b9fe15fc7f012fb3e87dbc3e2ea3629f7eda204e86347f1d93c3457",
       "f31e29a6161c2fb3890f1da9eaffae8aaac273693d12ad31cb2754e0793f6332",
       "f6a00c98f87e33408e0d65547e64424bd5463da310c1422cf5e48404b148750c"
     ],
