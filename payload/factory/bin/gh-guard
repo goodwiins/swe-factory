@@ -404,6 +404,46 @@ ENV_EDIT = re.compile(r"\bpop\b|\bdel\b|unsetenv|putenv|\bdelete\b|clear\(")
 # (`unset X`, `X=`) counts only where the code can run it; a child started
 # with a built environment beside the old edit words, and the os module by
 # reflection with a name spelt in pieces, count too.
+# Known limit of #164: four targets that read like reads count as well. A
+# TypeScript assertion on the target (`X! = v`, `(X as T) = v`,
+# `(<T>X) = v`), an alias of os.environ in a tuple's targets
+# (`e['X'], y = '', 0`), a php array or list() pattern
+# (`[$_ENV['X']] = ['']`), and tcl's lassign (`lassign {{} 1} env(X) y`).
+# Review: the assertion also counts on any object's key (`e.X! = v`, as
+# `e.X = v` does), on a key in a variable (`process.env[k]! = v`), chained
+# or around a group (`(<A><B>X) = v`, `(<A>(X)) = v`), and a nested php
+# pattern followed by another item (`[[$_ENV['X']], $b] = $v`). Round 3:
+# also on an alias with the key in a variable (`env[k]! = v`), and a
+# python alias as a for target (`for e['X'] in ['']`); `as` and
+# `satisfies` count only in JavaScript code (not its strings or comments,
+# not SQL's cast(x as t)), a lambda's defaults and a case guard are reads,
+# and a php `[` after blanks that follow a value is a subscript.
+# Round 4: also behind Bun's env (`const { env } = Bun; env[k]! = v`), a
+# php pattern after the open tag, a comment line or a control head, with
+# keyed items, wider TypeScript types (`as string[]`, `as Array<T>`,
+# `as 'x'`, `as typeof x`), a python alias with the key in a variable
+# (`e[k], y = '', 0`), and a quoted or braced tcl env word. Reads: an
+# f-string's or a template's text, JSX text, a with statement's next item,
+# `as` text in other languages and a python comment with no interpreter.
+# Round 5: also any type after `as` (the group is scanned to its `)`), a
+# write after JSX text with an apostrophe (either reading of the code can
+# deny), a python alias whose next line starts with `[`, and tcl's lassign
+# run by eval or uplevel. Reads: a php double quoted string's text, a php
+# name after $, -> or :: spelt like a keyword, JSX text after {...}, a
+# counter keyed by the name on a dict that is no alias, and `=>` with no
+# interpreter. Round 6: a `/` after ++ or -- is read as main reads it, a
+# reading whose literals do not end is left out (never read raw), and the
+# raw JSX reading masks only an element's text after a tag where JSX can
+# start; also tcl's lassign in eval's [list ...] or "..." script or under
+# interp or namespace eval, ((env[k]) as T) = v, and python aliases bound
+# with an annotation, a walrus, a chain, parentheses, getattr or a
+# from-import over lines. Reads: a php name after -> or :: and a blank or
+# comment, and page text after a ?> in a php line comment. Round 7 reads:
+# a php array write keyed by a call on an array that holds $_ENV (each
+# closer after the item closes a bracket that opens a pattern), a method
+# or function named list, the } of $ {...} or of a php 7 offset ($a{0})
+# with blanks before the [, and JSX text holding `;`, an entity or a
+# {...} container, or after a tag with an expression attribute.
 _OWNER_ID = r"(?:%s)\b" % "|".join(OWNER_ENV)
 # blanks and comments between a call's ( and its argument
 _GAP = r"(?:\s|#[^\n]*\n|//[^\n]*\n|/\*(?:[^*]|\*(?!/)){0,400}\*/)*"
@@ -421,6 +461,264 @@ _INDEX_SET = re.compile(r"\s*" + _ASSIGN_OP)
 _PL_SET = re.compile(r"\s*(?:" + _ASSIGN_OP + r"|x=)")
 _PHP_SET = re.compile(r"\s*=(?![=>])")
 _HANDLE_SET = re.compile(r"\s*=")
+# TypeScript erases an assertion on a target and keeps the write: `X! = v`
+# (a blank or comment between ! and =, as `X != v` and `X! == v` compare),
+# `X! ??= v`, `(X as T) = v`, `((X! as A | B)) = v`
+_JS_BLANK = r"(?:\s|//[^\n]*\n|/\*(?:[^*]|\*(?!/)){0,400}\*/)"
+_TS_BANG = r"!+(?:" + _JS_BLANK + r"+=(?![=~>])|" + _JS_BLANK + r"*(?:\?\?=|\|\|=|&&=))"
+# Review round 3: `as` and `satisfies` are English and SQL words too
+# ("cast(s.X as text) = ?"), so this form is read only in JavaScript, with
+# its strings and comments masked (_js_code_text).
+# Round 5: a type is not read word by word (as {}, as string & {}, as
+# () => void, as NodeJS.ProcessEnv['X']): after the word, one scan finds
+# the `)` that closes the group, and the group counts when an assignment
+# follows it (_ts_as_assigned).
+_TS_INDEX_SET = re.compile(r"\s*" + _TS_BANG)
+# (round 6: also behind more parentheses, ((env[k]) as T) = v)
+_TS_AS_HEAD = re.compile(r"[\s)!]*(?=\b(?:as|satisfies)\b)")
+_TS_AS_TOKEN = re.compile(r"[()\[\]{}]|\b(?:as|satisfies)\b")
+_TS_AS_ASSIGN = re.compile(r"\s*(?:=(?![=~>])|\?\?=|\|\|=|&&=)")
+_TS_AS_MORE = re.compile(r"\s*(?:\)|!*\s*\b(?:as|satisfies)\b)")
+
+
+def _ts_as_assigned(text: str) -> set:
+    """Round 5: the starts of the `as` and `satisfies` words whose group is
+    assigned to: `(X as T) = v`, `((X! as A) as B) = v`. One pass with a
+    stack of open brackets; a group that a `)` or a further `as` follows
+    hands its words to the group around it (the smaller list joins the
+    larger, so the pass stays linear). A type's own brackets are counted,
+    so `as {a: 1}` or `as (string)` end where the group does."""
+    hits, stack = set(), [("", [])]
+    for m in _TS_AS_TOKEN.finditer(text):
+        t = m[0]
+        if t in "([{":
+            stack.append((t, []))
+        elif t in ")]}":
+            if len(stack) == 1:
+                continue
+            opener, words = stack.pop()
+            if t != ")" or opener != "(" or not words:
+                continue
+            if _TS_AS_ASSIGN.match(text, m.end()):
+                hits.update(words)
+            elif _TS_AS_MORE.match(text, m.end()):
+                outer = stack[-1][1]
+                if len(words) > len(outer):
+                    outer, words = words, outer
+                    stack[-1] = (stack[-1][0], outer)
+                outer.extend(words)
+        else:
+            stack[-1][1].append(m.start())
+    return hits
+
+
+class _TsAsSet:
+    """Round 5: matches, for _index_edit and the key forms, where a target
+    ends and an assigned `as` group starts (_ts_as_assigned)."""
+
+    def __init__(self, text: str):
+        self.text, self.hits = text, _ts_as_assigned(text)
+
+    def match(self, text: str, pos: int) -> bool:
+        m = _TS_AS_HEAD.match(text, pos)
+        return bool(m and m.end() in self.hits)
+
+    def after(self, rx: re.Pattern) -> bool:
+        """Does an assigned `as` group follow a match of rx?"""
+        return bool(self.hits) and any(self.match(self.text, m.end())
+                                       for m in rx.finditer(self.text))
+
+
+# php: $_ENV[...] as an item of an array or list() pattern that is assigned
+# ([$_ENV['X']] = [''], list($a, $_ENV['X']) = $v). The opening bracket is
+# not a subscript ($seen[$_ENV['X']] = 1), the other items are plain
+# variables or patterns two levels deep, and after the item only closers
+# and further items after a comma stand before the `=` ([[$_ENV['X']], $b]
+# = $v, not $seen[[$_ENV['X']][0]] = 1). Review round 3: php allows
+# blanks before a subscript ($seen [$_ENV['X']] = 1), so a `[` after
+# blanks opens a pattern only after a character that cannot end a value:
+# `}` ends a block there, and a keyword such as `else` or `return` starts
+# an expression.
+# Round 4: keyed items ('k' => $_ENV['X'], 0 => ...), read on the code
+# with its strings emptied (_php_list_text).
+_PHP_ITEMS = (r"(?:[\s\w$,&>:'\"-]|=>|[\[(](?:[^\[\]()]|[\[(][^\[\]()]{0,80}[\])]){0,80}[\])])"
+              r"{0,200}?")
+# Round 5: a word after $, ->, ?-> or :: is a variable, property or
+# method name ($do [$_ENV['X']] = 1, $x->if($y)[...] = 1), no keyword.
+_PHP_KEYWORD_END = "|".join(r"(?<=\b%s)(?<![$>:]%s)" % (w, w) for w in (
+    "return", "else", "echo", "print", "yield", "and", "or", "xor", "do"))
+# (the keyword starts at most 40 characters before its `(`)
+_PHP_CONTROL_HEAD = re.compile(r"(?<![$>:])\b(?:if\s{0,38}|elseif\s{0,34}|while\s{0,35}|for\s{0,37}"
+                               r"|foreach\s{0,33}|switch\s{0,34})\(", re.I)
+_PHP_OPEN_TAG = re.compile(r"<\?(?:php\b|=)", re.I)
+_PHP_MEMBER_GAP = re.compile(r"(->|::)\s+")
+
+
+_PHP_HEREDOC = re.compile(r"<<<[ \t]*([\"']?)([A-Za-z_]\w*)\1[ \t]*\n")
+
+
+def _php_no_heredoc(code: str) -> str:
+    """Round 4: php code with each heredoc's or nowdoc's text left out, one
+    scan (a heredoc that does not end keeps the rest as it is)."""
+    out, i = [], 0
+    while True:
+        m = _PHP_HEREDOC.search(code, i)
+        if not m:
+            break
+        end = re.compile(r"\n[ \t]*" + m[2] + r"\b").search(code, m.end() - 1)
+        if not end:
+            break
+        out.append(code[i:m.start()] + "''")
+        i = end.end()
+    out.append(code[i:])
+    return "".join(out)
+
+
+def _php_page_code(text: str) -> str:
+    """Round 4: masked php with the page text from ?> to the next open tag
+    left out."""
+    out, i = [], 0
+    while True:
+        j = text.find("?>", i)
+        if j < 0:
+            break
+        out.append(text[i:j] + ";")
+        m = _PHP_OPEN_TAG.search(text, j + 2)
+        if not m:
+            return "".join(out)
+        i = m.start()
+    out.append(text[i:])
+    return "".join(out)
+
+
+def _php_brace_value(text: str, i: int) -> bool:
+    """Round 7: does the `{` at i open ${...}, ->{...} or a php 7 offset
+    ($a{0}), so that its `}` ends a value? Blanks (and the blank comments
+    of the masked text) may stand before it. Each walk back covers only
+    the blanks and the one name right before this `{`, so it stays linear."""
+    j = i
+    while j and text[j - 1].isspace():
+        j -= 1
+    if text[j - 1:j] in ("$", "]") or text[j - 2:j] == "->":
+        return True
+    k = j
+    while k and (text[k - 1].isalnum() or text[k - 1] == "_"):
+        k -= 1
+    return k < j and (text[k - 1:k] == "$" or text[k - 2:k] == "->")
+
+
+def _php_list_text(code: str) -> str:
+    """Round 4: the php code _PHP_LIST_SET reads: comments blank and strings
+    empty (_masked_code), so a statement can start after a comment line;
+    the open tag and the `)` that ends an if, elseif, while, for, foreach
+    or switch head as `;`, where a statement starts; and the `}` that ends
+    ${...} or ->{...} as `'`, a value, as a subscript can follow it. A
+    php 8 attribute (#[A]) is code, not a comment; the text of a heredoc
+    and the page text after ?> are not code. Round 6: a ?> ends a // or #
+    comment and php mode, as php reads it (a newline put before each ?>
+    ends the comment first; in a string or a /* */ comment it changes
+    nothing), and the blanks after ->, ?-> and :: go, so a name after
+    them is seen as one ($x-> do [...] = 1). Round 7: also the `}` of a
+    ${...} with blanks or a comment after the $ ($ {'v'}) and of a php 7
+    offset ($a{0}, $a->b {0}, $a[0]{1}) is a value."""
+    text = _PHP_OPEN_TAG.sub(";", _php_page_code(_masked_code(
+        _php_no_heredoc(code.replace("#[", " [")).replace("?>", "\n?>"), "php")))
+    text = _PHP_MEMBER_GAP.sub(r"\1", text)
+    if "(" not in text and "{" not in text:
+        return text
+    out, stack, last = [], [], 0
+    # round 7: the ( of each control head, found in one scan
+    heads = {m.end() - 1 for m in _PHP_CONTROL_HEAD.finditer(text)}
+    for m in re.finditer(r"[(){}]", text):
+        i, c = m.start(), m[0]
+        if c == "(":
+            stack.append(";" if i in heads else "")
+        elif c == "{":
+            stack.append("'" if _php_brace_value(text, i) else "")
+        elif stack:
+            mark = stack.pop()
+            if mark:
+                out.append(text[last:i] + mark)
+                last = i + 1
+    out.append(text[last:])
+    return "".join(out)
+# Round 7: where a pattern can open; list( is no method or function
+# ($o->list(...), Repo::list(...), $list(...))
+_PHP_LIST_START = (r"(?:(?<![\w\])}'\"$\s])\[|(?:(?<![\w\])'\"$\s])|(?i:" + _PHP_KEYWORD_END
+                   + r"))\s+\[|(?<!->)(?<!::)(?<!\$)\b(?i:list)\s*\()")
+_PHP_LIST_OPEN = re.compile(_PHP_LIST_START)
+# (round 7: the items after a closer, before the next one, are at most 24;
+# each search of 200 there cost more than base's whole check)
+_PHP_LIST_SET = re.compile(
+    _PHP_LIST_START + _PHP_ITEMS
+    + r"\$_(?:ENV|SERVER)\s*\[[^\[\]]{0,80}\]" + _PHP_ITEMS
+    + r"(?P<run>[\])](?:\s*(?:," + _PHP_ITEMS.replace("{0,200}?", "{0,24}?")
+    + r")?[\])]){0,7})\s*=(?![=>])")
+_PHP_BRACKET = re.compile(r"[\[\]()]")
+
+
+def _php_bracket_pairs(text: str) -> dict:
+    """Round 7: the opener of each closing ] or ), one pass with a stack (an
+    opener left open, as the ( of an if head whose ) reads as `;`, is
+    passed over)."""
+    pairs, stack = {}, []
+    for b in _PHP_BRACKET.finditer(text):
+        c = b[0]
+        if c in "[(":
+            stack.append((c, b.start()))
+            continue
+        want = "[" if c == "]" else "("
+        while stack and stack[-1][0] != want:
+            stack.pop()
+        if stack:
+            pairs[b.start()] = stack.pop()[1]
+    return pairs
+
+
+def _php_list_opener(text: str, j: int) -> bool:
+    """Round 7: does the [ or ( at j open a pattern (_PHP_LIST_START)?"""
+    k = j
+    if text[j] == "(":
+        while k and text[k - 1].isspace():
+            k -= 1
+        k -= 4
+        if k < 0 or text[k:k + 4].lower() != "list":
+            return False
+    else:
+        while k and text[k - 1].isspace():
+            k -= 1
+    m = _PHP_LIST_OPEN.match(text, k)
+    return bool(m) and m.end() == j + 1
+
+
+def _php_list_write(text: str) -> bool:
+    """Round 7: a _PHP_LIST_SET match whose closers each close a pattern.
+    The first closer of the run after the item closes the bracket the match
+    opens; every further one closes a bracket opened before the match,
+    which must itself open a pattern ([[$_ENV['X']], $b] = $v), not a call
+    or a subscript ($m[f([$_ENV['X']])] = 1). The pairs are found once, in
+    one pass; a match that fails is tried again one character on, as the
+    search itself would."""
+    pos, pairs = 0, None
+    while True:
+        m = _PHP_LIST_SET.search(text, pos)
+        if not m:
+            return False
+        depth, outer = 0, []
+        for b in _PHP_BRACKET.finditer(text, m.start("run"), m.end("run")):
+            if b[0] in "[(":
+                depth += 1
+            elif depth:
+                depth -= 1
+            else:
+                outer.append(b.start())
+        if len(outer) < 2:
+            return True
+        if pairs is None:
+            pairs = _php_bracket_pairs(text)
+        if all(c in pairs and _php_list_opener(text, pairs[c]) for c in outer[1:]):
+            return True
+        pos = m.start() + 1
 
 
 def _index_edit(code: str, index, op, closer: str = "]") -> bool:
@@ -439,6 +737,10 @@ def _index_edit(code: str, index, op, closer: str = "]") -> bool:
     return False
 
 
+# tcl: the blank between two words of a command, and one whole word
+_TCL_GAP = r"(?:[ \t]|\\\n)+"
+_TCL_WORD = (r"(?:\{(?:[^{}]|\{[^{}]{0,200}\}){0,400}\}|\[(?:[^\[\]]|\[[^\[\]]{0,200}\]){0,400}\]"
+             r"|\"[^\"\n]{0,400}\"|[^\s;{\[\"][^\s;]{0,200})")
 # (a) the environment object, in each interpreter code_verdict reads
 ENV_DIRECT_EDIT = re.compile("|".join((
     # python: os.environ, environ, os.environb
@@ -471,6 +773,18 @@ ENV_DIRECT_EDIT = re.compile("|".join((
     # tcl (expect, tclsh): the env array
     r"\b(?:unset|set|append|lappend|incr)\s+(?:-\S+\s+)*(?:::)?env\s*\(",
     r"\barray\s+(?:unset|set)\s+(?:::)?env\b",
+    # lassign {{} 1} env(X) y: lassign as a command, its list as one word
+    # (braces, brackets or quotes closed, so not $env(X) or [info exists
+    # env(X)] inside it), then the names it sets, one of them the whole
+    # word env(...); round 5: also run by eval or uplevel ?level?; round 6:
+    # also by interp eval or namespace eval, and as eval's [list ...] or
+    # "..." script
+    r"(?m:(?:^|[;\[{])[ \t]*(?:(?:(?:::)?(?:eval|uplevel(?:" + _TCL_GAP + r"#?\d+)?|(?:interp|namespace)"
+    + _TCL_GAP + r"eval" + _TCL_GAP + _TCL_WORD + r")" + _TCL_GAP
+    + r"){1,4}(?:(?P<tcl_q>\")|\[[ \t]*list" + _TCL_GAP + r")?)?(?:::)?lassign" + _TCL_GAP + _TCL_WORD + r"(?:" + _TCL_GAP
+    + r"[^\s;\[\]{}\"]{1,200}){0,40}?" + _TCL_GAP
+    + r"(?:(?:::)?env\([^\s;]{0,200}\)|\"(?:::)?env\([^\s;\"]{0,200}\)\"|\{(?:::)?env\([^\s;{}]{0,200}\)\})"
+    r"(?(tcl_q)(?![^\s;\]}\"])|(?![^\s;\]}])))",
 )))
 # (b) an identity name as the key that goes, or gets a value, on any object
 OWNER_KEY_EDIT = re.compile("|".join((
@@ -490,10 +804,15 @@ OWNER_KEY_EDIT = re.compile("|".join((
     # e["X"] = "", e.X = '', $h{X} = '', set e(X) ""
     r"(?:\[\s*['\"`]?" + _OWNER_ID + r"['\"`]?\s*\]|\{\s*['\"`]?" + _OWNER_ID +
     r"['\"`]?\s*\}|\.\s*" + _OWNER_ID + r")\s*" + _ASSIGN_OP,
+    # the same write behind a TypeScript non-null assertion: e.X! = '', e['X']! = ''
+    r"(?:\[\s*['\"`]?" + _OWNER_ID + r"['\"`]?\s*\]|\.\s*" + _OWNER_ID + r")\s*" + _TS_BANG,
     r"\bset\s+(?:::)?\w*\(\s*" + _OWNER_ID,
     # a keyword argument: dict(CLAUDECODE=''), e.update(X=''), os.execle(p, a, dict(X=''))
     r"[(,]\s*" + _OWNER_ID + r"\s*=(?!=)",
 )), re.M)
+# ... and behind `as` or `satisfies`, read in JavaScript code only (_js_code):
+# (e['X'] as any) = '', (e.X satisfies string) = ''
+OWNER_KEY_AS = re.compile(r"(?:\[\s*['\"`]?" + _OWNER_ID + r"['\"`]?\s*\]|\.\s*" + _OWNER_ID + r")")
 # Round 2: shell text in the code (osascript's do shell script, expect's
 # send, os.system, a subprocess list): env -u X, export X, X=value, unset X.
 # The same text in a print, an f-string or a help string runs nothing, so it
@@ -574,30 +893,259 @@ ENV_HANDLE_EDIT = re.compile(
     ENV_EDIT.pattern + r"|\]\s*" + _ASSIGN_OP + r"|\bunset\b|\b(?:nil|undefined)\b|"
     r"\.\s*(?:update|popitem|remove|discard|__delitem__|__setitem__|replace|reject!?|"
     r"select!?|delete_if|keep_if|filter!?|except|without|omit|assign|merge!?|store|shift|"
-    r"splice)\s*\(")
+    r"splice)\s*\(|\]\s*" + _TS_BANG)  # review round 3: env[k]! = '' with env = process.env
+# (env[k] as string) = '' with env = process.env (JavaScript code only, _js_code)
+_HANDLE_AS_END = re.compile(r"\]")
 _PY_ENV_SUB = re.compile(r"\benvironb?\s*\[")
 # for os.environ['X'] in ..., with f as os.environ['X'] (not `for d in os.environ[...]`)
 _PY_FOR_AS_TARGET = re.compile(
     r"\b(?:for|as)\b(?:(?!\bin\b)[^\n;:=]){0,200}?\benvironb?\s*\[")
+# ... and with an alias: for e['X'] in [''], with f() as e['X'] (review round 3;
+# strings and comments masked, so text such as "used as d['X']" is no target;
+# a target holds no further for or as, so each part of the code is read once)
+# Round 4: an `as` target is one target or a bracketed group, so a comma
+# after it starts the next item (with open(a) as f, open(e['X']) as g).
+_PY_NO_KW = r"(?!\b(?:in|if|for|as)\b)"
+
+
+def _py_for_as(sub: str) -> re.Pattern:
+    """for and `as` targets that hold the subscript sub."""
+    # (JavaScript's for (const c of [...]) is no python for: with no
+    # interpreter the code may be either)
+    return re.compile(r"\bfor\b(?:(?!\b(?:of|const|let|var)\b)" + _PY_NO_KW
+                      + r"[^\n;:=]){0,200}?(?:" + sub + r")"
+                      r"|\bas\b\s*(?:\((?:" + _PY_NO_KW + r"[^\n;:=)]){0,200}?|\[(?:" + _PY_NO_KW
+                      + r"[^\n;:=\]]){0,200}?|(?:" + _PY_NO_KW + r"[^\n;:=,]){0,200}?)(?:" + sub + r")")
+
 _PY_HEADER = re.compile(r"[ \t]*(?:if|elif|while|else|try|finally|except|with|for|def|class|"
-                        r"async)\b")
+                        r"async|match|case)\b")
+_PY_LAMBDA = re.compile(r"(?<![\w.])lambda\b")
 _PY_TRIPLE = ('"' * 3, "'" * 3)
+_LIT_MARK = re.compile("\x01(\\d+)\x02")
 
 
-def _py_env_target(code: str) -> bool:
+def _interp_code(value: str, lang: str) -> str:
+    """Round 4: the code in an interpolated literal, its text left out: the
+    {...} parts of a python f-string, the ${...} parts of a JavaScript
+    template (`${(e.X as any) = ''}` is code, `cast(t.X as int) = ${v}` is
+    text). Round 5: the {$...} and ${...} parts of a php double-quoted or
+    backtick string (`"[$_ENV[K]] = $v"` is text). Other languages'
+    literals stay whole."""
+    if lang not in ("py", "js", "php"):
+        return value
+    out, i, n = [], 0, len(value)
+    while i < n:
+        if lang == "py" and value.startswith(("{{", "}}"), i):
+            i += 2
+            continue
+        start = i + 1 if (lang == "py" and value[i] == "{"
+                          or lang == "php" and value.startswith("{$", i)) else (
+            i + 2 if lang != "py" and value.startswith("${", i) else -1)
+        if start < 0:
+            i += 1
+            continue
+        j, depth, quote = start, 1, ""
+        while j < n:
+            c = value[j]
+            if quote:
+                if c == "\\":
+                    j += 1
+                elif c == quote:
+                    quote = ""
+            elif c in "'\"`":
+                quote = c
+            elif c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(value[start:j])
+        i = j + 1
+    return " ; ".join(out)
+
+
+def _masked_code(code: str, lang: str, whole=True):
+    """Review round 3: code with its comments blank and its string literals
+    empty (code_strings), except a literal that is an identity name (the key
+    in e['X']) or holds code (an interpolation), which stays. The code as it
+    is when a literal or comment does not end. Round 4: of an f-string or a
+    template only the code stays (_interp_code). Round 5: whole=None gives
+    None for such code."""
+    got = None if "\x01" in code else code_strings(code, lang)
+    if got is None:
+        return code if whole else None
+    text, lits = got
+
+    def keep(m: re.Match) -> str:
+        value, interp, kind = lits[int(m[1])]
+        q = kind if kind in "'\"`" else "'"
+        return q + (_interp_code(value, lang) if interp else value if value in OWNER_ENV
+                    else "") + q
+    return _LIT_MARK.sub(keep, text)
+
+
+# Round 4: JSX text, the text of an element up to a closing tag
+# (<code>(process.env.X as string) = ''</code>), after an opening or a
+# closing tag. In code with strings, comments and regexes masked, `</`
+# starts nothing but a closing tag; it is spelt `<#` while code_strings
+# reads the code, which would take `/b> ... </` for a regex. Round 5: also
+# after the `}` that closes an expression container (<code>{x} text</code>),
+# and only before a whole closing tag (`a </b/.x` is a comparison).
+_JSX_TEXT = re.compile(r"(<[A-Za-z][\w.:-]*(?:\s[^<>{}]{0,400})?>|<#[\w.:-]*\s*>|\})"
+                       r"[^<>{};]{1,4000}(?=<#[\w.:-]*\s*>)")
+# Round 7: after an opening tag (its attributes may hold {...}) or a
+# closing tag, the text runs to a closing tag over `;` (a statement shown
+# as text, an entity such as &apos;) and over {...} containers (one more
+# level of braces inside, as style={{ a: 1 }}), which stay as the code
+# they are (<code>{x}; (e.X as any) = ''</code>). Text cannot
+# hold `<`, so from a closing tag it reaches only a closing tag of an
+# element still open there: it is that element's text, never code after
+# the element.
+_JSX_CHILDREN = re.compile(r"(<[A-Za-z][\w.:-]*(?:\s(?:[^<>{}]|\{(?:[^<{}]|\{[^<{}]{0,400}\}){0,400}\}){0,400})?>"
+                           r"|<#[\w.:-]*\s*>)"
+                           r"((?:[^<>{}]|\{(?:[^<>{}]|\{[^<>{}]{0,400}\}){0,400}\}){1,4000})(?=<#[\w.:-]*\s*>)")
+_JSX_CONTAINER = re.compile(r"\{(?:[^{}]|\{[^{}]*\})*\}")
+
+
+def _jsx_masked(text: str) -> str:
+    """JSX text left out of masked JavaScript code, its {...} containers
+    kept (_JSX_CHILDREN, then _JSX_TEXT)."""
+    text = _JSX_CHILDREN.sub(lambda m: m[1] + " ".join(_JSX_CONTAINER.findall(m[2])), text)
+    return _JSX_TEXT.sub(r"\1", text)
+# Round 6: in code whose strings are not read yet, only the text right
+# after an opening tag that stands where JSX can start (after = ( , ? : >
+# { [ & | or return; not "<b>" in a string) counts, and only when it holds
+# a quote (<b>it's</b>), the one case the masked reading gets wrong.
+_JSX_RAW_TEXT = re.compile(r"((?:^|[=(,?:>{\[&|]|\breturn\b)\s*<[A-Za-z][\w.:-]*(?:\s[^<>{}]{0,400})?>)"
+                           r"([^<>{};]{1,4000})(?=<#[\w.:-]*\s*>)")
+_QUOTE_CHAR = re.compile("['\"`]")
+
+
+def _js_code_text(code: str, whole=True):
+    """Round 4: JavaScript code with strings, comments, regexes and JSX text
+    masked (_masked_code, _JSX_TEXT). Round 6: whole=None gives None when a
+    literal does not end."""
+    got = _masked_code(code.replace("</", "<#"), "js", whole)
+    return None if got is None else _jsx_masked(got)
+
+
+def _js_code_texts(code: str) -> list:
+    """Round 5: the readings of JavaScript code an assertion write is looked
+    for in; either one can deny. A quote in JSX text (<b>it's</b>) can open
+    a string in the first reading that hides a later write: the second
+    masks that JSX text (_JSX_RAW_TEXT) before the strings are read. A
+    reading whose literals do not end is left out, never read raw (round
+    6), so no reading can find a write in a string or a comment."""
+    texts = [t for t in (_js_code_text(code, None),) if t is not None]
+    quoted = []
+
+    def blank(m: re.Match) -> str:
+        if not _QUOTE_CHAR.search(m[2]):
+            return m[0]
+        quoted.append(1)
+        return m[1]
+    alt = _JSX_RAW_TEXT.sub(blank, code.replace("</", "<#"))
+    if quoted:
+        alt = _masked_code(alt, "js", None)
+        if alt is not None:
+            alt = _jsx_masked(alt)
+            if alt not in texts:
+                texts.append(alt)
+    return texts
+
+
+# an `as` word and a closing parenthesis that is assigned to; two scans,
+# a cheap test before the texts are built
+_TS_AS_WORD = re.compile(r"\b(?:as|satisfies)\b")
+_TS_AS_END = re.compile(r"\)\s*(?:=(?![=~>])|\?\?=|\|\|=|&&=)")
+
+
+def _ts_as_sets(code: str, interp: str) -> tuple:
+    """Round 4: where an `as` or `satisfies` write is looked for: the
+    readings of the JavaScript code (_js_code_texts), any of which can
+    show it; with no interpreter the code may be python too, so its python
+    masking must show it as well. ([], None) when no JavaScript can run the
+    code, or it has no `as` or `satisfies` word or no `) =` (masking
+    removes text, so what the code lacks no masked text has)."""
+    if not _js_interp(interp) or not (_TS_AS_WORD.search(code) and _TS_AS_END.search(code)):
+        return [], None
+    py = None if interp else _masked_code(code, "py", None)
+    if not interp and py is None:
+        return [], None  # round 6: no python reading, so no write shown
+    return [_TsAsSet(t) for t in _js_code_texts(code)], py and _TsAsSet(py)
+
+
+def _ts_as_write(sets: tuple, test) -> bool:
+    """Does test hold on one JavaScript reading (and the python one)?"""
+    js, py = sets
+    return any(test(t) for t in js) and (py is None or test(py))
+
+
+def _js_interp(interp: str) -> bool:
+    """Is code run by interp JavaScript or TypeScript? An unknown one may be."""
+    return (not interp or code_lang(interp) == "js"
+            or SHEBANG_WRAPPERS.get(base_name(interp)) == "node")
+
+
+# Round 4: a python name bound to the environment or a copy of it:
+# e = os.environ, env = os.environ.copy(), d = dict(os.environ),
+# from os import environ as e
+# Round 6: also an annotated name at a line's start (e: dict = os.environ),
+# a walrus (e := os.environ), a chain (e = env = os.environ), the value in
+# parentheses or from getattr(os, 'environ'), and a name in a from-import
+# in parentheses over several lines
+_PY_ENV_VALUE = (r"(?:\(\s*)?(?:(?:dict\s*\(\s*|\{\s*\*\*\s*)?(?:os\s*\.\s*)?environb?\b"
+                 r"|getattr\s*\(\s*os\s*,\s*['\"]environb?['\"]\s*\))"
+                 r"(?:\s*\.\s*copy\s*\(\s*\))?(?:\s*\))?(?![ \t]*[.\[(])")
+_PY_ENV_ALIAS = re.compile(
+    r"(?<![\w.])([A-Za-z_]\w*)\s*:?=\s*(?:[A-Za-z_]\w*\s*=(?!=)\s*){0,3}" + _PY_ENV_VALUE
+    + r"|(?m:^)[ \t]*([A-Za-z_]\w*)[ \t]*:[^=\n]{1,80}?=(?!=)\s*" + _PY_ENV_VALUE
+    + r"|\bimport\b[^\n;]{0,200}?\benvironb?\s+as\s+([A-Za-z_]\w*)"
+    r"|\bimport\s*\(\s*(?:[\w\s,]{0,400}?,\s*)?environb?\s+as\s+([A-Za-z_]\w*)")
+
+
+# Round 5: a subscript that is a whole target item: what follows it ends
+# the item or assigns (e['X'], y = ... ; e['X'] += 'a'; for e['X'] in ...)
+_PY_WHOLE_ITEM = r"(?=[ \t]*(?:[,)\]:]|=(?!=)|[-+*/%&|^@<>]{1,3}=|in\b))"
+
+
+def _py_env_aliases(code: str) -> list:
+    """Round 4: the names _PY_ENV_ALIAS binds, at most 20."""
+    names = {m[1] or m[2] or m[3] or m[4] for m in _PY_ENV_ALIAS.finditer(code)}
+    return sorted(names)[:20]
+
+
+def _py_env_target(code: str, sub=_PY_ENV_SUB) -> bool:
     """GOO-911 review: os.environ[...] as an assignment, for or `as` target
     anywhere in the target list (`os.environ['X'], y = '', 0`,
     `[os.environ['X']] = ['']`, `for os.environ['X'] in ['']`). Round 2: one
     pass over the code (no rescan per `=`), brackets span lines, and a
     compound statement's body after its `:` (`if os.environ['X']: m = 1`) is
-    a statement of its own."""
-    subs = [m.start() for m in _PY_ENV_SUB.finditer(code)]
+    a statement of its own. With another sub (an alias of the
+    environment: `e['X'], y = '', 0`) a subscript counts only as code and
+    outside every call and subscript, so `print(\n e['X'], end='')` and
+    `seen[e['X']] += 1` are reads. Round 3, alias scan: a lambda's
+    parameters up to its `:` are no target (`lambda k=e['X'], d=None: k`),
+    and a for or `as` target counts (`for e['X'] in ['']`)."""
+    subs = [m.start() for m in sub.finditer(code)]
     if not subs:
         return False
-    if _PY_FOR_AS_TARGET.search(code):
-        return True
+    if sub is _PY_ENV_SUB:
+        if _PY_FOR_AS_TARGET.search(code):
+            return True
+    else:
+        # round 6: code whose literals do not end shows no alias for target
+        masked = _masked_code(code, "py", None)
+        if masked is not None and _py_for_as(sub.pattern).search(masked):
+            return True
     n, i, k, depth, quote, start = len(code), 0, 0, 0, "", 0
     header = bool(_PY_HEADER.match(code))
+    # alias scan: the subscripts' starts, the depth of the outermost open
+    # call or subscript, the last code character, a subscript met in a target
+    at, shut, last, met = (set(subs) if sub is not _PY_ENV_SUB else ()), 0, "", False
+    lambdas = []  # alias scan: the depth of each lambda whose `:` is still to come
     while i < n:
         c = code[i]
         if quote:
@@ -616,6 +1164,7 @@ def _py_env_target(code: str) -> bool:
         if c in "'\"":
             quote = code[i:i + 3] if code[i:i + 3] in _PY_TRIPLE else c
             i += len(quote)
+            last = c
             continue
         if c == "#":
             j = code.find("\n", i)
@@ -624,21 +1173,44 @@ def _py_env_target(code: str) -> bool:
         if c == "\\" and code[i + 1:i + 2] == "\n":
             i += 2
             continue
+        if at and c == "l" and _PY_LAMBDA.match(code, i):
+            lambdas.append(depth)
+            i, last = i + 6, "a"
+            continue
+        met = met or (i in at and not shut and not lambdas)
         if c in "([{":
             depth += 1
+            if not shut and last and (last.isalnum() or last in "_)]}'\""):
+                shut = depth  # f(, d[, "s"[: what is inside is no target
         elif c in ")]}":
+            shut = 0 if depth == shut else shut
             depth = max(depth - 1, 0)
+            while lambdas and lambdas[-1] > depth:
+                lambdas.pop()
+        elif c == ":" and lambdas and lambdas[-1] == depth:
+            lambdas.pop()  # the end of a lambda's parameters
         elif depth == 0 and (c in ";\n" or (c == ":" and header and code[i + 1:i + 2] != "=")):
             start = i + 1
             header = c != ":" and bool(_PY_HEADER.match(code, start))
-        elif c == "=" and depth == 0:
-            if code[i + 1:i + 2] == "=" or (i and code[i - 1] in "=!<>:"):
-                i += 2
+            c, met, lambdas = "", False, []
+        elif c == "=" and depth == 0 and not lambdas:
+            if at and code[i + 1:i + 2] == ">":
+                i += 2  # round 5: JavaScript's => (no interpreter), no assignment
                 continue
-            while k < len(subs) and subs[k] < start:
-                k += 1
-            if k < len(subs) and subs[k] < i:
-                return True
+            if code[i + 1:i + 2] == "=" or (i and code[i - 1] in "=!<>:"):
+                # The environ scan also passes the character after !=, <=,
+                # >= and :=, as it always has; the alias scan reads it.
+                i += 1 if at and code[i + 1:i + 2] != "=" else 2
+                continue
+            if at:
+                if met:
+                    return True
+            else:
+                while k < len(subs) and subs[k] < start:
+                    k += 1
+                if k < len(subs) and subs[k] < i:
+                    return True
+        last = last if c.isspace() else c
         i += 1
     return False
 # the identity name as a mapping key or keyword: {**os.environ, "X": ""}, dict(os.environ, X="")
@@ -656,8 +1228,11 @@ _JS_MEMBER = _JS_ENV + _JS_PROPERTY
 _RB_MEMBER = r"(?<![$\w])ENV\s*\[\s*['\"]" + _ID_CAP + r"['\"]\s*\]"
 _PL_KEY = r"\s*\{\s*['\"]?" + _ID_CAP + r"['\"]?\s*\}"
 _PL_MEMBER = r"(?:(?:main)?::)?ENV" + _PL_KEY
+# Round 4: only the `!` assertion here; `as` and `satisfies` are words of
+# every language's strings and comments, so an `as` write is found on
+# JavaScript code alone, before the reads are set aside (owner_env_edit).
 _NO_SET = (r"(?!\s*(?:" + _ASSIGN_OP + r"|(?:\*\*|//|>>|<<|[-+*/%&^@|])=|\+\+|--))"
-           r"(?!\s*[\]})][\s\]})]*=(?![=>]))")
+           r"(?!\s*[\]})][\s\]})]*=(?![=>]))(?!\s*" + _TS_BANG + ")")
 _SQ = r"[rRbBuU]{0,2}['\"]"
 OWNER_READS = (
     # python, php: os.environ.get("X"), os.getenv("X"), "X" in os.environ / process.env
@@ -884,6 +1459,11 @@ _RB_NAME = re.compile(r"(?:@@?|\$)?[^\W\d]\w*")
 _RB_LIST_END = ("value", "target", ",", "*")  # includes a trailing comma or anonymous splat
 
 
+# TypeScript assertions in a JavaScript target (see cast in _list_target)
+_TS_NOT_A_TYPE = ("for", "if", "while", "with", "return", "else", "do", "let", "var")
+_TS_KEEPS_TARGET = ("=", ",", ")", "]", "}", "of", "in")
+
+
 def _ruby_lvalue(prev: str, t: str) -> bool:
     """Can this token extend a multiple-assignment left side? Once a
     statement fails this check, a comma cannot turn it back into a list."""
@@ -899,7 +1479,7 @@ def _ruby_lvalue(prev: str, t: str) -> bool:
 
 
 def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
-                 retry_loops: bool = False) -> bool | None:
+                 retry_loops: bool = False, casts: bool = True) -> bool | None:
     """Reduce a closed pattern to one item in its parent. Only a whole
     item can carry a write out of a pattern. Calls, indexes and defaults
     consume their arguments as values. Each level keeps constant state.
@@ -911,6 +1491,11 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
     kind, prev, items, rhs = "statement", "", False, False
     index_after, before_comment = "", ""
     ruby_body, last = False, "\n"
+    # TypeScript erases an assertion and keeps the target: X! = v,
+    # (X as T) = v, (<T>X) = v. cast: "!" after X!, "a" after as or
+    # satisfies, "<" after an opening < (each with "." once the type has a
+    # name), ">" after <T>. shadow: what prev is if this is no assertion.
+    cast, shadow, member = "", "", False
     for t in _list_tokens(code, lang, raw, aliases):
         if js and raw:
             # A regex can look like a comment, so keep inspecting its
@@ -921,7 +1506,8 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
                 index_after = "*/" if t == "/*" else "\n"
                 before_comment = prev
             elif t == index_after:
-                prev, index_after = before_comment, ""
+                # An assertion begun in the comment ends with it.
+                prev, index_after, cast = before_comment, "", ""
                 if t == "*/":
                     continue
         if ruby:
@@ -958,6 +1544,49 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
                 continue  # a continued list, not a statement boundary
         if js and prev == "for" and t == "await":
             continue
+        after_member, member = member, t == "<member>"
+        if cast:
+            # A type is names joined by | & . or a further as. Any other
+            # token ends the assertion and is read as code: the target
+            # stays one only before a token that can complete a write.
+            name = (t[0].isalnum() or t[0] in "_$") and t not in _TS_NOT_A_TYPE
+            if cast == "!" and t == "=":  # `!=` and `!==` are one token each
+                return True
+            if cast == "!" and t == "!":
+                continue
+            if cast == ">" and member:
+                cast = ""
+            elif cast == ">" and t == "<":  # <any><unknown>X
+                cast, shadow = "<", "<"
+                continue
+            elif cast == ">" and t == "(":  # <any>(X): the group is the operand
+                prev, cast = "", ""
+            elif cast in ("!", "a.") and t in ("as", "satisfies") and prev in ("target", "pattern"):
+                cast, shadow = "a", "value"
+                continue
+            elif cast in ("a", "<") and name:
+                cast, shadow = cast + ".", "value"
+                continue
+            elif cast in ("a.", "<.") and t in ("|", "&", "."):
+                cast, shadow = cast[0], t
+                continue
+            elif cast == "<." and t == ">":
+                cast, shadow = ">", t
+                continue
+            else:
+                if not (cast in ("!", "a.") and t in _TS_KEEPS_TARGET
+                        and prev in ("target", "pattern")):
+                    prev = shadow
+                cast = ""
+        elif casts and js and t == "!" and (after_member or prev in ("target", "pattern")):
+            cast, shadow = "!", "!"
+            continue
+        elif casts and js and t in ("as", "satisfies") and prev in ("target", "pattern"):
+            cast, shadow = "a", "value"
+            continue
+        elif casts and js and t == "<" and prev in ("", ",", "...", ":"):
+            cast, shadow = "<", "<"
+            continue
         if t in (";", "\n") or (ruby and t in ("then", "do", "else", "begin", "ensure")):
             # The semicolons in a classic for loop end the initializer,
             # but the closing parenthesis still introduces a statement.
@@ -985,9 +1614,11 @@ def _list_target(code: str, lang: str, raw: bool = False, *, aliases=(),
             stack.append((_PAIRS[t], kind, prev, items, rhs))
             if ruby and t == "{":
                 kind = "statement"
-            elif js and t == "{" and (prev in ("value", "else", "do", "=>")
+            elif js and t == "{" and (prev in ("value", "else", "do", "=>", "target", "pattern")
                                      or (not prev and kind == "statement")):
-                kind = "block"  # a statement can start after a function or control body
+                # A statement can start after a function or control body,
+                # and `[a]\n{` or `(a!)\n{` is never one expression.
+                kind = "block"
             elif js and t == "(" and prev in ("for", "if", "while", "with"):
                 kind = "for" if prev == "for" else "control"
             elif prev in ("value", "target", "pattern", "call") or (not js and t != "("):
@@ -1055,8 +1686,27 @@ def _owner_list_target(code: str, interp: str) -> bool:
             aliases = _js_env_aliases(code) if lang == "js" else ()
             found = _list_target(code, lang, aliases=aliases)
             if found or _list_target(code, lang, True, aliases=aliases, retry_loops=found is None):
-                return True
+                if lang != "js" or not _TS_CAST_WORD.search(code) or _js_cast_in_code(code, aliases):
+                    return True
     return False
+
+
+_TS_CAST_WORD = re.compile(r"!|<|\b(?:as|satisfies)\b")
+
+
+def _js_cast_in_code(code: str, aliases) -> bool:
+    """Round 4: _list_target found a target in code with a TypeScript
+    assertion word. Does it stand without the assertions (as a write with no
+    assertion did before), or in the code with strings, comments and JSX
+    text masked? `(X as T) = v` shown in a template, a comment or a JSX
+    element is no write. Round 6: a reading whose literals do not end is
+    left out (_js_code_texts), so then only the target without the
+    assertions counts."""
+    if any(_list_target(t, "js", aliases=aliases) for t in _js_code_texts(code)):
+        return True
+    plain = _list_target(code, "js", aliases=aliases, casts=False)
+    return bool(plain or _list_target(code, "js", True, aliases=aliases, retry_loops=plain is None,
+                                      casts=False))
 
 
 def _owner_named_beyond_reads(code: str) -> bool:
@@ -1088,21 +1738,55 @@ def owner_env_edit(code: str, interp: str = "") -> bool:
         return False
     if _owner_list_target(code, interp):
         return True
+    # (e.X as any) = '', (process.env.X as string) = '': the name is the
+    # target, though a read's spelling (_NO_SET reads no `as`). Round 4.
+    as_sets = _ts_as_sets(code, interp)
+    if as_sets[0] and _ts_as_write(as_sets, lambda t: t.after(OWNER_KEY_AS)):
+        return True
     if not _owner_named_beyond_reads(code):
         return False
     whole = ENV_WHOLE.search(code)
     shell_run = SHELL_RUN.search(code) or (re.match(r"(?:ruby|perl)", interp) and "`" in code)
-    handle_set = _index_edit(code, _HANDLE_INDEX, _HANDLE_SET)
+    # Round 4: env[k]! = '' and (env[k] as string) = '' as env[k] = '' is,
+    # so also with const { env } = Bun beside a child's environment
+    handle_set = (_index_edit(code, _HANDLE_INDEX, _HANDLE_SET)
+                  or _index_edit(code, _HANDLE_INDEX, _TS_INDEX_SET)
+                  or bool(as_sets[0]) and _ts_as_write(
+                      as_sets, lambda t: _index_edit(t.text, _HANDLE_INDEX, t)))
+    # e = os.environ; e['X'], y = '', 0 (python statements only); round 4:
+    # also e[k], y = '', 0 and for e[k] in [''] with e a name of the
+    # environment, as base reads e[k] = '' beside a whole environment.
+    # Round 5: only on a name bound to the environment or a copy (not
+    # counts['X'] += 1 beside a copy), only a whole target item (not
+    # e['X']['n'] = 1), and the name found even when the next line starts
+    # with `[` (e = os.environ then [e['X']] = ['']).
+    alias_target = False
+    names = _py_env_aliases(code) if not interp or code_lang(interp) == "py" else ()
+    if names:
+        sub = re.compile(r"(?<![\w.])(?:" + "|".join(names) + r")[ \t]*\[[^\[\]\n]{0,200}\]"
+                         + _PY_WHOLE_ITEM)
+        # With no interpreter the code may be JavaScript, so the target
+        # must also show with its JavaScript comments and JSX text masked.
+        alias_target = _py_env_target(code, sub) and (
+            bool(interp) or _py_env_target(_js_code_text(code), sub))
+    if as_sets[0] and _ts_as_write(as_sets, lambda t: _index_edit(t.text, _ENV_INDEX, t)
+                                   or bool(whole) and t.after(_HANDLE_AS_END)):
+        # (process.env[k] as string) = '', (env[k] as T) = ''
+        return True
     return bool(ENV_DIRECT_EDIT.search(code) or OWNER_KEY_EDIT.search(code)
                 or _index_edit(code, _ENV_INDEX, _INDEX_SET)
+                or _index_edit(code, _ENV_INDEX, _TS_INDEX_SET)  # process.env[k]! = ''
                 or _index_edit(code, _PL_INDEX, _PL_SET, "}")
                 or _index_edit(code, _PHP_INDEX, _PHP_SET)
+                or (("$_ENV" in code or "$_SERVER" in code)
+                    and _php_list_write(_php_list_text(code)))
                 or (shell_run and OWNER_SHELL_TEXT.search(code))
                 or (ENV_FILTER.search(code)
                     and (FILTER_EXCLUDE.search(code) or handle_set or ENV_HANDLE_EDIT.search(code)
                          or OWNER_KEY_SET.search(code)))
                 or _py_env_target(code)
                 or (whole and (handle_set or ENV_HANDLE_EDIT.search(code) or OWNER_KEY_SET.search(code)))
+                or alias_target
                 or (CHILD_ENV.search(code) and (handle_set or ENV_EDIT.search(code)))
                 or (PY_REFLECT.search(code) and SPLIT_NAME.search(code)))
 UNSETTERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
