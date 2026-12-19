@@ -2497,8 +2497,12 @@ AGENT_TEXT_MARKS = re.compile(r"<(?:secret|HOME|venv|priv|owner|email|session)>"
 # with a dash and a value never does, so a match is read once per `claude`,
 # never retried per split. The backslashes before an opening mark belong to
 # it, so a run of backslashes is not read again at each length.
-# Quoted values can contain spaces. Keep the alternatives disjoint.
-SESSION_OPTION_VALUE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|(?!\\*-)[^\s'"]\S*)"""
+# An option value can join adjacent shell segments, including escaped
+# quotes. Fall back to one raw token for prose such as an unquoted don't.
+# Commit to one complete value to avoid retrying combinations of segments.
+SESSION_VALUE_PART = r"""(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\])"""
+SESSION_OPTION_VALUE = (r"(?!\\*-)(?=(?P<session_value>" + SESSION_VALUE_PART
+                        + r"+(?=\s)|\S+))(?P=session_value)")
 # A flag must end at whitespace. Commit to the whole token so a failed
 # match never retries every shorter prefix (also on Python before 3.11).
 SESSION_OPTION = r"\\*-(?=(?P<session_flag>\S+))(?P=session_flag)"
