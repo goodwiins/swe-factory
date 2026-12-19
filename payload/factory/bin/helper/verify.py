@@ -2490,16 +2490,18 @@ CONTROL_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u20
 # What agent_text puts in place of a removed value; a cut never splits one.
 AGENT_TEXT_MARKS = re.compile(r"<(?:secret|HOME|venv|priv|owner|email|session)>")
 # GOO-821: redact the same resume commands that SESSION_LINK refuses.
-# Markdown may escape the dashes and the equals sign. Up to eight other
+# Markdown may escape the dashes and the equals sign. Up to 32 other
 # options, each with at most one value, may come first (`claude --bg
 # --resume <id>`); `--session-id` names a session too; the id may be quoted
 # or bracketed, and the closing mark goes with it. Each option token starts
 # with a dash and a value never does, so a match is read once per `claude`,
 # never retried per split. The backslashes before an opening mark belong to
 # it, so a run of backslashes is not read again at each length.
-SESSION_RESUME = (r"\b(?i:claude)(?:\s+\\*-\S+(?:\s+(?!\\*-)\S+)?){0,8}?"
-                  r"\s+(?:(?:\\*-){2}(?:resume|session\\*[-_]id)(?:\\*=|\s+)|\\*-r\s+)"
-                  r"(?:\\*[\"'`<\[(])?(?:[0-9a-fA-F]|\\*-){36}\b(?:\\*[\"'`>\])])?")
+# Quoted values can contain spaces. Keep the alternatives disjoint.
+SESSION_OPTION_VALUE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|(?!\\*-)[^\s'"]\S*)"""
+SESSION_RESUME = (r"\b(?i:claude)(?:\s+\\*-\S+(?:\s+" + SESSION_OPTION_VALUE + r")?){0,32}?"
+                  r"\s+(?:(?:\\*-){2}(?:resume|session\\*[-_]id)|\\*-r)(?:\\*=|\s+(?:--\s+)?)"
+                  r"(?:\\*[\"'`<\[({“‘«])?(?:[0-9a-fA-F]|\\*-){36}\b(?:\\*[\"'`>\])}”’»])?")
 # A Claude Code session link or id, the whole of it (SESSION_LINK finds one).
 SESSION_TEXT = re.compile(r"(?:https?://)?claude\.ai/code/session[^\s)>\]\"'`]*|\bsession_01[0-9A-Za-z]{18,}\b"
                           r"|" + SESSION_RESUME)

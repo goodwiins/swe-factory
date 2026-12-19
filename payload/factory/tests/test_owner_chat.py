@@ -6101,6 +6101,15 @@ def test_goo_821_a_linked_chat_retry_still_reads_as_a_plain_retry(chat, monkeypa
     (rf"claude --resume \<{SID}\>", True),
     (f"claude --resume [{SID}]", True),
     (f"claude --resume `{SID}`", True),
+    (f'claude -p "two words" --resume {SID}', True),
+    (f"claude --model 'two words' -r={SID}", True),
+    (f"claude --resume -- {SID}", True),
+    (f"claude --resume «{SID}»", True),
+    (f"claude --resume “{SID}”", True),
+    (f"claude --resume {{{SID}}}", True),
+    ("claude " + "--bg " * 10 + f"--resume {SID}", True),
+    (f"claude -p don't --resume {SID}", True),
+    (f"unrelated issue {SID}", False),
     ("see https://claude.ai/code/" + RC, True),
     ("pass --resume to the runner; claude --resume reads a session id", False),
     ("claude --bg --model opus --resume reads a session id", False),
@@ -6112,6 +6121,9 @@ def test_goo_821_the_privacy_scan_refuses_a_resume_command(text, found):
     Remote Control link does; neither goes into commits or PR bodies."""
     bad = F.scan(text, "pr-body.md", models=False)
     assert bool(bad) is found and all("session link" in b for b in bad)
+    if found:
+        assert "<session>" in F.agent_text(text, 4000)
+        assert SID.lower() not in F.agent_text(text, 4000).lower()
 
 
 @pytest.mark.parametrize("text", [
