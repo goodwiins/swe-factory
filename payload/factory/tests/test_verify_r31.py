@@ -372,6 +372,7 @@ def test_c1_bidi_owner_session_email_are_removed(monkeypatch):
             "By OwnerName, see https://claude.ai/code/session_01ABCDEFGHIJKLMNOPQRSTUV and "
             "session_01ZYXWVUTSRQPONMLKJIHGFE.\n"
             f"Run claude --resume {sid}, Claude --resume={sid}, claude \\-\\-resume {sid} or claude -r {sid}.\n"
+            f"Also claude --bg --resume {sid}, claude --session-id {sid} and claude --resume <{sid}>.\n"
             "Mail jane@corp-mail.com, keep bot@example.com and noreply@github.com.\n")
     out = F.agent_text(text, 4000)
     for gone in ("\x9b", "\x85", "‮", "‬", "⁦", "⁩", "OwnerName",
@@ -379,6 +380,7 @@ def test_c1_bidi_owner_session_email_are_removed(monkeypatch):
         assert gone not in out, gone
     assert "By <owner>, see <session> and <session>." in out
     assert "Run <session>, <session>, <session> or <session>." in out
+    assert "Also <session>, <session> and <session>." in out
     assert "Mail <email>, keep bot@example.com and noreply@github.com." in out
     assert "csi 31m here, nel, rlo gnp.exe, iso x." in out
     assert F.scan(out, "review", models=False) == []

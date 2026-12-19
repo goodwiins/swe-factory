@@ -209,8 +209,9 @@ came from, `Conversation: <its Remote Control page, else claude --resume
 <session id>>`, an audit aid that grants nothing. A session id that is not a
 UUID gets no resume command, so the line is left out. answers.md and what
 `F answers` prints leave the line out, and the privacy scan refuses either
-link in commits and PR bodies, the resume command also as `claude -r` or
-`--resume=`, in any letter case of `claude`, and with Markdown-escaped
+link in commits and PR bodies, the resume command also as `claude -r`,
+`--resume=` or `--session-id`, after other options, with the id quoted or
+bracketed, in any letter case of `claude`, and with Markdown-escaped
 dashes.
 Every chat answer keeps the `(from chat)` heading in answers.md.
 It never decides a SENSITIVE escalation or opens the approver's flagged-PASS exit.

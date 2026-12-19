@@ -6084,8 +6084,24 @@ def test_goo_821_a_linked_chat_retry_still_reads_as_a_plain_retry(chat, monkeypa
     (f"Claude --resume {SID}", True),
     (f"claude --resume={SID}", True),
     (f"claude -r {SID}", True),
+    # Options before the resume flag, `--session-id`, a quoted or bracketed id.
+    (f"claude --bg --resume {SID}", True),
+    (f"claude --model opus --permission-mode plan --resume {SID}", True),
+    (rf"claude \-\-bg \-\-resume {SID}", True),
+    (f"claude -p --bg -r {SID}", True),
+    (f"claude --session-id {SID}", True),
+    (f"claude --session-id={SID}", True),
+    (f'claude --resume "{SID}"', True),
+    (f"claude --resume '{SID}'", True),
+    (f"claude --resume <{SID}>", True),
+    (rf"claude --resume \<{SID}\>", True),
+    (f"claude --resume [{SID}]", True),
+    (f"claude --resume `{SID}`", True),
     ("see https://claude.ai/code/" + RC, True),
     ("pass --resume to the runner; claude --resume reads a session id", False),
+    ("claude --bg --model opus --resume reads a session id", False),
+    (f"claude code --resume {SID}", False),
+    (f"claude --resume abc {SID}", False),
 ])
 def test_goo_821_the_privacy_scan_refuses_a_resume_command(text, found):
     """GOO-821: a `claude --resume <session id>` names a session as a
