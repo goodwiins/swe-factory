@@ -2499,7 +2499,10 @@ AGENT_TEXT_MARKS = re.compile(r"<(?:secret|HOME|venv|priv|owner|email|session)>"
 # it, so a run of backslashes is not read again at each length.
 # Quoted values can contain spaces. Keep the alternatives disjoint.
 SESSION_OPTION_VALUE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|(?!\\*-)[^\s'"]\S*)"""
-SESSION_RESUME = (r"\b(?i:claude)(?:\s+\\*-\S+(?:\s+" + SESSION_OPTION_VALUE + r")?){0,32}?"
+# A flag must end at whitespace. Commit to the whole token so a failed
+# match never retries every shorter prefix (also on Python before 3.11).
+SESSION_OPTION = r"\\*-(?=(?P<session_flag>\S+))(?P=session_flag)"
+SESSION_RESUME = (r"\b(?i:claude)(?:\s+" + SESSION_OPTION + r"(?:\s+" + SESSION_OPTION_VALUE + r")?){0,32}?"
                   r"\s+(?:(?:\\*-){2}(?:resume|session\\*[-_]id)|\\*-r)(?:\\*=|\s+(?:--\s+)?)"
                   r"(?:\\*[\"'`<\[({“‘«])?(?:[0-9a-fA-F]|\\*-){36}\b(?:\\*[\"'`>\])}”’»])?")
 # A Claude Code session link or id, the whole of it (SESSION_LINK finds one).
