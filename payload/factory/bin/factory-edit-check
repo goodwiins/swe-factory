@@ -519,6 +519,9 @@ class Procs:
         with tempfile.TemporaryDirectory(prefix="factory-builder-") as temp:
             scratch = os.path.realpath(temp)
             env = builder_env(scratch, git_only=git_only)
+            # SQLite checks write access on the directory itself before spilling.
+            # The sandbox protects the scratch root but permits its children.
+            env["SQLITE_TMPDIR"] = tempfile.mkdtemp(prefix="sqlite-", dir=scratch)
             for key, value in (env_extra or {}).items():
                 if key in env:
                     return None, "", f"builder command env may not override {key}"
