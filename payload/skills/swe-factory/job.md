@@ -175,8 +175,12 @@ refused after telling it up to three times to call the tool again), the
 report is lost but the work is not: still read `<folder>/build.md` and, on
 `STATUS: READY`, run --check as below.
 
-- `STATUS: BLOCKED` → write `decision.md` (`ESCALATE`, `KIND: DEFECT`, the
-  `## Blocked` text under `## For the human`) and go to step 7 (reference.md).
+- `STATUS: BLOCKED` → write `decision.md` (`ESCALATE`, `KIND: DEFECT`) and go
+  to step 7 (reference.md). Put the builder's diagnostic evidence under
+  `## Why`. Under `## For the human`, explain the blocker and ask the
+  specific decision in plain language. Keep material risks and alternatives.
+  When a retry is an option, say which check will run again and that
+  replying `retry` keeps all gates in place. Leave logs in the job folder.
 - `STATUS: READY` → run the related-tests gate. Run it after every builder
   return (the first build and every send-back), before `F commit`:
 
@@ -189,6 +193,9 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   staged commit always tests again. If the host blocks the marker or
   Factory's sandbox, keep the job at this gate. Report the host error.
   Do not send it back for a code change or count it as a review round.
+  This host error takes precedence over the exit-code retries below.
+  Use only the gate's own pre-test diagnostic. A test that starts and
+  fails, even with an I/O error, still follows the RED path.
   For NOUS shell regressions the gate sets `RUN_CI_BASH` from the
   job venv's regular executable at `bin/bash`. If that entry is absent,
   the gate picks up Homebrew Bash 5 automatically. A missing
@@ -826,7 +833,7 @@ Skip holds, interrupted owner resolutions and jobs on
 another Mac. Never repeat an answered question.
 
 1. Run `F chat-ready` immediately before each batch. Save its `asked_since`
-   value. On failure, tell the owner why and link the question on Linear.
+   value. On failure, follow the Linear handoff below.
    The owner can use **Reply** there. Ask with AskUserQuestion only after
    readiness succeeds.
    Use the issue key (such as `GOO-537`) as the dialog header. Put context
@@ -894,13 +901,15 @@ another Mac. Never repeat an answered question.
    a leading `Owner:`. Never write `answers.md` from a chat answer yourself:
    only `F answers` writes it.
 
-If the hook denies the dialog or `F answers` rejects the session's ancestry,
-stop the chat answer queue for this session. Share the affected Linear issue
-links. The owner can click **Reply** under each Factory question and
-type their decision. Factory clears `factory-escalated` after the job moves.
-They can also start Claude Code directly and
-run `/swe-factory answers`. Continue normal loop passes to pick up answers
-from those channels.
+If the dialog is unavailable, the hook denies it or `F answers` rejects
+the session's ancestry, stop the chat answer queue for this session.
+Explain why. Run `F answers <job id>` once and handle a saved answer first.
+For `waiting_for_owner`, say what is blocked and link **Reply** directly to
+`reply_url` in the same response. State the decision needed in one sentence.
+End this attempt without polling or asking for a second confirmation.
+The owner can click **Reply** and type their decision. Factory clears
+`factory-escalated` after the job moves. They can also start Claude Code
+directly and run `/swe-factory answers`. Normal loop passes collect replies.
 
 Unattended loops (`/loop /swe-factory next`, `/loop /swe-review`) never call
 AskUserQuestion: nobody is there to answer. The owner answers in chat only

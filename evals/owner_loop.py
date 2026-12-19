@@ -177,6 +177,8 @@ CASES = {
         ("lost-confirmation", "Retry only confirmation and label cleanup after the transition."),
         ("saved", "Check for repeated prompts or writes after saving."),
     ) for channel in CHANNELS},
+    **{f"test_owner_handoff[{case}]": "Return one verified reply link only for the current unanswered question."
+       for case in ("claude", "codex", "edited", "other", "wrong-issue", "wrong-site", "moved", "held")},
     "test_stalled_delivery": "Expose delayed delivery without asking for another decision.",
     **{f"test_waiter[{channel}]": "Check the blocker status before asking a dependent job for an answer."
        for channel in CHANNELS},

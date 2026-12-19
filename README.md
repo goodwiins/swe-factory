@@ -62,7 +62,9 @@ The skills (`swe-factory`, `swe-review`) own the flow and call the helper.
   Run `/swe-factory answers` to open pending questions on the job's Mac.
   In an attended Codex session use `$swe-factory:swe-factory answers`.
   Choose a listed decision or enter your own in the form. If the host
-  cannot show forms, use **Reply** in Linear.
+  cannot show forms, use **Reply** in Linear. For an unanswered, verified
+  question, `factory answers <job>` returns `waiting_for_owner` with a
+  `reply_url` to that thread. It still exits 1 until an answer arrives.
   Factory confirms in the thread and clears the label after the job moves.
   Ordinary issue comments stay discussion. SENSITIVE decisions, extra
   grants and waivers still require the owner's terminal.

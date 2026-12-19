@@ -2446,6 +2446,15 @@ def finish_answer_label(d: dict, *, jobs: list | None = None) -> bool:
     return removed
 
 
+def linear_reply_url(linear: str, thread: str, comments: list) -> str | None:
+    """Use the issue URL from Linear's response, never a link from the discussion."""
+    url = next((c.get("issue_url") for c in comments if c.get("id") == thread), None)
+    if (isinstance(url, str) and re.fullmatch(r"[A-Za-z0-9]+-[0-9]+", linear)
+            and re.fullmatch(r"https://linear\.app/[A-Za-z0-9_-]+/issue/" + linear + r"(?:/[A-Za-z0-9_-]+)?", url)):
+        return f"{url}#comment-{thread}"
+    return None
+
+
 def cmd_answers(job: str, posted: list[str] | None = None,
                 asked_since: str | None = None) -> None:
     """Collect the owner's answers to the job's question, deterministically.
@@ -2457,7 +2466,8 @@ def cmd_answers(job: str, posted: list[str] | None = None,
     Claude Code and Codex: verified dialog answers. All only
     after the question was asked (escalated_at, else asked_at). Writes
     <folder>/answers.md. Exit 0: answers found. 1: none. 4: Linear or GitHub
-    failing. 2: usage, or no question on record. 5: the question
+    failing. Exit 1 with waiting_for_owner includes the verified reply_url.
+    2: usage, or no question on record. 5: the question
     or shared revision changed during collection. Retry before reopening.
     `asked_since` (GOO-855, from `F chat-ready`): only a dialog answer this
     session recorded after that time counts; none is exit 4, not success."""
@@ -2465,7 +2475,7 @@ def cmd_answers(job: str, posted: list[str] | None = None,
     since = epoch(asked_since)
     if asked_since is not None and (not sid or not CHAT_SESSION_ID.fullmatch(sid) or since is None):
         die("answers --asked-since needs the asking Claude session and the timestamp from chat-ready")
-    result = collect_answers(load(job), posted=posted, sid=sid, since=since)
+    result = collect_answers(load(job), posted=posted, sid=sid, since=since, handoff=True)
     if posted and result.get("reply_problem"):
         # F resolve captures stdout. Keep recovery instructions visible.
         print(result["reply_problem"], file=sys.stderr)
@@ -2498,7 +2508,7 @@ def needs_chat_lock(records: dict, asked: float) -> bool:
 
 
 def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None = None,
-                    since: float | None = None) -> dict:
+                    since: float | None = None, handoff: bool = False) -> dict:
     """One collector for CLI, Claude and Codex. Only the CLI renders answers.
     The Codex bridge returns a receipt without exposing the body."""
     job = d["id"]
@@ -2624,6 +2634,13 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
             extra["deferred"] = "held, resolving or on another Mac"
         if local and not in_resolve and missing_question(d, comments):
             extra["needs_question"] = True
+        # Only owner_replies can supply a verified root. A missing saved
+        # answer or an interrupted delivery needs collection, not another ask.
+        if (handoff and thread and local and not in_resolve and not current and not edited
+                and "chat" not in extra and dialog_consistent(d) and not captured_dialog(d)):
+            if url := linear_reply_url(d["linear"], thread, comments):
+                check_answer_revision(d)
+                extra.update(status="waiting_for_owner", reply_url=url)
         if local and waits_on_owner(d) and current and rec.get("deferred") is not True:
             # A verified edit needs a fresh decision. A partial read only
             # needs collection again, even if the timestamp did not change.

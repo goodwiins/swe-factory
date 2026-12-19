@@ -784,16 +784,17 @@ class LinearStore:
         while True:
             viewer = "viewer{id} " if self._viewer is None else ""
             data = self.gql("query($i:String!,$a:String){" + viewer +
-                            "issue(id:$i){comments(first:100,after:$a)"
+                            "issue(id:$i){url comments(first:100,after:$a)"
                             "{nodes{" + COMMENT_FIELDS + "}pageInfo{hasNextPage endCursor}}}}",
                             {"i": linear, "a": after})
             vid = (data.get("viewer") or {}).get("id")
             if isinstance(vid, str) and vid:
                 self._viewer = vid
-            page = (data.get("issue") or {}).get("comments")
+            issue = data.get("issue") or {}
+            page = issue.get("comments")
             if page is None:
                 raise StoreError(f"Linear issue {linear} not found")
-            out += self.comment_rows(page)
+            out.extend(dict(row, issue_url=issue.get("url")) for row in self.comment_rows(page))
             if not page["pageInfo"]["hasNextPage"]:
                 return sorted(out, key=lambda c: c["createdAt"] or "")
             after = page["pageInfo"]["endCursor"]
