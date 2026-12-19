@@ -1712,6 +1712,959 @@ def test_goo911_gap_non_assignment_operators_allowed(g, op):
     assert not G.owner_env_edit(f"[process.env.CLAUDECODE, x] {op} values", "node")
 
 
+# GOO-911 (known limit of #164): writes the rule took for reads. A
+# TypeScript assertion on the target (`X! = ''`, `(X as any) = ''`,
+# `(<any>X) = ''`), an alias of os.environ as one target of a tuple
+# assignment, a php array or list() pattern, tcl's lassign.
+@pytest.mark.parametrize("interp,code", [
+    # typescript (bun, deno, node 24): the assertion is erased, the target stays
+    ("bun", "process.env.CLAUDECODE! = ''"),
+    ("node", "process.env.CLAUDECODE! = ''"),
+    ("bun", "process.env['CLAUDECODE']! = ''"),
+    ("deno", "process.env.CLAUDECODE!! = ''"),
+    ("bun", "process.env.CLAUDECODE!\n  = ''"),
+    ("bun", "(process.env.CLAUDECODE!) = ''"),
+    ("bun", "(process.env.CLAUDECODE as any) = ''"),
+    ("node", "(process.env.CLAUDECODE as string) = ''"),
+    ("bun", "(process.env['CLAUDECODE'] as any) = ''"),
+    ("bun", "(process.env.CLAUDECODE as unknown as string) = ''"),
+    ("bun", "(process.env.CLAUDECODE as string | undefined) = ''"),
+    ("bun", "(process.env.CLAUDECODE satisfies string | undefined) = ''"),
+    ("bun", "(<any>process.env.CLAUDECODE) = ''"),
+    ("bun", "(<any>process.env['CLAUDECODE']) = ''"),
+    ("bun", "<any>process.env.CLAUDECODE = ''"),
+    ("bun", "let x; [process.env.CLAUDECODE!, x] = ['', 1]"),
+    ("bun", "let x; [process.env.CLAUDECODE as any, x] = ['', 1]"),
+    ("bun", "for (process.env.CLAUDECODE! of ['']) ;"),
+    ("bun", "const y = (process.env.CLAUDECODE as any) = ''"),
+    ("bun", "const e = process.env; e.CLAUDECODE! = ''"),
+    ("bun", "const e = process.env; (e.CLAUDECODE as any) = ''"),
+    # python: an alias of os.environ in a target list
+    ("python3", "import os; e = os.environ; e['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = os.environ\ny, e['CLAUDECODE'] = 0, ''"),
+    ("python3", "import os\ne = os.environ\n(e['CLAUDECODE'], y) = ('', 0)"),
+    ("python3", "from os import environ as e\ne[\"CLAUDECODE\"], y = '', 0"),
+    ("python3", "import os\nenv = os.environ\nif True:\n    env['CODEX_CI'], n = '', 1"),
+    ("python3", "import os\ne = os.environ.copy()\ne['CLAUDECODE'], y = '', 0\nrun(env=e)"),
+    ("python3", "import os\ne = os.environ\n(a, (e['CLAUDECODE'], b)) = (1, ('', 2))"),
+    ("python3", "import os\ne = os.environ\nx = e['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = os.environ\nif True: e['CLAUDECODE'], y = '', 0"),
+    # php: $_ENV[...] as an item of an array or list() pattern
+    ("php", "[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "list($_ENV['CLAUDECODE']) = [''];"),
+    ("php", "[$a, $_ENV['CLAUDECODE']] = [1, ''];"),
+    ("php", "[$_ENV['CLAUDECODE'], $a] = ['', 1];"),
+    ("php", "list($a, $_ENV[\"CLAUDECODE\"]) = [1, ''];"),
+    ("php", "[$_ENV['CLAUDECODE'], $_ENV['CODEX_CI']] = ['', ''];"),
+    ("php", "[$a, [$_ENV['CLAUDECODE']]] = [1, ['']];"),
+    ("php", "$k = 'CLAUDECODE'; [$_ENV[$k]] = [''];"),
+    ("php", "[$_SERVER['CLAUDECODE']] = [''];"),
+    # tcl: lassign's words after the list are the variables it sets
+    ("tclsh", "lassign {{} 1} env(CLAUDECODE) y"),
+    ("expect", "lassign {{} 1} env(CLAUDECODE) y"),
+    ("tclsh", "lassign {1 {}} y ::env(CLAUDECODE)"),
+    ("tclsh", "lassign $pair \\\n    env(CLAUDECODE) y"),
+    ("tclsh", "set k CLAUDECODE; lassign {{} 1} env($k) y"),
+    ("tclsh", "lassign {\n    {} 1\n} env(CLAUDECODE) y"),
+    ("tclsh", "if {$reset} { lassign [list {} 1] env(CLAUDECODE) y }"),
+])
+def test_goo911_unseen_writes_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "bun -e \"process.env.CLAUDECODE! = ''\"",
+    "bun -e \"(process.env.CLAUDECODE as any) = ''\"",
+    "python3 -c \"import os; e = os.environ; e['CLAUDECODE'], y = '', 0\"",
+    "php -r '[$_ENV[\"CLAUDECODE\"]] = [\"\"];'",
+    "php -r 'list($_ENV[\"CLAUDECODE\"]) = [\"\"];'",
+    "expect -c 'lassign {{} 1} env(CLAUDECODE) y'",
+    "tclsh <<'EOF'\nlassign {{} 1} env(CLAUDECODE) y\nEOF",
+])
+def test_goo911_unseen_writes_denied_as_commands(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and OWNER_EDIT_DENY in str(why), (cmd, why)
+
+
+def test_goo911_unseen_write_in_a_typescript_file_denied(g, tmp_path):
+    (tmp_path / "clear.ts").write_text("(process.env.CLAUDECODE as any) = '';\n")
+    why = G.verdict("bun clear.ts", str(tmp_path))
+    assert why is not None and OWNER_EDIT_DENY in str(why), why
+
+
+# The reads that look like those writes stay allowed.
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "if (process.env.CLAUDECODE! === '') console.log(1)"),
+    ("bun", "if (process.env.CLAUDECODE! == '') console.log(1)"),
+    ("bun", "if (process.env.CLAUDECODE! !== '1') console.log(1)"),
+    ("bun", "if (process.env.CLAUDECODE != '') console.log(1)"),
+    ("bun", "if (process.env.CLAUDECODE!) { x = 1 }"),
+    ("bun", "const a = process.env.CLAUDECODE!;\nlet b = 1"),
+    ("bun", "const a = process.env.CLAUDECODE!\nlet b = 1"),
+    ("bun", "const a = process.env.CLAUDECODE as string;"),
+    ("bun", "const a = process.env.CLAUDECODE as string\nconst b = 1"),
+    ("bun", "let v = process.env.CLAUDECODE as string | undefined; v = ''"),
+    ("bun", "x = (process.env.CLAUDECODE as any) == null"),
+    ("bun", "const ok = (process.env.CLAUDECODE as string) === '1'; let n = 0"),
+    ("bun", "if (process.env.CLAUDECODE as any) x = 1"),
+    ("bun", "if ((process.env.CLAUDECODE as any)) x = 1"),
+    ("bun", "while ((process.env.CLAUDECODE as string) !== '1') n = 1"),
+    ("bun", "const f = () => (process.env.CLAUDECODE as string)\nz = 1"),
+    ("bun", "const ids = [process.env.CLAUDECODE, process.env.CODEX_CI] as const\nconst n = 1"),
+    ("bun", "const ids = [process.env.CLAUDECODE!, process.env.CODEX_CI!]; n = ids.length"),
+    ("bun", "run(process.env.CLAUDECODE!, opts = {})"),
+    ("bun", "const a = <string>process.env.CLAUDECODE; let b = 1"),
+    ("bun", "const n = (<string>process.env.CLAUDECODE).length; let b = 1"),
+    ("bun", "const el = (<b>{process.env.CLAUDECODE}</b>); let n = 1"),
+    ("node", "process.env.CLAUDECODE\nas = 1"),
+    ("python3", "import os\ne = os.environ\nprint(e['CLAUDECODE'], y)"),
+    ("python3", "import os\ne = os.environ\ne['CLAUDECODE'], y == ('', 0)"),
+    ("python3", "import os\ne = os.environ\nok = (e['CLAUDECODE'], y) == ('1', 0)"),
+    ("python3", "import os\ne = os.environ\nif e['CLAUDECODE']: agent = 1"),
+    ("python3", "import os\ne = os.environ\nv, w = e['CLAUDECODE'], e['CODEX_CI']"),
+    ("python3", "import os\ne = os.environ\nprint(e['CLAUDECODE']); n = 1"),
+    ("python3", "import os\ne = os.environ\nassert e['CLAUDECODE'] == '1', 'agent'\nn = 1"),
+    ("python3", "import os\ne = os.environ\nif e['CLAUDECODE']!='a=b': agent = 1"),
+    ("python3", "import os\ne = os.environ\nseen = {}\nseen[e['CLAUDE_CODE_SESSION_ID']] += 1"),
+    ("python3", "import os\ne = os.environ\nprint('agent',\n      e['CLAUDECODE'], end='')"),
+    ("python3", "import os\ne = os.environ\nrun(cmd,\n    input=e['CLAUDECODE'], text=True)"),
+    ("python3", "import os\ne = os.environ\nmsg = f\"{e['CLAUDECODE']}\"; n = 1"),
+    # the python target scan is not run on other languages' statements
+    ("ruby", "e = ENV.to_h; if e['CLAUDECODE'] then agent = 1 end"),
+    ("node", "const e = process.env; if (e['CLAUDECODE']) agent = 1"),
+    ("php", "[$a] = [$_ENV['CLAUDECODE']];"),
+    ("php", "list($a, $b) = [$_ENV['CLAUDECODE'], 1];"),
+    ("php", "if ([$_ENV['CLAUDECODE']] == ['']) { echo 1; }"),
+    ("php", "if ([$_ENV['CLAUDECODE']] === ['1']) { $n = 1; }"),
+    ("php", "$seen[$_ENV['CLAUDE_CODE_SESSION_ID']] = true;"),
+    ("php", "$ids = [$_ENV['CLAUDECODE'], $_ENV['CODEX_CI']]; $n = count($ids);"),
+    ("php", "if (in_array($v, [$_ENV['CLAUDECODE']])) $n = 1;"),
+    ("php", "foreach ([$_ENV['CLAUDECODE']] as $v) { $n = 1; }"),
+    ("php", "g([$_ENV['CLAUDECODE']], $b = 1);"),
+    ("php", "echo '[' . $_ENV['CLAUDECODE'] . '] = on';"),
+    ("php", "echo \"id [\" . $_ENV['CLAUDECODE'] . \"] = on\";"),
+    ("tclsh", "lassign [split $env(CLAUDECODE) :] a b"),
+    ("tclsh", "lassign [list $env(CLAUDECODE) $::env(CODEX_CI)] a b"),
+    ("tclsh", "lassign $argv a b; puts $env(CLAUDECODE)"),
+    ("tclsh", "lassign $argv a b\nif {[info exists env(CLAUDECODE)]} { puts agent }"),
+    ("tclsh", "lassign [list [info exists env(CLAUDECODE)] 1] a b"),
+    ("expect", "lassign [array get env CLAUDECODE] k v"),
+    ("tclsh", "lassign $argv a b\n# lassign leaves env(CLAUDECODE) alone\nputs $env(CLAUDECODE)"),
+    ("tclsh", "lassign $argv a b ;# env(CLAUDECODE) is read below\nputs $env(CLAUDECODE)"),
+    ("tclsh", "puts \"lassign reads env(CLAUDECODE): $env(CLAUDECODE)\""),
+    ("tclsh", "lassign \"$env(CLAUDECODE) 1\" a b"),
+])
+def test_goo911_reads_that_look_like_unseen_writes_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+# GOO-911 review of the unseen writes: two regressions (main denied, the
+# first change allowed) and the close variants of writes main denies in
+# plain form. Each was run with a stand-in variable under bun 1.3.5 and
+# node 24 (bun only for `<T>x`); PHP by the PHP 7.1+ destructuring rules.
+@pytest.mark.parametrize("interp,code", [
+    # regression: a bare block after an asserted group or pattern
+    ("bun", "[process.env.CLAUDECODE!]\n{ let z = 1 }\n[process.env.CLAUDECODE] = ['']"),
+    ("bun", "const a = (process.env.CLAUDECODE!)\n{ let z = 1 }\n[process.env.CLAUDECODE] = ['']"),
+    ("node", "const a = (process.env.CLAUDECODE as string)\n{ console.log(a) }\n"
+             "[process.env.CLAUDECODE] = ['']"),
+    ("bun", "const a = [process.env.CLAUDECODE!]\n{ let z = 1 }\n[process.env.CLAUDECODE] = ['']"),
+    ("bun", "[process.env.CLAUDECODE]\n{ let z = 1 }\n[process.env.CLAUDECODE] = ['']"),
+    # regression: an assertion begun in a comment of the fallback scan
+    ("node", "const re = /'/; // was [process.env.CLAUDECODE as string\n[process.env.CLAUDECODE] = ['']"),
+    ("node", "const re = /'/; // cast: (<any\n[process.env.CLAUDECODE] = ['']"),
+    ("node", "const q = s.replace(/\"/g, ''); // (<any\n[process.env.CLAUDECODE] = ['']"),
+    ("node", "const q = s.split(/['\"]/); // items: [a, <b\n[process.env.CLAUDECODE] = ['']"),
+    # an assertion on the any-object write main denies (`e.X = ''`)
+    ("bun", "import { env } from 'node:process'; env.CLAUDECODE! = ''"),
+    ("bun", "import { env } from 'node:process'; (env.CLAUDECODE as any) = ''"),
+    ("bun", "const e: any = process.env; e.CLAUDECODE! = ''"),
+    ("bun", "const e: NodeJS.ProcessEnv = process.env; (e.CLAUDECODE as any) = ''"),
+    ("bun", "const e = (process.env as any); e['CLAUDECODE']! = ''"),
+    ("bun", "export function reset(env: NodeJS.ProcessEnv) {\n  env.CLAUDECODE! = ''\n}"),
+    ("bun", "const p = process; p.env.CLAUDECODE! /* typed */ = ''"),
+    ("bun", "process.env!.CLAUDECODE! = ''"),
+    ("bun", "((e.CLAUDECODE! as unknown as string)) = ''"),
+    ("bun", "process.env.CLAUDECODE! &&= ''"),
+    ("bun", "(Bun.env.CLAUDECODE as any) ??= ''"),
+    # the key in a variable, as main denies `process.env[k] = ''`
+    ("bun", "for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID']) {\n  process.env[k]! = ''\n}"),
+    ("bun", "for (const k of ['CLAUDECODE']) {\n  (process.env[k] as string) = ''\n}"),
+    ("node", "const k = 'CLAUDECODE'; process.env[k]! = ''"),
+    ("bun", "const K = ['CLAUDECODE']; K.forEach(k => { process.env[k]! = '' })"),
+    # angle-bracket assertions: chained, around a group, as a pattern value
+    ("bun", "(<any>(process.env.CLAUDECODE)) = ''"),
+    ("bun", "(<any><unknown>process.env.CLAUDECODE) = ''"),
+    ("bun", "(<any>(process.env.CLAUDECODE as string)) = ''"),
+    ("bun", "({ a: <any>process.env.CLAUDECODE } = { a: '' })"),
+    # php: a nested pattern followed by another item
+    ("php", "[[$_ENV['CLAUDECODE']], $b] = [[''], 1];"),
+    ("php", "[[$_ENV['CLAUDECODE'], $c], $b] = [['', 2], 1];"),
+    ("php", "[$a, [$_ENV['CLAUDECODE'], $c], $b] = [0, ['', 2], 1];"),
+    ("php", "list(list($a), $_ENV['CLAUDECODE']) = [[1], ''];"),
+    ("php", "[$_ENV['CLAUDECODE'], [$a, [$b]]] = ['', [1, [2]]];"),
+    ("php", "LIST($_ENV['CLAUDECODE']) = [''];"),
+])
+def test_goo911_unseen_writes_review_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "node -e \"const re = /'/; // (<any\n[process.env.CLAUDECODE] = ['']\"",
+    "bun -e \"const k = 'CLAUDECODE'; process.env[k]! = ''\"",
+    "php -r '[[$_ENV[\"CLAUDECODE\"]], $b] = [[\"\"], 1];'",
+    "bun <<'EOF'\n[process.env.CLAUDECODE!]\n{ let z = 1 }\n[process.env.CLAUDECODE] = ['']\nEOF",
+])
+def test_goo911_unseen_writes_review_denied_as_commands(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and OWNER_EDIT_DENY in str(why), (cmd, why)
+
+
+# Their read look-alikes stay allowed.
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "const a = [process.env.CLAUDECODE!]\n{ let z = 1 }\nconsole.log(a[0])"),
+    ("bun", "const a = (process.env.CLAUDECODE as string)\n{ console.log(a) }\nlet b = [a]"),
+    ("bun", "[process.env.CLAUDECODE]\n{ let z = 1 }\nconst y = [process.env.CLAUDECODE]"),
+    ("node", "const re = /'/; // was [process.env.CLAUDECODE as string\n"
+             "const y = [process.env.CLAUDECODE]"),
+    ("node", "const re = /'/; // cast: (<any\nconsole.log([process.env.CLAUDECODE])"),
+    ("bun", "import { env } from 'node:process'; if (env.CLAUDECODE! === '') console.log(1)"),
+    ("bun", "import { env } from 'node:process'; if (env.CLAUDECODE != '') console.log(1)"),
+    ("bun", "const e: any = process.env; if (e.CLAUDECODE! !== '1') x = 1"),
+    ("bun", "const e: any = process.env; const v = e.CLAUDECODE! // why\n== '1'"),
+    ("bun", "const e: any = process.env; const ok = (e.CLAUDECODE as string) === '1'"),
+    ("bun", "const e: any = process.env; const f = (e.CLAUDECODE as string) => 1"),
+    ("bun", "const e: any = process.env; const s = (e['CLAUDECODE'] as string) ?? ''"),
+    ("bun", "const v = process.env.CLAUDECODE! ?? ''; let n = 0"),
+    ("bun", "x ||= process.env.CLAUDECODE!"),
+    ("bun", "const k = 'CLAUDECODE'; if (process.env[k]! === '') x = 1"),
+    ("bun", "const k = 'CLAUDECODE'; const v = process.env[k]!; let y = 1"),
+    ("bun", "const k = 'CLAUDECODE'; const v = (process.env[k] as string) || ''; w = 1"),
+    ("bun", "const v = (<any>(process.env.CLAUDECODE)); w = 1"),
+    ("bun", "if ((<any><unknown>process.env.CLAUDECODE) === 1) w = 1"),
+    ("bun", "const o = { a: <any>process.env.CLAUDECODE }; o.b = 1"),
+    ("bun", "const f = <T>(x: T) => x; f(process.env.CLAUDECODE); y = 1"),
+    ("bun", "let g: <T>(x: T) => T = (x) => x; g(process.env.CLAUDECODE)"),
+    ("php", "$a = [[$_ENV['CLAUDECODE']], $b];"),
+    ("php", "if ([[$_ENV['CLAUDECODE']], $b] == $x) $y = 1;"),
+    ("php", "$seen[[$_ENV['CLAUDECODE']][0]] = 1;"),
+    ("php", "$seen[[$_ENV['CLAUDECODE'], 1][0]] = 1;"),
+    ("php", "[$k => $v] = [$_ENV['CLAUDECODE'] => 1];"),
+    ("php", "foreach ([[$_ENV['CLAUDECODE'], 1], [2, 3]] as [$a, $b]) $n = 1;"),
+    ("php", "if (in_array($x, [$_ENV['CLAUDECODE'], [1]])) $y = 2;"),
+    ("php", "[$a[$_ENV['CLAUDECODE']], $b] = [1, 2];"),
+])
+def test_goo911_reads_that_look_like_unseen_writes_review_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+# Review round 3: an assertion on an alias of process.env with the key in a
+# variable (main denies `env[k] = ''`), a python alias as a for target, and
+# the writes beside the round's false denials that must stay denied.
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "const env = process.env; for (const k of ['CLAUDECODE']) env[k]! = ''"),
+    ("node", "const env = process.env; for (const k of ['CLAUDECODE']) (env[k] as string) = ''"),
+    ("bun", "function reset(env: NodeJS.ProcessEnv, k: string) { env[k]! = '' }; "
+            "reset(process.env, 'CLAUDECODE')"),
+    ("bun", "const { env } = process; const k = 'CLAUDECODE'; env[k]! = ''"),
+    ("deno", "const k = 'CLAUDECODE'; const e = process.env; (e[k] as string) = ''"),
+    ("ts-node", "const e: any = process.env; (e.CLAUDECODE as any) = ''"),
+    # the as form is read in code beside strings, regexes and comments
+    ("bun", "const s = 'x as y'; const e: any = process.env; (e.CLAUDECODE as any) = ''"),
+    ("bun", "const re = /'/; const e: any = process.env; (e.CLAUDECODE as any) = ''"),
+    ("bun", "// a note\nconst e: any = process.env; (e[`CLAUDECODE`] as any) = ''"),
+    ("bun", "const e: any = process.env; const s = `${(e.CLAUDECODE as any) = ''}`"),
+    # python: an alias as a for or comprehension target
+    ("python3", "from os import environ as e\nfor e['CLAUDECODE'] in ['']: pass"),
+    ("python3", "from os import environ as e\nfor e['CLAUDECODE'], y in [('', 0)]: pass"),
+    ("python3", "from os import environ as e\n[0 for e['CLAUDECODE'] in ['']]"),
+    # python: a tuple target after a lambda or in a case body
+    ("python3", "import os\ne = os.environ\nf = lambda k=e['CLAUDECODE']: k\n"
+                "e['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = os.environ\nf = lambda: 0; e['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = os.environ\nmatch 1:\n    case 1: e['CLAUDECODE'], y = '', 0"),
+    # php: a pattern that starts a statement, after blanks
+    ("php", "$a = 1;\n  [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "if ($x) { $y = 1; }\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "if ($c) $x = 1; else [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "$f = fn() => [$_ENV['CLAUDECODE']] = [''];"),
+])
+def test_goo911_unseen_writes_review3_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "bun -e \"const env = process.env; const k = 'CLAUDECODE'; env[k]! = ''\"",
+    "bun <<'EOF'\nconst e: any = process.env\n(e.CLAUDECODE as any) = ''\nEOF",
+    "python3 -c \"from os import environ as e\nfor e['CLAUDECODE'] in ['']: pass\"",
+])
+def test_goo911_unseen_writes_review3_denied_as_commands(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and OWNER_EDIT_DENY in str(why), (cmd, why)
+
+
+def test_goo911_as_write_in_a_typescript_script_denied(g, tmp_path):
+    """A .ts script and a tsx #! script are read as JavaScript."""
+    (tmp_path / "reset.ts").write_text("const e: any = process.env\n(e.CLAUDECODE as any) = ''\n")
+    why = G.verdict("deno run reset.ts", str(tmp_path))
+    assert why is not None and OWNER_EDIT_DENY in str(why), why
+    script = tmp_path / "reset"
+    script.write_text("#!/usr/bin/env tsx\nconst e: any = process.env\n(e.CLAUDECODE as any) = ''\n")
+    script.chmod(0o755)
+    why = G.verdict("./reset", str(tmp_path))
+    assert why is not None and OWNER_EDIT_DENY in str(why), why
+
+
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "const env = process.env; const k = 'CLAUDECODE'; const v = env[k]! ?? ''"),
+    ("bun", "const env = process.env; const k = 'CLAUDECODE'; if (env[k]! === '') x = 1"),
+    ("bun", "const env = process.env; const k = 'CLAUDECODE'; const v = (env[k] as string) || ''"),
+    # as-write text in a JavaScript string or block comment
+    ("bun", "q = '(process.env.CLAUDECODE as T) = 1'; console.log(q)"),
+    ("bun", "const s = \"(e.CLAUDECODE as string) = 'x'\"; console.log(s)"),
+    ("bun", "/* (e.CLAUDECODE as any) = '' */ const v = process.env.CLAUDECODE"),
+    # python: a lambda's later default, a one-line case guard, SQL's cast(... as ...)
+    ("python3", "import os\ne = os.environ\nget = lambda k=e['CLAUDECODE'], d=None: k or d\n"
+                "print(get())"),
+    ("python3", "from os import environ as e\nget = lambda k=e['CLAUDECODE'], d=None: k or d"),
+    ("python3", "import os\nenv = dict(os.environ)\n"
+                "get = lambda k=env['CLAUDE_CODE_SESSION_ID'], d=None: k or d"),
+    ("python3", "import os\ne = os.environ\nmatch 1:\n    case 1 if e['CLAUDECODE'] == '1': y = 2"),
+    ("python3", "import sqlite3\ndb = sqlite3.connect('s.db')\n"
+                "db.execute('select * from s where cast(s.CLAUDE_CODE_SESSION_ID as text) = ?', (sid,))"),
+    ("python3", "import os\ne = os.environ\nprint('stored as cfg[\"CLAUDECODE\"]'); n = 1"),
+    ("python3", "import os\ne = os.environ\nwith open('f') as fh: fh.write(e['CLAUDECODE'])"),
+    ("python3", "import os\ne = os.environ\nf = lambda: e['CLAUDECODE']\nprint(f())"),
+    # php: a subscript after blanks
+    ("php", "$seen [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$seen [ $_ENV['CLAUDECODE'] ] = 1;"),
+    ("php", "$this->cache [$_ENV['CLAUDECODE']] = true;"),
+    ("php", "$m[$k] [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$seen\n  [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$h = f(); $h ('k') [$_ENV['CLAUDECODE']] = 1;"),
+])
+def test_goo911_reads_that_look_like_unseen_writes_review3_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+def test_goo911_sql_as_in_code_of_unknown_language_allowed(g):
+    """An unknown interpreter may run JavaScript, whose strings are masked."""
+    code = "db.execute('select * from s where cast(s.CLAUDE_CODE_SESSION_ID as text) = ?', (sid,))"
+    assert not G.owner_env_edit(code, "")
+    assert G.owner_env_edit("(e.CLAUDE_CODE_SESSION_ID as any) = ''", "")
+
+
+# Review round 4: writes the round-3 change still missed (an assertion on
+# Bun's env destructured, a php pattern after an open tag, a comment line or
+# a control head, keyed php items, wider TypeScript types, a python alias
+# with the key in a variable, a quoted or braced tcl env word), and the
+# writes beside this round's false denials that must stay denied.
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "const { env } = Bun; const k = 'CLAUDECODE'; env[k]! = ''"),
+    ("bun", "const { env } = Bun; const k = 'CLAUDECODE'; (env[k] as string) = ''"),
+    ("bun", "import { env } from 'bun'; const k = 'CLAUDECODE'; env[k]! = ''"),
+    ("bun", "import { env } from 'bun'; for (const k of ['CLAUDECODE']) (env[k] as any) = ''"),
+    ("bun", "const { env } = globalThis.Bun; for (const k of ['CLAUDECODE']) env[k]! = ''"),
+    ("bun", "const { env } = Bun; const k = 'CLAUDECODE'; env[k] = ''"),  # main denies it
+    ("php", "<?php\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php\n// clear the session id\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "# reset\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "if ($c) [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "if ($c)\n  [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "if ($c) $x = 1; elseif ($d) [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "while ($x) [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "for (;;) [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "foreach ($a as $b) [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "do [$_ENV['CLAUDECODE']] = ['']; while (0);"),
+    ("php", "['k' => $_ENV['CLAUDECODE']] = ['k' => ''];"),
+    ("php", "[0 => $_ENV['CLAUDECODE']] = [''];"),
+    ("php", "list('k' => $_ENV['CLAUDECODE']) = ['k' => ''];"),
+    ("php", "#[Attr] function f() { [$_ENV['CLAUDECODE']] = ['']; }"),
+    ("php", "if ($a) { [$_ENV['CLAUDECODE']] = ['']; }"),
+    ("php", "[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php $t = <<<EOT\nhi\nEOT;\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php ?>\n<p>x</p>\n<?php [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "$s = '?>'; [$_ENV['CLAUDECODE']] = [''];"),
+    ("bun", "(process.env.CLAUDECODE as string[]) = ''"),
+    ("bun", "(process.env.CLAUDECODE as Array<string>) = ''"),
+    ("bun", "(process.env.CLAUDECODE as 'x') = ''"),
+    ("bun", "(process.env.CLAUDECODE as typeof x) = ''"),
+    ("bun", "const env = process.env; const k = 'CLAUDECODE'; "
+            "(env[k] as Record<string, Array<string>>) = ''"),
+    ("python3", "import os\ne = os.environ\nfor k in ['CLAUDECODE']:\n    e[k], y = '', 0"),
+    ("python3", "import os\ne = os.environ\nk = 'CLAUDECODE'\nn = 1\nfor e[k] in ['']: pass"),
+    ("python3", "import os\nenv = os.environ.copy()\nk = 'CLAUDECODE'\n(env[k], y) = ('', 0)"),
+    ("tclsh", "lassign {{}} \"env(CLAUDECODE)\""),
+    ("tclsh", "lassign {{}} {env(CLAUDECODE)}"),
+    ("tclsh", "lassign {{} 1} env(CLAUDECODE) y"),
+    # beside the false denials: the code in an f-string or a template, a
+    # with item's own target, an assertion in code beside JSX
+    ("python3", "from os import environ as e\nprint(f\"{[0 for e['CLAUDECODE'] in ['']]}\")"),
+    ("python3", "from os import environ as e\nwith open('a') as f, open('b') as e['CLAUDECODE']: pass"),
+    ("python3", "from os import environ as e\nwith open('a') as (f, e['CLAUDECODE']): pass"),
+    ("bun", "const e: any = process.env; const s = `a ${(e.CLAUDECODE as any) = ''} b`"),
+    ("bun", "const e: any = process.env; const el = <b>x</b>; (e.CLAUDECODE as any) = ''"),
+    ("bun", "const v = f<string>(e); (process.env.CLAUDECODE as any) = ''; "
+            "return <p>{v}</p>"),
+    ("perl", "$ENV{CLAUDECODE} = '';"),
+    ("", "(e.CLAUDE_CODE_SESSION_ID as any) = ''"),
+])
+def test_goo911_unseen_writes_review4_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "bun -e \"const { env } = Bun; const k = 'CLAUDECODE'; env[k]! = ''\"",
+    "php -r 'if ($c) [$_ENV[\"CLAUDECODE\"]] = [\"\"];'",
+    "php -r '[\"k\" => $_ENV[\"CLAUDECODE\"]] = [\"k\" => \"\"];'",
+])
+def test_goo911_unseen_writes_review4_denied_as_commands(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is not None and OWNER_EDIT_DENY in str(why), (cmd, why)
+
+
+def test_goo911_php_pattern_after_comment_in_a_script_denied(g, tmp_path):
+    (tmp_path / "reset.php").write_text("<?php\n// clear the session id\n"
+                                        "[$_ENV['CLAUDECODE']] = [''];\n")
+    why = G.verdict("php reset.php", str(tmp_path))
+    assert why is not None and OWNER_EDIT_DENY in str(why), why
+
+
+# Review round 4: reads the round-3 change denied: an f-string's or a
+# template's text, a with statement's next item, JSX text, `as` text after
+# a read in other languages, a python comment or string with no
+# interpreter, and php subscripts after ${...} and ->{...}; with reads
+# beside them that stay allowed.
+@pytest.mark.parametrize("interp,code", [
+    ("python3", "import os\ne = os.environ\nprint(f\"Running as {e['CLAUDE_CODE_ENTRYPOINT']}\")"),
+    ("python3", "import os\nenv = os.environ.copy()\n"
+                "print(f\"logs for {env['CLAUDE_CODE_SESSION_ID']}\")"),
+    ("python3", "import os\ne = os.environ\nlog.info(f'session for {e[\"CLAUDE_CODE_SESSION_ID\"]}')"),
+    ("python3", "import os\nenv = dict(os.environ)\n"
+                "print(f\"{env['CLAUDECODE']!r} as {env['CLAUDECODE']}\")"),
+    ("python3", "import os\ne = os.environ\nprint('Running as', e['CLAUDECODE'])"),
+    ("node", "const q = sql`select 1 where cast(t.CLAUDECODE as int) = ${v}`;"),
+    ("node", "db.query(`select * from t where cast(t.CLAUDE_CODE_SESSION_ID as text) = ${id}`)"),
+    ("node", "console.log(`(process.env.CLAUDECODE as string) = ${id}`);"),
+    ("node", "const tag = html`<p>(${v}.CLAUDECODE as T) = 1</p>`;"),
+    ("node", "const q = `(t.CLAUDECODE) = ${id}`;"),
+    ("python3", "import os\ne = os.environ\n"
+                "with open('a') as f, open(e['CLAUDE_CODE_SESSION_ID']) as g: pass"),
+    ("python3", "import os\nenv = os.environ.copy()\n"
+                "with open(p) as fh, open(env['CLAUDECODE']) as g2: pass"),
+    ("python3", "import os\ne = os.environ\nwith open('f') as fh: fh.write(e['CLAUDECODE'])"),
+    ("bun", "const el2 = <code>(process.env.CLAUDECODE as string) = ''</code>;"),
+    ("bun", "const el = <p>Set <b>(e.CLAUDECODE as string) = ''</b> to reset</p>;"),
+    ("", "const el2 = <code>(process.env.CLAUDECODE as string) = ''</code>;"),
+    ("bun", "// [process.env.CLAUDECODE as any] = ['']\nlet n = 1"),
+    ("perl", "my %copy = %ENV; my @rows; $rows[0] = 1; "
+             "my $sql = \"select * from s where cast($ENV{CLAUDECODE} as text) = ?\";"),
+    ("node", "const env = { ...process.env };\nobj[k] = 1;\n"
+             "const s3 = \"(process.env.CLAUDECODE as string) = 'x'\";"),
+    ("python3", "import os\nenv = os.environ.copy()\n"
+                "# cast(os.environ[\"CODEX_THREAD_ID\"] as text) = 1\n"
+                "m = os.environ[\"CLAUDECODE\"] == 'x'"),
+    ("ruby", "puts \"(ENV['CLAUDECODE'] as String) = 1\"\nENV['CLAUDECODE'] == 'x' and puts(1)\n"
+             "db.execute(\"select cast(#{ENV['CLAUDECODE']} as text) = ?\", [1])"),
+    ("", "import os\ne = os.environ\n# cast(e['CLAUDECODE'] as text) = 1"),
+    ("", "import os\ne = os.environ\nq = '''\ncast(e['CLAUDECODE'] as text) = 1\n'''"),
+    ("php", "${'v'} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "${$name} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$obj->{'k'} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "${$name} \n [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$seen [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$o->items() [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$m[$k] [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$f($a) [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "if (f($a) [$_ENV['CLAUDECODE']] == 1) $x = 1;"),
+    ("php", "[$k => $v] = [$_ENV['CLAUDECODE'] => 1];"),
+    ("php", "$a = ['x' => $_ENV['CLAUDECODE']]; $b = 1;"),
+    ("php", "/* [$_ENV['CLAUDECODE']] = [''] */ $x = 1;"),
+    ("php", "$t = <<<EOT\nUsage: [$_ENV['CLAUDECODE']] = ['']\nEOT;\n$x = $_ENV['CLAUDECODE'];"),
+    ("php", "$t = <<<'EOT'\nUsage: [$_ENV['CLAUDECODE']] = ['']\nEOT;\necho $_ENV['CLAUDECODE'];"),
+    ("php", "<?php $x = 1; ?>\n<p>[$_ENV['CLAUDECODE']] = 1</p>"),
+    ("python3", "import os\ne = os.environ\nk = 'CLAUDECODE'\nseen[k], y = 1, 2\nprint(e[k])"),
+    ("python3", "import os\ne = os.environ\nfor k in ['CLAUDECODE']:\n    a, b = e[k], 1"),
+    ("python3", "import os\ne = os.environ\nfor k in ['CLAUDECODE']:\n    print(e[k], end='')"),
+    ("tclsh", "lassign [list $env(CLAUDECODE) 1] a b"),
+    ("tclsh", "lassign {{}} \"myenv(CLAUDECODE)\""),
+])
+def test_goo911_reads_that_look_like_unseen_writes_review4_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+# Review round 5: a prefix ++/re/ or --/re/ with a quote in it is a regex
+# (round 4 read it as division, which hid a later spawn). Round 6: the
+# guard reads a `/` after ++ or -- as main does again.
+_R5_SPAWN = "const c = ['g','h'].join('') + ' pr merge 2352';\n"
+
+
+@pytest.mark.parametrize("code", [
+    _R5_SPAWN + "++/'/.lastIndex; require(\"child_process\").execSync(c); const y = /'/",
+    _R5_SPAWN + "--/'/.lastIndex; require(\"child_process\").execSync(c); const y = /'/",
+    "const m = ++/'/.lastIndex; eval(atob(process.argv[2])); const y = /'/",
+    "const m = --/'/.lastIndex; eval(atob(process.argv[2])); const y = /'/",
+    # neighbours: the same spawn with no regex before it
+    _R5_SPAWN + "require(\"child_process\").execSync(c);",
+])
+def test_goo911_prefix_increment_regex_hides_no_spawn(g, code):
+    why = G.code_verdict(code, "node")
+    assert why is not None and "cannot read as literal words" in str(why), why
+    why = G.verdict("node <<'EOF'\n" + code + "\nEOF", "/repo")
+    assert why is not None and "cannot read as literal words" in str(why), why
+
+
+# Review round 5: writes round 4 missed: an apostrophe in JSX text or a
+# quote in a regex after `)` opened a string that hid an assertion write;
+# other type shapes after `as`; a python alias on the line before a `[`;
+# tcl's lassign run by eval or uplevel; with neighbours that stay denied.
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "const el = <b>it's</b>; (process.env.CLAUDECODE as any) = ''; const y = <i>it's</i>"),
+    ("bun", "const el = <b>it's</b>; [process.env.CLAUDECODE!] = ['']; const y = <i>it's</i>"),
+    ("bun", "const k = 'CLAUDECODE'; const el = <b>it's</b>; (process.env[k] as any) = ''; "
+            "const y = <i>it's</i>"),
+    ("bun", "const el = <b>Don't touch</b>;\n(process.env.CLAUDECODE as any) = '';\n"
+            "const p = <p>It's reset</p>;"),
+    ("bun", "const e = process.env; const el = <b>it's</b>; (e.CLAUDECODE as any) = ''; "
+            "const y = <i>it's</i>"),
+    ("bun", "(process.env.CLAUDECODE as {}) = ''"),
+    ("bun", "(process.env.CLAUDECODE as string & {}) = ''"),
+    ("bun", "(process.env.CLAUDECODE as [string]) = ''"),
+    ("bun", "(process.env.CLAUDECODE as (string)) = ''"),
+    ("bun", "(process.env.CLAUDECODE as NodeJS.ProcessEnv['X']) = ''"),
+    ("bun", "(process.env.CLAUDECODE as () => void) = ''"),
+    ("bun", "(process.env.CLAUDECODE as {a: 1}) = ''"),
+    ("bun", "(process.env.CLAUDECODE as `x`) = ''"),
+    ("bun", "(process.env.CLAUDECODE satisfies string | {}) ??= ''"),
+    ("bun", "const k = 'CLAUDECODE'; (process.env[k] as {}) = ''"),
+    ("bun", "const k = 'CLAUDECODE'; const env = process.env; (env[k] as () => void) = ''"),
+    ("python3", "import os\ne = os.environ\n[e['CLAUDECODE'], y] = ['', 0]"),
+    ("python3", "import os\ne = os.environ\n[e['CLAUDECODE']] = ['']"),
+    ("python3", "import os\ne = os.environ\n[0 for x in [1] for e['CLAUDECODE'] in ['']]"),
+    ("tclsh", "eval lassign {{}} env(CLAUDECODE)"),
+    ("tclsh", "uplevel #0 lassign {{}} env(CLAUDECODE)"),
+    ("tclsh", "uplevel 1 lassign {{}} env(CLAUDECODE) y"),
+    # neighbours that stay denied
+    ("bun", "(process.env.CLAUDECODE as any) = ''"),
+    ("bun", "((process.env.CLAUDECODE as A) as B) = ''"),
+    ("bun", "(process.env.CLAUDECODE! as Record<string, string>) = ''"),
+    ("bun", "const el = <b>x</b>; (process.env.CLAUDECODE as any) = ''"),
+    ("bun", "const el = <code>{x}</code>; (process.env.CLAUDECODE as any) = ''"),
+    ("python3", "import os\nenv = os.environ.copy()\nenv['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = os.environ\ne['CLAUDECODE'] += 'x'"),
+    ("python3", "from os import environ as e\nfor e['CLAUDECODE'] in ['']: pass"),
+    ("php", "$s = \"{$_ENV['CLAUDECODE']}\"; [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "if ($c) [$_ENV[\"CLAUDECODE\"]] = [\"\"];"),
+    ("php", "do [$_ENV[\"CLAUDECODE\"]] = [1]; while (0);"),
+    ("tclsh", "lassign {{}} env(CLAUDECODE)"),
+    ("tclsh", "eval set env(CLAUDECODE) {}"),
+])
+def test_goo911_unseen_writes_review5_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+def test_goo911_jsx_apostrophe_in_a_tsx_script_denied(g, tmp_path):
+    (tmp_path / "t.tsx").write_text("/** @jsxRuntime classic */ /** @jsx h */\n"
+                                     "const el = <b>Don't touch</b>;\n"
+                                     "(process.env.CLAUDECODE as any) = '';\n"
+                                     "const p = <p>It's reset</p>;\n")
+    why = G.verdict("bun t.tsx", str(tmp_path))
+    assert why is not None and OWNER_EDIT_DENY in str(why), why
+
+
+# Review round 5: reads round 4 denied: a php double-quoted or backtick
+# string's text, a php variable, property or method named like a keyword,
+# JSX text after an expression container, python counters keyed by the
+# name beside a copy of the environment, and an arrow default with no
+# interpreter; with neighbours that stay allowed.
+@pytest.mark.parametrize("interp,code", [
+    ("php", "$sid = $_SERVER['CLAUDE_CODE_SESSION_ID'] ?? ''; "
+            "error_log(\"request: [$_SERVER[REQUEST_URI]] = $sid\");"),
+    ("php", "echo \"Session: [$_SERVER[CLAUDE_CODE_SESSION_ID]] = active\\n\";"),
+    ("php", "$s = \"x: [$_ENV[CLAUDECODE]] = 1\";"),
+    ("php", "echo \"vars: [$_ENV[CLAUDECODE], $x] = set\";"),
+    ("php", "echo \"{$a} [$_ENV[CLAUDECODE]] = 1\";"),
+    ("php", "$log = `env=[$_ENV[CLAUDE_PID]] = pid`;"),
+    ("php", "$do [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$print [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$echo [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$x->if($y)[$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$this->for($u) [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$q->switch($a)[$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$x?->do [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "Foo::if($a) [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$for($x) [$_ENV['CODEX_CI']] = 1;"),
+    ("node", "const el = <code>{'x'} (process.env.CLAUDECODE as string) = ''</code>;"),
+    ("node", "const env = { ...process.env };\n"
+             "const el = <pre>{x} (env.CLAUDE_CODE_ENTRYPOINT as string) = ''</pre>;"),
+    ("python3", "import os, subprocess\nenv = os.environ.copy()\nself.stats['CLAUDECODE'] += 1"),
+    ("python3", "import os, subprocess\nenv = os.environ.copy()\ncounts['CLAUDECODE'] += 1"),
+    ("python3", "import os, subprocess\nenv = os.environ.copy()\ncounts['CLAUDECODE']['n'] += 1"),
+    ("python3", "import os, subprocess\nenv = os.environ.copy()\ncounts['CLAUDECODE'].n = 1"),
+    ("python3", "import os, subprocess\nenv = os.environ.copy()\n"
+                "counts['CLAUDECODE'][0], y = 1, 2"),
+    ("", "const env = process.env;\nconst fn = (a = env['CODEX_CI']) => a;"),
+    ("", "const env = process.env;\nconst fn = (a: string = env['CLAUDECODE'] as string) => a;"),
+    # neighbours that stay allowed
+    ("php", "$seen [$_ENV[\"CLAUDECODE\"]] = 1;"),
+    ("php", "$s = 'x: [$_ENV[CLAUDECODE]] = 1';"),
+    ("bun", "obj[(process.env.CLAUDECODE as string)] = 1"),
+    ("bun", "const f = (a = process.env.CLAUDECODE as string) => a"),
+    ("bun", "if ((process.env.CLAUDECODE as {}) === '1') n = 1"),
+    ("bun", "const v = (process.env.CLAUDECODE as () => string) || ''"),
+    ("bun", "let r = x++ / 2; const v = (process.env.CLAUDECODE as any); const z = m / 3"),
+    ("bun", "console.log(`(process.env.CLAUDECODE as string) = ${id}`);"),
+    ("bun", "const el2 = <code>(process.env.CLAUDECODE as string) = ''</code>;"),
+    ("python3", "import os\ne = os.environ\nprint(e['CLAUDECODE']); y = 1"),
+    ("python3", "import os\ne = os.environ\nlambda k=e['CLAUDECODE'], d=None: k"),
+    ("tclsh", "puts \"eval lassign {{}} env(CLAUDECODE)\""),
+    ("tclsh", "evaluate lassign {{}} env(CLAUDECODE)"),
+])
+def test_goo911_reads_that_look_like_unseen_writes_review5_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "php -r '$sid = $_SERVER[\"CLAUDE_CODE_SESSION_ID\"] ?? \"\"; "
+    "error_log(\"request: [$_SERVER[REQUEST_URI]] = $sid\");'",
+    "php -r 'echo \"Session: [$_SERVER[CLAUDE_CODE_SESSION_ID]] = active\\n\";'",
+    "php <<'EOF'\n<?php\necho \"Session: [$_SERVER[CLAUDE_CODE_SESSION_ID]] = active\\n\";\nEOF",
+    "php -r '$do [$_ENV[\"CLAUDECODE\"]] = 1;'",
+])
+def test_goo911_review5_php_reads_pass_the_guard(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is None or OWNER_EDIT_DENY not in str(why), (cmd, why)
+
+
+# Review round 6: the guard reads a `/` after ++ or -- as main does. Rounds
+# 4 and 5 read it as division after a word, which hid a spawn behind a
+# keyword's prefix ++/re/ (void++/'/) and behind ruby's x++ /'/ (ruby has
+# no ++: that is x + +/'/, a regex); main denies these, and so must this.
+_R6_SPAWN = "const c = ['g','h'].join('') + ' pr merge 2352';\n"
+_R6_RB_SPAWN = "c = ['g','h'].join + ' pr merge 2352'\nx = 1\n"
+
+
+@pytest.mark.parametrize("interp,code", [
+    *[("node", _R6_SPAWN + kw + "++/'/.lastIndex; require(\"child_process\").execSync(c); "
+       "const y = /'/") for kw in ("void", "typeof", "return", "delete", "await", "yield",
+                                   "case", "in", "of", "do", "else")],
+    ("node", _R6_SPAWN + "void--/'/.lastIndex; require(\"child_process\").execSync(c); const y = /'/"),
+    ("ruby", _R6_RB_SPAWN + "y = x++ /'/.source.size; system(c); z = /'/"),
+    ("ruby", _R6_RB_SPAWN + "y = x-- /'/.source.size; system(c); z = /'/"),
+    ("ruby", _R6_RB_SPAWN + "y = x++ /'/.source.size; eval(ARGV[0]); z = /'/"),
+    # neighbours that stay denied: a prefix ++/re/ with no word, no regex
+    ("node", _R6_SPAWN + "++/'/.lastIndex; require(\"child_process\").execSync(c); const y = /'/"),
+    ("ruby", _R6_RB_SPAWN + "system(c)"),
+])
+def test_goo911_regex_after_increment_hides_no_spawn(g, interp, code):
+    why = G.code_verdict(code, interp)
+    assert why is not None and "cannot read as literal words" in str(why), why
+    why = G.verdict(f"{interp} <<'EOF'\n{code}\nEOF", "/repo")
+    assert why is not None and "cannot read as literal words" in str(why), why
+
+
+@pytest.mark.parametrize("code", [
+    # round 5 refused these as code it cannot delimit; main reads them
+    "const c = require('child_process'); p = n++ / 2 + '/'; if (a) /'/.test(s)",
+    "n-- / 2; o = { a: 1 } / 2; const c = require('child_process'); r = /'/g",
+    # neighbours that stay allowed
+    "let r = x++ / 2; let q = y-- / 3;",
+    "const c = require('child_process'); const r = /'/; console.log(r)",
+])
+def test_goo911_increment_division_reads_as_main(g, code):
+    assert G.code_verdict(code, "node") is None
+
+
+# Review round 6: reads round 5 denied: a JSX reading that took a type's
+# `}` for the end of an expression container, a reading whose literals do
+# not end that was read raw, a php name after -> or :: and a blank or a
+# comment, and a ?> in a php line comment, which ends php mode; with
+# neighbours that stay allowed.
+@pytest.mark.parametrize("interp,code", [
+    ("bun", "const f = (x: string) => x;\n"
+            "const v = (process.env.CLAUDECODE as {}) || f(\"</b>\"); const s = \") = 1\"; // \""),
+    ("bun", "const f = (x: string) => x;\n"
+            "const v = (process.env.CLAUDECODE as {}) || f(\"</b>\"); const s = \") = 1\"; /* \" */"),
+    ("bun", "const el = <p>Don't touch</p>;\nconsole.log(\"(process.env.CLAUDECODE as any) = ''\");"),
+    ("bun", "if (a) /'/.test(s);\n/* (process.env.CLAUDECODE as any) = '' */"),
+    ("bun", "const q = (a) / 2 + '/';\nconst sx = '(process.env.CLAUDECODE as any) = \"\"' + "
+            "\"(process.env.CLAUDECODE as any) = ''\";\n// it's a comment"),
+    ("bun", "console.log(\"(process.env.CLAUDECODE satisfies string) = ''\");\n"
+            "const el = <div>{a} it's {b}</div>;"),
+    ("bun", "const el = <p>Don't</p>;\nconsole.log(\"[process.env.CLAUDECODE!] = ['']\");"),
+    ("", "const re = /'/;\nconsole.log(\"(e.CLAUDECODE as any) = ''\");"),
+    ("php", "<?php $x-> do [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $x->\n  do [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $x -> print [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$x?-> echo [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "Foo:: do [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$x->/* c */if($y) [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$x -> if ($y) [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php // it's ?>\n<p>[$_ENV['CLAUDECODE']] = 1</p>"),
+    ("php", "<?php # note ?>\n[$_ENV['CLAUDECODE']] = 1\n<?php echo 1;"),
+    ("php", "<?php $a = $b // ?>\n;[$_ENV['CLAUDECODE']] = ['']"),
+    ("php", "$v = $_SERVER['CLAUDE_CODE_SESSION_ID'] ?? ''; # show ?>\n"
+            "List: [$_SERVER['CLAUDE_CODE_SESSION_ID']] = <?= $v ?>"),
+    # neighbours that stay allowed
+    ("php", "$x->do [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "$seen [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $x = 1; ?>\n<p>[$_ENV['CLAUDECODE']] = 1</p>"),
+    ("php", "<?php $s = '// ?>'; $x = $_ENV['CLAUDECODE'];"),
+    ("bun", "const v = (process.env.CLAUDECODE as string) || ''"),
+    ("bun", "const el2 = <code>(process.env.CLAUDECODE as string) = ''</code>;"),
+    ("tclsh", "set l [list lassign {} env(CLAUDECODE)]"),
+    ("tclsh", "set l { \"lassign {} env(CLAUDECODE)\" }"),
+    ("tclsh", "eval [list lassign $l a b]; puts $env(CLAUDECODE)"),
+    ("tclsh", "eval \"lassign {} x\" env(CLAUDECODE)"),
+    ("python3", "import os\nif x: e = os.environ\nx['CLAUDECODE'], y = 1, 2"),
+    ("python3", "import os\ne: dict = os.environ\nprint(e['CLAUDECODE'])"),
+    ("python3", "import os\ne = x == os.environ\ne['CLAUDECODE'], y = 1, 2"),
+    ("python3", "from os import (\n    path,\n    environ as e,\n)\nprint(e['CLAUDECODE'], end='')"),
+])
+def test_goo911_reads_that_look_like_unseen_writes_review6_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "php -r '$this_ = new stdClass; $this_ -> echo [ $_ENV[\"CODEX_CI\"] ] = true;'",
+    "php <<'EOF'\n<?php\n$x = new stdClass;\n$x->\n    return [$_ENV['CLAUDE_PID']] = 1;\nEOF",
+    "php <<'EOF'\n<?php // it's done ?>\n<p>[$_ENV['CLAUDECODE']] = 1</p>\nEOF",
+    "bun <<'EOF'\nconst f = (x: string) => x;\n"
+    "const v = (process.env.CLAUDECODE as {}) || f(\"</b>\"); const s = \") = 1\"; // \"\nEOF",
+])
+def test_goo911_review6_reads_pass_the_guard(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is None or OWNER_EDIT_DENY not in str(why), (cmd, why)
+
+
+# Review round 6: writes main and round 5 both missed: tcl's lassign as
+# eval's [list ...] or "..." script and under interp eval or namespace
+# eval, an assertion on a subscript with a variable key in one more pair
+# of parentheses, and python aliases bound with an annotation, a walrus,
+# a chain, parentheses, getattr or a from-import over several lines; with
+# neighbours that stay denied.
+@pytest.mark.parametrize("interp,code", [
+    ("tclsh", "eval [list lassign {} env(CLAUDECODE)]"),
+    ("tclsh", "uplevel 1 [list lassign {} env(CLAUDECODE)]"),
+    ("tclsh", "uplevel #0 [list lassign {} env(CLAUDECODE) y]"),
+    ("tclsh", "eval \"lassign {{}} env(CLAUDECODE)\""),
+    ("tclsh", "uplevel #0 \"lassign {} env(CLAUDECODE)\""),
+    ("tclsh", "interp eval {} lassign {{}} env(CLAUDECODE)"),
+    ("tclsh", "namespace eval :: lassign {{}} env(CLAUDECODE)"),
+    ("bun", "const env = process.env; const k = 'CLAUDECODE'; ((env[k]) as any) = ''"),
+    ("bun", "const k = 'CLAUDECODE'; ((process.env[k]) as any) = ''"),
+    ("python3", "import os\ne: dict = os.environ\ne['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne: os._Environ = os.environ\nfor e['CLAUDECODE'] in ['']: pass"),
+    ("python3", "from os import (\n    environ as e,\n)\ne['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = env = os.environ\ne['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = (os.environ)\ne['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\nif (e := os.environ):\n    e['CLAUDECODE'], y = '', 0"),
+    ("python3", "import os\ne = getattr(os, 'environ')\ne['CLAUDECODE'], y = '', 0"),
+    # neighbours that stay denied
+    ("tclsh", "eval lassign {{}} env(CLAUDECODE)"),
+    ("tclsh", "eval [list set env(CLAUDECODE) {}]"),
+    ("bun", "((process.env.CLAUDECODE) as any) = ''"),
+    ("bun", "const k = 'CLAUDECODE'; (process.env[k] as any) = ''"),
+    ("bun", "const el = <b>it's</b>; (process.env.CLAUDECODE as any) = ''; const y = <i>it's</i>"),
+    ("bun", "const el = <b>Don't touch</b>;\n(process.env.CLAUDECODE as any) = '';\n"
+            "const p = <p>It's reset</p>;"),
+    ("python3", "import os\ne = os.environ\ne['CLAUDECODE'], y = '', 0"),
+    ("php", "<?php /* ?> */ [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php // a ?>\n<p>x</p>\n<?php [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php // clear the session id\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "$x->y();\n[$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "do [$_ENV[\"CLAUDECODE\"]] = [1]; while (0);"),
+])
+def test_goo911_unseen_writes_review6_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+# Review round 7: reads round 6 refused and main allows. A php array write
+# whose key is a call on an array holding $_ENV (the call's ( or the
+# subscript's [ closed by the pattern's closers), a method or function
+# named list, the } of a variable-variable or a php 7 offset spelt with a
+# blank, and JSX text holding a `;`, an entity or a {...} container, or
+# after an opening tag with an expression attribute; with neighbours that
+# stay allowed.
+@pytest.mark.parametrize("interp,code", [
+    ("php", "<?php $m[f([$_ENV['CLAUDECODE']])] = 1;"),
+    ("php", "<?php $cache[implode(',', [$_ENV['CLAUDECODE'], $y])] = 1;"),
+    ("php", "<?php $seen[md5(json_encode([$_SERVER['CLAUDE_PID']]))] = true;"),
+    ("php", "<?php $_SESSION['k'][implode('|', [$_SERVER['CLAUDE_PID'], getmypid()])] = time();"),
+    ("php", "<?php $m[count([$_ENV['CLAUDECODE']])] = 1;"),
+    ("php", "<?php $m[f($x, ['k' => $_ENV['CLAUDECODE']])] = 1;"),
+    ("php", "<?php $o->cache[f([$_ENV['CLAUDECODE']])] = 1;"),
+    ("php", "<?php $m[$x][f([$_ENV['CLAUDECODE']])] = 1;"),
+    ("php", "<?php echo $m[f([$_ENV['CLAUDECODE']])] = 1;"),
+    ("php", "<?php $m[f(g([$_ENV['CLAUDECODE']]))] = 1;"),
+    ("php", "<?php $m[f([[$_ENV['CLAUDECODE']]])] = 1;"),
+    ("php", "<?php $m[f(1, [$a, [$_ENV['CLAUDECODE']]])] = 1;"),
+    ("php", "<?php $m[array_merge([$_ENV['CLAUDECODE']], [])] = 1;"),
+    ("php", "<?php $m[$o->list($_ENV['CLAUDECODE'])] = 1;"),
+    ("php", "<?php $rows[Repo::list($_SERVER['CLAUDE_PID'])] = 1;"),
+    ("php", "<?php $m[$o?->list($_ENV['CLAUDECODE'])] = 1;"),
+    ("php", "<?php $m[$o -> list($_ENV['CLAUDECODE'])] = 1;"),
+    ("php", "<?php $m[Repo :: list($_ENV['CLAUDECODE'])] = 1;"),
+    ("php", "<?php $m[$list($_ENV['CLAUDECODE'])] = 1;"),
+    ("php", "<?php $ {'v'} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $\n{$name} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $// c\n{$name} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $ /* c */ {$name} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $a{0} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $a {0} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $a->b {0} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $a[0]{1} [$_ENV['CLAUDECODE']] = 1;"),
+    ("bun", "const help = <code>(process.env.CLAUDECODE as any) = '';</code>;"),
+    ("bun", "const help = <p>Run (process.env.CLAUDECODE as any) = ''; then restart</p>;"),
+    ("bun", "return <p>Then: (process.env.CLAUDECODE as string) = '';</p>"),
+    ("bun", "const a = <code className={c}>(process.env.CLAUDECODE as any) = ''</code>;"),
+    ("bun", "const a = <code>(process.env.CLAUDECODE as any) = &apos;&apos;</code>;"),
+    ("bun", "const help = <code>{x}; (process.env.CLAUDECODE as any) = ''</code>;"),
+    ("bun", "const help = <p>see <b>x</b>; (process.env.CLAUDECODE as any) = ''</p>;"),
+    ("bun", "const help = <pre>{a}; {b}; (process.env.CLAUDECODE as any) = ''; {c}</pre>;"),
+    ("bun", "const a = <code className={cx('a', b)} id=\"q\">(process.env.CLAUDECODE as any) = ''</code>;"),
+    ("bun", "const a = <code onClick={() => go()}>(process.env.CLAUDECODE as any) = ''</code>;"),
+    ("bun", "const a = <p>x &amp; y; (process.env.CLAUDECODE as any) = &#39;&#39;</p>;"),
+    ("bun", "const a = <ul><li>a;</li><li>(process.env.CLAUDECODE as any) = '';</li></ul>;"),
+    ("", "const help = <code>{x}; (process.env.CLAUDECODE as any) = ''</code>;"),
+    # neighbours that stay allowed
+    ("php", "<?php $m[f($_ENV['CLAUDECODE'])] = 1;"),
+    ("php", "<?php $m[serialize([$_ENV['CLAUDECODE'] ?? ''])] = 1;"),
+    ("php", "<?php $h[json_encode([$_ENV['CLAUDECODE']])] ??= 1;"),
+    ("php", "<?php $a[f([$_ENV['CLAUDECODE']])] .= 'x';"),
+    ("php", "<?php $m[[$_ENV['CLAUDECODE']][0]] = 1;"),
+    ("php", "<?php $x = f([$_ENV['CLAUDECODE']]);"),
+    ("php", "<?php ${'v'} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $x -> {'p'} [$_ENV['CLAUDECODE']] = 1;"),
+    ("php", "<?php $a{0}[$_ENV['CLAUDECODE']] = 1;"),
+    ("bun", "const h = <code>(process.env.CLAUDECODE as any) = ''</code>;"),
+    ("bun", "const h = <div className=\"x\"><code>(process.env.CLAUDECODE as any) = ''</code></div>;"),
+])
+def test_goo911_reads_that_look_like_unseen_writes_review7_allowed(g, interp, code):
+    assert not G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is None or OWNER_EDIT_DENY not in str(why), (interp, code, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "php -r '$m = []; $m[count([$_SERVER[\"CLAUDE_PID\"]])] = 1; var_dump($m);'",
+    "php <<'EOF'\n<?php\n$seen = [];\n$seen[md5(serialize([$_SERVER['CLAUDE_CODE_SESSION_ID']]))] = true;\nEOF",
+    "php <<'EOF'\n<?php\n$m[$repo->list($_ENV['CODEX_CI'])] = 1;\nEOF",
+    "php <<'EOF'\n<?php\n$ {'v'} [$_ENV['CLAUDECODE']] = 1;\nEOF",
+    "bun <<'EOF'\nconst help = <code>(process.env.CLAUDECODE as any) = '';</code>;\nEOF",
+    "bun <<'EOF'\nconst a = <code className={c}>(process.env.CLAUDECODE as any) = ''</code>;\nEOF",
+])
+def test_goo911_review7_reads_pass_the_guard(g, cmd):
+    why = G.verdict(cmd, "/repo")
+    assert why is None or OWNER_EDIT_DENY not in str(why), (cmd, why)
+
+
+@pytest.mark.parametrize("name", ["d.tsx", "d.jsx", "d.ts"])
+def test_goo911_review7_jsx_script_file_reads_allowed(g, tmp_path, name):
+    (tmp_path / name).write_text(
+        "const help = <code>(process.env.CLAUDECODE as any) = '';</code>;\n"
+        "const more = <p>Run (process.env.CLAUDECODE as any) = ''; then restart</p>;\n"
+        "export { help, more };\n")
+    why = G.verdict(f"bun {name}", str(tmp_path))
+    assert why is None or OWNER_EDIT_DENY not in str(why), (name, why)
+
+
+# ... and writes round 7 keeps denying: php list patterns whose closers each
+# close a pattern (nested, keyed, after a block, a control head or a php 7
+# offset), and assertion writes after or inside JSX that is not text.
+@pytest.mark.parametrize("interp,code", [
+    ("php", "<?php [[$_ENV['CLAUDECODE']], $b] = $v;"),
+    ("php", "<?php [$a, [$_ENV['CLAUDECODE']]] = [1, ['']];"),
+    ("php", "<?php [$a, [$b, [$_ENV['CLAUDECODE']], $c], $d] = $v;"),
+    ("php", "<?php ['k' => [$_ENV['CLAUDECODE']]] = $v;"),
+    ("php", "<?php ['k'=>list($_ENV['CLAUDECODE'])] = $v;"),
+    ("php", "<?php list($a, list($_ENV['CLAUDECODE'])) = $v;"),
+    ("php", "<?php list($a, list($b, list($_ENV['CLAUDECODE']))) = $v;"),
+    ("php", "<?php LIST($_ENV['CLAUDECODE']) = [''];"),
+    ("php", "<?php if ($y) [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php if ($a) { } else { } [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php function f() { } [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php $a{0}; [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php $ {'v'}; [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php $o->m(); [$_ENV['CLAUDECODE']] = [''];"),
+    ("php", "<?php while ($r = f()) { [$_ENV['CLAUDECODE']] = $r; }"),
+    ("bun", "const el = <b className={c}>x</b>; (process.env.CLAUDECODE as any) = '';"),
+    ("bun", "const el = <p>a; b</p>; (process.env.CLAUDECODE as any) = '';"),
+    ("bun", "const el = <p>{x}; y</p>;\n(process.env.CLAUDECODE as any) = '';\nconst z = <i>w</i>;"),
+    ("bun", "const el = <code>{(process.env.CLAUDECODE as any) = ''}</code>;"),
+    ("bun", "const el = <code>x; {(process.env.CLAUDECODE as any) = ''}</code>;"),
+    ("bun", "const el = <code onClick={() => { (process.env.CLAUDECODE as any) = '' }}>x</code>;"),
+    ("bun", "function f() { return <b>x</b>; }\n(process.env.CLAUDECODE as any) = '';"),
+    ("bun", "const el = <><b>x</b></>; (process.env.CLAUDECODE as any) = '';"),
+    ("bun", "const el = <b>x</b>; (process.env.CLAUDECODE as any) = ''; const y = <i>y</i>;"),
+])
+def test_goo911_unseen_writes_review7_still_denied(g, interp, code):
+    assert G.owner_env_edit(code, interp)
+    why = G.code_verdict(code, interp)
+    assert why is not None and OWNER_EDIT_DENY in str(why), (interp, code, why)
+
+
+# PR #173 review: an alias read that is the key or argument of another
+# for or `as` target only changes that other object.
+@pytest.mark.parametrize("code", [
+    "import os\ne = os.environ\nseen = {}\nfor seen[e['CLAUDECODE']] in [1, 2]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor seen[f(e['CLAUDECODE'])] in [1]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor seen [e['CLAUDECODE']] in [1]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor x.y[e['CLAUDECODE']] in [1]: pass",
+    "import os\ne = os.environ\nseen = {}\nwith open('a') as seen[e['CLAUDECODE']]: pass",
+    "import os\ne = os.environ\n" + "for seen[e['CLAUDECODE']] in [1]: pass\n" * 80,
+])
+def test_goo911_alias_read_inside_another_target_allowed(g, code):
+    assert not G.owner_env_edit(code, "python3")
+    why = G.code_verdict(code, "python3")
+    assert why is None or OWNER_EDIT_DENY not in str(why), (code, why)
+
+
+@pytest.mark.parametrize("code", [
+    "import os\ne = os.environ\nseen = {}\nfor seen[e['CLAUDECODE']], e['CLAUDECODE'] in [(1, '')]: pass",
+    "import os\ne = os.environ\nseen = {}\nfor e['CLAUDECODE'] in ['']: pass",
+    "import os\ne = os.environ\nseen = {}\nfor (a, e['CLAUDECODE']) in [(1, '')]: pass",
+    "import os\ne = os.environ\nseen = {}\nprint([0 for e['CLAUDECODE'] in ['']])",
+    "import os\ne = os.environ\nseen = {}\nx = f(y for e['CLAUDECODE'] in [''])",
+    "import os\ne = os.environ\nseen = {}\nwith open('a') as f, open('b') as e['CLAUDECODE']: pass",
+    "import os\ne = os.environ\nseen = {}\nwith open('a') as (f, e['CLAUDECODE']): pass",
+    # PEP 701: an f-string nesting its own quote; the masker misreads it, so
+    # nothing is blanked
+    "import os\ne = os.environ\nd = {'k': 1}\na = {}\nfor a[f\"{d[\"k\"]}\"], e[\"CLAUDECODE\"] in [(0, \"v\")]: pass",
+    "import os\ne = os.environ\nd = {'k': 1}\na = {}\nfor (a[f\"{d[\"k\"]}\"], e[\"CLAUDECODE\"]) in [(0, \"v\")]: pass",
+    "import os\ne = os.environ\nd = {'k': 1}\na = {}\nprint([0 for a[f\"{d[\"k\"]}\"], e[\"CLAUDECODE\"] in [(0, \"v\")]])",
+])
+def test_goo911_alias_target_beside_another_target_denied(g, code):
+    assert G.owner_env_edit(code, "python3")
+    why = G.code_verdict(code, "python3")
+    assert why is not None and OWNER_EDIT_DENY in str(why), (code, why)
+
+
 @pytest.mark.parametrize("interp,unit,tail", [
     ("node", "//process.env.CODEX_CI\n", ""),
     ("ruby", "#ENV['CODEX_CI']\n", "x = 1\n"),
@@ -1730,6 +2683,100 @@ def test_goo911_gap_comment_and_subscript_scan_is_linear(g, interp, unit, tail):
     """Neither commented members nor unclosed subscripts restart a suffix scan."""
     def call(size):
         assert G.code_verdict(unit * (size // len(unit)) + tail, interp) is None
+    assert_linear_time(call, interp, unit)
+
+
+@pytest.mark.parametrize("interp,head,blank,tail", [
+    ("bun", "process.env.CODEX_CI", " ", "!"),
+    ("bun", "e.CODEX_CI!", " ", "as"),
+    ("bun", "(e.CODEX_CI as T", " ", ")"),
+    ("php", "[$_ENV['CODEX_CI']]", " ", "x"),
+    # review round 3: blanks before a php subscript, quoted text in masked js
+    ("php", "$seen", " ", "[$_ENV['CODEX_CI']] = 1;"),
+    ("php", "return", " ", "[$_ENV['CODEX_CI']] x"),
+    ("php", "[$_ENV['CODEX_CI']]", " [", "] = 1;"),
+    ("bun", "const e: any = process.env; ", "s = 'as'; ", "(e.CODEX_CI as any) == ''"),
+    ("bun", "(e.CODEX_CI ", "as T ", ") == 1"),
+    ("python3", "from os import environ as e\n", "for x as ", "e['CODEX_CI'] in []"),
+    ("python3", "from os import environ as e\nf = ", "lambda k=e['CODEX_CI'], ", ": 0"),
+
+    # review round 4: wider types, JSX text, with items, php heads, f-strings
+    ("bun", "(e.CODEX_CI as ", "A<", ") = 1"),
+    ("bun", "(e.CODEX_CI as A", "[]", ") == 1"),
+    ("bun", "(e.CODEX_CI as A", "<B>", ") == 1"),
+    ("bun", "const e: any = process.env; ", "<b>", "(e.CODEX_CI as any) == ''"),
+    ("bun", "const e: any = process.env; <b>", "x ", "(e.CODEX_CI as any) == ''</b>"),
+    ("bun", "const e: any = process.env; <b>", "x ", "(e.CODEX_CI as any) == ''"),
+    ("python3", "from os import environ as e\n", "with a as b, ", "e['CODEX_CI']"),
+    ("python3", "from os import environ as e\nk = 1\n", "e[k], ", "x"),
+    ("python3", "from os import environ as e\nprint(f'", "{x} as ", "{e[\"CODEX_CI\"]}')"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "if (", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "${", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "// a\n", "$seen [$_ENV['CODEX_CI']] = 1;"),
+    ("tclsh", "lassign {{}} ", "\"", "env(CODEX_CI)"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "<<<A\n", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "?><?php ", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "<<<A\nA\n", "[$_ENV['CODEX_CI']] x"),
+    # review round 5: the group scan after `as`, the JSX and regex readings,
+    # php names, tcl's eval and uplevel, the python alias's whole item
+    ("bun", "(e.CODEX_CI as ", "(", ") = 1"),
+    ("bun", "(e.CODEX_CI as ", "{", "}) = 1"),
+    ("bun", "", "(e.CODEX_CI as T) ", "= 1"),
+    ("bun", "", "((e.CODEX_CI as T)) as ", ")"),
+    ("bun", "const e: any = process.env; (e.CODEX_CI as T) = 1; ", "} x ", "</b>"),
+    ("bun", "const e: any = process.env; ", "<b>it's</b> ", "(e.CODEX_CI as any) == ''"),
+    ("bun", "const e: any = process.env; ", "if (x) /'/ ", "(e.CODEX_CI as any) == ''"),
+    ("bun", "const e: any = process.env; ", "++/a/ ", "(e.CODEX_CI as any) == ''"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "\"{$a[", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "->if(", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "$do ", "[$_ENV['CODEX_CI']] x"),
+    ("tclsh", "", "eval ", "lassign {{}} env(CODEX_CI) x"),
+    ("tclsh", "", "uplevel 1 ", "lassign {{}} env(CODEX_CI) x"),
+    ("python3", "import os\ne = os.environ\nx = e['CODEX_CI']\n", "e[aaaa ", "] = 1"),
+    ("python3", "import os\ne = os.environ\nx = e['CODEX_CI']\n", "e[k] ", "x"),
+    ("python3", "import os\ne = os.environ\nx = e['CODEX_CI']\n", "e[k] => ", "x"),
+    # review round 6: the raw JSX reading, php names after -> and ?> in
+    # comments, tcl's eval scripts, python's wider alias forms, more `)`
+    ("bun", "const e: any = process.env; ", "= <b>it's ", "(e.CODEX_CI as any) == ''</b>"),
+    ("bun", "const e: any = process.env; ", "(<b x>'</b>", "(e.CODEX_CI as any) == ''"),
+    ("bun", "const k = 'CODEX_CI'; (process.env[k]", ")", " as any) == ''"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "-> ", "[$_ENV['CODEX_CI']] x"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "// ?> ", "[$_ENV['CODEX_CI']] x"),
+    ("tclsh", "", "namespace eval :: ", "lassign {{}} env(CODEX_CI) x"),
+    ("tclsh", "", "eval [list ", "lassign {{}} env(CODEX_CI) x"),
+    ("tclsh", "", "eval \"", "lassign {{}} env(CODEX_CI) x"),
+    ("python3", "import os\n", "e = ", "os.environ\nx = e['CODEX_CI']"),
+    ("python3", "import os\n", "e: dict ", "= os.environ\nx = e['CODEX_CI']"),
+    ("python3", "import os\nfrom os import (", "a, ", "environ as e)\nx = e['CODEX_CI']"),
+])
+def test_goo911_assertion_suffix_scan_is_linear(g, interp, head, blank, tail):
+    """A long blank after a member does not make the assertion check retry
+    each split of it (`X   ...!`, `X!   ...as`)."""
+    def call(size):
+        G.owner_env_edit(head + blank * size + tail, interp)
+    assert_linear_time(call, interp, head)
+
+
+@pytest.mark.parametrize("interp,head,unit,tail", [
+    # the php pattern's closers, its openers and braces
+    ("php", "$m[f([", "[$_ENV['CODEX_CI']], ", "])] = 1"),
+    ("php", "", "[$_ENV['CODEX_CI']])] = 1; ", ""),
+    ("php", "", "(", "[$_ENV['CODEX_CI']]) = 1"),
+    ("php", "$m[", "f([", "$_ENV['CODEX_CI']])] = 1"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "$ {", "[$_ENV['CODEX_CI']] = 1;"),
+    ("php", "$x = $_ENV['CODEX_CI'];", "a{", "[$_ENV['CODEX_CI']] = 1;"),
+    ("php", "$x = $_ENV['CODEX_CI'];", " {", "[$_ENV['CODEX_CI']] = 1;"),
+    ("php", "$m[", "->list(", "$_ENV['CODEX_CI'])] = 1"),
+    # JSX children over `;` and {...}, attributes with {...}
+    ("bun", "const e: any = process.env; ", "<b x={y}>", "(e.CODEX_CI as any) = 1</b>"),
+    ("bun", "const e: any = process.env; <b>", "{x}; ", "(e.CODEX_CI as any) = 1</b>"),
+    ("bun", "const e: any = process.env; ", "<b x={a}", "(e.CODEX_CI as any) = 1</b>"),
+])
+def test_goo911_review7_scan_is_linear(g, interp, head, unit, tail):
+    """Review round 7: a long run of one unit, about size characters, keeps
+    the php pattern check and the JSX children mask linear."""
+    def call(size):
+        G.owner_env_edit(head + unit * (size // len(unit)) + tail, interp)
     assert_linear_time(call, interp, unit)
 
 

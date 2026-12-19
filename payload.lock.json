@@ -1,5 +1,5 @@
 {
-  "version": "0.2.156",
+  "version": "0.2.157",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -154,7 +154,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "2ffcfe83c45651682e9ee357d4ac91aa7750b41ea166f0243df45dc70c6e3d87",
+      "sha256": "8f08e50f0479719344bf9f8e3c1f8850607428ed8bfc9735007b11fcd5f4e356",
       "mode": 493
     },
     {
@@ -1132,7 +1132,7 @@
     {
       "src": "payload/factory/tests/test_guard.py",
       "dst": ".claude/factory/tests/test_guard.py",
-      "sha256": "c1a60c59ddefdc7d5117328aa69a445d6ee9a049b917b133e7e12ce97370b5fc",
+      "sha256": "4147c67db63a70ecbc8ec28b72347bebc7c9f53636a0081f5206a1681b38fe06",
       "mode": 420
     },
     {
@@ -2792,6 +2792,7 @@
       "8ac5fa3cf560617e44a2ff358f6f3590df6de64a72dddc8f178e06763631caec",
       "93a993f81a24c5f26bc003424910dd4628faefdb766d27937905c683dd19f22a",
       "9de20567e587c1a15d3316848650ba83693a25602418e70c5e8c5fced6ef8f34",
+      "a179d4a96c89910cb35464bda6617e78330de1d99391e5bc56895f5db691fa9c",
       "a88849918f9fe029ee43dfcd7f3e798cf16a734854d055e67476d4b455a19e72",
       "b91606c850f5f5a0faf4f97e7a3a4a390cd57fc548e602bc942ba83bf9463d7a",
       "c324b5f8ddd1c981056cf10828fbb560bb25c33c354e36348a5a33cb6f639b35",
