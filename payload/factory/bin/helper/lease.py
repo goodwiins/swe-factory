@@ -36,13 +36,15 @@ from pathlib import Path
 CLAUDE_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")
 # The Claude Code CLI as `ps -o comm=` names it (checked 2026-11-24).
 CLAUDE_COMM = ("claude",)
+# The desktop app runs Claude Code and its session server from this folder.
+CLAUDE_REMOTE_DIR = "/.claude/remote/"
 CODEX_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE")
 CODEX_COMM = ("codex", "codex-app-server")
 
 
 def process_ancestor(commands: tuple[str, ...]) -> int | None:
-    """The PID of the nearest ancestor process whose `ps` command name
-    (comm) is in `commands`, walking up the tree at most 64 levels.
+    """The PID of the nearest ancestor matching `commands`, up to 64 levels.
+    A search for `claude` includes the desktop app's versioned CLI.
     Returns None when the walk fails or reaches init (pid 1)."""
     pid, seen = os.getppid(), 0
     while pid > 1 and seen < 64:
@@ -55,7 +57,9 @@ def process_ancestor(commands: tuple[str, ...]) -> int | None:
         parts = res.stdout.strip().split(None, 1)
         if res.returncode != 0 or len(parts) < 2 or not parts[0].isdigit():
             return None
-        if os.path.basename(parts[1].strip()).lower() in commands:
+        comm = parts[1].strip()
+        if (os.path.basename(comm).lower() in commands
+                or ("claude" in commands and CLAUDE_REMOTE_DIR in comm)):
             return pid
         pid = int(parts[0])
     return None

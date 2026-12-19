@@ -3251,9 +3251,17 @@ def test_owner_authentication_refuses_root_and_a_missing_sudo(monkeypatch, tmp_p
     assert calls == []
 
 
-def test_claude_ancestor_walks_the_process_tree(monkeypatch):
+@pytest.mark.parametrize("comm, expected", [
+    ("claude", 400),
+    ("/Users/o/.claude/remote/ccd-cli/2.1.347-a684564fe14d", 400),
+    ("/Users/o/.claude/remote/srv/3754268f/server", 400),
+    ("/Users/o/projects/claude-tools/bin/server", None),
+    ("/usr/local/bin/node", None),
+])
+def test_claude_ancestor_walks_the_process_tree(monkeypatch, comm, expected):
     assert REAL_ANCESTOR is not None
-    tree = {os.getppid(): (500, "/bin/zsh"), 500: (400, "script"), 400: (300, "claude"),
+    monkeypatch.setattr(F.os, "getppid", lambda: 600)
+    tree = {600: (500, "/bin/zsh"), 500: (400, "script"), 400: (300, comm),
             300: (1, "-zsh")}
     seen = []
 
@@ -3266,9 +3274,10 @@ def test_claude_ancestor_walks_the_process_tree(monkeypatch):
         return subprocess.CompletedProcess(args, 0, f"{ppid:>6} {comm}\n", "")
 
     monkeypatch.setattr(F.subprocess, "run", fake_ps)
-    assert REAL_ANCESTOR() == 400
-    tree[400] = (300, "/usr/local/bin/node")
-    assert REAL_ANCESTOR() is None and seen[-1] == 300
+    assert REAL_ANCESTOR() == expected
+    assert seen[-1] == (expected or 300)
+    assert F.process_ancestor(F.CLAUDE_COMM + F.CODEX_COMM) == expected
+    assert F.process_ancestor(F.CODEX_COMM) is None
 
 
 def test_agent_ancestor_finds_this_session():
