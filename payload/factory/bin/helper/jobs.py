@@ -379,7 +379,7 @@ HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated
                "answer_cleanup", "review_rework", "cap_auto_repair",
                # The question each ask put to the owner (its hash), and a
                # [needs decision] question a rework left unanswered.
-               "asked_q", "open_question",
+               "asked_q", "asked_local", "open_question", "reply_cutoff",
                # GOO-906: set through `writers_pin=off`.
                "writers_off",
                # GOO-827: the owner's lens waivers (set through
@@ -689,6 +689,8 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             and (any(v != "null" for v in lens_waives.values())
                  or str(updates.get("pr_review", "")).startswith("waived:"))):
         d["answered"].pop("deferred")
+    if before == "escalated" and after != before:
+        d.pop("asked_local", None)
     d.update(updates)
     for rnd, lenses in lens_updates.items():
         d.setdefault("lenses_round", {})[rnd] = lenses
@@ -755,48 +757,166 @@ def remote_abandon_check(d: dict) -> None:
         f"until {until}; abandon it there, or after the lease lapses", 3)
 
 
+
+def retire_answer(d: dict, *, keep_ask: bool = False, renewed: bool = True) -> None:
+    """A flat comment has no ask identity. After a replacement even one
+    we have never collected could predate it on a faster service clock."""
+    old = d.pop("answered", None) or {}
+    held = d.pop("reply_cutoff", None) or {}
+    d.pop("answer_cleanup", None)
+    if not (renewed or old or held):
+        return
+    scope = answer_scope(d)
+    if d.get("asked_q"):
+        # Bind the guard to the recorded question even during a file restore.
+        scope["question"] = d["asked_q"]
+    # An ordinary rework job has no decision thread. Keep optional notes
+    # after its cutoff available even when a claim needed owner authority.
+    d["reply_cutoff"] = {"scope": scope, "thread_only": waits_on_owner(d)}
+    if keep_ask:
+        # An interrupted resolution still owns the old ask time. Retire
+        # pending local inputs through the time the branch moved too.
+        until = max(time.time(), epoch(old.get("at")) or 0, epoch(held.get("at")) or 0)
+        d["reply_cutoff"]["at"] = answer_time(until)
+
+
+def renew_question(d: dict, question: str | None) -> str | None:
+    """Start a fresh answer window while parked. Commit before posting so a
+    lost response can retry the same thread with F answers --ask."""
+    key = "escalated_at" if d["phase"] == "escalated" else "asked_at"
+    if key == "asked_at":
+        d.pop("escalated_at", None)  # answer_scope prefers the escalation time
+    d[key] = dt.datetime.now(dt.timezone.utc).isoformat()
+    # A decision tied to the old commit cannot be posted on the new PR.
+    # Even after its file is repaired the worker must issue a fresh ask.
+    problem = decision_problem(d) if waits_on_owner(d) else None
+    if problem or not question:
+        d.pop("asked_local", None)
+        d["asked_q"] = None
+    else:  # Keep the old hash when the question text changed during sync.
+        d["asked_q"] = question
+    retire_answer(d)
+    save(d)
+    if problem:
+        die(problem, 1)
+    return post_question(d) if question and not dialog_unavailable(d) and question_id(d) else None
+
+
 def cmd_escalate(job: str, kind: str) -> None:
     """F escalate <job> POLICY|DEFECT|SENSITIVE: park an active or pr-open job
     as "escalated". decision.md must start with ESCALATE / KIND: <kind> and
     have a ## For the human section. The helper (not the session) flags the
     Linear issue (factory-escalated label, Todo state) before parking; a Linear
     write failure exits 4 with the job unchanged so the call can be retried.
-    Re-escalating an already-escalated job of the same kind refreshes the flags
-    only. Exit 4 when the Linear write cannot be confirmed."""
+    For a local, unheld job of the same kind, repair the flags or renew a
+    changed or unrecorded ask. An interrupted terminal approval stays parked.
+    Exit 5 if the PR branch is unreachable. Retry the check later.
+    An unresolved branch conflict parks active work without offering a
+    question and returns 1. A parked job stays unchanged in that case."""
     kind = kind.upper()
     if kind not in KINDS:
         die(f"kind must be one of {', '.join(KINDS)}")
     d = load(job)
+    if d.get("phase") in ("escalated", "pr-open"):
+        if d.get("hold"):
+            die("The job is on hold. Leave its question parked.", 1)
+        if d.get("home") not in (None, host()):
+            die("Check the decision on the job's home Mac.", 1)
+
+    def check_pr_head() -> str | None:
+        # Reopening will check the published branch again. Do not ask
+        # about an obsolete revision in the meantime or reset a worktree
+        # while merely preparing a question.
+        if kind not in ("POLICY", "DEFECT"):
+            return None
+        shared = d.get("decision")
+        if shared is not None and not isinstance(shared, dict):
+            if d["phase"] in PARKED:
+                die("The job stays parked. Check the invalid shared decision before asking.", 1)
+            die("Check the invalid shared decision before escalating.", 1)
+        if d["phase"] == "escalated" and not dialog_consistent(d, refreshing=True):
+            die(decision_problem(d) or "Restore the original decision.md before asking again.", 1)
+        d.pop("asked_local", None)
+        if not d.get("pr") or not d.get("pushed_head"):
+            return None
+        binding = dialog_binding(d)
+        published = remote_head(d)
+        if dialog_binding(d) != binding:
+            die("The decision changed while checking the PR. Review it before asking again.", 1)
+        if not published or not re.fullmatch(r"[0-9a-f]{40}", published):
+            return "Check the missing or unverified PR branch before asking."
+        # A prior reopen can already have recorded a new PR head while
+        # decision.md still names the previous one. Check both on every ask.
+        moved = published != d["pushed_head"]
+        problem = decision_problem({**d, "pushed_head": published})
+        stage = d.get("escalated_stage") if d["phase"] == "escalated" else d["phase"]
+        if moved:
+            if not d.get("worktree") or not Path(d["worktree"]).is_dir():
+                return problem or (f"The PR moved to {published[:9]} with its worktree missing. Review the new "
+                                   "revision from the owner's terminal. Do not reset the checkout.")
+            local = local_rework_tip(d)
+            if local != published:
+                return problem or (f"The PR moved to {published[:9]}. Do not reset the checkout. Review the new "
+                                   f"revision from the owner's terminal before retrying F escalate {job} {kind}.")
+        elif stage in ACTIVE:
+            local = local_rework_tip(d)
+            if not local:
+                return problem or "Check the unavailable local rework branch on the home Mac before asking."
+            if local != published:
+                # Unpublished work requires both a named tip and proof
+                # that it descends from the unchanged published branch.
+                if not problem:
+                    return ("The decision does not name the current local rework. "
+                            "Review the branch and decision before asking.")
+                repo = local_rework_repo(d)
+                if repo and is_ancestor(published, local, repo):
+                    problem = decision_problem({**d, "phase": "escalated",
+                                                "asked_local": {"pushed": published, "head": local}})
+        if dialog_binding(d) != binding:
+            die("The decision changed while checking the worktree. Review it before asking again.", 1)
+        if problem:
+            return problem
+        if moved:
+            d["pushed_head"] = published
+            d.pop("retry_push", None)
+        if stage in ACTIVE:
+            d["asked_local"] = {"pushed": published, "head": local}
+        return None
 
     def flag_issue() -> None:
         # The label indicates a pending decision. Only a reply can settle it.
         if not d.get("linear"):
             return
+        binding = dialog_binding(d)
         try:
             STORE.add_label(d["linear"], ESCALATED_LABEL)
             STORE.set_state(d["linear"], "Todo")
         except StoreError as e:
             die(f"{e}; the job is unchanged ({d.get('phase')}): run `F escalate {job} {kind}` "
                 "again", 4)
+        if dialog_binding(d) != binding:
+            die("The decision changed while flagging the issue. Review it before asking again.", 1)
 
     if d.get("phase") == "escalated":
+        if resolving(d):
+            # An interrupted terminal action owns the flags and the ask.
+            die(f"Finish the interrupted F resolve {job} in the owner's terminal.", 1)
         # Repair missing flags without changing the recorded decision.
         if escalation_kind(d) != kind:
             die(f"job is escalated {escalation_kind(d) or 'unclassified'}, not {kind}", 1)
         question = chat_qhash(chat_question(d))
-        if question_rewritten(d) or (ANSWER_NEEDS_ASKED_Q and not d.get("asked_q")):
+        if question_rewritten(d) or (ANSWER_NEEDS_ASKED_Q and not d.get("asked_q")
+                                     and waits_on_owner(d)):
             # decision.md asks something else now, or (GOO-1083) the job was
             # asked before asked_q was recorded: a new ask. An answer to the
             # old question never counts for this one.
             if not question:
                 die("decision.md needs a `## For the human` section", 1)
+            if problem := check_pr_head():
+                die(f"The job stays parked. {problem}", 1)
             flag_issue()
             settle_open_question(d)
-            d.pop("answered", None)
-            d.pop("answer_cleanup", None)
-            d.update(escalated_at=dt.datetime.now(dt.timezone.utc).isoformat(), asked_q=question)
-            save(d)
-            thread = post_question(d) if not dialog_unavailable(d) and question_id(d) else None
+            thread = renew_question(d, question)
             print(json.dumps({"id": job, "phase": "escalated", "kind": kind, "asked": d["escalated_at"],
                               **({"thread": thread} if thread else {})}))
             return
@@ -812,7 +932,8 @@ def cmd_escalate(job: str, kind: str) -> None:
     lines = text.splitlines() + ["", ""]
     if lines[0].strip() != "ESCALATE" or lines[1].strip() != f"KIND: {kind}":
         die(f"decision.md must start with `ESCALATE` then `KIND: {kind}`", 1)
-    if not section(text, "For the human"):
+    question = chat_qhash(section(text, "For the human"))
+    if not question:
         die("decision.md needs a `## For the human` section", 1)
     spec = JOBS / job / "spec.md"
     needed = section(spec.read_text(), "Decisions needed") if spec.exists() else None
@@ -820,13 +941,21 @@ def cmd_escalate(job: str, kind: str) -> None:
             and decision_kind(cited_rules(needed)) == "SENSITIVE"):
         die(f"spec.md's decisions cite {', '.join(cited_rules(needed))}: escalate SENSITIVE, "
             f"not {kind}", 1)
+    renewed = waits_on_owner(d)
+    previous = d.get("pushed_head")
+    problem = check_pr_head()
+    if problem and d["phase"] == "pr-open":
+        die(f"The job stays parked. {problem}", 1)
+    # Active work must still park when the branch itself is the problem.
+    # Without a verified revision there is no question to answer yet.
+    if question != chat_qhash(chat_question(d)):
+        die("The decision changed or is unavailable. Check it before asking again.", 1)
     flag_issue()
     settle_open_question(d)
-    d.pop("answered", None)
-    d.pop("answer_cleanup", None)
     d.update(phase="escalated", kind=kind, escalated_stage=d["phase"],
              escalated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
-             asked_q=chat_qhash(chat_question(d)))
+             asked_q=None if problem else question)
+    retire_answer(d, renewed=renewed or previous != d.get("pushed_head"))
     if not d.get("asked_at"):
         d["asked_at"] = stamp()
     grant = active_repair_grant(d)
@@ -839,12 +968,14 @@ def cmd_escalate(job: str, kind: str) -> None:
     escalated_attempt = d.copy()
     save(d)
     timing_event("owner-escalated", escalated_attempt)
+    if problem:
+        die(f"The job is parked without a question. {problem}", 1)
     thread = post_question(d) if not dialog_unavailable(d) and question_id(d) else None
     print(json.dumps({"id": job, "phase": "escalated", "kind": kind,
                       "stage": d["escalated_stage"], **({"thread": thread} if thread else {})}))
 
 
-def escalation_kind(d: dict) -> str | None:
+def escalation_kind(d: dict, *, local: bool = True) -> str | None:
     """POLICY, DEFECT or SENSITIVE for an escalated job (or one parked after
     it), else None. Jobs escalated before 2026-11-24 carry the kind only on
     decision.md line 2."""
@@ -853,6 +984,8 @@ def escalation_kind(d: dict) -> str | None:
     shared = d.get("decision")
     if isinstance(shared, dict) and shared.get("kind") in KINDS:
         return shared["kind"]
+    if not local:
+        return None
     dec = JOBS / d["id"] / "decision.md"
     lines = dec.read_text().splitlines()[:2] if dec.exists() else []
     m = re.fullmatch(r"KIND:\s*(\w+)", lines[1].strip()) if len(lines) > 1 else None
@@ -862,7 +995,12 @@ def escalation_kind(d: dict) -> str | None:
     return kind if kind in KINDS else None
 
 
-def sync_worktree(d: dict) -> str | None:
+def authorizing_resolution(d: dict) -> bool:
+    """Only the reopen within this authenticated F resolve has the terminal grant."""
+    return resolving(d) and _OWNER_GRANT.get("job") == d["id"]
+
+
+def sync_worktree(d: dict, *, authorized_tip: str | None = None) -> str | None:
     """Before rework on a job the factory pushed, bring the worktree to the PR
     branch's head: someone may have pushed on top of it, or the owner may have
     reset it. Rework then builds on what the PR holds and never republishes
@@ -875,11 +1013,24 @@ def sync_worktree(d: dict) -> str | None:
     if not remote:
         die(f"branch {d['branch']} is gone from GitHub; the owner decides what happens next", 1)
     local = head(d)
+    if authorizing_resolution(d) and (remote != d["resolve"].get("head") or local != remote):
+        die("The job branch changed during resolution. Review it before retrying.", 1)
+    # Worktree setup can fast-forward to a new published revision. Record
+    # that move below so reopen retires the old authorization immediately.
+    if authorized_tip and local != authorized_tip and not (local == remote != d["pushed_head"]):
+        die("The local rework changed after authentication. Review it before reopening.", 1)
+    if (not authorized_tip and remote == d["pushed_head"] and (d.get("asked_local") or active_pr_rework(d))
+            and current_answer(d) and (d.get("asked_local") or {}).get("head", remote) != local):
+        die("The local rework changed. Review the current decision before reopening.", 1)
     if remote == local:
         d["pushed_head"] = remote
         return None
-    git("fetch", "origin", f"+refs/heads/{d['branch']}:refs/remotes/origin/{d['branch']}",
-        "--quiet", cwd=wt, net=True)
+    tracking = f"refs/remotes/origin/{d['branch']}"
+    git("fetch", "origin", f"+refs/heads/{d['branch']}:{tracking}", "--quiet", cwd=wt, net=True)
+    # Fetch can observe a newer PR or finish after local rework moved.
+    # Retry with fresh evidence before any reset or answer consumption.
+    if git("rev-parse", "--verify", tracking, cwd=wt) != remote or head(d) != local:
+        die("The PR or local branch changed during fetch. The job is still parked. Retry the reopen.", 5)
     if remote == d["pushed_head"] and is_ancestor(remote, local, wt):
         # The PR branch is where the factory left it and the worktree is only
         # ahead (rework committed, not pushed yet): nothing to bring in.
@@ -894,6 +1045,36 @@ def sync_worktree(d: dict) -> str | None:
     git("reset", "--keep", remote, cwd=wt)
     d["pushed_head"] = remote
     return f"worktree moved from {local[:9]} to the PR head {remote[:9]}"
+
+
+def preflight_rework(d: dict, *, new_rework: bool) -> tuple[str, str]:
+    """Refuse known conflicts before authenticating a PR rework decision.
+    This only reads references. The authorized sync must check them again."""
+    local = local_rework_tip(d)
+    if not local:
+        die(rework_path_problem(d, diagnose=True)
+            or "Verify the local job branch and worktree before authorizing a decision.", 1)
+    published = remote_head(d)
+    if not published:
+        die("The PR branch is missing. Review the local rework before requesting authorization.", 1)
+    stable = published == d["pushed_head"]
+    if (stable and not new_rework and current_answer(d)
+            and local != (d.get("asked_local") or {}).get("head", published)):
+        die("The local rework changed. Review the branch before requesting authorization.", 1)
+    if local not in (d["pushed_head"], published):
+        repo = local_rework_repo(d)
+        if not repo:
+            die("Verify the local job branch and worktree before authorizing a decision.", 1)
+        # Unpublished work must build on a stable PR. A changed PR must
+        # include that work. Missing objects are not proof of divergence.
+        older, newer = (published, local) if stable else (local, published)
+        ancestry = _git_run(["--no-replace-objects", "merge-base", "--is-ancestor", older, newer],
+                            repo, errors="replace", env=dict(ro_call_env(repo) or os.environ, GIT_NO_LAZY_FETCH="1"))
+        if ancestry.returncode == 1:
+            reason = ("The local rework is behind the PR or has diverged from it." if stable else
+                      "The new PR revision does not include the local rework.")
+            die(f"{reason} Review the branch before authorizing.", 1)
+    return local, published
 
 
 def cmd_reopen(job: str, argv: list[str]) -> None:
@@ -959,6 +1140,9 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
     if d.get("home") not in (None, host()):
         die(f"job {job} lives on {d.get('home')}, with its files and worktree: reopen it there", 1)
+    if active_pr_rework(d) or first_push_recovery(d) or resolving(d):
+        if problem := rework_path_problem(d):
+            die(problem, 1)
     kind = escalation_kind(d)
     if kind == "SENSITIVE" or (ph == "escalated" and kind not in ("POLICY", "DEFECT")):
         # Only the owner sends a SENSITIVE or unclassified escalation back,
@@ -984,7 +1168,17 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         die(f"reopen --to {to} needs --note with the reason", 1)
     if note and note_raw is None:
         die(f"note file {note} not found")
-    answered = bool(note_sha and note_sha == rec.get("sha") and current_answer(d))
+    collected = bool(note_sha and note_sha == rec.get("sha"))
+    answered = collected and current_answer(d)
+    # Rework notes with this section also become answers-<n>.md below.
+    # A copied artifact can outlive the receipt retired by a fresh ask.
+    answer_note = note_raw is not None and b"## The owner answered" in note_raw
+    if ph in ("pr-open", "blocked") and not answered and (collected or answer_note):
+        if (ph == "pr-open" and not collected and current_answer(d)
+                and (to == "approve" or (to == "build" and Path(note).absolute() == artifact.absolute()))):
+            owner_only("an edited decision needs the owner's terminal")
+        else:
+            die(question_refresh(d) or "The collected note is stale. Use a current rework note.", 1)
     retry_approval = False
     if ph == "escalated":
         retry = d.get("retry_push")
@@ -993,9 +1187,19 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                           and not d.get("waived") and not d.get("review_rework")
                           and isinstance(retry, dict) and retry.get("answer_sha") == note_sha
                           and retry.get("round") == d.get("round")
-                          and retry.get("head") == head(d))
+                          and bool(retry.get("head")))
         if retry_approval:
-            to = "approve"
+            # Even the first push can lose its checkout before a retry.
+            # Verify the retained branch before setup can recreate it.
+            missing = not d.get("worktree") or not Path(d["worktree"]).is_dir()
+            on_pr = active_pr_rework(d)
+            tip = local_rework_tip(d) if missing or on_pr else head(d)
+            if missing and not on_pr and tip != retry["head"]:
+                die(rework_path_problem(d, diagnose=True)
+                    or "Restore the reviewed job branch on the home Mac before retrying the first push.", 1)
+            retry_approval = tip == retry["head"]
+            if retry_approval:
+                to = "approve"
         why = resolve_order_problem(d, to)
         if why:
             die(why, 1)
@@ -1048,34 +1252,154 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         next_is("escalate")
         die(f"head {rework_head[:9]} went back for rework once already and came back unchanged; "
             "escalate it instead of reworking it again", 1)
+    binding = dialog_binding(d) if needs else None
+    # Bind a distinct terminal note to the exact local revision. Missing
+    # local evidence cannot be replaced with a new branch from origin.
+    authorized_tip = None
+    moved_pr = ""
+    new_rework = bool(needs and decision and to == "build" and not answered)
+    # Clearing a waiver can send an interrupted resolution back to build.
+    # Even old jobs without a recorded stage must show the actual local tip.
+    interrupted_build = resolving(d) and to == "build" and d.get("pushed_head")
+    if interrupted_build or (active_pr_rework(d) and not resolving(d)):
+        # This includes a written SENSITIVE decision. It still requires
+        # the terminal and never obtains authority from a chat reply.
+        if needs:
+            authorized_tip, published = preflight_rework(d, new_rework=new_rework)
+            if published != d["pushed_head"]:
+                moved_pr = f"PR moved to {published}. Synchronize only. A fresh decision is required."
+        elif answered:
+            # Setup can fast-forward a rewound branch and hide the mismatch.
+            # A checkout already on the new PR may only refresh the question.
+            local = local_rework_tip(d)
+            if not local:
+                die(rework_path_problem(d, diagnose=True)
+                    or "Verify the local job branch on the home Mac before reopening.", 1)
+            if local != (d.get("asked_local") or {}).get("head", d["pushed_head"]):
+                if local == d["pushed_head"] or remote_head(d) != local:
+                    die("The local rework changed. Review the branch before reopening.", 1)
+                moved_pr = f"PR moved to {local}. A fresh decision is required."
+
+    def check_authorization() -> None:
+        if binding and binding != dialog_binding(d):
+            die("The decision changed. Check it before reopening.", 1)
+        if authorized_tip and local_rework_tip(d) != authorized_tip:
+            die("The local rework changed after authentication. Review it before reopening.", 1)
+
+    previous = d.get("pushed_head")
+    approval = to == "approve" and resolving(d)
+    first_retry = to == "approve" and first_push_recovery(d)
+    reviewed_head = ""
+    if needs and to == "approve" and d.get("worktree") and Path(d["worktree"]).is_dir():
+        check_retry_clean(d)
+    if approval and not authorizing_resolution(d):
+        # A separate owner command may synchronize a changed PR, but
+        # the old waiver never covers unpublished work on this Mac.
+        expected = previous or d["resolve"].get("head")
+        if previous:
+            # The directory may be gone. Read the retained branch before
+            # asking, then let setup reattach that branch under the grant.
+            local = local_rework_tip(d)
+            if not local:
+                die("Restore the reviewed local job branch on the home Mac before reopening.", 1)
+            published = remote_head(d)
+            if not published:
+                die("Restore the published job branch before reopening.", 1)
+            if local not in (previous, published):
+                die("The reviewed branch moved. Review the local commit before retrying.", 1)
+            if published != previous:
+                moved_pr = f"PR moved to {published}. Synchronize only. A fresh decision is required."
+        else:
+            if not expected or head(d) != expected:
+                die("The reviewed branch moved. Review the local commit before retrying.", 1)
+            check_resolve_publication(d, expected)
+            reviewed_head = f"reviewed head {expected}"
+    elif needs and first_retry and not approval:
+        expected = d["retry_push"].get("head")
+        if not expected or local_rework_tip(d) != expected:
+            die("Restore the reviewed job branch before authorizing this retry.", 1)
+        check_resolve_publication(d, expected)
+        reviewed_head = f"reviewed head {expected}"
     if needs:
-        is_owner(d, f"note sha256 {note_sha}" if note_sha else "")
+        is_owner(d, f"note sha256 {note_sha}" if note_sha else "", reviewed_head,
+                 f"local rework {authorized_tip}" if authorized_tip else "", moved_pr)
+        check_authorization()  # Before changing a worktree.
+    # Synchronization can change the recorded PR head even when this Mac
+    # already has the new commits. Never spend the extra round on a refusal.
+    # A first push has no published revision to synchronize. Keep it
+    # pinned even for an explicit reopen after an interrupted waiver.
+    pinned = None
+    if first_retry or (approval and (not previous or authorizing_resolution(d))):
+        pinned = (d["resolve"] if resolving(d) else d["retry_push"]).get("head")
+        if not pinned:
+            die("The reviewed revision is missing. Check the job before reopening.", 1)
+        ensure_worktree(d, retry_head=pinned)
+    else:
+        ensure_worktree(d)
+    # Only a separate rework instruction can supersede a previously
+    # answered revision. Approval keeps the original revision check.
+    if authorized_tip and new_rework:
+        synced = sync_worktree(d, authorized_tip=authorized_tip)
+    else:
+        synced = sync_worktree(d)
+    if previous != d.get("pushed_head") and (needs or resolving(d) or answered):
+        print(f"The PR moved to {d['pushed_head'][:9]}. The previous decision no longer applies.",
+              file=sys.stderr)
+        d.pop("retry_push", None)
+        d.pop("asked_local", None)
+        # Synchronization only advances the recorded revision after putting
+        # this checkout on that commit. Bind a replacement ask to it too.
+        if active_pr_rework(d) and kind in ("POLICY", "DEFECT") and not resolving(d):
+            d["asked_local"] = {"pushed": d["pushed_head"], "head": d["pushed_head"]}
+        if needs or resolving(d):
+            # Authentication was bound to the old revision. Do not carry
+            # it forward or replace an interrupted resolution's ask time.
+            if resolving(d) or kind == "SENSITIVE" or not waits_on_owner(d):
+                retire_answer(d, keep_ask=True)
+                save(d)
+            else:
+                renew_question(d, None if question_changed(d) else d.get("asked_q"))
+            die("The job is still parked. Review the new head from the owner's terminal.", 1)
+        if decision:
+            # GOO-1083. Preserve the original hash if the file changed
+            # during sync. An edited question still needs an explicit ask.
+            renew_question(d, rec["scope"].get("question"))
+            die(f"The question is asked again on the new head. Wait for F answers {job}.", 1)
+        # The reply was an optional rework note. An ordinary PR must stay
+        # ordinary. Keep its digest to recognize a retry of the stale note.
+        rec["deferred"] = True
+        until = max(time.time(), epoch(rec.get("at")) or 0)
+        d["reply_cutoff"] = {"scope": answer_scope(d), "at": answer_time(until)}
+        save(d)
+        die("Use a rework note for the current PR head.", 1)
+    if moved_pr:
+        # The PR moved back. A sync-only step cannot apply an old decision.
+        die("The PR changed again during synchronization. Check the current revision before reopening.", 1)
+    check_authorization()  # Recheck local files after synchronization.
+    # Reading a surviving branch is enough to ask. Applying either a
+    # reply or a terminal note needs the checkout reattached above.
+    if (authorized_tip or (answered and d.get("asked_local"))) and (
+            not d.get("worktree") or not Path(d["worktree"]).is_dir()):
+        die("The local rework changed or is unavailable. Retry reopening on the home Mac.", 1)
+    if answered and active_pr_rework(d):
+        if problem := question_refresh(d):
+            die(problem, 1)
+        if not d.get("asked_local") and head(d) != d["pushed_head"]:
+            die("Review the local rework before reopening.", 1)
+    if answered and not current_answer(d):
+        die(f"Job {job}'s decision changed during reopen. Check F answers {job} again.", 1)
+    d["home"] = host()
     if owner_round:
         d["answer_round"] = rnd
-    # The worktree next: it may refuse, and nothing has changed yet.
-    d["home"] = host()
-    ensure_worktree(d)
-    synced = sync_worktree(d)
-    bound = ((rec.get("scope") or {}).get("head") if answered else None) or d.get("pushed_head")
-    if answered and bound != d.get("pushed_head"):
-        # GOO-1083 (owner decision 2026-12-18): the PR head moved after the
-        # owner answered, so the answer was given about other code. The new
-        # head is saved and the question asked again on it; this reopen
-        # waits for a new answer.
-        d.pop("answered", None)
-        d.pop("answer_cleanup", None)
-        d["escalated_at" if ph == "escalated" else "asked_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-        save(d)
-        if not dialog_unavailable(d) and question_id(d):
-            post_question(d)
-        die(f"the PR head moved to {d['pushed_head'][:9]} after the owner answered about "
-            f"{bound[:9]}: the question is asked again on the new head. Wait for a new answer "
-            f"(F answers {job}), then reopen with it.", 1)
-    if retry_approval:
-        if head(d) != retry["head"]:
-            die("the reviewed head moved during reopen; check the branch before retrying", 1)
-        if git("status", "--porcelain", cwd=job_worktree(d)):
-            die("the reviewed worktree still has uncommitted changes; leave them for the owner", 1)
+    if pinned and (problem := rework_path_problem(d, diagnose=True)):
+        die(problem, 1)
+    reviewed = pinned or (previous if approval else None)
+    if not reviewed and retry_approval:
+        reviewed = retry["head"]
+    if reviewed and head(d) != reviewed:
+        die("the reviewed head moved during reopen; check the branch before retrying", 1)
+    if to == "approve":
+        check_retry_clean(d)
     d.pop("retry_push", None)
     # Fix round m56 (Step 6 review 1, minor 6; spec 5.4): in mode on the
     # port repair and the save run inside parallel.lock, as F init and
@@ -1119,7 +1443,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
             else:
                 dest.write_bytes(note_raw)
         ans = folder / f"answers-{k}.md"
-        if note_raw is not None and dest != ans and b"## The owner answered" in note_raw:
+        if dest != ans and answer_note:
             # An `answers` file sent as rework: the approver reads answers-*.md.
             ans.write_bytes(note_raw)
         inventory = all_jobs()
@@ -1146,11 +1470,11 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                         **({"answered": answered} if ph == "escalated" else {})})
         d["phase"], d["lease"] = to, None
         d["decision"] = None
-        stale = ("kind", "escalated_stage", "escalated_at")
+        stale = ("kind", "escalated_stage", "escalated_at", "asked_local")
         if to in ("approve", "spec") or ph == "escalated" or answered:
             # The answers are consumed. A CI or review rework of an open PR keeps
             # the ask: the owner may answer while it runs.
-            stale += ("asked_at", "asked_q")
+            stale += ("asked_at", "asked_q", "reply_cutoff")
         if to != "approve":  # the code may change: reviews and screenshots of the old head lapse
             stale += ("pr_review", "pr_review_changes", "screenshots", "verify_ok", "verify_shots",
                       "waived")
@@ -1181,7 +1505,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                     + f". Fix the cause and run the reopen again, or move each round folder to "
                     f"round-<N>.pre-respec-{k}/ by hand first.", 1)
         if cleanup:
-            queue_answer_label(d)
+            queue_answer_label(d, applied=answered)
         archived = archive_decision(folder, k)
         try:
             save(d)
@@ -1335,16 +1659,12 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
                                   "label": resolve_label(d)}}))
             return
         die(f"job {job} is {d.get('phase')}; F resolve acts on an escalated job", 1)
-    resolve_checks(d, waive, note_text)
+    reask = resolve_checks(d, waive, note_text)
     h = head(d)
     if d.get("pushed_head") and d["pushed_head"] != h:
         die(f"job {job}'s worktree is at {h[:9]}, not the factory's last push "
             f"{d['pushed_head'][:9]}: settle it by hand; nothing changed", 1)
-    if d.get("pr"):
-        on_pr = pr_head(d)
-        if on_pr != h:
-            die(f"PR #{d['pr']}'s head is {on_pr[:9]}, not the job's head {h[:9]}: someone pushed. "
-                f"Nothing changed; review it first (F reopen {job} --to review)", 1)
+    check_resolve_publication(d, h)
     keys = [w for w in waive if w in WAIVABLE]
     lenses_w = [w for w in waive if w not in WAIVABLE]
     rnd = str(d.get("round"))
@@ -1381,6 +1701,27 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
     # escalation and this note: a later escalation of the same head, or
     # another note, is a new answer, posted and recorded again.
     note_sha = hashlib.sha256(note_text.encode()).hexdigest() if note_text else ""
+    binding = dialog_binding(d)
+    is_owner(d, f"New question for this approval: {reask!r}" if reask else "",
+             f"waive {', '.join(waive)} on head {h}",
+             f"then: the Owner: answer on {d['linear']}, F answers, F reopen {job} --to approve, "
+             f"and {ESCALATED_LABEL} off",
+             *([f"note sha256 {note_sha}"] if note_text else []))
+    check_resolve_checkout(d)
+    if not reask and (problem := question_refresh(d)):
+        die(problem, 1)
+    # The owner saw h. Neither the local revision nor the published
+    # head may change while authentication is in progress.
+    if head(d) != h:
+        die("The worktree changed during authentication. Review it before retrying.", 1)
+    check_resolve_publication(d, h)
+    if binding != dialog_binding(d) or (reask and (reask != chat_question(d) or not dialog_consistent(d))):
+        die("The question changed during authentication. Review it before retrying.", 1)
+    if reask:
+        # Only this newly authenticated command can renew a pre-upgrade
+        # interrupted resolution. Save the fresh ask and resolve together.
+        d.update(escalated_at=dt.datetime.now(dt.timezone.utc).isoformat(), asked_q=chat_qhash(reask))
+        retire_answer(d)
     esc_at = d.get("escalated_at") or ""
     key = hashlib.sha256(f"resolve {job} {h} {','.join(sorted(waive))} {esc_at} {note_sha}"
                          .encode()).hexdigest()
@@ -1388,10 +1729,6 @@ def cmd_resolve(job: str, argv: list[str]) -> None:
     body = (f"Owner: approve head {h[:9]} as it is. I waive {', '.join(waive)} on this head "
             "(F resolve)." + (f"\n\n{note_text}" if note_text else "")
             + f"\n\n(F resolve, {trailer_host()}, {marker})")
-    is_owner(d, f"waive {', '.join(waive)} on head {h}",
-             f"then: the Owner: answer on {d['linear']}, F answers, F reopen {job} --to approve, "
-             f"and {ESCALATED_LABEL} off",
-             *([f"note sha256 {note_sha}"] if note_text else []))
     import contextlib
     import io
     steps: dict = {}
@@ -1478,16 +1815,49 @@ def resolve_left(d: dict, step: str) -> str:
     return f"{where}; Linear did not say whether {ESCALATED_LABEL} is still on {d['linear']}. "
 
 
-def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> None:
+def check_resolve_publication(d: dict, h: str) -> None:
+    """A second checkout can publish a different commit before a PR exists."""
+    if d.get("pr"):
+        on_pr = pr_head(d)
+        if on_pr != h:
+            die(f"PR #{d['pr']} changed from {h[:9]} to {on_pr[:9]} because someone pushed. "
+                "Keep the job escalated and review the new revision. From the owner's terminal, "
+                f"use F reopen {d['id']} to synchronize the PR before a fresh decision. "
+                "Confirm only if the prompt says "
+                "'Synchronize only' and shows the new revision.", 1)
+    elif (remote := remote_head(d)) and remote != h:
+        die("The published job branch differs from the reviewed head. Check it before resolving.", 1)
+
+
+def check_retry_clean(d: dict) -> None:
+    """A waiver cannot clear edits left by an interrupted push or approval."""
+    retry = (d.get("phase") == "escalated" and d.get("escalated_stage") == "approve"
+             and isinstance(d.get("retry_push"), dict))
+    # An older interrupted resolution may have no push marker or stage.
+    interrupted = resolving(d) and d.get("worktree") and Path(d["worktree"]).is_dir()
+    if (retry or interrupted) and git("status", "--porcelain", cwd=job_worktree(d)):
+        die("the reviewed worktree still has uncommitted changes; leave them for the owner", 1)
+
+
+def check_resolve_checkout(d: dict) -> None:
+    """An unusable checkout never qualifies for a fresh terminal question."""
+    if problem := rework_path_problem(d, diagnose=True):
+        die(problem, 1)
+    check_retry_clean(d)
+
+
+def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> str | None:
     """F resolve's checks on the escalated job, before its prompt: the
     reopen's own (hold, home Mac, a waiting job, a SENSITIVE escalation's
     written decision) and its own (a Linear issue, a built and reviewed
-    head)."""
+    head). Return a question only if a legacy interruption needs a fresh
+    ask as part of the terminal authorization."""
     job = d["id"]
     if d.get("hold"):
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
     if d.get("home") not in (None, host()):
         die(f"job {job} lives on {d.get('home')}, with its files and worktree: resolve it there", 1)
+    check_resolve_checkout(d)
     if is_waiting(d) and par_mode()[0] == "on":
         die(f"job {job} waits: only F wake sends it back", 1)
     if not d.get("linear"):
@@ -1501,10 +1871,19 @@ def resolve_checks(d: dict, waive: list[str], note_text: str | None) -> None:
     if escalation_kind(d) not in ("POLICY", "DEFECT") and not note_text:
         die("a SENSITIVE or unclassified escalation needs your decision in writing: pass it with "
             "--note FILE", 1)
+    # Fail before authentication, waivers and posting a reply. Check again
+    # during collection in case the question changed while resolving.
+    reask = None
+    if problem := question_refresh(d):
+        if resolving(d) and not d.get("asked_q") and dialog_consistent(d):
+            reask = chat_question(d)
+        if not reask:
+            die(problem, 1)
     if par_mode()[0] == "on":
         why = claim_problem(d, "escalated", "approve", owner=True)
         if why:
             die(why, 1)
+    return reask
 
 
 def resolve_comment(d: dict, body: str, key: str, marker: str) -> str:
@@ -2072,6 +2451,10 @@ def cmd_claimable(issues: list[str]) -> None:
                                              "resume it there")
                 elif resolving(last):
                     res["taken"][iss] = f"{last['id']} waits for the owner to finish F resolve"
+                elif problem := question_refresh(last):
+                    # An edit in an obsolete thread cannot be corrected by
+                    # another reply. Let the worker repair the ask first.
+                    res["taken"][iss] = f"factory job {last['id']}: {problem}"
                 else:
                     waiting[iss] = last
                 continue
@@ -2394,7 +2777,141 @@ def cmd_show(job: str) -> None:
                       "pr_review_doc_matches": (doc_head == ch) if ch else None}, indent=2))
 
 
-def ensure_worktree(d: dict) -> None:
+def existing_worktree_problem(wt: Path, branch: str | None, location: str = "",
+                              same_repo: bool = False) -> str | None:
+    top = git("rev-parse", "--show-toplevel", cwd=wt, check=False)
+    if not top or Path(top).resolve() != wt.resolve():
+        if not location:
+            return (f"{wt} exists but is not a git worktree of its own (git sees "
+                    f"{top or 'no repository'}); settle it by hand")
+        problem = "is not a Git checkout of its own"
+    else:
+        cur = git("branch", "--show-current", cwd=wt, check=False)
+        if cur == branch:
+            if location == "default" or same_repo:
+                common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=wt, check=False)
+                if not common or _real(common) != git_common_dir():
+                    return (f"The {location or 'job'} worktree does not belong to this repository. "
+                            "Check it on the home Mac.")
+            return None
+        if not location:
+            return f"worktree {wt} is on {cur or 'a detached HEAD'}, not {branch}; settle it by hand"
+        problem = f"is on {cur or 'a detached HEAD'} instead of {branch}"
+    return (f"The {location} worktree {problem}. Keep this job parked. "
+            "Report the local job branch on the home Mac. Leave the checkout intact.")
+
+
+def detached_branch_in_use(branch: str, prunable: set[str]) -> bool:
+    """Git keeps a branch busy during rebase and bisect even when HEAD is detached."""
+    common = git_common_dir()
+    if not common:
+        raise OSError("missing Git directory")
+    # Read Git's own records, never run commands in another checkout.
+    roots = [Path(common)]
+    linked = Path(common) / "worktrees"
+    if linked.is_symlink():
+        raise OSError("unexpected worktree registry")
+    if linked.is_dir():
+        roots.extend(linked.iterdir())
+    for root in roots:
+        if root.is_symlink():
+            raise OSError("unexpected worktree record")
+        for name in ("BISECT_START", "rebase-merge/head-name", "rebase-apply/head-name"):
+            p = root / name
+            if p.parent.is_symlink():
+                raise OSError("unexpected operation record")
+            if not p.is_file():
+                continue
+            data = out_file(p, common, limit=4096, strict=True, scrub=False)
+            expected = branch if name == "BISECT_START" else f"refs/heads/{branch}"
+            if not data or data.rstrip(b"\n") != expected.encode():
+                continue
+            if prunable and root != Path(common):
+                # Only ignore a reservation Git itself has marked prunable.
+                ref = out_file(root / "gitdir", common, limit=4096, strict=True, scrub=False)
+                if not ref:
+                    raise OSError("missing worktree path")
+                path = os.path.normpath(root / os.fsdecode(ref.rstrip(b"\n")))
+                if os.path.dirname(path) in prunable:
+                    continue
+            return True
+    return False
+
+
+def rework_path_problem(d: dict, *, diagnose: bool = False) -> str | None:
+    """Check for an unusable path before prompting or recording a waiver."""
+    if d.get("home") not in (None, host()):
+        return None
+    recorded = Path(d.get("worktree") or read_local(d["id"]).get("worktree") or "/nonexistent")
+    if recorded.is_symlink():
+        return "The recorded worktree is a symlink. Verify the checkout on the home Mac before reopening."
+    if recorded.is_dir():
+        if job_repo(d) == CTX.REPO_NAME and recorded == CTX.WORKTREES / f"factory-{d['id']}":
+            return existing_worktree_problem(recorded, d.get("branch"), "default")
+        # PR decisions check the branch and revision in local_rework_tip.
+        # First pushes and protected approvals also need a usable checkout.
+        if diagnose or first_push_recovery(d) or resolving(d) or not waits_on_owner(d):
+            return existing_worktree_problem(recorded, d.get("branch"), "recorded", job_repo(d) == CTX.REPO_NAME)
+        return None
+    if recorded.exists():
+        return "The recorded worktree is not a directory. Check the path on the home Mac."
+    if job_repo(d) != CTX.REPO_NAME:
+        return None  # Never inspect another profile's default location.
+    fallback = CTX.WORKTREES / f"factory-{d['id']}"
+    if fallback.is_symlink():
+        return f"The default worktree {fallback.name} is a symlink. Check the path on the home Mac."
+    if not fallback.exists():
+        # Worktree setup prunes stale registrations but cannot take a
+        # branch in use elsewhere. NUL separators keep path data distinct.
+        unavailable = "Cannot verify the local worktree list. Keep the job parked and check Git on the home Mac."
+        try:
+            listing = _git_run(["worktree", "list", "--porcelain", "-z"], CTX.REPO, errors="replace")
+        except OSError:
+            return unavailable
+        if listing.returncode or not listing.stdout:
+            return unavailable
+        busy = ("The local job branch is attached to another worktree. Keep this job parked. "
+                "Report the checkout on the home Mac and leave it intact.")
+        detached = False
+        prunable = set()
+        for entry in listing.stdout.split("\0\0"):
+            fields = entry.split("\0")
+            if any(field.split(" ", 1)[0] == "prunable" for field in fields):
+                prunable.add(fields[0].removeprefix("worktree "))
+                continue
+            if f"branch refs/heads/{d.get('branch')}" in fields:
+                return busy
+            detached |= "detached" in fields
+        try:
+            if detached and detached_branch_in_use(d.get("branch") or "", prunable):
+                return busy
+        except (OSError, OutFileBad):
+            return unavailable
+    elif not fallback.is_dir():
+        return f"The default worktree {fallback.name} is not a directory. Check the path on the home Mac."
+    elif problem := existing_worktree_problem(fallback, d.get("branch"), "default"):
+        return problem
+    # An occupied fallback needs manual recovery. Before publication
+    # a terminal waiver can only name the original local checkout.
+    unpublished = not d.get("pushed_head") and (d.get("resolve") or {}).get("head")
+    if resolving(d) and (fallback.is_dir() or unpublished):
+        return ("Verify the job branch and restore the recorded worktree on the home Mac "
+                "before retrying F resolve in the owner's terminal. Preserve any local edits.")
+    if first_push_recovery(d):
+        # Even with a usable fallback the retained branch may have moved.
+        retry = d["retry_push"]
+        message = "Verify the retained local job branch on the home Mac before resuming this push."
+        try:
+            tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{d['branch']}",
+                      cwd=CTX.REPO, check=False)
+            if not tip or (retry.get("answer_sha") and tip != retry.get("head")):
+                return message
+        except OSError:
+            return message
+    return None
+
+
+def ensure_worktree(d: dict, *, retry_head: str | None = None) -> None:
     """Give a job a worktree on this Mac. An existing local job branch is
     attached as it is, never moved: it may hold commits that exist nowhere
     else (sync_worktree reconciles it with the PR branch). It only
@@ -2405,17 +2922,23 @@ def ensure_worktree(d: dict) -> None:
     same way: git run inside a plain folder acts on the primary checkout."""
     recorded = Path(d.get("worktree") or "/nonexistent")
     wt = recorded if recorded.is_dir() else CTX.WORKTREES / f"factory-{d['id']}"
+    checked = active_pr_rework(d) or resolving(d) or bool(retry_head)
+    if checked and (recorded.is_symlink() or wt.is_symlink()):
+        die("Verify the local job branch before reopening. The worktree path is a symlink.", 1)
     br = d["branch"]
-    if wt.is_dir():  # recorded, or a rerun after a refusal finds it made already
-        top = git("rev-parse", "--show-toplevel", cwd=wt, check=False)
-        if not top or Path(top).resolve() != wt.resolve():
-            die(f"{wt} exists but is not a git worktree of its own (git sees "
-                f"{top or 'no repository'}); settle it by hand", 1)
-        cur = git("branch", "--show-current", cwd=wt, check=False)
-        if cur != br:
-            die(f"worktree {wt} is on {cur or 'a detached HEAD'}, not {br}; settle it by hand", 1)
-        remote = remote_head(d)
+    existing = wt.is_dir()  # A rerun may find a checkout created before a refusal.
+    default = wt == CTX.WORKTREES / f"factory-{d['id']}"
+    location = "default" if default and checked else ""
+    same_repo = checked and job_repo(d) == CTX.REPO_NAME
+    if existing and (problem := existing_worktree_problem(wt, br, location, same_repo)):
+        die(problem, 1)
+    remote = remote_head(d)
+    if retry_head and remote and remote != retry_head:
+        die("The published job branch differs from the reviewed push. Check it before retrying.", 1)
+    if existing:
         local = git("rev-parse", "HEAD", cwd=wt)
+        if retry_head and local != retry_head:
+            die("The reviewed branch moved. Check it before retrying the push.", 1)
         if remote and local != remote:
             git("fetch", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}", "--quiet",
                 net=True)
@@ -2424,7 +2947,6 @@ def ensure_worktree(d: dict) -> None:
         if wt == recorded:
             return
     else:
-        remote = remote_head(d)
         CTX.WORKTREES.mkdir(parents=True, exist_ok=True)
         if remote:
             git("fetch", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}", "--quiet",
@@ -2432,6 +2954,8 @@ def ensure_worktree(d: dict) -> None:
         else:
             git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
         local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{br}", check=False)
+        if retry_head and local != retry_head:
+            die("The reviewed branch moved. Check it before retrying the push.", 1)
         # A worktree folder deleted by hand stays registered, and `worktree
         # add` then refuses its path and its branch. Pruned in the repo
         # (cwd REPO), never in a job folder.

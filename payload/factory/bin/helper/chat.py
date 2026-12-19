@@ -92,8 +92,8 @@ def owner_chat_dir() -> Path:
     return FACTORY / OWNER_CHAT_NAME
 
 
-def chat_question(d: dict) -> str | None:
-    """The job's question: decision.md's `## For the human` on this Mac."""
+def local_decision(d: dict) -> str:
+    """Read the decision through the same bounded artifact checks for text and HEAD."""
     try:
         fd = _artifact_job_fd(d["id"])
         try:
@@ -101,9 +101,13 @@ def chat_question(d: dict) -> str | None:
         finally:
             os.close(fd)
     except (OSError, ValueError):
-        return None
-    q = section(text, "For the human")
-    return q or None
+        return ""
+    return text
+
+
+def chat_question(d: dict) -> str | None:
+    """The job's question on this Mac."""
+    return section(local_decision(d), "For the human") or None
 
 
 def chat_qhash(question: str | None) -> str | None:
@@ -139,21 +143,47 @@ def dialog_files(job: str) -> bool:
         return False
 
 
-def dialog_consistent(d: dict) -> bool:
+def decision_problem(d: dict, *, remote: bool = False) -> str | None:
+    """A question hash alone cannot establish which code a decision covers."""
+    shared = d.get("decision")
+    if shared is not None and not isinstance(shared, dict):
+        return "Check the invalid shared decision before asking."
+    pushed = d.get("pushed_head")
+    if not pushed or not d.get("pr"):
+        return None
+    recorded = (shared or {}).get("head")
+    revision = recorded if remote else decision_head(local_decision(d).splitlines())
+    expected = pushed
+    # Only escalate can bind a local rework tip. A descendant of the
+    # published commit must also be named explicitly in the decision.
+    ahead = d.get("asked_local")
+    if ahead is not None:
+        if (not isinstance(ahead, dict) or d.get("phase") != "escalated"
+                or ahead.get("pushed") != pushed or not isinstance(ahead.get("head"), str)
+                or not re.fullmatch(r"[0-9a-f]{40}", ahead["head"])):
+            return "Check the recorded local rework and PR revision before asking."
+        expected = ahead["head"]
+    if (revision not in (None, expected) or recorded not in (None, expected)
+            or (expected != pushed and revision != expected)):
+        return ("The decision does not match the PR revision. Review it from the owner's terminal. "
+                "Do not reset the checkout or edit the decision to force a match.")
+    return None
+
+
+def dialog_consistent(d: dict, *, refreshing: bool = False) -> bool:
     """Both the local and shared decision must admit this ordinary dialog."""
-    if not dialog_files(d["id"]):
+    if not dialog_files(d["id"]) or (not refreshing and decision_problem(d)):
         return False
-    shared = d.get("decision") or {}
+    shared = d.get("decision")
+    if shared is None:
+        shared = {}
     local = {"id": d["id"]}
     kind = escalation_kind(local)
     if (not isinstance(shared, dict) or shared.get("round", d.get("round")) != d.get("round")
             or kind not in ("POLICY", "DEFECT") or escalation_kind(d) != kind
             or shared.get("kind", kind) != kind or decision_verdict(d) != "ESCALATE"):
         return False
-    try:
-        lines = (JOBS / d["id"] / "decision.md").read_text().splitlines()
-    except (OSError, ValueError):
-        return False
+    lines = local_decision(d).splitlines()
     return bool(lines and lines[0].strip() == "ESCALATE"
                 and (not shared.get("head") or shared["head"] == decision_head(lines)))
 
@@ -205,6 +235,8 @@ def captured_dialog(d: dict) -> str | None:
 def cmd_ask_marker(job: str, *, question: bool = False) -> None:
     """The marker for an AskUserQuestion about the job's current question."""
     d = load(job)
+    if problem := question_refresh(d):
+        die(problem, 1)
     text = chat_question(d)
     h = chat_qhash(text)
     if not h:
@@ -254,6 +286,8 @@ def chat_dialog_problem(asked: str, seen: set[str] | None = None,
     cached = read_local(job).get("cache") or {}
     if cached.get("kind") == "SENSITIVE" or escalation_kind({"id": job}) == "SENSITIVE":
         return "SENSITIVE decision. Omit this question and use the owner's terminal."
+    if problem := question_refresh({**cached, "id": job}):
+        return problem
     if cached.get("phase") and dialog_unavailable({**cached, "id": job}):
         return "This job is no longer waiting for an answer. Omit it."
     question = chat_question({"id": job})
@@ -1375,12 +1409,14 @@ def chat_answers(d: dict, asked: float, others: list | None = None, *, records: 
     return {"accepted": accepted, "rejected": rejected}
 
 
-def decision_verdict(d: dict) -> str:
+def decision_verdict(d: dict, *, local: bool = True) -> str:
     """The job's decision line 1 (APPROVE, ESCALATE): the shared decision,
     else this Mac's decision.md."""
     v = (d.get("decision") or {}).get("verdict") if isinstance(d.get("decision"), dict) else None
     if isinstance(v, str) and v:
         return v.strip()
+    if not local:
+        return ""
     dec = JOBS / d["id"] / "decision.md"
     try:
         return (dec.read_text().splitlines() or [""])[0].strip() if dec.exists() else ""
@@ -1388,7 +1424,7 @@ def decision_verdict(d: dict) -> str:
         return ""
 
 
-def waits_on_owner(d: dict) -> bool:
+def waits_on_owner(d: dict, *, local: bool = True) -> bool:
     """The job waits on an owner answer: escalated POLICY or DEFECT, or a
     [needs decision] PR (pr-open, decision ESCALATE, POLICY or DEFECT).
     Both loops collect replies before the transition clears the label.
@@ -1398,11 +1434,11 @@ def waits_on_owner(d: dict) -> bool:
     rewritten verdict never takes the PR's question back."""
     if d.get("phase") == "pr-open" and d.get("asked_at"):
         return True
-    if escalation_kind(d) not in ("POLICY", "DEFECT"):
+    if escalation_kind(d, local=local) not in ("POLICY", "DEFECT"):
         return False
     if d.get("phase") == "escalated":
         return True
-    return d.get("phase") == "pr-open" and decision_verdict(d).startswith("ESCALATE")
+    return d.get("phase") == "pr-open" and decision_verdict(d, local=local).startswith("ESCALATE")
 
 
 ANSWER_NEEDS_ASKED_Q = True   # GOO-1083: off only in tests of other gates (the jobs fixture)
@@ -1415,9 +1451,134 @@ def question_changed(d: dict) -> bool:
     before the question was recorded, so nothing shows what its answers
     answered: it counts as changed, and no answer counts until it is asked
     again (F escalate)."""
-    if not d.get("asked_q"):
-        return ANSWER_NEEDS_ASKED_Q and waits_on_owner(d)
-    return d["asked_q"] != chat_qhash(chat_question(d))
+    if waits_on_owner(d):
+        if decision_problem(d) or (d.get("pr") and "asked_q" in d and d["asked_q"] is None):
+            return True
+        if not d.get("asked_q"):
+            return ANSWER_NEEDS_ASKED_Q
+    return bool(d.get("asked_q") and d["asked_q"] != chat_qhash(chat_question(d)))
+
+
+def active_pr_rework(d: dict) -> bool:
+    """A PR decision parked during a new round of local work."""
+    return bool(d.get("phase") == "escalated" and d.get("escalated_stage") in ACTIVE
+                and d.get("pr") and d.get("pushed_head"))
+
+
+def first_push_recovery(d: dict) -> bool:
+    """The push stopped before publication. Its reviewed work exists only locally."""
+    return bool(d.get("phase") == "escalated" and d.get("escalated_stage") == "approve"
+                and not d.get("pushed_head") and isinstance(d.get("retry_push"), dict))
+
+
+def local_rework_source(d: dict) -> tuple[Path, bool] | None:
+    """Locate the recorded checkout, or its repository if only the branch remains."""
+    wt = d.get("worktree") or read_local(d["id"]).get("worktree")
+    if not wt or d.get("home") not in (None, host()):
+        return None
+    path = Path(wt)
+    if path.is_symlink():
+        return None
+    if path.is_dir():
+        return path, True
+    # A digest can span profiles. Never substitute another repository,
+    # or look past an unexpected object occupying the worktree path.
+    if path.exists() or job_repo(d) != CTX.REPO_NAME or not CTX.REPO.is_dir():
+        return None
+    if rework_path_problem(d):
+        return None  # ensure_worktree cannot use the fallback directory.
+    return CTX.REPO, False
+
+
+def local_rework_repo(d: dict) -> Path | None:
+    source = local_rework_source(d)
+    return source[0] if source else None
+
+
+def local_rework_tip(d: dict) -> str | None:
+    """Read the local job branch without switching or fetching it."""
+    source = local_rework_source(d)
+    if not source or not d.get("branch"):
+        return None
+    repo, checked_out = source
+    # At a worktree root --show-prefix prints an empty line, stripped
+    # by git(). Inside a plain subdirectory the extra prefix prevents
+    # us from crediting the enclosing repository's branch.
+    ref = f"refs/heads/{d['branch']}"
+    if checked_out:
+        # A retained ref alone says nothing about the checked-out branch.
+        # Another clone may have the same branch and commit. Read its
+        # repository identity with the revision, before offering a choice.
+        lines = git("rev-parse", "--show-prefix", "--is-inside-work-tree", "HEAD",
+                    "--path-format=absolute", "--git-common-dir", "--symbolic-full-name", "HEAD",
+                    cwd=repo, check=False).splitlines()
+        if len(lines) != 4 or lines[0] != "true" or lines[3] != ref or not os.path.isabs(lines[2]):
+            return None
+        if job_repo(d) == CTX.REPO_NAME and _real(lines[2]) != git_common_dir():
+            return None
+        tip = lines[1]
+    else:
+        tip = git("rev-parse", "--show-prefix", "--verify", ref, cwd=repo, check=False)
+    return tip if re.fullmatch(r"[0-9a-f]{40}", tip) else None
+
+
+def question_refresh(d: dict) -> str | None:
+    """Use the collector's rule before asking a person or posting a question."""
+    if not waits_on_owner(d):
+        return None
+    if not d.get("hold") and (active_pr_rework(d) or first_push_recovery(d) or resolving(d)):
+        if problem := rework_path_problem(d):
+            return problem
+    # Check the checkout even for an edited question. A worker must
+    # reconcile drift before refreshing the ask or consuming a reply.
+    if (active_pr_rework(d) and not d.get("hold") and d.get("home") in (None, host())
+            and not resolving(d) and not decision_problem(d)):
+        tip = local_rework_tip(d)
+        if not tip:
+            return rework_path_problem(d, diagnose=True) or (
+                "Verify the PR revision and local job branch on the home Mac. "
+                "Keep this job parked until the branch is available.")
+        # A legacy question without its own tip covers only the published revision.
+        ahead = d.get("asked_local")
+        if ahead is None and tip != d["pushed_head"]:
+            return ("The decision does not name the current local rework. "
+                    "Review the branch and decision before asking.")
+        if ahead and tip != ahead["head"]:
+            return ("The local rework changed or is unavailable. Review the worktree and branch on the home Mac "
+                    "before reopening. Do not reset the checkout.")
+    if not question_changed(d):
+        return None
+    if d.get("hold"):
+        return "The job is on hold. Leave its question parked."
+    if d.get("home") not in (None, host()):
+        return "Check the decision on the job's home Mac."
+    if problem := decision_problem(d):
+        # Older asks can name unpushed work without a record of the
+        # ancestry check. Let the worker verify it before involving the owner.
+        if (active_pr_rework(d) and "asked_local" not in d and not resolving(d)
+                and dialog_consistent(d, refreshing=True)
+                and (revision := decision_head(local_decision(d).splitlines()))
+                and revision == local_rework_tip(d) and (repo := local_rework_repo(d))
+                and is_ancestor(d["pushed_head"], revision, repo)):
+            return (f"Verify local rework against the PR revision with F escalate {d['id']} "
+                    f"{escalation_kind(d)} once. If refused, leave it parked for review.")
+        return problem
+    if resolving(d):
+        if not d.get("asked_q") and chat_question(d) and dialog_consistent(d):
+            return (f"Run F resolve {d['id']} again in the owner's terminal. "
+                    "The interrupted resolution needs a fresh question and authorization.")
+        return ("Restore the original question in decision.md, then finish "
+                "the interrupted resolution in the owner's terminal.")
+    if not chat_question(d):
+        return f"Restore the question in decision.md on this Mac, then check F answers {d['id']}."
+    if not dialog_consistent(d):
+        return f"Restore the original decision.md for this job, then check F answers {d['id']}."
+    if d.get("pr") and "asked_q" in d and d["asked_q"] is None:
+        return ("Verify the PR revision before asking. Once it is settled, "
+                f"run F escalate {d['id']} {escalation_kind(d)}.")
+    why = ("The question was asked before the factory recorded it" if not d.get("asked_q")
+           else "The question changed after it was asked")
+    return f"{why}. Ask it again with F escalate {d['id']} {escalation_kind(d)}."
 
 
 def question_rewritten(d: dict) -> bool:
@@ -1479,16 +1640,52 @@ def human_question(d: dict, width: int = 160) -> str:
     return first + (f" (+{more} more)" if more else "")
 
 
+def listed_question(d: dict) -> bool:
+    """A stale local file cannot create a PR question on another Mac."""
+    return d.get("phase") == "escalated" or (
+        d.get("phase") == "pr-open" and waits_on_owner(d, local=d.get("home") in (None, host())))
+
+
 def answer_processing(d: dict) -> str | None:
     """Read-only delivery status, never permission to move a job."""
     if not d.get("id") or resolving(d):
         return None
     if pending_answer_label(d):
         return f"transition committed, retry only F answers {d['id']} --cleanup"
-    if not waits_on_owner(d):
-        return None
+    # A stale or missing local copy cannot establish a rewrite on the
+    # home Mac. Use shared evidence for this read-only status only.
+    if d.get("home") not in (None, host()):
+        if not listed_question(d):
+            return None
+        recorded = answer_scope(d, remote=True)
+        saved = d.get("answered") or {}
+        scope = saved.get("scope") if isinstance(saved, dict) else None
+        # Older jobs may carry the ordinary kind only on their receipt.
+        # It can suppress a reminder but never grant authority.
+        if not recorded["kind"] and isinstance(scope, dict):
+            recorded["kind"] = scope.get("kind")
+        if not recorded["kind"] and d.get("phase") == "pr-open" and d.get("asked_at"):
+            recorded["kind"] = "POLICY"  # F push recorded an ordinary question.
+        if recorded["kind"] not in (None, "POLICY", "DEFECT"):
+            return None
+        if d.get("hold"):
+            return "on hold"
+        if decision_problem(d, remote=True):
+            return "Check the shared decision on the home Mac."
+        if not d.get("asked_q") and recorded["kind"]:
+            return "Check the decision on the job's home Mac."
+        if (not recorded["kind"] or scope != recorded or saved.get("deferred") is True
+                or (epoch(saved.get("at")) or 0) <= (epoch(recorded["asked"]) or 0)):
+            return None
+    else:
+        if not waits_on_owner(d):
+            if d.get("phase") == "escalated" and not escalation_kind(d):
+                return "on hold" if d.get("hold") else decision_problem(d)
+            return None
+        if problem := question_refresh(d):
+            return problem
+        saved = d["answered"] if current_answer(d) else {}
     since = d.get("updated_at")
-    saved = d["answered"] if current_answer(d) else {}
     if saved and saved.get("deferred") is not True:
         status = ("checking the last recorded reply again" if saved.get("deferred")
                   else "answer recorded, awaiting processing")
@@ -1497,7 +1694,7 @@ def answer_processing(d: dict) -> str | None:
         # collection. Opening a form or cancelling it never counts.
         since = next(pending_chat_times(d, dialogs_only=True), None)
         if not since:
-            return None
+            return "on hold" if d.get("hold") else None
         status = "choice captured, awaiting verification"
     if d.get("hold"):
         return status + " (on hold)"
@@ -1507,6 +1704,8 @@ def answer_processing(d: dict) -> str | None:
     # this another question or acquiring any authority to retry the job.
     if isinstance(since, (float, int)) and since > 0 and now() - since >= 3600:
         status += f" ({int((now() - since) // 60)} min, check F answers {d['id']})"
+        if saved.get("deferred") == "missing":
+            status += f". Only after confirmed deletion, use F answers {d['id']} --defer for a new decision."
     return status
 
 
@@ -1523,16 +1722,20 @@ def cmd_waiting() -> None:
         status = answer_processing(d)
         if status:
             processing[d["id"]] = status
-        elif d.get("phase") == "escalated" or waits_on_owner(d):
+        elif listed_question(d):
             waiting.append(d)
     print(f"WAITING ON HUMAN: {len(waiting)}" + (f" (STALE, offline: {stale})" if stale else ""))
     for d in waiting:
-        kind = escalation_kind(d) or "?"
+        here = d.get("home") in (None, host())
+        kind = escalation_kind(d, local=here) or (
+            "POLICY" if d.get("phase") == "pr-open" and d.get("asked_at") else "?")
         where = (f"PR #{d['pr']}" if d.get("phase") == "pr-open" and d.get("pr")
                  else f"escalated at {d.get('escalated_stage') or '?'}")
         tag = f" {d['linear']}" if d.get("linear") else ""
         if resolving(d):
             status = "finish F resolve from the owner's terminal"
+        elif not here:
+            status = "check the current question on the home Mac"
         elif waits_on_owner(d) and current_answer(d):
             status = "waiting for a new decision or waiver"
         else:
@@ -1641,6 +1844,11 @@ def chat_post(d: dict, chat: dict) -> dict:
     found is recorded and nothing is posted."""
     posted, pending = [], []
     owned: list | None = None  # the owner's own `Owner:` comment bodies, read once
+    # Legacy handoffs must identify the new ask too. Ordinary verified
+    # dialogs stay local and never reach this transport.
+    # An authenticated terminal re-ask has no public question thread.
+    terminal = resolving(d) and _OWNER_GRANT.get("job") == d["id"]
+    parent = question_id(d) if not terminal and reply_window(d).get("thread_only") else None
     for a in chat["accepted"]:
         state = a["used"] or {}
         if state and state.get("label") != "posting":
@@ -1673,8 +1881,12 @@ def chat_post(d: dict, chat: dict) -> dict:
         if owned is None:
             try:
                 me = STORE.viewer_id()
-                owned = [c.get("body") or "" for c in STORE.comments(d["linear"])
-                         if owner_linear(c, me) and owner_prefixed(c.get("body") or "")]
+                comments = STORE.comments(d["linear"])
+                if parent and not question_root(d, comments, me):
+                    die(f"Current question not visible. Check F answers {d['id']} --ask before retrying.", 4)
+                owned = [c.get("body") or "" for c in comments
+                         if owner_linear(c, me) and owner_prefixed(c.get("body") or "")
+                         and (not parent or c.get("parentId") == parent)]
             except StoreError as e:
                 store_fail(e)
         if any(chat_marked(b, marker) for b in owned):
@@ -1686,7 +1898,11 @@ def chat_post(d: dict, chat: dict) -> dict:
         chat_mark(a["ident"], {"key": a["key"], "entry": a["entry"], "job": d["id"],
                                "label": "posting", "posting_at": stamp()})
         try:
-            cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]), marker=marker)
+            if parent:
+                cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]),
+                                         factory=True, parent_id=parent)
+            else:
+                cid = STORE.post_comment(d["linear"], body, comment_uuid(a["key"]), marker=marker)
         except StoreError as e:
             store_fail(e)
         try:
@@ -1711,6 +1927,7 @@ def pending_chat_times(d: dict, *, dialogs_only: bool = False):
     """Only a completed, verified local dialog can suppress a reminder.
     Legacy deliveries still go through the collector for diagnosis."""
     asked = epoch(d.get("escalated_at") or d.get("asked_at"))
+    cutoff = reply_cutoff(d)
     saved = d["answered"] if current_answer(d) else {}
     for ident, captures in chat_rows(d).items():
         try:
@@ -1747,6 +1964,8 @@ def pending_chat_times(d: dict, *, dialogs_only: bool = False):
                 if dialog_record(rec):
                     continue
                 t = None
+            if t is not None and t <= cutoff:
+                continue
             if asked is None or t is None or t > asked:
                 yield t
 
@@ -1770,7 +1989,7 @@ def cmd_chat_pending() -> None:
         if pending_answer_label(d):
             out.append({"id": d["id"], "linear": d["linear"], "phase": d["phase"],
                         "here": True, "cleanup": True})
-        if not waits_on_owner(d):
+        if not waits_on_owner(d) or question_changed(d):
             continue
         n = sum(1 for _ in pending_chat_times(d))
         if n:
@@ -1851,6 +2070,8 @@ QUESTION_PREFIX = "fac70a11-"
 def question_id(d: dict) -> str | None:
     """Same question, same root even on a retry after an unconfirmed write.
     A new ask, head, round or decision gets a different thread."""
+    if d.get("pr") and "asked_q" in d and d["asked_q"] is None:
+        return None  # A branch conflict parked the job without a question.
     scope = answer_scope(d)
     if not scope["question"] or epoch(scope["asked"]) is None or not scope["linear"] or not waits_on_owner(d):
         return None
@@ -1878,7 +2099,8 @@ def missing_question(d: dict, comments: list) -> bool:
     """Allow the loop to repair a missed post or upgrade an older question.
     Never treat an arbitrary old, unreserved discussion as a decision."""
     cid = question_id(d)
-    return bool(cid and not current_answer(d) and not any(c.get("id") == cid for c in comments))
+    return bool(cid and not question_refresh(d) and not dialog_unavailable(d) and not current_answer(d)
+                and not any(c.get("id") == cid for c in comments))
 
 
 EDIT_NOTICE = ("Factory can't verify edits. Send a new reply or answer in Claude Code. "
@@ -1909,6 +2131,8 @@ def last_thread_edit(d: dict, comments: list) -> float:
 
 def post_question(d: dict) -> str:
     """Publish only the parked job's own question. No session-supplied text."""
+    if problem := question_refresh(d):
+        die(problem, 1)
     cid = question_id(d)
     if not cid or dialog_unavailable(d) or current_answer(d):
         die("No unanswered local POLICY or DEFECT question to post.", 1)
@@ -1952,6 +2176,9 @@ def owner_replies(d: dict, asked: float, pr_comments: list, comments: list) -> t
     found = []
     if not pr_comments and not comments:
         return [], None
+    if waits_on_owner(d) and question_changed(d):
+        return [], None
+    window = reply_window(d)
     question = chat_qhash(chat_question(d))
     try:
         me = STORE.viewer_id() if comments else None
@@ -1983,7 +2210,7 @@ def owner_replies(d: dict, asked: float, pr_comments: list, comments: list) -> t
                         or t <= epoch(root["createdAt"])
                         or not (owner_reply(body) or direct_reply(body))):
                     continue
-            elif not owner_reply(body):
+            elif window.get("thread_only") or t <= (epoch(window.get("at")) or 0) or not owner_reply(body):
                 continue
             trailer = chat_trailer(body)
             if trailer:
@@ -2037,6 +2264,16 @@ def answer_comments(d: dict) -> list:
         store_fail(e)
 
 
+def reply_window(d: dict) -> dict:
+    """Reply restrictions apply only to their exact job and question scope."""
+    held = d.get("reply_cutoff")
+    return held if held and held.get("scope") == answer_scope(d) else {}
+
+
+def reply_cutoff(d: dict) -> float:
+    return epoch(reply_window(d).get("at")) or 0
+
+
 def reply_due(rec: dict, at: float) -> bool:
     """An explicit deferral needs a new answer. A missing reply may
     reappear after a delayed read without the owner repeating it."""
@@ -2066,7 +2303,9 @@ def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -
     if edited:
         asked = max(asked or 0, edited)
     rec = d["answered"] if current_answer(d) else {}
-    if rec.get("local_chat") and not rec.get("deferred") and epoch(rec["at"]) > edited:
+    # Recheck a saved reply once even if the service returned a short page.
+    # The collector parks an incomplete receipt until its evidence returns.
+    if rec and not rec.get("deferred") and epoch(rec["at"]) > edited:
         return True
 
     def due(rows):
@@ -2076,7 +2315,7 @@ def has_new_reply(d: dict, comments: list, deadline: float, edited: float = 0) -
         # Only chat-pending can discover the return of a local receipt.
         if latest == epoch(rec.get("at")) and (rec.get("missing_dialog") or missing_replies(rec, rows)):
             return False
-        return reply_due(rec, latest)
+        return latest > reply_cutoff(d) and reply_due(rec, latest)
 
     linear_rows = []
     if asked is not None:
@@ -2135,7 +2374,7 @@ ANSWER_OUTCOMES = {
 }
 
 
-def queue_answer_label(d: dict, outcome: str | None = None) -> None:
+def queue_answer_label(d: dict, outcome: str | None = None, *, applied: bool = True) -> None:
     """Only the committed transition can redeem this local cleanup marker.
     No extra shared save to acknowledge it and no polling every old job."""
     token = os.urandom(16).hex()
@@ -2143,9 +2382,12 @@ def queue_answer_label(d: dict, outcome: str | None = None) -> None:
     thread = (d.get("answered") or {}).get("thread")
     if thread:
         d["answer_cleanup"].update(thread=thread, outcome=outcome or d["phase"])
-        for field in ("reply_ids", "latest_reply_id", "dialog_id"):
-            if field in d["answered"]:
-                d["answer_cleanup"][field] = d["answered"][field]
+        # A distinct authenticated terminal note can settle the thread.
+        # Confirm the new phase without crediting a superseded selection.
+        if applied:
+            for field in ("reply_ids", "latest_reply_id", "dialog_id"):
+                if field in d["answered"]:
+                    d["answer_cleanup"][field] = d["answered"][field]
     safe_write(JOBS, f"{d['id']}/.answer-label-{token}", b"")
 
 
@@ -2211,7 +2453,8 @@ def cmd_answers(job: str, posted: list[str] | None = None,
     posted to the job's Linear issue, kept when Linear does not list them yet.
     GitHub: PR comments by the repository OWNER account that start with
     `Owner:`. Linear: replies to the current question or old-style
-    `Owner:` comments. Claude Code and Codex: verified dialog answers. All only
+    `Owner:` comments. Replacement questions exclude standalone comments.
+    Claude Code and Codex: verified dialog answers. All only
     after the question was asked (escalated_at, else asked_at). Writes
     <folder>/answers.md. Exit 0: answers found. 1: none. 4: Linear or GitHub
     failing. 2: usage, or no question on record. 5: the question
@@ -2223,6 +2466,9 @@ def cmd_answers(job: str, posted: list[str] | None = None,
     if asked_since is not None and (not sid or not CHAT_SESSION_ID.fullmatch(sid) or since is None):
         die("answers --asked-since needs the asking Claude session and the timestamp from chat-ready")
     result = collect_answers(load(job), posted=posted, sid=sid, since=since)
+    if posted and result.get("reply_problem"):
+        # F resolve captures stdout. Keep recovery instructions visible.
+        print(result["reply_problem"], file=sys.stderr)
     print(json.dumps(result))
     if not result["answers"]:
         sys.exit(1)
@@ -2257,14 +2503,8 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
     The Codex bridge returns a receipt without exposing the body."""
     job = d["id"]
     scope = answer_scope(d)
-    if waits_on_owner(d) and question_changed(d):
-        # decision.md asks something other than what the owner was asked
-        # (or, GOO-1083, the ask predates asked_q): no answer counts for it
-        # until it is asked (F escalate, F push).
-        why = ("The question was asked before the factory recorded it, so no answer counts"
-               if not d.get("asked_q") else "The question changed after it was asked")
-        return {"answers": [], "file": None,
-                "reply_problem": f"{why}. Ask it again: F escalate {job} {escalation_kind(d)}."}
+    if problem := question_refresh(d):
+        return {"answers": [], "file": None, "reply_problem": problem}
     asked_s = d.get("escalated_at") or d.get("asked_at")
     # Jobs parked before asked_at existed: count from the PR's creation, else
     # the job's. `asked_from` in the output says so.
@@ -2276,6 +2516,7 @@ def collect_answers(d: dict, *, posted: list[str] | None = None, sid: str | None
     if asked is None:
         die(f"job {job} has no question on record (no escalated_at, asked_at, PR or "
             "creation time)")
+    asked = max(asked, reply_cutoff(d))
     # Printed in UTC with `Z`, the form GitHub and Linear stamp comments in:
     # Old escalated_at values have no UTC offset.
     asked_s = dt.datetime.fromtimestamp(asked, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2470,22 +2711,29 @@ def plain_push_retry(answers: list[dict]) -> bool:
     return bool(re.fullmatch(r"(?:Owner: )?(?:I'll restore them; )?retry(?: \(Recommended\))?", body, re.I))
 
 
-def answer_scope(d: dict) -> dict:
-    """Bind the record to the question that produced it, including a re-ask."""
+def answer_scope(d: dict, *, remote: bool = False) -> dict:
+    """Bind to the actual question. Only remote display can rely on the recorded hash alone."""
     return {"asked": d.get("escalated_at") or d.get("asked_at"), "linear": d.get("linear"),
-            "pr": d.get("pr"), "phase": d.get("phase"), "kind": escalation_kind(d),
+            "pr": d.get("pr"), "phase": d.get("phase"), "kind": escalation_kind(d, local=not remote),
             "round": d.get("round"), "head": d.get("pushed_head"),
-            "question": chat_qhash(chat_question(d))}
+            "question": d.get("asked_q") if remote else chat_qhash(chat_question(d))}
 
 
 def current_answer(d: dict) -> bool:
-    if ANSWER_NEEDS_ASKED_Q and not d.get("asked_q") and waits_on_owner(d):
-        return False   # GOO-1083: asked before asked_q; an answer recorded then is discarded
     rec = d.get("answered") or {}
     scope = rec.get("scope")
-    return bool(scope and scope == answer_scope(d)
-                and (not rec.get("binding") or rec["binding"] == dialog_binding(d))
+    if not scope or scope != answer_scope(d):
+        return False
+    # GOO-1083. A receipt must match both the current file and the ask
+    # recorded when the question was shown. Pre-upgrade replies expire.
+    if waits_on_owner(d) and question_changed(d):
+        return False
+    return bool((not rec.get("binding") or rec["binding"] == dialog_binding(d))
                 and (epoch(rec.get("at")) or 0) > (epoch(scope.get("asked")) or 0))
+
+
+def answer_time(t: float) -> str:
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def record_answered(d: dict, answers: list[dict], sha: str, scope: dict,
@@ -2495,7 +2743,7 @@ def record_answered(d: dict, answers: list[dict], sha: str, scope: dict,
     if READ_ONLY or d.get("phase") not in PARKED:
         return
     t = answers[-1]["t"]
-    at = dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    at = answer_time(t)
     # Match app receipts to accepted comments, never to a label or another
     # owner's later correction. An equal timestamp gives no unique latest ID.
     receipt = {}

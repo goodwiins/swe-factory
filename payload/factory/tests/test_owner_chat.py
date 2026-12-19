@@ -5272,6 +5272,8 @@ def setup_codex_choice(chat, monkeypatch, desktop=True, options=True, job=JOB):
         question += "\n\nOptions:\n- Keep the checks (Recommended)\n- Skip docs only"
     (chat["jobs"] / job / "decision.md").write_text("ESCALATE\nKIND: POLICY\n\n## For the human\n"
                                                      + question + "\n")
+    if "asked_q" in chat["store"].docs[job]:
+        chat["store"].docs[job]["asked_q"] = F.chat_qhash(question)
     F.post_question(F.load(job))
     chain = codex_parents(desktop)
     monkeypatch.setattr(H, "process_chain", lambda: (0, chain))
@@ -5879,6 +5881,7 @@ def test_choice_resolution_retains_private_context_without_granting_authority(ch
     store.docs[JOB].update(pr=5, round=3, max_rounds=3, pushed_head=head, escalated_stage="review",
                            lenses_round={"3": ["code"]}, pr_review_changes=head)
     monkeypatch.setattr(F, "head", lambda d: head)
+    monkeypatch.setattr(F, "local_rework_tip", F.head, raising=False)
     monkeypatch.setattr(F, "pr_head", lambda d: head)
     folder = chat["jobs"] / JOB
     (folder / "round-3").mkdir()

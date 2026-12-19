@@ -806,14 +806,28 @@ def cmd_cap(job: str, rnd: str, repair: bool = False) -> None:
     sys.exit(1)
 
 
-def owner_answered_after(d: dict, rec: dict | None) -> bool:
+def owner_answered_after(d: dict, rec: dict | None, *, retiring: bool = False) -> bool:
     """Whether `F answers` recorded an owner answer (`answered`, helper-kept,
     from a verified reply) given after `rec` was put to the owner on a
     [needs decision] draft PR (`rec.asked`, set by F push). `rec` is the
     `provisional` record or one `xmodel_dissent` entry."""
     asked = epoch((rec or {}).get("asked"))
-    t = epoch((d.get("answered") or {}).get("at"))
-    return asked is not None and t is not None and t > asked
+    answer = d.get("answered") or {}
+    t = epoch(answer.get("at"))
+    if answer and waits_on_owner(d):
+        if not d.get("asked_q"):
+            if ANSWER_NEEDS_ASKED_Q:
+                return False
+        elif retiring:
+            # A new file can replace a previously answered question. Settle
+            # the original ask only against its original recorded scope.
+            if answer.get("scope") != {**answer_scope(d), "question": d["asked_q"]}:
+                return False
+        elif question_changed(d) or not current_answer(d):
+            return False
+    # A deliberately deferred answer or a receipt still being rechecked
+    # cannot settle a provisional choice, dissent or an open question.
+    return not answer.get("deferred") and asked is not None and t is not None and t > asked
 
 
 def provisional_problem(d: dict) -> str | None:
@@ -823,7 +837,7 @@ def provisional_problem(d: dict) -> str | None:
     of a [needs decision] PR that went back for rework before the owner
     answered it (`open_question`, set by F reopen)."""
     q = d.get("open_question")
-    if q and (not owner_answered_after(d, q) or (d.get("answered") or {}).get("deferred")):
+    if q and not owner_answered_after(d, q):
         return (f"the job's [needs decision] PR went back for rework before the owner answered "
                 f"its {q.get('kind') or 'POLICY'} question: ESCALATE / KIND: POLICY asks it again")
     p = d.get("provisional")
@@ -844,7 +858,7 @@ def settle_open_question(d: dict) -> None:
     deferred) satisfies it, before a step drops that answer (F escalate):
     a later ask never revives a question the owner already answered."""
     q = d.get("open_question")
-    if q and owner_answered_after(d, q) and not (d.get("answered") or {}).get("deferred"):
+    if q and owner_answered_after(d, q, retiring=True):
         d.pop("open_question")
 
 
