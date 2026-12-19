@@ -637,7 +637,9 @@ run `F answers <id>` even with `factory-escalated` on the issue.
   the cross-model findings, or you cannot tell, run `F reopen <id> --to
   build` instead. The factory loop rebuilds it once past the cap.
 - On exit 1 with `needs_question` run `F answers <id> --ask` once to
-  restore the thread. Include any `reply_problem` under "Needs your decision".
+  restore the thread. When `reply_problem` calls for a new question or
+  restoring the decision file, leave the PR parked and report that recovery
+  step under "Stale". Include only actionable owner requests under "Needs your decision".
   On any other exit 1 or `deferred`, leave the issue and PR alone.
 - exit 2 (no question on record: no recorded ask, no PR and no job creation
   time): report `#<pr>: no question on record` under "Stale".

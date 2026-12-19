@@ -819,8 +819,10 @@ step 3. On `deferred`, wait. For an explicit request to change that decision
 on a named job, use a fresh dialog after the deferral. Never re-prompt on
 a missing reply. Otherwise only exit 1 needs a new question.
 If it includes `needs_question`, run `F answers <job id> --ask` once to
-restore the Linear thread before the dialog. If it includes `reply_problem`,
-show the reason. Skip holds, interrupted owner resolutions and jobs on
+restore the Linear thread before the dialog. If `reply_problem` says the
+question changed or predates its recorded hash, follow the refresh steps
+below. Show other problems without asking for a second answer.
+Skip holds, interrupted owner resolutions and jobs on
 another Mac. Never repeat an answered question.
 
 1. Run `F chat-ready` immediately before each batch. Save its `asked_since`
@@ -909,11 +911,51 @@ then for each POLICY or DEFECT job waiting on the owner (escalated, or a
 collect replies first. Only ask unanswered questions as in steps 1 to 4. A SENSITIVE job is never asked
 in chat: it needs the owner's own `F reopen` from their terminal.
 
-Jobs under `FACTORY PROCESSING` already have a decision or a delivery in
-progress. Never open a dialog for those rows. On an eligible local job,
+Jobs under `FACTORY PROCESSING` need collection, cleanup or a worker check.
+Never open a dialog for those rows. On an eligible local job,
 use `F answers <id>` and follow step 3 on success. If the transition already
 committed, run only `F answers <id> --cleanup`. Leave held, remote and
 resolving jobs alone. A missing reply waits for collection.
+
+When the collector requests a fresh question, the worker checks the current
+job and decision on the home Mac. For a matching ordinary escalation within
+your authority, run `F escalate <id> <kind>` once with its recorded POLICY or
+DEFECT kind. The helper checks the decision against the published branch.
+If the decision needs local rework verified, use this same command
+once. It checks that the local commit builds on the unchanged PR. On
+exit 5, retry the check later. On exit 1 leave the job parked and report
+the reason. Never reset the checkout, repush the branch or edit a decision
+to force a match. Report an unresolved revision once for review in the
+owner's terminal. Wait for that review before trying again. If the helper
+reports invalid shared data, check the shared job record and leave the
+local decision file intact.
+If local work changed, check whether the published PR advanced to that
+exact commit. For an eligible ordinary escalation with a current saved
+reply and no deferral, run `F reopen <id>` once on that match. Factory
+rechecks the published revision and asks again for the new work. Wait
+for that answer. For any other mismatch, keep the saved reply and report
+the problem. Never use this step for a protected decision.
+When only the checkout directory is missing, Factory checks the retained
+job branch in the same repository. On a match, collect as usual and let
+reopening reattach it. A first push retry also needs the exact reviewed
+branch. If unavailable, wait for it to return before retrying.
+If a different commit appears on the remote branch before the first push,
+leave the reply and job parked. Report the mismatch once. Never delete or
+overwrite the remote branch to retry.
+Leave symlinks, unrelated folders, detached checkouts and checkouts on
+another branch intact. Report the affected worktree on the home Mac.
+If another checkout holds the job branch, keep the job parked. Never
+detach or delete that checkout to resume an answer.
+Check both the recorded and default paths. If the branch cannot be
+verified, leave the job parked and report the missing branch. Retry when
+the reviewed revision is available on the home Mac. Never request a
+second answer to restore the same checkout.
+Leave the new question parked. Retry a failed thread post with
+`F answers <id> --ask`. A replacement requires its own thread reply or a
+verified dialog. A standalone PR or issue comment cannot answer it.
+Never carry over an old reply or ask the owner to repair the record.
+If the decision file needs restoration, report that
+worker task without offering the obsolete question.
 
 A verified chat answer keeps its `(from chat)` heading. It never decides
 a SENSITIVE escalation and never opens the approver's flagged-PASS exit.

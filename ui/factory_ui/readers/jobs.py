@@ -97,6 +97,8 @@ SUMMARY_CACHE = (
     # The hash of the question F escalate or F push asked, and a [needs
     # decision] PR's rework that went back before the owner answered.
     "asked_q",
+    "asked_local",
+    "reply_cutoff",
     "open_question",
     # RESPEC_ARCHIVED, beyond the above.
     "lenses_round",

@@ -59,6 +59,8 @@ instructions below apply wherever the shared workflow uses Claude tools.
   Never open a form for a `FACTORY PROCESSING` row. For an eligible local
   job, check `F answers <id>` and follow the saved-answer steps below. For a
   committed transition retry only `F answers <id> --cleanup`.
+  When the collector requires a fresh question, follow the worker refresh
+  steps in `job.md`. Skip the stale question and leave the new ask parked.
   Skip deferred questions in the queue. Offer a follow-up only if the
   owner explicitly wants to change the decision on that job.
   For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool
@@ -76,8 +78,8 @@ instructions below apply wherever the shared workflow uses Claude tools.
     On exit 0 with a file follow the same steps. On `deferred` or a failed
     read leave it for collection. Never ask the owner to submit twice.
   - On cancellation or decline, stop asking. If the form is unavailable or
-    rejected, report the reason. Link **Reply** under the current Factory
-    question in Linear. Restore a missing question with `F answers <id> --ask`
+    rejected, report the reason. Link **Reply** only for a current, eligible
+    Factory question in Linear. Restore a missing thread with `F answers <id> --ask`
     only after the collector reports `needs_question`. Claude Desktop's Code
     tab and the Claude Code CLI also support `/swe-factory answers`.
   - Report saved or applied without quoting the owner. The helper alone

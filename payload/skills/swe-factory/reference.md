@@ -283,15 +283,20 @@ write `decision.md` yourself: first line `ESCALATE`, line 2 `KIND: DEFECT`
 
 `F escalate` puts `factory-escalated` on the Linear issue and sets it
 to **Todo** before parking the job. A failure here leaves the job unchanged.
-After parking a POLICY or DEFECT job it posts the question and returns
-`thread`. Never post it again by hand. On exit 4 stop the pass with the
+For rework on a published PR, it checks the branch before asking. On exit 5
+retry later. On exit 1 report the reason and stop. If the branch is missing
+or inconsistent, active work parks without a question. Do not offer a dialog,
+post a question or change the branch. Report the blocked revision once.
+After an authorized review reconciles it, follow the refresh steps in job.md.
+For POLICY or DEFECT, it posts the question and returns `thread` on success.
+Never post it again by hand. On exit 4 stop the pass with the
 stopped-pass report, including the `## For the human` section. If the job
 is already parked, retry only `F answers <id> --ask` to confirm the thread.
 
 Show the owner `## For the human` and the job folder. For POLICY or
 DEFECT, they can use **Reply** under the question with plain text, such as
-`retry`, or answer in Claude Code. In an attended session the owner started
-directly, ask here as in "Owner answers from chat" in `job.md`.
+`retry`, or answer in Claude Code or Codex. In an attended session the owner
+started directly, ask here as in "Owner answers from chat" in `job.md`.
 For SENSITIVE, post `Factory escalated (job <id>):` and the question on
 Linear with the owner-terminal instructions. Stop if this required write
 is unconfirmed. Add no PR and do not push the branch.

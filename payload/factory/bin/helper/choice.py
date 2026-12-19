@@ -235,6 +235,8 @@ def codex_choice(job: str, thread: str, elicit) -> dict:
         if not waits_on_owner(d):
             return applied(d) or status(
                 "rejected", "No ordinary decision is pending. Keep privileged steps in the owner's terminal.")
+        if problem := question_refresh(d):
+            return status("rejected", problem)
         if not d.get("linear") or not dialog_consistent(d) or not question_id(d):
             return unavailable
         saved = status("saved", "Decision saved. Follow the normal answer workflow now. Do not ask again.")
@@ -242,6 +244,8 @@ def codex_choice(job: str, thread: str, elicit) -> dict:
         before = collect_answers(d)
         if before.get("status") == "saved":
             return saved
+        if problem := question_refresh(d):
+            return status("rejected", problem)
         if current_answer(d) and d["answered"].get("deferred") == "missing":
             return status("pending", "Checking the last reply. Retry collection without asking again.")
         if dialog_unavailable(d) or not dialog_consistent(d) or binding != dialog_binding(d):
