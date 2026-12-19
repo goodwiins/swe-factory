@@ -274,10 +274,10 @@ def job_state_ok(doc: dict) -> bool:
                  or isinstance(doc["pushed_head"], str) and bool(SHARED_SHA.fullmatch(doc["pushed_head"])))
             and (doc.get("base_sha") in (None, "")
                  or isinstance(doc["base_sha"], str) and bool(SHARED_SHA.fullmatch(doc["base_sha"])))
-            and ("registered_at" not in doc or timestamp(doc["registered_at"]))
-            and isinstance(doc.get("created") or "", str)
+            and (doc.get("registered_at") is None or timestamp(doc["registered_at"]))
+            and (doc.get("created") is None or isinstance(doc["created"], str))
             and docs(doc.get("docs"))
-            and isinstance(doc.get("pr_review") or "", str)
+            and (doc.get("pr_review") is None or isinstance(doc["pr_review"], str))
             and all(count(doc.get(k)) for k in SHARED_COUNTS)
             and all(runs(doc.get(k)) for k in SHARED_MAPS)
             and all(rows(doc.get(k)) for k in SHARED_ROWS)
@@ -997,8 +997,10 @@ def read_local(job: str) -> dict:
     """The job's job.json as a dict, or {} when missing or malformed."""
     try:
         fd = _local_job_fd(job)
-    except (FileNotFoundError, NotADirectoryError, ValueError):
-        return {}  # no folder yet, a link or a file in its place, or not a job id
+    except (FileNotFoundError, NotADirectoryError, ValueError, RuntimeError):
+        # No folder yet, a link or a file in its place, not a job id, or a
+        # jobs folder that is a link loop (RuntimeError from resolve).
+        return {}
     except OSError as e:
         if e.errno not in (errno.ELOOP, errno.EINVAL, errno.ENAMETOOLONG):
             raise
@@ -1035,8 +1037,8 @@ def _read_local_at(fd: int) -> dict:
             return {}
         with os.fdopen(os.dup(f)) as fh:
             loc = json.load(fh)
-    except (OSError, ValueError):
-        return {}
+    except ValueError:
+        return {}  # not JSON, or not text; a read error is raised, as before
     finally:
         os.close(f)
     return loc if isinstance(loc, dict) else {}

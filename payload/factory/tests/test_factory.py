@@ -2039,6 +2039,29 @@ def test_set_refuses_helper_owned_fields(jobs):
         assert call(F.cmd_set, "j", [f"{k}=x"]) == 2
 
 
+@pytest.mark.parametrize("pair", ["base_sha=1234567", "created=20261201", "pushed_head=1234567"])
+def test_set_refuses_a_value_that_would_hide_the_job(jobs, monkeypatch, capsys, pair):
+    """GOO-1074: `F set` stores digits as a number. For a field read as a
+    commit id or a date that document is refused on the next read, so the
+    job would be gone for every command; the owner's set is refused instead."""
+    make_job(jobs, "j", phase="pr-open")
+    as_owner(monkeypatch)
+    before = json.dumps(F.STORE.docs["j"], sort_keys=True)
+    assert call(F.cmd_set, "j", [pair]) == 1
+    assert "does not read back" in capsys.readouterr().err
+    assert json.dumps(F.STORE.docs["j"], sort_keys=True) == before
+    assert F.load("j")["phase"] == "pr-open"
+
+
+@pytest.mark.parametrize("field", ["pr_review", "registered_at", "created", "base_sha"])
+def test_set_null_clears_a_field_and_the_job_stays_readable(jobs, monkeypatch, field):
+    make_job(jobs, "j", phase="pr-open")
+    as_owner(monkeypatch)
+    assert call(F.cmd_set, "j", [f"{field}=null"]) == 0
+    assert F.STORE.docs["j"][field] is None and F.job_state_ok(F.STORE.docs["j"])
+    assert F.load("j")["phase"] == "pr-open"
+
+
 def test_gh_guard_reads_cached_job_state(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "FACTORY", tmp_path)
     (tmp_path / "jobs" / "j").mkdir(parents=True)

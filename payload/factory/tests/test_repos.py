@@ -993,7 +993,6 @@ def test_store_skips_attachments_whose_shared_fields_are_malformed(fx):
         "x": {"pr_review": {"head": "abcdef0"}},
         "y": {"registered_at": 10 ** 400},               # too large for float()
         "z": {"registered_at": float("inf")},
-        "null-registered_at": {"registered_at": None},
     }
     st = GqlStore({nous + "ok": good,
                    **{nous + k: {"schema": 1, "id": k, **v} for k, v in bad.items()}})
@@ -1006,7 +1005,10 @@ def test_store_skips_attachments_whose_shared_fields_are_malformed(fx):
     assert F.job_state_ok({"id": "new", "pr": "", "base_sha": "", "registered_at": 0})
     # `F set <job> pr_review=null` stores null: a cleared field, not a bad one.
     assert F.job_state_ok({"id": "new", "pr_review": None, "created": None, "docs": None,
-                           "base_sha": None})
+                           "base_sha": None, "registered_at": None})
+    for k in ("pr_review", "created"):
+        for v in (0, False, [], {}):
+            assert not F.job_state_ok({"id": "new", k: v}), (k, v)
 
 
 def test_write_local_refuses_a_linked_job_folder(fx):
@@ -1135,7 +1137,12 @@ def test_gc_keeps_worktrees_outside_the_job_profile(fx, monkeypatch, apply):
     inside.mkdir(parents=True)
     link = root / "link"
     link.symlink_to(outside)
-    for wt in (outside, link, root, inside):
+    # The same folder under another spelling of its path is still inside.
+    alias = fx / "alias"
+    alias.symlink_to(root)
+    spelled = alias / "spelled"
+    spelled.mkdir()
+    for wt in (outside, link, root, inside, spelled):
         put_job(fx, wt.name, "swe-factory", phase="merged")
         F.local_path(wt.name).write_text(json.dumps({"worktree": str(wt)}))
 
@@ -1152,10 +1159,11 @@ def test_gc_keeps_worktrees_outside_the_job_profile(fx, monkeypatch, apply):
     acts = []
     with F.gc_git_soft():
         F.gc_worktrees(jobs, {d["id"]: d for d in jobs}, apply, acts)
-    assert removed == ([inside.resolve()] if apply else [])
+    assert removed == ([inside.resolve(), spelled.resolve()] if apply else [])
     for wt in (outside, link, root):
         assert any(a.startswith(f"keep worktree {wt.name}:") for a in acts), acts
-    assert any(a.startswith("remove worktree inside") for a in acts)
+    for wt in (inside, spelled):
+        assert any(a.startswith(f"remove worktree {wt.name}") for a in acts), acts
 
 
 # -------------------------------------------------------------- lenses --
