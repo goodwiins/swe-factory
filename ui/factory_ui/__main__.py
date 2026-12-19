@@ -43,7 +43,9 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> None:
     # GOO-828: SIGTERM and SIGHUP stop the server as Ctrl-C does, so the
     # finally below runs and stops the helper runs still going (each in its
     # own process group, out of reach of the signal).
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    previous = {sig: signal.getsignal(sig) for sig in signals}
+    for sig in signals:
         signal.signal(sig, _interrupt)
     print(f"factory-ui: listening on {config.HOST}:{args.port}", file=sys.stderr)
     try:
@@ -51,8 +53,15 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        runner.stop_all()
-        srv.server_close()
+        # A second interrupt must not strand a helper during its grace period.
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            runner.stop_all()
+        finally:
+            srv.server_close()
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 def _interrupt(signum: int, frame: object) -> None:

@@ -49,9 +49,10 @@ def _alive(pgid: int) -> bool:
     return True
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP], ids=["term", "int", "hup"])
-def test_stopping_the_server_stops_a_running_helper(factory: Factory, sig: int) -> None:
-    factory.set_control("doctor", out={"linear": "ok"}, sleep=30)
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, None],
+                         ids=["term", "int", "hup", "interrupt-cleanup"])
+def test_stopping_the_server_stops_a_running_helper(factory: Factory, sig: int | None) -> None:
+    factory.set_control("doctor", out={"linear": "ok"}, sleep=30, ignore_term=sig is None)
     port = _free_port()
     server = subprocess.Popen(
         [sys.executable, "-c", MAIN, str(PKG_ROOT), str(port), str(factory.root)],
@@ -73,8 +74,12 @@ def test_stopping_the_server_stops_a_running_helper(factory: Factory, sig: int) 
             time.sleep(0.05)
         assert pgid is not None, "the doctor run never started"
         assert _alive(pgid)
-        server.send_signal(sig)
-        server.wait(15)
+        server.send_signal(sig or signal.SIGTERM)
+        if sig is None:
+            # Interrupt the grace period for a helper ignoring SIGTERM.
+            time.sleep(0.5)
+            server.send_signal(signal.SIGINT)
+        assert server.wait(15) == 0
         deadline = time.monotonic() + 5
         while _alive(pgid) and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -94,3 +99,14 @@ def _request(port: int) -> None:
         raw_request(port, "/api/health?refresh=1")
     except (OSError, IndexError):
         pass
+
+
+def test_late_request_cannot_start_a_helper_during_shutdown(factory: Factory, monkeypatch: pytest.MonkeyPatch) -> None:
+    from factory_ui import runner
+
+    monkeypatch.setattr(runner, "_STOPPING", False)
+    runner.stop_all()
+    result = runner.run("constants", factory.root)
+    assert result["status"] == "error"
+    assert result["error"] == "server is stopping"
+    assert not factory.calls()
