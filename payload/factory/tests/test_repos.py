@@ -1630,3 +1630,63 @@ def test_related_lane_can_run_offline_pytest(tmp_path, version):
     assert result.returncode == 0, report
     assert report.startswith("RELATED: GREEN")
     assert "## offline-pytest" in report
+
+
+@pytest.mark.parametrize("operation", ["attachmentCreate", "attachmentUpdate"])
+@pytest.mark.parametrize("receipt", [None, {}, {"success": False, "attachment": {"id": "unused"}}])
+def test_unconfirmed_linear_claim_writes_raise_store_error(fx, monkeypatch, operation, receipt):
+    st = GqlStore({})
+    st._issue_ids["GOO-1234"] = "test-issue"
+    if operation == "attachmentUpdate":
+        st._ids[JOB] = "test-attachment"
+    before = st._ids.copy()
+
+    def refuse(query, variables):
+        assert operation in query
+        return {operation: receipt}
+
+    monkeypatch.setattr(st, "gql", refuse)
+    with pytest.raises(F.StoreError, match=operation):
+        st.write({"schema": 1, "id": JOB, "linear": "GOO-1234"})
+    assert st._ids == before
+
+
+@pytest.mark.parametrize("attachment", [None, {}, {"id": " "}, {"id": 123}])
+def test_linear_create_requires_an_attachment_id(fx, monkeypatch, attachment):
+    st = GqlStore({})
+    st._issue_ids["GOO-1234"] = "test-issue"
+    result = {"attachmentCreate": {"success": True, "attachment": attachment}}
+    monkeypatch.setattr(st, "gql", lambda query, variables: result)
+    with pytest.raises(F.StoreError, match="attachment id"):
+        st.write({"schema": 1, "id": JOB, "linear": "GOO-1234"})
+    assert JOB not in st._ids
+
+
+def test_two_forty_path_lists_round_trip_at_the_parallel_limit(fx):
+    """GOO-818 S6 offline control. Exercise create, update and a fresh reader."""
+    class ClaimStore(GqlStore):
+        def gql(self, query, variables=None):
+            if "attachmentCreate" in query:
+                record = variables["in"]
+                url = record["url"]
+                self.att[url] = json.loads(json.dumps(record["metadata"]))
+                return {"attachmentCreate": {"success": True, "attachment": {"id": url}}}
+            if "attachmentUpdate" in query:
+                assert variables["i"] in self.att
+                self.att[variables["i"]] = json.loads(json.dumps(variables["in"]["metadata"]))
+                return {"attachmentUpdate": {"success": True}}
+            return super().gql(query, variables)
+
+    st = ClaimStore({})
+    st._issue_ids["GOO-1234"] = "test-issue"
+    files = {name: [f"src/{name}/file{i}.py" for i in range(40)] for name in ("predicted", "actual")}
+    doc = {"schema": 1, "id": JOB, "linear": "GOO-1234", "files": files, "notes": ""}
+    doc["notes"] = "x" * (F.PAR_DOC_MAX - len(json.dumps(doc).encode()))
+    assert not F.par_fit(doc)
+    st.write(doc)
+    assert GqlStore(st.att).get(JOB) == doc
+    doc["notes"] += "x"
+    assert F.par_fit(doc)
+    assert doc["files"] == {"exclusive": True}
+    st.write(doc)
+    assert GqlStore(st.att).get(JOB) == doc

@@ -704,8 +704,11 @@ class LinearStore:
         title, sub = f"Factory job {doc['id']}", summary(doc)
         aid = self._ids.get(doc["id"])
         if aid:
-            self.gql("mutation($i:String!,$in:AttachmentUpdateInput!){attachmentUpdate(id:$i,input:$in){success}}",
-                     {"i": aid, "in": {"title": title, "subtitle": sub, "metadata": doc}})
+            res = self.gql("mutation($i:String!,$in:AttachmentUpdateInput!){attachmentUpdate(id:$i,input:$in){success}}",
+                           {"i": aid, "in": {"title": title, "subtitle": sub, "metadata": doc}})
+            receipt = res.get("attachmentUpdate")
+            if not isinstance(receipt, dict) or receipt.get("success") is not True:
+                raise StoreError("Linear did not confirm attachmentUpdate")
             return
         if not doc.get("linear"):
             raise StoreError(f"job {doc['id']} has no Linear issue")
@@ -714,7 +717,14 @@ class LinearStore:
                        "{success attachment{id}}}",
                        {"in": {"issueId": issue_id, "url": job_url_of(doc) + doc["id"], "title": title,
                                "subtitle": sub, "metadata": doc}})
-        self._ids[doc["id"]] = res["attachmentCreate"]["attachment"]["id"]
+        receipt = res.get("attachmentCreate")
+        if not isinstance(receipt, dict) or receipt.get("success") is not True:
+            raise StoreError("Linear did not confirm attachmentCreate")
+        attachment = receipt.get("attachment")
+        aid = attachment.get("id") if isinstance(attachment, dict) else None
+        if not isinstance(aid, str) or not aid.strip():
+            raise StoreError("Linear attachmentCreate returned no attachment id")
+        self._ids[doc["id"]] = aid
 
     def create_issue(self, title: str, body: str) -> str:
         """A new issue in the current repo profile's Linear team and project
