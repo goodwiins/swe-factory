@@ -570,6 +570,11 @@ def cmd_set(job: str, pairs: list[str]) -> None:
             if k == "hold":
                 updates["hold_by"] = None if v == "null" else ("owner" if owner else "session")
     after = updates.get("phase", before)
+    if job_state_ok(d) and not job_state_ok({**d, **updates}):
+        # GOO-1074: such a value would be written, then refused on the next
+        # read, and the job would be invisible to every command.
+        die("set: a value here has a shape the helper does not read back as job state "
+            "(for example digits where a commit id or a date goes); nothing changed", 1)
     if "model_builder" in updates and session_id():
         if (session_id() or "").startswith("codex-"):
             updates["builder_runtime"] = "codex"
@@ -1828,6 +1833,14 @@ def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) ->
 @in_job_repo
 def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
     """A finished job's worktree, removed in its own repo."""
+    try:
+        resolved = wt.resolve(strict=True)
+        inside = CTX.WORKTREES.resolve(strict=True) in resolved.parents
+    except (OSError, RuntimeError):
+        inside = False
+    if not inside:
+        acts.append(f"keep worktree {wt.name}: outside {CTX.WORKTREES} or cannot resolve path")
+        return
     if not apply:
         acts.append(f"remove worktree {wt.name} (if clean)")
         return
@@ -1836,7 +1849,7 @@ def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
         acts.append(f"keep worktree {wt.name}: lock busy")
         return
     try:
-        res = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=CTX.REPO,
+        res = subprocess.run(["git", "worktree", "remove", str(resolved)], cwd=CTX.REPO,
                              capture_output=True, text=True)
     finally:
         _GIT_LOCK.release(took)

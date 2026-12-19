@@ -910,6 +910,21 @@ def test_store_lists_and_gets_jobs_of_every_repo(fx):
     assert F.job_url_of({"id": "a"}) == nous
 
 
+def test_store_get_skips_another_jobs_attachment(fx):
+    class LooseLookup(GqlStore):
+        def gql(self, query, variables=None):
+            data = super().gql(query, variables)
+            other = super().gql(query, {"u": variables["u"] + "-other"})
+            data["attachmentsForURL"]["nodes"][:0] = other["attachmentsForURL"]["nodes"]
+            return data
+
+    st = LooseLookup({F.JOB_URL + "a-other": {"schema": 1, "id": "a-other"}})
+    assert st.get("a") is None
+    assert "a" not in st._ids
+    st.att[F.JOB_URL + "a"] = {"schema": 1, "id": "a"}
+    assert st.get("a")["id"] == "a"
+
+
 def test_store_skips_attachments_whose_metadata_is_not_job_state(fx):
     """Attachment metadata is written by anyone who can edit the issue: a
     document is job state only when its id is the job id its url names and
@@ -945,6 +960,9 @@ def test_store_skips_attachments_whose_shared_fields_are_malformed(fx):
     nous = F.JOB_URL
     good = {"schema": 1, "id": "ok", "phase": "pr-open", "pr": 12, "round": 3, "max_rounds": "4",
             "rev": 7, "pushed_head": "0123456789abcdef0123456789abcdef01234567",
+            "base_sha": "b" * 40, "registered_at": 123.5, "created": "2026-12-01T10:00:00",
+            "docs": {"decision": {"url": "https://linear.app/d/1"}}, "pr_review": "waived",
+            "future_field": ["kept"],
             "verify_runs": {"3": {"verdict": "PASS"}}, "verify_shadow": {},
             "reopens": [{"to": "build"}], "overlaps": [], "files": {"paths": ["a.py"]}}
     bad = {
@@ -965,6 +983,16 @@ def test_store_skips_attachments_whose_shared_fields_are_malformed(fx):
         "o": {"reopens": "build"},
         "p": {"overlaps": [["x"]]},
         "q": {"files": ["a.py"]},
+        "r": {"base_sha": "--output=/tmp/x"},
+        "s": {"base_sha": ["abcdef0"]},
+        "t": {"registered_at": "yesterday"},
+        "u": {"registered_at": True},
+        "v": {"created": 123},
+        "w": {"docs": ["spec"]},
+        "w2": {"docs": {"decision": "https://linear.app/d/1"}},
+        "x": {"pr_review": {"head": "abcdef0"}},
+        "y": {"registered_at": 10 ** 400},               # too large for float()
+        "z": {"registered_at": float("inf")},
     }
     st = GqlStore({nous + "ok": good,
                    **{nous + k: {"schema": 1, "id": k, **v} for k, v in bad.items()}})
@@ -974,7 +1002,103 @@ def test_store_skips_attachments_whose_shared_fields_are_malformed(fx):
         assert st.get(job) is None, job
     # Empty and absent values are what a new job has.
     assert F.job_state_ok({"id": "new", "pr": None, "pushed_head": "", "phase": "spec"})
-    assert F.job_state_ok({"id": "new", "pr": ""})
+    assert F.job_state_ok({"id": "new", "pr": "", "base_sha": "", "registered_at": 0})
+    # `F set <job> pr_review=null` stores null: a cleared field, not a bad one.
+    assert F.job_state_ok({"id": "new", "pr_review": None, "created": None, "docs": None,
+                           "base_sha": None, "registered_at": None})
+    for k in ("pr_review", "created"):
+        for v in (0, False, [], {}):
+            assert not F.job_state_ok({"id": "new", k: v}), (k, v)
+
+
+def test_write_local_refuses_a_linked_job_folder(fx):
+    outside = fx / "outside"
+    outside.mkdir()
+    victim = outside / "job.json"
+    victim.write_text("{}")
+    planted = F.JOBS / "j"
+    planted.symlink_to(outside)
+    assert F.read_local("j") == {}
+    with pytest.raises(OSError):
+        F.write_local({"id": "j", "phase": "build"})
+    assert victim.read_text() == "{}"
+    assert list(outside.iterdir()) == [victim]
+    assert planted.is_symlink()
+
+
+@pytest.mark.parametrize("link", ["cache", "tmp"])
+def test_write_local_replaces_a_link_and_never_writes_through_it(fx, link):
+    """A link planted at job.json or at the temp name is replaced by a plain
+    file in the job folder; the file it points to is left alone."""
+    outside = fx / "outside"
+    outside.mkdir()
+    victim = outside / "job.json"
+    victim.write_text('{"port": 9}')
+    folder = F.JOBS / "j"
+    folder.mkdir()
+    planted = folder / ("job.json" if link == "cache" else f"job.json.{os.getpid()}.tmp")
+    planted.symlink_to(victim)
+    assert F.read_local("j") == {}          # the link is not read either
+    F.write_local({"id": "j", "phase": "build"})
+    assert victim.read_text() == '{"port": 9}'
+    assert list(outside.iterdir()) == [victim]
+    dest = F.local_path("j")
+    assert list(folder.iterdir()) == [dest] and not dest.is_symlink()
+    saved = json.loads(dest.read_text())
+    assert saved["cache"]["phase"] == "build" and "port" not in saved
+
+
+@pytest.mark.parametrize("text", ["[1, 2]", '"x"', "{", ""])
+def test_local_state_that_is_not_an_object_reads_as_empty(fx, text):
+    (F.JOBS / "j").mkdir()
+    F.local_path("j").write_text(text)
+    assert F.read_local("j") == {}
+    F.write_local({"id": "j", "port": 4100, "phase": "build"})
+    assert F.read_local("j")["port"] == 4100
+
+
+def test_local_state_reads_as_empty_for_a_folder_or_a_bad_id(fx):
+    (F.JOBS / "j" / "job.json").mkdir(parents=True)
+    assert F.read_local("j") == {}
+    for job in ("missing", "../x", "a/b", "", ".", "..", "a" * 300):
+        assert F.read_local(job) == {}, job
+
+
+def test_local_state_works_when_the_jobs_folder_is_a_link(fx, monkeypatch):
+    """The owner may keep the jobs folder elsewhere and link to it."""
+    real = fx / "real-jobs"
+    real.mkdir()
+    link = fx / "jobs-link"
+    link.symlink_to(real)
+    monkeypatch.setattr(F, "JOBS", link)
+    F.write_local({"id": "j", "port": 4100, "phase": "build"})
+    assert F.read_local("j")["port"] == 4100
+    assert (real / "j" / "job.json").is_file()
+
+
+def test_write_local_refuses_a_path_as_a_job_id(fx):
+    with pytest.raises(ValueError):
+        F.write_local({"id": "../outside"})
+    assert not (fx / "outside").exists()
+
+
+def test_write_local_keeps_the_cache_if_replace_fails(fx, monkeypatch):
+    F.write_local({"id": "j", "port": 4100, "phase": "spec"})
+    dest = F.local_path("j")
+    before = dest.read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError("replace failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail)
+        with pytest.raises(OSError, match="replace failed"):
+            F.write_local({"id": "j", "phase": "build"})
+    assert dest.read_bytes() == before
+    assert list(dest.parent.iterdir()) == [dest]
+    F.write_local({"id": "j", "phase": "build"})
+    saved = json.loads(dest.read_text())
+    assert saved["port"] == 4100 and saved["cache"]["phase"] == "build"
 
 
 def test_store_never_reads_local_fields_from_linear(fx, monkeypatch, tmp_path):
@@ -1001,6 +1125,45 @@ def test_store_never_reads_local_fields_from_linear(fx, monkeypatch, tmp_path):
     with F.gc_git_soft():
         F.gc_worktrees(jobs, {d["id"]: d for d in jobs}, True, acts)
     assert victim.exists() and not any("victim" in a for a in acts)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_gc_keeps_worktrees_outside_the_job_profile(fx, monkeypatch, apply):
+    monkeypatch.setattr(F.CTX, "WORKTREES", fx / "other-profile")
+    root = F.profile_values("swe-factory")["WORKTREES"]
+    outside = F.CTX.WORKTREES / "outside"
+    inside = root / "inside"
+    outside.mkdir(parents=True)
+    inside.mkdir(parents=True)
+    link = root / "link"
+    link.symlink_to(outside)
+    # The same folder under another spelling of its path is still inside.
+    alias = fx / "alias"
+    alias.symlink_to(root)
+    spelled = alias / "spelled"
+    spelled.mkdir()
+    for wt in (outside, link, root, inside, spelled):
+        put_job(fx, wt.name, "swe-factory", phase="merged")
+        F.local_path(wt.name).write_text(json.dumps({"worktree": str(wt)}))
+
+    removed = []
+
+    def run(argv, **kwargs):
+        assert argv[:3] == ["git", "worktree", "remove"]
+        removed.append(Path(argv[-1]))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    monkeypatch.setattr(F, "gc_verify", lambda by_id, apply: [])
+    jobs = F.all_jobs()
+    acts = []
+    with F.gc_git_soft():
+        F.gc_worktrees(jobs, {d["id"]: d for d in jobs}, apply, acts)
+    assert removed == ([inside.resolve(), spelled.resolve()] if apply else [])
+    for wt in (outside, link, root):
+        assert any(a.startswith(f"keep worktree {wt.name}:") for a in acts), acts
+    for wt in (inside, spelled):
+        assert any(a.startswith(f"remove worktree {wt.name}") for a in acts), acts
 
 
 # -------------------------------------------------------------- lenses --

@@ -7,12 +7,14 @@
 # here calls any other part's names directly. Run the helper, not this file.
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
 import os
 import re
 import socket
+import stat
 import sys
 import time
 from pathlib import Path
@@ -231,10 +233,8 @@ SHARED_ROWS = ("reopens", "overlaps")            # a list of records
 
 
 def job_state_ok(doc: dict) -> bool:
-    """Whether a shared document read from Linear is well formed enough to
-    use as job state: its id a job id, and `repo`, `linear`, `branch`,
-    `base`, `lease`, `phase`, `pr`, `pushed_head`, the counts, the verify
-    maps, the record lists and `files` of the shapes the factory writes."""
+    """Whether a shared document names a job and the fields the helper
+    reads have the shapes the factory writes. Other versions may add fields."""
     def ref(v) -> bool:
         return isinstance(v, str) and bool(JOB_REF.fullmatch(v)) and ".." not in v
 
@@ -244,6 +244,16 @@ def job_state_ok(doc: dict) -> bool:
 
     def pr(v) -> bool:
         return v in (None, "") or count(v) and str(v) != "0"
+
+    def timestamp(v) -> bool:
+        try:
+            return _store_num(v)
+        except OverflowError:
+            return False  # too large for the float used by init_rival
+
+    def docs(v) -> bool:
+        # `F set <job> <field>=null` stores null, so null reads as cleared.
+        return v is None or isinstance(v, dict) and all(isinstance(r, dict) for r in v.values())
 
     def rows(v) -> bool:
         return v is None or isinstance(v, list) and all(isinstance(r, dict) for r in v)
@@ -262,6 +272,12 @@ def job_state_ok(doc: dict) -> bool:
             and pr(doc.get("pr"))
             and (doc.get("pushed_head") in (None, "")
                  or isinstance(doc["pushed_head"], str) and bool(SHARED_SHA.fullmatch(doc["pushed_head"])))
+            and (doc.get("base_sha") in (None, "")
+                 or isinstance(doc["base_sha"], str) and bool(SHARED_SHA.fullmatch(doc["base_sha"])))
+            and (doc.get("registered_at") is None or timestamp(doc["registered_at"]))
+            and (doc.get("created") is None or isinstance(doc["created"], str))
+            and docs(doc.get("docs"))
+            and (doc.get("pr_review") is None or isinstance(doc["pr_review"], str))
             and all(count(doc.get(k)) for k in SHARED_COUNTS)
             and all(runs(doc.get(k)) for k in SHARED_MAPS)
             and all(rows(doc.get(k)) for k in SHARED_ROWS)
@@ -650,7 +666,7 @@ class LinearStore:
                             {"u": url + job})
             for n in data["attachmentsForURL"]["nodes"]:
                 doc = self._doc(n, url)
-                if doc and job_repo(doc) == name and linear in (None, doc.get("linear")):
+                if doc and doc["id"] == job and job_repo(doc) == name and linear in (None, doc.get("linear")):
                     self._ids[job] = n["id"]
                     return doc
         return None
@@ -979,11 +995,53 @@ def local_path(job: str) -> Path:
 
 def read_local(job: str) -> dict:
     """The job's job.json as a dict, or {} when missing or malformed."""
-    p = local_path(job)
     try:
-        return json.loads(p.read_text()) if p.exists() else {}
-    except ValueError:
+        fd = _local_job_fd(job)
+    except (FileNotFoundError, NotADirectoryError, ValueError, RuntimeError):
+        # No folder yet, a link or a file in its place, not a job id, or a
+        # jobs folder that is a link loop (RuntimeError from resolve).
         return {}
+    except OSError as e:
+        if e.errno not in (errno.ELOOP, errno.EINVAL, errno.ENAMETOOLONG):
+            raise
+        return {}
+    try:
+        return _read_local_at(fd)
+    finally:
+        os.close(fd)
+
+
+def _local_job_fd(job: str, create: bool = False) -> int:
+    """An fd of the job's folder under JOBS, opened without following a link
+    at the folder. JOBS itself is the owner's own setup and may be a link, so
+    it is resolved first."""
+    if not isinstance(job, str) or Path(job).name != job or job in ("", ".", ".."):
+        raise ValueError(f"bad job id {job!r}")
+    return _dir_chain(JOBS.resolve(), [job], create=create)
+
+
+def _read_local_at(fd: int) -> dict:
+    """job.json in the open job folder as a dict, read without following a
+    link; {} when it is missing, a link, not a plain file or not a JSON
+    object."""
+    try:
+        f = os.open("job.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        if e.errno != errno.ELOOP:  # ELOOP: a link where job.json should be
+            raise
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(f).st_mode):
+            return {}
+        with os.fdopen(os.dup(f)) as fh:
+            loc = json.load(fh)
+    except ValueError:
+        return {}  # not JSON, or not text; a read error is raised, as before
+    finally:
+        os.close(f)
+    return loc if isinstance(loc, dict) else {}
 
 
 def merge(shared: dict, local: dict) -> dict:
@@ -1000,19 +1058,39 @@ def merge(shared: dict, local: dict) -> dict:
 def write_local(d: dict) -> None:
     if READ_ONLY:
         return  # a cache refresh: skipped under --read-only
-    folder = JOBS / d["id"]
-    folder.mkdir(parents=True, exist_ok=True)
-    cur = read_local(d["id"])
-    loc = {k: d[k] for k in LOCAL_FIELDS if k in d and k != "folder"}
-    shared = {k: v for k, v in d.items() if k not in LOCAL_FIELDS}
-    out = {**{k: v for k, v in cur.items() if k in LOCAL_FIELDS}, **loc,
-           "id": d["id"], "cache": shared, "cache_at": now()}
-    # The temp name holds the process id: two helper calls for one job at
-    # once must not share it (PARALLEL-SPEC.md 5.5, every mode).
-    dest = local_path(d["id"])
-    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(out, indent=2) + "\n")
-    tmp.replace(dest)
+    job = d["id"]
+    JOBS.mkdir(parents=True, exist_ok=True)
+    fd = _local_job_fd(job, create=True)
+    try:
+        cur = _read_local_at(fd)
+        loc = {k: d[k] for k in LOCAL_FIELDS if k in d and k != "folder"}
+        shared = {k: v for k, v in d.items() if k not in LOCAL_FIELDS}
+        out = {**{k: v for k, v in cur.items() if k in LOCAL_FIELDS}, **loc,
+               "id": job, "cache": shared, "cache_at": now()}
+        # The temp name holds the process id: two helper calls for one job at
+        # once must not share it (PARALLEL-SPEC.md 5.5, every mode).
+        tmp = f"job.json.{os.getpid()}.tmp"
+        # A helper that died mid-write may have left this name behind, and a
+        # link may have been planted at it: remove whatever is there (never
+        # following it), then create the file anew. The mode is the one
+        # write_text gave it, less the umask.
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=fd)
+        try:
+            with os.fdopen(f, "w") as fh:
+                fh.write(json.dumps(out, indent=2) + "\n")
+            os.replace(tmp, "job.json", src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+            raise
+    finally:
+        os.close(fd)
 
 
 def store_fail(e: StoreError) -> None:

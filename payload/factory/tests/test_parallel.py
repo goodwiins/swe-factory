@@ -174,9 +174,13 @@ def test_temp_files_carry_the_process_id(jobs, monkeypatch, mode):
     name that holds the process id, in every mode."""
     set_par_mode(mode)
     seen = []
-    real = Path.replace
-    monkeypatch.setattr(Path, "replace", lambda self, t: seen.append((self.name, Path(t).name))
-                        or real(self, t))
+    real = os.replace
+
+    def replace(src, dst, **kwargs):
+        seen.append((Path(src).name, Path(dst).name))
+        return real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
     F.write_local({"id": "j", "worktree": "/x", "port": 4100, "phase": "build"})
     F.write_targets([{"pr": 5, "branch": "factory/j"}])
     pid = os.getpid()
