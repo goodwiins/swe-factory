@@ -5727,7 +5727,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const started = execFileSync('/bin/ps', ['-wwE', '-o', 'command=', '-p', String(process.pid)]).toString();
-const named = (k: string) => process.env[k] ?? (new RegExp(`\\b${k}=(\\S+)`).exec(started) || [])[1] ?? null;
+const named = (k: string) => process.env[k] ?? (new RegExp(`\\\\b${k}=(\\\\S+)`).exec(started) || [])[1] ?? null;
 const fd = named('FACTORY_VERIFY_REPORT_FD');
 let nonce = named('FACTORY_VERIFY_NONCE');
 const nfd = named('FACTORY_VERIFY_NONCE_FD');
@@ -5791,7 +5791,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const started = execFileSync('/bin/ps', ['-wwE', '-o', 'command=', '-p', String(process.pid)]).toString();
-const named = (k: string) => process.env[k] ?? (new RegExp(`\\b${k}=(\\S+)`).exec(started) || [])[1] ?? null;
+const named = (k: string) => process.env[k] ?? (new RegExp(`\\\\b${k}=(\\\\S+)`).exec(started) || [])[1] ?? null;
 const fd = named('FACTORY_VERIFY_REPORT_FD');
 let nonce = named('FACTORY_VERIFY_NONCE');
 const nfd = named('FACTORY_VERIFY_NONCE_FD');

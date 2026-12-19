@@ -1300,7 +1300,7 @@
     {
       "src": "payload/factory/tests/test_verify_s4.py",
       "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "1a73cec6a9e6a0c7c49eeb6e009f1ff6180f7f12c01b83af9351ca45de63ed01",
+      "sha256": "ff12598b58ef7d9bc257ffba281f6a4a9916560e322fc60fe4888dc93393e92f",
       "mode": 420
     },
     {
