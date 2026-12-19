@@ -232,7 +232,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "50069b8479e214c1732d4d2768e5b02f0ca50e242c7e76e600c570a0823a994a",
+      "sha256": "08b3126f7c55502d7c54c2ef281af409012cf0637595b55b1641a2c810b4173c",
       "mode": 420
     },
     {
