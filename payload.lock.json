@@ -1,5 +1,5 @@
 {
-  "version": "0.2.162",
+  "version": "0.2.163",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -232,7 +232,7 @@
     {
       "src": "payload/factory/bin/helper/verify.py",
       "dst": ".claude/factory/bin/helper/verify.py",
-      "sha256": "a81615f32993131d1e7c41841e71c78b8a4072f39b230493181f9b3b01c5ee44",
+      "sha256": "1369f6704ebce24117668d717fb4be83e834eb76bdb4f599795482f6ac9c877d",
       "mode": 420
     },
     {
@@ -1168,7 +1168,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "f60821caf6025d53ca744eff615ae5f4e5fb3a152d2f04cd61f7625bc326e1c8",
+      "sha256": "d442c98e3d39bbfc49dc7be13e0951b43e050e6deffdd33bba477b2c0527a57e",
       "mode": 420
     },
     {
@@ -3295,6 +3295,7 @@
     ],
     ".claude/factory/tests/test_verify_s5.py": [
       "9b3e0ccae6e4b9c52f173371b9e9ae66ab6bee0814727e2c1a3713b1317ed863",
+      "9ccff9799043f23ffe03133eeb7162864d492a43b0b8650458fc63a95881ceb0",
       "c14993ff79e5a578448acfc553378a2b9da793c084be74bde715456b99d9bea5",
       "db65507d4c6ee5a5c8052f32db22c4a92bfe062d10eb93e456f8947730e13a4e",
       "ec85360ced8308f4126ff50a741badbe463cef81d94c09c66a60b4d58d50ec27"
