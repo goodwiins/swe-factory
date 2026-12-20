@@ -266,12 +266,13 @@ def test_no_records_fail_the_check(fake_circleci, tmp_path):
 
 def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path):
     """The files the split lists are the files pytest's own collection
-    finds in payload/factory/tests, with the --ignore list from config.yml."""
-    config = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
-    ignore = re.findall(r"--ignore=(test_\w+\.py)", config)
-    assert len(ignore) == 7
+    finds in payload/factory/tests, with the exclusions used by Travis."""
     travis = (ROOT / ".travis" / "linux.sh").read_text(encoding="utf-8")
-    assert sorted(re.findall(r"--ignore=(test_\w+\.py)", travis)) == sorted(ignore)
+    ignore = re.findall(r"--ignore=(test_\w+\.py)", travis)
+    assert sorted(ignore) == [
+        "test_verify_min.py", "test_verify_r31.py", "test_verify_s2.py",
+        "test_verify_s3.py", "test_verify_s4.py", "test_verify_s5.py", "test_verify_vfix.py",
+    ]
     listed = split(PAYLOAD_TESTS, fake_circleci, 0, 1, ignore=ignore)
     assert listed.returncode == 0, listed.stderr
 

@@ -20,7 +20,7 @@ node --version
 uv run --no-project --managed-python --python 3.12 --with-requirements .circleci/test-requirements.txt \
     python -m pytest ui/tests -q -rs
 
-# Same pinned tool and seven macOS-only verifier files as factory-payload-linux.
+# Pin the tool used by commit tests. The seven verifier files below require macOS.
 version=8.30.1
 case "$(uname -m)" in
     x86_64) arch=x64 sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;

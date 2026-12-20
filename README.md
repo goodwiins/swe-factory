@@ -458,8 +458,8 @@ The new payload is installed when the next session starts.
 
 ## Releasing
 
-1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. CI
-   (`version-bump`) fails a PR that changes what the plugin ships without a
+1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. [Travis CI](docs/ci.md)
+   fails a PR that changes what the plugin ships without a
    new version. Two open PRs cannot share one version: the one merged second
    takes the next.
 2. Run `python3 scripts/build-plugin` (regenerates `payload.lock.json` and
@@ -472,7 +472,9 @@ here).
 
 ### Moving releases out of PRs
 
-The instructions above apply until cutover. Keep the release workflow in
+The instructions above apply until cutover. The template and publisher
+still require the disabled CircleCI workflow. Update and test their check
+requirements before attempting cutover. Keep the release workflow in
 `tools/release.workflow.yml` so GitHub cannot allocate a runner before
 client migration. Lint it with `actionlint tools/release.workflow.yml`.
 Keep all installed tests in the lock during the transition.
@@ -507,14 +509,15 @@ Keep all installed tests in the lock during the transition.
    Keep the lock and both version fields frozen at that baseline in this
    and subsequent source PRs. Continue to commit generated hook
    changes. After cutover, only `release` and its version tags are installable.
-3. CircleCI records the original checkout and runs the package checks on
+3. Travis records the original checkout and runs the package checks on
    a detached candidate. To reproduce it in a **disposable full clone**,
    fetch `origin/release`, run `python3 -I tools/release.py prepare`, then
    run `python3 -I scripts/build-plugin --check` and the plugin tests.
    The command changes the checkout. Its two parents are the source and
    the previous release, whose lock supplies the installation history.
-4. Once CircleCI's `linux` check passes on `main`, GitHub Actions rebuilds
-   and tests the package. It rechecks the current source and CircleCI run
+4. After migration, require a successful Travis push build on `main`
+   before GitHub Actions rebuilds and tests the package. The publisher
+   must recheck the current source and the successful build
    before publishing the next patch version, advancing `release` and
    creating `v<version>` atomically. A rerun for an already published
    source reuses its version. A stale source or conflicting tag stops
