@@ -2148,7 +2148,7 @@ def _slot_shadow_measure(k: int) -> None:
         par_log("error", where="slot", why=f"{type(e).__name__}: {e}"[:200])
 
 
-SLOT_USAGE = "usage: slot [--slot K]"
+SLOT_USAGE = "usage: slot [--slot K] [--with-pending]"
 
 
 def _slot_k(argv: list[str], usage: str) -> int:
@@ -2167,7 +2167,8 @@ def cmd_slot(argv: list[str]) -> None:
     the answer of mode off, and the would-be answer of mode on (with
     PAR_SLOTS_DEFAULT slots) logged as a `slot` row, with an `invariant` row
     per overlapping pair. On: steps 3 to 7. Exit 0 go, 1 no-go, 2 usage."""
-    k = _slot_k(argv, SLOT_USAGE)
+    with_pending = argv[-1:] == ["--with-pending"]
+    k = _slot_k(argv[:-1] if with_pending else argv, SLOT_USAGE)
     mode, slots, _ = par_mode()
     if mode in ("off", "shadow"):
         if k >= 2:
@@ -2206,6 +2207,10 @@ def cmd_slot(argv: list[str]) -> None:
     out = {"mode": mode, "slots": slots, **{x: ans[x] for x in (
         "go", "new", "resume", "why", "running", "waiting", "wake", "free_gb", "usage", "warnings",
         "retry_s", "wake_at")}, **({"skipped": ans["skipped"]} if ans["skipped"] else {})}
+    # A3 immediately follows only on this path. A wake can change the
+    # inventory, and the off/shadow answer comes from an offline cache.
+    if with_pending and ans["go"] and not ans["wake"]:
+        out["pending"] = chat_pending_rows(jobs)
     print(json.dumps(out))
     if not out["go"]:
         sys.exit(1)

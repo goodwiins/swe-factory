@@ -2930,7 +2930,9 @@ def cmd_list(as_json: bool = False) -> None:
     try:
         shared, stale = STORE.list(), None
         write_targets(shared)  # keep gh-guard's list of factory PRs fresh
-        jobs = sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
+        # Only an active lease uses local worktree activity.
+        jobs = [merge(s, read_local(s["id"])) if s.get("phase") in ACTIVE else s
+                for s in sorted(shared, key=lambda d: d["id"])]
     except StoreError as e:
         jobs, stale = cached_jobs(), str(e)
     rows = [list_row(d, stale) for d in jobs]

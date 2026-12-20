@@ -26,6 +26,14 @@ def flat(text: str) -> str:
     return " ".join(text.split())
 
 
+@pytest.mark.parametrize("role", ["builder", "spec-writer"])
+def test_background_checks_do_not_add_fixed_waits(role):
+    guide = flat((TREE / "agents" / f"factory-{role}.md").read_text())
+    assert "completion notification" in guide
+    assert "exit status" in guide
+    assert "Do not use fixed sleeps" in guide
+
+
 def test_spec_writer_text_has_the_files_section_and_rules():
     """Step 3: the template has `## Files` after `## Acceptance criteria` and
     before `## Verification`, with an example the helper parses without a
@@ -132,7 +140,7 @@ def test_skill_text_contract():
     assert "exit 7 (parallel mode `on`: a holder still blocks it)" in res
     assert "Before you resume a job that is already active, run `F claim <id>`" in res
     auto = rest(loop, "## Autonomous mode")
-    assert "`F active [--slot K]`" in auto and "`F slot [--slot K]`" in auto
+    assert "`F active [--slot K]`" in auto and "`F slot [--slot K] --with-pending`" in auto
     assert "On `F reopen` exit 0, run `F claim <job>` at once" in auto
     assert "`F init ... --linear GOO-n` exit 1, whatever the text: start nothing, print `Factory paused: <message>`" in auto
     assert "Never add `--parallel`." in auto
@@ -529,6 +537,7 @@ def test_waiting_digest_is_printed_whole():
     digest = bounded(sf_file("loop.md"), "**Waiting on the human.**", "`/loop` pacing")
     assert "print every line, the `WAITING ON JOB` block included" in digest
     assert "print only that line" not in digest and "WAITING ON HUMAN: 0" not in digest
+    assert "waiting --since -" in digest and "context loss" in digest and "one-off" in digest
 
 
 def test_in_review_comment_leaves_done_to_the_review_loop():
