@@ -12,8 +12,10 @@ python3 -m pytest tests/plugin/test_owner_grant.py -q
 ```
 
 The first command stages the helper in a temporary home. It runs the actual
-`resolve j --waive pr_review --to approve` path with a note, a fake Linear
-store and simulated authentication. At the existing owner check, it records
+`resolve j --waive pr_review --to approve` path both with and without
+`--repo nous`, using a note, a fake Linear store and simulated authentication.
+The prefix must match the job's repository and stays in the signed request.
+At the existing owner check, the fixture records
 the full argument list, job and repository, Linear issue, phase, revision,
 head, digest of the synthetic shared document and the prompt lines including
 the note digest. The fixture changes the document while keeping the same

@@ -71,6 +71,25 @@ def test_concurrent_redemption_has_one_winner(signer, request_data):
         assert sum(pool.map(consume, range(4))) == 1
 
 
+def test_explicit_profile_is_checked_and_remains_part_of_the_signed_request(signer, request_data):
+    explicit = dict(request_data, argv=["--repo", "nous", *request_data["argv"]])
+    grant = signer.issue(explicit, lambda text: True)
+    with pytest.raises(ValueError, match="signature"):
+        signer.redeem(request_data, grant)
+    with pytest.raises(ValueError, match="resolve"):
+        signer.issue(dict(explicit, repo="other"), lambda text: True)
+    signer.redeem(explicit, grant)
+
+
+def test_context_respects_factory_profile_and_team_shapes(signer, request_data):
+    operation = dict(request_data, repo="test-repo", linear="QA2-17")
+    assert json.loads(signer.operation(operation)) == operation
+    for invalid in (dict(operation, repo="bad.profile"), dict(operation, repo="r" * 41),
+                    dict(operation, linear="A" * 11 + "-1"), dict(operation, linear="QA-1234567890")):
+        with pytest.raises(ValueError):
+            signer.operation(invalid)
+
+
 def test_expiry_and_wrong_trust_anchor(signer, request_data, monkeypatch):
     grant = signer.issue(request_data, lambda text: True)
     monkeypatch.setattr(signer.time, "time", lambda: grant["issued"] + signer.TTL)

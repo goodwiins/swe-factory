@@ -47,7 +47,7 @@ def operation(request):
     if not isinstance(request, dict) or set(request) != fields:
         raise ValueError("incomplete resolve context")
     for field, pattern in (("job", r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}"),
-                           ("repo", r"[a-z0-9][a-z0-9._-]*"), ("linear", r"[A-Z]+-[0-9]+"),
+                           ("repo", r"[a-z0-9][a-z0-9-]{0,39}"), ("linear", r"[A-Z][A-Z0-9]{0,9}-[0-9]{1,9}"),
                            ("head", r"[0-9a-f]{40}"), ("state_sha256", r"[0-9a-f]{64}")):
         if not isinstance(request[field], str) or not re.fullmatch(pattern, request[field]):
             raise ValueError(f"invalid {field}")
@@ -55,7 +55,12 @@ def operation(request):
         items = request[field]
         if not isinstance(items, list) or not items or not all(isinstance(s, str) and s for s in items):
             raise ValueError(f"invalid {field}")
-    if (request["argv"][:2] != ["resolve", request["job"]] or request["phase"] != "escalated"
+    # Factory strips a matching --repo before dispatch. Keep the raw argv in
+    # the signed context so adding or removing that prefix changes the grant.
+    argv = request["argv"]
+    if argv[:2] == ["--repo", request["repo"]]:
+        argv = argv[2:]
+    if (argv[:2] != ["resolve", request["job"]] or request["phase"] != "escalated"
             or type(request["rev"]) is not int or request["rev"] < 0):
         raise ValueError("invalid resolve operation")
     text = json.dumps(request, sort_keys=True, ensure_ascii=True, separators=(",", ":"))

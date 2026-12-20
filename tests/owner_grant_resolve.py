@@ -12,10 +12,11 @@ from test_owner_grant import signer  # noqa: F401
 from test_resolve import F, RESOLVE, call, esc, jobs, prompts  # noqa: F401
 
 
-def test_resolve_shadow(signer, esc, jobs, monkeypatch):
+@pytest.mark.parametrize("prefix", [[], ["--repo", "nous"]])
+def test_resolve_shadow(signer, esc, jobs, monkeypatch, prefix):
     note = jobs / "note.md"
     note.write_text("Synthetic approval note.")
-    argv = ["resolve", "j", *RESOLVE, "--note", str(note)]
+    argv = [*prefix, "resolve", "j", *RESOLVE, "--note", str(note)]
     monkeypatch.setattr(sys, "argv", ["factory", *argv])
     asked = prompts(monkeypatch)  # fake the OS authentication, never call sudo
     original = F.is_owner
@@ -45,6 +46,7 @@ def test_resolve_shadow(signer, esc, jobs, monkeypatch):
         return accepted
 
     monkeypatch.setattr(F, "is_owner", shadow)
-    assert call(F.dispatch, argv) == 0
+    # main() selects the repository before dispatch. is_owner still sees the raw argv.
+    assert call(F.dispatch, F.repo_flag(argv)) == 0
     assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
     assert len(seen) == len(asked) == 1 and F._OWNER_GRANT["job"] is None
