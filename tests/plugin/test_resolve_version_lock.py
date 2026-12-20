@@ -13,6 +13,16 @@ REPO = Path(__file__).resolve().parents[2]
 RESOLVE = REPO / "tools/resolve-version-lock.py"
 MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
 LOCK = "payload.lock.json"
+TEMPLATE = REPO / "tools/release.workflow.yml"
+WORKFLOW = Path(".github/workflows/release.yml")
+
+
+def test_release_workflow_is_installed_only_with_the_baseline():
+    active = REPO / WORKFLOW
+    assert active.exists() == (REPO / "tools/release-base").exists()
+    assert TEMPLATE.is_file()
+    if active.exists():
+        assert active.read_bytes() == TEMPLATE.read_bytes()
 
 
 def git(*args):
@@ -134,7 +144,9 @@ def publish(release, tmp_path, monkeypatch):
     release("1.0.0", "base", "base")
     git("push", "-q", "origin", "HEAD:refs/heads/release")
     Path("tools/release-base").write_text(git("rev-parse", "HEAD") + "\n")
-    git("add", "tools/release-base")
+    WORKFLOW.parent.mkdir(parents=True)
+    shutil.copyfile(TEMPLATE, WORKFLOW)
+    git("add", "tools/release-base", WORKFLOW)
     api = runpy.run_path(str(REPO / "tools/release.py"))
     runs = {"total_count": 1, "check_runs": [
         {"id": 44, "status": "completed", "conclusion": "success", "name": "linux",
@@ -159,6 +171,7 @@ def publish(release, tmp_path, monkeypatch):
 def test_two_releases_keep_history_and_move_only_release_and_tag(publish):
     build, api, _, _ = publish
     source, first = build("first")
+    assert WORKFLOW.read_bytes() == TEMPLATE.read_bytes()
     assert git("rev-parse", "HEAD^") == source
     assert git("rev-parse", "HEAD^2") == git("rev-parse", "origin/release")
     git("checkout", "-q", "source")
@@ -180,6 +193,10 @@ def test_two_releases_keep_history_and_move_only_release_and_tag(publish):
         assert json.loads(git("show", f"source:{name}"))["version"] == "1.0.0"
     assert hashlib.sha256(b"first").hexdigest() in json.loads(Path(LOCK).read_text())[
         "history"][".claude/factory/ui/demo"]
+    git("checkout", "-q", "source")
+    git("rm", "tools/release-base", WORKFLOW)
+    assert not WORKFLOW.exists() and not Path("tools/release-base").exists()
+    assert git("rev-parse", "origin/release") == second
 
 
 @pytest.mark.parametrize("case", ["red", "newer", "app", "branch", "stale", "tag", "different"])

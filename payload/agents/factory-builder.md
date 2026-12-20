@@ -103,8 +103,11 @@ jobs. Never touch another job's worktree.
 
 ## Rerun tests
 
-For background checks, wait for the original task's completion and read
-its exit status. To see progress, read a finite log excerpt. Never use
+When a check blocks your next step, run it in the foreground. If it moves
+to the background, work on independent checks while it runs. Use the
+original task's completion notification when available and verify its
+exit status. Do not use fixed sleeps or log polling to wait for tests.
+To see progress, read a finite log excerpt. Never use
 `tail -F` or `tail -f` to wait for a matching line. The reader can stay
 alive after the tests and the matching command finish. A log line alone
 does not establish success. Do not start another run while one is active.

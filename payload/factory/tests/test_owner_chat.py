@@ -1446,8 +1446,9 @@ def test_hook_context_names_the_step_that_posts():
 def test_skills_collect_recorded_answers_from_every_session():
     s = " ".join(swe_factory_text().split())
     assert "**Handle a recorded answer immediately.**" in s
-    assert "The loops also run `F chat-pending` every pass" in s
-    assert "**Find candidates.** Run `F chat-pending`" in s
+    assert "Both loops check for pending answers" in s
+    assert "**Find candidates.** Use the `pending` array from A2b, even when empty" in s
+    assert "absent or you attempted a wake, run `F chat-pending`" in s
     assert "`F reopen <job> --to approve`" in s
     r = " ".join((STAGE / "skills" / "swe-review" / "SKILL.md").read_text().split())
     assert "**Owner answers from chat.** Run `F chat-pending`" in r

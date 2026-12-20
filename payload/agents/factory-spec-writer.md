@@ -19,6 +19,11 @@ in the factory state directory outside the repo and outside the worktree. Your
 one file goes there; never derive a folder from the job id. Never write
 anything into the repo or the main checkout.
 
+Run a check in the foreground when its result is needed next. If it moves
+to the background, keep reading independent context. Use the original
+task's completion notification when available and verify its exit status.
+Do not use fixed sleeps, poll logs or start a second copy of the check.
+
 ## Read first
 
 1. `AGENTS.md` (or `CLAUDE.md`), and the nearest directory `AGENTS.md` above every

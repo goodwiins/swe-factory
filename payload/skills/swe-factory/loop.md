@@ -117,7 +117,9 @@ A2. **Check the usage budget** before starting new work. Run `F budget` from
    other than `own` in the pass's report. A job that hits the hard limit
    mid-run resumes on its own after the reset (`autoContinueAtUsageLimit`).
 
-   **A2b. Room for a job.** `F slot [--slot K]` (the same K as A1). It
+   **A2b. Room for a job.** Run `F slot [--slot K] --with-pending`
+   (the same K as A1). This includes the A3 chat scan in mode `on`
+   when there is room without a wake. It
    takes no lease and no lock. With parallel mode `off` it prints `{"mode":
    "off", "go": true, "new": true, "resume": true}` (exit 0) and you go on.
    - exit 1: print `Factory paused: <why>` and wake after `retry_s` seconds
@@ -152,7 +154,9 @@ A2. **Check the usage budget** before starting new work. Run `F budget` from
      - exit 4 (Linear down) or 6: as in A1.
    - exit 0 otherwise: go on. With `"new": false`, A7 takes `resume` ids
      only; name `why` in the idle line.
-A3. **Find candidates.** Run `F chat-pending`. For each `"cleanup": true`
+A3. **Find candidates.** Use the `pending` array from A2b, even when empty.
+   If it is absent or you attempted a wake, run `F chat-pending` now instead.
+   For each `"cleanup": true`
    row run only `F answers <job id> --cleanup`. For other rows run
    `F answers <job id>` on this Mac to collect verified chat answers once.
    The home Mac picks them up through A5 or the PR review loop. Exit 1
@@ -348,13 +352,20 @@ A8. **Nothing eligible** in any window. Before reporting idle, reconcile
    <n> labelled, <reasons>.` and stop.
 
 **Waiting on the human.** End every pass's output, whatever stopped it,
-with the digest `~/.claude/factory/bin/factory --read-only waiting` prints:
+with a fresh digest. On a recurring Claude loop use
+`F --read-only waiting --since -` for the first pass. On later passes
+replace the dash with the last successful `Digest` token from this loop.
+Keep that token on `(unchanged)`. Start with the dash again after an error,
+context loss or an incomplete report. Never save a token to disk. A one-off
+pass uses `F --read-only waiting`.
+
+Print the returned digest verbatim. An unchanged report fits on one line.
+For a full report, print every line, the `WAITING ON JOB` block included:
 its first line `WAITING ON HUMAN: <n>`, then one line per job that waits on
 a human (escalated, or a `[needs decision]` draft PR), with its id, issue,
 kind, where it waits and the question or required action. A separate
 `FACTORY PROCESSING` block shows pending deliveries, cleanup or recovery. Leave those
-to the collector and the eligible worker. Print the digest verbatim
-and add nothing; print every line, the `WAITING ON JOB` block included.
+to the collector and the eligible worker.
 Exit 4 (Linear down) still prints this Mac's cached digest: print it with its
 `STALE` note. The digest only reads; it never notifies, so the
 notifications of "Unattended differences" (reference.md) still go out once, when a job parks.
