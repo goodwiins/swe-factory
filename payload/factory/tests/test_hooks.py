@@ -2053,10 +2053,14 @@ def test_check_ignores_dead_and_reused_pid_markers(job):
         other.wait()
 
 
-def test_check_sigterm_exits_4_and_cleans_up(job):
+@pytest.mark.parametrize("full_backend", [False, True])
+def test_check_sigterm_exits_4_and_cleans_up(job, full_backend):
     import signal
 
-    change_foo(job)
+    if full_backend:
+        (job["wt"] / "backend/requirements.txt").write_text("x==1\n")
+    else:
+        change_foo(job)
     pidfile = job["root"] / "pids"
     full = dict(os.environ, **job["env"], FAKE_SLEEP="60", FAKE_PIDFILE=str(pidfile))
     c = subprocess.Popen([PY39, "-I", str(RELATED), "--check", JOB], stdout=subprocess.PIPE,
@@ -2065,6 +2069,7 @@ def test_check_sigterm_exits_4_and_cleans_up(job):
     try:
         pids = [int(x) for x in wait_file(pidfile).split()]
         assert json.loads(marker(job).read_text())["mode"] == "check"
+        assert ("backend/tests" in calls(job["log"])[0]["argv"]) == full_backend
         c.send_signal(signal.SIGTERM)
         c.communicate(timeout=60)
         assert c.returncode == 4
@@ -3333,6 +3338,80 @@ def test_goo1111_an_unmapped_path_runs_the_unit_lane_beside_mapped_tests(job):
     targets = calls(job["log"])[-1]["argv"][12:]
     assert "backend/tests" not in targets and "backend/tests/unit/services/test_foo.py" in targets
     assert "ran the unit lane" not in report(job)
+
+
+@pytest.mark.parametrize("mode,lane,override,limit", [
+    ("stop", "full", None, 870),
+    ("handback", "full", None, 870),
+    ("--check", "targeted", None, 870),
+    ("--check-staged", "targeted", None, 870),
+    ("--check", "other", None, 870),
+    ("--check", "full", None, 1800),
+    ("--check-staged", "full", None, 1800),
+    ("--check", "fallback", None, 1800),
+    ("--check", "fallback", "900", 900),
+    ("--check-staged", "full", "2400", 2400),
+    ("--check", "docs", None, 1800),
+])
+def test_goo1124_backend_budget(job, monkeypatch, mode, lane, override, limit):
+    """Simulate the 24-minute NOUS unit lane reported in GOO-1111.
+    Mapping and a deselected first attempt consume part of the same budget."""
+    mod = load("related_budget", RELATED)
+    lib, why = mod.load_lib()
+    assert lib, why
+    monkeypatch.delenv("FACTORY_RELATED_BUDGET", raising=False)
+    if override:
+        monkeypatch.setenv("FACTORY_RELATED_BUDGET", override)
+    if lane == "other":  # another profile using NOUS mapping
+        monkeypatch.setattr(mod, "job_profile", lambda *_: ({"related_tests": {"mapping": "nous"}}, ""))
+    if lane == "docs":
+        doc_job(job)
+    clock = 1000
+    seen = []
+
+    def changes(*_):
+        nonlocal clock
+        clock += 10
+        # A deleted module maps to its importers but needs no lint.
+        if lane in ("targeted", "fallback"):
+            return [], ["backend/src/services/foo.py"]
+        return ["backend/requirements.txt"] + (["README.md"] if lane == "docs" else []), []
+
+    def run(cmd, root, cwd, timeout, *args, **kwargs):
+        nonlocal clock
+        if DOC_SCRIPT in cmd:
+            seen.append(("docs", timeout))
+            clock += 15
+            return 0, ""
+        assert "backend/pytest.ini" in cmd
+        full = "backend/tests" in cmd
+        seen.append(("full" if full else "targeted", timeout))
+        if lane == "fallback" and not full:
+            clock += 45
+            return 5, "1 deselected in 45s"
+        clock += min(1440, timeout)
+        return (0, "1 passed in 1440s") if timeout >= 1440 else (None, "timed out")
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock)
+    monkeypatch.setattr(mod, "git", lambda *_: "head")
+    monkeypatch.setattr(mod, "base_commit", lambda *_: ("base", "fixture"))
+    monkeypatch.setattr(mod, "changed_files", changes)
+    monkeypatch.setattr(mod, "run", run)
+    # Hooks share their deadline with the lock wait. The CLI waits separately.
+    hook = mode in ("stop", "handback")
+    waited = 30 if hook else 0
+    mod.checked(lib, {}, "", str(job["wt"]), JOB, str(job["folder"]), {}, str(job["home"]),
+                mode if hook else "check", snapshot=(None, None), staged=mode == "--check-staged", waited=waited)
+    left = limit - waited - 10
+    if lane == "fallback":
+        assert seen == [("targeted", int(override or 870) - 10), ("full", left - 45)]
+    elif lane == "docs":
+        assert seen == [("docs", 120), ("full", left - 15)]
+    else:
+        assert seen == [("targeted" if lane == "targeted" else "full", left)]
+    green = limit >= 1440
+    assert report(job).startswith("RELATED: GREEN" if green else "RELATED: SKIPPED backend: timed out")
+    assert mod.check_exit(*report(job).splitlines()[:2], staged=mode == "--check-staged") == int(not green)
 
 
 def test_goo864_forged_merge_head_is_not_the_diff_base(job):

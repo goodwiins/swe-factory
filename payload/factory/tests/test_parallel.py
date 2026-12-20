@@ -4082,6 +4082,42 @@ def test_slot_on_gives_the_full_answer(jobs, monkeypatch, capsys):
     assert out["why"].startswith("usage:") and 60 <= out["retry_s"] <= 3600 and out["wake_at"]
 
 
+def test_slot_with_pending_reuses_one_live_scan_only_on_clear_admission(jobs, monkeypatch, capsys):
+    s5_env(monkeypatch, gb=50)
+    usage_file()
+    set_par_mode(ON)
+    make_job(jobs, "q", phase="escalated", kind="POLICY", escalated_at=100)
+    make_job(jobs, "done", phase="merged", answer_cleanup={"token": "a" * 32, "linear": "GOO-1"})
+    (jobs / "done" / (".answer-label-" + "a" * 32)).touch()
+    monkeypatch.setattr(F, "pending_chat_times", lambda d: [110])
+    assert call(F.cmd_chat_pending) == 0
+    pending = json.loads(capsys.readouterr().out)["pending"]
+    assert pending[0]["cleanup"] and pending[1]["records"] == 1
+    listing, calls = F.STORE.list, []
+    monkeypatch.setattr(F.STORE, "list", lambda: calls.append(1) or listing())
+    args = ["slot", "--slot", "2", "--with-pending"]
+    assert call(F.dispatch, args) == 0
+    assert json.loads(capsys.readouterr().out)["pending"] == pending
+    assert calls == [1]
+    F.STORE.docs.pop("q")
+    F.STORE.docs.pop("done")
+    assert call(F.dispatch, args) == 0
+    assert json.loads(capsys.readouterr().out)["pending"] == []
+    make_job(jobs, "w", phase="blocked", waits_on=[{"job": "gone"}], waiting_since=5)
+    assert call(F.dispatch, args) == 0
+    wake = json.loads(capsys.readouterr().out)
+    assert wake["wake"] and "pending" not in wake
+    assert call(F.dispatch, ["slot", "--slot", "3", "--with-pending"]) == 1
+    assert "pending" not in json.loads(capsys.readouterr().out)
+    F.STORE.offline = True
+    assert call(F.dispatch, args) == 4
+    capsys.readouterr()
+    for mode in ("off", "shadow"):
+        set_par_mode(mode)
+        assert call(F.dispatch, ["slot", "--with-pending"]) == 0
+        assert "pending" not in json.loads(capsys.readouterr().out)
+
+
 def test_shadow_files_writes_the_claim_and_logs_the_relations(jobs, monkeypatch, tmp_path, capsys):
     """Plan step 5, F files step 7 in shadow: under parallel.lock the claim
     is written with claimed_at whatever the relations say (keeping actual

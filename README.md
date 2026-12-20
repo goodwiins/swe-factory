@@ -152,6 +152,13 @@ confirmation appears under `FACTORY PROCESSING`. The next eligible worker
 checks it again. A delayed check is shown with a recovery command. You
 can leave the reply and the label alone.
 
+Recurring Claude passes use `factory --read-only waiting --since -` to get
+the full digest and a token. Pass that token to `--since` on the next poll
+to get a single line when nothing changed. Every poll reads current state.
+A changed question, processing update or dependency prints the full report.
+An offline poll prints the stale report and exits 4. Discard the token after
+an error or a lost conversation. Plain `waiting` always prints the full report.
+
 Use `factory --read-only waiting --summary` for counts only. It separates
 questions to check, terminal decisions, answers being processed, held
 decisions and jobs waiting on other jobs. A stale summary exits 4.
@@ -465,9 +472,10 @@ here).
 
 ### Moving releases out of PRs
 
-The instructions above apply until the team adds `tools/release-base`.
-The release workflow stays inactive without this file. Keep all installed
-tests in the lock during the transition.
+The instructions above apply until cutover. Keep the release workflow in
+`tools/release.workflow.yml` so GitHub cannot allocate a runner before
+client migration. Lint it with `actionlint tools/release.workflow.yml`.
+Keep all installed tests in the lock during the transition.
 
 1. Pick a green, installable commit on `main` as the last versioned source.
    Seed the `release` branch at that commit. In separate test profiles on
@@ -486,9 +494,18 @@ tests in the lock during the transition.
    existing registrations during a maintenance window with jobs stopped.
    Keep the existing release process while any client still tracks `main`.
 
-2. In a reviewed PR, add `tools/release-base` containing just that commit's
-   full SHA. Keep the lock and both version fields frozen at that baseline
-   in this and subsequent source PRs. Continue to commit generated hook
+2. Once hosted runners are available, set `base_sha` to that commit's
+   full SHA. Activate the baseline and an exact copy of the workflow
+   together in one reviewed commit.
+
+   ```sh
+   printf '%s\n' "$base_sha" > tools/release-base
+   cp tools/release.workflow.yml .github/workflows/release.yml
+   git add tools/release-base .github/workflows/release.yml
+   ```
+
+   Keep the lock and both version fields frozen at that baseline in this
+   and subsequent source PRs. Continue to commit generated hook
    changes. After cutover, only `release` and its version tags are installable.
 3. CircleCI records the original checkout and runs the package checks on
    a detached candidate. To reproduce it in a **disposable full clone**,
@@ -507,11 +524,12 @@ tests in the lock during the transition.
 
 **Pausing or reverting the cutover.** Disable the release workflow and let
 any active publication finish. Keep clients on the last tested release.
-To return to versioned PRs, remove `tools/release-base` in a reviewed change
-that also seeds the lock from the latest published release, advances both
-manifests beyond it and regenerates the lock. Verify the full package and
-history checks before repointing clients. Avoid downgrades, reused versions
-and disabling the installation guards.
+To return to versioned PRs, run
+`git rm tools/release-base .github/workflows/release.yml` and keep the
+template. In the same reviewed commit, seed the lock from the latest
+published release, advance both manifests beyond it and regenerate the
+lock. Verify the full package and history checks before repointing clients.
+Avoid downgrades, reused versions and disabling the installation guards.
 
 ### Resolving release conflicts
 
@@ -633,6 +651,14 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 `evals/cases.json`.
 
 Run `python3 -m unittest discover -s evals` to check the graders offline.
+
+### Claude performance trace
+
+Run `python3 -I evals/claude_trace.py ~/.claude/projects --include-subagents`
+to measure direct helper calls in saved Claude sessions. It reports aggregate
+timings, duplicate waiting reports and opportunities to combine scans.
+See the [trace results and offline benchmark](experiments/claude-poll/README.md)
+for the scope of those measurements and a reproducible comparison.
 
 ### Owner decision replay
 

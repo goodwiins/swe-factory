@@ -57,6 +57,8 @@ Commands:
                                   --answers lists local jobs to collect in an
                                   attended session, oldest first (JSON).
                                   --summary shows counts without question text.
+  waiting --since TOKEN           use - to get a digest token. Pass it back
+                                  to shorten an unchanged, live report.
   active                          the unfinished job to drive, as JSON
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its
@@ -72,7 +74,9 @@ Commands:
   slot [--slot K]                 may this session wake, start or resume a job
                                   now? Parallel advice: no lease, no lock. Mode
                                   off: this Mac's caches only, no Linear call,
-                                  no log row. Exit 0 go, 1 no-go
+                                  no log row. Exit 0 go, 1 no-go. --with-pending
+                                  includes chat-pending rows on go without a
+                                  wake in mode on only.
   claim <job> | release <job>     take or drop the job's lease explicitly
                                   (parallel mode on: claim admits a free or stale lease;
                                   exit 3 `no room to drive <job> now: <reason>`)
@@ -1639,6 +1643,8 @@ def dispatch(a: list) -> None:
     elif c == "list" and rest in ([], ["--json"]): cmd_list(as_json=bool(rest))
     elif c == "waiting" and rest in ([], ["--answers"], ["--summary"]):
         cmd_waiting(answers=rest == ["--answers"], summary=rest == ["--summary"])
+    elif c == "waiting" and len(rest) == 2 and rest[0] == "--since" and re.fullmatch(r"-|[0-9a-f]{24}", rest[1]):
+        cmd_waiting(since=rest[1])
     elif c == "active": cmd_active(rest)
     elif c == "slot": cmd_slot(rest)
     elif c == "claim" and rest: cmd_claim(rest[0])
