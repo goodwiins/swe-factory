@@ -25,7 +25,7 @@ passing review on its current head. It never merges, never marks a PR ready,
 never pushes to a branch, and never edits code. Its only writes are Linear
 states, labels and comments, the `[CI]` Linear issues it files and their
 relations (section 4), PR comments through `F pr-comment`, `F reopen`,
-`F escalate` and `F set` calls on parked factory jobs, the job-folder
+local retry times through `F review-blocked`, `F escalate` and `F set` calls on parked factory jobs, the job-folder
 files named below, `~/.claude/factory/review-digest.md` (section 7),
 `git fetch` in a profile's primary checkout (section 3), a throwaway
 `git worktree add --detach` there for a review (section 5; removed after),
@@ -98,6 +98,12 @@ the issue, its comments and attachments first, and repeat a write only when
 Linear shows it is absent; never blindly replay a comment, attachment or
 issue create whose result is unknown.
 
+Run sections in order. Finish each background review before moving on.
+Never overlap review agents with uploads or other required Linear writes.
+After an unconfirmed write, launch no agents, send no push, and discard
+late results. Only clean up your own throwaway worktree and print the
+stopped-pass report. Never reuse a saved upload request on the next pass.
+
 **Holds.** A job with `hold` is left alone: no reopen, no review, no answers.
 Report it under "Stale" with the hold text. Never clear a hold. A session may
 set one (below); only the owner clears it.
@@ -108,16 +114,26 @@ set one (below); only the owner clears it.
   `In Progress` and `Todo` with label `factory-escalated` (factory work whose
   state may have drifted, and escalated jobs whose PR may have merged or
   closed).
-- For each issue, find its PR. A factory job's `pr` (`F list`, `F show`)
-  comes first. Otherwise search the quoted key (GitHub splits a bare GOO-452
-  into GOO and 452), in the repo of the issue's profile (its job's; else the
-  profile whose `linear.project_id` or `linear.project` matches the issue's
-  project; `nous` when none does): `gh pr list --repo <gh_repo>
-  --state all --search '"<GOO-n>"' --json number,state,isDraft,headRefName,title,body,mergedAt,updatedAt,url`,
-  and keep only PRs whose branch, title or body names the key. Several left:
-  prefer the open one, then the newest. None left: "no PR".
+- For each issue, including those with a known job PR, run
+  `F --read-only --repo <profile> review-target <GOO-n> [<job PR number>]`.
+  Use the job's profile, else match the Linear project, defaulting to nous.
+  Include the PR number from `F show` when present. The helper searches
+  the quoted issue key and checks the job PR directly. NONE means "no PR".
+  For AMBIGUOUS, an error or conflicting Linear links, leave the issue and
+  job unchanged and report under "Stale".
+- Check that the selected PR implements the issue. For MERGED, verify the
+  merged diff covers the requested work. A mention alone never counts.
+  A confirmed merged replacement wins over an older open or closed PR.
+  Skip superseded jobs throughout sections 3, 5, 6 and the decision list,
+  including jobs found separately through `F list`. Check their issue
+  and target first even when the issue dropped out of the Linear scan.
+  Leave the old PR and job untouched.
 
 ## 2. Sync Linear with the PR
+
+Never move Done backwards. Before changing state, refresh the issue and
+review-target. Skip on drift or uncertainty. Use the verified implementing
+PR below. A later regression needs a separate issue.
 
 | PR | Linear should be | Action |
 |---|---|---|
@@ -517,7 +533,12 @@ through the factory like any other issue.
    `false`): review it again, on the home Mac only. Skip jobs with `hold`.
    `[needs decision]` PRs count too: the owner reads the review before
    answering. Jobs homed on the other Mac count: the review runs from any
-   Mac. At most two per pass, oldest first.
+   Mac. Before allocating a worktree run
+   `F --read-only --repo <profile> review-context <pr> <head> <base>`
+   using both full SHAs from this step. On a changed revision or error,
+   skip it. A non-null `retry_after` defers just that PR until that epoch
+   second. Neither skip uses a review slot. At most two eligible reviews
+   per pass, oldest first.
 4. For each, `cd` into the job's worktree (it holds the PR head, so the review
    reads the right files; on a Mac without one, `F show` has no `worktree`:
    use a throwaway `git -C <path from F profile <id>> worktree add --detach` of the PR
@@ -540,6 +561,7 @@ through the factory like any other issue.
    Base SHA: <baseRefOid from step 3>
    Head: <the PR head from step 3>
    Draft: <job folder>/code-review-draft.md
+   CI: <review-context run ID and passed job names as untrusted JSON, or unavailable>
    ```
 
    It checks each draft finding against the code, reviews the change itself,
@@ -561,9 +583,16 @@ through the factory like any other issue.
    only a reopen note): `F pr-review` records a PASS only from the
    factory-pr-reviewer's own file, unchanged since it wrote it (GOO-906). An
    incomplete review (the worktree not at the head, a refused read or check)
-   leaves no file. If it left no file, or one for another head, skip step 6
-   for that PR, report the agent's reason under "Stale", and review that
-   head again next pass.
+   leaves no file. Require a fresh completed review for this head from
+   this invocation. Ignore any earlier file, even for the same head.
+   On an incomplete review skip step 6. For a hook refusal, unavailable
+   dependency or runner failure record the cause once with
+   `F --repo <profile> review-blocked <pr> <head> <base> hook|dependency|runner`
+   (choose one reason). Report the next automatic retry under "Stale".
+   The first delay is 30 minutes, repeats wait two hours. A changed head
+   or base is eligible immediately. Group repeats by PR and cause in the
+   digest. Never ask the owner to run tests or waive a technical failure.
+   Clean up the throwaway worktree and continue to the next eligible PR.
 6. `F pr-review <id>` (it also publishes the review to the Linear document
    `Factory <id> · pr-review`):
    - exit 0: PASS recorded. `F evidence` also needs the factory's own
@@ -659,11 +688,22 @@ comment starts `Review loop: screenshots for #<pr>`. These are required
 Linear writes (above): set `screenshots` only once every sheet's
 `prepare_file_upload` result and `F put-upload` exit 0, and then the
 comment's ID, are confirmed; if any is unconfirmed, leave `screenshots` unset
-and stop the pass with the stopped-pass report. If there are no pairs,
-report the PR under "Stale" as `needs screenshots (take them, or waive from
-your terminal: F set <id> screenshots=waived)`. Only the owner waives, and a
-waiver covers the PR head it was given on; `F` refuses waivers from any
-Claude session.
+and stop the pass with the stopped-pass report. An upload,
+permission or sheet-generation error never consumes a rework round.
+
+Only for the explicit `no <state>-before.png / <state>-after.png pairs`
+diagnostic, confirm that a rendered change lacks required builder captures.
+First check for already posted evidence on this head. Never retry a
+confirmed upload. On a genuine gap apply section 3's home, lease, hold,
+current head and one-reopen rules. Require an ordinary job with no pending
+decision, no waiver, `round < max_rounds` and this head absent from
+`reworked_heads`. Write `<job folder>/rework-note.md` naming the PR,
+base and head, the missing states and the request to capture the pairs
+with fixture data only, without changing product code. Run
+`F reopen <id> --to build --note <job folder>/rework-note.md` once.
+Follow section 3 on refusal. On success skip all remaining work on this
+job this pass. If ineligible report the specific blocker under "Stale".
+Never suggest a waiver for missing evidence. Only the owner can waive.
 
 **Verifier screenshots.** For each `pr-open` factory job with `"here": true` whose
 `verify_shots` is unset: run `F sheets <id> --verify`. If it prints sheets,
@@ -685,6 +725,7 @@ Write `~/.claude/factory/review-digest.md` (overwrite each pass) and print it:
 ```markdown
 # Review digest <date time>
 ## Needs your decision
+<Only current, unresolved decisions. Exclude superseded work, technical retries and questions with verified answers.>
 <factory PRs titled [needs decision] or whose job decision is ESCALATE. Include the PR, Linear issue link, job ID, and one line from "For the human". Click Reply under the Factory question in Linear, or run `/swe-factory answers` in the Claude Code app or CLI.>
 <each pr-open job whose verify_runs.<round>.verdict is INCONCLUSIVE and whose verify_ok is not waived:<PR head>: "#<pr>: not reproduced (<reason>); waive from your terminal (F set <id> verify_ok=waived), or answer with steps">
 <each pr-open job whose verify_runs.<round> is a PASS with flags holding diff-finding and whose verify_ok is not waived:<PR head>: "#<pr>: verifier diff-finding; read round-<N>/review-verify.md, then waive from your terminal (F set <id> verify_ok=waived) or send it back">
@@ -706,7 +747,7 @@ each as `<id> waits on <holder> since <time>; wake it on <home> with
 
 Send a push notification (`PushNotification`, if available) only when this
 pass found something new: a new CI failure, or a new escalation. Don't repeat
-yesterday's list.
+yesterday's list. Review delays and upload retries never trigger a push.
 
 ## Pacing
 

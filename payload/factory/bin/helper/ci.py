@@ -13,7 +13,9 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -1185,3 +1187,121 @@ def epoch(when: str | None) -> float | None:
     except ValueError:
         return None
     return (t if t.tzinfo else t.astimezone()).timestamp()
+
+
+def cmd_review_target(issue: str, pinned: str = "") -> None:
+    """Resolve the implementing PR before the review loop changes Linear state."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-[1-9][0-9]*", issue) or (pinned and not re.fullmatch(r"[1-9][0-9]*", pinned)):
+        die("usage: review-target ISSUE [factory-pr]")
+    fields = "number,state,baseRefName,title,body,headRefName,mergedAt"
+    hits, err = _gh_json("pr", "list", "--repo", CTX.GH_REPO, "--state", "all",
+                         "--search", f'"{issue}"', "--json", fields, "--limit", "200")
+    if err or not isinstance(hits, list) or len(hits) >= 200:
+        die("Incomplete PR search. Leave the issue unchanged.", 5)
+    if pinned:
+        # A job PR need not mention the key. Read its state directly, too.
+        job_pr, err = _gh_json("pr", "view", pinned, "--repo", CTX.GH_REPO, "--json", fields)
+        if err or not isinstance(job_pr, dict) or job_pr.get("number") != int(pinned):
+            die("Cannot verify the job PR. Leave the issue unchanged.", 5)
+        hits = [p for p in hits if not isinstance(p, dict) or p.get("number") != int(pinned)] + [job_pr]
+    claims = claiming_prs(issue, hits)
+    if claims is None or any(p.get("state") not in ("MERGED", "CLOSED", "OPEN")
+                             or not isinstance(p.get("baseRefName"), str) or not p["baseRefName"] for p in hits):
+        die("Invalid PR search result. Leave the issue unchanged.", 5)
+    if pinned and job_pr["baseRefName"] != CTX.BASE_BRANCH:
+        die("The job PR targets a different branch. Leave the issue unchanged.", 5)
+    candidates = [p for p in hits if p["baseRefName"] == CTX.BASE_BRANCH
+                  and (str(p["number"]) == pinned or p["number"] in claims)]
+    merged = [p for p in candidates if p["state"] == "MERGED"]
+    other = [p for p in candidates if p["state"] != "MERGED"]
+    # A passing reference or a follow-up is not evidence of completion.
+    def implements(p):
+        return (str(p["number"]) == pinned or body_closes_issue(p["body"], issue)
+                or (pinned and re.search(rf"(?im)^\s*supersedes[ \t]+#{pinned}(?![\w-])", p["body"])))
+    decisive = [p for p in merged if implements(p)]
+    choices = decisive or merged or [p for p in other if str(p["number"]) == pinned] or other
+    if not choices:
+        print(json.dumps({"state": "NONE"}))
+    elif len(choices) != 1 or (merged and other and not decisive):
+        print(json.dumps({"state": "AMBIGUOUS"}))
+    else:
+        print(json.dumps({"pr": choices[0]["number"], "state": choices[0]["state"]}))
+
+
+def review_ci(pr: str, head: str) -> dict:
+    """Advisory evidence from the configured isolated GitHub Actions workflow.
+    GitHub can update the associated PR's base after a run. Never attest the
+    tested merge tree here. F evidence and the reviewer keep their own gates.
+    """
+    unknown = {"run": None, "passed": []}
+    if not CTX.CI_WORKFLOW:
+        return unknown
+    data, err = _gh_json("api", f"repos/{CTX.GH_REPO}/actions/runs?head_sha={head}&event=pull_request&per_page=50")
+    rows = data.get("workflow_runs") if isinstance(data, dict) else None
+    if err or not isinstance(rows, list) or data.get("total_count") != len(rows):
+        return unknown
+    runs = [r for r in rows if isinstance(r, dict) and r.get("event") == "pull_request"
+            and r.get("head_sha") == head and ci_run_for_pr(r, pr)]
+    if not runs or any(type(r.get("id")) is not int or r["id"] <= 0 for r in runs):
+        return unknown
+    run = max(runs, key=lambda r: r["id"])
+    if (run.get("status") != "completed" or run.get("conclusion") != "success"
+            or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1):
+        return unknown
+    rid = run["id"]
+    data, err = _gh_json("api", f"repos/{CTX.GH_REPO}/actions/runs/{rid}/jobs?per_page=100")
+    rows = data.get("jobs") if isinstance(data, dict) else None
+    if err or not isinstance(rows, list) or data.get("total_count") != len(rows):
+        return unknown
+    passed = []
+    for job in rows:
+        if (not isinstance(job, dict) or job.get("run_id") != rid or job.get("head_sha") != head
+                or type(job.get("run_attempt")) is not int or job["run_attempt"] != run["run_attempt"]
+                or job.get("status") != "completed"):
+            return unknown
+        if job.get("conclusion") == "success" and isinstance(job.get("name"), str):
+            passed.append(job["name"])
+    return {"run": rid, "passed": passed}
+
+
+def cmd_review_context(pr: str, head: str, base: str, blocked: str = "") -> None:
+    """A scheduling hint per PR and revision. A delay can never satisfy a gate."""
+    if (not re.fullmatch(r"[1-9][0-9]*", pr) or not all(re.fullmatch(r"[0-9a-f]{40}", s) for s in (head, base))
+            or blocked not in ("", "hook", "dependency", "runner")):
+        die("Expected a PR number, full head and base SHAs and a known failure kind.")
+    row, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO,
+                        "--json", "number,state,headRefOid,baseRefOid,baseRefName")
+    if (err or not isinstance(row, dict) or row.get("number") != int(pr) or row.get("state") != "OPEN"
+            or row.get("headRefOid") != head or row.get("baseRefOid") != base
+            or row.get("baseRefName") != CTX.BASE_BRANCH):
+        die("PR changed or unavailable. Refresh the review before continuing.", 5)
+    key = hashlib.sha256(f"{CTX.GH_REPO}/{pr}".encode()).hexdigest()
+    path = FACTORY / f".review-delay-{key}"
+    previous = {}
+    try:
+        st = path.lstat()
+        if stat.S_ISREG(st.st_mode) and st.st_size <= 1024:
+            previous = json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    if not isinstance(previous, dict) or previous.get("head") != head or previous.get("base") != base:
+        previous = {}
+    t = int(now())
+    last = previous.get("at")
+    recent = type(last) is int and 0 <= t - last < 86400 and previous.get("reason") in ("hook", "dependency", "runner")
+    if blocked:
+        repeated = recent and previous.get("reason") == blocked
+        previous = dict(at=t, head=head, base=base, reason=blocked, repeated=repeated)
+        recent, last = True, t
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=FACTORY, delete=False) as tmp:
+                json.dump(previous, tmp)
+            os.replace(tmp.name, path)
+        except OSError:
+            die("Could not save the local retry time. Leave the review incomplete.", 5)
+    retry = last + (7200 if previous.get("repeated") else 1800) if recent else 0
+    out = {"pr": int(pr), "head": head, "base": base, "retry_after": retry if retry > t else None,
+           "reason": previous.get("reason") if recent else None, "repeated": bool(recent and previous.get("repeated"))}
+    if not blocked and not out["retry_after"]:
+        out.update(review_ci(pr, head))
+    print(json.dumps(out))

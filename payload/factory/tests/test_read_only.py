@@ -56,7 +56,9 @@ RO_NEW = [["chat-pending"], ["chat-ready"], ["ask-marker", J4], ["growth", J1]] 
 RO_NEW += [["waiting", "--summary"]]
 # GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
 RO_NEW += [["list", "--json"], ["constants"], ["shortlist"], ["waiting", "--answers"]]
+RO_NEW += [["review-target", "GOO-1", "41"], ["review-context", "41", "a"*40, "b"*40]]
 REFUSED = [
+    ["review-blocked", "41", "a"*40, "b"*40, "hook"],
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
     ["answers", J4], ["answers", J4, "--defer"], ["answers", J4, "--cleanup"], ["gc", "--apply"], ["push", J1], ["reopen", J4, "--to", "build"],
     ["escalate", J1, "DEFECT"], ["verify-mode", "shadow"], ["publish", J1], ["migrate"],
