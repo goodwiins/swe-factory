@@ -7246,3 +7246,116 @@ def test_goo1083_a_job_asked_before_asked_q_takes_no_answer_until_asked_again(jo
     assert d["asked_q"] == F.chat_qhash(QUESTION) and d["escalated_at"] != ASKED and "answered" not in d
     got = F.collect_answers(d)
     assert not got.get("reply_problem") and got["answers"] == []   # the old reply came before the ask
+
+
+def test_review_target_merged_replacement_beats_old_open_job(jobs, monkeypatch, capsys):
+    def pr(n, state, title, body=""):
+        return dict(number=n, state=state, title=title, headRefName=f"branch-{n}", body=body,
+                    baseRefName=F.CTX.BASE_BRANCH, mergedAt="2026-01-01T00:00:00Z" if state == "MERGED" else None)
+    old = pr(21, "OPEN", "GOO-101 improve availability")
+    replacement = pr(22, "MERGED", "GOO-101 fixes outages", "Supersedes #21")
+    hits = [old, replacement, pr(23, "MERGED", "unrelated", "see GOO-101")]
+    monkeypatch.setattr(F, "_gh_json", lambda *a, **kw: (hits if a[1] == "list" else old, None))
+    def pick():
+        assert call(F.dispatch, ["review-target", "GOO-101", "21"]) == 0
+        return json.loads(capsys.readouterr().out)
+    assert pick() == {"pr": 22, "state": "MERGED"}
+    replacement.update(body="Supersedes #210")
+    assert pick()["state"] == "AMBIGUOUS"
+    replacement.update(title="GOO-1010 another issue", body="See GOO-101")
+    assert pick() == {"pr": 21, "state": "OPEN"}
+    replacement.update(body="Closes GOO-101")
+    assert pick()["state"] == "MERGED"
+    old["baseRefName"] = "other-branch"
+    assert call(F.dispatch, ["review-target", "GOO-101", "21"]) == 5
+    old["baseRefName"] = F.CTX.BASE_BRANCH
+    hits.extend([old] * 200)
+    assert call(F.dispatch, ["review-target", "GOO-101", "21"]) == 5
+    assert not capsys.readouterr().out
+
+
+def test_review_ci_tracks_only_current_success_and_backs_off(jobs, monkeypatch, capsys):
+    h, base = "a"*40, "b"*40
+    pr = dict(number=21, state="OPEN", headRefOid=h, baseRefOid=base, baseRefName=F.CTX.BASE_BRANCH)
+    run = dict(id=100, run_attempt=1, path=F.CTX.CI_WORKFLOW, head_sha=h, event="pull_request", status="completed",
+               conclusion="success", pull_requests=[dict(number=21, base=dict(ref=F.CTX.BASE_BRANCH, sha=base))])
+    check = dict(name="Frontend Tests", conclusion="success", status="completed", head_sha=h, run_id=100, run_attempt=1)
+    def gh(*args, **kwargs):
+        if args[0] == "pr":
+            return pr, None
+        return ({"jobs": [check], "total_count": 1} if "/jobs?" in args[1] else
+                {"workflow_runs": [run], "total_count": 1}), None
+    monkeypatch.setattr(F, "_gh_json", gh)
+    clock = [1000000]
+    monkeypatch.setattr(F, "now", lambda: clock[0])
+    def plan():
+        assert call(F.dispatch, ["review-context", "21", h, base]) == 0
+        return json.loads(capsys.readouterr().out)
+    assert plan()["passed"] == ["Frontend Tests"]
+    for row, key, other in [(run, "head_sha", "c"*40), (run, "event", "push"), (run, "path", "wrong"),
+                            (run, "pull_requests", [dict(number=22, base=dict(ref=F.CTX.BASE_BRANCH))]),
+                            (run, "conclusion", "cancelled"), (check, "conclusion", "skipped"),
+                            (check, "run_id", 99), (check, "run_attempt", 2), (check, "head_sha", "d"*40)]:
+        with monkeypatch.context() as m:
+            m.setitem(row, key, other)
+            assert not plan()["passed"]
+    assert call(F.dispatch, ["review-blocked", "21", h, base, "hook"]) == 0
+    capsys.readouterr()
+    assert plan()["retry_after"] > clock[0]
+    with monkeypatch.context() as m:
+        m.setitem(pr, "baseRefOid", "e"*40)
+        assert call(F.dispatch, ["review-context", "21", h, "e"*40]) == 0
+        assert json.loads(capsys.readouterr().out)["retry_after"] is None
+    clock[0] += 1800
+    assert not plan()["retry_after"]
+    assert call(F.dispatch, ["review-blocked", "21", h, base, "hook"]) == 0
+    capsys.readouterr()
+    assert plan()["retry_after"] == clock[0] + 7200 and plan()["repeated"]
+    clock[0] += 7201
+    assert not plan()["retry_after"]
+    pr["headRefOid"] = "d"*40
+    assert call(F.dispatch, ["review-context", "21", h, base]) == 5
+    assert not capsys.readouterr().out
+
+
+def test_regional_upload_long_inline_json_and_stale_retry(jobs, monkeypatch, capsys):
+    make_job(jobs, "j")
+    sheet = jobs / "j" / "screenshots" / "sheets" / "sheet-01.png"
+    sheet.parent.mkdir(parents=True)
+    png(sheet, 4, 4, (0, 0, 0))
+    now = 1767225600
+    monkeypatch.setattr(F, "now", lambda: now)
+    url = ("https://storage.googleapis.com/linear-uploads-us-central1/org/image?"
+           "X-Goog-Date=20260101T000000Z&X-Goog-Expires=60&X-Goog-Signature=" + "a"*512)
+    spec = json.loads(upload_spec(url))
+    spec["assetUrl"] = "https://uploads.linear.app/org/image"
+    spec["uploadRequest"].update(method="PUT", headers={
+        "content-type": "image/png", "x-goog-content-length-range": "1,999",
+        "cache-control": "private", "Content-Disposition": 'inline; filename="sheet-01.png"'})
+    seen = []
+    monkeypatch.setattr(F.subprocess, "run", lambda args, **kw: seen.append(args)
+                        or subprocess.CompletedProcess(args, 0, "200", ""))
+    inline = json.dumps(spec)
+    assert call(F.cmd_put_upload, str(sheet), inline) == 0
+    assert seen[-1][-1] == url
+    stale = jobs / "j" / "upload.json"
+    stale.write_text(inline)
+    os.utime(stale, (now-200, now-200))
+    assert call(F.cmd_put_upload, str(sheet), str(stale)) != 0
+    for bad in (inline.replace("central1", "central10"), inline.replace("20260101", "20250101"),
+                inline.replace("org/image", "../image"), inline.replace("org/image", "%2e%2e/image"),
+                inline.replace("org/image", "org/image#fragment"), inline.replace("PUT", "GET"),
+                inline.replace("content-type", "Host"), inline.replace("X-Goog-Signature", "else"),
+                inline.replace("uploads.linear.app/org", "uploads.linear.app/wrong")):
+        assert call(F.cmd_put_upload, str(sheet), bad) != 0
+    assert len(seen) == 1 and "a"*32 not in capsys.readouterr().err
+    os.utime(stale, (now, now))
+    assert call(F.cmd_put_upload, str(sheet), str(stale)) == 0
+    assert len(seen) == 2 and seen[-1][:3] == ["curl", "-q", "--globoff"]
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 180)
+
+    monkeypatch.setattr(F.subprocess, "run", timeout)
+    assert call(F.cmd_put_upload, str(sheet), inline) == 1
+    assert "a"*32 not in capsys.readouterr().err

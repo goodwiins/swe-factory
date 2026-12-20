@@ -356,6 +356,10 @@ Commands:
                                   by .state; a factory PR skips the checks of
                                   the run F ci-refresh cancelled. Exit 0
                                   green, 1 otherwise; `next` says what to do
+  review-target ISSUE [factory-pr]  resolve the implementing PR before syncing Linear
+  review-context PR HEAD BASE     check the revision, retry time and advisory CI results
+  review-blocked PR HEAD BASE hook|dependency|runner
+                                  defer a failed review locally, without recording a verdict
   pr-review <job>                 record the review loop's Claude Code review of
                                   the job's PR (gate for evidence; exit 1 on a
                                   head the owner waived; a PASS counts only from
@@ -409,7 +413,8 @@ Commands:
                                   ci-report, gc without --apply, shortlist, claimable (git
                                   ls-remote in place of a fetch), chat-pending, chat-ready,
                                   ask-marker, profile, findings, growth, who,
-                                  waiting, session, host, constants, checks. Any other
+                                  waiting, session, host, constants, checks, review-target,
+                                  review-context. Any other
                                   command exits 2 `read-only: <cmd> changes
                                   state`; a write attempt is an internal
                                   error, exit 2
@@ -1676,6 +1681,9 @@ def dispatch(a: list) -> None:
     elif c == "ci-stale": cmd_ci_stale(rest)
     elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
     elif c == "checks" and rest: cmd_checks(rest[0], rest[1:])
+    elif c == "review-target" and len(rest) in (1, 2): cmd_review_target(*rest)
+    elif c == "review-context" and len(rest) == 3: cmd_review_context(*rest)
+    elif c == "review-blocked" and len(rest) == 4: cmd_review_context(*rest)
     elif c == "pr-review" and rest: cmd_pr_review(rest[0])
     elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])

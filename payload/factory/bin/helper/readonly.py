@@ -36,7 +36,7 @@ READ_ONLY = False
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
                "shortlist", "claimable", "chat-pending", "chat-ready", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
-               "host", "constants", "checks")
+               "host", "constants", "checks", "review-target", "review-context")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
 _RO_FS_EVENTS = {

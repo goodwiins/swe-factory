@@ -541,3 +541,20 @@ def test_security_lens_checks_the_codeql_query_classes():
         assert f"`{query}`" in text, query
     assert "`obj[name](...)`" in text and "`<SCRIPT>`" in text
     assert "When `codeql` is on PATH, run it" in text and "Never install it." in text
+
+
+def test_review_recovery_keeps_technical_retries_out_of_owner_decisions():
+    review = flat(skill("swe-review"))
+    assert review.index("review-target <GOO-n>") < review.index("Never move Done backwards")
+    assert "Skip superseded jobs throughout sections 3, 5, 6" in review
+    assert review.index("review-context <pr>") < review.index("the Skill `code-review`")
+    assert "After an unconfirmed write, launch no agents" in review
+    assert "review-blocked <pr> <head> <base>" in review
+    assert "Never ask the owner to run tests or waive a technical failure" in review
+    agent = flat((TREE / "agents" / "factory-pr-reviewer.md").read_text())
+    assert "Never execute PR code or probe local test tools" in agent
+    assert "If a required check lacks sufficient evidence, stop as incomplete" in agent
+    assert "Verify the logs before claiming a particular test ran" in agent
+    job = flat(sf_file("job.md"))
+    assert "Require a confirmed Write for this sheet before passing a path" in job
+    assert "Never reuse an old file or signed URL" in job
