@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "de97ae525b806224b86f20fc731be67f4cbf8f9b620a6f40165fa59ed273bae7",
+      "sha256": "25171849241458d46a6e80add5b88859796c054e262a269b5f8bd0d5866e5387",
       "mode": 420
     },
     {
@@ -226,7 +226,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "bf07bed25826570a1cc2d7b2338cdfb1ea17be3319965a238823e23de777f9ce",
+      "sha256": "347c60a671be76fbfebb09715a7612b0f36feea3f9a954a2f3269e310b6d0c06",
       "mode": 420
     },
     {
@@ -1186,7 +1186,7 @@
     {
       "src": "payload/factory/tests/test_parallel_text.py",
       "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "7bd322549c670f0e28a7a13ddea00a51622d07a060807d50dcab4941a63f61b3",
+      "sha256": "1b313b5e802f2bb4fc1d841a4bc3d7e0407ffe5e587ae07ad1edb9146304cff1",
       "mode": 420
     },
     {
@@ -1222,7 +1222,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "0d8c87cd73ec1a73fd70e503471b60d5c9527a3b410e28dcd6d68eb28c494537",
+      "sha256": "fd0663dd0ec46781b9ae96086ead02f866fb5591d21f89179427f3a2a74475e4",
       "mode": 420
     },
     {
@@ -1246,7 +1246,7 @@
     {
       "src": "payload/factory/tests/test_stress_picker.py",
       "dst": ".claude/factory/tests/test_stress_picker.py",
-      "sha256": "de444f700da77843da57bafdbe1b4e4a1afaf75aa237360216fb89c0a818a33b",
+      "sha256": "7f76c1e07acfeee4d95b37150d49bcef57c99597a3e2fd67fe0e884b0fbb2f39",
       "mode": 420
     },
     {
@@ -1516,7 +1516,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "8ccc21b0b3c488257dea218b21c28039c2ba1486c9131ef946ec1ab5dc8e413e",
+      "sha256": "7bcc52e2e18e662aa456bd53d008fdb278c9489b43f784be44c9df209ddb77f7",
       "mode": 420
     },
     {

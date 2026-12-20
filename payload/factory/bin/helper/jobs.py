@@ -2422,7 +2422,7 @@ def rebuilt(d: dict) -> bool:
 
 
 def shortlist_row(row: dict, team: str, profiles: list[dict]):
-    """Return sort key, repo and resume restriction. No issue text goes to the agent."""
+    """Return only the sort key, repo and resume restriction for discovery."""
     key, priority = row["identifier"], row["priority"]
     created = epoch(row["createdAt"])
     labels, children = row["labels"], row["children"]["nodes"]
@@ -2474,7 +2474,7 @@ def scan_cursor() -> str:
         os.close(fd)
 
 
-def review_evidence(row: dict, repo: str, profiles: list[dict]) -> dict:
+def review_evidence(row: dict, repo: str, profiles: list[dict], *, resume: bool) -> dict:
     """Repeat the discovery exclusions before returning any request text.
     A6 still decides scope, written dependencies and whether a comment is safe."""
     state, project = row["state"]["name"], row["project"]
@@ -2495,9 +2495,11 @@ def review_evidence(row: dict, repo: str, profiles: list[dict]) -> dict:
         return {"excluded": "manual or unavailable project"}
     if item[1] != repo:
         return {"excluded": "repository changed"}
+    if item[2] and not resume:
+        return {"excluded": "resume only"}
     return {"state": state, "project": project, "labels": [n["name"] for n in row["labels"]["nodes"]],
             "assignee": row["assignee"], "blockedBy": row["blockedBy"],
-            "title": row["title"], "description": row["description"]}
+            "title": row["title"], "descriptionChars": len(row["description"] or "")}
 
 
 def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False) -> None:
@@ -2559,19 +2561,29 @@ def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False)
             details = {}
             try:
                 for repo, issues in groups.items():
-                    keys = [key for key in issues if key in review]
-                    if keys:
+                    candidates = [key for key in issues if key in review]
+                    if candidates:
                         with repo_ctx(repo):
-                            details.update(STORE.dependency_window(keys))
-                result["dependencies"] = {
-                    key: review_evidence(details[key], result["repos"].get(key, DEFAULT_REPO), profiles)
-                    for key in result["review"]
-                }
+                            details.update(STORE.dependency_window(candidates))
+                # Put the decision fields together before the long requests.
+                # Page by line even when a single paragraph exceeds a tool read.
+                evidence, requests = {}, {}
+                for key in result["review"]:
+                    repo = result["repos"].get(key, DEFAULT_REPO)
+                    evidence[key] = review_evidence(details[key], repo, profiles,
+                                                    resume=key in checks[repo]["resume"])
+                    if "excluded" not in evidence[key]:
+                        text = details[key]["description"] or ""
+                        requests[key] = [text[i:i + 1000] for i in range(0, len(text), 1000)]
+                result.update(dependencies=evidence, requests=requests, complete=len(evidence))
             except StoreError as e:
                 store_fail(StoreError(f"incomplete Linear dependency check: {e}"))
             except (KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
                 store_fail(StoreError("incomplete Linear dependency check, retry next pass"))
-    print(json.dumps(result, separators=(",", ":")))
+    if with_dependencies:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+    else:
+        print(json.dumps(result, separators=(",", ":")))
 
 
 def cmd_claimable(issues: list[str]) -> None:

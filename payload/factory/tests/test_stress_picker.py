@@ -464,8 +464,8 @@ def test_shortlist_batches_only_review_and_refreshes_blockers(jobs, monkeypatch,
         assert evidence[keys[0]]["blockedBy"] == {"OTHER-0": state, "OTHER-1": "Done", "OTHER-2": "Canceled"}
         assert evidence[keys[0]]["assignee"] == "viewer"
         assert evidence[keys[1]]["assignee"] == "other"
-        assert evidence[keys[2]]["description"] is None
-        assert evidence[keys[3]]["description"] == "Wait for #42.\nSee also #43."
+        assert result["requests"][keys[2]] == []
+        assert result["requests"][keys[3]] == ["Wait for #42.\nSee also #43."]
         assert evidence[keys[3]]["title"] == "Private text"
         assert result["checks"]["nous"]["unchecked"] == keys[-2:]
     assert calls == [keys[:15], keys[15:-2]] * 2
@@ -532,7 +532,7 @@ def test_dependency_shortlist_rechecks_scope_before_printing(jobs, monkeypatch, 
     current["GOO-3"]["project"] = project
     current["GOO-4"]["state"]["name"] = "In Progress"
     current["GOO-5"]["title"] = "[Owner] provision"
-    current["GOO-6"]["children"]["nodes"] = [{"id": "child"}]
+    current["GOO-6"]["children"] = {"nodes": [{"id": "child"}], "pageInfo": {"hasNextPage": True}}
     for n, label in enumerate(("security", "factory-skip", "factory-escalated"), 7):
         current[f"GOO-{n}"]["labels"]["nodes"] = [{"name": label}]
     calls = dependency_pass(monkeypatch, rows, current)
@@ -543,11 +543,29 @@ def test_dependency_shortlist_rechecks_scope_before_printing(jobs, monkeypatch, 
     assert calls == [[k for k in evidence if k != "GOO-2"], ["GOO-2"]]
     assert F.CTX.REPO_NAME == "nous"
     assert evidence["GOO-2"]["project"] == project
-    assert evidence["GOO-9"]["labels"] == ["factory-escalated"]
+    assert list(result["requests"]) == ["GOO-2"]
     assert [v["excluded"] for v in evidence.values() if "excluded" in v] == [
         "manual or unavailable project", "repository changed", "left Backlog or Todo", "owner-only",
-        "has sub-issues", "excluded label", "excluded label"]
+        "has sub-issues", "excluded label", "excluded label", "resume only"]
     assert all(set(v) == {"excluded"} for v in evidence.values() if "excluded" in v)
+    del current["GOO-2"]  # failure in a different repo after the first batch succeeded
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 4
+    assert not capsys.readouterr().out and F.CTX.REPO_NAME == "nous"
+
+
+def test_dependency_shortlist_large_request_pages_without_loss(jobs, monkeypatch, capsys):
+    text = "α" * 41000 + "\nWait for #42.\n"
+    item = current_item(1, description=text)
+    item["labels"]["nodes"].append({"name": "factory-escalated"})
+    dependency_pass(monkeypatch, [backlog_item(1)], {"GOO-1": item},
+                    claims=lambda ids: {"free": [], "resume": {ids[0]: "example"}})
+    F.dispatch(["shortlist", "--with-dependencies"])
+    raw = capsys.readouterr().out
+    result = json.loads(raw)
+    assert max(map(len, raw.splitlines())) < 1200
+    assert list(result)[-1] == "complete" and result["complete"] == len(result["review"]) == 1
+    assert result["dependencies"]["GOO-1"]["descriptionChars"] == len(text)
+    assert "".join(result["requests"]["GOO-1"]) == text
 
 
 def test_dependency_shortlist_no_partial_output_after_later_failure(jobs, monkeypatch, capsys):

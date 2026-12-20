@@ -962,10 +962,7 @@ class LinearStore:
             ids = {f"i{k}": v for k, v in enumerate(issues[start:start + PR_WINDOW])}
             args = ",".join(f"${k}:String!" for k in ids)
             query = " ".join(f"{k}:issue(id:${k})" + fields for k in ids)
-            try:
-                data = self.gql(f"query({args}){{viewer{{id}} {query}}}", ids)
-            except StoreError:
-                raise StoreError("Linear dependency request failed") from None
+            data = self.gql(f"query({args}){{viewer{{id}} {query}}}", ids)
             viewer = data["viewer"]["id"]
             if not isinstance(viewer, str) or not viewer.strip():
                 raise StoreError("missing Linear viewer")
@@ -976,7 +973,9 @@ class LinearStore:
                     raise StoreError(f"missing or mismatched issue for {key}")
                 for field in ("labels", "children", "inverseRelations"):
                     page = row[field]
-                    if linear_page_info(page)["hasNextPage"] or not isinstance(page["nodes"], list):
+                    more = linear_page_info(page)["hasNextPage"]
+                    # One child already conclusively excludes a parent.
+                    if not isinstance(page["nodes"], list) or (more and not (field == "children" and page["nodes"])):
                         raise StoreError(f"incomplete {field} for {key}")
                 blocked_by = {}
                 for edge in row["inverseRelations"]["nodes"]:

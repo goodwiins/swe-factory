@@ -320,6 +320,13 @@ def test_codex_owner_bridge_no_fallback_to_model_input(tmp_path, args, forms, me
         assert proc.wait(timeout=10) == 0 and proc.stderr.read() == proc.stdout.read() == ""
 
 
+def test_codex_picker_uses_the_shared_dependency_pass():
+    skill = (ROOT / "codex/skills/swe-factory/SKILL.md").read_text()
+    assert "`F --read-only shortlist --with-dependencies` once" in skill
+    assert "final `complete` count" in " ".join(skill.split())
+    assert "`F --read-only claimable`" not in skill
+
+
 def test_owner_tool_workflow_never_requests_an_answer_as_an_argument():
     skill = (ROOT / "codex/skills/swe-factory/SKILL.md").read_text()
     section = skill.split("- `answers [<id>]`", 1)[1].split("\n- ", 1)[0]
