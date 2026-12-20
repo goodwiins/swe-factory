@@ -2474,9 +2474,11 @@ def scan_cursor() -> str:
         os.close(fd)
 
 
-def cmd_shortlist() -> None:
+def cmd_shortlist(*, with_claims: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
+    if with_claims and not READ_ONLY:
+        die("use --read-only shortlist --with-claims")
     try:
         profiles = [read_profile(name) for name in profile_names()]
         teams = sorted({p["linear"]["team"] for p in profiles if p["autonomous"]})
@@ -2508,10 +2510,29 @@ def cmd_shortlist() -> None:
               "repos": {key: repo for (_, _, key), repo, _ in ranked
                         if key in selected and repo != DEFAULT_REPO},
               "resume_only": [key for (_, _, key), _, only in ranked if key in selected and only]}
+    if with_claims:
+        # Share the inventory and branch listing across windows. Keep profile
+        # isolation and the existing bounded PR and comment batches.
+        groups = {}
+        for key in order:
+            groups.setdefault(result["repos"].get(key, DEFAULT_REPO), []).append(key)
+        checks, review = {}, set()
+        for repo, issues in groups.items():
+            with repo_ctx(repo):
+                check = claimable_result(issues)
+            checks[repo] = check
+            review.update(check["resume"])
+            review.update(key for key in check["free"] if key not in result["resume_only"])
+        result["checks"] = checks
+        result["review"] = [key for key in order if key in review]
     print(json.dumps(result, separators=(",", ":")))
 
 
 def cmd_claimable(issues: list[str]) -> None:
+    print(json.dumps(claimable_result(issues)))
+
+
+def claimable_result(issues: list[str]) -> dict:
     """Git-side claim check. Linear-side checks (blockers, state, labels) are
     the orchestrator's job. An issue is free only if no factory job ever
     touched it, no local branch or worktree names it, and no PR claims it
@@ -2527,14 +2548,12 @@ def cmd_claimable(issues: list[str]) -> None:
                  "taken": {}}
     if not autonomous_ok(CTX.REPO_NAME):
         res["taken"] = {iss: manual_only(CTX.REPO_NAME) for iss in issues}
-        print(json.dumps(with_next(res, "none")))
-        return
+        return with_next(res, "none")
     missing = repo_folder_missing(CTX.REPO_NAME)
     if missing:
         # GOO-899: no job of this profile could get a session on this Mac.
         res["taken"] = {iss: f"repo profile {CTX.REPO_NAME!r}: {missing}" for iss in issues}
-        print(json.dumps(with_next(res, "none")))
-        return
+        return with_next(res, "none")
     jobs = all_jobs()
     skip: dict[str, tuple[str | None, str | None]] = {}
 
@@ -2699,7 +2718,7 @@ def cmd_claimable(issues: list[str]) -> None:
         action = "hold"
     else:
         action = "none"
-    print(json.dumps(with_next(res, action)))
+    return with_next(res, action)
 
 
 # Linear's closing words: a PR body links an issue only after one of these.

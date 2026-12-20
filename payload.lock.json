@@ -1,5 +1,5 @@
 {
-  "version": "0.2.172",
+  "version": "0.2.174",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "76c3f6c136789075cbc810457967ccf3b77e8563fb3e6acc251230082b958ebc",
+      "sha256": "6ebb37b35b1449d52e9839da5e0f798f35651f2ceb7196fafbf1e9fbbd7c302d",
       "mode": 493
     },
     {
@@ -124,7 +124,7 @@
     {
       "src": "payload/factory/bin/factory-edit-check",
       "dst": ".claude/factory/bin/factory-edit-check",
-      "sha256": "1e34e7d6d307e606b89ded991fffb7f679ec056e3a0838006c18544af20d7b1a",
+      "sha256": "cc587879f395c02442bfd42b0c96fdc82fe55d857f8f3a7f9a44ff3053640c25",
       "mode": 493
     },
     {
@@ -142,7 +142,7 @@
     {
       "src": "payload/factory/bin/factory-related-tests",
       "dst": ".claude/factory/bin/factory-related-tests",
-      "sha256": "18584fa313f8a52f79755b5d276779e4744a3d12da65003b2dd50a23bd631be8",
+      "sha256": "8a0faaeece75a0f0578c0a10e9828b1c5fd810a16c637fe9f66aea0d07b0a982",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "1c99ade9256e488c6ad181f2c4ac437581220713330c912493cd50e10e747f87",
+      "sha256": "2e6fa61737bc8540e1d1f74c54ef167dbe8f5150c03fe9dc630e8c3d29fc0dfd",
       "mode": 420
     },
     {
@@ -1084,7 +1084,7 @@
     {
       "src": "payload/factory/tests/ro_driver.py",
       "dst": ".claude/factory/tests/ro_driver.py",
-      "sha256": "8d68fcabc7a500d70ba4d2b86918670c18b51e1b607a5bbb61ab227bc49ae835",
+      "sha256": "f0cd556e1ecbcc8785d2ccd03158b3412d8bb6b6d43b8f59d1c5d21bd56d2c28",
       "mode": 420
     },
     {
@@ -1144,7 +1144,7 @@
     {
       "src": "payload/factory/tests/test_hooks.py",
       "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "61d49773593a3a2779ccec2450eda1e4a8d657dcba7a2e1c1a8983980a916cc6",
+      "sha256": "7bd21f2411a95bf9c5e4835a506c04599a0896edb2eb8b5edbfb54cb380a9349",
       "mode": 420
     },
     {
@@ -1198,7 +1198,7 @@
     {
       "src": "payload/factory/tests/test_read_only.py",
       "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "a2507f608eca578a1d39bb277a3f3008ae72c5c099a49625d17fba0daa79aa33",
+      "sha256": "e8ce2da5d846b03b1cbb8093fbeb276620622b824070fcdfe47745d14ad37702",
       "mode": 420
     },
     {
@@ -1222,7 +1222,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "012ab772784272e7cb8feeb9f5a60439342336525253df76d13e697db73a3130",
+      "sha256": "69b49551230a36054101cfaf0484cca46fd129eecccb3db9ecdf8eff3507e5d9",
       "mode": 420
     },
     {
@@ -1246,7 +1246,7 @@
     {
       "src": "payload/factory/tests/test_stress_picker.py",
       "dst": ".claude/factory/tests/test_stress_picker.py",
-      "sha256": "47c035759b8abdc8032a8f791302c1c0f6f9493ef623a640e2c6d604f458e4b8",
+      "sha256": "23c03e2c34d87a03686f983195542779eea6d575f47acb5f3f373cbb3c4cfb2d",
       "mode": 420
     },
     {
@@ -1516,7 +1516,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "6ca4bc441b5026b2d4ed601effaef914b9afc7c9fe5df849b6496cdceb146906",
+      "sha256": "a642cdf810423c8dd981725a30b9bae5ce2c8fb26924fdbf00de95ed5d7270f6",
       "mode": 420
     },
     {
@@ -3728,6 +3728,7 @@
       "c28a94a6188dd33cc943e4260754f4f85098ea323c49e4ac7f7455a071c30139",
       "c32c26a42d123a51f4e07ad113981700f7b71c4bb4f589079776d2465de64d47",
       "c89dde7bff1cc03e8e6e8b4ce32b29d37b1b2fd0145bdc1f7a9e34f90960dc0c",
+      "cd969e0607bf0ae3c9f7479ae9e3a3cd94293826acf8382c9e58dc612b5e9048",
       "ced25f7554822a2df7b548ddbdc2d33cb7cd086eb2eea401a1f98a5040d8bd30",
       "cf10d68b250bee98b8914d28008f69fe19ab6c16088be7cda36f3e367c873ca6",
       "d674cf35183ac9856784dd4bd977a7cd4a2496d7fe3d720d9d2ca7208a11b069",

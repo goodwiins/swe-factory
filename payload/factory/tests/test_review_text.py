@@ -278,7 +278,10 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     for old in ("autonomous step 7", "autonomous step 4", "autonomous\nstep 3", "autonomous\n  step 4"):
         assert old not in sf, old
     a3 = flat(auto.split("A3. **Find candidates.**", 1)[1].split("A4. **Windows.**", 1)[0])
-    assert "`F --read-only shortlist` once" in a3 and "`list_issues`" not in a3
+    assert "`F --read-only shortlist --with-claims` once" in a3 and "`list_issues`" not in a3
+    assert "Do not repeat `F claimable`" in auto
+    assert "Never carry a dependency verdict across passes" in auto
+    assert "every `review` id" in auto and "missing check instead of idle" in auto
     assert "recheck **all A3 exclusions**" in flat(auto.split("A6. **Linear-side check**", 1)[1])
     assert ("exclude every issue in the Linear project of a manual-only profile (`\"autonomous\": "
             "false`; today `swe-factory`, project `SWE Factory`), even without a `factory-skip` "
