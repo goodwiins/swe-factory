@@ -8,6 +8,7 @@ import time
 import uuid
 
 PROJECT = "gh/goodwiins/swe-factory"
+FAILED_JOBS = ("failed", "infrastructure_fail")
 PLACEHOLDER = "Error: Task information unavailable"
 
 
@@ -40,7 +41,7 @@ def unstarted(job, workflow):
             "Job identity mismatch.")
     if any(m.get("reason") == "free-plan-no-credits-available" for m in detail["messages"]):
         raise ValueError(f"Job {number} blocked by exhausted credits.")
-    require(detail["messages"] == [] and detail["status"] in ("failed", "infrastructure_fail")
+    require(detail["messages"] == [] and detail["status"] in FAILED_JOBS
             and detail["infrastructure_fail"] is True and detail["start_time"] is None
             and detail["retry_of"] is None and detail["retries"] in (None, []),
             f"Job {number} is not a first, unstarted infrastructure failure.")
@@ -82,9 +83,9 @@ def retry(workflow, apply=False, watch=False):
             return f"Workflow {workflow} succeeded."
     require(flow["status"] == "failed", "Workflow is not a completed failure.")
     jobs = items(f"workflow/{workflow}/job")
-    require(all(job["status"] in ("success", "blocked", "not_run", "failed") for job in jobs),
+    require(all(job["status"] in ("success", "blocked", "not_run", *FAILED_JOBS) for job in jobs),
             "Workflow contains a running, canceled or unknown job.")
-    heads = {unstarted(job, workflow) for job in jobs if job["status"] == "failed"}
+    heads = {unstarted(job, workflow) for job in jobs if job["status"] in FAILED_JOBS}
     require(len(heads) == 1, "Expected failures at one revision.")
     head = heads.pop()
     require(re.fullmatch("[0-9a-f]{40}", head), "Invalid revision.")

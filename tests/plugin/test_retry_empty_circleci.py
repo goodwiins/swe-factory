@@ -14,14 +14,14 @@ SHA = "a" * 40
 PROJECT = "gh/goodwiins/swe-factory"
 
 
-@pytest.fixture
-def context(tmp_path, monkeypatch):
+@pytest.fixture(params=["failed", "infrastructure_fail"])
+def context(request, tmp_path, monkeypatch):
     app = runpy.run_path(str(TOOL))
     flow = {"id": FLOW, "name": "linux", "status": "failed", "pipeline_id": PIPE, "project_slug": PROJECT}
-    jobs = [{"id": "job", "job_number": 819, "type": "build", "status": "failed"},
+    jobs = [{"id": "job", "job_number": 819, "type": "build", "status": request.param},
             {"status": "blocked"}, {"status": "success"}]
     detail = {"username": "goodwiins", "reponame": "swe-factory", "build_num": 819,
-              "status": "failed", "workflows": {"workflow_id": FLOW, "job_id": "job"},
+              "status": request.param, "workflows": {"workflow_id": FLOW, "job_id": "job"},
               "vcs_revision": SHA, "start_time": None, "messages": [], "steps": [],
               "infrastructure_fail": True, "retry_of": None, "retries": None}
     attempts = [flow]
@@ -68,7 +68,7 @@ def test_december_incident_was_a_credit_block(context):
 
 
 @pytest.mark.parametrize("case", ["started", "steps", "unknown", "message", "foreign", "additional",
-                                  "rerun", "partial", "missing", "history", "head", "mixed"])
+                                  "rerun", "partial", "missing", "history", "head", "mixed", "canceled"])
 def test_ineligible_or_incomplete_never_retries(case, context):
     retry, calls, detail, data, jobs, attempts = context
     if case == "started":
@@ -93,8 +93,10 @@ def test_ineligible_or_incomplete_never_retries(case, context):
         data[f"api/v2/pipeline/{PIPE}/workflow"]["next_page_token"] = "next"
     if case == "head":
         detail["vcs_revision"] = "b" * 40
+    if case == "canceled":
+        jobs.append({"status": "canceled"})
     if case == "mixed":
-        jobs.append(dict(jobs[0], id="test", job_number=820))
+        jobs.append(dict(jobs[0], id="test", job_number=820, status="infrastructure_fail"))
         data[f"api/v1.1/project/{PROJECT}/820"] = dict(
             detail, build_num=820, workflows={"workflow_id": FLOW, "job_id": "test"},
             steps=[{"name": "Run tests"}])
