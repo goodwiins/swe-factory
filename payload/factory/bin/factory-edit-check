@@ -503,9 +503,68 @@ class Procs:
                 pass
         os._exit(self.exit_code)
 
+    def preview_index(self, tree, scratch, env, sandbox, git, deadline):
+        """Give one test lane a private staging area. Even reading the worktree's
+        Git paths and copying its index must stay inside the builder sandbox."""
+        import shlex
+        import tempfile
+        import time
+
+        def invoke(*argv, environ=env):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            rc, out, _ = self.run([*sandbox, *argv], tree, min(30, left), env=environ)
+            return out if rc == 0 else None
+
+        opts = [git, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                "-c", "core.splitIndex=false"]
+        paths = invoke(*opts, "rev-parse", "--path-format=absolute", "--git-path", "index",
+                       "--git-path", "objects")
+        if not paths or len(paths.splitlines()) != 2:
+            return False
+        index, objects = paths.splitlines()
+        if not os.path.isabs(index) or not os.path.isabs(objects) or os.pathsep in objects:
+            return False
+        private = os.path.join(scratch, "index")
+        if invoke("/bin/cp", "-P", index, private) is None or os.path.islink(private):
+            return False
+        store = os.path.join(scratch, "objects")
+        os.mkdir(store)
+        preview = dict(GIT_INDEX_FILE=private, GIT_OBJECT_DIRECTORY=store,
+                       GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+        if invoke(*opts, "add", "--all", "--", ".", environ={**env, **preview}) is None:
+            return False
+
+        # An inherited GIT_INDEX_FILE would also capture git init/add in a
+        # test's own disposable repository. Scope the preview to Git reads
+        # in this worktree. Explicit repository overrides keep normal Git.
+        bindir = tempfile.mkdtemp(dir=scratch)
+        launcher = os.path.join(bindir, "git")
+        with open(launcher, "x", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+            f.write(f"git={shlex.quote(git)}\nroot={shlex.quote(os.path.realpath(tree))}\n")
+            f.write('''where=.
+cmd=$1
+case "$1" in
+  -C) where=$2; cmd=$3 ;;
+  --no-pager) cmd=$2 ;;
+esac
+case "$cmd" in
+  ls-files|show|diff|status|grep|cat-file|diff-index|diff-files)
+    if [ -z "$GIT_INDEX_FILE$GIT_DIR$GIT_WORK_TREE$GIT_OBJECT_DIRECTORY" ] &&
+       [ "$("$git" -C "$where" rev-parse --show-toplevel 2>/dev/null)" = "$root" ]; then
+''')
+            for key, value in preview.items():
+                f.write(f"      export {key}={shlex.quote(value)}\n")
+            f.write('    fi\n    ;;\nesac\nexec "$git" "$@"\n')
+        os.chmod(launcher, 0o700)
+        env["PATH"] = bindir + os.pathsep + env["PATH"]
+        return True
+
     def run_worktree(self, cmd: list, root: str, cwd: str, timeout: float, *,
                      reads: tuple = (), merge_stderr: bool = False, git_only: bool = False, node: bool = False,
-                     env_extra: dict | None = None):
+                     env_extra: dict | None = None, preview_index: bool = False):
         """Run cmd in the builder sandbox. env_extra adds variables to the
         sandbox's fixed environment and may not replace one of them."""
         import tempfile
@@ -526,7 +585,8 @@ class Procs:
                 if key in env:
                     return None, "", f"builder command env may not override {key}"
                 env[key] = value
-            cmd, tool_roots = developer_runtime(env, cmd, developer_directory())
+            developer = developer_directory()
+            cmd, tool_roots = developer_runtime(env, cmd, developer)
             reads += tool_roots
             node_bin = os.environ.get("FACTORY_NODE_BIN") if node else None
             if node_bin:
@@ -538,6 +598,18 @@ class Procs:
                 reads += (os.path.realpath(exe),)
                 env["PATH"] = node_bin + os.pathsep + env["PATH"]
             profile = sandbox_profile(tree, scratch, reads)
+            if preview_index:
+                import time
+
+                deadline = time.monotonic() + timeout
+                git, _ = developer_runtime(env.copy(), ["/usr/bin/git"], developer)
+                if not self.preview_index(tree, scratch, env, [SANDBOX_EXEC, "-p", profile], git[0], deadline):
+                    return None, "", "could not prepare the private Git index"
+                if cmd[0] == git[0]:
+                    cmd = ["git", *cmd[1:]]
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    return None, "", "no time left after preparing the private Git index"
             argv = [SANDBOX_EXEC, "-p", profile, *cmd]
             return self.run(argv, workdir, timeout, env=env, merge_stderr=merge_stderr)
 

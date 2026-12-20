@@ -338,6 +338,34 @@ def test_claude_shortlist_rotates_after_cursor_without_writes(jobs, monkeypatch,
     assert cursor.read_text() == "GOO-170\n"
 
 
+def test_combined_shortlist_reads_one_inventory_for_three_windows(jobs, monkeypatch, capsys):
+    rows = [backlog_item(n) for n in range(100, 139)]
+    rows[0]["labels"]["nodes"].append({"name": "factory-escalated"})
+    keys = [r["identifier"] for r in rows]
+    reads = []
+    monkeypatch.setattr(F.STORE, "backlog", lambda team: rows)
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    monkeypatch.setattr(F, "all_jobs", lambda: reads.append("inventory") or [])
+    monkeypatch.setattr(F, "git", lambda *a, **kw: reads.append(a[0]) or "")
+    monkeypatch.setattr(F, "pr_claims", lambda group, deadline: {key: [] for key in group[:-1]})
+    F.dispatch(["shortlist", "--with-claims"])
+    output = capsys.readouterr().out
+    assert "Private text" not in output
+    result = json.loads(output)
+    assert [len(w) for w in result["windows"]] == [15, 15, 9]
+    assert reads == ["inventory", "ls-remote", "branch", "worktree"]
+    assert result["checks"]["nous"]["unchecked"] == keys[-1:]
+    assert result["checks"]["nous"]["next"] == "continue"
+    assert result["review"] == keys[1:-1]
+    assert not (F.FACTORY / "scan-cursor.txt").exists()
+
+
+def test_combined_shortlist_never_fetches_outside_read_only(jobs, capsys):
+    with pytest.raises(SystemExit) as exc:
+        F.dispatch(["shortlist", "--with-claims"])
+    assert exc.value.code == 2
+
+
 @pytest.mark.parametrize("case", ["empty", "cycle", "duplicate", "labels", "id", "priority", "project"])
 def test_claude_shortlist_partial_reads_stop_the_pass(jobs, monkeypatch, capsys, case):
     item = backlog_item(2)
@@ -354,3 +382,29 @@ def test_claude_shortlist_partial_reads_stop_the_pass(jobs, monkeypatch, capsys,
     pages = [[backlog_item(1)], [item] if case != "empty" else None]
     assert test_factory.call(shortlist, monkeypatch, capsys, pages, case == "cycle") == 4
     assert not capsys.readouterr().out
+
+
+def test_combined_shortlist_keeps_rank_across_repositories(jobs, monkeypatch, capsys):
+    rows = [backlog_item(1), backlog_item(2, project={"name": "Docs"}), backlog_item(3),
+            backlog_item(4, project={"name": "SWE Factory"})]
+    rows[0]["labels"]["nodes"].append({"name": "factory-escalated"})
+    docs = dict(F.read_profile("nous"), name="docs", linear={"team": "GOO", "project": "Docs"})
+    original = F.read_profile
+    monkeypatch.setattr(F, "profile_names", lambda: ["nous", "docs", "swe-factory"])
+    monkeypatch.setattr(F, "read_profile", lambda k: docs if k == "docs" else original(k))
+    monkeypatch.setattr(F.STORE, "backlog", lambda team: rows)
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    calls = {}
+
+    def check(keys):
+        calls[F.CTX.REPO_NAME] = keys
+        if F.CTX.REPO_NAME == "docs":
+            return {"free": keys, "resume": {}}
+        return {"free": keys[1:], "resume": {keys[0]: "example"}}
+
+    monkeypatch.setattr(F, "claimable_result", check)
+    F.dispatch(["shortlist", "--with-claims"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["review"] == ["GOO-1", "GOO-2", "GOO-3"]
+    assert calls == {"nous": ["GOO-1", "GOO-3"], "docs": ["GOO-2"]}
+    assert F.CTX.REPO_NAME == "nous"

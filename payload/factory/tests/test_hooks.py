@@ -138,7 +138,7 @@ def sandbox_available():
     return True
 
 def fixture_run_worktree(self, cmd, root, cwd, timeout, *, reads=(),
-                         merge_stderr=False, git_only=False, node=False, env_extra=None):
+                         merge_stderr=False, git_only=False, node=False, env_extra=None, preview_index=False):
     env = dict(os.environ)
     env.update(env_extra or {})
     if os.environ.get("FAKE_READS_LOG"):
@@ -151,6 +151,12 @@ def fixture_run_worktree(self, cmd, root, cwd, timeout, *, reads=(),
         env["ENVIRONMENT"] = "testing"
     if git_only:
         cmd = ["git", *cmd[1:]]
+    if preview_index:
+        import tempfile, time, shutil
+        with tempfile.TemporaryDirectory() as scratch:
+            if not self.preview_index(root, scratch, env, [], shutil.which("git"), time.monotonic() + timeout):
+                return None, "", "could not prepare the private Git index"
+            return self.run(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr)
     return self.run(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr)
 
 Procs.run_worktree = fixture_run_worktree
@@ -2207,6 +2213,73 @@ def test_related_deleted_module_maps_to_its_importers(job):
     assert set(calls(job["log"])[-1]["argv"][12:]) == importers
 
 
+def test_related_preview_index_matches_pending_commit(job):
+    """A test that opens every tracked file must see the builder's deletions."""
+    wt = job["wt"]
+    (wt / "backend/src/services/other.py").unlink()
+    (wt / "staged.txt").write_text("first")
+    git(wt, "add", "staged.txt")
+    (wt / "staged.txt").write_text("second")
+    (wt / "new file.txt").write_text("new")
+    index = wt / ".git/index"
+    before = index.read_bytes()
+    write_exe(job["venv_py"], r'''
+from pathlib import Path
+import subprocess
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True)
+files = git("ls-files", "-z").strip("\0").split("\0")
+for name in files:
+    Path(name).read_bytes()
+assert "backend/src/services/other.py" not in files
+assert git("-C", str(Path.cwd()), "ls-files", "-z") == git("ls-files", "-z")
+assert git("--no-pager", "ls-files", "-z") == git("ls-files", "-z")
+assert git("show", ":staged.txt") == "second"
+assert git("show", ":new file.txt") == "new"
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+    Path(tmp, "unrelated").write_text("separate")
+    subprocess.run(["git", "add", "unrelated"], cwd=tmp, check=True)
+    assert subprocess.check_output(["git", "ls-files"], cwd=tmp, text=True) == "unrelated\n"
+    assert git("-C", tmp, "ls-files") == "unrelated\n"
+assert "unrelated" not in git("ls-files").splitlines()
+print("3 passed in 0.10s")
+''')
+    result = run_check("--check", JOB, env=job["env"])
+    assert index.read_bytes() == before
+    assert result.returncode == 0 and "RELATED: GREEN" in result.stdout, report(job)
+    assert git(wt, "show", ":staged.txt") == "first"
+    assert git(wt, "ls-files", "new file.txt") == ""
+
+
+def test_related_preview_failure_never_runs_tests_on_old_index(job):
+    wt = job["wt"]
+    (wt / "backend/src/services/other.py").unlink()
+    # Git cannot stage a nested repository with no commit. The preview
+    # must fail, even though the synthetic pytest runner would pass.
+    git(wt, "init", "-q", "empty-repository")
+    result = run_check("--check", JOB, env=job["env"])
+    assert result.returncode == 1 and "did not start" in result.stdout, report(job)
+    assert not job["log"].exists()
+    assert git(wt, "diff", "--cached", "--name-only") == ""
+
+
+def test_related_check_staged_does_not_project_unstaged_deletions(job):
+    wt = job["wt"]
+    (wt / "backend/src/services/other.py").unlink()
+    change_foo(job)
+    git(wt, "add", "backend/src/services/foo.py")
+    write_exe(job["venv_py"], r'''
+import os, subprocess
+assert "GIT_INDEX_FILE" not in os.environ
+assert subprocess.check_output(["git", "ls-files", "backend/src/services/other.py"]).strip()
+print("1 passed in 0.10s")
+''')
+    result = run_check("--check-staged", JOB, env=job["env"], cwd=wt)
+    assert result.returncode == 0 and "RELATED: GREEN" in result.stdout, report(job)
+
+
 def test_related_deleted_unmapped_file_is_not_no_changes(job):
     """`no changes` only when the raw diff and the untracked list are both
     empty; a deletion that maps to no test keeps the old label."""
@@ -3109,6 +3182,31 @@ def _capture_worktree_run(edit, monkeypatch, root, **kw):
     monkeypatch.setattr(proc, "run", spawn)
     seen["result"] = proc.run_worktree(["/bin/true"], str(wt), str(wt), 1, **kw)
     return seen
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
+                    reason="requires the macOS builder sandbox")
+def test_builder_sandbox_private_index_in_linked_worktree(root):
+    edit = load("factory_edit_index", EDIT)
+    repo = root / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "gone").write_text("original")
+    git(repo, "add", "gone")
+    git(repo, "commit", "-qm", "initial")
+    wt = repo / ".claude" / "worktrees" / f"factory-{JOB}"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    (wt / "gone").unlink()
+    (wt / "added").write_text("pending")
+    index = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    before = index.read_bytes()
+    proc = edit.Procs(None, "test")
+    rc, out, err = proc.run_worktree(["/usr/bin/git", "ls-files"], str(wt), str(wt), 30,
+                                      preview_index=True)
+    assert (rc, out) == (0, "added\n"), err
+    assert index.read_bytes() == before and git(wt, "ls-files") == "gone"
+    oid = git(wt, "hash-object", "added")
+    assert subprocess.run(["git", "cat-file", "-e", oid], cwd=wt).returncode != 0
 
 
 def test_builder_sandbox_env_extra_adds_but_never_replaces(root, monkeypatch):
