@@ -999,8 +999,10 @@ message or a cross-Mac handoff uses the existing one-time Linear transport.
 `owner answer captured for <id>` appears, run `F chat-pending`, then
 `F answers <job id> --cleanup` for cleanup rows and `F answers <job id>`
 for the other jobs. Follow step 3 or 4 for a local job you drive.
-The loops also run `F chat-pending` every pass (autonomous
+Both loops check for pending answers (autonomous
 A3, swe-review section 6), so an answer survives a closed session.
+The autonomous loop uses the `pending` array from `F slot` when available.
+Otherwise it runs `F chat-pending`, as the review loop does.
 The watchdog `factory-up` checks every 30 minutes.
 Exit 1 means nothing waits. On exit 4 the next pass retries.
 

@@ -152,6 +152,13 @@ confirmation appears under `FACTORY PROCESSING`. The next eligible worker
 checks it again. A delayed check is shown with a recovery command. You
 can leave the reply and the label alone.
 
+Recurring Claude passes use `factory --read-only waiting --since -` to get
+the full digest and a token. Pass that token to `--since` on the next poll
+to get a single line when nothing changed. Every poll reads current state.
+A changed question, processing update or dependency prints the full report.
+An offline poll prints the stale report and exits 4. Discard the token after
+an error or a lost conversation. Plain `waiting` always prints the full report.
+
 Use `factory --read-only waiting --summary` for counts only. It separates
 questions to check, terminal decisions, answers being processed, held
 decisions and jobs waiting on other jobs. A stale summary exits 4.
@@ -463,6 +470,75 @@ This repo is the source of truth: a change reaches `~/.claude` only through a
 plugin release (the cutover retired `export.py`, which copied the live files
 here).
 
+### Moving releases out of PRs
+
+The instructions above apply until the team adds `tools/release-base`.
+The release workflow stays inactive without this file. Keep all installed
+tests in the lock during the transition.
+
+1. Pick a green, installable commit on `main` as the last versioned source.
+   Seed the `release` branch at that commit. In separate test profiles on
+   both Macs, register and refresh the pinned marketplaces. Claude Code
+   accepts a [branch after `#`](https://code.claude.com/docs/en/plugins/install#add-a-marketplace).
+   Codex uses `--ref`.
+
+   ```sh
+   claude plugin marketplace add 'goodwiins/swe-factory#release'
+   claude plugin marketplace update swe-factory
+   codex plugin marketplace add goodwiins/swe-factory --ref release
+   codex plugin marketplace upgrade swe-factory
+   ```
+
+   Verify that both clients install and update from that SHA. Migrate
+   existing registrations during a maintenance window with jobs stopped.
+   Keep the existing release process while any client still tracks `main`.
+
+2. In a reviewed PR, add `tools/release-base` containing just that commit's
+   full SHA. Keep the lock and both version fields frozen at that baseline
+   in this and subsequent source PRs. Continue to commit generated hook
+   changes. After cutover, only `release` and its version tags are installable.
+3. CircleCI records the original checkout and runs the package checks on
+   a detached candidate. To reproduce it in a **disposable full clone**,
+   fetch `origin/release`, run `python3 -I tools/release.py prepare`, then
+   run `python3 -I scripts/build-plugin --check` and the plugin tests.
+   The command changes the checkout. Its two parents are the source and
+   the previous release, whose lock supplies the installation history.
+4. Once CircleCI's `linux` check passes on `main`, GitHub Actions rebuilds
+   and tests the package. It rechecks the current source and CircleCI run
+   before publishing the next patch version, advancing `release` and
+   creating `v<version>` atomically. A rerun for an already published
+   source reuses its version. A stale source or conflicting tag stops
+   publication. Inspect the current refs before retrying the check.
+   Every green source commit, including a development-only change, gets
+   one patch release after activation.
+
+**Pausing or reverting the cutover.** Disable the release workflow and let
+any active publication finish. Keep clients on the last tested release.
+To return to versioned PRs, remove `tools/release-base` in a reviewed change
+that also seeds the lock from the latest published release, advances both
+manifests beyond it and regenerates the lock. Verify the full package and
+history checks before repointing clients. Avoid downgrades, reused versions
+and disabling the installation guards.
+
+### Resolving release conflicts
+
+When two PRs take the same version, fetch and merge `origin/main` into
+the second branch from a clean checkout. If Git stops with conflicts only
+in the lock or the two plugin manifests, leave the merge untouched. From
+the checkout root, set `version` to a release newer than both parents and run
+
+```sh
+python3 -I tools/resolve-version-lock.py "$version"
+git diff --cached
+python3 -I scripts/build-plugin --check
+```
+
+The helper needs a full Git history and Git's `AUTO_MERGE` tree. It checks
+that the manifests agree apart from their versions, preserves both
+branches' lock histories and rebuilds in a temporary checkout. It stages
+only the two manifests and the lock. Review the result and run the
+affected tests before committing the merge.
+
 ## Layout
 
 | repo path | live path | what |
@@ -564,6 +640,14 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 `evals/cases.json`.
 
 Run `python3 -m unittest discover -s evals` to check the graders offline.
+
+### Claude performance trace
+
+Run `python3 -I evals/claude_trace.py ~/.claude/projects --include-subagents`
+to measure direct helper calls in saved Claude sessions. It reports aggregate
+timings, duplicate waiting reports and opportunities to combine scans.
+See the [trace results and offline benchmark](experiments/claude-poll/README.md)
+for the scope of those measurements and a reproducible comparison.
 
 ### Owner decision replay
 

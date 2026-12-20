@@ -787,10 +787,11 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     waived that lens on the PR head (`set <job> waive:<lens>=<head>`, or
     `F resolve`); the OK line names it (`waived=<lens>@<sha7>`)."""
     # PR numbers repeat across repos: only the current repo's jobs (F --repo).
-    job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME),
+    job = next((d for d in shared_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME),
                None)
     if not job:
         print(f"EVIDENCE: NONE no factory job for PR #{pr}"); sys.exit(1)
+    job = merge(job, read_local(job["id"]))
     if job.get("hold"):
         print(f"EVIDENCE: NONE on hold: {job['hold']}"); sys.exit(1)
     if job.get("phase") != "pr-open":
@@ -1026,7 +1027,7 @@ def cmd_checks(pr: str, argv: list[str]) -> None:
     if head_ref.startswith("factory/"):
         hr = info.get("headRepository")
         same = same_gh_repo(hr.get("nameWithOwner") if isinstance(hr, dict) else None)
-        job = next((d for d in all_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME
+        job = next((d for d in shared_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME
                     and d.get("branch") == head_ref and same), None)
     run = ((job or {}).get("ci_refresh") or {}).get("run")
     run = int(run) if isinstance(run, int) or (isinstance(run, str) and run.isdigit()) else None
