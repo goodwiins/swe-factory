@@ -558,3 +558,13 @@ def test_review_recovery_keeps_technical_retries_out_of_owner_decisions():
     job = flat(sf_file("job.md"))
     assert "Require a confirmed Write for this sheet before passing a path" in job
     assert "Never reuse an old file or signed URL" in job
+
+
+def test_only_missing_builder_pairs_request_bounded_screenshot_rework():
+    shots = part(skill("swe-review"), "**Screenshots.**", "**Verifier screenshots.**")
+    assert "permission or sheet-generation error never consumes a rework round" in shots
+    assert shots.index("no <state>-before.png") < shots.index("round < max_rounds")
+    assert shots.index("reworked_heads") < shots.index("F reopen <id> --to build")
+    assert "no pending decision, no waiver" in shots and "screenshots=waived" not in shots
+    builder = flat((TREE / "agents" / "factory-builder.md").read_text())
+    assert "Never substitute a capture of the head for the base" in builder

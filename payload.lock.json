@@ -10,7 +10,7 @@
     {
       "src": "payload/agents/factory-builder.md",
       "dst": ".claude/agents/factory-builder.md",
-      "sha256": "cd6fca4b490d45903e3e439223d1a62b48711a841b332fd82c32134e1efbe32e",
+      "sha256": "797501087221664894ecffc583346d6e58cab087835f592ad23dc730d744a747",
       "mode": 420
     },
     {
@@ -1222,7 +1222,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "754f711979a8db72e39a2283572309b00c91fba5123adb5547b58d9a570fcdb3",
+      "sha256": "012ab772784272e7cb8feeb9f5a60439342336525253df76d13e697db73a3130",
       "mode": 420
     },
     {
@@ -1528,7 +1528,7 @@
     {
       "src": "payload/skills/swe-review/SKILL.md",
       "dst": ".claude/skills/swe-review/SKILL.md",
-      "sha256": "325b682e4b2b6c1c2408903e712e802fe96df683496f9088d954253437400899",
+      "sha256": "43c1cb04f043df904ca181990a3b33df96069d8ddf827008bf0d0124c83003a2",
       "mode": 420
     }
   ],

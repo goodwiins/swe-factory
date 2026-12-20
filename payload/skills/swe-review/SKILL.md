@@ -688,11 +688,22 @@ comment starts `Review loop: screenshots for #<pr>`. These are required
 Linear writes (above): set `screenshots` only once every sheet's
 `prepare_file_upload` result and `F put-upload` exit 0, and then the
 comment's ID, are confirmed; if any is unconfirmed, leave `screenshots` unset
-and stop the pass with the stopped-pass report. If there are no pairs,
-report the PR under "Stale" as `needs screenshots (take them, or waive from
-your terminal: F set <id> screenshots=waived)`. Only the owner waives, and a
-waiver covers the PR head it was given on; `F` refuses waivers from any
-Claude session.
+and stop the pass with the stopped-pass report. An upload,
+permission or sheet-generation error never consumes a rework round.
+
+Only for the explicit `no <state>-before.png / <state>-after.png pairs`
+diagnostic, confirm that a rendered change lacks required builder captures.
+First check for already posted evidence on this head. Never retry a
+confirmed upload. On a genuine gap apply section 3's home, lease, hold,
+current head and one-reopen rules. Require an ordinary job with no pending
+decision, no waiver, `round < max_rounds` and this head absent from
+`reworked_heads`. Write `<job folder>/rework-note.md` naming the PR,
+base and head, the missing states and the request to capture the pairs
+with fixture data only, without changing product code. Run
+`F reopen <id> --to build --note <job folder>/rework-note.md` once.
+Follow section 3 on refusal. On success skip all remaining work on this
+job this pass. If ineligible report the specific blocker under "Stale".
+Never suggest a waiver for missing evidence. Only the owner can waive.
 
 **Verifier screenshots.** For each `pr-open` factory job with `"here": true` whose
 `verify_shots` is unset: run `F sheets <id> --verify`. If it prints sheets,
@@ -714,6 +725,7 @@ Write `~/.claude/factory/review-digest.md` (overwrite each pass) and print it:
 ```markdown
 # Review digest <date time>
 ## Needs your decision
+<Only current, unresolved decisions. Exclude superseded work, technical retries and questions with verified answers.>
 <factory PRs titled [needs decision] or whose job decision is ESCALATE. Include the PR, Linear issue link, job ID, and one line from "For the human". Click Reply under the Factory question in Linear, or run `/swe-factory answers` in the Claude Code app or CLI.>
 <each pr-open job whose verify_runs.<round>.verdict is INCONCLUSIVE and whose verify_ok is not waived:<PR head>: "#<pr>: not reproduced (<reason>); waive from your terminal (F set <id> verify_ok=waived), or answer with steps">
 <each pr-open job whose verify_runs.<round> is a PASS with flags holding diff-finding and whose verify_ok is not waived:<PR head>: "#<pr>: verifier diff-finding; read round-<N>/review-verify.md, then waive from your terminal (F set <id> verify_ok=waived) or send it back">

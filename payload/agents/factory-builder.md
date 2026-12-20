@@ -276,6 +276,13 @@ merge loop refuses a UI change without them.
    older than the round's changes as missing. Keep the `-before.png` files as
    they are. Under `## Screenshots`, say which states you retook this round.
 
+For a screenshot-only rework, use the requested base and head with the
+same fixture and viewport. Preserve valid before images. Never substitute
+a capture of the head for the base. If the baseline cannot be reproduced
+within the approved environment, report BLOCKED. Record both revisions,
+states and why no code change was needed in build.md. Do not change product
+code or create an empty commit to supply missing evidence.
+
 ## Leave changes uncommitted
 
 - Leave every change as uncommitted edits in the worktree. The orchestrator
