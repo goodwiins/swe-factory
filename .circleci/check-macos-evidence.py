@@ -33,7 +33,7 @@ def read_record(path, expected):
     return record
 
 
-def verify(checkout, macos, full):
+def verify(checkout, macos, full, travis_build=None):
     # Use the producer's path policy even when both artifacts agree.
     producer = runpy.run_path(str(Path(__file__).with_name("checkout-evidence.py")))
     git = producer["git"]
@@ -45,10 +45,15 @@ def verify(checkout, macos, full):
     del expected["workflow_id"]
     # Both producers write checkout-evidence.json. Only the Linux job records these.
     linux = read_record(checkout, expected)
+    if travis_build is not None:
+        if not re.fullmatch(r"[1-9][0-9]*", travis_build) or linux["workflow_id"] != f"travis:{travis_build}":
+            raise ValueError(f"{checkout}: Travis build ID mismatch")
+    elif linux["workflow_id"].startswith("travis:"):
+        raise ValueError("Pass --travis-build with the ID from the successful Travis check.")
     branch, job = linux.get("branch"), linux.get("job_number")
     if (not isinstance(branch, str) or not branch.strip() or linux["workflow_id"] == "local"
             or not isinstance(job, str) or not re.fullmatch(r"[1-9][0-9]*", job)):
-        raise ValueError(f"{checkout}: expected the CircleCI branch, workflow and job number")
+        raise ValueError(f"{checkout}: expected the Linux branch, workflow and job number")
     if macos is None:
         if full or expected["macos_required"]:
             raise ValueError("Missing required macos-result.json.")
@@ -62,12 +67,13 @@ def verify(checkout, macos, full):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkout", type=Path, help="CircleCI checkout-evidence.json")
+    parser.add_argument("checkout", type=Path, help="Linux checkout-evidence.json")
     parser.add_argument("macos", nargs="?", type=Path, help="macos-result.json from the Mac")
+    parser.add_argument("--travis-build", help="Build ID from the successful Travis CI check URL")
     parser.add_argument("--full", action="store_true", help="always require the full macOS suite")
     args = parser.parse_args()
     try:
-        print(verify(args.checkout, args.macos, args.full))
+        print(verify(args.checkout, args.macos, args.full, args.travis_build))
     except (OSError, ValueError, subprocess.CalledProcessError, RecursionError) as error:
         parser.exit(1, f"{error}\n")
 

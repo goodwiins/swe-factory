@@ -270,6 +270,8 @@ def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path)
     config = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
     ignore = re.findall(r"--ignore=(test_\w+\.py)", config)
     assert len(ignore) == 7
+    travis = (ROOT / ".travis" / "linux.sh").read_text(encoding="utf-8")
+    assert sorted(re.findall(r"--ignore=(test_\w+\.py)", travis)) == sorted(ignore)
     listed = split(PAYLOAD_TESTS, fake_circleci, 0, 1, ignore=ignore)
     assert listed.returncode == 0, listed.stderr
 

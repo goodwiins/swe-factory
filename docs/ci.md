@@ -1,5 +1,14 @@
 # SWE Factory CI
 
+Travis CI runs one Linux job on pull requests targeting `main` and on pushes
+to `main`. It checks the PR head against the first parent of GitHub's test
+merge, then checks the release version, Python 3.9 compatibility, plugin
+packaging on Python 3.9 and 3.12, the offline eval grader, the dashboard
+with Node 24, and the Linux runtime suite. The suites run sequentially.
+The job prints `checkout-evidence.json` during `before_install`. Use the
+record only after the whole job passes. A new commit on a PR branch must
+contain the current `main` to pass. Other branch pushes are excluded.
+
 The CircleCI `linux` workflow checks packaging on Python 3.9 and 3.12,
 release versions, the eval grader, and the dashboard. Its
 `factory-payload-linux` job runs the factory payload suite with
@@ -33,7 +42,7 @@ helper checks its own files against) for the copy it installs there.
 
 Run this from a worktree at the PR head on an isolated Mac with `uv`,
 Python 3.12, Node.js 24, and `gitleaks`. Use the base SHA recorded by the
-CircleCI job.
+Linux job.
 
 ```sh
 results_dir=$(mktemp -d)
@@ -87,17 +96,28 @@ nightly runs prove reliable.
 
 ## Merge verification
 
-1. Verify the PR's current head has a successful `linux` check from the
-   CircleCI Checks GitHub App and inspect that run's artifact.
-2. Check that the artifact head is the PR head and that its base matches the
-   current target branch SHA. Update the PR and rerun CI when the base moves.
-3. At the PR head, compare the downloaded CircleCI artifact with the Mac's
-   result. Use the Linux job's `checkout-evidence.json` for the first argument.
-   The Mac also writes a file with that name.
+1. Use the successful CircleCI Checks App `linux` check and download
+   `checkout-evidence.json` from the Python 3.12 packaging job. If CircleCI
+   blocked the workflow before execution for lack of credits, verify that
+   reason on the job and use the Travis CI App's successful pull request
+   check instead. A failing test, a skipped build or an old packaging-only
+   Travis check cannot serve as a pass.
+2. For Travis, open the check on the current PR head. Confirm that it ran
+   both checkout and Linux scripts, copy the JSON object from the checkout
+   step to `checkout-evidence.json`, and take the numeric build ID from the
+   check URL ending in `/builds/<id>`. Check that the branch and job ID
+   match the log. Verify the head and base against the live PR for either
+   provider. Update the PR and rerun CI if the base moves.
+3. In a clean checkout of that PR head, compare the Linux record with
+   the Mac's result. Use the matching command for the provider.
 
    ```sh
    git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+   # CircleCI
    python3 -I .circleci/check-macos-evidence.py \
+       "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
+   # Travis CI
+   python3 -I .circleci/check-macos-evidence.py --travis-build "$build_id" \
        "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
    ```
 
@@ -112,11 +132,13 @@ enforce a GitHub merge rule. Obtain the result from a trusted Mac. Changes
 to the CI config, path policy and checker need owner review because the PR
 supplies the code that produces and checks the evidence.
 
-Where GitHub rulesets support it, pin the required `linux` check to the
-CircleCI Checks App and require an up-to-date branch. Keep the job-level
-commit statuses for diagnostics.
+This manual fallback leaves provider statuses, required checks, owner
+approval and release automation unchanged. The release publisher still
+requires a successful CircleCI check on `main`.
 
 ## Factory CI report
+
+The report covers CircleCI only. A successful Travis build does not change it.
 
 `factory --repo swe-factory --read-only ci-report <pr-number>` reports the
 head, base, workflow and check verdict. A fresh result requires one successful
