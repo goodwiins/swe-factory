@@ -463,6 +463,25 @@ This repo is the source of truth: a change reaches `~/.claude` only through a
 plugin release (the cutover retired `export.py`, which copied the live files
 here).
 
+### Resolving release conflicts
+
+When two PRs take the same version, fetch and merge `origin/main` into
+the second branch from a clean checkout. If Git stops with conflicts only
+in the lock or the two plugin manifests, leave the merge untouched. From
+the checkout root, set `version` to a release newer than both parents and run
+
+```sh
+python3 -I tools/resolve-version-lock.py "$version"
+git diff --cached
+python3 -I scripts/build-plugin --check
+```
+
+The helper needs a full Git history and Git's `AUTO_MERGE` tree. It checks
+that the manifests agree apart from their versions, preserves both
+branches' lock histories and rebuilds in a temporary checkout. It stages
+only the two manifests and the lock. Review the result and run the
+affected tests before committing the merge.
+
 ## Layout
 
 | repo path | live path | what |
