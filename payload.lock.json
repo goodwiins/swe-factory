@@ -1222,7 +1222,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "b2d0c71b5e0a381ae47c5370e1b09fde25b0ab9370d408c38766c95e09849031",
+      "sha256": "ea893264b125a33b74e3ea36eeebac503e69fc618d5047ff202faf520ff60999",
       "mode": 420
     },
     {
@@ -1516,7 +1516,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "76ae61d761fcefcbdef53b33c3e10f4754b11a8d8c70a2e351d70aecdba84a4b",
+      "sha256": "410fb6261eefe06d203c7f6bdd20c0d838907bc568fdb7d59433b67e87286a2d",
       "mode": 420
     },
     {

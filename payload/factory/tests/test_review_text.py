@@ -284,6 +284,8 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     assert "parts join to exactly `descriptionChars` characters" in a3
     assert "For ids with `requests`, do not repeat the candidate `get_issue` calls" in flat(auto)
     assert "nonempty `scopePreview`" in a3
+    assert "group multiple independent findings or fixes" in flat(auto)
+    assert "Do not fetch the details of a clear bundle" in flat(auto)
     assert "Never dispatch, resume, infer a blocker or comment from a preview" in flat(auto)
     assert "Linear `get_issue` with `includeRelations: true`" in flat(auto)
     assert "failed, changed or incomplete read, stop the pass" in flat(auto)

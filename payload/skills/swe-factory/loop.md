@@ -254,8 +254,9 @@ A6. **Linear-side check**, for each `review` id in this window in priority order
    (`viewer` is the user, `other` is someone else, null is unassigned)
    and `blockedBy` mapping issue ids to current state names.
 
-   For a `scopePreview`, skip without comment **only** if the title and
-   excerpts clearly request multiple independent fixes. Multiple headings
+   For a `scopePreview`, apply A3 first. If the title and excerpts clearly
+   group multiple independent findings or fixes, skip without comment and
+   move on. Do not fetch the details of a clear bundle. Multiple headings
    or PR references alone are insufficient. Never dispatch, resume, infer a
    blocker or comment from a preview. For any other decision or doubt
    (including a possible single CI measurement), fetch just that id with
