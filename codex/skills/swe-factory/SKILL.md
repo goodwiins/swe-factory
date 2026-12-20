@@ -38,11 +38,13 @@ instructions below apply wherever the shared workflow uses Claude tools.
   holder. Claim an active job before driving its recorded phase and round.
 - `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” in `loop.md` for
   active work, budget, slot admission, backlog exclusions, blockers, and claims.
-  Run `F --read-only shortlist --with-dependencies` once for A3 through A6.
+  Run `F --read-only shortlist --with-dependencies --compact` once for A3 through A6.
   Set the shell tool's `max_output_tokens` high enough for the full
   requests (use 60000 for a typical large pass). Verify the final
   `complete` count, every review id and the request lengths before acting. On truncation stop
-  the pass and report the incomplete scan. Use the returned Git checks
+  the pass and report the incomplete scan. A `scopePreview` can only justify
+  skipping a clear bundle without comment. Otherwise fetch the full issue
+  with relations and recheck it as in A6 before acting. Use the returned Git checks
   and fresh Linear evidence as in A6. Never start a new job for a
   `resume_only` id. If `needs_claude`
   appears, writer verification requires Claude Code for those ids. A null

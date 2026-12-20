@@ -278,11 +278,15 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     for old in ("autonomous step 7", "autonomous step 4", "autonomous\nstep 3", "autonomous\n  step 4"):
         assert old not in sf, old
     a3 = flat(auto.split("A3. **Find candidates.**", 1)[1].split("A4. **Windows.**", 1)[0])
-    assert "`F --read-only shortlist --with-dependencies` once" in a3 and "`list_issues`" not in a3
+    assert "`F --read-only shortlist --with-dependencies --compact` once" in a3 and "`list_issues`" not in a3
     assert "missing or truncated, stop before dispatch" in a3
     assert "final `complete` count" in a3
     assert "parts join to exactly `descriptionChars` characters" in a3
-    assert "Do not repeat the candidate `get_issue` calls" in flat(auto)
+    assert "For ids with `requests`, do not repeat the candidate `get_issue` calls" in flat(auto)
+    assert "nonempty `scopePreview`" in a3
+    assert "Never dispatch, resume, infer a blocker or comment from a preview" in flat(auto)
+    assert "Linear `get_issue` with `includeRelations: true`" in flat(auto)
+    assert "failed, changed or incomplete read, stop the pass" in flat(auto)
     assert "Check dependencies written in the request separately" in flat(auto)
     assert "Do not repeat `F claimable`" in auto
     assert "Never carry a dependency verdict across passes" in auto

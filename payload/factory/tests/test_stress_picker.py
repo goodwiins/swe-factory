@@ -515,6 +515,66 @@ def test_dependency_shortlist_stops_on_partial_reads(jobs, monkeypatch, capsys, 
 
 def test_dependency_shortlist_never_reads_outside_read_only(jobs):
     assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 2
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies", "--compact"]) == 2
+    assert test_factory.call(F.dispatch, ["shortlist", "--compact"]) == 2
+
+
+def test_compact_shortlist_preserves_checks_order_and_full_resume(jobs, monkeypatch, capsys):
+    headings = ["## Top fixes", "### 1. Fix the cache expiry", "### 2. Update the test runner"]
+    report = "\n".join(headings + ["Run index\n" * 2000])
+    rows = [backlog_item(n) for n in range(100, 105)]
+    keys = [row["identifier"] for row in rows]
+    current = {key: current_item(n, title="[CI] Nightly 2026-01-01: two failures", description=report)
+               for n, key in enumerate(keys, 100)}
+    current[keys[0]]["inverseRelations"]["nodes"].append(
+        {"type": "blocks", "issue": {"identifier": "OTHER-1", "state": {"name": "Todo"}},
+         "relatedIssue": {"identifier": keys[0]}})
+    current[keys[1]].update(title="[Area] Medium and low findings: stale flags and missing checks",
+                            description="Two independent findings.\n\n* Flags\n* Checks\n" + "context " * 120)
+    current[keys[2]]["title"] = "Re-measure the build time"
+    current[keys[3]]["labels"]["nodes"] = [{"name": "Security"}]
+    calls = dependency_pass(monkeypatch, rows, current,
+                            claims=lambda ids: {"free": ids[:-1], "resume": {ids[-1]: "job"}})
+    args = ["shortlist", "--with-dependencies"]
+    F.dispatch(args)
+    full = json.loads(capsys.readouterr().out)
+    F.dispatch(args + ["--compact"])
+    raw = capsys.readouterr().out
+    compact = json.loads(raw)
+    assert calls == [keys, keys]
+    assert compact["review"] == keys and compact["complete"] == len(keys)
+    assert "Run index" in raw and len(raw) < len(json.dumps(full)) * 0.75
+    evidence = compact["dependencies"]
+    assert evidence[keys[0]]["blockedBy"] == {"OTHER-1": "Todo"}
+    assert evidence[keys[3]] == {"excluded": "excluded label"}
+    assert evidence[keys[0]].pop("scopePreview") == headings
+    assert evidence[keys[1]].pop("scopePreview") == ["Two independent findings.", "* Flags", "* Checks"]
+    assert set(compact["requests"]) == {keys[2], keys[4]}
+    assert all("".join(parts) == report for parts in compact["requests"].values())
+    for key in keys[:2]:
+        assert "".join(full["requests"].pop(key)) == current[key]["description"]
+    assert compact == full
+
+
+@pytest.mark.parametrize("body", [
+    "## 1. First\n## 2. Second",
+    "## Priority\n1. Only one finding\n## Results\n2. Another observation",
+    "## Priority\n1. First\n\n```md\n2. Example\n```",
+    "## Priority\n1. First\n2. Second\nScope: only re-measure the first run.",
+    "## Priority\n1. First\n2. Second\nPlease fix only the first issue.",
+    "## Priority\n1. First\n2. " + "x" * 2000,
+])
+def test_compact_shortlist_keeps_unclear_reports(body):
+    assert not F.scope_preview("[CI] Nightly 2026-01-01", body + "\n" + "details\n" * 1000)
+
+
+def test_compact_shortlist_keeps_single_measurements_and_requires_explicit_findings():
+    tasks = ["## Priority", "1. Retire the old parser", "2. Fix cleanup"]
+    body = "\n".join(tasks + ["context\n" * 90])
+    assert F.scope_preview("[CI] Nightly failures", body) == tasks
+    assert not F.scope_preview("[CI] Nightly: re-measure CI latency", body)
+    assert not F.scope_preview("[Data] Low findings", body)
+    assert not F.scope_preview("[Data] Low findings", "Two findings.\n* One task.\n" + body)
 
 
 def test_dependency_shortlist_rechecks_scope_before_printing(jobs, monkeypatch, capsys):

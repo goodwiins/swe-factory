@@ -106,10 +106,14 @@ The loop checks the current issue, scope, assignee and blockers before
 acting. The preview never moves the scan cursor or claims work.
 
 `factory --read-only shortlist --with-claims` adds ownership checks and an
-ordered review list. The loop uses `--with-dependencies` instead to include
-fresh Linear evidence in batches of up to 15 review candidates per repository.
-That mode returns full request text for candidates still in scope. Keep its
-output private. A missing issue, incomplete page or failed query stops the
+ordered review list. `--with-dependencies` includes those checks and full
+requests for candidates still in scope, in fresh Linear batches of up to
+15 per repository. The loop adds `--compact` to replace some long CI reports
+and grouped findings with verbatim excerpts in `dependencies[id].scopePreview`.
+These can only justify skipping an obvious bundle without comment. When in
+doubt, fetch that full issue with relations and repeat the eligibility checks.
+Resumes always get full requests. Keep both outputs private.
+A missing issue, incomplete page or failed query stops the
 pass with exit 4. The loop still checks written dependencies and owner rules.
 
 Use `factory --read-only claimable <ids...>` to check the queue. When the
