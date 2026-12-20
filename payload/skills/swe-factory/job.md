@@ -238,8 +238,11 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
   times per builder per round, and 6 per round. Those hooks can fail to
   reach the builder. The exit code of --check is the gate, not line 1 of the
   report. A run can last longer than the Bash tool's 10-minute foreground
-  limit: up to 870 s waiting for a hook, then up to 870 s of checks. Run it
-  in the background and act on its exit code when it finishes.
+  limit. By default it waits up to 870 s for a hook, then allows 870 s for
+  checks. The full NOUS backend lane alone gets 1800 s from the start of
+  checks, including any earlier targeted attempt. `FACTORY_RELATED_BUDGET`
+  overrides the wait and check limits. Run it in the background and act on
+  its exit code when it finishes.
   - exit 0 → commit the round (below). If its output shows
     `RELATED: SKIPPED <why>` or `LINT: SKIPPED <why>`, carry those lines
     into the PR body's validation notes (step 6.1). With exit 0, a
