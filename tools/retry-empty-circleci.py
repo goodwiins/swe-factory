@@ -39,7 +39,8 @@ def unstarted(job, workflow):
             and detail["workflows"]["workflow_id"] == workflow
             and f'gh/{detail["username"]}/{detail["reponame"]}' == PROJECT,
             "Job identity mismatch.")
-    if any(m.get("reason") == "free-plan-no-credits-available" for m in detail["messages"]):
+    credit_blocks = ("free-plan-no-credits-available", "performance-plan-no-credits-available")
+    if any(m.get("reason") in credit_blocks for m in detail["messages"]):
         raise ValueError(f"Job {number} blocked by exhausted credits.")
     require(detail["messages"] == [] and detail["status"] in FAILED_JOBS
             and detail["infrastructure_fail"] is True and detail["start_time"] is None

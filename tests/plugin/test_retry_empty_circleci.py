@@ -57,9 +57,10 @@ def test_read_only_then_retry_only_once(context, tmp_path):
     assert len(calls) == 1
 
 
-def test_december_incident_was_a_credit_block(context):
+@pytest.mark.parametrize("reason", ["free-plan-no-credits-available", "performance-plan-no-credits-available"])
+def test_exhausted_credits_never_retry(context, reason):
     retry, calls, detail, *_ = context
-    detail.update(infrastructure_fail=False, messages=[{"reason": "free-plan-no-credits-available"}],
+    detail.update(infrastructure_fail=False, messages=[{"reason": reason}],
                   steps=[{"name": "Error: Task information unavailable", "actions": [
                       {"name": "Error: Task information unavailable", "status": "canceled"}]}])
     with pytest.raises(ValueError, match="credits"):
