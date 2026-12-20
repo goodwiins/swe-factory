@@ -629,6 +629,22 @@ def test_checks_without_a_refresh_counts_the_old_release_gate(jobs, monkeypatch,
     assert code == 1 and json.loads(out)["job"] is None and next_of(out) == "report"
 
 
+def test_pr_polling_reads_only_the_matching_local_job(jobs, monkeypatch, capsys):
+    make_job(jobs, "archived", phase="merged", pr=6)
+    make_job(jobs, "different", phase="pr-open", pr=7, repo="swe-factory")
+    make_job(jobs, "j", phase="pr-open", pr=7, hold="owner")
+    checks_pr(monkeypatch, ROLLUPS["green"], head="factory/j")
+    reads = []
+    monkeypatch.setattr(F, "read_local", lambda job: reads.append(job) or {})
+    code, out, _ = run(monkeypatch, capsys, "--read-only", "checks", "7", "--json")
+    assert code == 0 and json.loads(out)["job"] == "j"
+    assert reads == []
+    code, out, _ = run(monkeypatch, capsys, "evidence", "7")
+    assert code == 1 and "on hold" in out
+    assert reads == ["j"]
+    assert json.loads((F.FACTORY / "factory-targets.json").read_text())["prs"] == ["6", "7"]
+
+
 def test_checks_errors_and_repo(jobs, monkeypatch, capsys):
     calls = []
     checks_pr(monkeypatch, ROLLUPS["green"], repo="goodwiins/swe-factory", calls=calls)

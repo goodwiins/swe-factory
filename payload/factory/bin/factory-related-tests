@@ -75,8 +75,9 @@ job's base ref holds it and HEAD does not, else merge-base(origin/develop,
 HEAD), else job.json base_sha. A git call that
 fails (exit other than 0 or 1, or git did not start) is not an empty answer:
 with no base left it writes `RELATED: SKIPPED git failed: <cmd> (...)`.
-What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
-870 s):
+Checks share an 870 s default deadline. Only a standalone full NOUS backend
+run gets 1800 s from the start of checks. FACTORY_RELATED_BUDGET overrides
+both defaults. The following checks run in parallel.
   frontend  <bin>/vitest related <files> --run --passWithNoTests from frontend/
             (Node 24 first on PATH; no --passWithNoTests when a changed file
             is a test under frontend/src or frontend/app); <bin> =
@@ -115,7 +116,9 @@ What runs, in parallel, under one budget (FACTORY_RELATED_BUDGET, default
             doc_snippets_of; NOUS: scripts/docs/check_doc_snippets.py
             --strict) and the change holds a Markdown file under one of its
             `paths`: its `argv` plus exactly those files, in the worktree
-            root, after the tests. A non-zero exit is RED, as a failing
+            root. It runs after the tests unless the backend has the longer
+            deadline, in which case it runs before the full suite under the
+            original deadline. A non-zero exit is RED, as a failing
             test is, unless every failure is in a fenced block that holds no
             line the change touched, in a file not new on it (`doc-snippets:
             failed only in blocks this change did not touch: <path>:<line>,
@@ -209,11 +212,14 @@ def factory_home() -> str:
     return os.environ.get("FACTORY_HOME") or os.path.expanduser("~/.claude/factory")
 
 
-def budget() -> float:
+def budget(*, full_backend: bool = False) -> float:
+    # GOO-1124: allow headroom for the ~24-minute unit lane in GOO-1111.
+    # Hooks must still finish inside the host's 900-second limit.
+    default = 1800.0 if full_backend else 870.0
     try:
-        return float(os.environ.get("FACTORY_RELATED_BUDGET", "870"))
+        return float(os.environ.get("FACTORY_RELATED_BUDGET", default))
     except ValueError:
-        return 870.0
+        return default
 
 
 def note(msg: str) -> None:
@@ -1337,9 +1343,12 @@ USAGE ="""usage: factory-related-tests --check <job-id>
 
 Run the job's related tests and lint backstop now (the same checks, report
 file and process handling as the SubagentStop hook, without any block).
-It first waits (up to FACTORY_RELATED_BUDGET s) for a hook run that is still
+It first waits (up to 870 s by default) for a hook run that is still
 going, and reuses that run's report when it is newer than build.md and the
 worktree has not changed since (same Tree: fingerprint).
+Checks then have 870 s by default, or 1800 s for the full NOUS backend lane
+including any earlier targeted attempt. FACTORY_RELATED_BUDGET overrides
+the wait and check limits.
 
 exit 0  RELATED: GREEN or SKIPPED, and LINT: CLEAN, or LINT: SKIPPED only for
         a missing uvx or node_modules, a pinned tool uv cannot provide
@@ -2337,6 +2346,8 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             out.append(run_vitest("frontend", "run", [], []))
         return out
 
+    r_docs = None
+
     def run_back():
         if not tests:
             return None
@@ -2349,6 +2360,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             opts.extend(["-vv", "-rs"])
 
         def go(targets: list):
+            nonlocal r_docs
             cmd = ["-P", "-m", "pytest", "-c", "backend/pytest.ini", *opts, *targets]
             # standalone: the same run from any directory (-P keeps the current
             # directory off sys.path; the config, rootdir and tests are absolute)
@@ -2357,7 +2369,14 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                               *opts, *[os.path.join(wt, t) for t in targets]])
             if not os.path.exists(py):
                 return ("backend", cmd_show, "skipped", "no job venv")
-            rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads + backend_reads,
+            end = deadline
+            if not hook and prof is None and TESTS_DIR in targets:
+                end = started + budget(full_backend=True) - waited
+                # A long pytest run would leave no time for the doc check.
+                # Run it first under its original deadline in this worker.
+                if end > deadline and docs and r_docs is None:
+                    r_docs = run_docs()
+            rc, out = run([py, *cmd], wt, wt, end - time.monotonic(), venv_reads + backend_reads,
                           env_extra=backend_env)
             if shell_ci and rc in (0, 5) and skipped_shell_test(out):
                 notes.append(BASH_REQUIRED)
@@ -2505,7 +2524,8 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
             r_front, r_back, r_scripts, (findings, lnotes) = lib.results_of(
                 [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)])
             results = r_front + [r for r in (r_back, r_scripts) if r]
-    r_docs = run_docs()
+    if r_docs is None:
+        r_docs = run_docs()
 
     red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
     if not results:

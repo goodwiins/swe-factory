@@ -152,6 +152,13 @@ confirmation appears under `FACTORY PROCESSING`. The next eligible worker
 checks it again. A delayed check is shown with a recovery command. You
 can leave the reply and the label alone.
 
+Recurring Claude passes use `factory --read-only waiting --since -` to get
+the full digest and a token. Pass that token to `--since` on the next poll
+to get a single line when nothing changed. Every poll reads current state.
+A changed question, processing update or dependency prints the full report.
+An offline poll prints the stale report and exits 4. Discard the token after
+an error or a lost conversation. Plain `waiting` always prints the full report.
+
 Use `factory --read-only waiting --summary` for counts only. It separates
 questions to check, terminal decisions, answers being processed, held
 decisions and jobs waiting on other jobs. A stale summary exits 4.
@@ -644,6 +651,14 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 `evals/cases.json`.
 
 Run `python3 -m unittest discover -s evals` to check the graders offline.
+
+### Claude performance trace
+
+Run `python3 -I evals/claude_trace.py ~/.claude/projects --include-subagents`
+to measure direct helper calls in saved Claude sessions. It reports aggregate
+timings, duplicate waiting reports and opportunities to combine scans.
+See the [trace results and offline benchmark](experiments/claude-poll/README.md)
+for the scope of those measurements and a reproducible comparison.
 
 ### Owner decision replay
 
