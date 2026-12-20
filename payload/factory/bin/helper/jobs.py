@@ -2502,6 +2502,19 @@ def review_evidence(row: dict, repo: str, profiles: list[dict], *, resume: bool)
             "title": row["title"], "descriptionChars": len(row["description"] or "")}
 
 
+def request_parts(text: str) -> list[str]:
+    """Keep printed JSON lines below 2,000 characters even for escape-heavy code."""
+    parts = []
+    for i in range(0, len(text), 1000):
+        part = text[i:i + 1000]
+        if len(json.dumps(part, ensure_ascii=False)) <= 1800:
+            parts.append(part)
+        else:
+            # One control character can require six characters in JSON.
+            parts.extend(part[j:j + 300] for j in range(0, len(part), 300))
+    return parts
+
+
 def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
@@ -2573,8 +2586,7 @@ def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False)
                     evidence[key] = review_evidence(details[key], repo, profiles,
                                                     resume=key in checks[repo]["resume"])
                     if "excluded" not in evidence[key]:
-                        text = details[key]["description"] or ""
-                        requests[key] = [text[i:i + 1000] for i in range(0, len(text), 1000)]
+                        requests[key] = request_parts(details[key]["description"] or "")
                 result.update(dependencies=evidence, requests=requests, complete=len(evidence))
             except StoreError as e:
                 store_fail(StoreError(f"incomplete Linear dependency check: {e}"))

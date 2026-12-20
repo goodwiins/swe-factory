@@ -39,8 +39,9 @@ instructions below apply wherever the shared workflow uses Claude tools.
 - `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” in `loop.md` for
   active work, budget, slot admission, backlog exclusions, blockers, and claims.
   Run `F --read-only shortlist --with-dependencies` once for A3 through A6.
-  Allow enough command output for the full requests. Verify the final
-  `complete` count and every review id before acting. On truncation stop
+  Set the shell tool's `max_output_tokens` high enough for the full
+  requests (use 60000 for a typical large pass). Verify the final
+  `complete` count, every review id and the request lengths before acting. On truncation stop
   the pass and report the incomplete scan. Use the returned Git checks
   and fresh Linear evidence as in A6. Never start a new job for a
   `resume_only` id. If `needs_claude`

@@ -174,7 +174,9 @@ A3. **Find candidates.** Use the `pending` array from A2b, even when empty.
    to dispatch. If Claude saved a large result, use Read on that file.
    Page with offset and limit as needed through the final `complete`
    count. It must equal the number of review ids and every id must have
-   an entry. If any part is missing or truncated, stop before dispatch, report an
+   an entry. Every non-excluded id must have a `requests` entry whose
+   parts join to exactly `descriptionChars` characters. If any part is
+   missing or truncated, stop before dispatch, report an
    incomplete pass and retry next tick. Never use a previous pass's list.
 
    Use `repos` for nondefault routing. `resume_only` ids may only resume.

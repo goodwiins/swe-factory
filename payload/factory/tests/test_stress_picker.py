@@ -554,7 +554,7 @@ def test_dependency_shortlist_rechecks_scope_before_printing(jobs, monkeypatch, 
 
 
 def test_dependency_shortlist_large_request_pages_without_loss(jobs, monkeypatch, capsys):
-    text = "α" * 41000 + "\nWait for #42.\n"
+    text = "α" * 41000 + '"\\\n' * 1000 + "\x01" * 1000 + "\nWait for #42.\n"
     item = current_item(1, description=text)
     item["labels"]["nodes"].append({"name": "factory-escalated"})
     dependency_pass(monkeypatch, [backlog_item(1)], {"GOO-1": item},
@@ -562,7 +562,7 @@ def test_dependency_shortlist_large_request_pages_without_loss(jobs, monkeypatch
     F.dispatch(["shortlist", "--with-dependencies"])
     raw = capsys.readouterr().out
     result = json.loads(raw)
-    assert max(map(len, raw.splitlines())) < 1200
+    assert max(map(len, raw.splitlines())) < 1850
     assert list(result)[-1] == "complete" and result["complete"] == len(result["review"]) == 1
     assert result["dependencies"]["GOO-1"]["descriptionChars"] == len(text)
     assert "".join(result["requests"]["GOO-1"]) == text

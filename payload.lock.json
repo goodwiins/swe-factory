@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "25171849241458d46a6e80add5b88859796c054e262a269b5f8bd0d5866e5387",
+      "sha256": "915b6b2f2fb84d07b4e5e3ca1de148854fa66ab070965efb11ebd55a9cb4e304",
       "mode": 420
     },
     {
@@ -1222,7 +1222,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "fd0663dd0ec46781b9ae96086ead02f866fb5591d21f89179427f3a2a74475e4",
+      "sha256": "9f488c8d2e71423839bd608ecc69b9edb9eeb1814e87282689e6ef28cffe15bf",
       "mode": 420
     },
     {
@@ -1246,7 +1246,7 @@
     {
       "src": "payload/factory/tests/test_stress_picker.py",
       "dst": ".claude/factory/tests/test_stress_picker.py",
-      "sha256": "7f76c1e07acfeee4d95b37150d49bcef57c99597a3e2fd67fe0e884b0fbb2f39",
+      "sha256": "9c7a30d8cf5a188dae04d9b6adceb2c7beebf314f78e46edfb2108edd0c205f9",
       "mode": 420
     },
     {
@@ -1516,7 +1516,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "7bcc52e2e18e662aa456bd53d008fdb278c9489b43f784be44c9df209ddb77f7",
+      "sha256": "39abbdcc9a69255fdd79389d27013029dd7ddbf340c1f6a0825983d327e8d1fa",
       "mode": 420
     },
     {
