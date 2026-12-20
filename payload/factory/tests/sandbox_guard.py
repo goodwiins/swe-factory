@@ -66,7 +66,7 @@ if a[:2] == ["workspace", "list"]:
     out({"result": {"workspaces": w["workspaces"]}})
 if a[:2] == ["agent", "get"]:
     ag = w["agents"].get(a[2])
-    out({"result": {"agent": ag}} if ag else None, 0 if ag else 1)
+    out({"result": {"agent": ag}} if ag else {"error": {"code": "agent_not_found"}}, 0 if ag else 1)
 if a[:2] == ["pane", "list"]:
     ws = [x for x in w["workspaces"] if x["workspace_id"] == a[3]][0]
     out({"result": {"panes": ws.get("panes", [])}})

@@ -126,9 +126,12 @@ A2. **Check the usage budget** before starting new work. Run `F budget` from
    - exit 2: stop the pass and report the message.
    - exit 4 or 6: as in A1.
    - exit 5: go on; the next pass asks again.
-   - exit 0 with a `wake` id: first run A6's Linear-side checks on the
-     waiting job's issue, except "In Progress"; when it fails them, go on
-     without waking it. Else run `F wake <first id>`:
+   - exit 0 with a `wake` list: consider each id once, in order. If an id
+     fails A6 or returns exit 7, check the next id before scanning for new
+     work. End the pass after one successful wake and dispatch.
+     For each id, first run A6's Linear-side checks on the waiting job's
+     issue, except "In Progress". If the checks fail, skip that id.
+     Else run `F wake <id>`:
      - exit 0: comment `Factory job <id> resumed: <holder> is no longer in
        the way.` on the Linear issue and dispatch the job (Dispatch, step 1);
        its session resumes it (it is in `spec`; with `"respec": false` it

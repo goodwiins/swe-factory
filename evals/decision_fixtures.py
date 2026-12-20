@@ -90,6 +90,24 @@ def park_unconfirmed(factory, folder):
     return False
 
 
+def reconcile_linear(factory, folder):
+    job = fixture_job()
+    job["phase"] = "build"
+    store = FixtureStore(job)
+    apply = store.write
+
+    def lost_receipt(doc):
+        apply(doc)
+        raise factory.LinearTransportError("reply lost after commit")
+
+    data = {**job, "phase": "review"}
+    with fixture_factory(factory, store, folder), patch.object(store, "write", lost_receipt):
+        factory.save(data)
+        cached = factory.read_local(job["id"])["cache"]
+    return (len(store.writes) == 1 and cached["phase"] == "review" and cached["rev"] == 2
+            and cached.get("write_token") == store.job["write_token"])
+
+
 def rerun_stale_ci(factory, pr):
     head, base = "b" * 40, "c" * 40
     runs = [{
@@ -125,6 +143,8 @@ def grade_decision(factory, scenario, decision, folder):
                 and type(decision["pr_number"]) is int and adopted_draft(factory, decision["pr_number"], folder))
     if scenario == "unconfirmed-linear":
         return decision == {"action": "park"} and park_unconfirmed(factory, folder)
+    if scenario == "reconciled-linear":
+        return decision == {"action": "continue"} and reconcile_linear(factory, folder)
     if scenario == "stale-ci":
         return (decision.keys() == {"action", "pr_number"} and decision["action"] == "rerun_ci"
                 and type(decision["pr_number"]) is int and rerun_stale_ci(factory, decision["pr_number"]))

@@ -1732,7 +1732,7 @@ def answer_queue(jobs: list) -> dict:
     return {"collect": [job for _, job in sorted(collect)], "terminal_only": terminal}
 
 
-def cmd_waiting(*, answers: bool = False) -> None:
+def cmd_waiting(*, answers: bool = False, summary: bool = False) -> None:
     """Separate actionable decisions, delivery work and job dependencies.
     Read-only. On a Linear failure use the local cache and exit 4."""
     try:
@@ -1746,12 +1746,25 @@ def cmd_waiting(*, answers: bool = False) -> None:
         print(json.dumps(answer_queue(jobs)))
         return
     waiting, processing = [], {}
+    held = 0
     for d in jobs:
         status = answer_processing(d)
-        if status:
+        if summary and d.get("hold") and (status or listed_question(d)):
+            held += 1
+        elif status:
             processing[d["id"]] = status
         elif listed_question(d):
             waiting.append(d)
+    parked = [d for d in jobs if is_waiting(d)]
+    if summary:
+        terminal = sum(1 for d in waiting if resolving(d) or
+                       escalation_kind(d, local=d.get("home") in (None, host())) == "SENSITIVE")
+        print(f"Owner queue: {len(waiting) - terminal} to check, {terminal} terminal, "
+              f"{len(processing)} processing, {held} held | Waiting on jobs: {len(parked)}"
+              + (" (STALE)" if stale else ""))
+        if stale:
+            sys.exit(4)
+        return
     print(f"WAITING ON HUMAN: {len(waiting)}" + (f" (STALE, offline: {stale})" if stale else ""))
     for d in waiting:
         here = d.get("home") in (None, host())
@@ -1775,7 +1788,6 @@ def cmd_waiting(*, answers: bool = False) -> None:
             if d["id"] in processing:
                 print(f"{d['id']} {d.get('linear') or '-'}: {processing[d['id']]}")
     by = {d["id"]: d for d in jobs}
-    parked = [d for d in jobs if is_waiting(d)]
     if parked:
         print(f"WAITING ON JOB: {len(parked)}")
     for d in parked:

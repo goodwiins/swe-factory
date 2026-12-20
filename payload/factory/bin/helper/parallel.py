@@ -1988,7 +1988,7 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
         # Q7: the dispatcher drives a queued job homed here before anything new.
         for q in others:
             if (q.get("phase") in ACTIVE and _here(q) and not is_running(q, t) and not q.get("hold")
-                    and not loop_skip(q)   # GOO-899, GOO-904: F active never hands it out
+                    and not loop_skip(q) and not codex_writers_problem(q)  # F active skips these
                     and admit(q, jobs, False, slots, sid, t, cache)[0]):
                 return False, f"drive {q['id']} first: /swe-factory resume {q['id']}"
     if d is not None and steps >= 3:
@@ -2043,20 +2043,20 @@ def _off_wake(jobs: list[dict]) -> list[str]:
         return []
     w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))  # GOO-879: the loop never wakes them
-                and not folder_skip(d)),  # GOO-899: nor these
+                and not folder_skip(d) and not codex_writers_problem(d)),
                key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     return [w[0]["id"]] if w else []
 
 
 def _folder_skips(jobs: list[dict]) -> list[dict]:
-    """GOO-899: the unfinished jobs homed here (waiting or active) that the
-    loop would wake or drive but for their repo folder, which is not on
-    this Mac ({id, why}); folder_skip, so never one another session drives."""
+    """Explain missing local folders and jobs this session cannot wake."""
     out = []
     for d in jobs:
         if ((is_waiting(d) or d.get("phase") in ACTIVE) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))):
             why = folder_skip(d)
+            if not why and is_waiting(d):
+                why = codex_writers_problem(d)
             if why:
                 out.append({"id": d["id"], "why": why})
     return out
@@ -2074,7 +2074,7 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
     for w in waiting:
         if w.get("hold") or not autonomous_ok(job_repo(w)):  # GOO-879: never woken by the loop
             continue
-        if folder_skip(w):  # GOO-899: its session cannot open here
+        if folder_skip(w) or codex_writers_problem(w):  # F wake would refuse this session
             continue
         mine = _spec_list(w)
         if mine is not None:

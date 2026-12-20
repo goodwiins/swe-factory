@@ -490,6 +490,7 @@ def test_an_existing_workspace_needs_no_profile(js, monkeypatch, capsys):
     del w.agents[name]
     for p in w.workspaces[0]["panes"]:
         p["agent"] = None
+        p["agent_status"] = None
     w.profile = None
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
@@ -809,7 +810,7 @@ def stamp_parked(js, value, job=JOB):
     js.write_state(jobs)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "future", True, "2026-12-01"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1, 10**400, "future", True, "2026-12-01"])
 def test_an_unusable_parked_since_is_stamped_again(js, monkeypatch, capsys, bad):
     """A stamp that is not a finite time in the past (NaN, inf, a future
     time, a bool, a string) counts as none: the pass stamps it again and
@@ -1026,7 +1027,7 @@ def test_goo1069_status_shows_when_a_parked_session_may_close(js, monkeypatch, c
     row = json.loads(run(js, w, monkeypatch, capsys, "status", JOB)[1])["sessions"][0]
     assert (row["parked_since"], row["closes_after"]) == (1000.0, 1000.0 + js.PARKED_GRACE)
     assert js.STATE.read_text() == before
-    for bad in (True, "1000", None):
+    for bad in (True, "1000", None, -1, 10**400, float("nan")):
         doc["jobs"][JOB]["parked_since"] = bad
         js.STATE.write_text(json.dumps(doc))
         row = json.loads(run(js, w, monkeypatch, capsys, "status", JOB)[1])["sessions"][0]
@@ -1329,7 +1330,7 @@ def test_real_process_with_no_record_is_silent_and_writes_nothing(tmp_path):
     r = subprocess.run([sys.executable, str(JS_PATH), "open", JOB], env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 4 and json.loads(r.stdout)["why"] == "herdr is not reachable"
-    assert (fake / "calls.log").read_text().splitlines() == ["herdr agent list", "herdr workspace list"]
+    assert (fake / "calls.log").read_text().splitlines() == ["herdr agent list", "herdr workspace list"] * 2
     assert not (home / ".claude" / "factory" / "job-sessions.json").exists()
 
 
@@ -1549,3 +1550,62 @@ def test_open_with_an_unreadable_list_is_still_herdr_not_reachable(js, monkeypat
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 4 and got == {"job": JOB, "action": "none", "why": "herdr is not reachable"}
     assert w.acts() == [] and not js.STATE.exists()
+
+
+def test_open_recovers_one_transient_inventory_failure_before_handoff(js, monkeypatch, capsys):
+    w = World()
+    real = w.herdr
+
+    def flaky(a):
+        if a == ["agent", "list"] and w.herdr_calls().count(a) == 1:
+            raise subprocess.TimeoutExpired(a, 10)
+        return real(a)
+
+    monkeypatch.setattr(w, "herdr", flaky)
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started"
+    assert w.herdr_calls().count(["agent", "list"]) == 2
+    assert w.helper_calls().count(["handoff", JOB]) == 1
+    assert len(w.workspaces) == len(w.prompts()) == 1
+
+
+def test_open_cannot_treat_an_unreadable_pane_as_a_missing_workspace(js, monkeypatch, capsys):
+    w = World()
+    name = with_session(js, w, monkeypatch, capsys)
+    del w.agents[name]
+    w.fail.add("pane list")
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 4 and "pane list" in got["why"]
+    assert not w.acts() and ["handoff", JOB] not in w.helper_calls()
+    assert len(w.workspaces) == 1
+
+
+def test_unreadable_workspace_refresh_uses_created_pane_id(js, monkeypatch, capsys):
+    w = World()
+    real = w.herdr
+
+    def damaged(a):
+        if a == ["workspace", "list"] and w.workspaces:
+            return w._ok({"result": [1]})
+        return real(a)
+
+    monkeypatch.setattr(w, "herdr", damaged)
+    assert opened(js, w, monkeypatch, capsys)[0] == 0
+    assert record(js)[JOB]["workspace_id"] == w.workspaces[0]["workspace_id"]
+
+
+@pytest.mark.parametrize("agent,status", [("claude", None), (None, "working"), ("claude", "unknown")])
+def test_incomplete_occupied_pane_is_never_reused(js, monkeypatch, agent, status):
+    w = World(workspaces=[{"workspace_id": "w1", "panes": [
+        {"pane_id": "w1:p1", "agent": agent, "agent_status": status}]}])
+    monkeypatch.setattr(js, "subprocess", w.ns())
+    assert js.shell_pane("w1") is None
+
+
+@pytest.mark.parametrize("count", [None, True, 0, "1"])
+def test_closing_requires_one_confirmed_pane(js, monkeypatch, capsys, count):
+    w, _ = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    w.workspaces[0]["pane_count"] = count
+    code, out = run(js, w, monkeypatch, capsys, "close-finished")
+    assert code == 0 and "left alone" in out and not w.acts()
+    assert JOB in record(js)

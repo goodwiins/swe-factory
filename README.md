@@ -152,6 +152,15 @@ confirmation appears under `FACTORY PROCESSING`. The next eligible worker
 checks it again. A delayed check is shown with a recovery command. You
 can leave the reply and the label alone.
 
+Use `factory --read-only waiting --summary` for counts only. It separates
+questions to check, terminal decisions, answers being processed, held
+decisions and jobs waiting on other jobs. A stale summary exits 4.
+
+Factory retries a transient Linear read once within the original timeout.
+If the connection drops during a job save, Factory reads the shared job
+back. It accepts the save only when the full document and its unique write
+token match. It never resends the mutation during recovery.
+
 If an older job lacks its original question hash, the worker must ask
 again with `F escalate <job> <kind>` before collecting any answer. The same
 applies to a rewritten question. Restore a missing decision file first.
@@ -201,7 +210,9 @@ Parallel mode defaults to two slots. From your own terminal on the Mac
 that runs the jobs, use `~/.claude/factory/bin/factory parallel on --slots 4`
 to enable four, or choose three. Authenticate when prompted. Verify with
 `~/.claude/factory/bin/factory parallel`. The watchdog keeps one dispatcher
-per enabled slot. Additional jobs still require 20 GB free, fresh usage
+per enabled slot. It starts a replacement only when Herdr confirms the
+agent is missing. If the lookup or workspace inventory fails, it waits
+until the next check. Additional jobs still require 20 GB free, fresh usage
 and compatible file claims. Running jobs on other Macs count toward the
 limit for additional work. Lowering capacity leaves running jobs alone.
 Before rolling back to an older two-slot release, set the count back to two

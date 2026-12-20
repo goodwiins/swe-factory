@@ -136,7 +136,7 @@ def test_skill_text_contract():
     assert "On `F reopen` exit 0, run `F claim <job>` at once" in auto
     assert "`F init ... --linear GOO-n` exit 1, whatever the text: start nothing, print `Factory paused: <message>`" in auto
     assert "Never add `--parallel`." in auto
-    assert "run `F wake <first id>`" in auto and "except \"In Progress\"" in auto
+    assert "run `F wake <id>`" in auto and "except \"In Progress\"" in auto
     # Fix round 1: F slot's own exits 4, 5 and 6, and the back-off on a
     # repeated refusal (F slot and INIT: REFUSED).
     s2 = auto.split("**A2b. Room for a job.**", 1)[1].split("A3. **Find candidates.**", 1)[0]
@@ -485,14 +485,16 @@ def test_autonomous_wake_exit_7_is_a_holder_and_4_is_linear():
     on); exit 4 is only the store being down (as in A1). GOO-867 (12): both were exit 4. GOO-881:
     the wake bullet names the autonomous steps A6 and A1, never `## Steps`' step 6 or step 1."""
     step = bounded(sf_file("loop.md"), "**A2b. Room for a job.**", "A3. **Find candidates.**")
-    wake = bounded(step, "Else run `F wake <first id>`", "exit 0 otherwise: go on")
+    assert "check the next id before scanning for new work" in step
+    assert "End the pass after one successful wake and dispatch." in step
+    wake = bounded(step, "Else run `F wake <id>`", "exit 0 otherwise: go on")
     assert ('exit 7 with `"woke": false` on stdout (a holder still blocks it, so the slot\'s list was '
             "stale): go on without waking it; never set a hold for this.") in wake
     assert "exit 4 (Linear down) or 6: as in A1." in wake
     assert "exit 4 with" not in wake and "exit 4 or 6: as in step 1" not in wake
     assert "as in step 1" not in step and "step 6's" not in step
     assert "first run A6's Linear-side checks on the waiting job's issue, except \"In Progress\"" in step
-    assert "exit 4 or 6: as in A1" in step.split("Else run `F wake <first id>`", 1)[0]
+    assert "exit 4 or 6: as in A1" in step.split("Else run `F wake <id>`", 1)[0]
     assert "{still[0]['unblock']}\", 7)" in helper_text()
     assert '"woke": False, "blocked_by": still' in helper_text()
 
