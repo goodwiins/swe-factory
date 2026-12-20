@@ -2422,7 +2422,7 @@ def rebuilt(d: dict) -> bool:
 
 
 def shortlist_row(row: dict, team: str, profiles: list[dict]):
-    """Return sort key, repo and resume restriction. No issue text goes to the agent."""
+    """Return only the sort key, repo and resume restriction for discovery."""
     key, priority = row["identifier"], row["priority"]
     created = epoch(row["createdAt"])
     labels, children = row["labels"], row["children"]["nodes"]
@@ -2474,9 +2474,52 @@ def scan_cursor() -> str:
         os.close(fd)
 
 
-def cmd_shortlist(*, with_claims: bool = False) -> None:
+def review_evidence(row: dict, repo: str, profiles: list[dict], *, resume: bool) -> dict:
+    """Repeat the discovery exclusions before returning any request text.
+    A6 still decides scope, written dependencies and whether a comment is safe."""
+    state, project = row["state"]["name"], row["project"]
+    if (not isinstance(state, str) or not state.strip()
+            or project is not None and (not isinstance(project["id"], str) or not project["id"].strip())
+            or row["description"] is not None and not isinstance(row["description"], str)):
+        raise StoreError("invalid issue detail")
+    if state not in ("Backlog", "Todo"):
+        return {"excluded": "left Backlog or Todo"}
+    item = shortlist_row(row, row["team"]["key"], profiles)
+    if not item:
+        if row["children"]["nodes"]:
+            return {"excluded": "has sub-issues"}
+        if row["title"].lstrip().casefold().startswith("[owner]"):
+            return {"excluded": "owner-only"}
+        if any(n["name"].strip().casefold() in ("security", "factory-skip") for n in row["labels"]["nodes"]):
+            return {"excluded": "excluded label"}
+        return {"excluded": "manual or unavailable project"}
+    if item[1] != repo:
+        return {"excluded": "repository changed"}
+    if item[2] and not resume:
+        return {"excluded": "resume only"}
+    return {"state": state, "project": project, "labels": [n["name"] for n in row["labels"]["nodes"]],
+            "assignee": row["assignee"], "blockedBy": row["blockedBy"],
+            "title": row["title"], "descriptionChars": len(row["description"] or "")}
+
+
+def request_parts(text: str) -> list[str]:
+    """Keep printed JSON lines below 2,000 characters even for escape-heavy code."""
+    parts = []
+    for i in range(0, len(text), 1000):
+        part = text[i:i + 1000]
+        if len(json.dumps(part, ensure_ascii=False)) <= 1800:
+            parts.append(part)
+        else:
+            # One control character can require six characters in JSON.
+            parts.extend(part[j:j + 300] for j in range(0, len(part), 300))
+    return parts
+
+
+def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
+    if with_dependencies and not READ_ONLY:
+        die("use --read-only shortlist --with-dependencies")
     if with_claims and not READ_ONLY:
         die("use --read-only shortlist --with-claims")
     try:
@@ -2510,7 +2553,7 @@ def cmd_shortlist(*, with_claims: bool = False) -> None:
               "repos": {key: repo for (_, _, key), repo, _ in ranked
                         if key in selected and repo != DEFAULT_REPO},
               "resume_only": [key for (_, _, key), _, only in ranked if key in selected and only]}
-    if with_claims:
+    if with_claims or with_dependencies:
         # Share the inventory and branch listing across windows. Keep profile
         # isolation and the existing bounded PR and comment batches.
         groups = {}
@@ -2525,7 +2568,34 @@ def cmd_shortlist(*, with_claims: bool = False) -> None:
             review.update(key for key in check["free"] if key not in result["resume_only"])
         result["checks"] = checks
         result["review"] = [key for key in order if key in review]
-    print(json.dumps(result, separators=(",", ":")))
+        if with_dependencies:
+            # Fetch only confirmed A5 candidates. Fail the whole pass before
+            # printing anything if even the last batch is incomplete.
+            details = {}
+            try:
+                for repo, issues in groups.items():
+                    candidates = [key for key in issues if key in review]
+                    if candidates:
+                        with repo_ctx(repo):
+                            details.update(STORE.dependency_window(candidates))
+                # Put the decision fields together before the long requests.
+                # Page by line even when a single paragraph exceeds a tool read.
+                evidence, requests = {}, {}
+                for key in result["review"]:
+                    repo = result["repos"].get(key, DEFAULT_REPO)
+                    evidence[key] = review_evidence(details[key], repo, profiles,
+                                                    resume=key in checks[repo]["resume"])
+                    if "excluded" not in evidence[key]:
+                        requests[key] = request_parts(details[key]["description"] or "")
+                result.update(dependencies=evidence, requests=requests, complete=len(evidence))
+            except StoreError as e:
+                store_fail(StoreError(f"incomplete Linear dependency check: {e}"))
+            except (KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+                store_fail(StoreError("incomplete Linear dependency check, retry next pass"))
+    if with_dependencies:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+    else:
+        print(json.dumps(result, separators=(",", ":")))
 
 
 def cmd_claimable(issues: list[str]) -> None:
