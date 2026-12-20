@@ -53,6 +53,7 @@ RO_CMDS = [
 ]
 # fix round 2: new read commands (not in the differential: factory.pre-ro lacks them)
 RO_NEW = [["chat-pending"], ["chat-ready"], ["ask-marker", J4], ["growth", J1]]  # ask-marker: fix round 4
+RO_NEW += [["waiting", "--summary"]]
 # GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
 RO_NEW += [["list", "--json"], ["constants"], ["shortlist"], ["waiting", "--answers"]]
 RO_NEW += [["review-target", "GOO-1", "41"], ["review-context", "41", "a"*40, "b"*40]]

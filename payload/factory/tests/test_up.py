@@ -141,7 +141,7 @@ class World:
             return self._ok({"result": {"workspaces": self.workspaces}})
         if a[:2] == ["agent", "get"]:
             got = self.agents.get(a[2])
-            return self._ok({"result": {"agent": got}}) if got else self._ok(None, 1)
+            return self._ok({"result": {"agent": got}}) if got else self._ok({"error": {"code": "agent_not_found"}}, 1)
         if a[:2] == ["pane", "list"]:
             ws = next(w for w in self.workspaces if w["workspace_id"] == a[3])
             return self._ok({"result": {"panes": ws.get("panes", [])}})
@@ -1049,3 +1049,76 @@ def test_watchdog_limits_dispatchers_to_owner_slots(tmp_path, monkeypatch, capsy
     prompts = [c[2:] for c in w.acts() if c[:2] == ["agent", "prompt"] and c[2].startswith("factory-")]
     assert prompts == [[f"factory-{i}", f"/loop /swe-factory next --slot {i}"]
                        for i in range(2, slots + 1) if slots <= 4]
+
+
+@pytest.mark.parametrize("failure", ["timeout", "bad json", "server error", "pane list"])
+def test_uncertain_herdr_read_never_creates_a_duplicate(tmp_path, monkeypatch, capsys, failure):
+    w = alive_world()
+    w.workspaces = [{"workspace_id": "w1", "label": "factory"}]
+    real = w.herdr
+
+    def broken(a):
+        if a == ["agent", "get", "factory"]:
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(a, 10)
+            if failure == "bad json":
+                return subprocess.CompletedProcess(a, 0, "{}", "")
+            if failure == "server error":
+                return subprocess.CompletedProcess(a, 1, "", '{"error":{"code":"busy"}}')
+            return subprocess.CompletedProcess(a, 1, "", '{"error":{"code":"agent_not_found"}}')
+        if a[:2] == ["pane", "list"]:
+            return w._ok(None, 1)
+        return real(a)
+
+    monkeypatch.setattr(w, "herdr", broken)
+    lines, state = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert not w.acts()
+    assert "review" in json.loads(state) and ["chat-pending"] in [a[1:] for a in w.calls]
+    assert any("factory:" in l and "unavailable" in l for l in lines)
+    assert all(t for a, t in zip(w.calls, w.timeouts) if a[0] == "herdr")
+
+
+def test_failed_stale_prompt_does_not_restart_two_hour_clock(tmp_path, monkeypatch, capsys):
+    w = alive_world()
+    real = w.herdr
+
+    def fail(a):
+        if a[:3] == ["agent", "prompt", "factory"]:
+            return w._ok(None, 1)
+        return real(a)
+
+    prev = stale_state(("factory",))
+    monkeypatch.setattr(w, "herdr", fail)
+    lines, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, state=prev)
+    assert json.loads(st)["factory"] == prev["factory"]
+    assert any("FAILED" in l for l in lines)
+    monkeypatch.setattr(w, "herdr", real)
+    w.calls.clear()
+    _, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, state=json.loads(st))
+    assert len(w.acts()) == 1 and w.acts()[0][:3] == ["agent", "prompt", "factory"]
+    assert json.loads(st)["factory"]["since"] == T_UP
+
+
+@pytest.mark.parametrize("bad", [True, -1, 10**400, float("nan"), T_UP + 1])
+def test_bad_watchdog_clock_restarts_grace(tmp_path, monkeypatch, capsys, bad):
+    w = alive_world()
+    prev = {"factory": {"seq": 7, "since": bad}}
+    _, st = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys, state=prev)
+    assert json.loads(st)["factory"]["since"] == T_UP
+    assert not w.acts()
+
+
+def test_stalled_gc_does_not_starve_owner_answers(tmp_path, monkeypatch, capsys):
+    w = alive_world(chat_pending=_pending("j1"), answers={"j1": [_answers_out(new=1)]})
+    real = w.run
+
+    def stalled(argv, **kw):
+        if argv[1:2] == ["gc"]:
+            assert kw["timeout"] == 300
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        return real(argv, **kw)
+
+    monkeypatch.setattr(w, "run", stalled)
+    lines, _ = run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    assert "gc: timed out after 300 s" in lines
+    assert "answers: j1: posted 1 to Linear" in lines

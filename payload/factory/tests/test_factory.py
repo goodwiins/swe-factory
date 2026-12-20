@@ -3758,6 +3758,175 @@ def test_answers_take_linear_owner_comments_from_the_owner_only(jobs, monkeypatc
     assert [a["body"] for a in out["answers"]] == ["Owner: yes, docs only."]
 
 
+@pytest.mark.parametrize("failure,wait", [
+    ("timeout", 0), ("reset", 0), ("cut", 0), (502, 0), (503, 0), (504, 0), (429, 1),
+])
+def test_linear_transient_query_retries_once_within_budget(monkeypatch, failure, wait):
+    import http.client
+    import io
+    import urllib.error
+    import urllib.request
+    store = F.LinearStore()
+    store._key = "fixture"
+    attempts, sleeps = [], []
+    monkeypatch.setattr(F.time, "sleep", sleeps.append)
+
+    def open_query(req, timeout):
+        attempts.append((req.data, timeout))
+        if len(attempts) == 1:
+            if failure == "timeout":
+                raise TimeoutError
+            if failure == "reset":
+                raise urllib.error.URLError(ConnectionResetError())
+            if failure == "cut":
+                raise http.client.IncompleteRead(b"partial")
+            hdrs = {"Retry-After": str(wait)} if wait else {}
+            raise urllib.error.HTTPError(req.full_url, failure, "", hdrs, io.BytesIO(b"{}"))
+        return io.BytesIO(b'{"data":{"ok":true}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", open_query)
+    assert store.gql("  query{ok}") == {"ok": True}
+    first, second = attempts
+    assert first[0] == second[0] and 0 < second[1] <= first[1] <= 20
+    assert len(sleeps) == 1 and wait <= sleeps[0] < wait + 1
+
+
+@pytest.mark.parametrize("query,code,delay", [
+    ("mutation{write}", 503, None), (" mutation{write}", 429, "1"),
+    ("query{ok}", 429, "90"), ("query{ok}", 503, "later"),
+    ("query{ok}", 401, None), ("query{ok}", 400, None),
+])
+def test_linear_never_replays_writes_or_refusals(monkeypatch, query, code, delay):
+    import io
+    import urllib.error
+    import urllib.request
+    store = F.LinearStore()
+    store._key = "fixture"
+    calls = []
+
+    def fail(req, timeout):
+        calls.append(req)
+        hdrs = {"Retry-After": delay} if delay else {}
+        raise urllib.error.HTTPError(req.full_url, code, "", hdrs, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    with pytest.raises(F.StoreError, match=str(code)):
+        store.gql(query)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("elapsed,expected", [(0, 2), (20, 1)])
+def test_linear_retry_stops_at_second_failure_or_deadline(monkeypatch, elapsed, expected):
+    import urllib.request
+    store = F.LinearStore()
+    store._key = "fixture"
+    calls = []
+    clock = [100.0]
+
+    def fail(req, timeout):
+        calls.append(timeout)
+        clock[0] += elapsed
+        raise TimeoutError
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(F.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(F.time, "sleep", lambda delay: None)
+    with pytest.raises(F.StoreError):
+        store.gql("query{ok}")
+    assert len(calls) == expected
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_lost_linear_save_reply_reconciles_original_write_once(jobs, monkeypatch, applied):
+    make_job(jobs, "j")
+    data = F.load("j")
+    data["round"] = 2
+    calls = []
+    original = F.STORE.write
+
+    def lose_reply(doc):
+        calls.append(doc)
+        if applied:
+            original(doc)
+        raise F.LinearTransportError("reply lost")
+
+    monkeypatch.setattr(F.STORE, "write", lose_reply)
+    assert call(F.save, data) == (0 if applied else 4)
+    assert len(calls) == 1
+    assert F.read_local("j")["cache"]["round"] == (2 if applied else 1)
+
+
+@pytest.mark.parametrize("op", ["jobs", "comments"])
+@pytest.mark.parametrize("cursors", [[None], ["a", "b", "a"]])
+def test_linear_broken_pagination_does_not_spin(monkeypatch, op, cursors):
+    store = F.LinearStore()
+    seen = []
+
+    def data(q, v):
+        cursor = cursors[len(seen)]
+        seen.append(cursor)
+        page = {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": cursor}}
+        return {"attachments": page, "issue": {"comments": page}}
+
+    monkeypatch.setattr(store, "gql", data)
+    with pytest.raises(F.StoreError, match="cursor"):
+        store.list() if op == "jobs" else store.comments("GOO-1")
+    assert seen == cursors
+
+
+@pytest.mark.parametrize("op", ["jobs", "comments"])
+@pytest.mark.parametrize("page", [[], {"nodes": None}, {"nodes": [None]}])
+def test_linear_malformed_page_is_not_an_empty_inventory(monkeypatch, op, page):
+    store = F.LinearStore()
+    monkeypatch.setattr(store, "gql", lambda q, v: {"attachments": page, "issue": {"comments": page}})
+    with pytest.raises(F.StoreError, match="invalid"):
+        store.list() if op == "jobs" else store.comments("GOO-1")
+
+
+@pytest.mark.parametrize("field,value", [("rev", 0), ("write_token", "unrelated"), ("phase", "blocked"), ("round", 3),
+                                          ("lease_generation", 99), ("lease", {"session": "other"})])
+def test_lost_receipt_cannot_accept_changed_job(jobs, monkeypatch, field, value):
+    make_job(jobs, "j")
+    data = F.load("j")
+    data["round"] = 2
+    original = F.STORE.write
+
+    def overwritten(doc):
+        original({**doc, field: value})
+        raise F.LinearTransportError("reply lost")
+
+    monkeypatch.setattr(F.STORE, "write", overwritten)
+    assert call(F.save, data) == 4
+    assert F.read_local("j")["cache"]["round"] == 1
+
+
+@pytest.mark.parametrize("data", [
+    {"viewer": "malformed"}, {"i0": []}, {"i0": {"comments": {"nodes": []}}},
+    {"i0": {"comments": {"nodes": [], "pageInfo": {"hasNextPage": 0}}}},
+])
+def test_bad_linear_window_does_not_clear_an_owner_question(monkeypatch, data):
+    store = F.LinearStore()
+    monkeypatch.setattr(store, "gql", lambda q, v: data)
+    with pytest.raises(F.StoreError, match="invalid"):
+        store.comment_window(["GOO-1"])
+
+
+def test_waiting_summary_separates_owner_processing_and_dependencies(jobs, capsys, monkeypatch):
+    direct_thread(jobs, monkeypatch)
+    assert call(F.cmd_answers, "j") == 0
+    capsys.readouterr()
+    make_job(jobs, "decision", phase="escalated", kind="POLICY")
+    make_job(jobs, "sensitive", phase="escalated", kind="SENSITIVE")
+    make_job(jobs, "held", phase="escalated", kind="POLICY", hold="owner")
+    make_job(jobs, "blocked", phase="blocked", waits_on=[{"job": "held", "kind": "file"}])
+    assert call(F.dispatch, ["waiting", "--summary"]) == 0
+    out = capsys.readouterr().out
+    assert out == "Owner queue: 1 to check, 1 terminal, 1 processing, 1 held | Waiting on jobs: 1\n"
+    F.STORE.offline = True
+    assert call(F.dispatch, ["waiting", "--summary"]) == 4
+    assert "STALE" in capsys.readouterr().out
+
+
 def test_linear_comments_carry_their_author_and_the_viewer_is_read_once(monkeypatch):
     """GOO-868 (8): the comments query fetched only body and createdAt."""
     s = F.LinearStore()

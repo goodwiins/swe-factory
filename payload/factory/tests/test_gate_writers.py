@@ -885,3 +885,23 @@ def test_codex_interim_verdict_is_not_a_completed_answer():
     lines.insert(-1, json.dumps({"type": "item.completed", "item": {"type": "command_execution"}}))
     with pytest.raises(ValueError):
         F.codex_final_message("\n".join(lines), "codex-" + CODEX)
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_codex_slot_skips_checked_waiter_and_finds_next(jobs, monkeypatch, capsys, parallel):
+    monkeypatch.setenv("CODEX_THREAD_ID", CODEX)
+    monkeypatch.setattr(F, "free_gb", lambda: 60)
+    if parallel:
+        F.PAR_MODE_FILE.write_text("on 2 2026-11-26\n")
+    for jid, flags in [("a", {"writers_pin": "on"}), ("b", {"writers_off": True})]:
+        make_job(jobs, jid, phase="blocked", created=new(), waits_on=[{"job": "done"}], **flags)
+        F.load(jid)
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["wake"] == ["b"]
+    assert out["skipped"][0]["id"] == "a" and "writer notes" in out["skipped"][0]["why"]
+    assert all(d["lease"] is None for d in F.STORE.docs.values())
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    assert call(F.cmd_slot, []) == 0
+    assert json.loads(capsys.readouterr().out)["wake"] == (["a", "b"] if parallel else ["a"])
