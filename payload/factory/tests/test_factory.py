@@ -1101,6 +1101,38 @@ def test_sheets_pair_before_and_after(jobs, capsys):
     assert len(out["sheets"]) == 1 and Path(out["sheets"][0]).read_bytes()[:4] == b"\x89PNG"
 
 
+def test_incomplete_builder_pair_is_missing_evidence(jobs, capsys):
+    make_job(jobs, "j")
+    shots = jobs / "j" / "screenshots"
+    shots.mkdir()
+    png(shots / "main-before.png", 8, 8, (0, 200, 0))
+    png(shots / "other-after.png", 8, 8, (0, 0, 200))
+    scratch = jobs / "j" / "scratch"
+    scratch.mkdir(exist_ok=True)
+    for side in ("before", "after"):
+        png(scratch / f"old-{side}.png", 8, 8, (0, 0, 200))
+    assert call(F.cmd_sheets, "j") == 1
+    out = capsys.readouterr()
+    assert not out.out and "no <state>-before.png / <state>-after.png pairs" in out.err
+    assert not (shots / "sheets").exists()
+    # With no current captures, the legacy scratch directory still works.
+    shutil.rmtree(shots)
+    assert call(F.cmd_sheets, "j") == 0
+    assert json.loads(capsys.readouterr().out)["states"] == {"sheet-01.png": ["old"]}
+
+
+def test_unreadable_shots_are_not_missing_builder_evidence(jobs, capsys, monkeypatch):
+    make_job(jobs, "j")
+
+    def denied(*args, **kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(F, "_dir_chain", denied)
+    assert call(F.cmd_sheets, "j") == 1
+    out = capsys.readouterr()
+    assert "access denied" in out.err and "no <state>-before.png" not in out.err
+
+
 def test_sheets_follow_no_link_the_job_planted(jobs, tmp_path, capsys):
     """Security backlog: sheets followed links in the job's folders. A linked
     <state>-before.png put another file into a sheet that goes to Linear; a

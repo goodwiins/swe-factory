@@ -2163,17 +2163,20 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
         die("usage: sheets <job> [--verify]", 2)
     if not JOB_ID.fullmatch(job):  # GOO-868: `F sheets ../../x` was a path
         die(f"bad job id {job!r}", 2)
-    if extra:
-        src = [job, "verify", "screenshots"]
-        if not _sheet_pairs_in(src):
+    src = [job, "verify", "screenshots"] if extra else [job, "screenshots"]
+    files = _sheet_files(src)
+    if not extra and not any(n.endswith(("-before.png", "-after.png")) for n in files):
+        # Only older jobs used scratch/. Never fill a partial capture with
+        # stale pairs from a different directory.
+        src = [job, "scratch"]
+        files = _sheet_files(src)
+    if not any(n.removesuffix("-before.png") + "-after.png" in files
+               for n in files if n.endswith("-before.png")):
+        if extra:
             die("no verifier screenshot pairs in verify/screenshots/ (links are not followed)", 1)
-        out = src + ["sheets"]
-    else:
-        src = next((p for p in ([job, "screenshots"], [job, "scratch"]) if _sheet_pairs_in(p)), None)
-        if not src:
-            die("no <state>-before.png / <state>-after.png pairs in screenshots/ "
-                "(links are not followed)", 1)
-        out = [job, "screenshots", "sheets"]
+        die("no <state>-before.png / <state>-after.png pairs in screenshots/ "
+            "(links are not followed)", 1)
+    out = src + ["sheets"] if extra else [job, "screenshots", "sheets"]
     try:
         os.close(_dir_chain(JOBS, out, create=True))
     except OSError as e:
@@ -2200,17 +2203,18 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
                       "sizes": sizes, "states": states}))
 
 
-def _sheet_pairs_in(parts: list[str]) -> bool:
-    """Whether JOBS/<parts> is a folder, reached without following a link,
-    with a <state>-before.png in it."""
+def _sheet_files(parts: list[str]) -> set[str]:
+    """Keep a failed read distinct from missing builder evidence."""
     try:
         fd = _dir_chain(JOBS, parts)
-    except OSError:
-        return False
-    try:
-        return any(n.endswith("-before.png") for n in os.listdir(fd))
-    finally:
-        os.close(fd)
+        try:
+            return set(os.listdir(fd))
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return set()
+    except OSError as e:
+        die(f"cannot read {'/'.join(parts[1:])}/ (links are not followed): {e}", 1)
 
 
 # GOO-868: put-upload sends a job's screenshots (what `F sheets` writes, in
