@@ -821,7 +821,16 @@ In Codex, use the attended `ask_owner` form in the Codex skill instead of
 the Claude hook steps. The helper supplies the complete question. Neither
 an unattended loop nor a subagent asks the owner a question.
 
-In Claude, first run `F answers <job id>`. On exit 0 with a file go straight to
+In Claude, first run `F answers <job id>`.
+
+Before requesting a DEFECT retry, check Linear with `includeRelations: true`.
+If the failed check depends on an open `blockedBy` issue and there is no
+independent decision, stop here for this job, even on `waiting_for_owner`.
+Leave it parked. Report only the blocker and what must land, in one sentence.
+No dialog, Reply link, repost, retry request or claim about a saved answer.
+A merge or resume request never substitutes for an owner decision.
+
+On exit 0 with a file go straight to
 step 3. On `deferred`, wait. For an explicit request to change that decision
 on a named job, use a fresh dialog after the deferral. Never re-prompt on
 a missing reply. Otherwise only exit 1 needs a new question.
@@ -831,13 +840,6 @@ question changed or predates its recorded hash, follow the refresh steps
 below. Show other problems without asking for a second answer.
 Skip holds, interrupted owner resolutions and jobs on
 another Mac. Never repeat an answered question.
-
-For a DEFECT that needs a failed check retried, check the Linear issue with
-`includeRelations: true` before suggesting a retry or handing off a Reply
-link. If an open `blockedBy` issue must land first, report that dependency
-once. Leave the job parked and preserve any saved retry. Do not ask the
-owner to retry a known failure or treat a merge as an owner answer.
-An independent decision can still be asked.
 
 1. Run `F chat-ready` immediately before each batch. Save its `asked_since`
    value. On failure, follow the Linear handoff below.

@@ -61,14 +61,16 @@ instructions below apply wherever the shared workflow uses Claude tools.
   Never open a form for a `FACTORY PROCESSING` row. For an eligible local
   job, check `F answers <id>` and follow the saved-answer steps below. For a
   committed transition retry only `F answers <id> --cleanup`.
+  Before requesting a DEFECT retry, check Linear with `includeRelations: true`.
+  If the failed check depends on an open `blockedBy` issue and there is no
+  independent decision, stop here for this job, even on `waiting_for_owner`.
+  Leave it parked. Report only the blocker and what must land, in one sentence.
+  No dialog, Reply link, repost, retry request or claim about a saved answer.
+  A merge or resume request never substitutes for an owner decision.
   When the collector requires a fresh question, follow the worker refresh
   steps in `job.md`. Skip the stale question and leave the new ask parked.
   After a confirmed refresh, check `F answers <id>` once. Handle a saved
   decision or use the `waiting_for_owner` handoff below.
-  For a failed check, verify Linear `blockedBy` dependencies before
-  suggesting a retry. If a prerequisite must land first, report it once,
-  leave the job parked and preserve any saved retry. A merge or resume
-  request never substitutes for an owner decision.
   Skip deferred questions in the queue. Offer a follow-up only if the
   owner explicitly wants to change the decision on that job.
   For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool

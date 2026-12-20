@@ -1510,7 +1510,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "afeca8c4391daf0837153812f1f3db205a52fb62ac02b634bf79ff8e754d8f41",
+      "sha256": "66bb09b4c93ff66277b84ceb97c1a607aaf4368bab90e17baa4ada504a3b762f",
       "mode": 420
     },
     {
