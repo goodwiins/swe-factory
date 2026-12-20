@@ -230,6 +230,8 @@ def ro_command_problem(argv, env: dict | None = None) -> str | None:
     argv = [os.fsdecode(a) if isinstance(a, bytes) else str(a) for a in argv or []]
     if not argv:
         return "an empty command"
+    if tuple(argv) == CODEX_WRITER_VERIFY:  # verify the fixed Codex executable for admission
+        return None
     name = os.path.basename(argv[0])
     if name == "git":
         return ro_git_problem(argv[1:], env)

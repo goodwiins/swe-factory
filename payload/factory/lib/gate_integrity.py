@@ -1019,12 +1019,15 @@ def record_path(job: str, rel: str, factory: Path | None = None) -> Path:
     return factory_dir(factory) / "jobs" / job / rel
 
 
-def bind(job: str, rel: str, writer: str, factory: Path | None = None, **meta) -> bool:
+def bind(job: str, rel: str, writer: str, factory: Path | None = None, *,
+         expected_sha: str | None = None, **meta) -> bool:
     """Note, signed, that `writer` wrote the record's current content. False
     when the record or the key cannot be read, or the note not written."""
     if not JOB_ID.fullmatch(job or "") or not RECORD.fullmatch(rel or ""):
         return False
     sha = file_state(record_path(job, rel, factory))
+    if expected_sha is not None and sha != expected_sha:
+        return False
     key = gate_key(factory, create=True)
     if not SHA.fullmatch(sha) or key is None:
         return False

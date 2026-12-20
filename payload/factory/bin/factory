@@ -158,6 +158,7 @@ Commands:
                                   the merge-base of origin/develop and the job
                                   head: what reviewers diff from (exit 5: fetch
                                   failed, run again)
+  codex-writer <job> <role>       independent code, security, ui, ux or approve writer
   xreview <job> <round|canary>    run the cross-model review lens (Codex CLI)
                                   Codex builds use the Claude CLI for this lens.
   verdicts <job> <round>          gate a review round
@@ -1539,7 +1540,7 @@ def cmd_doctor() -> None:
 # constants to that job's profile before running them.
 JOB_COMMANDS = {
     "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
-    "head", "diffbase", "xreview", "verdicts", "findings", "growth", "cap", "authorize-rework", "commit", "preflight", "push",
+    "head", "diffbase", "codex-writer", "xreview", "verdicts", "findings", "growth", "cap", "authorize-rework", "commit", "preflight", "push",
     "pr-create", "pr-edit", "escalate", "reopen", "resolve", "set", "sheets", "canary", "canary-score",
     "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
     "verify-collect",
@@ -1639,6 +1640,7 @@ def dispatch(a: list) -> None:
     elif c == "lenses" and rest: cmd_lenses(rest[0])
     elif c == "head" and rest: print(head(load(rest[0])))
     elif c == "diffbase" and len(rest) == 1: cmd_diffbase(rest[0])
+    elif c == "codex-writer" and len(rest) == 2: cmd_codex_writer(*rest)
     elif c == "xreview" and len(rest) == 2: cmd_xreview(*rest)
     elif c == "verdicts" and len(rest) == 2: cmd_verdicts(*rest)
     elif c == "cap" and len(rest) == 2: cmd_cap(*rest)

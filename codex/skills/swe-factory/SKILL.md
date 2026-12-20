@@ -103,7 +103,7 @@ instructions below apply wherever the shared workflow uses Claude tools.
 
 ## Run the roles
 
-For each named Factory role, spawn a fresh Codex subagent with the session's
+Except for the gate writers below, spawn each role in a fresh Codex subagent with the session's
 model, a clean context and the exact stage prompt from the shared workflow.
 Tell it to read `~/.claude/agents/<role>.md` first and follow the body as its
 role instructions. Use the available general-purpose worker for roles that
@@ -114,13 +114,24 @@ argument and Codex's patch tool for file operations. For long helper runs,
 keep the command session ID and poll it through exit before collecting results.
 The coordinator owns job state changes. Each worker writes only the artifacts
 and code its role allows.
-Codex writes no writer notes, so where the writer check applies (GOO-906)
-`F init`, `F claim` and `F wake` refuse the job, and `F active` skips or
-defers it: report the refusal. Only the owner, from their own terminal,
-writes `shadow` to `~/.claude/factory/writers.mode` before Codex factory jobs
-start there; never write that file. For a job with a stored decision,
-`shadow` releases nothing: the only release is the owner's
-`F set <id> writers_pin=off`, from their own terminal.
+
+For checked jobs on a Mac with the signed Codex desktop CLI, use the helper
+for the review and approval files. Run the following commands one at a time.
+They launch independent read-only Codex threads. Only the helper saves the
+returned file and writer note. Never write, copy, or edit these records
+yourself. A command can save a request for changes or an escalation. Read
+the actual verdict before taking the next step.
+
+- After recording the round and selected lenses in the review phase, run
+  `F codex-writer <id> code` and `F codex-writer <id> security`. Run the same
+  command with `ui` and `ux` only when selected. Finish other lenses before
+  changing the phase. Keep the existing verifier and cross-model procedures.
+- In the approve phase, after refreshing the base and head, use
+  `F codex-writer <id> approve` each time an approver is required.
+- If the helper refuses admission, a writer fails or a required check cannot
+  run read-only, stop at that gate and report the Claude Code handoff.
+  Never change writer policy or supply an approval yourself.
+
 If independent workers are unavailable, report the blocked stage before
 starting work that requires them.
 

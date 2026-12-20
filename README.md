@@ -260,8 +260,14 @@ $swe-factory:swe-factory resume <job-id>
 $swe-factory:swe-factory next
 ```
 
-Codex runs the spec writer, builder, selected reviewers and approver as
-independent workers. Its thread holds the job lease. The optional cross-model
+Codex runs the spec writer and builder as independent workers. On a Mac
+with the signed CLI bundled in ChatGPT, Factory runs each selected reviewer
+and the approver in a fresh read-only Codex thread. The helper verifies the
+installed role, job lease, phase and revision before binding the returned
+record to its writer. Direct patches do not count as approvals. Run
+`factory --read-only doctor` from the target project to check admission.
+The coordinating Codex thread holds the job lease. If the CLI or a role is
+unavailable, use Claude Code for checked jobs. The optional cross-model
 review of a Codex build uses a local Claude CLI supporting `--restricted`.
 The `next` command drives one eligible job in the current conversation.
 The recurring Herdr service and post-PR Claude review still run in Claude Code.
