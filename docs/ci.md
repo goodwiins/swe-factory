@@ -51,9 +51,26 @@ that the supplied base is current.
    CircleCI Checks GitHub App and inspect that run's artifact.
 2. Check that the artifact head is the PR head and that its base matches the
    current target branch SHA. Update the PR and rerun CI when the base moves.
-3. If `macos_required` is true, require a successful macOS result for the same
-   head, tree and base. A change to the CI config or macOS path policy also
-   needs owner review, since the PR supplies the config that emits evidence.
+3. At the PR head, compare the downloaded CircleCI artifact with the Mac's
+   result. Use the Linux job's `checkout-evidence.json` for the first argument.
+   The Mac also writes a file with that name.
+
+   ```sh
+   git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+   python3 -I .circleci/check-macos-evidence.py \
+       "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
+   ```
+
+   The check recomputes `macos_required` from the changed paths and compares
+   the repository, head, tree and base with Git. Omit the second argument
+   only if macOS is optional. A supplied result must report a passing
+   `focused` or `full` suite. Add `--full` to require a full run even for
+   documentation changes. On `main` itself the base is its first parent.
+
+This local check validates consistency. It cannot authenticate the files or
+enforce a GitHub merge rule. Obtain the result from a trusted Mac. Changes
+to the CI config, path policy and checker need owner review because the PR
+supplies the code that produces and checks the evidence.
 
 Where GitHub rulesets support it, pin the required `linux` check to the
 CircleCI Checks App and require an up-to-date branch. Keep the job-level
