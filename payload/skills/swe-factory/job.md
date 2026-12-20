@@ -742,11 +742,16 @@ or head, or a finding count greater than at the first authorized repair.
    1. Linear `prepare_file_upload` with filename `<id>-<sheet file name>`,
       contentType `image/png` and the sheet's size.
    2. At once run `F put-upload <sheet path> '<the tool's JSON result>'`,
-      the JSON inline (the signed URL lives 60 seconds). Or write it to
+      the JSON inline (the signed URL lives 60 seconds). Only if inline
+      quoting is unsafe, Read an existing upload.json first, then write
+      the fresh response to
       `<folder>/upload.json` with the Write tool, then run
       `F put-upload <sheet path> <folder>/upload.json` in a Bash call of its
       own: a call that writes the file and runs the helper is refused
-      (GOO-880), and the retry can outlast the URL.
+      (GOO-880), and the retry can outlast the URL. Require a confirmed
+      Write for this sheet before passing a path. On any refusal stop
+      the pass. Never reuse an old file or signed URL. On the next pass
+      reconcile Linear first and prepare a fresh upload if still needed.
 
    These are required Linear writes (Ground rules). Only when every sheet
    has a confirmed `prepare_file_upload` result and `F put-upload` exit 0,

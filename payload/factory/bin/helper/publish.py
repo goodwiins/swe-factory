@@ -8,6 +8,7 @@
 # here calls any other part's names directly. Run the helper, not this file.
 from __future__ import annotations
 
+import datetime as dt
 import functools
 import hashlib
 import json
@@ -2162,17 +2163,20 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
         die("usage: sheets <job> [--verify]", 2)
     if not JOB_ID.fullmatch(job):  # GOO-868: `F sheets ../../x` was a path
         die(f"bad job id {job!r}", 2)
-    if extra:
-        src = [job, "verify", "screenshots"]
-        if not _sheet_pairs_in(src):
+    src = [job, "verify", "screenshots"] if extra else [job, "screenshots"]
+    files = _sheet_files(src)
+    if not extra and not any(n.endswith(("-before.png", "-after.png")) for n in files):
+        # Only older jobs used scratch/. Never fill a partial capture with
+        # stale pairs from a different directory.
+        src = [job, "scratch"]
+        files = _sheet_files(src)
+    if not any(n.removesuffix("-before.png") + "-after.png" in files
+               for n in files if n.endswith("-before.png")):
+        if extra:
             die("no verifier screenshot pairs in verify/screenshots/ (links are not followed)", 1)
-        out = src + ["sheets"]
-    else:
-        src = next((p for p in ([job, "screenshots"], [job, "scratch"]) if _sheet_pairs_in(p)), None)
-        if not src:
-            die("no <state>-before.png / <state>-after.png pairs in screenshots/ "
-                "(links are not followed)", 1)
-        out = [job, "screenshots", "sheets"]
+        die("no <state>-before.png / <state>-after.png pairs in screenshots/ "
+            "(links are not followed)", 1)
+    out = src + ["sheets"] if extra else [job, "screenshots", "sheets"]
     try:
         os.close(_dir_chain(JOBS, out, create=True))
     except OSError as e:
@@ -2199,24 +2203,25 @@ def cmd_sheets(job: str, extra: list[str] | None = None) -> None:
                       "sizes": sizes, "states": states}))
 
 
-def _sheet_pairs_in(parts: list[str]) -> bool:
-    """Whether JOBS/<parts> is a folder, reached without following a link,
-    with a <state>-before.png in it."""
+def _sheet_files(parts: list[str]) -> set[str]:
+    """Keep a failed read distinct from missing builder evidence."""
     try:
         fd = _dir_chain(JOBS, parts)
-    except OSError:
-        return False
-    try:
-        return any(n.endswith("-before.png") for n in os.listdir(fd))
-    finally:
-        os.close(fd)
+        try:
+            return set(os.listdir(fd))
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return set()
+    except OSError as e:
+        die(f"cannot read {'/'.join(parts[1:])}/ (links are not followed): {e}", 1)
 
 
 # GOO-868: put-upload sends a job's screenshots (what `F sheets` writes, in
 # <job>/screenshots/ or <job>/verify/screenshots/) to the signed URL Linear's
 # prepare_file_upload returns, which points into its upload bucket on Google
 # Cloud Storage. Nothing else, nowhere else.
-UPLOAD_HOST, UPLOAD_PATH = "storage.googleapis.com", "/uploads.linear.app/"
+UPLOAD_BUCKETS = ("uploads.linear.app", "linear-uploads-us-central1")
 UPLOAD_IMAGES = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",)}
 
 
@@ -2239,17 +2244,32 @@ def upload_file_problem(f: Path) -> str | None:
     return None
 
 
-def upload_url_problem(url) -> str | None:
-    """Why `url` is not a signed URL into Linear's upload bucket."""
+def upload_url_problem(url, asset=None) -> str | None:
+    """Accept only Linear's known buckets and a single unambiguous object."""
     import urllib.parse
+    problem = "Expected a fresh signed upload URL for this Linear asset"
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f\\#]", url):
+        return problem
     try:
-        u = urllib.parse.urlsplit(url) if isinstance(url, str) else None
-        port = u.port if u else None
-    except ValueError:
-        u = port = None
-    if (u is None or u.scheme != "https" or u.hostname != UPLOAD_HOST or u.netloc != UPLOAD_HOST
-            or port is not None or not u.path.startswith(UPLOAD_PATH)):
-        return f"upload URL must be https://{UPLOAD_HOST}{UPLOAD_PATH}... (Linear's prepare_file_upload)"
+        u = urllib.parse.urlsplit(url)
+        bucket, key = u.path[1:].split("/", 1)
+        params = urllib.parse.parse_qs(u.query, keep_blank_values=True)
+        if (u.scheme != "https" or u.netloc != "storage.googleapis.com" or bucket not in UPLOAD_BUCKETS
+                or not all(re.fullmatch(r"[a-zA-Z0-9._~-]+", part) and part not in (".", "..")
+                           for part in key.split("/"))
+                or len(params.get("X-Goog-Signature", [])) != 1 or not params["X-Goog-Signature"][0]):
+            return problem
+        regional = bucket != "uploads.linear.app"
+        if (regional or asset is not None) and asset != f"https://uploads.linear.app/{key}":
+            return problem
+        if regional or "X-Goog-Date" in params or "X-Goog-Expires" in params:
+            stamp, = params["X-Goog-Date"]
+            seconds, = params["X-Goog-Expires"]
+            issued = dt.datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+            if not 0 <= now() - issued.timestamp() < min(60, int(seconds)):
+                return problem
+    except (ValueError, KeyError):
+        return problem
     return None
 
 
@@ -2262,32 +2282,49 @@ def cmd_put_upload(path: str, spec: str) -> None:
     if why:
         die(why, 1)
     try:
-        raw = Path(spec).read_text() if Path(spec).is_file() else spec
+        # A prepare_file_upload result routinely exceeds macOS PATH_MAX.
+        raw = spec
+        if not spec.lstrip().startswith(("{", "[")):
+            src = Path(spec)
+            job = f.relative_to(JOBS.resolve()).parts[0]
+            st = src.lstat()
+            if (src.name != "upload.json" or src.parent.resolve() != JOBS.resolve() / job
+                    or not stat.S_ISREG(st.st_mode) or st.st_size > 65536 or not 0 <= now() - int(st.st_mtime) < 60):
+                raise ValueError("stale or unrelated upload spec")
+            raw = src.read_text()
         data = json.loads(raw)
         req = data.get("uploadRequest", data)
         url, headers = req.get("url", ""), req.get("headers") or {}
         if isinstance(headers, list):
             headers = {h["key"]: h["value"] for h in headers}
-        if not isinstance(headers, dict) or not all(isinstance(v, str) for v in (*headers, *headers.values())):
+        allowed = {"content-type", "content-disposition", "cache-control", "x-goog-content-length-range", "x-goog-meta"}
+        if (req.get("method", "PUT") != "PUT" or not isinstance(headers, dict)
+                or any(not isinstance(k, str) or k.lower() not in allowed or not isinstance(v, str)
+                       or re.search(r"[\x00-\x1f\x7f]", v) for k, v in headers.items())):
             raise TypeError("headers")
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
         # GOO-868: was a crash (exit 6)
         die(f"the upload spec is not prepare_file_upload's JSON result ({type(e).__name__}); "
-            "write the tool's result to a file and pass it", 2)
-    why = upload_url_problem(url)
+            "prepare a fresh upload on the next pass", 2)
+    why = upload_url_problem(url, data.get("assetUrl"))
     if why:
         die(why, 1)
     if not any(k.lower() == "content-type" for k in headers):
         # curl would otherwise send a form content type and break the signature
         headers["Content-Type"] = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-    args = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-X", "PUT",
+    args = ["curl", "-q", "--globoff", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-X", "PUT",
             "--data-binary", f"@{f}"]
     for k, v in headers.items():
         args += ["-H", f"{k}: {v}"]
-    res = subprocess.run(args + [url], capture_output=True, text=True, timeout=180)
+    try:
+        res = subprocess.run(args + [url], capture_output=True, text=True, timeout=180)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        die("Upload unconfirmed. Check Linear before preparing a fresh upload.", 1)
     code = res.stdout.strip()
-    if res.returncode != 0 or not code.startswith("2"):
-        die(f"upload failed: HTTP {code or '-'} {res.stderr.strip()[:200]}", 1)
+    if res.returncode != 0 or not re.fullmatch(r"2[0-9]{2}", code):
+        # Neither curl's stderr nor a timeout exception is safe to log.
+        status = code if re.fullmatch(r"[0-9]{3}", code) else "unknown"
+        die(f"Upload unconfirmed (HTTP {status}). Check Linear before retrying.", 1)
     print(f"UPLOADED {f.name} HTTP {code}")
 
 
