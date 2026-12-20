@@ -171,6 +171,7 @@ CASES = {
     "test_edited_reply": "Keep an edited reply separate from a delayed read.",
     **{f"test_receipt_returns[{channel}]": "Recollect the returned receipt without a second dialog."
        for channel in ("claude", "codex")},
+    "test_claude_answers_after_reload": "Verify the answers command refreshes the current Claude session after reload.",
     **{f"test_delivery[{case}-{channel}]": hint for case, hint in (
         ("correction", "Wait for the latest correction without reviving an older answer."),
         ("interrupted", "Verify capture before delivery and retry the collector."),

@@ -1713,14 +1713,38 @@ def answer_processing(d: dict) -> str | None:
     return status
 
 
-def cmd_waiting() -> None:
+def answer_queue(jobs: list) -> dict:
+    """Candidates for collection only. Never infer a missing reply from a listing."""
+    collect, terminal = [], 0
+    here = host()
+    for d in jobs:
+        if (d.get("home") != here or d.get("hold") or d.get("phase") not in ("escalated", "pr-open")
+                or not listed_question(d)):
+            continue
+        if resolving(d) or escalation_kind(d) == "SENSITIVE":
+            terminal += 1
+            continue
+        asked = epoch(d.get("escalated_at") or d.get("asked_at"))
+        if (asked is None or not d.get("asked_q") or not waits_on_owner(d)
+                or not dialog_consistent(d) or question_refresh(d)):
+            continue
+        collect.append((asked, d["id"]))
+    return {"collect": [job for _, job in sorted(collect)], "terminal_only": terminal}
+
+
+def cmd_waiting(*, answers: bool = False) -> None:
     """Separate actionable decisions, delivery work and job dependencies.
     Read-only. On a Linear failure use the local cache and exit 4."""
     try:
         shared, stale = STORE.list(), None
         jobs = sorted((merge(x, read_local(x["id"])) for x in shared), key=lambda d: d["id"])
     except StoreError as e:
+        if answers:
+            store_fail(e)
         jobs, stale = cached_jobs(), str(e)
+    if answers:
+        print(json.dumps(answer_queue(jobs)))
+        return
     waiting, processing = [], {}
     for d in jobs:
         status = answer_processing(d)

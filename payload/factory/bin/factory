@@ -50,10 +50,12 @@ Commands:
                                   exit 4 as in the text form, `offline` says why,
                                   the jobs are this Mac's cache, every lease null.
                                   Keys may be added; none changes meaning
-  waiting                         one line per job waiting on a human (escalated,
+  waiting [--answers]             one line per job waiting on a human (escalated,
                                   or a [needs decision] PR), with its question
                                   or next action. Delivery and cleanup appear
                                   separately under FACTORY PROCESSING.
+                                  --answers lists local jobs to collect in an
+                                  attended session, oldest first (JSON).
   active                          the unfinished job to drive, as JSON
                                   (exit 0 drive it, 1 none, 3 held by another session)
                                   (parallel mode on: 3 also when this Mac runs its
@@ -1629,7 +1631,7 @@ def dispatch(a: list) -> None:
     elif c == "doctor": cmd_doctor()
     elif c == "publish" and rest: cmd_publish(rest[0])
     elif c == "list" and rest in ([], ["--json"]): cmd_list(as_json=bool(rest))
-    elif c == "waiting" and not rest: cmd_waiting()
+    elif c == "waiting" and rest in ([], ["--answers"]): cmd_waiting(answers=bool(rest))
     elif c == "active": cmd_active(rest)
     elif c == "slot": cmd_slot(rest)
     elif c == "claim" and rest: cmd_claim(rest[0])

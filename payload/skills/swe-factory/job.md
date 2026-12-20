@@ -914,10 +914,13 @@ directly and run `/swe-factory answers`. Normal loop passes collect replies.
 Unattended loops (`/loop /swe-factory next`, `/loop /swe-review`) never call
 AskUserQuestion: nobody is there to answer. The owner answers in chat only
 in an attended session they started directly; `/swe-factory answers` walks the queue for them:
-`F --read-only waiting` (one line per job with its kind and where it waits),
-then for each POLICY or DEFECT job waiting on the owner (escalated, or a
-`[needs decision]` PR; `F show <id>` must have `"here": true`), oldest first,
-collect replies first. Only ask unanswered questions as in steps 1 to 4. A SENSITIVE job is never asked
+Use `collect` from `F --read-only waiting --answers`. It lists local POLICY
+and DEFECT candidates oldest first. Run `F answers <id>` separately for
+each candidate before asking. Only ask unanswered questions as in steps
+1 to 4. If the initial readiness check failed, use the Linear handoff
+above for current unanswered questions. Never ask the owner to approve a
+bulk repost. Leave missing or changed questions to the worker refresh
+path below. A SENSITIVE job is never asked
 in chat: it needs the owner's own `F reopen` from their terminal.
 
 Jobs under `FACTORY PROCESSING` need collection, cleanup or a worker check.

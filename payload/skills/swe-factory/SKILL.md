@@ -30,8 +30,17 @@ skill runs:
   never reads `job.md`. Codex is the one exception: its `next` drives the
   job it dispatches in the same conversation, by `job.md` (its own skill
   says so).
+- `/swe-factory answers` in attended Claude Code: first run
+  `F --read-only chat-ready`, then `F --read-only waiting --answers` as
+  separate Bash calls. Never loop over the full waiting report. If the
+  queue is unavailable, report the error and stop. If `collect` is empty,
+  report no local chat decisions and any terminal-only count, then stop.
+  Otherwise read "Owner answers from chat" in
+  `~/.claude/skills/swe-factory/job.md` with Read, then collect only those
+  IDs. If readiness failed, use the verified Linear Reply handoff there.
+  Before acting on a saved answer read the full job and reference rules.
 - Every other input (a request, `--linear GOO-nnn`, "factory job for
-  GOO-nnn", `resume <job-id>` with or without `--unattended`, `answers`):
+  GOO-nnn", `resume <job-id>` with or without `--unattended`):
   read `~/.claude/skills/swe-factory/job.md`. It starts by reading
   `reference.md`.
 
