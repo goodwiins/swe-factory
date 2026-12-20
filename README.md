@@ -105,6 +105,13 @@ returns IDs without issue text. `repos` maps IDs to nondefault repositories.
 The loop checks the current issue, scope, assignee and blockers before
 acting. The preview never moves the scan cursor or claims work.
 
+`factory --read-only shortlist --with-claims` adds ownership checks and an
+ordered review list. The loop uses `--with-dependencies` instead to include
+fresh Linear evidence in batches of up to 15 review candidates per repository.
+That mode returns full request text for candidates still in scope. Keep its
+output private. A missing issue, incomplete page or failed query stops the
+pass with exit 4. The loop still checks written dependencies and owner rules.
+
 Use `factory --read-only claimable <ids...>` to check the queue. When the
 writer check requires Claude Code, Codex lists those ids in `needs_claude`.
 Run `/swe-factory next` in the Claude loop to recheck the queue before

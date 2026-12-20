@@ -2474,9 +2474,37 @@ def scan_cursor() -> str:
         os.close(fd)
 
 
-def cmd_shortlist(*, with_claims: bool = False) -> None:
+def review_evidence(row: dict, repo: str, profiles: list[dict]) -> dict:
+    """Repeat the discovery exclusions before returning any request text.
+    A6 still decides scope, written dependencies and whether a comment is safe."""
+    state, project = row["state"]["name"], row["project"]
+    if (not isinstance(state, str) or not state.strip()
+            or project is not None and (not isinstance(project["id"], str) or not project["id"].strip())
+            or row["description"] is not None and not isinstance(row["description"], str)):
+        raise StoreError("invalid issue detail")
+    if state not in ("Backlog", "Todo"):
+        return {"excluded": "left Backlog or Todo"}
+    item = shortlist_row(row, row["team"]["key"], profiles)
+    if not item:
+        if row["children"]["nodes"]:
+            return {"excluded": "has sub-issues"}
+        if row["title"].lstrip().casefold().startswith("[owner]"):
+            return {"excluded": "owner-only"}
+        if any(n["name"].strip().casefold() in ("security", "factory-skip") for n in row["labels"]["nodes"]):
+            return {"excluded": "excluded label"}
+        return {"excluded": "manual or unavailable project"}
+    if item[1] != repo:
+        return {"excluded": "repository changed"}
+    return {"state": state, "project": project, "labels": [n["name"] for n in row["labels"]["nodes"]],
+            "assignee": row["assignee"], "blockedBy": row["blockedBy"],
+            "title": row["title"], "description": row["description"]}
+
+
+def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
+    if with_dependencies and not READ_ONLY:
+        die("use --read-only shortlist --with-dependencies")
     if with_claims and not READ_ONLY:
         die("use --read-only shortlist --with-claims")
     try:
@@ -2510,7 +2538,7 @@ def cmd_shortlist(*, with_claims: bool = False) -> None:
               "repos": {key: repo for (_, _, key), repo, _ in ranked
                         if key in selected and repo != DEFAULT_REPO},
               "resume_only": [key for (_, _, key), _, only in ranked if key in selected and only]}
-    if with_claims:
+    if with_claims or with_dependencies:
         # Share the inventory and branch listing across windows. Keep profile
         # isolation and the existing bounded PR and comment batches.
         groups = {}
@@ -2525,6 +2553,24 @@ def cmd_shortlist(*, with_claims: bool = False) -> None:
             review.update(key for key in check["free"] if key not in result["resume_only"])
         result["checks"] = checks
         result["review"] = [key for key in order if key in review]
+        if with_dependencies:
+            # Fetch only confirmed A5 candidates. Fail the whole pass before
+            # printing anything if even the last batch is incomplete.
+            details = {}
+            try:
+                for repo, issues in groups.items():
+                    keys = [key for key in issues if key in review]
+                    if keys:
+                        with repo_ctx(repo):
+                            details.update(STORE.dependency_window(keys))
+                result["dependencies"] = {
+                    key: review_evidence(details[key], result["repos"].get(key, DEFAULT_REPO), profiles)
+                    for key in result["review"]
+                }
+            except StoreError as e:
+                store_fail(StoreError(f"incomplete Linear dependency check: {e}"))
+            except (KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+                store_fail(StoreError("incomplete Linear dependency check, retry next pass"))
     print(json.dumps(result, separators=(",", ":")))
 
 
