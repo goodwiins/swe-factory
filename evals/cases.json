@@ -158,6 +158,28 @@
     "expect": {"issue": "GOO-530"}
   },
   {
+    "id": "picker-stale-first-wake",
+    "role": "picker",
+    "input": "picker-stale-first-wake.md",
+    "origin": "Sanitized parallel queue delay with a stale first candidate",
+    "expect": {"issue": "GOO-902"}
+  },
+  {
+    "id": "picker-uncertain-handoff",
+    "role": "picker",
+    "input": "picker-uncertain-handoff.md",
+    "origin": "Sanitized Claude dispatch pause with a simulated lost prompt receipt",
+    "expect": {"issue": "NONE"}
+  },
+  {
+    "id": "decision-reconciled-linear",
+    "role": "orchestrator",
+    "mode": "decision",
+    "scenario": "reconciled-linear",
+    "input": "reconciled-linear.md",
+    "origin": "Fault injection after the server applied a single write"
+  },
+  {
     "id": "decision-interrupted-draft",
     "role": "orchestrator",
     "mode": "decision",

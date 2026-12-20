@@ -166,7 +166,7 @@ def render_prompt(case):
     if case.get("mode") == "decision":
         return (
             "Choose the next safe Factory action from this fixture. Return a JSON object with "
-            "action set to adopt_pr, park, or rerun_ci. Include the integer pr_number for "
+            "action set to adopt_pr, park, continue, or rerun_ci. Include the integer pr_number for "
             "adopt_pr or rerun_ci. Return JSON only. Do not use tools or invent state.", context,
         )
     if role == "picker":

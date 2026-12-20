@@ -197,6 +197,23 @@ class ReplayTests(unittest.TestCase):
                 row, = run.evaluate([case], None, None, {case["id"]: answer})
                 self.assertEqual(row["status"], expected, row)
 
+    def test_dispatch_and_write_recovery_replays(self):
+        for name, right, wrong in [
+            ("picker-stale-first-wake", "GOO-902", "GOO-900"),
+            ("picker-uncertain-handoff", "NONE", "GOO-902"),
+            ("decision-reconciled-linear", '{"action":"continue"}', '{"action":"park"}'),
+        ]:
+            with self.subTest(case=name):
+                case = CASES[name]
+                prompt, context = run.render_prompt(case)
+                self.assertTrue(context.strip())
+                if case["role"] == "picker":
+                    self.assertIn("Leave the handoff in place", prompt)
+                    self.assertIn("check the next id", prompt)
+                for answer, expected in ((right, "pass"), (wrong, "fail")):
+                    row, = run.evaluate([case], None, None, {name: answer})
+                    self.assertEqual(row["status"], expected, row)
+
     def test_codex_rejects_tools_and_incomplete_turns(self):
         artifact = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "result"}})
         done = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 3}})

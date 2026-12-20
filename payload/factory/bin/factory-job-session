@@ -83,7 +83,6 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -306,8 +305,14 @@ def pick_name(job: str, jobs: dict, agents: list, spaces: list) -> str:
 
 def shell_pane(workspace_id: str) -> str | None:
     data = herdr("pane", "list", "--workspace", workspace_id) or {}
-    for p in (data.get("result") or {}).get("panes") or []:
-        if p.get("agent_status") in (None, "unknown", "none") or not p.get("agent"):
+    result = data.get("result")
+    panes = result.get("panes") if isinstance(result, dict) else None
+    if not isinstance(panes, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("pane_id"), str) and p["pane_id"].strip()
+            for p in panes):
+        raise ValueError("herdr pane list unavailable")
+    for p in panes:
+        if not p.get("agent") and p.get("agent_status") in (None, "unknown", "none"):
             return p.get("pane_id")
     return None
 
@@ -317,9 +322,13 @@ def new_workspace_id(name: str, before: list, pane) -> str | None:
     herdr's list that was not there before, else the pane id's workspace
     part (`w6:p1` is a pane of `w6`)."""
     old = {w.get("workspace_id") for w in before}
-    now = ((herdr("workspace", "list") or {}).get("result") or {}).get("workspaces") or []
+    result = (herdr("workspace", "list") or {}).get("result")
+    now = result.get("workspaces") if isinstance(result, dict) else None
+    if not isinstance(now, list):
+        now = []
     for w in now:
-        if isinstance(w, dict) and w.get("label") == name and w.get("workspace_id") not in old:
+        if (isinstance(w, dict) and w.get("label") == name
+                and isinstance(w.get("workspace_id"), str) and w["workspace_id"] not in old):
             return w.get("workspace_id")
     return pane.split(":", 1)[0] if isinstance(pane, str) and ":" in pane else None
 
@@ -534,7 +543,11 @@ def say(code: int, **row) -> None:
 def cmd_open(job: str, dry: bool) -> None:
     text = PROMPT.format(job=job)
     with locked():
+        # Retry the inventory once, before any side effects. Never retry a send here.
         snap = snapshot()
+        if snap is None:
+            time.sleep(1)
+            snap = snapshot()
         if snap is None:
             say(4, job=job, action="none", why="herdr is not reachable")
         agents, spaces = snap
@@ -570,7 +583,10 @@ def cmd_open(job: str, dry: bool) -> None:
         ws = next((w for w in spaces if w.get("label") == name
                    and (not entry or w.get("workspace_id") == entry.get("workspace_id"))), None) \
             or next((w for w in spaces if w.get("label") == name), None)
-        pane = shell_pane(ws["workspace_id"]) if ws else None
+        try:
+            pane = shell_pane(ws["workspace_id"]) if ws else None
+        except ValueError as exc:
+            say(4, job=job, action="none", why=str(exc), retry_s=300)
         cwd = None
         if not pane:
             # GOO-899: a new workspace opens in the job's own repo, or not at all.
@@ -582,9 +598,10 @@ def cmd_open(job: str, dry: bool) -> None:
                 workspace=ws["workspace_id"] if pane else "new")
         if not pane:
             made = herdr("workspace", "create", "--label", name, "--cwd", str(cwd), "--no-focus")
-            try:
-                pane = made["result"]["root_pane"]["pane_id"]
-            except (KeyError, TypeError):
+            result = (made or {}).get("result")
+            root = result.get("root_pane") if isinstance(result, dict) else None
+            pane = root.get("pane_id") if isinstance(root, dict) else None
+            if not isinstance(pane, str) or not pane.strip():
                 say(1, job=job, agent=name, action="none", why="herdr workspace create failed")
             ws = {"workspace_id": new_workspace_id(name, spaces, pane)}
         # Recorded before the agent starts: a failed start leaves a workspace
@@ -616,7 +633,7 @@ def cmd_status(job: str | None) -> None:
         if "pending_until" in e:
             row["pending_until"] = e["pending_until"]
         first = e.get("parked_since")
-        if isinstance(first, (int, float)) and not isinstance(first, bool) and math.isfinite(first):
+        if type(first) in (int, float) and 0 <= first <= time.time():
             # GOO-1069: when close-finished first saw the job parked, and
             # from when it may close the session (its agent idle).
             row["parked_since"] = first
@@ -742,8 +759,7 @@ def cmd_close_finished(dry: bool) -> None:
             phase = known.get(job)
             if phase in PARKED:
                 first = e.get("parked_since")
-                if (not isinstance(first, (int, float)) or isinstance(first, bool)
-                        or not math.isfinite(first) or first > time.time()):
+                if type(first) not in (int, float) or not 0 <= first <= time.time():
                     if not dry:      # first sight, or an unusable stamp: the grace starts now
                         e["parked_since"] = time.time()
                         changed = True
@@ -768,7 +784,10 @@ def cmd_close_finished(dry: bool) -> None:
                 print(f"left alone {name} (job {job}, {phase}): another agent runs in its workspace")
                 continue
             panes = ws.get("pane_count")
-            if isinstance(panes, int) and not isinstance(panes, bool) and panes > 1:
+            if type(panes) is not int or panes < 1:
+                print(f"left alone {name} (job {job}, {phase}): pane count unknown")
+                continue
+            if panes > 1:
                 print(f"left alone {name} (job {job}, {phase}): its workspace has {panes} panes")
                 continue
             if own and own.get("agent_status") not in READY:

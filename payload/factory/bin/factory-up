@@ -61,6 +61,9 @@ LOG_ROTATE = 1 << 20
 # A /loop wakes at least every 30 min, so an agent whose state has not changed
 # for this long has lost its loop.
 STALE_SECONDS = 2 * 3600
+HERDR_TIMEOUT = 15
+START_TIMEOUT = 150  # agent start itself waits up to 120 s
+GC_TIMEOUT = 300
 
 LOOPS = [
     {"name": "factory", "label": "factory", "prompt": "/loop /swe-factory next"},
@@ -93,35 +96,58 @@ def log(msg: str) -> None:
 
 
 def herdr(*args: str) -> dict | None:
-    res = subprocess.run(["herdr", *args], capture_output=True, text=True)
-    if res.returncode != 0:
-        return None
     try:
-        return json.loads(res.stdout)
-    except ValueError:
+        timeout = START_TIMEOUT if args[:2] == ("agent", "start") else HERDR_TIMEOUT
+        res = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=timeout)
+        data = json.loads((res.stderr or res.stdout) if res.returncode else res.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
+    if not isinstance(data, dict):
+        return None
+    # Only an explicit negative lookup permits a start. A timeout or broken
+    # reply says nothing about whether the loop is already running.
+    err = data.get("error")
+    if (args[:2] == ("agent", "get") and "result" not in data
+            and isinstance(err, dict) and err.get("code") == "agent_not_found"):
+        return {"error": err}
+    return data if not res.returncode and "error" not in data and isinstance(data.get("result"), dict) else None
 
 
-def workspaces_by_label(label: str) -> list:
+def workspaces_by_label(label: str) -> list | None:
     data = herdr("workspace", "list") or {}
-    return [w for w in data.get("result", {}).get("workspaces", []) if w.get("label") == label]
+    spaces = data.get("result", {}).get("workspaces")
+    if not isinstance(spaces, list) or not all(
+            isinstance(w, dict) and isinstance(w.get("workspace_id"), str) for w in spaces):
+        return None
+    return [w for w in spaces if w.get("label") == label]
 
 
 def shell_pane(ws: dict) -> str | None:
     data = herdr("pane", "list", "--workspace", ws["workspace_id"]) or {}
-    panes = data.get("result", {}).get("panes", [])
+    panes = data.get("result", {}).get("panes")
+    if not isinstance(panes, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("pane_id"), str) and p["pane_id"].strip()
+            for p in panes):
+        raise ValueError("pane list unavailable")
     for p in panes:
-        if p.get("agent_status") in (None, "unknown", "none") or not p.get("agent"):
+        if not p.get("agent") and p.get("agent_status") in (None, "unknown", "none"):
             return p.get("pane_id")
     return None
 
 
 def start(loop: dict) -> None:
     found = workspaces_by_label(loop["label"])
+    if found is None:
+        log(f"{loop['name']}: workspace list unavailable; start deferred")
+        return
     ws, pane = None, None
     # The first with a free shell pane; a new workspace only when none has one.
     for w in found:
-        pane = shell_pane(w)
+        try:
+            pane = shell_pane(w)
+        except ValueError:
+            log(f"{loop['name']}: pane list unavailable for {w['workspace_id']}; start deferred")
+            return
         if pane:
             ws = w
             break
@@ -134,9 +160,10 @@ def start(loop: dict) -> None:
             log(f"{loop['name']}: would create workspace {loop['label']}"); return
         created = herdr("workspace", "create", "--label", loop["label"],
                         "--cwd", str(REPO), "--no-focus")
-        if not created:
+        root = (created or {}).get("result", {}).get("root_pane")
+        if not isinstance(root, dict) or not isinstance(root.get("pane_id"), str) or not root["pane_id"].strip():
             log(f"{loop['name']}: workspace create failed"); return
-        pane = created["result"]["root_pane"]["pane_id"]
+        pane = root["pane_id"]
     if DRY:
         log(f"{loop['name']}: would start claude in {pane} and send {loop['prompt']!r}"); return
     if not herdr("agent", "start", loop["name"], "--kind", "claude", "--pane", pane,
@@ -145,11 +172,12 @@ def start(loop: dict) -> None:
     prompt(loop)
 
 
-def prompt(loop: dict) -> None:
+def prompt(loop: dict) -> bool:
     if DRY:
-        log(f"{loop['name']}: would send {loop['prompt']!r}"); return
+        log(f"{loop['name']}: would send {loop['prompt']!r}"); return False
     ok = herdr("agent", "prompt", loop["name"], loop["prompt"])
     log(f"{loop['name']}: sent {loop['prompt']!r}" + ("" if ok else " (FAILED)"))
+    return bool(ok)
 
 
 def _parallel_read() -> tuple[str, int, str | None]:
@@ -190,14 +218,20 @@ def parallel_slots() -> tuple[str, int]:
 
 def check(loop: dict, state: dict, now: float) -> None:
     got = herdr("agent", "get", loop["name"])
-    if not got:
+    if got and (got.get("error") or {}).get("code") == "agent_not_found":
         log(f"{loop['name']}: no agent")
         start(loop)
         state.pop(loop["name"], None)
         return
-    a = got["result"]["agent"]
+    a = (got or {}).get("result", {}).get("agent")
+    if not isinstance(a, dict) or a.get("state_change_seq") is None or not a.get("agent_status"):
+        log(f"{loop['name']}: agent status unavailable; start deferred")
+        return
     seq, status = a.get("state_change_seq"), a.get("agent_status")
     prev = state.get(loop["name"], {})
+    since = prev.get("since") if isinstance(prev, dict) else None
+    if type(since) not in (int, float) or not 0 <= since <= now:
+        prev = {}
     if prev.get("seq") != seq:
         state[loop["name"]] = {"seq": seq, "since": now}
         log(f"{loop['name']}: alive ({status})")
@@ -207,8 +241,8 @@ def check(loop: dict, state: dict, now: float) -> None:
         log(f"{loop['name']}: blocked on a prompt for {int(idle_for)}s; needs the human")
     elif status in ("idle", "done") and idle_for > STALE_SECONDS:
         log(f"{loop['name']}: idle {int(idle_for)}s, loop lost; re-prompting")
-        prompt(loop)
-        state[loop["name"]] = {"seq": seq, "since": now}
+        if prompt(loop):
+            state[loop["name"]] = {"seq": seq, "since": now}
     else:
         log(f"{loop['name']}: {status}, unchanged {int(idle_for)}s")
 
@@ -227,7 +261,8 @@ def extra_loops(state: dict, now: float) -> None:
             check({"name": name, "label": name, "prompt": f"/loop /swe-factory next --slot {k}"}, state, now)
         elif k == 2 or name in state:
             state.pop(name, None)
-            if herdr("agent", "get", name):
+            got = herdr("agent", "get", name)
+            if got and "result" in got:
                 log(f"{name}: parallel is {said}; left alone")
             elif DRY:
                 log(f"{name}: parallel is {said}; not started")
@@ -245,7 +280,13 @@ def main() -> None:
         rotate_log()
         if herdr("workspace", "list") is None:
             log("herdr server not reachable; nothing to do until it runs"); return
-        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        try:
+            state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        except ValueError:
+            log("watchdog state unreadable, resetting idle timers")
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
         now = time.time()
         for loop in LOOPS:
             check(loop, state, now)
@@ -278,7 +319,11 @@ def gc() -> None:
     """Sync finished PRs and free the disk they held (venvs, worktrees)."""
     args = [str(Path(__file__).resolve().parent / "factory"), "gc"]
     try:
-        res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True, text=True)
+        res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True,
+                             text=True, timeout=GC_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log(f"gc: timed out after {GC_TIMEOUT} s")
+        return
     except OSError as e:  # GOO-911: runs the file itself, so it needs its exec bit
         log(f"gc: cannot run {args[0]}: {type(e).__name__}: {e.strerror or e}")
         return

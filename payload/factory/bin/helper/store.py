@@ -556,6 +556,30 @@ class StoreError(Exception):
     """Linear unreachable, key missing, or an API error. Never holds the key."""
 
 
+class LinearTransportError(StoreError):
+    """No definitive reply. A mutation may already have taken effect."""
+    retry_after = 0
+
+
+def linear_page_info(page: dict) -> dict:
+    info = page.get("pageInfo") if isinstance(page, dict) else None
+    if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
+        raise StoreError("Linear sent invalid pagination information")
+    return info
+
+
+def linear_cursor(page: dict, seen: set) -> str | None:
+    """Fail the pass rather than loop forever or return a partial inventory."""
+    info = linear_page_info(page)
+    if not info["hasNextPage"]:
+        return None
+    cursor = info.get("endCursor")
+    if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+        raise StoreError("Linear sent an empty or repeated page cursor")
+    seen.add(cursor)
+    return cursor
+
+
 def comment_uuid(key: str) -> str:
     """GOO-889: a UUID v4-shaped id derived from a record key (hex), the
     same on every Mac and every rerun."""
@@ -609,30 +633,70 @@ class LinearStore:
     def gql(self, query: str, variables: dict | None = None) -> dict:
         if query.lstrip().startswith("mutation"):
             ro_refuse("Linear mutation " + query.lstrip()[:60])
-        import urllib.error
         import urllib.request
         req = urllib.request.Request(
             LINEAR_API, data=json.dumps({"query": query, "variables": variables or {}}).encode(),
             headers={"Content-Type": "application/json", "Authorization": self.key()})
-        import http.client
+        # Both operations use POST. Only explicit queries get a second
+        # attempt, and it must fit within the original socket timeout budget.
+        deadline = time.monotonic() + 20
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            return self._request(req, 20)
+        except LinearTransportError as e:
+            if not re.match(r"\s*query\b", query):
+                raise
+            import random
+            delay = e.retry_after + random.uniform(0.1, 0.5)
+            if time.monotonic() + delay >= deadline:
+                raise
+            time.sleep(delay)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+        return self._request(req, remaining)
+
+    @staticmethod
+    def _request(req, timeout: float) -> dict:
+        import http.client
+        import urllib.error
+        import urllib.request
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 out = json.loads(r.read())
         except urllib.error.HTTPError as e:
             # GOO-898: the message is cut for display; `messages` keeps each
             # whole (Linear repeats the input before the reason it refused it).
-            raw = e.read()
-            err = StoreError(f"Linear HTTP {e.code}: {raw[:300].decode(errors='replace')}")
+            try:
+                with e:
+                    raw = e.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            # Long or unparseable server delays belong to a later pass.
+            # Do not hold a job lock waiting out a rate limit.
+            after = (e.headers or {}).get("Retry-After")
+            transient = e.code in (502, 503, 504) or (e.code == 429 and after is not None)
+            if after is not None and not re.fullmatch(r"[0-2]", after.strip()):
+                transient = False
+            error = LinearTransportError if transient else StoreError
+            err = error(f"Linear HTTP {e.code}: {raw[:300].decode(errors='replace')}")
+            if transient and after is not None:
+                err.retry_after = int(after)
             err.messages = linear_messages(raw.decode(errors="replace"))
             raise err from None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise StoreError(f"Linear unreachable: {getattr(e, 'reason', e)}") from None
+        except (OSError, http.client.IncompleteRead) as e:
+            reason = getattr(e, "reason", e)
+            retry = isinstance(reason, (TimeoutError, ConnectionError, http.client.IncompleteRead)) or (
+                isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
+            error = LinearTransportError if retry else StoreError
+            raise error(f"Linear unreachable: {reason}") from None
         except (ValueError, http.client.HTTPException) as e:
             # A gateway page or a cut body is Linear failing, not a helper bug.
             raise StoreError(f"Linear sent a bad response: {type(e).__name__}") from None
         if not isinstance(out, dict) or not isinstance(out.get("data"), dict) and not out.get("errors"):
             raise StoreError("Linear sent a response without data")
         if out.get("errors"):
+            if not isinstance(out["errors"], list) or not all(isinstance(x, dict) for x in out["errors"]):
+                raise StoreError("Linear sent malformed errors")
             msgs = [str(x.get("message")) for x in out["errors"]]
             err = StoreError("Linear: " + "; ".join(msgs)[:300])
             err.messages = msgs
@@ -655,6 +719,15 @@ class LinearStore:
             return None
         return {k: v for k, v in meta.items() if k not in LOCAL_FIELDS}
 
+    @staticmethod
+    def _attachments(page: dict) -> list:
+        if not isinstance(page, dict) or not isinstance(page.get("nodes"), list):
+            raise StoreError("Linear sent an invalid job list")
+        for node in page["nodes"]:
+            if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not node["id"].strip():
+                raise StoreError("Linear sent an invalid job attachment")
+        return page["nodes"]
+
     def get(self, job: str, linear: str | None = None) -> dict | None:
         """The job's document, looked up under the current repo's url first,
         then every other profile's (repo profiles, phase 2). A document must
@@ -664,7 +737,7 @@ class LinearStore:
         for name, url in job_urls():
             data = self.gql("query($u:String!){attachmentsForURL(url:$u){nodes{id url metadata}}}",
                             {"u": url + job})
-            for n in data["attachmentsForURL"]["nodes"]:
+            for n in self._attachments(data.get("attachmentsForURL")):
                 doc = self._doc(n, url)
                 if doc and doc["id"] == job and job_repo(doc) == name and linear in (None, doc.get("linear")):
                     self._ids[job] = n["id"]
@@ -673,23 +746,24 @@ class LinearStore:
 
     def list(self) -> list[dict]:
         """Every job of every repo profile on this Mac."""
-        out = []
+        out, ids = [], {}
         for name, url in job_urls():
-            after = None
+            after, seen = None, set()
             while True:
                 data = self.gql(
                     "query($p:String!,$a:String){attachments(first:100,after:$a,"
                     "filter:{url:{startsWith:$p}}){nodes{id url metadata}"
                     "pageInfo{hasNextPage endCursor}}}", {"p": url, "a": after})
-                page = data["attachments"]
-                for n in page["nodes"]:
+                page = data.get("attachments")
+                after = linear_cursor(page, seen)
+                for n in self._attachments(page):
                     doc = self._doc(n, url)
                     if doc and job_repo(doc) == name:
-                        self._ids[doc["id"]] = n["id"]
+                        ids[doc["id"]] = n["id"]
                         out.append(doc)
-                if not page["pageInfo"]["hasNextPage"]:
+                if after is None:
                     break
-                after = page["pageInfo"]["endCursor"]
+        self._ids.update(ids)
         return out
 
     def issue_id(self, linear: str) -> str:
@@ -758,11 +832,24 @@ class LinearStore:
 
     @staticmethod
     def comment_rows(page: dict) -> list[dict]:
+        if (not isinstance(page, dict) or not isinstance(page.get("nodes"), list)
+                or not all(isinstance(n, dict) and (n.get("user") is None or isinstance(n["user"], dict))
+                           and (n.get("body") is None or isinstance(n["body"], str))
+                           and (n.get("createdAt") is None or isinstance(n["createdAt"], str))
+                           for n in page["nodes"])):
+            raise StoreError("Linear sent an invalid comment list")
         return [{"id": n.get("id"), "parentId": n.get("parentId"), "editedAt": n.get("editedAt"),
                  "body": n.get("body") or "", "createdAt": n.get("createdAt"),
                  "user": (n.get("user") or {}).get("id"),
                  "bot": any(n.get(k) is not None for k in ("botActor", "onBehalfOf", "externalUser"))}
                 for n in page["nodes"]]
+
+    def _remember_viewer(self, data: dict) -> None:
+        viewer = data.get("viewer")
+        if viewer is not None:
+            if not isinstance(viewer, dict) or not isinstance(viewer.get("id"), str) or not viewer["id"]:
+                raise StoreError("Linear sent an invalid viewer")
+            self._viewer = viewer["id"]
 
     def comment_window(self, issues: list[str]) -> dict[str, list]:
         """One read for a normal picker window. Fall back to the paginated
@@ -775,14 +862,14 @@ class LinearStore:
                               "{comments(first:20){nodes{" + COMMENT_FIELDS +
                               "}pageInfo{hasNextPage}}}" for k in ids)
             data = self.gql(f"query({args}){{viewer{{id}} {fields}}}", ids)
-            viewer = (data.get("viewer") or {}).get("id")
-            if isinstance(viewer, str) and viewer:
-                self._viewer = viewer
+            self._remember_viewer(data)
             for k, issue in ids.items():
-                page = (data.get(k) or {}).get("comments")
-                if page:
-                    out[issue] = (self.comments(issue) if page["pageInfo"]["hasNextPage"]
-                                  else self.comment_rows(page))
+                entry = data.get(k)
+                if entry is None:
+                    continue
+                page = entry.get("comments") if isinstance(entry, dict) else None
+                out[issue] = (self.comments(issue) if linear_page_info(page)["hasNextPage"]
+                              else self.comment_rows(page))
         return out
 
     def comments(self, linear: str) -> list[dict]:
@@ -790,24 +877,22 @@ class LinearStore:
         first. `user`: the author's user id (None for an integration's);
         `bot`: an integration or bot wrote it (GOO-868: answers count only
         the key's own user, never a bot)."""
-        out, after = [], None
+        out, after, seen = [], None, set()
         while True:
             viewer = "viewer{id} " if self._viewer is None else ""
             data = self.gql("query($i:String!,$a:String){" + viewer +
                             "issue(id:$i){url comments(first:100,after:$a)"
                             "{nodes{" + COMMENT_FIELDS + "}pageInfo{hasNextPage endCursor}}}}",
                             {"i": linear, "a": after})
-            vid = (data.get("viewer") or {}).get("id")
-            if isinstance(vid, str) and vid:
-                self._viewer = vid
-            issue = data.get("issue") or {}
-            page = issue.get("comments")
+            self._remember_viewer(data)
+            issue = data.get("issue")
+            page = issue.get("comments") if isinstance(issue, dict) else None
             if page is None:
                 raise StoreError(f"Linear issue {linear} not found")
             out.extend(dict(row, issue_url=issue.get("url")) for row in self.comment_rows(page))
-            if not page["pageInfo"]["hasNextPage"]:
+            after = linear_cursor(page, seen)
+            if after is None:
                 return sorted(out, key=lambda c: c["createdAt"] or "")
-            after = page["pageInfo"]["endCursor"]
 
     def issue_labels(self, linear: str) -> list[str]:
         """The names of the issue's labels (one query; the first 50)."""
@@ -1232,9 +1317,18 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
         token = os.urandom(8).hex()
         doc.update(schema=SCHEMA, rev=data.get("rev", 0) + 1, updated_by=host(),
                    updated_at=now(), write_token=token)
-        STORE.write(doc)
+        # The server can commit before the connection drops. Never replay
+        # the mutation. Require the complete shared document, including our
+        # fresh write token, in the normal read-back after a lost receipt.
+        uncertain = None
+        try:
+            STORE.write(doc)
+        except LinearTransportError as e:
+            uncertain = e
         time.sleep(SETTLE)
         back = STORE.get(data["id"])
+        if uncertain and back != doc:
+            raise uncertain
     except StoreError as e:
         store_fail(e)
     if not back or back.get("write_token") != token:
