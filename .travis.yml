@@ -1,0 +1,18 @@
+# Keep the single student runner for the setup branch and merged changes.
+if: type = push AND branch IN (main, "codex/travis-smoke")
+os: linux
+dist: jammy
+language: python
+python: "3.12"
+
+git:
+  # The packaging tests compare the lock against past releases.
+  depth: false
+
+install: python -m pip install -r .circleci/test-requirements.txt
+script:
+  - python -I scripts/build-plugin --check
+  - python -m pytest tests/plugin -q
+
+notifications:
+  email: false
