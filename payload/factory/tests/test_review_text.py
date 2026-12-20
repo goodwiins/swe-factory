@@ -327,8 +327,8 @@ SF_SECTIONS = {
 
 def test_swe_factory_skill_routes_the_loop_past_the_job_text():
     """GOO-881: `/loop /swe-factory next` loaded the whole skill on every
-    pass. SKILL.md now only routes: `next` to loop.md, every other input to
-    job.md, both of which name reference.md for what they share. The loop
+    pass. SKILL.md routes `next` to loop.md and attended answers through
+    readiness and the compact queue before the job instructions. The loop
     pass (SKILL.md and loop.md) carries no job step, the frontmatter keeps
     every trigger, and each old section sits in exactly one file."""
     files = {f: sf_file(f) for f in ("SKILL.md", "job.md", "loop.md", "reference.md")}
@@ -342,10 +342,14 @@ def test_swe_factory_skill_routes_the_loop_past_the_job_text():
                     "(that is /nous-loop)."):
         assert trigger in head, trigger
     route = part(router, "## Where the rules are", "## The helper")
-    to_loop, to_job = route.split("- Every other input", 1)
+    attended, to_job = route.split("- Every other input", 1)
+    to_loop, to_answers = attended.split("- `/swe-factory answers`", 1)
+    assert to_answers.index("F --read-only chat-ready") < to_answers.index("F --read-only waiting --answers")
+    assert "Owner answers from chat" in to_answers and "`~/.claude/skills/swe-factory/job.md`" in to_answers
+    assert "Before acting on a saved answer read the full job and reference rules" in to_answers
     assert "`/swe-factory next [--slot K]`" in to_loop and "`~/.claude/skills/swe-factory/loop.md`" in to_loop
     assert "never reads `job.md`" in to_loop
-    for form in ("a request", "`--linear GOO-nnn`", "`resume <job-id>` with or without `--unattended`", "`answers`"):
+    for form in ("a request", "`--linear GOO-nnn`", "`resume <job-id>` with or without `--unattended`"):
         assert form in to_job, form
     assert "`~/.claude/skills/swe-factory/job.md`" in to_job
     assert "`~/.claude/skills/swe-factory/reference.md` whole" in flat(files["job.md"]).split("## Steps", 1)[0]
