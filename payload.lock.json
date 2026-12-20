@@ -1,5 +1,5 @@
 {
-  "version": "0.2.172",
+  "version": "0.2.173",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "76c3f6c136789075cbc810457967ccf3b77e8563fb3e6acc251230082b958ebc",
+      "sha256": "0fccca2279e4c43cc6e9ee695501f43a1417b54da8f3669eb3d38a019671a4bf",
       "mode": 493
     },
     {
@@ -160,7 +160,7 @@
     {
       "src": "payload/factory/bin/helper/chat.py",
       "dst": ".claude/factory/bin/helper/chat.py",
-      "sha256": "6130ed3ad2aca7c5f1ec27c4d210f6bfc838c412689ceecf22a08479f99a45af",
+      "sha256": "8640df75aaa9757c356e7ba178bf0278b1f92aa7602e937f74659dd8deedcf9b",
       "mode": 420
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "1c99ade9256e488c6ad181f2c4ac437581220713330c912493cd50e10e747f87",
+      "sha256": "d32b9cc589a2ab4dc4a059c736077de535bbd2c081419ad403af944821a73f50",
       "mode": 420
     },
     {
@@ -1120,7 +1120,7 @@
     {
       "src": "payload/factory/tests/test_factory.py",
       "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "c88e99721c681d33ee010426a7c11c2638d7ab55ebee5dba99dcb526062723a6",
+      "sha256": "4f86fd19064cf481264e59d5133848921f1efea12ff3d6c5b22a5abedb461dd7",
       "mode": 420
     },
     {
@@ -1168,7 +1168,7 @@
     {
       "src": "payload/factory/tests/test_owner_chat.py",
       "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "4287e341526371e1dba0d335d2e0d38bc5f1fc370182d16624eab23bb3cb94c4",
+      "sha256": "1312876ad794ec9c4c7d607e1ed8fcd3c90250c550378d7acedf831056b44f28",
       "mode": 420
     },
     {
@@ -1318,7 +1318,7 @@
     {
       "src": "ui/README.md",
       "dst": ".claude/factory/ui/README.md",
-      "sha256": "6250ec0a61fd5c3633c35e6454173ab2b619b6d974e56929d9b773b762b49fbc",
+      "sha256": "7e6fe7bce7baf76f8965dc1b07a5490f3e68c9b81037f20d481afc751505b082",
       "mode": 420
     },
     {
@@ -1396,13 +1396,13 @@
     {
       "src": "ui/factory_ui/readers/jobs.py",
       "dst": ".claude/factory/ui/factory_ui/readers/jobs.py",
-      "sha256": "44088a9fe2868d704ff78743a38550af9d8f72d1881e047a2288a9451b4cc5a4",
+      "sha256": "e7ef7d574f2509022f903ad9468ed482b015fb1911e6f4d9f7a2c717366b3dba",
       "mode": 420
     },
     {
       "src": "ui/factory_ui/readers/live.py",
       "dst": ".claude/factory/ui/factory_ui/readers/live.py",
-      "sha256": "4d3e1c18e38ab1461c63a99db651d99b531c5495332018419dca682a35638ca3",
+      "sha256": "d371a36e5292efd80079024d429cc0a70dc5a3381b1b77e841e58cd94e5c75eb",
       "mode": 420
     },
     {
@@ -1462,13 +1462,13 @@
     {
       "src": "ui/static/app.css",
       "dst": ".claude/factory/ui/static/app.css",
-      "sha256": "e73a3f8e6891f1d4cfdd77c68da85a7415cbe1c46bdb2f46d03351719631a0ab",
+      "sha256": "2135c9813e8da01d1445b127ef5047f6d263071656757e13a33d3e227e8b1ee6",
       "mode": 420
     },
     {
       "src": "ui/static/app.js",
       "dst": ".claude/factory/ui/static/app.js",
-      "sha256": "a52346e8a3a894266a508c9cbfdfc9bbe5c94b448c608fdc95cb07c7c4b70f8a",
+      "sha256": "27140362ac30561dab6cd3ae94b7454cb4d7672ef3392f8d5ecf87d55914e9a6",
       "mode": 420
     },
     {
@@ -3728,6 +3728,7 @@
       "c28a94a6188dd33cc943e4260754f4f85098ea323c49e4ac7f7455a071c30139",
       "c32c26a42d123a51f4e07ad113981700f7b71c4bb4f589079776d2465de64d47",
       "c89dde7bff1cc03e8e6e8b4ce32b29d37b1b2fd0145bdc1f7a9e34f90960dc0c",
+      "cd969e0607bf0ae3c9f7479ae9e3a3cd94293826acf8382c9e58dc612b5e9048",
       "ced25f7554822a2df7b548ddbdc2d33cb7cd086eb2eea401a1f98a5040d8bd30",
       "cf10d68b250bee98b8914d28008f69fe19ab6c16088be7cda36f3e367c873ca6",
       "d674cf35183ac9856784dd4bd977a7cd4a2496d7fe3d720d9d2ca7208a11b069",

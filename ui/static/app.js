@@ -421,17 +421,46 @@
   // What a job needs, in the order the list shows it.
   const BUCKETS = [
     ["needs", "Needs you"],
+    ["waiting", "Waiting"],
     ["flight", "In flight"],
     ["pr", "PR open"],
     ["done", "Done"],
   ];
   const DONE_PHASES = ["merged", "closed", "abandoned"];
 
+  const OWNER_LABELS = {
+    decision: "Owner decision",
+    terminal: "Owner terminal required",
+    captured: "Reply captured",
+    processing: "Processing reply",
+    checking: "Checking decision",
+    held: "On hold",
+    dependency: "Waiting on jobs",
+  };
+
+  function ownerStatus(r) {
+    if (DONE_PHASES.includes(r.phase)) return null;
+    // Only the helper can validate a reply. An older helper or the cache
+    // can still identify a hold or a job waiting on another job.
+    if (Object.hasOwn(r, "owner_status")) return r.owner_status;
+    if (r.phase === "blocked" && (r.waits_on || []).length) return "dependency";
+    return r.hold ? "held" : null;
+  }
+
+  function ownerNote(r) {
+    const state = ownerStatus(r);
+    if (!state) return null;
+    return h("div", { class: "hold" }, OWNER_LABELS[state]);
+  }
+
   // The board's columns use these buckets too, so a chip and a column
   // never disagree about where a job is.
   function bucketOf(r) {
     if (DONE_PHASES.includes(r.phase)) return "done";
-    if (r.phase === "escalated" || r.phase === "blocked" || r.hold) return "needs";
+    const state = ownerStatus(r);
+    if (state === "decision" || state === "terminal") return "needs";
+    if (state) return "waiting";
+    if (r.phase === "escalated" || r.phase === "blocked") return "needs";
     if (r.phase === "pr-open" || r.phase === "pushed") return "pr";
     return "flight";
   }
@@ -512,7 +541,7 @@
     const heads = JOB_COLUMNS.map(([label, key]) =>
       sortHeader(key === "lease" && !isLive ? "Lease (from cache)" : label, key, sort, actions),
     );
-    return table(
+    const grid = table(
       heads,
       rows.map((r) => [
         jobCell(r, isLive, multiRepo),
@@ -521,7 +550,7 @@
           null,
           badge(r.phase),
           r.phase === "escalated" && r.kind ? " " + r.kind : null,
-          r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+          ownerNote(r),
           (r.waits_on || []).length
             ? h(
                 "div",
@@ -539,6 +568,7 @@
         fmtAge(r.cache_age_s),
       ]),
     );
+    return h("div", { class: "jobs-table" }, grid);
   }
 
   // ------------------------------------------------------------- board --
@@ -550,7 +580,8 @@
     ["build", "Build", ["build"]],
     ["review", "Review", ["review", "approve"]],
     ["pr", "PR open", ["pushed", "pr-open"]],
-    ["needs", "Needs you", ["escalated", "blocked"]],
+    ["needs", "Needs you", []],
+    ["waiting", "Waiting", []],
     ["merged", "Merged", ["merged"]],
     ["closed", "Closed", ["closed", "abandoned"]],
   ];
@@ -558,8 +589,8 @@
   const FOLDED_COLUMNS = ["merged", "closed"];
 
   function columnOf(r) {
-    // A job on hold needs you whatever its phase, as in the chips.
-    if (bucketOf(r) === "needs") return "needs";
+    const bucket = bucketOf(r);
+    if (bucket === "needs" || bucket === "waiting") return bucket;
     const c = COLUMNS.find(([, , phases]) => phases.includes(r.phase));
     return c ? c[0] : "other";
   }
@@ -582,7 +613,7 @@
       // modified, middle or right click acts as on any link.
       onDisk ? textLink("card-title", r.id, title, title) : h("div", { class: "card-title", title: title }, title),
       onDisk ? textLink("card-id mono", r.id, r.id) : h("div", { class: "card-id mono" }, r.id),
-      r.hold ? h("div", { class: "hold" }, "hold: " + r.hold) : null,
+      ownerNote(r),
       h(
         "div",
         { class: "card-chips" },
