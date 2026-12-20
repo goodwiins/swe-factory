@@ -221,7 +221,10 @@ per enabled slot. It starts a replacement only when Herdr confirms the
 agent is missing. If the lookup or workspace inventory fails, it waits
 until the next check. Additional jobs still require 20 GB free, fresh usage
 and compatible file claims. Running jobs on other Macs count toward the
-limit for additional work. Lowering capacity leaves running jobs alone.
+limit for additional work. With two, three or four slots, Factory pauses
+additional new starts at four, five or six local waiting jobs respectively.
+The first job and eligible resumes can still run. Lowering capacity leaves
+running jobs alone.
 Before rolling back to an older two-slot release, set the count back to two
 so the older runtime recognizes the mode file.
 
