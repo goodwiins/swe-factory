@@ -1194,7 +1194,7 @@ def test_live_playwright_end_to_end(live_dir, vjobs, monkeypatch, capsys):
     """9.1 tests 34, 36 and 40 live: real worktrees and frozen installs,
     next dev and Chromium under the real Node sandbox (keychain and mach
     denies included), the templates, health rows and screenshots; the flow
-    ends PASS with a differing pair, collect copies it, `sheets --verify`
+    ends INCONCLUSIVE with a differing pair, collect copies it, `sheets --verify`
     builds the sheet."""
     log: list = []
     repo, base, head = live_setup(live_dir, monkeypatch, "playwright")
@@ -1214,8 +1214,11 @@ def test_live_playwright_end_to_end(live_dir, vjobs, monkeypatch, capsys):
     code, last, out = run(env["token"], capsys)
     t0 = timed("run 2 (green)", t0, log)
     assert (code, last.get("outcome")) == (0, "flip"), (out, json.dumps(last)[:3000])
+    # With no budget for a second attempt, collect the advisory evidence.
+    # GOO-1076: even a genuine Playwright flip cannot establish a PASS.
+    monkeypatch.setattr(F, "budget_state", lambda: {"go": False})
     out = live_finish(live_dir, repo, live_dir / "jobs", capsys, log)
-    assert out.startswith("VERIFY: PASS (shadow, flip"), out
+    assert out.startswith("VERIFY: INCONCLUSIVE (shadow, untrusted-evidence,"), out
     shots = live_dir / "jobs" / JID / "verify" / "screenshots"
     assert sorted(p.name for p in shots.glob("*.png")) == ["sum-after.png", "sum-before.png"]
     rec = F.rec_read(JID, "1")

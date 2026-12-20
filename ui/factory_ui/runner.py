@@ -55,12 +55,15 @@ TERM_GRACE = 5
 # the Ctrl-C that stops the server never reaches it: stop_all() does.
 _LIVE: set[subprocess.Popen[bytes]] = set()
 _LIVE_LOCK = threading.Lock()
+_STOPPING = False
 
 
 def stop_all() -> None:
     """Stop every helper and gh run still going, as the server stops:
     SIGTERM to each group, SIGKILL to those still there TERM_GRACE s later."""
+    global _STOPPING
     with _LIVE_LOCK:
+        _STOPPING = True
         procs = list(_LIVE)
     for proc in procs:
         _signal(proc, signal.SIGTERM)
@@ -194,20 +197,24 @@ def _spawn(
         # stdout and stderr as pipes (capture_output=True), drained by
         # threads with bounded buffers, so a timeout or an oversize output
         # can stop the whole process group the child leads.
-        proc = subprocess.Popen(
-            argv,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            start_new_session=True,
-        )
+        # Starting and registering must be atomic with the shutdown snapshot.
+        with _LIVE_LOCK:
+            if _STOPPING:
+                out["error"] = "server is stopping"
+                return out, None
+            proc = subprocess.Popen(
+                argv,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                start_new_session=True,
+            )
+            _LIVE.add(proc)
     except OSError as e:
         out["error"] = f"could not start {what}: {e.strerror or type(e).__name__}"
         return out, None
-    with _LIVE_LOCK:
-        _LIVE.add(proc)
     try:
         return _wait(proc, out, timeout)
     finally:
