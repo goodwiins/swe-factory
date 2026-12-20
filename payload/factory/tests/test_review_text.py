@@ -278,6 +278,8 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     for old in ("autonomous step 7", "autonomous step 4", "autonomous\nstep 3", "autonomous\n  step 4"):
         assert old not in sf, old
     a3 = flat(auto.split("A3. **Find candidates.**", 1)[1].split("A4. **Windows.**", 1)[0])
+    assert "`F --read-only shortlist` once" in a3 and "`list_issues`" not in a3
+    assert "recheck **all A3 exclusions**" in flat(auto.split("A6. **Linear-side check**", 1)[1])
     assert ("exclude every issue in the Linear project of a manual-only profile (`\"autonomous\": "
             "false`; today `swe-factory`, project `SWE Factory`), even without a `factory-skip` "
             "label. Match the issue's `projectId` against the profile's `linear.project_id`. When "
@@ -325,8 +327,8 @@ SF_SECTIONS = {
 
 def test_swe_factory_skill_routes_the_loop_past_the_job_text():
     """GOO-881: `/loop /swe-factory next` loaded the whole skill on every
-    pass. SKILL.md now only routes: `next` to loop.md, every other input to
-    job.md, both of which name reference.md for what they share. The loop
+    pass. SKILL.md routes `next` to loop.md and attended answers through
+    readiness and the compact queue before the job instructions. The loop
     pass (SKILL.md and loop.md) carries no job step, the frontmatter keeps
     every trigger, and each old section sits in exactly one file."""
     files = {f: sf_file(f) for f in ("SKILL.md", "job.md", "loop.md", "reference.md")}
@@ -340,10 +342,14 @@ def test_swe_factory_skill_routes_the_loop_past_the_job_text():
                     "(that is /nous-loop)."):
         assert trigger in head, trigger
     route = part(router, "## Where the rules are", "## The helper")
-    to_loop, to_job = route.split("- Every other input", 1)
+    attended, to_job = route.split("- Every other input", 1)
+    to_loop, to_answers = attended.split("- `/swe-factory answers`", 1)
+    assert to_answers.index("F --read-only chat-ready") < to_answers.index("F --read-only waiting --answers")
+    assert "Owner answers from chat" in to_answers and "`~/.claude/skills/swe-factory/job.md`" in to_answers
+    assert "Before acting on a saved answer read the full job and reference rules" in to_answers
     assert "`/swe-factory next [--slot K]`" in to_loop and "`~/.claude/skills/swe-factory/loop.md`" in to_loop
     assert "never reads `job.md`" in to_loop
-    for form in ("a request", "`--linear GOO-nnn`", "`resume <job-id>` with or without `--unattended`", "`answers`"):
+    for form in ("a request", "`--linear GOO-nnn`", "`resume <job-id>` with or without `--unattended`"):
         assert form in to_job, form
     assert "`~/.claude/skills/swe-factory/job.md`" in to_job
     assert "`~/.claude/skills/swe-factory/reference.md` whole" in flat(files["job.md"]).split("## Steps", 1)[0]

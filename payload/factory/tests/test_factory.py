@@ -102,6 +102,10 @@ class FakeLinear:
         self._check("issue_labels")
         return list(self.tags.get(linear, []))
 
+    def backlog(self, team):
+        self._check("backlog")
+        return []
+
     def issue_projects(self, linears):
         self._check("issue_projects")
         return {i.upper(): dict(self.projects[i]) for i in linears if i in self.projects}
@@ -929,6 +933,7 @@ def test_claimable_ignores_the_pr_of_a_job_abandoned_for_a_narrow_rebuild(jobs, 
     hits = {"GOO-1": [2400], "GOO-2": [2400, 2500], "GOO-3": [2401], "GOO-4": [2402],
             "GOO-5": [2600], "GOO-6": [2400]}
     monkeypatch.setattr(F, "git", lambda *a, **k: "")
+    monkeypatch.setattr(F, "pr_window_read", lambda *args: None)  # exercise the individual fallback
     monkeypatch.setattr(F, "prs_naming", lambda iss, **kw: hits.get(iss, []))
     F.cmd_claimable(["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"])
     out = json.loads(capsys.readouterr().out)
@@ -1463,7 +1468,7 @@ def test_gc_marks_merged_and_removes_its_venv(jobs, tmp_path, monkeypatch):
     monkeypatch.setattr(F, "WORKTREES", tmp_path / "wt")
     states = {"1": "MERGED", "2": "OPEN"}
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
-        a, 0, json.dumps({"state": states[a[2]]}), ""))
+        a, 0, json.dumps({"state": states[a[2]]}) if a[:2] == ("pr", "view") else "{}", ""))
     assert call(F.cmd_gc, True) == 0
     assert F.load("a")["phase"] == "merged" and F.load("b")["phase"] == "pr-open"
     assert sorted(p.name for p in (tmp_path / "venvs").iterdir()) == ["b"]
@@ -4306,7 +4311,7 @@ def test_gc_closes_escalated_and_blocked_jobs_whose_pr_finished(jobs, tmp_path, 
     monkeypatch.setattr(F, "WORKTREES", tmp_path / "wt")
     states = {"1": "MERGED", "2": "CLOSED", "3": "OPEN"}
     monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
-        a, 0, json.dumps({"state": states[a[2]]}), ""))
+        a, 0, json.dumps({"state": states[a[2]]}) if a[:2] == ("pr", "view") else "{}", ""))
     assert call(F.cmd_gc, True) == 0
     assert [F.load(j)["phase"] for j in ("esc", "blk", "open")] == ["merged", "closed", "escalated"]
 

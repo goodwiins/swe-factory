@@ -818,6 +818,32 @@ class LinearStore:
             raise StoreError(f"Linear issue {linear} not found")
         return [n.get("name") or "" for n in (iss.get("labels") or {}).get("nodes") or []]
 
+    def backlog(self, team: str):
+        """Read metadata only. Never rank a partial page or loop on a stuck cursor."""
+        query = """query($team:String!,$after:String){
+          issues(first:50,after:$after,filter:{team:{key:{eq:$team}},state:{name:{in:["Backlog","Todo"]}}}){
+            nodes{identifier title priority createdAt team{key} state{name} project{id name}
+                  labels(first:20){nodes{name} pageInfo{hasNextPage}} children(first:1){nodes{id}}}
+            pageInfo{hasNextPage endCursor}
+          }
+        }"""
+        after, cursors = None, set()
+        for _ in range(100):
+            page = self.gql(query, {"team": team, "after": after}).get("issues")
+            if not isinstance(page, dict) or not isinstance(page.get("nodes"), list):
+                raise StoreError("incomplete Linear backlog page")
+            yield from page["nodes"]
+            info = page.get("pageInfo")
+            if not isinstance(info, dict) or type(info.get("hasNextPage")) is not bool:
+                raise StoreError("missing Linear backlog pagination")
+            if not info["hasNextPage"]:
+                return
+            after = info.get("endCursor")
+            if not isinstance(after, str) or not after or after in cursors or not page["nodes"]:
+                raise StoreError("Linear backlog cursor did not advance")
+            cursors.add(after)
+        raise StoreError("Linear backlog exceeds 100 pages")
+
     def issue_projects(self, linears: list[str]) -> dict[str, dict]:
         """Project id, name and issue title for the issues that are in
         a project; one query per 50 issues (GOO-879). An id Linear does not

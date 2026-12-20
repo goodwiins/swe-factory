@@ -38,6 +38,8 @@ instructions below apply wherever the shared workflow uses Claude tools.
   holder. Claim an active job before driving its recorded phase and round.
 - `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” in `loop.md` for
   active work, budget, slot admission, backlog exclusions, blockers, and claims.
+  Use `F --read-only shortlist` for the ranked windows in A3. Keep the
+  current-issue check in A6 and never start a new job for a `resume_only` id.
   Use `F --read-only claimable` for the Git-side check. If `needs_claude`
   appears, writer verification requires Claude Code for those ids. A null
   value means new work, and a job id means a possible resume. Finish
@@ -52,13 +54,19 @@ instructions below apply wherever the shared workflow uses Claude tools.
   to the Claude loop. When a gate asks the loop to wake later, report its
   reason and retry time and end the pass. If this Codex session has no usage
   reading, it can start the first job on its Mac when the other gates pass.
-  If a job is already running, wait for it to finish or start the second job
+  If a job is already running, wait for it to finish or start another job
   from a Claude Code CLI session with its own fresh, under-limit reading.
-- `answers [<id>]` handles a named job or the queue from `F --read-only waiting`.
+- `answers [<id>]` handles a named job or `collect` from `F --read-only waiting --answers`.
   In an attended session, skip held, remote, resolving and SENSITIVE jobs.
   Never open a form for a `FACTORY PROCESSING` row. For an eligible local
   job, check `F answers <id>` and follow the saved-answer steps below. For a
   committed transition retry only `F answers <id> --cleanup`.
+  Before requesting a DEFECT retry, check Linear with `includeRelations: true`.
+  If the failed check depends on an open `blockedBy` issue and there is no
+  independent decision, stop here for this job, even on `waiting_for_owner`.
+  Leave it parked. Report only the blocker and what must land, in one sentence.
+  No dialog, Reply link, repost, retry request or claim about a saved answer.
+  A merge or resume request never substitutes for an owner decision.
   When the collector requires a fresh question, follow the worker refresh
   steps in `job.md`. Skip the stale question and leave the new ask parked.
   After a confirmed refresh, check `F answers <id>` once. Handle a saved

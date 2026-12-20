@@ -121,7 +121,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); case \"$input\" in *[Oo][Ww][Nn][Ee][Rr]*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || true; exit 0",
+            "command": "input=$(cat); case \"$input\" in *[Oo][Ww][Nn][Ee][Rr]*|*/[Ss][Ww][Ee]-[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*[Aa][Nn][Ss][Ww][Ee][Rr][Ss]*) ;; *) exit 0;; esac; f=\"$HOME/.claude/factory/bin/factory-owner-chat\"; [ -f \"$f\" ] || exit 0; printf \"%s\" \"$input\" | /usr/bin/python3 -I \"$f\" || true; exit 0",
             "timeout": 10
           }
         ]

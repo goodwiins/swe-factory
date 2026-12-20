@@ -153,12 +153,18 @@ A3. **Find candidates.** Run `F chat-pending`. For each `"cleanup": true`
    row run only `F answers <job id> --cleanup`. For other rows run
    `F answers <job id>` on this Mac to collect verified chat answers once.
    The home Mac picks them up through A5 or the PR review loop. Exit 1
-   means nothing waits. Handle exits 4 and 6 as in A1. Then read the
-   profiles with `F --read-only profile --list`, and run Linear
-   `list_issues` with team `<linear.team>` (once per distinct team of the
-   autonomous profiles; `GOO` in every shipped profile), state
-   Backlog, then Todo (follow `cursor` until `hasNextPage` is false). Before
-   ranking, exclude every issue in the Linear project of a manual-only
+   means nothing waits. Handle exits 4 and 6 as in A1.
+
+   Run `F --read-only shortlist` once. It reads Backlog and Todo across
+   the autonomous teams. Use its ordered `windows` directly. Do not fetch
+   or sort the backlog again. On exit 2 stop and report the configuration
+   error. Handle exits 4 and 6 as in A1. An incomplete scan is never idle.
+   The shortlist contains ids only. It grants no permission to dispatch.
+
+   Use `repos` for nondefault routing. `resume_only` ids may only resume.
+   When checking the current issue at A6, use `F --read-only profile --list`
+   once for the project mapping. Always
+   exclude every issue in the Linear project of a manual-only
    profile (`"autonomous": false`; today `swe-factory`, project `SWE
    Factory`), even without a `factory-skip` label. Match the issue's
    `projectId` against the profile's `linear.project_id`. When either ID is
@@ -185,22 +191,13 @@ A3. **Find candidates.** Run `F chat-pending`. For each `"cleanup": true`
    Keep single-scope CI timing and re-measurement issues in the list. A
    reproducible, dated audit is a repository change. Do not require a code fix.
 
-   Order: priority Urgent, High, Medium, Low, then None; oldest first within
-   a priority. Call it the list.
-A4. **Windows.** Check the list in windows of 15 ids, at most 4 windows (60
-   ids) per call, so `F claimable` and `get_issue` stay bounded while blocked
-   or taken issues at the top never hide the rest:
-   - Window 1 is always the top 15 of the list.
-   - Windows 2 to 4 rotate through the rest. Start after the id in
-     `~/.claude/factory/scan-cursor.txt` (from the top when the file is
-     missing or its id is no longer in the list), skip ids already checked
-     this call, and wrap to the top at the end of the list. After each of
-     these windows, write its last id to `scan-cursor.txt`.
-
-   For each window in turn, run A5 to A7 on it. A7 takes the first
-   id that passes A6, and a job it starts or resumes ends the call. When
-   no id of a window gets that far, take the next window; after the last
-   window, A8.
+A4. **Windows.** Use at most four windows of 15 ids in the order returned.
+   The first window always starts with the highest priority, oldest first.
+   Later windows rotate after the saved cursor, once around the remaining
+   issues. For each window run A5 to A7. After checking a rotating window,
+   write its last id to `~/.claude/factory/scan-cursor.txt`. Never advance
+   past an unchecked window. A dispatch ends the pass. If all windows are
+   exhausted or the list is empty, go to A8.
 A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    profile among them, as A3 says) prints `{"cap_left",
    "free", "resume", "elsewhere", "held", "taken"}`. `resume` maps an issue to
@@ -230,8 +227,11 @@ A5. **Git-side check.** `F claimable <the window's ids>` (one call per
    `stop_tick` (exit 4) as in A1.
 A6. **Linear-side check**, for each `resume` and `free` id in priority order:
    `get_issue` with `includeRelations: true`. For candidates from A3's
-   scan, reapply the project exclusion to the current issue and discard any
-   match. Skip any remaining issue when:
+   scan, recheck **all A3 exclusions** against the current issue, including
+   project, labels, children, bundles, owner-only and production work.
+   Discard an issue if it changed repo, left Backlog or Todo, or its
+   eligibility is unclear. Do not comment on excluded or private work.
+   Never start a fresh job for a `resume_only` id. Skip any remaining issue when:
    - it carries `factory-skip`, or is `free` and carries `factory-escalated`;
    - any `blockedBy` issue is not Done or Canceled;
    - the description says to wait for another PR or issue ("wait for",

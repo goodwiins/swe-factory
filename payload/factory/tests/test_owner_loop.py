@@ -35,6 +35,20 @@ def chat(chat_fixture):
     return chat_fixture
 
 
+def test_claude_answers_after_reload(chat, monkeypatch, capsys):
+    """An attended command after a late plugin load needs no second session."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    monkeypatch.setattr(F, "chat_claude_pid", lambda: 855)
+    assert call(F.cmd_chat_ready) == 4
+    capsys.readouterr()
+    assert hook(monkeypatch, capsys, prompt_payload("/swe-factory answers")) == ""
+    assert call(F.cmd_chat_ready) == 0
+    assert F.epoch(json.loads(capsys.readouterr().out)["asked_since"])
+    assert not chat["store"].posted and not (chat["jobs"] / JOB / "answers.md").exists()
+    monkeypatch.setattr(F, "chat_claude_pid", lambda: 856)
+    assert call(F.cmd_chat_ready) == 4
+
+
 def reply(root, ident, body, at):
     return dict(id=ident, parentId=root["id"], body=body, user=LINEAR_ME, createdAt=at)
 

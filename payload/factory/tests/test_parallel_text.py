@@ -497,15 +497,15 @@ def test_autonomous_wake_exit_7_is_a_holder_and_4_is_linear():
     assert '"woke": False, "blocked_by": still' in helper_text()
 
 
-def test_answers_walk_starts_from_the_waiting_digest():
-    """`/swe-factory answers` reads `F --read-only waiting`, not `F list`, and only POLICY or DEFECT jobs
-    whose `F show` says `"here": true`."""
+def test_answers_walk_checks_readiness_before_listing_local_candidates():
+    route = bounded(sf_file("SKILL.md"), "`/swe-factory answers` in attended Claude Code", "- Every other input")
+    assert route.index("F --read-only chat-ready") < route.index("F --read-only waiting --answers")
+    assert "verified Linear Reply handoff" in route
     walk = bounded(sf_file("job.md"), "`/swe-factory answers` walks the queue for them:",
                    "A SENSITIVE job is never asked")
-    assert "`F --read-only waiting` (one line per job with its kind and where it waits)" in walk
-    assert ("for each POLICY or DEFECT job waiting on the owner (escalated, or a `[needs decision]` PR; "
-            '`F show <id>` must have `"here": true`)') in walk
-    assert "F list" not in walk and "homed here" not in walk
+    assert "`collect` from `F --read-only waiting --answers`" in walk
+    assert "Run `F answers <id>` separately" in walk
+    assert "Never ask the owner to approve a bulk repost" in walk
 
 
 def test_step_5_rewrites_decision_md_when_it_cannot_follow_the_approver():

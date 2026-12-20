@@ -44,7 +44,8 @@ PAR_GH_TIMEOUT = 20                              # seconds for the GitHub reads 
 # so a lock is never held for N x PAR_GH_TIMEOUT.
 PAR_GH_BUDGET = 40
 PAR_CLOCK = time.monotonic                       # the budget's clock (tests replace it)
-PAR_SLOTS_MAX, PAR_GLOBAL_MAX, PAR_MAX_WAITING = 2, 2, 4
+PAR_SLOTS_DEFAULT, PAR_SLOTS_MAX = 2, 4
+PAR_GLOBAL_MAX, PAR_MAX_WAITING = 2, 4
 PAR_MAX_PATHS, PAR_PREFIX_MIN_DEPTH = 40, 3
 PAR_MIN_FREE_GB = {1: 10, 2: 20}
 PAR_LIMITS_EXTRA = {"five_hour": 50, "seven_day": 70}
@@ -212,7 +213,7 @@ def cmd_parallel(argv: list[str]) -> None:
         print(json.dumps(par_status()))
         return
     mode, rest = argv[0], argv[1:]
-    slots = PAR_SLOTS_MAX
+    slots = PAR_SLOTS_DEFAULT
     if mode not in ("off", "shadow", "on") or (mode != "on" and rest):
         die(PAR_USAGE)
     if rest:
@@ -1965,13 +1966,17 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
             return False, f"disk: {gb} GB free; a new job needs {PAR_MIN_FREE_GB[1]} GB"
     if here:
         total = len(running_all(others, t)) + 1
-        if total > PAR_GLOBAL_MAX:
-            return False, f"global: {total} jobs would run on all Macs; the cap is {PAR_GLOBAL_MAX}"
+        # An explicit larger capacity on this Mac includes jobs on the other
+        # Mac. The default and shadow measurements keep their original cap.
+        global_cap = max(PAR_GLOBAL_MAX, slots)
+        if total > global_cap:
+            return False, f"global: {total} jobs would run on all Macs; the cap is {global_cap}"
         for j in others + ([d] if d else []):
             if j.get("phase") in ACTIVE and claim_of(j, cache) == "unknown":
                 return False, f"rule U: {j['id']} has an unknown file set"
         if gb is None or gb < PAR_MIN_FREE_GB[2]:
-            return False, f"disk: {gb} GB free; a second job needs {PAR_MIN_FREE_GB[2]} GB"
+            which = "a second" if len(here) == 1 else "an additional"
+            return False, f"disk: {gb} GB free; {which} job needs {PAR_MIN_FREE_GB[2]} GB"
         u = par_usage(sid)
         if not u["ok"]:
             return False, f"usage: {u['why']}"
@@ -2105,13 +2110,15 @@ def par_sample(where: str, job: str | None = None, jobs: list[dict] | None = Non
                answer: dict | None = None, k: int = 1) -> None:
     """One `slot` row (plan 2.5, the log contract): `second`, `free_gb`,
     `usage`, `running`, plus memory (D-c) and the budget knob (cross-cutting
-    8). Shadow measures as if the mode were on with PAR_SLOTS_MAX slots.
+    8). Shadow measures as if the mode were on with PAR_SLOTS_DEFAULT slots.
     Never raises."""
     try:
-        if par_mode()[0] == "off":
+        mode, slots, _ = par_mode()
+        if mode == "off":
             return
         if answer is None:
-            answer = slot_answer(jobs if jobs is not None else all_jobs(), PAR_SLOTS_MAX)
+            capacity = slots if mode == "on" else PAR_SLOTS_DEFAULT
+            answer = slot_answer(jobs if jobs is not None else all_jobs(), capacity)
         u = answer["_usage"]
         usage = {"fresh": u["fresh"], "five_hour": u["five_hour"], "seven_day": u["seven_day"],
                  "ok": u["ok"], "limits": u["limits"], **({"limits_source": u["limits_source"]}
@@ -2126,14 +2133,14 @@ def par_sample(where: str, job: str | None = None, jobs: list[dict] | None = Non
 
 def _slot_shadow_measure(k: int) -> None:
     """F slot's measurement in shadow: one all_jobs(), the would-be answer
-    for PAR_SLOTS_MAX slots, an `invariant` row per overlapping pair and a
+    for PAR_SLOTS_DEFAULT slots, an `invariant` row per overlapping pair and a
     `slot` row. Any failure (Linear down, a helper bug) is one `error` row,
     and its stderr is dropped: it never changes the output or the exit."""
     import contextlib
     import io
     try:
         with contextlib.redirect_stderr(io.StringIO()):
-            ans = slot_answer(all_jobs(), PAR_SLOTS_MAX)
+            ans = slot_answer(all_jobs(), PAR_SLOTS_DEFAULT)
             for v in ans["_invariant"]:
                 par_log("invariant", job=v["jobs"][0], on=v["jobs"][1], why=v["why"], paths=v["paths"])
             par_sample("slot", answer=ans, k=k)
@@ -2158,7 +2165,7 @@ def cmd_slot(argv: list[str]) -> None:
     resume a job now? Read-only advice: no lease, no lock in any mode.
     Mode off: this Mac's caches only, no Linear call, no log row. Shadow:
     the answer of mode off, and the would-be answer of mode on (with
-    PAR_SLOTS_MAX slots) logged as a `slot` row, with an `invariant` row
+    PAR_SLOTS_DEFAULT slots) logged as a `slot` row, with an `invariant` row
     per overlapping pair. On: steps 3 to 7. Exit 0 go, 1 no-go, 2 usage."""
     k = _slot_k(argv, SLOT_USAGE)
     mode, slots, _ = par_mode()

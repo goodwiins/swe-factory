@@ -2248,12 +2248,88 @@ def _gc_throwaways(apply: bool, acts: list[str]) -> None:
                     acts[-1] = f"keep canary worktree {cw.name}: lock busy"
 
 
+PR_WINDOW = 15  # one picker window
+GC_PR_PHASES = ("pr-open", "pushed", "escalated", "blocked")
+
+
+def pr_window_query(search: bool, size: int) -> str:
+    """Two fixed read operations. All input is passed separately as variables."""
+    if search:
+        field = ("p{0}:search(query:$q{0},type:ISSUE_ADVANCED,first:10){{issueCount "
+                 "pageInfo{{hasNextPage}} nodes{{...on PullRequest{{number title body headRefName}}}}}}")
+        params = [f"$q{i}:String!" for i in range(size)]
+    else:
+        field = "p{0}:pullRequest(number:$n{0}){{number state}}"
+        params = ["$owner:String!", "$name:String!", *(f"$n{i}:Int!" for i in range(size))]
+    fields = " ".join(field.format(i) for i in range(size))
+    if not search:
+        fields = "repository(owner:$owner,name:$name){nameWithOwner " + fields + "}"
+    return "query(" + ",".join(params) + "){" + fields + "}"
+
+
+def pr_window_args(search: bool, keys: list[str]) -> list[str]:
+    args = ["api", "graphql", "-f", "query=" + pr_window_query(search, len(keys))]
+    if search:
+        for i, key in enumerate(keys):
+            # Same advanced search as gh pr list --state all --search '"KEY"'.
+            args.extend(["-f", f'q{i}=( "{key}" ) repo:{CTX.GH_REPO} type:pr'])
+    else:
+        owner, name = CTX.GH_REPO.split("/")
+        args.extend(["-f", "owner=" + owner, "-f", "name=" + name])
+        for i, key in enumerate(keys):
+            args.extend(["-F", f"n{i}={key}"])
+    return args
+
+
+def pr_window_read(search: bool, keys: list[str], timeout: float) -> dict | None:
+    """An unsupported or failed bulk read leaves the normal individual checks in place."""
+    args = pr_window_args(search, keys)
+    res = gh_pr(*args, timeout=timeout)
+    if res.returncode:
+        return None
+    try:
+        reply = json.loads(res.stdout)
+    except ValueError:
+        return None
+    if isinstance(reply, dict) and not reply.get("errors") and isinstance(reply.get("data"), dict):
+        return reply["data"]
+    return None
+
+
+def gc_open_prs(jobs: list[dict]) -> set[tuple[str, str]]:
+    """Only an OPEN result can save a read. Never transition a job on a batch result."""
+    groups = {}
+    for d in jobs:
+        if d.get("phase") in GC_PR_PHASES and re.fullmatch(r"[1-9][0-9]{0,8}", str(d.get("pr"))):
+            groups.setdefault(job_repo(d), {})[str(d["pr"])] = None
+    opened = set()
+    for profile, numbers in groups.items():
+        with repo_ctx(profile):
+            keys = list(numbers)
+            for start in range(0, len(keys), PR_WINDOW):
+                group = keys[start:start + PR_WINDOW]
+                if len(group) < 2:
+                    continue
+                data = pr_window_read(False, group, CI_GH_TIMEOUT)
+                repo = (data or {}).get("repository")
+                if not isinstance(repo, dict) or repo.get("nameWithOwner") != CTX.GH_REPO:
+                    continue
+                for i, key in enumerate(group):
+                    row = repo.get(f"p{i}")
+                    if (isinstance(row, dict) and type(row.get("number")) is int
+                            and str(row["number"]) == key and row.get("state") == "OPEN"):
+                        opened.add((CTX.GH_REPO, key))
+    return opened
+
+
 @in_job_repo
-def _gc_job_pr(d: dict, apply: bool, acts: list[str]) -> None:
+def _gc_job_pr(d: dict, apply: bool, acts: list[str], opened: set[tuple[str, str]]) -> None:
     """gc's PR part for one job, with its repo's constants."""
     # Escalated and blocked jobs too: the owner may answer by merging or
     # closing the PR by hand.
-    if d.get("pr") and d.get("phase") in ("pr-open", "pushed", "escalated", "blocked"):
+    if d.get("pr") and d.get("phase") in GC_PR_PHASES:
+        if (CTX.GH_REPO, str(d["pr"])) in opened:
+            return
         res = gh_pr("pr", "view", str(d["pr"]), "--repo", CTX.GH_REPO, "--json", "state")
         state = json.loads(res.stdout).get("state") if res.returncode == 0 else None
         new = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "")
@@ -2305,8 +2381,9 @@ def cmd_gc(apply: bool) -> None:
     jobs = all_jobs()
     ids = [d["id"] for d in jobs]
     acts: list[str] = []
+    opened = gc_open_prs(jobs)
     for d in jobs:
-        _gc_job_pr(d, apply, acts)
+        _gc_job_pr(d, apply, acts, opened)
     by_id = {d["id"]: d for d in jobs}
     live_jobs = verify_live_jobs()
     if VENVS.is_dir():
@@ -2342,6 +2419,96 @@ def rebuilt(d: dict) -> bool:
     """A job abandoned for a narrow rebuild: `F set <job> phase=abandoned
     rebuild=yes` (GOO-856). Its issue is free for a fresh job from base."""
     return d.get("phase") == "abandoned" and bool(d.get("rebuild"))
+
+
+def shortlist_row(row: dict, team: str, profiles: list[dict]):
+    """Return sort key, repo and resume restriction. No issue text goes to the agent."""
+    key, priority = row["identifier"], row["priority"]
+    created = epoch(row["createdAt"])
+    labels, children = row["labels"], row["children"]["nodes"]
+    if (row["team"]["key"] != team or not re.fullmatch(team + r"-[0-9]+", key)
+            or row["state"]["name"] not in ("Backlog", "Todo")
+            or type(priority) is not int or priority not in range(5) or created is None
+            or not isinstance(row["title"], str) or not row["title"].strip()
+            or not isinstance(children, list) or not isinstance(labels["nodes"], list)
+            or labels["pageInfo"]["hasNextPage"] is not False):
+        raise StoreError("incomplete Linear shortlist metadata")
+    names = {label["name"].strip().casefold() for label in labels["nodes"]}
+    if "" in names:
+        raise StoreError("missing Linear label name")
+    if children or names & {"factory-skip", "security"} or row["title"].lstrip().casefold().startswith("[owner]"):
+        return None
+    project = row["project"]
+    matches = []
+    if project is not None:
+        if not isinstance(project["name"], str) or not project["name"].strip():
+            raise StoreError("missing Linear project name")
+        for profile in profiles:
+            lin = profile["linear"]
+            same_id = lin.get("project_id") and lin["project_id"] == project.get("id")
+            if not same_id and lin["project"] != project["name"]:
+                continue
+            if not profile["autonomous"]:
+                return None
+            if lin["team"] == team:
+                matches.append(profile["name"])
+    if len(matches) > 1:
+        raise StoreError(f"ambiguous repository for {key}")
+    repo = matches[0] if matches else DEFAULT_REPO
+    if not any(p["name"] == repo and p["autonomous"] and p["linear"]["team"] == team for p in profiles):
+        return None
+    return (priority or 5, created, key), repo, "factory-escalated" in names
+
+
+def scan_cursor() -> str:
+    """A missing or obsolete cursor starts at the first rotating issue."""
+    try:
+        fd = os.open(FACTORY / "scan-cursor.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise StoreError("not a regular scan cursor")
+        return os.read(fd, 128).decode("ascii").strip()
+    finally:
+        os.close(fd)
+
+
+def cmd_shortlist() -> None:
+    """A3–A4 of the autonomous pass. Always return the top window, then rotate
+    through the rest once. Only the loop knows which windows it consumed."""
+    try:
+        profiles = [read_profile(name) for name in profile_names()]
+        teams = sorted({p["linear"]["team"] for p in profiles if p["autonomous"]})
+        seen, ranked = set(), []
+        for team in teams:
+            for row in STORE.backlog(team):
+                item = shortlist_row(row, team, profiles)
+                if row["identifier"] in seen:
+                    raise StoreError("Linear backlog changed during pagination")
+                seen.add(row["identifier"])
+                if item:
+                    ranked.append(item)
+        cursor = scan_cursor()
+    except ProfileError as e:
+        die(f"cannot route the backlog: {e}", 2)
+    except StoreError as e:
+        store_fail(e)
+    except (KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+        store_fail(StoreError("unreadable scan cursor or incomplete Linear shortlist metadata"))
+
+    ranked.sort()
+    keys = [key for (_, _, key), _, _ in ranked]
+    tail = keys[PR_WINDOW:]
+    start = tail.index(cursor) + 1 if cursor in tail else 0
+    order = keys[:PR_WINDOW] + (tail[start:] + tail[:start])[:3 * PR_WINDOW]
+    selected = set(order)
+    result = {"scanned": len(seen), "candidates": len(keys),
+              "windows": [order[i:i + PR_WINDOW] for i in range(0, len(order), PR_WINDOW)],
+              "repos": {key: repo for (_, _, key), repo, _ in ranked
+                        if key in selected and repo != DEFAULT_REPO},
+              "resume_only": [key for (_, _, key), _, only in ranked if key in selected and only]}
+    print(json.dumps(result, separators=(",", ":")))
 
 
 def cmd_claimable(issues: list[str]) -> None:
@@ -2422,6 +2589,7 @@ def cmd_claimable(issues: list[str]) -> None:
     # still count when a GitHub outage consumes the remaining search budget.
     search_deadline = time.monotonic() + 60
     waiting = {}
+    candidates = []
     for iss in issues:
         key = iss.lower()
         why = None
@@ -2465,19 +2633,21 @@ def cmd_claimable(issues: list[str]) -> None:
             why = "branch exists"
         elif re.search(rf"\b{re.escape(key)}\b", worktrees):
             why = "worktree exists"
-        else:
-            remaining = search_deadline - time.monotonic()
-            prs = prs_naming(iss, timeout=min(30, remaining)) if remaining > 0 else None
-            if prs is None:
-                why = "gh failed; treat as taken"
-                res.setdefault("unchecked", []).append(iss)
-            else:
-                # A rebuilt job's own PR does not hold the issue; any other does.
-                prs = [n for n in prs if n not in rebuilt_prs.get(iss, ())]
-                if prs:
-                    why = f"PR #{prs[0]} exists"
         if why:
             res["taken"][iss] = why
+        else:
+            candidates.append(iss)
+    claims = pr_claims(candidates, search_deadline)
+    for iss in candidates:
+        prs = claims.get(iss)
+        if prs is None:
+            res["taken"][iss] = "gh failed; treat as taken"
+            res.setdefault("unchecked", []).append(iss)
+            continue
+        # A rebuilt job's own PR does not hold the issue; any other does.
+        prs = [n for n in prs if n not in rebuilt_prs.get(iss, ())]
+        if prs:
+            res["taken"][iss] = f"PR #{prs[0]} exists"
         else:
             res["free"].append(iss)
     if waiting:
@@ -2557,6 +2727,40 @@ def body_closes_issue(body: str, issue: str) -> bool:
     return False
 
 
+def pr_claims(issues: list[str], deadline: float) -> dict:
+    """Ask only about locally unclaimed issues, preserving the caller's order and deadline."""
+    out = {}
+    keys = list(dict.fromkeys(issues))
+    for start in range(0, len(keys), PR_WINDOW):
+        group = keys[start:start + PR_WINDOW]
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        data = None
+        if len(group) > 1 and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-[0-9]+", k) for k in group):
+            data = pr_window_read(True, group, min(15, left))
+        for i, issue in enumerate(group):
+            if data is not None:
+                page = data.get(f"p{i}")
+                if not isinstance(page, dict):
+                    continue
+                info = page.get("pageInfo")
+                more = info.get("hasNextPage") if isinstance(info, dict) else None
+                hits, count = page.get("nodes"), page.get("issueCount")
+                if more is False:
+                    if isinstance(hits, list) and type(count) is int and len(hits) == count <= 10:
+                        out[issue] = claiming_prs(issue, hits)
+                    continue
+                if more is not True or type(count) is not int or count >= 200:
+                    continue
+            # One issue, older GitHub, or a long page. The same 60s covers
+            # the batch and every paginated read. Do not lose confirmed peers.
+            left = deadline - time.monotonic()
+            if left > 0:
+                out[issue] = prs_naming(issue, timeout=min(30, left))
+    return out
+
+
 def prs_naming(iss: str, *, timeout: float = 30) -> list[int] | None:
     """PRs that claim the issue: their branch or title names it, or their body
     links it with a closing word ("Fixes GOO-452", "Closes: GOO-1, GOO-452"),
@@ -2577,6 +2781,10 @@ def prs_naming(iss: str, *, timeout: float = 30) -> list[int] | None:
         return None
     if not isinstance(hits, list) or len(hits) >= limit:
         return None
+    return claiming_prs(iss, hits)
+
+
+def claiming_prs(iss: str, hits: list) -> list[int] | None:
     if any(not isinstance(p, dict) or type(p.get("number")) is not int or p["number"] <= 0
            or not isinstance(p.get("body"), str)
            or any(not isinstance(p.get(k), str) or not p[k].strip() for k in ("title", "headRefName"))
@@ -2584,6 +2792,8 @@ def prs_naming(iss: str, *, timeout: float = 30) -> list[int] | None:
         return None
     one = rf"(?<![A-Za-z0-9]){re.escape(iss)}(?![0-9])"
     word = re.compile(one, re.I)
+    if len({p["number"] for p in hits}) != len(hits):
+        return None  # duplicate rows could have displaced a claiming PR
     return [p["number"] for p in hits
             if word.search(p["title"] + " " + p["headRefName"])
             or body_closes_issue(p["body"], iss)]

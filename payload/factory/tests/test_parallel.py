@@ -218,7 +218,7 @@ def test_two_processes_write_job_json_without_mixing(jobs, tmp_path):
 
 # ------------------------------------------------------------- the mode --
 
-@pytest.mark.parametrize("content", [None, b"", b"on", b"on 3 2026-11-26", b"on 2 notadate",
+@pytest.mark.parametrize("content", [None, b"", b"on", b"on 5 2026-11-26", b"on 2 notadate",
                                      b"\xff\xfe\x00\x81on 2 2026-11-26", b"ON 2 2026-11-26",
                                      b"on -1 2026-11-26", b"shadow 2", b"on 2 2026-11-26 x",
                                      b"on two 2026-11-26", b"gate 2026-11-26", "folder",
@@ -1004,7 +1004,7 @@ def test_parallel_on_keeps_since_when_only_slots_change(jobs, monkeypatch, capsy
 
 
 BAD_USAGE = (["bogus"], ["ON"], ["gate"], ["shadow", "--slots", "1"], ["off", "--slots", "0"],
-             ["--slots", "1"], ["on", "--slots"], ["on", "--slots", "3"], ["on", "--slots", "-1"],
+             ["--slots", "1"], ["on", "--slots"], ["on", "--slots", "5"], ["on", "--slots", "-1"],
              ["on", "--slots", "x"], ["on", "--slots", ""], ["on", "2"], ["on", "--slots=1"],
              ["on", "--slots", "1", "--slots", "2"], ["on", "--slots", "1", "x"], ["off", "x"],
              ["shadow", "shadow"], ["on", "--since", "2026-11-20"],
@@ -1224,7 +1224,7 @@ def test_doctor_waiting_job_without_a_time_has_no_hours(jobs, monkeypatch, tmp_p
 
 @pytest.mark.parametrize("content,warned", [
     (None, False), ("off\n", False), ("shadow\n", False), ("on 1 2026-11-20\n", False),
-    ("on 3 2026-11-20\n", True), ("shadwo\n", True), ("", True), ("folder", True)])
+    ("on 5 2026-11-20\n", True), ("shadwo\n", True), ("", True), ("folder", True)])
 def test_doctor_warns_when_the_mode_file_is_read_as_off(jobs, monkeypatch, tmp_path, capsys,
                                                        content, warned):
     """A mode file that is there but is not a valid mode reads as off; doctor
@@ -8366,3 +8366,33 @@ def test_child_env_fails_before_any_start_without_a_safe_fake_bin(tmp_path):
         _FAKE_BIN[:] = saved
     env = child_env(tmp_path)
     assert sandbox_guard.problems(env) == [] and env["PATH"].startswith(str(saved[0]) + os.pathsep)
+
+
+@pytest.mark.parametrize("slots", [3, 4])
+def test_owner_extra_slots_admit_only_within_capacity(jobs, monkeypatch, capsys, slots):
+    with monkeypatch.context() as owner:
+        as_owner(owner)
+        assert call(F.cmd_parallel, ["on", "--slots", str(slots)]) == 0
+        assert par_json(capsys)["slots"] == slots
+    s5_env(monkeypatch)
+    assert call(F.cmd_parallel, ["on", "--slots", "4"]) == 1
+    capsys.readouterr()
+    assert F.par_mode()[1] == slots
+    usage_file()
+    for i in range(1, slots):
+        running_job(jobs, f"j{i}", [f"file{i}.py"], lease=live(sid=f"worker{i}"))
+    assert call(F.cmd_slot, ["--slot", str(slots)]) == 0
+    assert par_json(capsys)["new"]
+    assert call(F.cmd_slot, ["--slot", str(slots + 1)]) == 1
+    assert par_json(capsys)["why"] == "no such slot"
+    usage_file(five=60)
+    assert F.admit(None, F.all_jobs(), True, slots, SID)[1].startswith("usage:")
+    usage_file()
+    with monkeypatch.context() as low:
+        low.setattr(F, "free_gb", lambda: 19.0)
+        assert F.admit(None, F.all_jobs(), False, slots, SID)[1].startswith("disk:")
+    running_job(jobs, "remote", ["remote.py"], home="mbp", lease=live(host="mbp"))
+    assert F.admit(None, F.all_jobs(), True, slots, SID)[1].startswith("global:")
+    F.STORE.docs.pop("remote")
+    running_job(jobs, "last", ["last.py"])
+    assert F.admit(None, F.all_jobs(), False, slots, SID)[1].startswith("slot:")

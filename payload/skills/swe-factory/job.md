@@ -821,7 +821,16 @@ In Codex, use the attended `ask_owner` form in the Codex skill instead of
 the Claude hook steps. The helper supplies the complete question. Neither
 an unattended loop nor a subagent asks the owner a question.
 
-In Claude, first run `F answers <job id>`. On exit 0 with a file go straight to
+In Claude, first run `F answers <job id>`.
+
+Before requesting a DEFECT retry, check Linear with `includeRelations: true`.
+If the failed check depends on an open `blockedBy` issue and there is no
+independent decision, stop here for this job, even on `waiting_for_owner`.
+Leave it parked. Report only the blocker and what must land, in one sentence.
+No dialog, Reply link, repost, retry request or claim about a saved answer.
+A merge or resume request never substitutes for an owner decision.
+
+On exit 0 with a file go straight to
 step 3. On `deferred`, wait. For an explicit request to change that decision
 on a named job, use a fresh dialog after the deferral. Never re-prompt on
 a missing reply. Otherwise only exit 1 needs a new question.
@@ -914,10 +923,13 @@ directly and run `/swe-factory answers`. Normal loop passes collect replies.
 Unattended loops (`/loop /swe-factory next`, `/loop /swe-review`) never call
 AskUserQuestion: nobody is there to answer. The owner answers in chat only
 in an attended session they started directly; `/swe-factory answers` walks the queue for them:
-`F --read-only waiting` (one line per job with its kind and where it waits),
-then for each POLICY or DEFECT job waiting on the owner (escalated, or a
-`[needs decision]` PR; `F show <id>` must have `"here": true`), oldest first,
-collect replies first. Only ask unanswered questions as in steps 1 to 4. A SENSITIVE job is never asked
+Use `collect` from `F --read-only waiting --answers`. It lists local POLICY
+and DEFECT candidates oldest first. Run `F answers <id>` separately for
+each candidate before asking. Only ask unanswered questions as in steps
+1 to 4. If the initial readiness check failed, use the Linear handoff
+above for current unanswered questions. Never ask the owner to approve a
+bulk repost. Leave missing or changed questions to the worker refresh
+path below. A SENSITIVE job is never asked
 in chat: it needs the owner's own `F reopen` from their terminal.
 
 Jobs under `FACTORY PROCESSING` need collection, cleanup or a worker check.
@@ -1031,6 +1043,7 @@ finding the approver holds real.
 | `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. When `round-<round>/` has no `review-*.md` and `round-<round-1>/` has a CHANGES review, the builder was mid-rework: follow step 4's 'If the builder can't be resumed' path for round <round>: write `rework-<round>.md` from `F findings <id> <round-1>`, run `F set <id> phase=build round=<round>`, and spawn a fresh builder. |
 | `approve` | step 5, with a fresh `F diffbase` and `F head` (the approver reads any `answers-*.md`) |
 | `pushed` | step 6.3 |
+| `escalated` | Follow "Owner answers from chat" for an ordinary decision. Check the dependency before requesting a retry. Never treat a resume request as approval. SENSITIVE and interrupted resolutions stay with the owner in their terminal. |
 | `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 with `"respec": false` (spec.md's Files unchanged, the base move touched none of its paths): skip the spec writer, run `F decisions <id>` and follow its row (exit 0 goes to `F files <id>`); exit 0 with `"respec": true`: continue at `spec` (step 2); exit 7 (parallel mode `on`: a holder still blocks it): do not retry, do not re-run the spec, report the `unblock` line from stderr (for an escalated holder that means answering its question, see `F waiting`); exit 3 report "no room to drive it now"; exit 1 report the message |
 
 Before you resume a job that is already active, run `F claim <id>`; after an

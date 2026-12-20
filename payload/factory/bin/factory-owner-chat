@@ -32,8 +32,8 @@ cover the exact prompt or question, answer and notes. `F answers <job>` accepts 
 only when that session transcript holds the entry the harness wrote.
 The collector keeps a local dialog answer on the job's home Mac.
 
-SessionStart records that this session loaded the owner-chat hooks for
-`F chat-ready` (GOO-855). The recording hooks print a short
+SessionStart and an explicit /swe-factory answers prompt record the live
+hook for `F chat-ready` (including after a plugin reload). The recording hooks print a short
 additionalContext line on success ("owner answer captured for <id>", then
 the step that collects it: `F chat-pending` lists the waiting jobs,
 `F answers <job>` verifies and records the decision), and one line per answer they could
@@ -575,6 +575,13 @@ def main() -> int:
             return 0
         errors = []
         if event == "UserPromptSubmit":
+            # A plugin reload does not replay SessionStart. Only the live
+            # prompt hook may refresh its evidence. This is never a decision.
+            prompt = data.get("prompt")
+            if isinstance(prompt, str) and re.fullmatch(
+                    r"/swe-factory(?::swe-factory)?[ \t]+answers", prompt.strip(), re.I):
+                record_readiness(data)
+                return 0
             recs = prompt_records(data)
         elif event == "PostToolUse":
             recs, errors = ask_records(data)

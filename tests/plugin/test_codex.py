@@ -329,3 +329,13 @@ def test_owner_tool_workflow_never_requests_an_answer_as_an_argument():
         assert f"`{status}`" in section
     assert "without quoting the owner" in section
     assert "SENSITIVE" in section and "owner's terminal" in section
+
+
+def test_blocked_retry_stops_before_a_dialog_or_reply_link():
+    for path, prompt in (("payload/skills/swe-factory/job.md", "1. Run `F chat-ready`"),
+                         ("codex/skills/swe-factory/SKILL.md", "`ask_owner` with just the exact job ID")):
+        text = " ".join((ROOT / path).read_text().split())
+        rule = text.split("Before requesting a DEFECT retry", 1)[1].split(prompt, 1)
+        assert len(rule) == 2 and "open `blockedBy` issue" in rule[0]
+        assert "no independent decision" in rule[0]
+        assert "No dialog, Reply link, repost, retry request or claim about a saved answer" in rule[0]

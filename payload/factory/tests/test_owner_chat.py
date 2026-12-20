@@ -577,6 +577,14 @@ def test_goo_855_old_receipt_or_ineligible_host_requires_a_fresh_owner_session(
     assert "2 Claude processes" in capsys.readouterr().err
 
 
+def test_answers_prompt_cannot_authorize_nested_claude(chat, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    set_chain(monkeypatch, n=2, chain=[_p("/bin/sh"), _p("claude", True), *TERM_CHAIN])
+    hook(monkeypatch, capsys, prompt_payload("/swe-factory answers"))
+    assert call(F.cmd_chat_ready) == 4
+    assert "2 Claude processes" in capsys.readouterr().err
+
+
 def test_goo_855_a_response_cannot_change_the_job_that_was_asked(chat, monkeypatch, capsys):
     orig = QUESTIONS[0]
     swapped = {**orig, "question": Q1.replace(JOB, "GOO-2")}
@@ -925,6 +933,16 @@ def test_settings_chat_hook_records_and_fails_safe(tmp_path):
     receipt = home / ".claude" / "factory" / "owner-chat" / f"{SID}.ready"
     assert json.loads(receipt.read_text())["session_id"] == SID
     assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
+    receipt.unlink()
+    for prompt in ("explain /swe-factory answers", "/swe-factory answers\nno", "/swe-factory next"):
+        subprocess.run(["/bin/sh", "-c", cmd], text=True, env=env, check=True,
+                       input=json.dumps(prompt_payload(prompt)))
+        assert not receipt.exists()
+    for prompt in ("/swe-factory answers", "/swe-factory:swe-factory answers"):
+        subprocess.run(["/bin/sh", "-c", cmd], text=True, env=env, check=True,
+                       input=json.dumps(prompt_payload(prompt)))
+        assert json.loads(receipt.read_text())["session_id"] == SID
+        receipt.unlink()
     res = subprocess.run(["bash", "-c", cmd], input=payload, capture_output=True, text=True, env=env)
     assert res.returncode == 0 and "captured for GOO-3" in res.stdout
     assert records(home, "GOO-3")[0]["text"] == "ship"
@@ -6143,3 +6161,28 @@ def test_goo_821_the_resume_scan_stays_linear(text):
     F.scan(text, "pr-body.md", models=False)
     F.agent_text(text, 100)
     assert time.monotonic() - started < 2
+
+
+def test_attended_queue_skips_worker_tasks_and_protected_jobs(chat, monkeypatch, capsys):
+    monkeypatch.setattr(F, "ANSWER_NEEDS_ASKED_Q", True)
+    store = chat["store"]
+    doc = store.docs[JOB]
+    doc["asked_q"] = F.chat_qhash(F.chat_question(doc))
+    for ident, changes in [
+        ("legacy", {"asked_q": None}), ("changed", {"asked_q": "old"}),
+        ("remote", {"home": "elsewhere"}), ("held", {"hold": True}),
+        ("terminal", {"kind": "SENSITIVE"}), ("earlier", {"escalated_at": "2026-11-01T00:00:00Z"}),
+    ]:
+        make_job(chat["jobs"], ident, **{k: v for k, v in {**doc, **changes}.items() if k != "id"})
+        (chat["jobs"] / ident / "decision.md").write_text(
+            (chat["jobs"] / JOB / "decision.md").read_text().replace("POLICY", changes.get("kind", "POLICY")))
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    before = json.dumps(store.docs)
+    monkeypatch.setattr(store, "comments", lambda *a: pytest.fail("queue polled comments"))
+    assert call(F.dispatch, ["waiting", "--answers"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"collect": ["earlier", JOB], "terminal_only": 1}
+    assert not store.posted and before == json.dumps(store.docs)
+    store.offline = True
+    assert call(F.dispatch, ["waiting", "--answers"]) == 4
+    assert not capsys.readouterr().out

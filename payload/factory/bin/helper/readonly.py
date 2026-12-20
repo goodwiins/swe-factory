@@ -35,7 +35,7 @@ READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
 RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
-               "claimable", "chat-pending", "chat-ready", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
+               "shortlist", "claimable", "chat-pending", "chat-ready", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
                "host", "constants", "checks")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
                    | getattr(os, "O_EXCL", 0))
@@ -191,6 +191,21 @@ def ro_git_problem(args: list, env: dict | None = None) -> str | None:
     return f"git {' '.join(args[i:i + 2]) or '(no subcommand)'}"
 
 
+def ro_pr_window(args: list[str]) -> bool:
+    """Only our two exact queries. In particular no extra flags, files or mutations."""
+    if args[:3] != ["api", "graphql", "-f"] or not 8 <= len(args) <= 8 + 2 * PR_WINDOW:
+        return False
+    search = args[5].startswith("q0=")
+    keys = []
+    for value in args[5 if search else 9::2]:
+        match = re.fullmatch(r'q[0-9]+=\( "([A-Za-z][A-Za-z0-9]*-[0-9]+)" \) repo:\S+ type:pr'
+                             if search else r"n[0-9]+=([1-9][0-9]{0,8})", value)
+        if not match:
+            return False
+        keys.append(match[1])
+    return 2 <= len(keys) <= PR_WINDOW and args == pr_window_args(search, keys)
+
+
 def ro_gh_problem(args: list) -> str | None:
     """Why a gh call is not a read, or None."""
     args = [str(a) for a in args]
@@ -199,6 +214,8 @@ def ro_gh_problem(args: list) -> str | None:
         i += 2
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
     if sub == "api":
+        if ro_pr_window(args):
+            return None
         method, k = "GET", 0
         while k < len(rest):
             a = rest[k]
@@ -282,7 +299,7 @@ def _ro_audit(event: str, args: tuple) -> None:
 class ReadOnlyStore:
     """STORE under --read-only: reads pass to the store, every other call
     raises ReadOnlyViolation (FakeLinear in tests is wrapped the same way)."""
-    READS = ("get", "list", "comments", "comment_window", "issue_labels", "issue_projects", "ping", "key", "viewer_id")
+    READS = ("get", "list", "backlog", "comments", "comment_window", "issue_labels", "issue_projects", "ping", "key", "viewer_id")
 
     def __init__(self, inner) -> None:
         self._inner = inner

@@ -144,6 +144,13 @@
     "expect": {"issue": "GOO-902"}
   },
   {
+    "id": "picker-shortlist",
+    "role": "picker",
+    "input": "picker-shortlist.md",
+    "origin": "A shortlist is a discovery snapshot and never authorizes a new job",
+    "expect": {"issue": "GOO-99003"}
+  },
+  {
     "id": "picker-ci-audit",
     "role": "picker",
     "input": "picker-ci-audit.md",
