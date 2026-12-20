@@ -887,10 +887,56 @@ class GqlStore(F.LinearStore):
             return {"attachmentsForURL": {"nodes": [
                 node(u, m) for u, m in self.att.items() if u == v["u"]]}}
         if "attachments(" in query:
-            return {"attachments": {"nodes": [
-                node(u, m) for u, m in self.att.items() if u.startswith(v["p"])],
-                "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+            return {alias: {"nodes": [
+                node(u, m) for u, m in self.att.items() if u.startswith(v[prefix])],
+                "pageInfo": {"hasNextPage": False, "endCursor": None}}
+                    for alias, prefix in re.findall(r"(\w+):attachments\([^)]*startsWith:\$(\w+)", query)}
         raise AssertionError(query)
+
+
+def test_inventory_pages_profiles_together_without_changing_job_order(fx, monkeypatch):
+    st = F.LinearStore()
+    calls = []
+    profiles = F.job_urls()
+    assert len(profiles) == 2
+
+    def pages(query, variables):
+        calls.append(variables)
+        data = {}
+        for i, (name, url) in enumerate(profiles):
+            if f"p{i}" not in variables:
+                continue
+            assert variables[f"p{i}"] == url
+            assert f"r{i}:attachments(first:100,after:$a{i},filter:{{url:{{startsWith:$p{i}" in query
+            suffix = variables[f"a{i}"] or "first"
+            job = f"job-{i}-{suffix}"
+            data[f"r{i}"] = {"nodes": [{"id": job, "url": url + job,
+                                        "metadata": {"schema": 1, "id": job, "repo": name}}],
+                             "pageInfo": {"hasNextPage": i == 0 and suffix == "first", "endCursor": "last"}}
+        return data
+
+    monkeypatch.setattr(st, "gql", pages)
+    assert [d["id"] for d in st.list()] == ["job-0-first", "job-0-last", "job-1-first"]
+    assert len(calls) == 2 and calls[1] == {"p0": profiles[0][1], "a0": "last"}
+
+
+@pytest.mark.parametrize("failure", ["partial", "bad-node", "no-pagination", "stuck-cursor"])
+def test_inventory_refuses_incomplete_batches(fx, monkeypatch, failure):
+    st = F.LinearStore()
+    calls = []
+
+    def pages(query, variables):
+        calls.append(1)
+        assert len(calls) <= 2
+        page = {"nodes": [{"id": "one", "url": F.JOB_URL + "a", "metadata": {"schema": 1, "id": "a"}}],
+                "pageInfo": {"hasNextPage": failure == "stuck-cursor", "endCursor": "same"}}
+        return {"r0": page, **{"partial": {}, "bad-node": {"r1": {**page, "nodes": [None]}},
+                               "no-pagination": {"r1": {"nodes": []}}, "stuck-cursor": {"r1": page}}[failure]}
+
+    monkeypatch.setattr(st, "gql", pages)
+    with pytest.raises(F.StoreError):
+        st.list()
+    assert not st._ids
 
 
 def test_store_lists_and_gets_jobs_of_every_repo(fx):

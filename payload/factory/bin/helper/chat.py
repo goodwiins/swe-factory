@@ -1656,6 +1656,8 @@ def answer_processing(d: dict) -> str | None:
         return None
     if pending_answer_label(d):
         return f"transition committed, retry only F answers {d['id']} --cleanup"
+    if d.get("phase") not in ("escalated", "pr-open"):
+        return None
     # A stale or missing local copy cannot establish a rewrite on the
     # home Mac. Use shared evidence for this read-only status only.
     if d.get("home") not in (None, host()):
@@ -1732,12 +1734,18 @@ def answer_queue(jobs: list) -> dict:
     return {"collect": [job for _, job in sorted(collect)], "terminal_only": terminal}
 
 
-def cmd_waiting(*, answers: bool = False, summary: bool = False) -> None:
+def chat_inventory() -> list[dict]:
+    """Only a possible question needs the local rework path. Keep all
+    shared rows for cleanup and for the holders of waiting jobs."""
+    return [merge(d, read_local(d["id"])) if d.get("phase") in ("escalated", "pr-open") else d
+            for d in sorted(STORE.list(), key=lambda d: d["id"])]
+
+
+def cmd_waiting(*, answers: bool = False, summary: bool = False, since: str | None = None) -> None:
     """Separate actionable decisions, delivery work and job dependencies.
     Read-only. On a Linear failure use the local cache and exit 4."""
     try:
-        shared, stale = STORE.list(), None
-        jobs = sorted((merge(x, read_local(x["id"])) for x in shared), key=lambda d: d["id"])
+        jobs, stale = chat_inventory(), None
     except StoreError as e:
         if answers:
             store_fail(e)
@@ -1765,7 +1773,8 @@ def cmd_waiting(*, answers: bool = False, summary: bool = False) -> None:
         if stale:
             sys.exit(4)
         return
-    print(f"WAITING ON HUMAN: {len(waiting)}" + (f" (STALE, offline: {stale})" if stale else ""))
+    header = f"WAITING ON HUMAN: {len(waiting)}"
+    lines = [header + (f" (STALE, offline: {stale})" if stale else "")]
     for d in waiting:
         here = d.get("home") in (None, host())
         kind = escalation_kind(d, local=here) or (
@@ -1781,15 +1790,15 @@ def cmd_waiting(*, answers: bool = False, summary: bool = False) -> None:
             status = "waiting for a new decision or waiver"
         else:
             status = human_question(d)
-        print(f"{d['id']}{tag} {kind} {where}: {status}")
+        lines.append(f"{d['id']}{tag} {kind} {where}: {status}")
     if processing:
-        print(f"FACTORY PROCESSING: {len(processing)}")
+        lines.append(f"FACTORY PROCESSING: {len(processing)}")
         for d in jobs:
             if d["id"] in processing:
-                print(f"{d['id']} {d.get('linear') or '-'}: {processing[d['id']]}")
+                lines.append(f"{d['id']} {d.get('linear') or '-'}: {processing[d['id']]}")
     by = {d["id"]: d for d in jobs}
     if parked:
-        print(f"WAITING ON JOB: {len(parked)}")
+        lines.append(f"WAITING ON JOB: {len(parked)}")
     for d in parked:
         tag = f" {d['linear']}" if d.get("linear") else ""
         for w in d["waits_on"]:
@@ -1797,9 +1806,21 @@ def cmd_waiting(*, answers: bool = False, summary: bool = False) -> None:
                 continue
             h = by.get(w.get("job"))
             ht = (h or {}).get("linear") or w.get("job")
-            print(f"{d['id']}{tag} waits on {ht} ({(h or {}).get('phase') or 'gone'}, {w.get('kind')}): "
-                  f"{unblock_action(h, d['id'], processing=w.get('job') in processing)}")
-    if stale:
+            lines.append(f"{d['id']}{tag} waits on {ht} ({(h or {}).get('phase') or 'gone'}, {w.get('kind')}): "
+                         f"{unblock_action(h, d['id'], processing=w.get('job') in processing)}")
+    if since is not None and stale is None:
+        # Recompute the whole report. A new ask can reuse the same first
+        # line, so include the question identity as well as all visible rows.
+        shown = {d["id"] for d in waiting}.union(processing)
+        asks = [(d["id"], answer_scope(d, remote=True), d.get("asked_local"))
+                for d in jobs if d["id"] in shown]
+        token = hashlib.sha256(json.dumps([lines, asks], sort_keys=True).encode()).hexdigest()[:24]
+        if token == since:
+            print(header + " (unchanged)")
+            return
+        lines.append(f"Digest: {token}")
+    print("\n".join(lines))
+    if stale is not None:
         sys.exit(4)
 
 
@@ -2020,24 +2041,31 @@ def cmd_chat_pending() -> None:
     4: Linear failing. Writes
     nothing (allowed under --read-only)."""
     try:
-        shared = STORE.list()
+        jobs = chat_inventory()
     except StoreError as e:
         store_fail(e)
+    out = chat_pending_rows(jobs)
+    print(json.dumps({"pending": out}))
+    if not out:
+        sys.exit(1)
+
+
+def chat_pending_rows(jobs: list[dict]) -> list[dict]:
+    """Scan one ordered inventory. Only F answers can act on these hints."""
     out = []
-    for s in sorted(shared, key=lambda s: s["id"]):
-        d = merge(s, read_local(s["id"]))
+    for d in jobs:
         if pending_answer_label(d):
             out.append({"id": d["id"], "linear": d["linear"], "phase": d["phase"],
                         "here": True, "cleanup": True})
+        if d.get("phase") not in ("escalated", "pr-open"):
+            continue
         if not waits_on_owner(d) or question_changed(d):
             continue
         n = sum(1 for _ in pending_chat_times(d))
         if n:
             out.append({"id": d["id"], "linear": d.get("linear"), "phase": d.get("phase"),
                         "here": d.get("home") == host(), "records": n})
-    print(json.dumps({"pending": out}))
-    if not out:
-        sys.exit(1)
+    return out
 
 
 def chat_owner_hook():

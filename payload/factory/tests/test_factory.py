@@ -1947,6 +1947,60 @@ def test_waiting_lists_each_job_that_waits_on_a_human_with_its_question(jobs, ca
     assert call(F.cmd_waiting) == 4
 
 
+def test_waiting_since_only_shortens_an_unchanged_live_report(jobs, capsys):
+    make_job(jobs, "question", phase="escalated", kind="SENSITIVE", escalated_stage="spec")
+    make_job(jobs, "waiter", phase="blocked", waits_on=[{"job": "question", "kind": "file"}])
+    path = jobs / "question" / "decision.md"
+    path.write_text("ESCALATE\nKIND: SENSITIVE\n\n## For the human\nFirst?\n")
+    F.load("question")
+
+    def poll(token, code=0):
+        assert call(F.dispatch, ["waiting", "--since", token]) == code
+        return capsys.readouterr().out
+
+    assert call(F.cmd_waiting) == 0
+    full = capsys.readouterr().out
+    assert "First?" in full and "WAITING ON JOB: 1" in full
+    first = poll("-")
+    assert first.startswith(full + "Digest: ")
+    token = first.split()[-1]
+    assert poll(token) == "WAITING ON HUMAN: 1 (unchanged)\n"
+    path.write_text(path.read_text().replace("First?", "Second?"))
+    second = poll(token)
+    assert "Second?" in second and "WAITING ON JOB: 1" in second
+    F.STORE.docs["question"]["escalated_at"] = "2026-01-01T01:00:00Z"
+    renewed = poll(second.split()[-1])
+    assert "Second?" in renewed  # re-ask with the same text
+    make_job(jobs, "other-pr", phase="pr-open", pr=42, decision={"verdict": "APPROVE"})
+    assert poll(renewed.split()[-1]) == "WAITING ON HUMAN: 1 (unchanged)\n"
+    F.STORE.docs["question"]["round"] = 2
+    current = poll(renewed.split()[-1])
+    assert "Second?" in current
+    F.STORE.docs.pop("waiter")
+    cleared = poll(current.split()[-1])
+    assert "Second?" in cleared and "WAITING ON JOB" not in cleared
+    F.STORE.docs["other-pr"]["answer_cleanup"] = {"token": "b" * 32, "linear": "GOO-1"}
+    (jobs / "other-pr" / (".answer-label-" + "b" * 32)).touch()
+    assert "FACTORY PROCESSING: 1" in poll(cleared.split()[-1])
+    assert poll("invalid", 2) == ""
+    F.STORE.offline = True
+    stale = poll(cleared.split()[-1], 4)
+    assert "STALE" in stale and "Second?" in stale and "Digest:" not in stale
+
+
+def test_inventory_ignores_unrelated_local_caches(jobs, monkeypatch, capsys):
+    make_job(jobs, "finished", phase="merged")
+    make_job(jobs, "working", phase="build")
+    reads = []
+    monkeypatch.setattr(F, "read_local", lambda job: reads.append(job) or {})
+    assert call(F.cmd_list) == 0
+    assert reads == ["working"]
+    reads.clear()
+    assert call(F.cmd_waiting) == 0
+    assert call(F.cmd_chat_pending) == 1
+    assert reads == []
+
+
 def test_offline_gates_refuse_and_show_uses_cache(jobs, monkeypatch, capsys):
     make_job(jobs, "j", phase="pr-open", pr=5)
     F.load("j")  # fills this Mac's cache
@@ -3897,8 +3951,11 @@ def test_linear_broken_pagination_does_not_spin(monkeypatch, op, cursors):
     def data(q, v):
         cursor = cursors[len(seen)]
         seen.append(cursor)
-        page = {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": cursor}}
-        return {"attachments": page, "issue": {"comments": page}}
+        info = {"hasNextPage": True, "endCursor": cursor}
+        if op == "comments":
+            return {"issue": {"comments": {"nodes": [], "pageInfo": info}}}
+        node = {"id": "one", "url": F.JOB_URL + "j", "metadata": {"schema": 1, "id": "j"}}
+        return {f"r{i}": {"nodes": [node], "pageInfo": info} for i, _ in enumerate(F.job_urls())}
 
     monkeypatch.setattr(store, "gql", data)
     with pytest.raises(F.StoreError, match="cursor"):
@@ -3910,7 +3967,7 @@ def test_linear_broken_pagination_does_not_spin(monkeypatch, op, cursors):
 @pytest.mark.parametrize("page", [[], {"nodes": None}, {"nodes": [None]}])
 def test_linear_malformed_page_is_not_an_empty_inventory(monkeypatch, op, page):
     store = F.LinearStore()
-    monkeypatch.setattr(store, "gql", lambda q, v: {"attachments": page, "issue": {"comments": page}})
+    monkeypatch.setattr(store, "gql", lambda q, v: {"r0": page, "issue": {"comments": page}})
     with pytest.raises(F.StoreError, match="invalid"):
         store.list() if op == "jobs" else store.comments("GOO-1")
 

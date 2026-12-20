@@ -745,25 +745,43 @@ class LinearStore:
         return None
 
     def list(self) -> list[dict]:
-        """Every job of every repo profile on this Mac."""
-        out, ids = [], {}
-        for name, url in job_urls():
-            after, seen = None, set()
-            while True:
-                data = self.gql(
-                    "query($p:String!,$a:String){attachments(first:100,after:$a,"
-                    "filter:{url:{startsWith:$p}}){nodes{id url metadata}"
-                    "pageInfo{hasNextPage endCursor}}}", {"p": url, "a": after})
-                page = data.get("attachments")
-                after = linear_cursor(page, seen)
-                for n in self._attachments(page):
-                    doc = self._doc(n, url)
-                    if doc and job_repo(doc) == name:
-                        ids[doc["id"]] = n["id"]
-                        out.append(doc)
-                if after is None:
-                    break
-        self._ids.update(ids)
+        """Read up to four profiles per request, each with its own cursor.
+        Keep profile order and publish attachment ids only after a complete scan."""
+        profiles = job_urls()
+        rows = [[] for _ in profiles]
+        for start in range(0, len(profiles), 4):
+            active = {i: None for i in range(start, min(start + 4, len(profiles)))}
+            seen = {i: set() for i in active}
+            while active:
+                args = ",".join(f"$p{i}:String!,$a{i}:String" for i in active)
+                fields = " ".join(
+                    f"r{i}:attachments(first:100,after:$a{i},filter:{{url:{{startsWith:$p{i}}}}})"
+                    "{nodes{id url metadata}pageInfo{hasNextPage endCursor}}" for i in active)
+                variables = {f"p{i}": profiles[i][1] for i in active}
+                variables.update({f"a{i}": cursor for i, cursor in active.items()})
+                data = self.gql(f"query({args}){{{fields}}}", variables)
+                more = {}
+                for i in active:
+                    name, url = profiles[i]
+                    page = data.get(f"r{i}")
+                    cursor = linear_cursor(page, seen[i])
+                    nodes = self._attachments(page)
+                    for node in nodes:
+                        if not isinstance(node.get("url"), str) or "metadata" not in node:
+                            raise StoreError("incomplete Linear job attachment")
+                        doc = self._doc(node, url)
+                        if doc and job_repo(doc) == name:
+                            rows[i].append((doc, node["id"]))
+                    if cursor is not None:
+                        if not nodes:
+                            raise StoreError("Linear sent an empty job page with a next cursor")
+                        more[i] = cursor
+                active = more
+        out = []
+        for group in rows:
+            for doc, aid in group:
+                self._ids[doc["id"]] = aid
+                out.append(doc)
         return out
 
     def issue_id(self, linear: str) -> str:
@@ -1342,16 +1360,21 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
         timing_event("claimed", data, admitted_from=generation)
 
 
-def all_jobs(store: bool = False) -> list[dict]:
-    """Every job of every repo profile. `store` (a decision: admission, F
-    files): with the lease store on, its leases and claims laid over the
-    Linear copy (store_overlay); an unreachable store exits 5."""
+def shared_jobs() -> list[dict]:
+    """Fresh Linear inventory, in job order, without opening local worktrees or caches."""
     try:
         shared = STORE.list()
     except StoreError as e:
         store_fail(e)
     write_targets(shared)
-    jobs = sorted((merge(s, read_local(s["id"])) for s in shared), key=lambda d: d["id"])
+    return sorted(shared, key=lambda d: d["id"])
+
+
+def all_jobs(store: bool = False) -> list[dict]:
+    """Every job of every repo profile. `store` (a decision: admission, F
+    files): with the lease store on, its leases and claims laid over the
+    Linear copy (store_overlay); an unreachable store exits 5."""
+    jobs = [merge(s, read_local(s["id"])) for s in shared_jobs()]
     if store and lease_store_on():
         try:
             store_overlay(jobs)
