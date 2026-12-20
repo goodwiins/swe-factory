@@ -1040,3 +1040,12 @@ def test_goo1069_up_log_rotates_past_its_limit(tmp_path, monkeypatch, case):
         assert "up.log: 100 bytes, moved to up.log.1" in old.read_text()
     else:
         assert log_file.read_text() == "x" * 100 and not old.exists()
+
+
+@pytest.mark.parametrize("slots", [3, 4, 5])
+def test_watchdog_limits_dispatchers_to_owner_slots(tmp_path, monkeypatch, capsys, slots):
+    w = World(parallel=on(slots))
+    run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    prompts = [c[2:] for c in w.acts() if c[:2] == ["agent", "prompt"] and c[2].startswith("factory-")]
+    assert prompts == [[f"factory-{i}", f"/loop /swe-factory next --slot {i}"]
+                       for i in range(2, slots + 1) if slots <= 4]

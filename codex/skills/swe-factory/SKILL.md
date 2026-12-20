@@ -54,9 +54,9 @@ instructions below apply wherever the shared workflow uses Claude tools.
   to the Claude loop. When a gate asks the loop to wake later, report its
   reason and retry time and end the pass. If this Codex session has no usage
   reading, it can start the first job on its Mac when the other gates pass.
-  If a job is already running, wait for it to finish or start the second job
+  If a job is already running, wait for it to finish or start another job
   from a Claude Code CLI session with its own fresh, under-limit reading.
-- `answers [<id>]` handles a named job or the queue from `F --read-only waiting`.
+- `answers [<id>]` handles a named job or `collect` from `F --read-only waiting --answers`.
   In an attended session, skip held, remote, resolving and SENSITIVE jobs.
   Never open a form for a `FACTORY PROCESSING` row. For an eligible local
   job, check `F answers <id>` and follow the saved-answer steps below. For a
@@ -65,6 +65,10 @@ instructions below apply wherever the shared workflow uses Claude tools.
   steps in `job.md`. Skip the stale question and leave the new ask parked.
   After a confirmed refresh, check `F answers <id>` once. Handle a saved
   decision or use the `waiting_for_owner` handoff below.
+  For a failed check, verify Linear `blockedBy` dependencies before
+  suggesting a retry. If a prerequisite must land first, report it once,
+  leave the job parked and preserve any saved retry. A merge or resume
+  request never substitutes for an owner decision.
   Skip deferred questions in the queue. Offer a follow-up only if the
   owner explicitly wants to change the decision on that job.
   For a pending POLICY or DEFECT decision use the `factory-owner` MCP tool

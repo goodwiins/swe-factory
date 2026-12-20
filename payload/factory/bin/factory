@@ -115,7 +115,7 @@ Commands:
                                   print this Mac's parallel mode (mode, slots,
                                   since, host, version); with an argument the
                                   owner sets it from their own terminal (on: N
-                                  is 0 to 2, default 2, and today is stored as
+                                  is 0 to 4, default 2, and today is stored as
                                   the date unless the mode is on already).
                                   Makes no Linear call. Modes shadow and on:
                                   commit also records the real file set

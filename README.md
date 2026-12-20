@@ -193,9 +193,19 @@ A Claude desktop or Codex session without a usage reading can start the first
 job on its Mac when the other admission checks pass. Run
 `~/.claude/factory/bin/factory --read-only budget` to see what that session
 can read. In parallel mode, if a job is already running on the Mac, wait for
-it to finish or start the second job from a Claude Code CLI session with its
+it to finish or start each additional job from a Claude Code CLI session with its
 own status-line reading from the last 30 minutes. By default the five-hour
 window must be below 50% and the weekly window below 70% when reported.
+
+Parallel mode defaults to two slots. From your own terminal on the Mac
+that runs the jobs, use `~/.claude/factory/bin/factory parallel on --slots 4`
+to enable four, or choose three. Authenticate when prompted. Verify with
+`~/.claude/factory/bin/factory parallel`. The watchdog keeps one dispatcher
+per enabled slot. Additional jobs still require 20 GB free, fresh usage
+and compatible file claims. Running jobs on other Macs count toward the
+limit for additional work. Lowering capacity leaves running jobs alone.
+Before rolling back to an older two-slot release, set the count back to two
+so the older runtime recognizes the mode file.
 
 For a job with an agreed spec, grant up to four extra rounds for confirmed
 code or cross-model review defects from your own terminal on the job's home Mac.

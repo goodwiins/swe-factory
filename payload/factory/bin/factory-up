@@ -27,10 +27,8 @@ answers from chat that wait (`factory chat-pending`, then `factory answers
 <job>` for each job it lists; the owner's decision of 2026-11-30, so posting
 does not depend on a loop keeping that step).
 
-A fourth loop, `factory-2` (`/loop /swe-factory next --slot 2`), is kept the
-same way only while `factory parallel` says the mode is `on` with 2 or more
-slots (PARALLEL-SPEC.md 5.6). Otherwise it is not started, not re-prompted
-and not touched; when it exists it gets one `left alone` line. The mode is
+Extra dispatchers factory-2 through factory-4 run only for slots enabled
+by the owner. Lowering the count leaves existing sessions alone. The mode is
 read from the helper beside this file, never from the mode file, and any
 failed read (an exit other than 0, bad JSON, the 20 s timeout) counts as off.
 
@@ -69,11 +67,10 @@ LOOPS = [
     {"name": "merge", "label": "merge", "prompt": "/loop /nous-merge-loop factory"},
     {"name": "review", "label": "review", "prompt": "/loop /swe-review"},
 ]
-# Parallel jobs v1 (PARALLEL-SPEC.md 5.6): the second slot's loop, kept only
-# while the mode is on with 2 or more slots.
-EXTRA = {"name": "factory-2", "label": "factory-2", "prompt": "/loop /swe-factory next --slot 2"}
-SESSION_TITLES = {"factory": "Factory - Dispatch 1", "factory-2": "Factory - Dispatch 2",
-                  "merge": "Factory - Merge", "review": "Factory - Review"}
+# Bound the number of agents even on a bad helper response.
+MAX_SLOTS = 4
+SESSION_TITLES = {"factory": "Factory - Dispatch 1", "merge": "Factory - Merge", "review": "Factory - Review",
+                  **{f"factory-{k}": f"Factory - Dispatch {k}" for k in range(2, MAX_SLOTS + 1)}}
 PARALLEL_TIMEOUT = 20
 # Each `factory-job-session` step (job_sessions): the script's timeout.
 # Only close-finished waits for agents to leave; `label` and `status
@@ -179,7 +176,7 @@ def _parallel_read() -> tuple[str, int, str | None]:
     slots = got.get("slots") if isinstance(got, dict) else None
     if mode in ("off", "shadow"):
         return (mode, 0, None)
-    if mode == "on" and isinstance(slots, int) and not isinstance(slots, bool) and slots >= 0:
+    if mode == "on" and isinstance(slots, int) and not isinstance(slots, bool) and 0 <= slots <= MAX_SLOTS:
         return ("on", slots, None)
     return ("off", 0, "bad JSON")
 
@@ -216,24 +213,24 @@ def check(loop: dict, state: dict, now: float) -> None:
         log(f"{loop['name']}: {status}, unchanged {int(idle_for)}s")
 
 
-def second_loop(state: dict, now: float) -> None:
-    """factory-2: kept like the other loops while the mode is on with 2 or
-    more slots. Otherwise left alone: no start, no prompt, no state (a later
-    switch to on starts its idle clock afresh), and a line only when the
-    agent exists or in a dry run."""
+def extra_loops(state: dict, now: float) -> None:
+    """Keep each enabled dispatcher alive. Never stop a job on a downgrade."""
     mode, slots, why = _parallel_read()
     said = (f"unreadable ({why}), read as off" if why
             else f"on --slots {slots}" if mode == "on" else mode)
-    if mode == "on" and slots >= 2:
-        if DRY:
-            log(f"{EXTRA['name']}: parallel is {said}; kept alive as a fourth loop")
-        check(EXTRA, state, now)
-        return
-    state.pop(EXTRA["name"], None)
-    if herdr("agent", "get", EXTRA["name"]):
-        log(f"{EXTRA['name']}: parallel is {said}; left alone")
-    elif DRY:
-        log(f"{EXTRA['name']}: parallel is {said}; not started")
+    for k in range(2, MAX_SLOTS + 1):
+        name = f"factory-{k}"
+        if mode == "on" and slots >= k:
+            if DRY:
+                action = "kept alive as a fourth loop" if k == 2 else "kept alive"
+                log(f"{name}: parallel is {said}; {action}")
+            check({"name": name, "label": name, "prompt": f"/loop /swe-factory next --slot {k}"}, state, now)
+        elif k == 2 or name in state:
+            state.pop(name, None)
+            if herdr("agent", "get", name):
+                log(f"{name}: parallel is {said}; left alone")
+            elif DRY:
+                log(f"{name}: parallel is {said}; not started")
 
 
 def main() -> None:
@@ -252,7 +249,7 @@ def main() -> None:
         now = time.time()
         for loop in LOOPS:
             check(loop, state, now)
-        second_loop(state, now)
+        extra_loops(state, now)
         if not DRY:
             STATE.write_text(json.dumps(state, indent=2) + "\n")
         gc()
