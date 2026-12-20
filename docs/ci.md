@@ -45,6 +45,46 @@ runner saves JUnit reports and writes `macos-result.json` after both commands
 pass and the sandbox tests actually run. The runner fetches `main` to confirm
 that the supplied base is current.
 
+### Nightly Mac mini verification
+
+The per-user LaunchAgent schedules the ordinary `full` suite for 03:15 local
+time while the account is logged in. Install a reviewed copy outside the
+working checkout. The Mini needs Homebrew Git, GitHub CLI, Node 24 and
+`gitleaks`, plus `uv` with Python 3.12 and the suite dependencies cached
+for offline use. The account's GitHub CLI needs read access to this private
+repository without an interactive prompt.
+
+```sh
+root="$HOME/Library/Application Support/SWEFactoryNightly"
+label=com.goodwiins.swe-factory-nightly
+agent="$HOME/Library/LaunchAgents/$label.plist"
+install -d -m 700 "$root"
+mkdir -p "$HOME/Library/LaunchAgents"
+install -m 600 .circleci/nightly-macos.py "$root/nightly-macos.py"
+sed "s|__HOME__|$HOME|g" ".circleci/$label.plist" > "$agent"
+plutil -lint "$agent"
+launchctl bootstrap "gui/$(id -u)" "$agent"
+```
+
+For a manual run, use `/usr/bin/python3 -IS "$root/nightly-macos.py"`.
+The runner locks out concurrent runs, fetches only GitHub's `refs/heads/main`
+into a fresh bare repository and detaches a new checkout at that commit.
+The suite uses this local snapshot as its remote, a temporary home and a
+temporary directory. Only the fetching and optional reporting processes
+use the account's home. The suite reuses prepared uv runtimes and caches.
+This is process and file isolation within the account. The runner refuses
+`FACTORY_LIVE=1`. Live tests need their own disposable account or VM.
+
+Inspect `$root/latest.json` and the timestamped directory it names for
+`status.json`, `run.log`, JUnit reports and passing `macos-result.json`.
+A timeout after four hours, a test failure or missing or mismatched evidence
+fails the run. Review old run directories for retention. The template keeps
+results local. To opt in to GitHub reporting, append `--report-status` to
+`ProgramArguments` before loading the agent. The GitHub account then needs
+commit status write access. The runner reports `macOS/nightly` for the exact
+tested commit and records delivery separately. Keep it advisory until the
+nightly runs prove reliable.
+
 ## Merge verification
 
 1. Verify the PR's current head has a successful `linux` check from the
