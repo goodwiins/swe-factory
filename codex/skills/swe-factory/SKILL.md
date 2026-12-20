@@ -38,6 +38,8 @@ instructions below apply wherever the shared workflow uses Claude tools.
   holder. Claim an active job before driving its recorded phase and round.
 - `next [--slot K]` runs one bounded pass. Follow “Autonomous mode” in `loop.md` for
   active work, budget, slot admission, backlog exclusions, blockers, and claims.
+  Use `F --read-only shortlist` for the ranked windows in A3. Keep the
+  current-issue check in A6 and never start a new job for a `resume_only` id.
   Use `F --read-only claimable` for the Git-side check. If `needs_claude`
   appears, writer verification requires Claude Code for those ids. A null
   value means new work, and a job id means a possible resume. Finish

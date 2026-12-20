@@ -275,6 +275,8 @@ Commands:
                                   finished jobs, and the verifier's leftovers,
                                   and lease store entries no job needs
                                   (dry run without --apply)
+  shortlist                       up to four ranked windows of Linear issue ids
+                                  for the autonomous pass (no claims or writes)
   claimable GOO-n [GOO-m ...]     which issues are free to start or to resume
                                   (escalated jobs homed on the other Mac or on
                                   hold are listed under elsewhere / held.
@@ -402,7 +404,7 @@ Commands:
                                   job.json cache, factory-targets.json, Linear,
                                   git ref, lock, log or temp file): list, show,
                                   stats, verdicts, doctor, budget, evidence,
-                                  ci-report, gc without --apply, claimable (git
+                                  ci-report, gc without --apply, shortlist, claimable (git
                                   ls-remote in place of a fetch), chat-pending, chat-ready,
                                   ask-marker, profile, findings, growth, who,
                                   waiting, session, host, constants, checks. Any other
@@ -1681,6 +1683,7 @@ def dispatch(a: list) -> None:
     elif c == "answers" and len(rest) == 2 and rest[1] == "--cleanup":
         print(json.dumps({"id": rest[0], "removed": finish_answer_label(load(rest[0]))}))
     elif c == "answers" and len(rest) == 3 and rest[1] == "--asked-since": cmd_answers(rest[0], asked_since=rest[2])
+    elif c == "shortlist" and not rest: cmd_shortlist()
     elif c == "claimable" and rest: cmd_claimable(rest)
     elif c == "chat-pending" and not rest: cmd_chat_pending()
     elif c == "chat-ready" and not rest: cmd_chat_ready()

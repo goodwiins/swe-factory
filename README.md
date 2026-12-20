@@ -97,6 +97,14 @@ has elapsed and existing GitHub Actions records suffice. It produces a
 dated audit. Normal project, label, dependency and ownership checks apply.
 It never starts a workflow to collect samples.
 
+For a preview, run `factory --read-only shortlist`. Claude Code and Codex
+use the same ordered list of up to four windows of 15 issues. The helper
+reads Linear metadata, filters manual projects and excluded labels, and
+returns IDs without issue text. `repos` maps IDs to nondefault repositories.
+`resume_only` marks issues that cannot start a new job.
+The loop checks the current issue, scope, assignee and blockers before
+acting. The preview never moves the scan cursor or claims work.
+
 Use `factory --read-only claimable <ids...>` to check the queue. When the
 writer check requires Claude Code, Codex lists those ids in `needs_claude`.
 Run `/swe-factory next` in the Claude loop to recheck the queue before

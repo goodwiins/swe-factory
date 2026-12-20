@@ -104,6 +104,8 @@ def test_mixed_15_with_outages(jobs, monkeypatch, capsys):
     ids = [f"GOO-{i}" for i in range(1, 16)]
 
     def search(*args, **kw):
+        if args[:2] == ("api", "graphql"):
+            return subprocess.CompletedProcess(args, 1, "", "bulk lookup unavailable")
         iss = args[args.index("--search") + 1].strip('"')
         i = int(iss.split("-")[1])
         if i % 3 == 0:
@@ -168,12 +170,187 @@ def test_batch_deadline_preserves_verified_work(jobs, monkeypatch, capsys):
         deadlines.append(timeout)
         if len(deadlines) == 1:
             clock[0] += 10
-            return subprocess.CompletedProcess(args, 0, "[]", "")
+            data = {"p0": page([]), **{f"p{i}": page([row(n) for n in range(1, 11)], more=True)
+                                    for i in range(1, 15)}}
+            return subprocess.CompletedProcess(args, 0, json.dumps({"data": data}), "")
         clock[0] += timeout
         raise subprocess.TimeoutExpired(args, timeout)
 
     ids = [f"GOO-{i}" for i in range(1, 16)]
     got = pick(monkeypatch, capsys, slow, ids)
-    assert deadlines == [30, 30, 20] and clock[0] == 60
+    assert deadlines == [15, 30, 20] and clock[0] == 60
     assert got["free"] == ids[:1] and got["unchecked"] == ids[1:]
     assert got["next"] == "continue"
+
+
+def test_one_github_read_per_picker_window(jobs, monkeypatch, capsys):
+    ids = [f"GOO-{i}" for i in range(1, 16)]
+    calls = []
+
+    def search(*args, timeout):
+        calls.append(args)
+        assert 0 < timeout <= 30
+        if args[:2] != ("api", "graphql"):
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        assert F.ro_gh_problem(list(args)) is None
+        assert list(args[5::2]) == [f'q{i}=( "{key}" ) repo:{F.GH_REPO} type:pr'
+                                    for i, key in enumerate(ids)]
+        pages = {f"p{i}": page([]) for i in range(15)}
+        pages["p0"] = page([dict(row(4), title="Fix GOO-1")])
+        pages["p1"] = page([dict(row(5), body="See GOO-2")])
+        pages["p2"] = page([dict(row(6), body="Closes GOO-3")])
+        return subprocess.CompletedProcess(args, 0, json.dumps({"data": pages}), "")
+
+    got = pick(monkeypatch, capsys, search, ids)
+    assert len(calls) == 1
+    assert got["taken"] == {"GOO-1": "PR #4 exists", "GOO-3": "PR #6 exists"}
+    assert got["free"] == [ids[1], *ids[3:]]
+
+
+def page(nodes, more=False):
+    return {"nodes": nodes, "issueCount": len(nodes) + int(more), "pageInfo": {"hasNextPage": more}}
+
+
+def test_watchdog_skips_only_confirmed_open_prs(jobs, monkeypatch, capsys):
+    for n in range(1, 16):
+        test_factory.make_job(jobs, f"j{n:02}", phase="pr-open", pr=n)
+    calls = []
+
+    def read(*args, timeout):
+        calls.append(args)
+        if args[:2] == ("api", "graphql"):
+            assert F.ro_gh_problem(list(args)) is None
+            repo = {f"p{i}": {"number": i + 1, "state": "OPEN"} for i in range(15)}
+            repo.update(nameWithOwner=F.GH_REPO, p0={"number": 1, "state": "MERGED"},
+                        p1=None, p2={"number": 1, "state": "OPEN"})
+            return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": repo}}), "")
+        assert args[:2] == ("pr", "view")
+        return subprocess.CompletedProcess(args, 0, '{"state":"OPEN"}', "")
+
+    monkeypatch.setattr(F, "gh", read)
+    monkeypatch.setattr(F, "gc_worktrees", lambda *a: None)
+    F.cmd_gc(True)
+    assert len(calls) == 4
+    assert [a[2] for a in calls[1:]] == ["1", "2", "3"]
+    assert all(d["phase"] == "pr-open" for d in F.STORE.docs.values())
+
+
+def test_partial_pr_pages_never_free_an_issue(jobs, monkeypatch, capsys):
+    ids = [f"GOO-{i}" for i in range(1, 14)]
+    calls = []
+
+    def search(*args, timeout):
+        calls.append(args)
+        if args[:2] == ("pr", "list"):
+            return subprocess.CompletedProcess(args, 0, json.dumps([dict(row(35), title="GOO-4")]), "")
+        pages = {"p0": page([]), "p1": None, "p2": dict(page([]), issueCount=1),
+                 "p3": page([row(i) for i in range(1, 11)], more=True),
+                 "p4": page([None]), "p5": dict(page([]), issueCount=False),
+                 "p6": dict(page([]), pageInfo={}), "p7": dict(page([]), pageInfo={"hasNextPage": 0}),
+                 "p8": page([dict(row(9), body=None)]), "p9": dict(page([], more=True), issueCount=200),
+                 "p10": page([row(3)] * 11), "p11": page([row(3), row(3)])}
+        return subprocess.CompletedProcess(args, 0, json.dumps({"data": pages}), "")
+
+    got = pick(monkeypatch, capsys, search, ids)
+    assert len(calls) == 2 and '"GOO-4"' in calls[1]
+    assert got["free"] == ["GOO-1"]
+    assert got["taken"]["GOO-4"] == "PR #35 exists"
+    assert got["unchecked"] == ids[1:3] + ids[4:]
+
+
+@pytest.mark.parametrize("search", [True, False])
+def test_read_only_allows_only_exact_batch_commands(jobs, search):
+    keys = ["GOO-1", "GOO-2"] if search else ["1", "2"]
+    args = F.pr_window_args(search, keys)
+    assert not F.ro_gh_problem(args)
+    for bad in (args + ["--input", "-"], args[:3] + ["query=mutation{bad}"] + args[4:],
+                args[:-1] + ["n1=@file"], args[:-1] + ["query=mutation{bad}"],
+                args[:-2] + ["--input", "-"], F.pr_window_args(search, keys * 8)):
+        assert F.ro_gh_problem(bad)
+
+
+def test_incomplete_watchdog_response_saves_no_reads(jobs, monkeypatch):
+    docs = [dict(pr=n, phase="blocked") for n in (41, 42)]
+    for name, errors in [("elsewhere/repo", []), (F.GH_REPO, [{"message": "incomplete"}])]:
+        data = {"repository": {"nameWithOwner": name, "p0": {"number": 41, "state": "OPEN"}}}
+        monkeypatch.setattr(F, "gh", lambda *a, **kw: subprocess.CompletedProcess(
+            a, 0, json.dumps({"data": data, "errors": errors}), ""))
+        assert not F.gc_open_prs(docs)
+
+
+def backlog_item(n, **values):
+    return dict({"identifier": f"GOO-{n}", "title": "Private text", "priority": 3,
+                 "createdAt": "2026-12-01T00:00:00Z", "state": {"name": "Todo"},
+                 "team": {"key": "GOO"}, "project": None, "children": {"nodes": []},
+                 "labels": {"nodes": [], "pageInfo": {"hasNextPage": False}}}, **values)
+
+
+def shortlist(monkeypatch, capsys, pages, cycle=False):
+    store = F.LinearStore()
+    calls = []
+
+    def read(query, args):
+        assert query.startswith("query(") and "description" not in query and args["team"] == "GOO"
+        assert len(calls) < len(pages)
+        n = len(calls)
+        calls.append(args["after"])
+        return {"issues": {"nodes": pages[n], "pageInfo": {"hasNextPage": cycle or n + 1 < len(pages),
+                                                         "endCursor": "same" if cycle else str(n)}}}
+
+    monkeypatch.setattr(store, "gql", read)
+    monkeypatch.setattr(F, "STORE", F.ReadOnlyStore(store))
+    F.cmd_shortlist()
+    output = capsys.readouterr().out
+    assert "Private text" not in output
+    return json.loads(output), calls
+
+
+def test_claude_shortlist_exclusions_and_routing(jobs, monkeypatch, capsys):
+    manual = F.read_profile("swe-factory")["linear"]
+    extra = dict(F.read_profile("nous"), name="docs", linear={"team": "GOO", "project": "Docs"})
+    orig = F.read_profile
+    monkeypatch.setattr(F, "profile_names", lambda: ["nous", "docs", "swe-factory"])
+    monkeypatch.setattr(F, "read_profile", lambda k: extra if k == "docs" else orig(k))
+    def labelled(name):
+        return {"nodes": [{"name": name}], "pageInfo": {"hasNextPage": False}}
+
+    first = [backlog_item(1, project={"id": manual["project_id"], "name": "Renamed"}),
+             backlog_item(2, project={"name": manual["project"]}),
+             backlog_item(3, labels=labelled("Security")), backlog_item(4, labels=labelled("factory-skip")),
+             backlog_item(5, children={"nodes": [{"id": "child"}]}), backlog_item(6, title="[Owner] sign"),
+             backlog_item(7, priority=0), backlog_item(8, labels=labelled("factory-escalated"))]
+    second = [backlog_item(9, priority=1, project={"name": "Docs"}),
+              backlog_item(10, createdAt="2026-11-01T01:00:00+01:00")]
+    out, calls = shortlist(monkeypatch, capsys, [first, second])
+    assert calls == [None, "0"]
+    assert out["windows"] == [["GOO-9", "GOO-10", "GOO-8", "GOO-7"]]
+    assert out["repos"] == {"GOO-9": "docs"} and out["resume_only"] == ["GOO-8"]
+
+
+def test_claude_shortlist_rotates_after_cursor_without_writes(jobs, monkeypatch, capsys):
+    cursor = F.FACTORY / "scan-cursor.txt"
+    cursor.write_text("GOO-170\n")
+    rows = [backlog_item(n) for n in range(100, 180)]
+    out, _ = shortlist(monkeypatch, capsys, [rows[:40], rows[40:]])
+    keys = [r["identifier"] for r in rows]
+    assert [len(w) for w in out["windows"]] == [15] * 4
+    assert sum(out["windows"], []) == keys[:15] + keys[71:] + keys[15:51]
+    assert cursor.read_text() == "GOO-170\n"
+
+
+@pytest.mark.parametrize("case", ["empty", "cycle", "duplicate", "labels", "id", "priority", "project"])
+def test_claude_shortlist_partial_reads_stop_the_pass(jobs, monkeypatch, capsys, case):
+    item = backlog_item(2)
+    if case == "labels":
+        item["labels"]["pageInfo"]["hasNextPage"] = True
+    elif case == "id":
+        item["identifier"] = "GOO-2 --repo foo"
+    elif case == "priority":
+        item["priority"] = True
+    elif case == "project":
+        del item["project"]
+    elif case == "duplicate":
+        item["identifier"] = "GOO-1"
+    pages = [[backlog_item(1)], [item] if case != "empty" else None]
+    assert test_factory.call(shortlist, monkeypatch, capsys, pages, case == "cycle") == 4
+    assert not capsys.readouterr().out

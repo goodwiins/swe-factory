@@ -54,7 +54,7 @@ RO_CMDS = [
 # fix round 2: new read commands (not in the differential: factory.pre-ro lacks them)
 RO_NEW = [["chat-pending"], ["chat-ready"], ["ask-marker", J4], ["growth", J1]]  # ask-marker: fix round 4
 # GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
-RO_NEW += [["list", "--json"], ["constants"]]
+RO_NEW += [["list", "--json"], ["constants"], ["shortlist"]]
 REFUSED = [
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
     ["answers", J4], ["answers", J4, "--defer"], ["answers", J4, "--cleanup"], ["gc", "--apply"], ["push", J1], ["reopen", J4, "--to", "build"],
@@ -239,6 +239,8 @@ def test_read_only_command_writes_nothing(ro_home, argv):
     tmp, built = ro_home
     before = snapshot(built["home"])
     out = drive(tmp, built, ["--read-only", *argv], tag="ro-" + argv[0])
+    if argv == ["shortlist"]:
+        assert out["code"] == 0 and json.loads(out["stdout"])["windows"] == []
     assert "read-only" not in out["stderr"] or "was not recorded" in out["stderr"], out["stderr"]
     assert "INTERNAL ERROR" not in out["stderr"], out["stderr"]
     assert out["calls"] == [], out["calls"]
