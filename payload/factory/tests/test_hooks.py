@@ -2234,6 +2234,8 @@ for name in files:
 assert "backend/src/services/other.py" not in files
 assert git("-C", str(Path.cwd()), "ls-files", "-z") == git("ls-files", "-z")
 assert git("--no-pager", "ls-files", "-z") == git("ls-files", "-z")
+assert git("-c", "core.quotepath=false", "ls-files", "-z") == git("ls-files", "-z")
+assert git("--no-pager", "-C", str(Path.cwd()), "ls-files", "-z") == git("ls-files", "-z")
 assert git("show", ":staged.txt") == "second"
 assert git("show", ":new file.txt") == "new"
 import tempfile
@@ -2243,6 +2245,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["git", "add", "unrelated"], cwd=tmp, check=True)
     assert subprocess.check_output(["git", "ls-files"], cwd=tmp, text=True) == "unrelated\n"
     assert git("-C", tmp, "ls-files") == "unrelated\n"
+    assert git("-C", str(Path.cwd()), "-C", tmp, "ls-files") == "unrelated\n"
 assert "unrelated" not in git("ls-files").splitlines()
 print("3 passed in 0.10s")
 ''')

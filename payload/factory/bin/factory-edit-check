@@ -544,20 +544,30 @@ class Procs:
         with open(launcher, "x", encoding="utf-8") as f:
             f.write("#!/bin/sh\n")
             f.write(f"git={shlex.quote(git)}\nroot={shlex.quote(os.path.realpath(tree))}\n")
-            f.write('''where=.
-cmd=$1
-case "$1" in
-  -C) where=$2; cmd=$3 ;;
-  --no-pager) cmd=$2 ;;
-esac
-case "$cmd" in
-  ls-files|show|diff|status|grep|cat-file|diff-index|diff-files)
-    if [ -z "$GIT_INDEX_FILE$GIT_DIR$GIT_WORK_TREE$GIT_OBJECT_DIRECTORY" ] &&
-       [ "$("$git" -C "$where" rev-parse --show-toplevel 2>/dev/null)" = "$root" ]; then
+            f.write('''# Resolve repeated -C options in a subshell. Keep the caller's cwd
+# and arguments intact, including explicit repository overrides.
+read_root() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C)
+        [ "$#" -gt 1 ] || return 1
+        if [ -n "$2" ]; then cd -P -- "$2" || return 1; fi
+        shift 2 ;;
+      -c) [ "$#" -gt 1 ] || return 1; shift 2 ;;
+      --no-pager|--no-optional-locks|--literal-pathspecs) shift ;;
+      ls-files|show|diff|status|grep|cat-file|diff-index|diff-files)
+        "$git" rev-parse --show-toplevel
+        return ;;
+      *) return 1 ;;
+    esac
+  done
+}
+if [ -z "$GIT_INDEX_FILE$GIT_DIR$GIT_WORK_TREE$GIT_OBJECT_DIRECTORY" ] &&
+   [ "$(read_root "$@" 2>/dev/null)" = "$root" ]; then
 ''')
             for key, value in preview.items():
-                f.write(f"      export {key}={shlex.quote(value)}\n")
-            f.write('    fi\n    ;;\nesac\nexec "$git" "$@"\n')
+                f.write(f"  export {key}={shlex.quote(value)}\n")
+            f.write('fi\nexec "$git" "$@"\n')
         os.chmod(launcher, 0o700)
         env["PATH"] = bindir + os.pathsep + env["PATH"]
         return True
