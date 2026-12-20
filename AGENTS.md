@@ -12,6 +12,19 @@ project (`P-GOO-4`), consult “Developing SWE Factory with Claude Code and Code
 for the source map and prior verification. Report findings on the relevant
 issue and record the revision tested, results, and any remaining gaps.
 
+## Linear issues after merge
+
+Claude Code and Codex must **never reopen a merged issue**. Before changing
+an issue's status, check GitHub for the PR that implements it. Once that PR
+merges, keep the original issue **Done**. If Linear missed the transition,
+mark it Done. A PR that only mentions the issue does not count.
+
+For each distinct piece of remaining work, including an owner decision,
+deployment, skipped verification or later regression, create a separate
+**Backlog** issue in SWE Factory (`P-GOO-4`). Reuse an existing follow-up
+if it already covers the work. Link it to the original issue and record
+the merged revision, the remaining gap and how to verify completion.
+
 ## Dashboard and Mac app compatibility
 
 This repository owns Factory jobs, owner and lease rules, and the dashboard.
@@ -72,7 +85,9 @@ To let Claude Code or Codex choose one open issue, paste this prompt as written.
 4. Finish with the revision, checks, results, and skips. When a Linear issue
    is in scope, add that evidence to the issue once. If an external dependency
    or owner decision prevents further progress, report the exact blocker,
-   what remains unverified, and what would unblock it. Leave the issue open.
+   what remains unverified, and what would unblock it. Before merge, leave
+   the blocked issue open. After merge, track the blocker in a separate
+   Backlog issue as described above.
 
 ### Improving owner decisions
 
