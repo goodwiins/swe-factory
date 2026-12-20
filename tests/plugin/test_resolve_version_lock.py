@@ -20,7 +20,7 @@ def git(*args):
 
 
 @pytest.fixture
-def merge(tmp_path, monkeypatch):
+def release(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     git("init", "-q")
@@ -51,6 +51,11 @@ def merge(tmp_path, monkeypatch):
         git("commit", "-qm", version)
         return hashlib.sha256(body.encode()).hexdigest()
 
+    return release
+
+
+@pytest.fixture
+def merge(release):
     def start(main="1.0.1", name="demo", overlap=False):
         hashes = [release("1.0.0", "base", "base")]
         base = git("rev-parse", "HEAD")
@@ -113,3 +118,109 @@ def test_refuse_before_touching_index_or_worktree(merge, case, reason):
     result = subprocess.run([sys.executable, "-I", RESOLVE, version], capture_output=True, text=True)
     assert result.returncode != 0 and reason in result.stderr, result
     assert snapshot() == before
+
+
+@pytest.fixture
+def publish(release, tmp_path, monkeypatch):
+    """Only local file transport is allowed, including negative cases."""
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    dest = tmp_path / ".git" / "remote.git"
+    git("init", "--bare", "-q", str(dest))
+    git("remote", "add", "origin", str(dest))
+    git("checkout", "-qb", "source")
+    Path("tools").mkdir()
+    Path(".circleci").mkdir()
+    shutil.copyfile(REPO / ".circleci/check-release-version.py", ".circleci/check-release-version.py")
+    release("1.0.0", "base", "base")
+    git("push", "-q", "origin", "HEAD:refs/heads/release")
+    Path("tools/release-base").write_text(git("rev-parse", "HEAD") + "\n")
+    git("add", "tools/release-base")
+    api = runpy.run_path(str(REPO / "tools/release.py"))
+    runs = {"total_count": 1, "check_runs": [
+        {"id": 44, "status": "completed", "conclusion": "success", "name": "linux",
+         "app": {"id": 18001}, "check_suite": {"id": 55}}]}
+    suite = {"head_branch": "main", "app": {"id": 18001}}
+    monkeypatch.setitem(api["publish"].__globals__, "github",
+                        lambda path: suite if "check-suites" in path else runs)
+
+    def build(text):
+        git("checkout", "-q", "source")
+        Path("ui/demo").write_text(text)
+        git("commit", "-qam", "source change")
+        git("push", "-q", "origin", "HEAD:refs/heads/main")
+        source = git("rev-parse", "HEAD")
+        suite["head_sha"] = runs["check_runs"][0]["head_sha"] = source
+        api["prepare"]()
+        return source, git("rev-parse", "HEAD")
+
+    return build, api, runs["check_runs"][0], suite
+
+
+def test_two_releases_keep_history_and_move_only_release_and_tag(publish):
+    build, api, _, _ = publish
+    source, first = build("first")
+    assert git("rev-parse", "HEAD^") == source
+    assert git("rev-parse", "HEAD^2") == git("rev-parse", "origin/release")
+    git("checkout", "-q", "source")
+    api["prepare"]()
+    assert git("rev-parse", "HEAD") == first
+    api["publish"](source, first, 44)
+    assert git("rev-parse", "origin/release") == git("ls-remote", "origin", "refs/tags/v1.0.1").split()[0] == first
+    git("checkout", "-q", "source")
+    api["prepare"]()
+    assert git("rev-parse", "HEAD") == first
+    api["publish"](source, first, 44)
+    source, second = build("second")
+    assert git("rev-parse", "HEAD^2") == first
+    api["publish"](source, second, 44)
+    assert git("rev-parse", "origin/release") == git("ls-remote", "origin", "refs/tags/v1.0.2").split()[0] == second
+    assert git("rev-parse", "origin/main") == source
+    for name in MANIFESTS + (LOCK,):
+        assert json.loads(git("show", f"HEAD:{name}"))["version"] == "1.0.2"
+        assert json.loads(git("show", f"source:{name}"))["version"] == "1.0.0"
+    assert hashlib.sha256(b"first").hexdigest() in json.loads(Path(LOCK).read_text())[
+        "history"][".claude/factory/ui/demo"]
+
+
+@pytest.mark.parametrize("case", ["red", "newer", "app", "branch", "stale", "tag", "different"])
+def test_publish_fails_closed(publish, case):
+    build, api, run, suite = publish
+    source, candidate = build("first")
+    previous = git("rev-parse", "origin/release")
+    if case == "red":
+        run["conclusion"] = "failure"
+    if case == "newer":
+        run["id"] += 1
+    if case == "app":
+        run["app"]["id"] += 1
+    if case == "branch":
+        suite["head_branch"] = "topic"
+    if case == "stale":
+        git("checkout", "-q", "source")
+        git("commit", "--allow-empty", "-qm", "next")
+        git("push", "-q", "origin", "HEAD:refs/heads/main")
+        git("checkout", "-q", "--detach", candidate)
+    if case == "tag":
+        git("push", "-q", "origin", "source:refs/tags/v1.0.1")
+    if case == "different":
+        git("commit", "--allow-empty", "-qm", "extra")
+    before = git("ls-remote", "--refs", "origin")
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        api["publish"](source, candidate, 44)
+    assert git("ls-remote", "--refs", "origin") == before
+    assert git("rev-parse", "origin/release") == previous
+
+
+@pytest.mark.parametrize("case", ["manifest", "lock", "missing"])
+def test_source_only_preview_requires_the_frozen_release_metadata(publish, case):
+    build, _, _, _ = publish
+    if case == "manifest":
+        Path(MANIFESTS[1]).write_text('{"version": "1.0.5"}\n')
+    if case == "lock":
+        Path(LOCK).write_text("{}\n")
+    if case == "missing":
+        Path("tools/release-base").unlink()
+    previous = git("rev-parse", "origin/release")
+    with pytest.raises((ValueError, subprocess.CalledProcessError, FileNotFoundError)):
+        build("unexpected")
+    assert git("rev-parse", "origin/release") == previous

@@ -1,0 +1,61 @@
+name: Release tested plugin
+on:
+  check_run:
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  test:
+    if: >-
+      github.repository == 'goodwiins/swe-factory' && github.ref == 'refs/heads/main' &&
+      github.event.check_run.app.id == 18001 && github.event.check_run.name == 'linux' &&
+      github.event.check_run.conclusion == 'success' && github.event.check_run.head_sha == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.candidate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rebuild and test the candidate after client migration
+        if: hashFiles('tools/release-base') != ''
+        id: candidate
+        run: |
+          python3 -I tools/release.py prepare
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 -m venv "$RUNNER_TEMP/plugin-tests"
+          "$RUNNER_TEMP/plugin-tests/bin/python" -m pip install -r .circleci/test-requirements.txt
+          "$RUNNER_TEMP/plugin-tests/bin/python" -m pytest tests/plugin -q
+
+  publish:
+    needs: test
+    if: needs.test.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      checks: read
+    concurrency:
+      group: plugin-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -I tools/release.py prepare
+      - name: Verify CircleCI and the tested commit before advancing release and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_ID: ${{ github.event.check_run.id }}
+          CANDIDATE: ${{ needs.test.outputs.sha }}
+        run: |
+          gh auth setup-git
+          python3 -I tools/release.py publish "$GITHUB_SHA" "$CANDIDATE" "$CHECK_ID"

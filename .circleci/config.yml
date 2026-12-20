@@ -18,6 +18,8 @@ commands:
             if [ -n "${CIRCLE_TAG:-}" ]; then
               echo "Version check applies to branch builds."
               exit 0
+            elif [ "${CIRCLE_BRANCH:-}" = release ] && [ -f tools/release-base ]; then
+              base_sha=$(git rev-parse HEAD^2)
             elif [ "${CIRCLE_BRANCH:-}" = main ]; then
               base_sha=$(git rev-parse HEAD^)
             else
@@ -29,6 +31,12 @@ commands:
               --base "$base_sha" --workflow-id "$CIRCLE_WORKFLOW_ID" \
               --branch "$CIRCLE_BRANCH" --job-number "$CIRCLE_BUILD_NUM" \
               --output evidence/checkout-evidence.json
+            # Keep evidence tied to the source checkout. All package checks
+            # below run on the detached candidate after the client cutover.
+            if [ -f tools/release-base ] && [ "$CIRCLE_BRANCH" != release ]; then
+              git fetch --no-tags origin +refs/heads/release:refs/remotes/origin/release
+              python -I tools/release.py prepare
+            fi
             python -I .circleci/check-release-version.py "$base_sha"
 
 jobs:
@@ -50,7 +58,9 @@ jobs:
       - image: cimg/python:3.9.25
     resource_class: medium
     steps:
-      - checkout
+      - checkout:
+          method: full
+      - verify-checkout-base
       - run:
           # GOO-1040: the Macs run the helper, the guards and the hooks on
           # /usr/bin/python3 (3.9); the payload suite runs on 3.12. Every
