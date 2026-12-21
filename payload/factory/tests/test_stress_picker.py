@@ -338,6 +338,34 @@ def test_claude_shortlist_rotates_after_cursor_without_writes(jobs, monkeypatch,
     assert cursor.read_text() == "GOO-170\n"
 
 
+def test_combined_shortlist_reads_one_inventory_for_three_windows(jobs, monkeypatch, capsys):
+    rows = [backlog_item(n) for n in range(100, 139)]
+    rows[0]["labels"]["nodes"].append({"name": "factory-escalated"})
+    keys = [r["identifier"] for r in rows]
+    reads = []
+    monkeypatch.setattr(F.STORE, "backlog", lambda team: rows)
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    monkeypatch.setattr(F, "all_jobs", lambda: reads.append("inventory") or [])
+    monkeypatch.setattr(F, "git", lambda *a, **kw: reads.append(a[0]) or "")
+    monkeypatch.setattr(F, "pr_claims", lambda group, deadline: {key: [] for key in group[:-1]})
+    F.dispatch(["shortlist", "--with-claims"])
+    output = capsys.readouterr().out
+    assert "Private text" not in output
+    result = json.loads(output)
+    assert [len(w) for w in result["windows"]] == [15, 15, 9]
+    assert reads == ["inventory", "ls-remote", "branch", "worktree"]
+    assert result["checks"]["nous"]["unchecked"] == keys[-1:]
+    assert result["checks"]["nous"]["next"] == "continue"
+    assert result["review"] == keys[1:-1]
+    assert not (F.FACTORY / "scan-cursor.txt").exists()
+
+
+def test_combined_shortlist_never_fetches_outside_read_only(jobs, capsys):
+    with pytest.raises(SystemExit) as exc:
+        F.dispatch(["shortlist", "--with-claims"])
+    assert exc.value.code == 2
+
+
 @pytest.mark.parametrize("case", ["empty", "cycle", "duplicate", "labels", "id", "priority", "project"])
 def test_claude_shortlist_partial_reads_stop_the_pass(jobs, monkeypatch, capsys, case):
     item = backlog_item(2)
@@ -354,3 +382,296 @@ def test_claude_shortlist_partial_reads_stop_the_pass(jobs, monkeypatch, capsys,
     pages = [[backlog_item(1)], [item] if case != "empty" else None]
     assert test_factory.call(shortlist, monkeypatch, capsys, pages, case == "cycle") == 4
     assert not capsys.readouterr().out
+
+
+def test_combined_shortlist_keeps_rank_across_repositories(jobs, monkeypatch, capsys):
+    rows = [backlog_item(1), backlog_item(2, project={"name": "Docs"}), backlog_item(3),
+            backlog_item(4, project={"name": "SWE Factory"})]
+    rows[0]["labels"]["nodes"].append({"name": "factory-escalated"})
+    docs = dict(F.read_profile("nous"), name="docs", linear={"team": "GOO", "project": "Docs"})
+    original = F.read_profile
+    monkeypatch.setattr(F, "profile_names", lambda: ["nous", "docs", "swe-factory"])
+    monkeypatch.setattr(F, "read_profile", lambda k: docs if k == "docs" else original(k))
+    monkeypatch.setattr(F.STORE, "backlog", lambda team: rows)
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    calls = {}
+
+    def check(keys):
+        calls[F.CTX.REPO_NAME] = keys
+        if F.CTX.REPO_NAME == "docs":
+            return {"free": keys, "resume": {}}
+        return {"free": keys[1:], "resume": {keys[0]: "example"}}
+
+    monkeypatch.setattr(F, "claimable_result", check)
+    F.dispatch(["shortlist", "--with-claims"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["review"] == ["GOO-1", "GOO-2", "GOO-3"]
+    assert calls == {"nous": ["GOO-1", "GOO-3"], "docs": ["GOO-2"]}
+    assert F.CTX.REPO_NAME == "nous"
+
+
+def current_item(n, **changes):
+    row = backlog_item(n, description="Wait for #42.\nSee also #43.", assignee=None,
+                       inverseRelations={"nodes": [], "pageInfo": {"hasNextPage": False}})
+    row["children"]["pageInfo"] = {"hasNextPage": False}
+    row.update(changes)
+    return row
+
+
+def dependency_pass(monkeypatch, rows, current, *, claims=None):
+    calls = []
+    store = F.LinearStore()
+
+    def read(query, variables):
+        assert query.startswith("query(") and "inverseRelations(" in query and "viewer{id}" in query
+        assert len(variables) <= 15
+        calls.append(list(variables.values()))
+        # The order of JSON keys is not the ranking of the issues.
+        data = {alias: current[key] for alias, key in reversed(list(variables.items())) if key in current}
+        return {"viewer": {"id": "viewer"}, **data}
+
+    monkeypatch.setattr(store, "gql", read)
+    monkeypatch.setattr(store, "backlog", lambda team: rows)
+    monkeypatch.setattr(F, "STORE", F.ReadOnlyStore(store))
+    monkeypatch.setattr(F, "READ_ONLY", True)
+    monkeypatch.setattr(F, "claimable_result", claims or (lambda keys: {"free": keys, "resume": {}}))
+    return calls
+
+
+def test_shortlist_batches_only_review_and_refreshes_blockers(jobs, monkeypatch, capsys):
+    rows = [backlog_item(n) for n in range(100, 121)]
+    keys = [r["identifier"] for r in rows]
+    current = {key: current_item(int(key.split("-")[1])) for key in keys}
+    current[keys[0]]["assignee"] = {"id": "viewer"}
+    current[keys[1]]["assignee"] = {"id": "other"}
+    current[keys[2]]["description"] = None
+    nodes = current[keys[0]]["inverseRelations"]["nodes"]
+    for kind, state in [("blocks", "In Progress"), ("blocks", "Done"), ("blocks", "Canceled"),
+                        ("related", "In Progress")]:
+        nodes.append({"type": kind, "issue": {"identifier": f"OTHER-{len(nodes)}", "state": {"name": state}},
+                      "relatedIssue": {"identifier": keys[0]}})
+
+    def claims(ids):
+        return {"free": ids[1:-2], "resume": {ids[0]: "example"}, "unchecked": ids[-2:]}
+
+    calls = dependency_pass(monkeypatch, rows, current, claims=claims)
+    for state in ("In Progress", "Done"):
+        nodes[0]["issue"]["state"]["name"] = state
+        F.dispatch(["shortlist", "--with-dependencies"])
+        result = json.loads(capsys.readouterr().out)
+        evidence = result["dependencies"]
+        assert list(evidence) == result["review"] == keys[:-2]
+        assert evidence[keys[0]]["blockedBy"] == {"OTHER-0": state, "OTHER-1": "Done", "OTHER-2": "Canceled"}
+        assert evidence[keys[0]]["assignee"] == "viewer"
+        assert evidence[keys[1]]["assignee"] == "other"
+        assert result["requests"][keys[2]] == []
+        assert result["requests"][keys[3]] == ["Wait for #42.\nSee also #43."]
+        assert evidence[keys[3]]["title"] == "Private text"
+        assert result["checks"]["nous"]["unchecked"] == keys[-2:]
+    assert calls == [keys[:15], keys[15:-2]] * 2
+
+
+@pytest.mark.parametrize("case", ["absent", "null", "wrong issue", "team", "state", "assignee", "project",
+                                  "labels", "children", "inverseRelations", "pageInfo", "relation",
+                                  "blocker", "target", "description", "transport", "viewer"])
+def test_dependency_shortlist_stops_on_partial_reads(jobs, monkeypatch, capsys, case):
+    item = current_item(1)
+    current = {"GOO-1": item}
+    dependency_pass(monkeypatch, [backlog_item(1)], current)
+    if case == "absent":
+        current.clear()
+    elif case == "null":
+        current["GOO-1"] = None
+    elif case == "wrong issue":
+        item["identifier"] = "GOO-2"
+    elif case == "team":
+        item["team"]["key"] = "OTHER"
+    elif case in ("labels", "children", "inverseRelations"):
+        item[case]["pageInfo"]["hasNextPage"] = True
+    elif case == "pageInfo":
+        del item["inverseRelations"]["pageInfo"]
+    elif case in ("relation", "blocker", "target"):
+        edge = {"type": "blocks", "issue": {"identifier": "GOO-2", "state": {"name": "Todo"}},
+                "relatedIssue": {"identifier": "GOO-1"}}
+        if case == "relation":
+            del edge["type"]
+        elif case == "blocker":
+            del edge["issue"]["state"]
+        else:
+            edge["relatedIssue"]["identifier"] = "GOO-3"
+        item["inverseRelations"]["nodes"].append(edge)
+    elif case in ("transport", "viewer"):
+        def bad(*a):
+            if case == "transport":
+                raise F.StoreError("network error")
+            return {"i0": item}
+        monkeypatch.setattr(F.STORE._inner, "gql", bad)
+    else:
+        del item[case]
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 4
+    out = capsys.readouterr()
+    assert not out.out and "dependenc" in out.err.lower()
+
+
+def test_dependency_shortlist_never_reads_outside_read_only(jobs):
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 2
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies", "--compact"]) == 2
+    assert test_factory.call(F.dispatch, ["shortlist", "--compact"]) == 2
+    assert test_factory.call(F.dispatch, ["shortlist", "--expand", "GOO-1:" + "a" * 64]) == 2
+
+
+def test_compact_shortlist_preserves_checks_order_and_full_resume(jobs, monkeypatch, capsys):
+    headings = ["## Top fixes", "### 1. Fix the cache expiry", "### 2. Update the test runner"]
+    report = "\n".join(headings + ["Run index\n" * 2000])
+    rows = [backlog_item(n) for n in range(100, 105)]
+    keys = [row["identifier"] for row in rows]
+    current = {key: current_item(n, title="[CI] Nightly 2026-01-01: two failures", description=report)
+               for n, key in enumerate(keys, 100)}
+    current[keys[0]]["inverseRelations"]["nodes"].append(
+        {"type": "blocks", "issue": {"identifier": "OTHER-1", "state": {"name": "Todo"}},
+         "relatedIssue": {"identifier": keys[0]}})
+    current[keys[1]].update(title="[Area] Medium and low findings: stale flags and missing checks",
+                            description="Two independent findings.\n\n* Flags\n* Checks\n" + "context " * 120)
+    current[keys[2]]["title"] = "Re-measure the build time"
+    current[keys[3]]["labels"]["nodes"] = [{"name": "Security"}]
+    calls = dependency_pass(monkeypatch, rows, current,
+                            claims=lambda ids: {"free": ids[:-1], "resume": {ids[-1]: "job"}})
+    args = ["shortlist", "--with-dependencies"]
+    F.dispatch(args)
+    full = json.loads(capsys.readouterr().out)
+    F.dispatch(args + ["--compact"])
+    raw = capsys.readouterr().out
+    compact = json.loads(raw)
+    assert calls == [keys, keys]
+    assert compact["review"] == keys and compact["complete"] == len(keys)
+    assert "Run index" in raw and len(raw) < len(json.dumps(full)) * 0.75
+    evidence = compact["dependencies"]
+    assert evidence[keys[0]]["blockedBy"] == {"OTHER-1": "Todo"}
+    assert evidence[keys[3]] == {"excluded": "excluded label"}
+    assert evidence[keys[0]].pop("scopePreview") == headings
+    assert evidence[keys[1]].pop("scopePreview") == ["Two independent findings.", "* Flags", "* Checks"]
+    tokens = [evidence[k].pop("previewKey") for k in keys[:2]]
+    F.dispatch(["shortlist", "--expand", *tokens])
+    expanded = json.loads(capsys.readouterr().out)
+    assert calls == [keys, keys, keys[:2]]
+    assert expanded["complete"] == 2
+    for field in ("dependencies", "requests"):
+        assert expanded[field] == {k: full[field][k] for k in keys[:2]}
+    assert set(compact["requests"]) == {keys[2], keys[4]}
+    assert all("".join(parts) == report for parts in compact["requests"].values())
+    for key in keys[:2]:
+        assert "".join(full["requests"].pop(key)) == current[key]["description"]
+    assert compact == full
+
+
+@pytest.mark.parametrize("change", ["state", "text", "private", "blocker", "missing", "repo"])
+def test_expand_previews_stops_before_printing_on_any_change(jobs, monkeypatch, capsys, change):
+    body = "## Priority\n1. Repair A\n2. Update B\n" + "logs\n" * 110
+    rows = [backlog_item(1), backlog_item(2)]
+    current = {f"GOO-{n}": current_item(n, title="[CI] Daily failures", description=body) for n in (1, 2)}
+    calls = dependency_pass(monkeypatch, rows, current)
+    F.dispatch(["shortlist", "--with-dependencies", "--compact"])
+    tokens = [item["previewKey"] for item in json.loads(capsys.readouterr().out)["dependencies"].values()]
+    for invalid in ([], ["GOO-2"], ["bad:" + "0" * 64], [tokens[0]] * 2, tokens * 8):
+        assert test_factory.call(F.dispatch, ["shortlist", "--expand", *invalid]) == 2
+    assert calls == [["GOO-1", "GOO-2"]]
+    capsys.readouterr()
+    row = current["GOO-2"]
+    if change == "state":
+        row["state"]["name"] = "In Progress"
+    elif change == "text":
+        row["description"] = body.replace("Update B", "Update C")
+    elif change == "private":
+        row["labels"]["nodes"] = [{"name": "factory-skip"}]
+    elif change == "blocker":
+        row["inverseRelations"]["nodes"].append(
+            {"type": "blocks", "issue": {"identifier": "OTHER-1", "state": {"name": "Todo"}},
+             "relatedIssue": {"identifier": "GOO-2"}})
+    elif change == "missing":
+        del current["GOO-2"]
+    else:
+        tokens[1] = F.preview_key("docs", dict(row, blockedBy={}))
+    assert test_factory.call(F.dispatch, ["shortlist", "--expand", *tokens]) == 4
+    out = capsys.readouterr()
+    assert not out.out and "changed or incomplete preview" in out.err
+
+
+@pytest.mark.parametrize("body", [
+    "## 1. First\n## 2. Second",
+    "## Priority\n1. Only one finding\n## Results\n2. Another observation",
+    "## Priority\n1. First\n\n```md\n2. Example\n```",
+    "## Priority\n1. First\n2. Second\nScope: only re-measure the first run.",
+    "## Priority\n1. First\n2. Second\nPlease fix only the first issue.",
+    "## Priority\n1. First\n2. " + "x" * 2000,
+])
+def test_compact_shortlist_keeps_unclear_reports(body):
+    assert not F.scope_preview("[CI] Nightly 2026-01-01", body + "\n" + "details\n" * 1000)
+
+
+def test_compact_shortlist_keeps_single_measurements_and_requires_explicit_findings():
+    tasks = ["## Priority", "1. Retire the old parser", "2. Fix cleanup"]
+    body = "\n".join(tasks + ["context\n" * 90])
+    assert F.scope_preview("[CI] Nightly failures", body) == tasks
+    assert not F.scope_preview("[CI] Nightly: re-measure CI latency", body)
+    assert not F.scope_preview("[Data] Low findings", body)
+    assert not F.scope_preview("[Data] Low findings", "Two findings.\n* One task.\n" + body)
+
+
+def test_dependency_shortlist_rechecks_scope_before_printing(jobs, monkeypatch, capsys):
+    manual = F.read_profile("swe-factory")["linear"]
+    docs = dict(F.read_profile("nous"), name="docs", linear={"team": "GOO", "project": "Docs"})
+    original = F.read_profile
+    monkeypatch.setattr(F, "profile_names", lambda: ["nous", "docs", "swe-factory"])
+    monkeypatch.setattr(F, "read_profile", lambda k: docs if k == "docs" else original(k))
+    project = {"id": "docs-project", "name": "Docs"}
+    rows = [backlog_item(n) for n in range(1, 10)]
+    rows[1]["project"] = project
+    current = {r["identifier"]: current_item(n) for n, r in enumerate(rows, 1)}
+    current["GOO-1"]["project"] = {"id": manual["project_id"], "name": "Renamed"}
+    current["GOO-2"]["project"] = project
+    current["GOO-3"]["project"] = project
+    current["GOO-4"]["state"]["name"] = "In Progress"
+    current["GOO-5"]["title"] = "[Owner] provision"
+    current["GOO-6"]["children"] = {"nodes": [{"id": "child"}], "pageInfo": {"hasNextPage": True}}
+    for n, label in enumerate(("security", "factory-skip", "factory-escalated"), 7):
+        current[f"GOO-{n}"]["labels"]["nodes"] = [{"name": label}]
+    calls = dependency_pass(monkeypatch, rows, current)
+    F.dispatch(["shortlist", "--with-dependencies"])
+    result = json.loads(capsys.readouterr().out)
+    evidence = result["dependencies"]
+    assert list(evidence) == [r["identifier"] for r in rows]
+    assert calls == [[k for k in evidence if k != "GOO-2"], ["GOO-2"]]
+    assert F.CTX.REPO_NAME == "nous"
+    assert evidence["GOO-2"]["project"] == project
+    assert list(result["requests"]) == ["GOO-2"]
+    assert [v["excluded"] for v in evidence.values() if "excluded" in v] == [
+        "manual or unavailable project", "repository changed", "left Backlog or Todo", "owner-only",
+        "has sub-issues", "excluded label", "excluded label", "resume only"]
+    assert all(set(v) == {"excluded"} for v in evidence.values() if "excluded" in v)
+    del current["GOO-2"]  # failure in a different repo after the first batch succeeded
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 4
+    assert not capsys.readouterr().out and F.CTX.REPO_NAME == "nous"
+
+
+def test_dependency_shortlist_large_request_pages_without_loss(jobs, monkeypatch, capsys):
+    text = "α" * 41000 + '"\\\n' * 1000 + "\x01" * 1000 + "\nWait for #42.\n"
+    item = current_item(1, description=text)
+    item["labels"]["nodes"].append({"name": "factory-escalated"})
+    dependency_pass(monkeypatch, [backlog_item(1)], {"GOO-1": item},
+                    claims=lambda ids: {"free": [], "resume": {ids[0]: "example"}})
+    F.dispatch(["shortlist", "--with-dependencies"])
+    raw = capsys.readouterr().out
+    result = json.loads(raw)
+    assert max(map(len, raw.splitlines())) < 1850
+    assert list(result)[-1] == "complete" and result["complete"] == len(result["review"]) == 1
+    assert result["dependencies"]["GOO-1"]["descriptionChars"] == len(text)
+    assert "".join(result["requests"]["GOO-1"]) == text
+
+
+def test_dependency_shortlist_no_partial_output_after_later_failure(jobs, monkeypatch, capsys):
+    rows = [backlog_item(n) for n in range(100, 116)]
+    calls = dependency_pass(monkeypatch, rows, {f"GOO-{n}": current_item(n) for n in range(100, 115)})
+    assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 4
+    output = capsys.readouterr()
+    assert [len(c) for c in calls] == [15, 1]
+    assert not output.out and "GOO-115" in output.err and "Private text" not in output.err

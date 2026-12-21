@@ -502,6 +502,7 @@ def test_autonomous_wake_exit_7_is_a_holder_and_4_is_linear():
     assert "exit 4 with" not in wake and "exit 4 or 6: as in step 1" not in wake
     assert "as in step 1" not in step and "step 6's" not in step
     assert "first run A6's Linear-side checks on the waiting job's issue, except \"In Progress\"" in step
+    assert "issue now with `get_issue` and `includeRelations: true`" in step
     assert "exit 4 or 6: as in A1" in step.split("Else run `F wake <id>`", 1)[0]
     assert "{still[0]['unblock']}\", 7)" in helper_text()
     assert '"woke": False, "blocked_by": still' in helper_text()

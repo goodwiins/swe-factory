@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +47,8 @@ def evidence(repo, base, output):
     ("ui/run.sh", True),
     ("payload/factory/bin/factory", True),
     (".circleci/checkout-evidence.py", True),
+    (".travis/checkout.sh", True),
+    (".travis.yml", True),
 ])
 def test_evidence_identifies_the_tested_tree(checkout, tmp_path, path, macos):
     repo, git, commit = checkout
@@ -187,3 +191,66 @@ def test_missing_or_invalid_evidence(checkout, tmp_path):
         assert run.returncode == 1 and "Traceback" not in run.stderr
     linux.unlink()
     assert verify(repo, linux).returncode == 1
+
+
+def travis_checkout(repo, event, **env):
+    (repo / ".circleci").mkdir(exist_ok=True)
+    for script in (CHECK, CHECK.with_name("check-release-version.py")):
+        shutil.copy(script, repo / ".circleci")
+    return subprocess.run(
+        ["bash", str(CHECK.parents[1] / ".travis" / "checkout.sh")],
+        cwd=repo, capture_output=True, text=True,
+        env=dict(os.environ, TRAVIS_BRANCH="main", TRAVIS_EVENT_TYPE=event, TRAVIS_TAG="",
+                 TRAVIS_REPO_SLUG="goodwiins/swe-factory", TRAVIS_BUILD_ID="42", TRAVIS_JOB_ID="86", **env),
+    )
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_travis_checks_source_instead_of_synthetic_merge(checkout, stale):
+    repo, git, commit = checkout
+    git("switch", "-c", "topic")
+    head = commit("docs/ci.md")
+    git("switch", "main")
+    if stale:
+        commit("main-update")
+    base = git("rev-parse", "main")
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("switch", "--detach", base)
+    git("merge", "--no-ff", "-m", "GitHub test merge", head)
+    bad = travis_checkout(repo, "pull_request", TRAVIS_PULL_REQUEST_SHA=base, TRAVIS_PULL_REQUEST_BRANCH="topic")
+    assert bad.returncode != 0 and "PR head" in bad.stderr
+    run = travis_checkout(repo, "pull_request", TRAVIS_PULL_REQUEST_SHA=head, TRAVIS_PULL_REQUEST_BRANCH="topic")
+    output = repo / "evidence/checkout-evidence.json"
+    if stale:
+        assert run.returncode != 0 and "does not contain main" in run.stderr
+        assert not output.exists()
+        return
+    assert run.returncode == 0, run.stderr
+    record = json.loads(output.read_text())
+    assert (record["head_sha"], record["base_sha"], record["tree_sha"]) == (head, base, git("rev-parse", "HEAD^{tree}"))
+    assert (record["branch"], record["workflow_id"], record["job_number"]) == ("topic", "travis:42", "86")
+    assert verify(repo, output, "--travis-build", "42").returncode == 0
+    assert verify(repo, output, "--travis-build", "43").returncode != 0
+    assert verify(repo, output).returncode != 0
+
+
+def test_travis_main_checks_version_and_first_parent(checkout):
+    repo, git, commit = checkout
+    base = git("rev-parse", "main")
+    head = commit("docs/ci.md")
+    run = travis_checkout(repo, "push", TRAVIS_COMMIT=head)
+    assert run.returncode == 0, run.stderr
+    record = json.loads((repo / "evidence/checkout-evidence.json").read_text())
+    assert (record["head_sha"], record["base_sha"], record["branch"]) == (head, base, "main")
+    assert "No shipped plugin files changed" in run.stdout
+
+
+def test_travis_build_id_cannot_replace_mac_results(checkout, tmp_path):
+    repo, _, _ = checkout
+    linux, mac = artifacts(checkout, tmp_path)
+    args = ["--travis-build", "42"]
+    assert verify(repo, linux, mac, *args).returncode != 0
+    linux.write_text(json.dumps(dict(json.loads(linux.read_text()), workflow_id="travis:42")))
+    assert verify(repo, linux, *args).returncode != 0
+    assert verify(repo, linux, mac, *args).returncode == 0
+    assert verify(repo, linux, mac, *args, "--full").returncode != 0

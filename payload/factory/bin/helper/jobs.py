@@ -2422,7 +2422,7 @@ def rebuilt(d: dict) -> bool:
 
 
 def shortlist_row(row: dict, team: str, profiles: list[dict]):
-    """Return sort key, repo and resume restriction. No issue text goes to the agent."""
+    """Return only the sort key, repo and resume restriction for discovery."""
     key, priority = row["identifier"], row["priority"]
     created = epoch(row["createdAt"])
     labels, children = row["labels"], row["children"]["nodes"]
@@ -2474,9 +2474,122 @@ def scan_cursor() -> str:
         os.close(fd)
 
 
-def cmd_shortlist() -> None:
+def review_evidence(row: dict, repo: str, profiles: list[dict], *, resume: bool) -> dict:
+    """Repeat the discovery exclusions before returning any request text.
+    A6 still decides scope, written dependencies and whether a comment is safe."""
+    state, project = row["state"]["name"], row["project"]
+    if (not isinstance(state, str) or not state.strip()
+            or project is not None and (not isinstance(project["id"], str) or not project["id"].strip())
+            or row["description"] is not None and not isinstance(row["description"], str)):
+        raise StoreError("invalid issue detail")
+    if state not in ("Backlog", "Todo"):
+        return {"excluded": "left Backlog or Todo"}
+    item = shortlist_row(row, row["team"]["key"], profiles)
+    if not item:
+        if row["children"]["nodes"]:
+            return {"excluded": "has sub-issues"}
+        if row["title"].lstrip().casefold().startswith("[owner]"):
+            return {"excluded": "owner-only"}
+        if any(n["name"].strip().casefold() in ("security", "factory-skip") for n in row["labels"]["nodes"]):
+            return {"excluded": "excluded label"}
+        return {"excluded": "manual or unavailable project"}
+    if item[1] != repo:
+        return {"excluded": "repository changed"}
+    if item[2] and not resume:
+        return {"excluded": "resume only"}
+    return {"state": state, "project": project, "labels": [n["name"] for n in row["labels"]["nodes"]],
+            "assignee": row["assignee"], "blockedBy": row["blockedBy"],
+            "title": row["title"], "descriptionChars": len(row["description"] or "")}
+
+
+def request_parts(text: str) -> list[str]:
+    """Keep printed JSON lines below 2,000 characters even for escape-heavy code."""
+    parts = []
+    for i in range(0, len(text), 1000):
+        part = text[i:i + 1000]
+        if len(json.dumps(part, ensure_ascii=False)) <= 1800:
+            parts.append(part)
+        else:
+            # One control character can require six characters in JSON.
+            parts.extend(part[j:j + 300] for j in range(0, len(part), 300))
+    return parts
+
+
+def scope_preview(title: str, text: str) -> list[str]:
+    """Quote scope evidence for likely bundles. The caller must still decide
+    whether it proves a bundle. Keep ordinary requests and unclear reports whole."""
+    if len(text) < 500 or "```" in text or "~~~" in text or ci_measurement(title):
+        return []
+    if re.search(r"(?im)^[#* \t]*(?:scope|only|non-goals?|out of scope|update|amendment)\b"
+                 r"|\b(?:focus on|limit to|(?:address|fix|implement|handle) only|only (?:address|fix|implement|handle))\b",
+                 title + "\n" + text):
+        return []
+    if re.match(r"(?i)^\[CI\]\s+(?:nightly|daily|weekly)\b", title):
+        # Require an explicit list of fixes or priorities. A numbered report
+        # can just as easily describe several steps of one measurement.
+        section = re.search(r"(?im)^## (?:priority|[^\r\n]*\bfixes)[ \t]*$", text)
+        if not section:
+            return []
+        body = re.split(r"(?m)^## ", text[section.end():], maxsplit=1)[0]
+        items = re.findall(r"(?m)^(?:### )?\d+[.)][ \t]+[^\r\n]+", body)
+        if len(items) < 2:
+            return []
+        lines = [section.group(), *items]
+        lines.extend(re.findall(r"(?im)^priority: [^\r\n]+", text))
+    elif re.match(r"(?i)^(?:\[[^\]\r\n]+\]\s*)*(?:low|medium|high|critical)"
+                  r"(?:\s+and\s+(?:low|medium|high|critical))?\s+findings\b", title):
+        first = text.strip().partition("\n")[0].rstrip()
+        items = re.findall(r"(?m)^[*-] [^\r\n]+", text)
+        if "findings" not in first.casefold() or len(items) < 2:
+            return []
+        lines = [first]
+        if all(len(item) <= 200 for item in items[:2]):
+            lines.extend(items[:2])
+    else:
+        return []
+    # Never cut a heading mid-sentence or produce a long escaped JSON line.
+    if any(len(json.dumps(line, ensure_ascii=False)) > 600 for line in lines):
+        return []
+    return lines if sum(map(len, lines)) < len(text) // 2 else []
+
+
+def preview_key(repo: str, row: dict) -> str:
+    """Bind the fallback read to this issue, repository, text and relations."""
+    data = json.dumps([repo, row], sort_keys=True, separators=(",", ":")).encode()
+    return row["identifier"] + ":" + hashlib.sha256(data).hexdigest()
+
+
+def expand_previews(tokens: list[str]) -> None:
+    """Return complete current requests together, or none if anything changed."""
+    if not READ_ONLY or not 1 <= len(tokens) <= PR_WINDOW or any(
+            not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+:[0-9a-f]{64}", key) for key in tokens):
+        die("use --read-only shortlist --expand with one window of preview keys")
+    keys = [token.split(":")[0] for token in tokens]
+    if len(set(keys)) != len(keys):
+        die("duplicate issue in preview expansion")
+    try:
+        profiles = [read_profile(name) for name in profile_names()]
+        rows = STORE.dependency_window(keys)
+        evidence, requests = {}, {}
+        for key, token in zip(keys, tokens):
+            row = rows[key]
+            entry = review_evidence(row, CTX.REPO_NAME, profiles, resume=False)
+            if "excluded" in entry or preview_key(CTX.REPO_NAME, row) != token:
+                raise StoreError("preview changed, stop and retry next pass")
+            evidence[key] = entry
+            requests[key] = request_parts(row["description"] or "")
+    except (StoreError, ProfileError, KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+        store_fail(StoreError("changed or incomplete preview, stop and retry next pass"))
+    print(json.dumps(dict(dependencies=evidence, requests=requests, complete=len(keys)), ensure_ascii=False, indent=1))
+
+
+def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False, compact: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
+    if (compact and not with_dependencies) or (with_dependencies and not READ_ONLY):
+        die("use --read-only shortlist --with-dependencies")
+    if with_claims and not READ_ONLY:
+        die("use --read-only shortlist --with-claims")
     try:
         profiles = [read_profile(name) for name in profile_names()]
         teams = sorted({p["linear"]["team"] for p in profiles if p["autonomous"]})
@@ -2508,10 +2621,65 @@ def cmd_shortlist() -> None:
               "repos": {key: repo for (_, _, key), repo, _ in ranked
                         if key in selected and repo != DEFAULT_REPO},
               "resume_only": [key for (_, _, key), _, only in ranked if key in selected and only]}
-    print(json.dumps(result, separators=(",", ":")))
+    if with_claims or with_dependencies:
+        # Share the inventory and branch listing across windows. Keep profile
+        # isolation and the existing bounded PR and comment batches.
+        groups = {}
+        for key in order:
+            groups.setdefault(result["repos"].get(key, DEFAULT_REPO), []).append(key)
+        checks, review = {}, set()
+        for repo, issues in groups.items():
+            with repo_ctx(repo):
+                check = claimable_result(issues)
+            checks[repo] = check
+            review.update(check["resume"])
+            review.update(key for key in check["free"] if key not in result["resume_only"])
+        result["checks"] = checks
+        result["review"] = [key for key in order if key in review]
+        if with_dependencies:
+            # Fetch only confirmed A5 candidates. Fail the whole pass before
+            # printing anything if even the last batch is incomplete.
+            details = {}
+            try:
+                for repo, issues in groups.items():
+                    candidates = [key for key in issues if key in review]
+                    if candidates:
+                        with repo_ctx(repo):
+                            details.update(STORE.dependency_window(candidates))
+                # Put the decision fields together before the long requests.
+                # Page by line even when a single paragraph exceeds a tool read.
+                evidence, requests = {}, {}
+                for key in result["review"]:
+                    repo = result["repos"].get(key, DEFAULT_REPO)
+                    resume = key in checks[repo]["resume"]
+                    entry = evidence[key] = review_evidence(details[key], repo, profiles, resume=resume)
+                    if "excluded" in entry:
+                        continue
+                    text = details[key]["description"] or ""
+                    preview = scope_preview(entry["title"], text) if compact and not resume else []
+                    if preview:
+                        entry["scopePreview"] = preview
+                        entry["previewKey"] = preview_key(repo, details[key])
+                    else:
+                        requests[key] = request_parts(text)
+                result.update(dependencies=evidence, requests=requests, complete=len(evidence))
+            except StoreError as e:
+                store_fail(StoreError(f"incomplete Linear dependency check: {e}"))
+            except (KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+                store_fail(StoreError("incomplete Linear dependency check, retry next pass"))
+    if compact:
+        print(json.dumps(result, ensure_ascii=False, indent=0, separators=(",", ":")))
+    elif with_dependencies:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+    else:
+        print(json.dumps(result, separators=(",", ":")))
 
 
 def cmd_claimable(issues: list[str]) -> None:
+    print(json.dumps(claimable_result(issues)))
+
+
+def claimable_result(issues: list[str]) -> dict:
     """Git-side claim check. Linear-side checks (blockers, state, labels) are
     the orchestrator's job. An issue is free only if no factory job ever
     touched it, no local branch or worktree names it, and no PR claims it
@@ -2527,14 +2695,12 @@ def cmd_claimable(issues: list[str]) -> None:
                  "taken": {}}
     if not autonomous_ok(CTX.REPO_NAME):
         res["taken"] = {iss: manual_only(CTX.REPO_NAME) for iss in issues}
-        print(json.dumps(with_next(res, "none")))
-        return
+        return with_next(res, "none")
     missing = repo_folder_missing(CTX.REPO_NAME)
     if missing:
         # GOO-899: no job of this profile could get a session on this Mac.
         res["taken"] = {iss: f"repo profile {CTX.REPO_NAME!r}: {missing}" for iss in issues}
-        print(json.dumps(with_next(res, "none")))
-        return
+        return with_next(res, "none")
     jobs = all_jobs()
     skip: dict[str, tuple[str | None, str | None]] = {}
 
@@ -2699,7 +2865,7 @@ def cmd_claimable(issues: list[str]) -> None:
         action = "hold"
     else:
         action = "none"
-    print(json.dumps(with_next(res, action)))
+    return with_next(res, action)
 
 
 # Linear's closing words: a PR body links an issue only after one of these.

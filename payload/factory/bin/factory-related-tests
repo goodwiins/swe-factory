@@ -333,7 +333,7 @@ LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_securi
              "node_tool", "eslint_target", "pinned", "uvx_path", "python_runtimes", "sandbox_available", "SANDBOX_UNAVAILABLE",
              "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES", "results_of",
              "tiktoken_cache")
-LIB_PROCS_ATTRS = ("on_cancel", "exit_code", "run_worktree")
+LIB_PROCS_ATTRS = ("on_cancel", "exit_code", "run_worktree", "preview_index")
 
 
 def load_lib() -> tuple:
@@ -373,11 +373,11 @@ def load_lib() -> tuple:
 
 
 def run(cmd: list, root: str, cwd: str, timeout: float, reads: tuple = (), node: bool = False,
-        env_extra: dict | None = None):
+        env_extra: dict | None = None, *, preview_index: bool = False):
     """(returncode or None on timeout/start failure, combined output). The
     command runs in its own recorded process group (see Procs)."""
     rc, out, err = PROCS.run_worktree(cmd, root, cwd, timeout, reads=reads, merge_stderr=True, node=node,
-                                      env_extra=env_extra)
+                                      env_extra=env_extra, preview_index=preview_index)
     if rc is None:
         return None, (out or "") + f"\n[{err.strip() or 'did not run'}]"
     return rc, out
@@ -1498,8 +1498,8 @@ def tree_fingerprint(wt: str, inputs: tuple | None = ()) -> str | None:
     if head is None or diff is None or untracked is None:
         return None
     mh = git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}") or ""
-    # Reports from before the private SQLite temp directory may contain a spurious I/O failure.
-    d = hashlib.sha256("\0".join(("sandbox-v4", head.strip(), mh.strip(), diff, repr(inputs)))
+    # Older checks could run against index entries for deleted files.
+    d = hashlib.sha256("\0".join(("sandbox-v5", head.strip(), mh.strip(), diff, repr(inputs)))
                        .encode("utf-8", "replace"))
     u = hashlib.sha256()
     for name in sorted(n for n in untracked.split("\0") if n):
@@ -2143,6 +2143,18 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                [f"Job: {job_id}", f"Base: {base} ({base_how})"])
         return 0
     changed, deleted = got
+    # Builders cannot stage changes. A lane using git ls-files must see the
+    # pending deletions. The commit gate always tests the real staged index.
+    from functools import partial
+
+    run_test = run
+    if deleted and not staged:
+        missing = git(wt, "ls-files", "--deleted", "-z")
+        if missing is None:
+            report("RELATED: SKIPPED git failed: ls-files --deleted", "LINT: SKIPPED git failed", [])
+            return 0
+        if missing:
+            run_test = partial(run, preview_index=True)
     front = frontend_files(changed) if lanes is None else []
     # a deleted frontend source: the test files that still import it
     front_gone = deleted_frontend_sources(deleted) if lanes is None else []
@@ -2326,7 +2338,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         cmd_show = shown([exe, sub, *[os.path.join(front_dir, r) for r in rels], *flags, "--root", front_dir])
         if not vitest:
             return (side, cmd_show, "skipped", lib.NO_NODE_MODULES)
-        rc, out = run([vitest, sub, *rels, *flags], wt, front_dir, deadline - time.monotonic(), node=True)
+        rc, out = run_test([vitest, sub, *rels, *flags], wt, front_dir, deadline - time.monotonic(), node=True)
         return (side, cmd_show, rc, out)
 
     def run_front():
@@ -2376,8 +2388,8 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                 # Run it first under its original deadline in this worker.
                 if end > deadline and docs and r_docs is None:
                     r_docs = run_docs()
-            rc, out = run([py, *cmd], wt, wt, end - time.monotonic(), venv_reads + backend_reads,
-                          env_extra=backend_env)
+            rc, out = run_test([py, *cmd], wt, wt, end - time.monotonic(), venv_reads + backend_reads,
+                               env_extra=backend_env)
             if shell_ci and rc in (0, 5) and skipped_shell_test(out):
                 notes.append(BASH_REQUIRED)
             return ("backend", cmd_show, rc, out)
@@ -2423,7 +2435,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         cmd_show = f"(in <worktree>) {shown([py, *cmd])}"
         if not os.path.exists(py):
             return ("scripts", cmd_show, "skipped", "no job venv")
-        rc, out = run([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads)
+        rc, out = run_test([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads)
         return ("scripts", cmd_show, rc, out)
 
     from concurrent.futures import ThreadPoolExecutor
@@ -2450,7 +2462,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
                     return (lane["name"], cmd_show, None, why)
                 argv = [prefix[0] if arg == "{pytest-python}" else arg for arg in argv]
                 reads += (os.path.dirname(os.path.dirname(prefix[0])), lib.python_runtimes())
-            rc, o = run(argv, wt, wt, min(left, deadline - time.monotonic()), reads)
+            rc, o = run_test(argv, wt, wt, min(left, deadline - time.monotonic()), reads)
             return (lane["name"], cmd_show, rc, o)
 
         if not hit:
@@ -2480,7 +2492,7 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         left = min(float(doc_check.get("timeout", 600)), deadline - time.monotonic())
         if left <= 0:
             return (DOC_SIDE, cmd_show, None, "no time left")
-        rc, out = run(argv, wt, wt, left)
+        rc, out = run_test(argv, wt, wt, left)
         if rc == 1:  # --strict: a block failed
             doc_split.update(zip(("theirs", "old"), split_doc_failures(out)))
         return (DOC_SIDE, cmd_show, rc, out)

@@ -28,7 +28,7 @@ if [[ "$head" == "$main" ]]; then
     expected_base=$(git rev-parse HEAD^)
 fi
 if [[ "$base" != "$expected_base" ]]; then
-    echo "Pass the full current CircleCI base SHA ($expected_base) for this checkout." >&2
+    echo "Pass the full current Linux base SHA ($expected_base) for this checkout." >&2
     exit 1
 fi
 
