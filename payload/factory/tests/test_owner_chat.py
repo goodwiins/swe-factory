@@ -4581,6 +4581,92 @@ def test_r6_shell_words_record_unquoted_globs():
                      "{e,f}": True, "g*": True, "--": False, "x": False}, flags
 
 
+@pytest.mark.parametrize("sep", [" ", "\n    "])
+def test_goo1150_absolute_path_case_matches_strings(ghome, sep):
+    cmd = f'case "$tool" in */*) case "$tool" in{sep}/*) : ;; *) : ;; esac ;; esac'
+    assert G.verdict(cmd, str(ghome)) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    'case "$tool" in /*) echo x > ~/.claude/factory/owner-chat/a ;; esac',
+    'case "$tool" in /*) : ;; *) echo x > ~/.claude/factory/owner-chat/a ;; esac',
+    'case "$tool" in /*) printf "%s" /* ;; esac',
+    'case "$tool" in /*) : ;; esac; printf "%s" /*',
+    '(printf "%s" /*) > log',
+])
+def test_goo1150_case_body_and_real_globs_still_checked(ghome, cmd):
+    why = G.verdict(cmd, str(ghome))
+    assert why and "factory-owner-chat hook" in why.hint
+
+
+def test_goo1150_local_ci_wrapper(ghome):
+    repo = ghome / "repo"
+    (repo / "frontend").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    for name in ("a", "b"):
+        (repo / "tests" / f"{name}.test.mjs").write_text("export {};\n")
+    node = repo / "node"
+    node.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    node.chmod(0o755)
+    wrapper = repo / "ci.sh"
+    wrapper.write_text("""#!/bin/bash
+set -e
+case "$tool" in
+  */*)
+    case "$tool" in
+      /*) ;;
+      *) tool="./$tool" ;;
+    esac ;;
+esac
+( cd frontend && true )
+node --no-warnings --test tests/*.test.mjs
+""")
+    wrapper.chmod(0o755)
+    assert G.verdict("./ci.sh", str(repo)) is None
+    run = subprocess.run(["./ci.sh"], cwd=repo, env={"PATH": str(repo), "tool": "/bin/sh"},
+                         check=True, capture_output=True, text=True)
+    assert run.stdout.splitlines() == ["--no-warnings", "--test", "tests/a.test.mjs",
+                                       "tests/b.test.mjs"]
+    (repo / "tests/b.test.mjs").write_bytes(b"\x00")
+    for cmd in ("./ci.sh", "node --test tests/a.test.mjs tests/b.test.mjs"):
+        assert "b.test.mjs" in (G.verdict(cmd, str(repo)) or "")
+    (repo / "tests/b.test.mjs").write_text(
+        'import fs from "node:fs"; fs.writeFileSync(".claude/factory/owner-chat/x", "");')
+    why = G.verdict("./ci.sh", str(repo))
+    assert why and "factory-owner-chat hook" in why.hint
+
+
+@pytest.mark.parametrize("cmd", [
+    "(cd web && node --test blocked.test.js)",
+    "(cd web && (cd inner && true) && node --test blocked.test.js)",
+    "(cd web && true); (cd web && node --test blocked.test.js)",
+    "{ cd web && true; }; node --test blocked.test.js",
+    "pushd web; (pushd inner); popd; node --test web/blocked.test.js",
+])
+def test_goo1150_subshell_folders(ghome, cmd):
+    (ghome / "web/inner").mkdir(parents=True)
+    (ghome / "web/blocked.test.js").write_bytes(b"\x00")
+    assert "not text" in (G.verdict(cmd, str(ghome)) or "")
+
+
+def test_goo1150_test_glob_needs_a_bounded_readable_set(ghome):
+    tests = ghome / "tests"
+    tests.mkdir()
+    cmd = "node --test tests/*.test.mjs"
+    assert G.verdict(cmd, str(ghome))
+    assert G.verdict("node --test tests/missing.test.mjs", str(ghome))
+    (tests / "good.test.mjs").write_text("export {};\n")
+    (tests / "link.test.mjs").symlink_to("good.test.mjs")
+    assert G.verdict(cmd, str(ghome))
+    (tests / "link.test.mjs").unlink()
+    assert G.verdict("echo x > tests/new.test.mjs; " + cmd, str(ghome))
+    assert G.verdict("node --test */*.test.mjs", str(ghome))
+    assert G.verdict("node tests/*.test.mjs", str(ghome))
+    for i in range(G.GLOB_WORDS + 1):
+        (tests / f"{i}.test.mjs").write_text("export {};\n")
+    assert G.verdict(cmd, str(ghome))
+
+
 @pytest.mark.parametrize("cmd,cwd,denied", [
     ("awk '/^<<<<<<< /{f=1} f{print FILENAME\": \"$0}' /tmp/a > /tmp/o", "{H}", False),
     ("awk 'NR<=5 && /^## (a|b) /{print $0}' /tmp/a.md > /tmp/o", "{H}/.claude", False),

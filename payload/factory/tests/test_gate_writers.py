@@ -58,6 +58,19 @@ def note_all(jobs):
     note(jobs, "round-1/review-security.md", "factory-reviewer-security")
 
 
+@pytest.mark.parametrize("result", ["FAIL", "NOT RUN", None])
+def test_goo1150_missing_or_failed_review_stops_before_publication(jobs, monkeypatch, result):
+    push_job(jobs, monkeypatch)
+    review = jobs / "j/round-1/review-code.md"
+    if result is None:
+        review.unlink()
+    else:
+        review.write_text(f"VERDICT: CHANGES\nHEAD: {H}\nBASE: {B}\nRequired CI: {result}\n")
+    monkeypatch.setattr(F, "remote_head", lambda d: pytest.fail("unexpected remote access"))
+    assert any("code review is not PASS" in p for p in F.approval_problems(F.load("j")))
+    assert call(F.cmd_push, "j") == 1
+
+
 def test_shadow_reports_a_record_without_its_writer_and_lets_it_pass(jobs, monkeypatch, capsys):
     push_job(jobs, monkeypatch)
     capsys.readouterr()
