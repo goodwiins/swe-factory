@@ -60,11 +60,11 @@ def _jobs(tmp_path: Path, ui: dict | None = None, rows: list | None = None) -> d
 
 def test_jobs_are_grouped_by_what_they_need(tmp_path: Path) -> None:
     html = _jobs(tmp_path)["html"]
-    heads = [html.index("<h2>" + x) for x in ("Needs you", "In flight", "PR open", "Done")]
+    heads = [html.index("<h2>" + x) for x in ("Needs you", "Waiting", "In flight", "PR open", "Done")]
     assert heads == sorted(heads)
-    # The owner's jobs: escalated and on hold, both under "Needs you".
     needs = html[heads[0] : heads[1]]
-    assert "2026-01-02-needs-owner" in needs and "2026-01-03-on-hold" in needs
+    assert "2026-01-02-needs-owner" in needs and "2026-01-03-on-hold" not in needs
+    assert "2026-01-03-on-hold" in html[heads[1] : heads[2]]
     # Done is folded away by default.
     assert '<details class="done">' in html
     assert "Done (2)" in html
@@ -77,7 +77,7 @@ def test_newest_job_first_in_a_group(tmp_path: Path) -> None:
 
 def test_filter_chips_carry_counts_and_state(tmp_path: Path) -> None:
     out = _jobs(tmp_path)
-    for label in ("All 7", "Needs you 2", "In flight 2", "PR open 1", "Done 2"):
+    for label in ("All 7", "Needs you 1", "Waiting 1", "In flight 2", "PR open 1", "Done 2"):
         assert label in out["text"], label
     assert 'aria-pressed="true"' in out["html"]
     out = _jobs(tmp_path, {"filter": "pr"})
@@ -295,7 +295,7 @@ def _call(expr: str) -> Any:
 
 
 def test_page_titles_name_the_view_and_what_needs_you() -> None:
-    rows = json.dumps(ROWS)
+    rows = json.dumps(ROWS + [_row("pr-decision", "pr-open", owner_status="decision")])
     assert _call(f"titleFor({{view: 'jobs'}}, {{rows: {rows}}})") == "Jobs (2 need you) · Factory"
     one = json.dumps(ROWS[2:3])
     assert _call(f"titleFor({{view: 'jobs'}}, {{rows: {one}}})") == "Jobs (1 needs you) · Factory"

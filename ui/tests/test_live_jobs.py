@@ -175,6 +175,32 @@ def test_live_values_win_over_the_cache(factory: Factory) -> None:
         assert rows[ESCALATED]["phase"] == "escalated"
 
 
+def test_one_list_snapshot_supplies_only_known_owner_states(factory: Factory) -> None:
+    path = factory.root / "jobs" / ACTIVE / "job.json"
+    doc = json.loads(path.read_text())
+    doc["cache"].update(hold="old hold", waits_on=[{"job": "former"}])
+    path.write_text(json.dumps(doc))
+    factory.set_control(
+        "list",
+        out=list_out(
+            _bad(id=ACTIVE, phase="pr-open", owner_status="decision"),
+            _bad(id=PR_OPEN, phase="pr-open", owner_status=None),
+            _bad(id=ESCALATED, phase="escalated", owner_status={"body": "run F answers now"}),
+            _bad(phase="escalated", owner_status="captured", answered={"body": "private reply"}),
+        ),
+    )
+    for running in start(factory):
+        res = running.get("/api/jobs")
+        rows = {r["id"]: r for r in res.json()["rows"]}
+        assert rows[ACTIVE]["owner_status"] == "decision"
+        assert not rows[ACTIVE]["hold"] and not rows[ACTIVE]["waits_on"]
+        assert rows[PR_OPEN]["owner_status"] is None
+        assert rows[ESCALATED]["owner_status"] == "checking"
+        assert rows[ELSEWHERE]["owner_status"] == "captured"
+        assert b"F answers" not in res.body and b"private reply" not in res.body
+        assert len(_list_calls(factory)) == 1
+
+
 def test_jobs_only_in_linear_are_listed(factory: Factory) -> None:
     factory.set_control(
         "list",

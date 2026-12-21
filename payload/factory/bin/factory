@@ -41,12 +41,15 @@ Commands:
   list --json                     the same jobs as one JSON object, a stable
                                   shape for other tools (the factory UI):
                                   {"offline": null, "jobs": [{"id", "phase",
-                                  "round", "pr", "home", "linear", "lease"}]} in
+                                  "round", "pr", "home", "linear", "lease",
+                                  "owner_status"}]} in
                                   `list`'s order. round and pr: an integer or
                                   null; home: a host name or null; linear: the
                                   Linear issue id or null; lease: free, mine,
                                   stale, remote or other (lease_state), null for
-                                  a job that is not active. Linear unreachable:
+                                  a job that is not active. owner_status: decision,
+                                  terminal, captured, processing, checking, held,
+                                  dependency or null. Linear unreachable:
                                   exit 4 as in the text form, `offline` says why,
                                   the jobs are this Mac's cache, every lease null.
                                   Keys may be added; none changes meaning
