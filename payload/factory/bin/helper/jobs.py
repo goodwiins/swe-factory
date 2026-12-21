@@ -2553,6 +2553,36 @@ def scope_preview(title: str, text: str) -> list[str]:
     return lines if sum(map(len, lines)) < len(text) // 2 else []
 
 
+def preview_key(repo: str, row: dict) -> str:
+    """Bind the fallback read to this issue, repository, text and relations."""
+    data = json.dumps([repo, row], sort_keys=True, separators=(",", ":")).encode()
+    return row["identifier"] + ":" + hashlib.sha256(data).hexdigest()
+
+
+def expand_previews(tokens: list[str]) -> None:
+    """Return complete current requests together, or none if anything changed."""
+    if not READ_ONLY or not 1 <= len(tokens) <= PR_WINDOW or any(
+            not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+:[0-9a-f]{64}", key) for key in tokens):
+        die("use --read-only shortlist --expand with one window of preview keys")
+    keys = [token.split(":")[0] for token in tokens]
+    if len(set(keys)) != len(keys):
+        die("duplicate issue in preview expansion")
+    try:
+        profiles = [read_profile(name) for name in profile_names()]
+        rows = STORE.dependency_window(keys)
+        evidence, requests = {}, {}
+        for key, token in zip(keys, tokens):
+            row = rows[key]
+            entry = review_evidence(row, CTX.REPO_NAME, profiles, resume=False)
+            if "excluded" in entry or preview_key(CTX.REPO_NAME, row) != token:
+                raise StoreError("preview changed, stop and retry next pass")
+            evidence[key] = entry
+            requests[key] = request_parts(row["description"] or "")
+    except (StoreError, ProfileError, KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+        store_fail(StoreError("changed or incomplete preview, stop and retry next pass"))
+    print(json.dumps(dict(dependencies=evidence, requests=requests, complete=len(keys)), ensure_ascii=False, indent=1))
+
+
 def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False, compact: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
@@ -2629,6 +2659,7 @@ def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False,
                     preview = scope_preview(entry["title"], text) if compact and not resume else []
                     if preview:
                         entry["scopePreview"] = preview
+                        entry["previewKey"] = preview_key(repo, details[key])
                     else:
                         requests[key] = request_parts(text)
                 result.update(dependencies=evidence, requests=requests, complete=len(evidence))

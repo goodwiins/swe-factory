@@ -517,6 +517,7 @@ def test_dependency_shortlist_never_reads_outside_read_only(jobs):
     assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies"]) == 2
     assert test_factory.call(F.dispatch, ["shortlist", "--with-dependencies", "--compact"]) == 2
     assert test_factory.call(F.dispatch, ["shortlist", "--compact"]) == 2
+    assert test_factory.call(F.dispatch, ["shortlist", "--expand", "GOO-1:" + "a" * 64]) == 2
 
 
 def test_compact_shortlist_preserves_checks_order_and_full_resume(jobs, monkeypatch, capsys):
@@ -549,11 +550,50 @@ def test_compact_shortlist_preserves_checks_order_and_full_resume(jobs, monkeypa
     assert evidence[keys[3]] == {"excluded": "excluded label"}
     assert evidence[keys[0]].pop("scopePreview") == headings
     assert evidence[keys[1]].pop("scopePreview") == ["Two independent findings.", "* Flags", "* Checks"]
+    tokens = [evidence[k].pop("previewKey") for k in keys[:2]]
+    F.dispatch(["shortlist", "--expand", *tokens])
+    expanded = json.loads(capsys.readouterr().out)
+    assert calls == [keys, keys, keys[:2]]
+    assert expanded["complete"] == 2
+    for field in ("dependencies", "requests"):
+        assert expanded[field] == {k: full[field][k] for k in keys[:2]}
     assert set(compact["requests"]) == {keys[2], keys[4]}
     assert all("".join(parts) == report for parts in compact["requests"].values())
     for key in keys[:2]:
         assert "".join(full["requests"].pop(key)) == current[key]["description"]
     assert compact == full
+
+
+@pytest.mark.parametrize("change", ["state", "text", "private", "blocker", "missing", "repo"])
+def test_expand_previews_stops_before_printing_on_any_change(jobs, monkeypatch, capsys, change):
+    body = "## Priority\n1. Repair A\n2. Update B\n" + "logs\n" * 110
+    rows = [backlog_item(1), backlog_item(2)]
+    current = {f"GOO-{n}": current_item(n, title="[CI] Daily failures", description=body) for n in (1, 2)}
+    calls = dependency_pass(monkeypatch, rows, current)
+    F.dispatch(["shortlist", "--with-dependencies", "--compact"])
+    tokens = [item["previewKey"] for item in json.loads(capsys.readouterr().out)["dependencies"].values()]
+    for invalid in ([], ["GOO-2"], ["bad:" + "0" * 64], [tokens[0]] * 2, tokens * 8):
+        assert test_factory.call(F.dispatch, ["shortlist", "--expand", *invalid]) == 2
+    assert calls == [["GOO-1", "GOO-2"]]
+    capsys.readouterr()
+    row = current["GOO-2"]
+    if change == "state":
+        row["state"]["name"] = "In Progress"
+    elif change == "text":
+        row["description"] = body.replace("Update B", "Update C")
+    elif change == "private":
+        row["labels"]["nodes"] = [{"name": "factory-skip"}]
+    elif change == "blocker":
+        row["inverseRelations"]["nodes"].append(
+            {"type": "blocks", "issue": {"identifier": "OTHER-1", "state": {"name": "Todo"}},
+             "relatedIssue": {"identifier": "GOO-2"}})
+    elif change == "missing":
+        del current["GOO-2"]
+    else:
+        tokens[1] = F.preview_key("docs", dict(row, blockedBy={}))
+    assert test_factory.call(F.dispatch, ["shortlist", "--expand", *tokens]) == 4
+    out = capsys.readouterr()
+    assert not out.out and "changed or incomplete preview" in out.err
 
 
 @pytest.mark.parametrize("body", [

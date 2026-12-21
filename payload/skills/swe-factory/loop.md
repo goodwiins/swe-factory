@@ -175,7 +175,7 @@ A3. **Find candidates.** Use the `pending` array from A2b, even when empty.
    Page with offset and limit as needed through the final `complete`
    count. It must equal the number of review ids and every id must have
    an entry. Every non-excluded id must have exactly one of a nonempty
-   `scopePreview` in its evidence (free ids only) or a `requests` entry whose
+   `scopePreview` with a `previewKey` (free ids only) or a `requests` entry whose
    parts join to exactly `descriptionChars` characters. If the shape is
    wrong or any part is missing or truncated, stop before dispatch, report an
    incomplete pass and retry next tick. Never use a previous pass's list.
@@ -259,11 +259,15 @@ A6. **Linear-side check**, for each `review` id in this window in priority order
    move on. Do not fetch the details of a clear bundle. Multiple headings
    or PR references alone are insufficient. Never dispatch, resume, infer a
    blocker or comment from a preview. For any other decision or doubt
-   (including a possible single CI measurement), fetch just that id with
-   Linear `get_issue` with `includeRelations: true`. Require the full description
-   (`descriptionChars` characters), matching evidence and complete relations.
-   On a failed, changed or incomplete read, stop the pass and retry next tick.
-   Recheck all exclusions and dependencies below against the full issue.
+   (including a possible single CI measurement), fetch the full issue.
+   Batch just those uncertain ids per repo in this window with
+   `F --read-only shortlist --expand <previewKey> ...`. For nondefault repos
+   add `--repo NAME` before `shortlist`. Copy keys from this pass verbatim.
+   The helper checks the fresh Linear details and relations against each
+   preview before returning any requests. Verify every requested id, the
+   final `complete` count and the full request lengths as in A3. On a
+   failed, changed or incomplete read, stop the pass and retry next tick.
+   Recheck all exclusions and dependencies below against the full issues.
 
    For ids with `requests`, do not repeat the candidate `get_issue` calls.
    Read the full description by joining the parts in order without a

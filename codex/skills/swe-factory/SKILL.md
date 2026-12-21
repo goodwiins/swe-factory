@@ -44,7 +44,7 @@ instructions below apply wherever the shared workflow uses Claude tools.
   `complete` count, every review id and the request lengths before acting. On truncation stop
   the pass and report the incomplete scan. A `scopePreview` can only justify
   skipping a clear bundle without comment. Otherwise fetch the full issue
-  with relations and recheck it as in A6 before acting. Use the returned Git checks
+  with `shortlist --expand` and recheck it as in A6 before acting. Use the returned Git checks
   and fresh Linear evidence as in A6. Never start a new job for a
   `resume_only` id. If `needs_claude`
   appears, writer verification requires Claude Code for those ids. A null

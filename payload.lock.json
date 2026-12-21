@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "1d8ecd8372ba94e96cbbbd38ec951eccdab6ac17d5c5f204d6642e7e4d9b5ed5",
+      "sha256": "48069bb49de572a4400fce800666f5ee5703081b9ad85345257e50a77c40f87f",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "3550c0af7fb06dfb7304dea1fd69b9de6184b0f86a6470151958516808aba1d4",
+      "sha256": "e79212e13de1cd386012c5d3c5bc13aa4243bdc7715eff7dc0ed159b89b5160d",
       "mode": 420
     },
     {
@@ -1222,7 +1222,7 @@
     {
       "src": "payload/factory/tests/test_review_text.py",
       "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "ea893264b125a33b74e3ea36eeebac503e69fc618d5047ff202faf520ff60999",
+      "sha256": "805bb42368ff35d01f48f2d6733e955837a554f6b0f05c67403aed37f66454f2",
       "mode": 420
     },
     {
@@ -1246,7 +1246,7 @@
     {
       "src": "payload/factory/tests/test_stress_picker.py",
       "dst": ".claude/factory/tests/test_stress_picker.py",
-      "sha256": "bf5d1b4407930971917f7c00ef999182cb3afe94df12293f93eb20fc9882f323",
+      "sha256": "68c9f6c98f5d1671243ec5c85838786761ee614f8335b2e6a66f22d59617dedc",
       "mode": 420
     },
     {
@@ -1516,7 +1516,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "410fb6261eefe06d203c7f6bdd20c0d838907bc568fdb7d59433b67e87286a2d",
+      "sha256": "110fe7d593603b4e7740ef590f6e50b4b014aec6e9ab642aa9444099101a1c66",
       "mode": 420
     },
     {

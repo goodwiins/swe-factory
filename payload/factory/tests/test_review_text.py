@@ -287,7 +287,7 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     assert "group multiple independent findings or fixes" in flat(auto)
     assert "Do not fetch the details of a clear bundle" in flat(auto)
     assert "Never dispatch, resume, infer a blocker or comment from a preview" in flat(auto)
-    assert "Linear `get_issue` with `includeRelations: true`" in flat(auto)
+    assert "`F --read-only shortlist --expand <previewKey> ...`" in flat(auto)
     assert "failed, changed or incomplete read, stop the pass" in flat(auto)
     assert "Check dependencies written in the request separately" in flat(auto)
     assert "Do not repeat `F claimable`" in auto

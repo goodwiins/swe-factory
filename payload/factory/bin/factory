@@ -291,6 +291,8 @@ Commands:
                                   --compact previews likely bundles. Read the
                                   full issue before any action.
                                   No form takes a lease or starts work.
+  shortlist --expand KEY ...      --read-only. Fetch a window of complete
+                                  requests by previewKey. Stop on drift.
   claimable GOO-n [GOO-m ...]     which issues are free to start or to resume
                                   (escalated jobs homed on the other Mac or on
                                   hold are listed under elsewhere / held.
@@ -1712,6 +1714,8 @@ def dispatch(a: list) -> None:
                                        ["--with-dependencies", "--compact"]):
         cmd_shortlist(with_claims=bool(rest), with_dependencies="--with-dependencies" in rest,
                       compact="--compact" in rest)
+    elif c == "shortlist" and rest[:1] == ["--expand"]:
+        expand_previews(rest[1:])
     elif c == "claimable" and rest: cmd_claimable(rest)
     elif c == "chat-pending" and not rest: cmd_chat_pending()
     elif c == "chat-ready" and not rest: cmd_chat_ready()
