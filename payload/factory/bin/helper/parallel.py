@@ -1982,8 +1982,11 @@ def admit(d: dict | None, jobs: list[dict], new: bool, slots: int, sid: str | No
             return False, f"usage: {u['why']}"
         if new:
             waiting = [j for j in others if is_waiting(j) and _here(j)]
-            if len(waiting) >= PAR_MAX_WAITING:
-                return False, f"waiting: {len(waiting)} jobs wait on this Mac; the cap is {PAR_MAX_WAITING}"
+            # Keep the two-slot backlog bound and allow one more parked
+            # spec per extra slot. Waiting jobs still retain their blockers.
+            wait_cap = PAR_MAX_WAITING + max(0, slots - PAR_SLOTS_DEFAULT)
+            if len(waiting) >= wait_cap:
+                return False, f"waiting: {len(waiting)} jobs wait on this Mac; the cap is {wait_cap}"
     if new:
         # Q7: the dispatcher drives a queued job homed here before anything new.
         for q in others:

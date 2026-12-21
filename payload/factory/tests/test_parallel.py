@@ -8432,3 +8432,48 @@ def test_owner_extra_slots_admit_only_within_capacity(jobs, monkeypatch, capsys,
     F.STORE.docs.pop("remote")
     running_job(jobs, "last", ["last.py"])
     assert F.admit(None, F.all_jobs(), False, slots, SID)[1].startswith("slot:")
+
+
+def _park_migration_jobs(jobs, count):
+    _escalated_alembic_holder(jobs)
+    for i in range(count):
+        make_job(jobs, f"wait{i}", phase="blocked", waiting_since=1,
+                 files={**CLAIMED, "predicted": [ALEMBIC]},
+                 waits_on=[{"job": "h", "kind": "alembic", "paths": [ALEMBIC]}])
+
+
+@pytest.mark.parametrize(("slots", "limit"), [(2, 4), (3, 5), (4, 6)])
+def test_waiting_limit_scales_with_enabled_slots(jobs, monkeypatch, slots, limit):
+    on_env(monkeypatch, slots)
+    _park_migration_jobs(jobs, limit - 1)
+    running_job(jobs, "run", ["src/file.py"])
+    result = F.slot_answer(F.all_jobs(), slots, SID)
+    assert result["new"] and not result["wake"]
+
+    usage_file(five=None, seven=73)
+    assert F.slot_answer(F.all_jobs(), slots, SID)["why"].startswith("usage:")
+    usage_file()
+    make_job(jobs, "another", phase="blocked", waiting_since=1,
+             waits_on=[{"job": "run", "kind": "file"}])
+    result = F.slot_answer(F.all_jobs(), slots, SID)
+    assert not result["new"] and result["resume"]
+    assert result["why"] == f"waiting: {limit} jobs wait on this Mac; the cap is {limit}"
+
+
+def test_four_dispatchers_start_once_each_while_migrations_wait(jobs, monkeypatch, tmp_path, capsys):
+    init_env(monkeypatch, tmp_path)
+    on_env(monkeypatch, slots=4)
+    _park_migration_jobs(jobs, 4)
+
+    for i in range(1, 6):
+        sid = f"dispatcher{i}"
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+        usage_file(sid)
+        rc = call(F.cmd_init, [f"independent task {i}"])
+        output = capsys.readouterr().out
+        if i <= 4:
+            assert rc == 0 and json.loads(output)["lease"]["session"] == sid
+        else:
+            assert rc == 1 and output.startswith("INIT: REFUSED slot: 4 job(s)")
+    assert len(F.running_here(F.all_jobs())) == 4
+    assert all(F.is_waiting(F.STORE.docs[f"wait{i}"]) for i in range(4))
