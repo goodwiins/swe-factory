@@ -275,6 +275,11 @@ A6. **Linear-side check**, for each `review` id in this window in priority order
    Check dependencies written in the request separately, even with an empty
    `blockedBy`. Fetch a referenced issue's current state if absent here.
    A PR mentioned for context alone is insufficient to block an issue.
+   Before taking a follow-up to A7, check whether its fix relies on code
+   introduced by a linked PR, even without the words "wait for". If it
+   does, verify the prerequisite is on the target base. Check the PR state
+   as below and inspect the base when necessary. If that code is missing
+   or unverified, do not dispatch. Report unresolved checks as incomplete at A8.
    For candidates from A3's
    scan, recheck **all A3 exclusions** against the current issue, including
    project, labels, children, bundles, owner-only and production work.

@@ -290,6 +290,9 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     assert "`F --read-only shortlist --expand <previewKey> ...`" in flat(auto)
     assert "failed, changed or incomplete read, stop the pass" in flat(auto)
     assert "Check dependencies written in the request separately" in flat(auto)
+    assert "A PR mentioned for context alone is insufficient to block an issue" in flat(auto)
+    assert "verify the prerequisite is on the target base" in flat(auto)
+    assert "If that code is missing or unverified, do not dispatch" in flat(auto)
     assert "Do not repeat `F claimable`" in auto
     assert "Never carry a dependency verdict across passes" in auto
     assert "every `review` id" in auto and "missing check instead of idle" in auto
