@@ -106,10 +106,18 @@ The loop checks the current issue, scope, assignee and blockers before
 acting. The preview never moves the scan cursor or claims work.
 
 `factory --read-only shortlist --with-claims` adds ownership checks and an
-ordered review list. The loop uses `--with-dependencies` instead to include
-fresh Linear evidence in batches of up to 15 review candidates per repository.
-That mode returns full request text for candidates still in scope. Keep its
-output private. A missing issue, incomplete page or failed query stops the
+ordered review list. `--with-dependencies` includes those checks and full
+requests for candidates still in scope, in fresh Linear batches of up to
+15 per repository. The loop adds `--compact` to replace some long CI reports
+and grouped findings with verbatim excerpts in `dependencies[id].scopePreview`.
+These can only justify skipping an obvious bundle without comment. When in
+doubt, batch the relevant `previewKey` values with
+`factory --read-only shortlist --expand KEY ...` for up to 15 issues from
+one repo. Add `--repo NAME` before `shortlist` for nondefault repositories.
+Expansion rechecks the full text and current relations, withholding the
+whole batch on a mismatch. Repeat the eligibility checks before acting.
+Resumes always get full requests. Keep both outputs private.
+A missing issue, incomplete page or failed query stops the
 pass with exit 4. The loop still checks written dependencies and owner rules.
 
 Use `factory --read-only claimable <ids...>` to check the queue. When the
@@ -231,6 +239,14 @@ and compatible file claims. Running jobs on other Macs count toward the
 limit for additional work. Lowering capacity leaves running jobs alone.
 Before rolling back to an older two-slot release, set the count back to two
 so the older runtime recognizes the mode file.
+
+When `factory-up` starts a new Claude dispatcher, it passes
+[`--effort low`](https://code.claude.com/docs/en/cli-reference) to shorten
+queue evaluation. This applies to the entire dispatcher session, including
+checks of written dependencies and interpretation of owner replies.
+A mistaken decline can abandon a job. Run the [dispatcher evaluation](#dispatcher-evaluation)
+when changing the model or decision rules. Re-prompting an existing dispatcher
+preserves its settings. Job, review and merge sessions keep their own effort settings.
 
 For a job with an agreed spec, grant up to four extra rounds for confirmed
 code or cross-model review defects from your own terminal on the job's home Mac.
@@ -669,6 +685,17 @@ to measure direct helper calls in saved Claude sessions. It reports aggregate
 timings, duplicate waiting reports and opportunities to combine scans.
 See the [trace results and offline benchmark](experiments/claude-poll/README.md)
 for the scope of those measurements and a reproducible comparison.
+
+### Dispatcher evaluation
+
+Run `python3 -I evals/dispatcher_effort.py` to test how Claude interprets
+synthetic owner replies at low effort. This makes a live model call with
+tools disabled in a temporary directory. It reads the A7 and owner-answer
+instructions from this checkout. It never reads jobs or applies decisions.
+Use `--model sonnet` to select a model or `--seed 1` to change case order.
+The check covers declines, corrections, conflicts, waivers, rework, new
+scope and narrow rebuilds. Passing these examples cannot guarantee that a
+new reply will be interpreted correctly.
 
 ### Owner decision replay
 

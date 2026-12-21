@@ -278,12 +278,21 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     for old in ("autonomous step 7", "autonomous step 4", "autonomous\nstep 3", "autonomous\n  step 4"):
         assert old not in sf, old
     a3 = flat(auto.split("A3. **Find candidates.**", 1)[1].split("A4. **Windows.**", 1)[0])
-    assert "`F --read-only shortlist --with-dependencies` once" in a3 and "`list_issues`" not in a3
+    assert "`F --read-only shortlist --with-dependencies --compact` once" in a3 and "`list_issues`" not in a3
     assert "missing or truncated, stop before dispatch" in a3
     assert "final `complete` count" in a3
     assert "parts join to exactly `descriptionChars` characters" in a3
-    assert "Do not repeat the candidate `get_issue` calls" in flat(auto)
+    assert "For ids with `requests`, do not repeat the candidate `get_issue` calls" in flat(auto)
+    assert "nonempty `scopePreview`" in a3
+    assert "group multiple independent findings or fixes" in flat(auto)
+    assert "Do not fetch the details of a clear bundle" in flat(auto)
+    assert "Never dispatch, resume, infer a blocker or comment from a preview" in flat(auto)
+    assert "`F --read-only shortlist --expand <previewKey> ...`" in flat(auto)
+    assert "failed, changed or incomplete read, stop the pass" in flat(auto)
     assert "Check dependencies written in the request separately" in flat(auto)
+    assert "A PR mentioned for context alone is insufficient to block an issue" in flat(auto)
+    assert "verify the prerequisite is on the target base" in flat(auto)
+    assert "If that code is missing or unverified, do not dispatch" in flat(auto)
     assert "Do not repeat `F claimable`" in auto
     assert "Never carry a dependency verdict across passes" in auto
     assert "every `review` id" in auto and "missing check instead of idle" in auto

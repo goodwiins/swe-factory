@@ -322,7 +322,8 @@ def test_codex_owner_bridge_no_fallback_to_model_input(tmp_path, args, forms, me
 
 def test_codex_picker_uses_the_shared_dependency_pass():
     skill = (ROOT / "codex/skills/swe-factory/SKILL.md").read_text()
-    assert "`F --read-only shortlist --with-dependencies` once" in skill
+    assert "`F --read-only shortlist --with-dependencies --compact` once" in skill
+    assert "`scopePreview`" in skill and "fetch the full issue" in skill
     assert "`max_output_tokens`" in skill
     assert "final `complete` count" in " ".join(skill.split())
     assert "`F --read-only claimable`" not in skill

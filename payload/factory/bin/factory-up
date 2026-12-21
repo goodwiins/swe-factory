@@ -72,8 +72,9 @@ LOOPS = [
 ]
 # Bound the number of agents even on a bad helper response.
 MAX_SLOTS = 4
-SESSION_TITLES = {"factory": "Factory - Dispatch 1", "merge": "Factory - Merge", "review": "Factory - Review",
-                  **{f"factory-{k}": f"Factory - Dispatch {k}" for k in range(2, MAX_SLOTS + 1)}}
+DISPATCH_TITLES = {"factory": "Factory - Dispatch 1",
+                   **{f"factory-{k}": f"Factory - Dispatch {k}" for k in range(2, MAX_SLOTS + 1)}}
+SESSION_TITLES = {**DISPATCH_TITLES, "merge": "Factory - Merge", "review": "Factory - Review"}
 PARALLEL_TIMEOUT = 20
 # Each `factory-job-session` step (job_sessions): the script's timeout.
 # Only close-finished waits for agents to leave; `label` and `status
@@ -166,8 +167,13 @@ def start(loop: dict) -> None:
         pane = root["pane_id"]
     if DRY:
         log(f"{loop['name']}: would start claude in {pane} and send {loop['prompt']!r}"); return
+    # Effort applies to the whole dispatcher, including dependency judgments
+    # and owner replies. Jobs run in separate sessions with their own settings.
+    args = ["--name", SESSION_TITLES[loop["name"]]]
+    if loop["name"] in DISPATCH_TITLES:
+        args.extend(["--effort", "low"])
     if not herdr("agent", "start", loop["name"], "--kind", "claude", "--pane", pane,
-                 "--timeout", "120000", "--", "--name", SESSION_TITLES[loop["name"]]):
+                 "--timeout", "120000", "--", *args):
         log(f"{loop['name']}: agent start failed in {pane}"); return
     prompt(loop)
 

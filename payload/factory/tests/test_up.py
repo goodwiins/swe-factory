@@ -233,8 +233,8 @@ def test_second_loop_starts_only_when_on_with_two_slots(tmp_path, monkeypatch, c
     prompts = [c[2:] for c in w.acts() if c[:2] == ["agent", "prompt"]]
     if mode == "on 2":
         assert started == list(OLD_LOOPS) + ["factory-2"]
-        assert [c[-3:] for c in w.acts() if c[:3] == ["agent", "start", "factory-2"]] == [
-            ["--", "--name", "Factory - Dispatch 2"]]
+        assert [c[-5:] for c in w.acts() if c[:3] == ["agent", "start", "factory-2"]] == [
+            ["--", "--name", "Factory - Dispatch 2", "--effort", "low"]]
         assert prompts[-1] == ["factory-2", EXTRA_PROMPT]
         assert [p for p in prompts if p[0] == "factory-2"] == [["factory-2", EXTRA_PROMPT]]
         assert ["workspace", "create", "--label", "factory-2"] == \
@@ -489,12 +489,15 @@ def test_mode_off_watchdog_is_todays(tmp_path, monkeypatch, capsys, mode, dry, n
     if s0n is not None and not dry:
         s0n.pop("factory-2", None)   # the old watchdog never wrote it; a leftover is dropped
     assert norm(s1) == s0n
-    # Naming Claude is the only change to a legacy launch. Compare every
-    # original argument, including the loop identity and its exact prompt.
+    # Keep the title and effort changes scoped to new Claude launches.
+    # Compare all original arguments, including loop identity and prompt.
     titles = {"factory": "Factory - Dispatch 1", "review": "Factory - Review", "merge": "Factory - Merge"}
 
     def named(c):
-        return c + ["--", "--name", titles[c[2]]] if c[:2] == ["agent", "start"] else c
+        if c[:2] != ["agent", "start"]:
+            return c
+        effort = ["--effort", "low"] if c[2] == "factory" else []
+        return c + ["--", "--name", titles[c[2]], *effort]
 
     assert w1.acts() == [named(c) for c in w0.acts()]
     helper = UP_HELPER
@@ -1040,6 +1043,20 @@ def test_goo1069_up_log_rotates_past_its_limit(tmp_path, monkeypatch, case):
         assert "up.log: 100 bytes, moved to up.log.1" in old.read_text()
     else:
         assert log_file.read_text() == "x" * 100 and not old.exists()
+
+
+def test_watchdog_limits_low_effort_to_new_dispatchers(tmp_path, monkeypatch, capsys):
+    w = World(parallel=on(4))
+    run_up(UP_PATH, tmp_path, w, monkeypatch, capsys)
+    starts = {c[2]: c[c.index("--") + 1:] for c in w.acts() if c[:2] == ["agent", "start"]}
+    assert starts == {
+        "factory": ["--name", "Factory - Dispatch 1", "--effort", "low"],
+        "factory-2": ["--name", "Factory - Dispatch 2", "--effort", "low"],
+        "factory-3": ["--name", "Factory - Dispatch 3", "--effort", "low"],
+        "factory-4": ["--name", "Factory - Dispatch 4", "--effort", "low"],
+        "merge": ["--name", "Factory - Merge"],
+        "review": ["--name", "Factory - Review"],
+    }
 
 
 @pytest.mark.parametrize("slots", [3, 4, 5])

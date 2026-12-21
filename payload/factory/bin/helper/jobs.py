@@ -2515,10 +2515,78 @@ def request_parts(text: str) -> list[str]:
     return parts
 
 
-def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False) -> None:
+def scope_preview(title: str, text: str) -> list[str]:
+    """Quote scope evidence for likely bundles. The caller must still decide
+    whether it proves a bundle. Keep ordinary requests and unclear reports whole."""
+    if len(text) < 500 or "```" in text or "~~~" in text or ci_measurement(title):
+        return []
+    if re.search(r"(?im)^[#* \t]*(?:scope|only|non-goals?|out of scope|update|amendment)\b"
+                 r"|\b(?:focus on|limit to|(?:address|fix|implement|handle) only|only (?:address|fix|implement|handle))\b",
+                 title + "\n" + text):
+        return []
+    if re.match(r"(?i)^\[CI\]\s+(?:nightly|daily|weekly)\b", title):
+        # Require an explicit list of fixes or priorities. A numbered report
+        # can just as easily describe several steps of one measurement.
+        section = re.search(r"(?im)^## (?:priority|[^\r\n]*\bfixes)[ \t]*$", text)
+        if not section:
+            return []
+        body = re.split(r"(?m)^## ", text[section.end():], maxsplit=1)[0]
+        items = re.findall(r"(?m)^(?:### )?\d+[.)][ \t]+[^\r\n]+", body)
+        if len(items) < 2:
+            return []
+        lines = [section.group(), *items]
+        lines.extend(re.findall(r"(?im)^priority: [^\r\n]+", text))
+    elif re.match(r"(?i)^(?:\[[^\]\r\n]+\]\s*)*(?:low|medium|high|critical)"
+                  r"(?:\s+and\s+(?:low|medium|high|critical))?\s+findings\b", title):
+        first = text.strip().partition("\n")[0].rstrip()
+        items = re.findall(r"(?m)^[*-] [^\r\n]+", text)
+        if "findings" not in first.casefold() or len(items) < 2:
+            return []
+        lines = [first]
+        if all(len(item) <= 200 for item in items[:2]):
+            lines.extend(items[:2])
+    else:
+        return []
+    # Never cut a heading mid-sentence or produce a long escaped JSON line.
+    if any(len(json.dumps(line, ensure_ascii=False)) > 600 for line in lines):
+        return []
+    return lines if sum(map(len, lines)) < len(text) // 2 else []
+
+
+def preview_key(repo: str, row: dict) -> str:
+    """Bind the fallback read to this issue, repository, text and relations."""
+    data = json.dumps([repo, row], sort_keys=True, separators=(",", ":")).encode()
+    return row["identifier"] + ":" + hashlib.sha256(data).hexdigest()
+
+
+def expand_previews(tokens: list[str]) -> None:
+    """Return complete current requests together, or none if anything changed."""
+    if not READ_ONLY or not 1 <= len(tokens) <= PR_WINDOW or any(
+            not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+:[0-9a-f]{64}", key) for key in tokens):
+        die("use --read-only shortlist --expand with one window of preview keys")
+    keys = [token.split(":")[0] for token in tokens]
+    if len(set(keys)) != len(keys):
+        die("duplicate issue in preview expansion")
+    try:
+        profiles = [read_profile(name) for name in profile_names()]
+        rows = STORE.dependency_window(keys)
+        evidence, requests = {}, {}
+        for key, token in zip(keys, tokens):
+            row = rows[key]
+            entry = review_evidence(row, CTX.REPO_NAME, profiles, resume=False)
+            if "excluded" in entry or preview_key(CTX.REPO_NAME, row) != token:
+                raise StoreError("preview changed, stop and retry next pass")
+            evidence[key] = entry
+            requests[key] = request_parts(row["description"] or "")
+    except (StoreError, ProfileError, KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
+        store_fail(StoreError("changed or incomplete preview, stop and retry next pass"))
+    print(json.dumps(dict(dependencies=evidence, requests=requests, complete=len(keys)), ensure_ascii=False, indent=1))
+
+
+def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False, compact: bool = False) -> None:
     """A3–A4 of the autonomous pass. Always return the top window, then rotate
     through the rest once. Only the loop knows which windows it consumed."""
-    if with_dependencies and not READ_ONLY:
+    if (compact and not with_dependencies) or (with_dependencies and not READ_ONLY):
         die("use --read-only shortlist --with-dependencies")
     if with_claims and not READ_ONLY:
         die("use --read-only shortlist --with-claims")
@@ -2583,16 +2651,25 @@ def cmd_shortlist(*, with_claims: bool = False, with_dependencies: bool = False)
                 evidence, requests = {}, {}
                 for key in result["review"]:
                     repo = result["repos"].get(key, DEFAULT_REPO)
-                    evidence[key] = review_evidence(details[key], repo, profiles,
-                                                    resume=key in checks[repo]["resume"])
-                    if "excluded" not in evidence[key]:
-                        requests[key] = request_parts(details[key]["description"] or "")
+                    resume = key in checks[repo]["resume"]
+                    entry = evidence[key] = review_evidence(details[key], repo, profiles, resume=resume)
+                    if "excluded" in entry:
+                        continue
+                    text = details[key]["description"] or ""
+                    preview = scope_preview(entry["title"], text) if compact and not resume else []
+                    if preview:
+                        entry["scopePreview"] = preview
+                        entry["previewKey"] = preview_key(repo, details[key])
+                    else:
+                        requests[key] = request_parts(text)
                 result.update(dependencies=evidence, requests=requests, complete=len(evidence))
             except StoreError as e:
                 store_fail(StoreError(f"incomplete Linear dependency check: {e}"))
             except (KeyError, AttributeError, TypeError, ValueError, OSError, OverflowError):
                 store_fail(StoreError("incomplete Linear dependency check, retry next pass"))
-    if with_dependencies:
+    if compact:
+        print(json.dumps(result, ensure_ascii=False, indent=0, separators=(",", ":")))
+    elif with_dependencies:
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:
         print(json.dumps(result, separators=(",", ":")))
