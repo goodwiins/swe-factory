@@ -5,13 +5,13 @@ outside the repo, in `~/.claude/factory/`; this server reads it at runtime and
 shows:
 
 - **Jobs**: every job, live from Linear through `F --read-only list --json` (phase,
-  round, PR, home Mac, lease state) over this Mac's job.json cache (title,
+  round, PR, home Mac, lease and owner status) over this Mac's job.json cache (title,
   age, Linear id, cache age); jobs only Linear knows are listed too. When
   the live list fails, the cache alone, with the reason. Per job the spec, build.md, each round's reviews and
   verdicts, the verify verdict and `diff-finding` flag, decision files,
   pr-body.md and related-tests.md. The list has a Board layout
   (`#/jobs?layout=board`): one column per phase (Spec, Build, Review,
-  PR open, Needs you, Merged, Closed), empty and finished columns folded,
+  PR open, Needs you, Waiting, Merged, Closed), empty and finished columns folded,
   and each card a link to its job with its PR, Linear and session links.
   For each failing GitHub Actions check on a job's PR, the page says why it
   failed: the badge tooltip gives the reason, and the job page's checks
@@ -313,8 +313,16 @@ from it leaves `listing` out (or keeps reading the rows from the file).
 
 ## Live list and this Mac's cache
 
-The Jobs view's phase, round, PR, home and lease come from Linear through
-`F --read-only list --json`, at most a minute old; the page refetches every 15 s
+The Needs you count includes PRs with a current owner question and protected
+decisions that need the owner's terminal. Waiting separates captured replies,
+processing, checks, holds and dependencies. These states use the same question
+and revision checks as `F waiting`. The helper sends only the status. A cached
+row or an older helper can show holds and dependencies but cannot confirm a
+reply. A blocked job without dependencies still appears under Needs you.
+
+The Jobs view reads phase, round, PR, home, lease and owner status from one
+`F --read-only list --json` snapshot. The helper combines Linear and local
+job evidence. The snapshot is at most a minute old. The page refetches every 15 s
 while the tab is visible, and Refresh asks for a new run (still at most one
 a minute). The other columns come from the `cache` object in each
 `job.json`, the shared state this Mac last read from Linear; the cache age

@@ -144,6 +144,8 @@ def test_summary_shows_only_listed_fields(factory: Factory) -> None:
     adds later, or one the UI does not list, never reaches the page."""
     path = factory.root / "jobs" / ACTIVE / "job.json"
     doc = json.loads(path.read_text())
+    doc["answered"] = {"body": "private reply"}
+    doc["cache"]["answered"] = {"scope": {"question": "old question"}, "body": "private reply"}
     doc["unlisted_local"] = "local-unlisted-5e1a"
     doc["cache"]["unlisted_shared"] = {"note": "shared-unlisted-9c4b"}
     doc["cache"]["lease"]["token"] = "lease-unlisted-3f7d"
@@ -154,6 +156,7 @@ def test_summary_shows_only_listed_fields(factory: Factory) -> None:
     path.write_text(json.dumps(doc))
     for running in start(factory):
         res = running.get(f"/api/jobs/{ACTIVE}")
+    assert b"private reply" not in res.body and b"old question" not in res.body
     for value in ("local-unlisted-5e1a", "shared-unlisted-9c4b", "lease-unlisted-3f7d", "row-unlisted-8a2c", "g" * 36):
         assert value.encode() not in res.body, value
     summary = res.json()["summary"]
@@ -167,7 +170,7 @@ def test_summary_shows_only_listed_fields(factory: Factory) -> None:
 
 def test_summary_shows_the_job_state_the_owner_acts_on(running: Running, tmp_path: Path) -> None:
     """The allowlist keeps what the page showed before it: escalation,
-    waivers, verify rules, answers, rework, overlaps, model choices."""
+    waivers, verify rules, answer round, rework, overlaps, model choices."""
     detail = running.get(f"/api/jobs/{ESCALATED}").json()
     assert {k: detail["summary"]["cache"].get(k) for k in STATE_FIELDS} == STATE_FIELDS
     html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]

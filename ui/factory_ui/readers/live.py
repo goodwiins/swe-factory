@@ -4,7 +4,7 @@ job.json rows.
 The helper prints one JSON object (its usage text documents the shape):
 
     {"offline": null | "<reason>",
-     "jobs": [{"id", "phase", "round", "pr", "home", "lease"}, ...]}
+     "jobs": [{"id", "phase", "round", "pr", "home", "lease", "owner_status"}, ...]}
 
 A job whose values do not each match a closed pattern is skipped and
 counted, never guessed at: the values reach the page. A key a job lacks (a
@@ -26,6 +26,7 @@ _HOME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 # A lease_state value (free, mine, stale, remote, other): checked by shape,
 # not against a copy of the helper's list, so a new state shows as itself.
 _LEASE = re.compile(r"^[a-z][a-z-]{0,19}$")
+_OWNER_STATES = ("decision", "terminal", "captured", "processing", "checking", "held", "dependency")
 _INT = re.compile(r"^[0-9]{1,9}$")
 # The fields F list prints, which win over the cached ones.
 LIVE_FIELDS = ("phase", "round", "pr", "home")
@@ -61,7 +62,7 @@ def _parse_job(item: Any) -> dict[str, Any]:
     if not isinstance(phase, str) or not _PHASE.fullmatch(phase):
         raise ValueError("phase")
     pr = _int_or_none(item.get("pr"))
-    return {
+    row = {
         "id": job,
         "phase": phase,
         "round": _int_or_none(item.get("round")),
@@ -69,6 +70,10 @@ def _parse_job(item: Any) -> dict[str, Any]:
         "home": _text_or_none(item.get("home") or None, _HOME),
         "lease_state": _text_or_none(item.get("lease") or None, _LEASE),
     }
+    if "owner_status" in item:
+        state = item["owner_status"]
+        row["owner_status"] = state if state is None or state in _OWNER_STATES else "checking"
+    return row
 
 
 def offline_reason(data: Any) -> str | None:
@@ -131,6 +136,13 @@ def merge(
                 out.append({**row, "live": False, "lease_state": None})
             else:
                 merged = {**row, **{k: lv[k] for k in LIVE_FIELDS}}
+                if "owner_status" in lv:
+                    # The cache can still show a hold or dependency that ended.
+                    merged["owner_status"] = lv["owner_status"]
+                    if lv["owner_status"] != "held":
+                        merged["hold"] = None
+                    if lv["owner_status"] != "dependency":
+                        merged["waits_on"] = []
                 out.append({**merged, "live": True, "lease_state": lv["lease_state"]})
         elif row.get("group") == "no-cache" and lv is not None:
             out.append(_live_only(lv, True))

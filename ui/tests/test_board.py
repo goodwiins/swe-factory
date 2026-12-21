@@ -41,13 +41,42 @@ def _column(html: str, key: str) -> str:
 def test_columns_match_the_chip_buckets(tmp_path: Path) -> None:
     html = _board(tmp_path)
     needs = _column(html, "needs")
-    # Hold, blocked and escalated all need you, as the Needs you chip says.
-    for job in ("j-hold", "j-blocked", "j-esc"):
+    # An older blocked job without dependencies still needs an owner.
+    for job in ("j-blocked", "j-esc"):
         assert job in needs
-    assert "j-hold" not in _column(html, "build")
+    assert "j-hold" in _column(html, "waiting") and "j-hold" not in needs
     pr = _column(html, "pr")
     assert "j-pushed" in pr and "j-pr" in pr
-    assert 'Needs you <span class="count">3<' in html
+    assert 'Needs you <span class="count">2<' in html
+
+
+def test_owner_queue_agrees_across_list_chips_and_board(tmp_path: Path) -> None:
+    rows = [
+        _row("pr-ask", "pr-open", owner_status="decision"),
+        _row("protected", "escalated", owner_status="terminal"),
+        _row("collected", "escalated", owner_status="captured"),
+        _row("delivery", "pr-open", owner_status="processing"),
+        _row("stale", "escalated", owner_status="checking"),
+        _row("paused", "build", owner_status="held"),
+        _row("dependent", "blocked", owner_status="dependency"),
+        _row("cached", "blocked", waits_on=[{"job": "other"}]),
+        _row("finished", "merged", hold="old"),
+    ]
+
+    def view(**ui: str) -> str:
+        return render("jobs", {"rows": rows, "source": "live", "ui": ui}, tmp_path)["html"]
+
+    board = view(layout="board")
+    for section in (view(filter="needs"), _column(board, "needs")):
+        assert "Owner decision" in section and "Owner terminal required" in section
+        assert "collected" not in section and "dependent" not in section
+    for section in (view(filter="waiting"), _column(board, "waiting")):
+        assert "pr-ask" not in section and "protected" not in section
+        for label in ("Reply captured", "Processing reply", "Checking decision", "On hold"):
+            assert label in section
+        assert section.count("Waiting on jobs") == 2
+    assert 'Needs you <span class="count">2<' in board
+    assert 'Waiting <span class="count">6<' in board
 
 
 def test_finished_columns_fold_by_default_and_name_their_count(tmp_path: Path) -> None:
