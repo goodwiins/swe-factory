@@ -186,6 +186,8 @@ jobs:
 
 workflows:
   linux:
+    # Travis handles Linux CI. Keep the old jobs inactive on every event.
+    when: false
     jobs:
       - checkout-base
       - packaging-python39:

@@ -124,6 +124,8 @@ def run(script, case, world, st, mode_text, dry):
         for call in calls:
             if call[:2] == ["agent", "start"]:
                 call.extend(["--", "--name", EXPECTED_TITLES[call[2]]])
+                if call[2] == "factory":
+                    call.extend(["--effort", "low"])
     return {"rc": r.returncode, "lines": lines, "stderr": r.stderr, "state": state, "calls": calls,
             "files_added": sorted(set(after) - set(before)), "lock_left": (fac / ".up.lock").exists()}
 

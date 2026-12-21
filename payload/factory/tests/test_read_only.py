@@ -56,6 +56,7 @@ RO_NEW = [["chat-pending"], ["chat-ready"], ["ask-marker", J4], ["growth", J1]] 
 RO_NEW += [["waiting", "--summary"]]
 # GOO-886: the factory UI's reads (the pre-ro copy lacks them too)
 RO_NEW += [["list", "--json"], ["constants"], ["shortlist"], ["shortlist", "--with-claims"],
+           ["shortlist", "--with-dependencies"], ["shortlist", "--with-dependencies", "--compact"],
            ["waiting", "--answers"]]
 RO_NEW += [["waiting", "--since", "-"]]
 RO_NEW += [["review-target", "GOO-1", "41"], ["review-context", "41", "a"*40, "b"*40]]
@@ -246,9 +247,11 @@ def test_read_only_command_writes_nothing(ro_home, argv):
     out = drive(tmp, built, ["--read-only", *argv], tag="ro-" + argv[0])
     if argv[0] == "shortlist":
         assert out["code"] == 0 and json.loads(out["stdout"])["windows"] == [["GOO-1"]]
-        if "--with-claims" in argv:
+        if "--with-claims" in argv or "--with-dependencies" in argv:
             result = json.loads(out["stdout"])
             assert "GOO-1" in result["checks"]["nous"]["taken"] and not result["review"]
+            if "--with-dependencies" in argv:
+                assert result["dependencies"] == {}
     assert "read-only" not in out["stderr"] or "was not recorded" in out["stderr"], out["stderr"]
     assert "INTERNAL ERROR" not in out["stderr"], out["stderr"]
     assert out["calls"] == [], out["calls"]
