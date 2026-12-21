@@ -947,6 +947,56 @@ class LinearStore:
             cursors.add(after)
         raise StoreError("Linear backlog exceeds 100 pages")
 
+    def dependency_window(self, issues: list[str]) -> dict[str, dict]:
+        """Fresh A6 snapshot. An incoming 'blocks' edge points FROM the blocker
+        (issue) TO this candidate (relatedIssue). Never infer from outgoing links."""
+        fields = """{identifier title description priority createdAt team{key} state{name}
+            project{id name} assignee{id}
+            labels(first:20){nodes{name} pageInfo{hasNextPage}}
+            children(first:1){nodes{id} pageInfo{hasNextPage}}
+            inverseRelations(first:25,includeArchived:true){
+              nodes{type issue{identifier state{name}} relatedIssue{identifier}}
+              pageInfo{hasNextPage}}}"""
+        out = {}
+        for start in range(0, len(issues), PR_WINDOW):
+            ids = {f"i{k}": v for k, v in enumerate(issues[start:start + PR_WINDOW])}
+            args = ",".join(f"${k}:String!" for k in ids)
+            query = " ".join(f"{k}:issue(id:${k})" + fields for k in ids)
+            data = self.gql(f"query({args}){{viewer{{id}} {query}}}", ids)
+            viewer = data["viewer"]["id"]
+            if not isinstance(viewer, str) or not viewer.strip():
+                raise StoreError("missing Linear viewer")
+            for alias, key in ids.items():
+                row = data.get(alias)
+                if (not isinstance(row, dict) or row.get("identifier") != key
+                        or row["team"]["key"] != key.split("-")[0]):
+                    raise StoreError(f"missing or mismatched issue for {key}")
+                for field in ("labels", "children", "inverseRelations"):
+                    page = row[field]
+                    more = linear_page_info(page)["hasNextPage"]
+                    # One child already conclusively excludes a parent.
+                    if not isinstance(page["nodes"], list) or (more and not (field == "children" and page["nodes"])):
+                        raise StoreError(f"incomplete {field} for {key}")
+                blocked_by = {}
+                for edge in row["inverseRelations"]["nodes"]:
+                    if edge["relatedIssue"]["identifier"] != key:
+                        raise StoreError(f"wrong relation target for {key}")
+                    if edge["type"] in ("related", "duplicate", "similar"):
+                        continue
+                    source = edge["issue"]
+                    other, state = source["identifier"], source["state"]["name"]
+                    if (edge["type"] != "blocks" or not isinstance(other, str) or not other.strip()
+                            or not isinstance(state, str) or not state.strip() or other in blocked_by):
+                        raise StoreError(f"invalid blocker for {key}")
+                    blocked_by[other] = state
+                assignee = row["assignee"]
+                if assignee is not None:
+                    if not isinstance(assignee["id"], str) or not assignee["id"].strip():
+                        raise StoreError(f"missing assignee id for {key}")
+                    assignee = "viewer" if assignee["id"] == viewer else "other"
+                out[key] = dict(row, blockedBy=blocked_by, assignee=assignee)
+        return out
+
     def issue_projects(self, linears: list[str]) -> dict[str, dict]:
         """Project id, name and issue title for the issues that are in
         a project; one query per 50 issues (GOO-879). An id Linear does not

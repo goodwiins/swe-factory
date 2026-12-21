@@ -299,7 +299,8 @@ def _ro_audit(event: str, args: tuple) -> None:
 class ReadOnlyStore:
     """STORE under --read-only: reads pass to the store, every other call
     raises ReadOnlyViolation (FakeLinear in tests is wrapped the same way)."""
-    READS = ("get", "list", "backlog", "comments", "comment_window", "issue_labels", "issue_projects", "ping", "key", "viewer_id")
+    READS = ("get", "list", "backlog", "dependency_window", "comments", "comment_window",
+             "issue_labels", "issue_projects", "ping", "key", "viewer_id")
 
     def __init__(self, inner) -> None:
         self._inner = inner

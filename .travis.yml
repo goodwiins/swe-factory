@@ -1,18 +1,21 @@
-# Keep the single student runner for the setup branch and merged changes.
-if: type = push AND branch IN (main, "codex/travis-smoke")
+# One job per PR or merged change on the single student worker.
+if: branch = main AND type IN (push, pull_request) AND tag IS blank
 os: linux
 dist: jammy
-language: python
-python: "3.12"
+language: node_js
+node_js: "24"
 
 git:
-  # The packaging tests compare the lock against past releases.
   depth: false
 
-install: python -m pip install -r .circleci/test-requirements.txt
-script:
-  - python -I scripts/build-plugin --check
-  - python -m pytest tests/plugin -q
+addons:
+  apt:
+    packages:
+      - python3-pip
+
+before_install: bash .travis/checkout.sh
+install: /usr/bin/python3 -m pip install --user uv==0.13.5
+script: bash .travis/linux.sh
 
 notifications:
   email: false

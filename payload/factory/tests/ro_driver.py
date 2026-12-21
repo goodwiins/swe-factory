@@ -31,6 +31,12 @@ assert os.path.realpath(str(F.FACTORY)).startswith(home + os.sep), F.FACTORY
 class RecLinear(T.FakeLinear):
     """FakeLinear that records every write, with comments and labels."""
 
+    def backlog(self, team):
+        return [{"identifier": "GOO-1", "title": "Fixture", "priority": 2,
+                 "createdAt": "2026-12-01T00:00:00Z", "state": {"name": "Todo"},
+                 "team": {"key": team}, "project": None, "children": {"nodes": []},
+                 "labels": {"nodes": [], "pageInfo": {"hasNextPage": False}}}]
+
     def __init__(self, state):
         super().__init__()
         self.docs = state.get("docs") or {}
