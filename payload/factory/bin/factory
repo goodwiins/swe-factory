@@ -161,12 +161,11 @@ Commands:
                                   With `backtest`: one row appended to
                                   verify-backtest.jsonl, no shared state
   head <job>                      current branch head SHA
-  diffbase <job> [--review|--with-head]
-                                  fetch the base and record the merge-base.
-                                  Default: print the SHA. --with-head: JSON
-                                  base_sha and head. --review: also include
-                                  lenses output. Retry exit 5 on a failed fetch
-                                  or, with either flag, changed refs.
+  diffbase <job>                  fetch the base, record and print the merge-base
+                                  SHA. Retry exit 5 on a failed fetch.
+  diffbase <job> --with-head      same fetch, print base_sha and head as JSON
+  diffbase <job> --review         also include the lenses output in that JSON.
+                                  With either flag, retry exit 5 if refs moved.
   codex-writer <job> <role>       independent code, security, ui, ux or approve writer
   xreview <job> <round|canary>    run the cross-model review lens (Codex CLI)
                                   Codex builds use the Claude CLI for this lens.
