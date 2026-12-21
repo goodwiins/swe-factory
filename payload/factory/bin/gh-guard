@@ -293,6 +293,14 @@ CODE_LETTERS = {"python": "c", "pypy": "c", "node": "ep", "nodejs": "ep", "bun":
 # The options of an interpreter that take the next word (not its program).
 INTERP_VALUE_FLAGS = {"-W", "-X", "-Q", "-r", "--require", "-I", "--import", "--loader",
                       "--experimental-loader", "-C", "--conditions", "--input-type"}
+# Node 24 accepts both --flag=value and --flag value before the test files.
+NODE_TEST_VALUE_FLAGS = {
+    "--experimental-test-isolation", "--experimental-test-tag-filter", "--test-concurrency",
+    "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+    "--test-coverage-include", "--test-coverage-lines", "--test-global-setup", "--test-isolation",
+    "--test-name-pattern", "--test-random-seed", "--test-reporter", "--test-reporter-destination",
+    "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout",
+}
 STDIN_PATHS = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 # GOO-872 (finding 6): commands that run a word as a command line. STRING_FLAGS:
 # the options whose value is one; BLANK_RUNNERS: any word with a blank is one
@@ -2456,6 +2464,8 @@ class Seg(list):
     subst: tuple = ()
     brace: bool = False
     outs: tuple = ()
+    # Subshell boundaries before this command. Braces share the parent's cwd.
+    subshells: tuple = ()
 
 
 # GOO-903: zsh closes a `{ }` group at an unquoted `}` anywhere in a command
@@ -2480,6 +2490,13 @@ def segments(command: str) -> list[list[str]]:
     lex.whitespace_split = True
     lex.commenters = ""
     segs, cur, redir = [], Seg(), None
+    boundaries = []
+
+    def emit():
+        cur.subshells = tuple(boundaries)
+        boundaries.clear()
+        segs.append(cur)
+
     pipe, groups = False, []  # PR #58 review: what a pipe feeds, by group
     test = False  # review round 1: inside `[[ ... ]]`, && || ( ) < > are its words
     # review round 3: inside a case, the words from `in` (or `;;`) to the
@@ -2502,7 +2519,7 @@ def segments(command: str) -> list[list[str]]:
             cases += 1
         if t == "in" and redir is None and cases and len(cur) == 2 and cur[0] == "case":
             cur.append(t)
-            segs.append(cur)
+            emit()
             cur, casepat = Seg(), True
             continue
         if t == "esac" and redir is None and cases and not cur:
@@ -2510,7 +2527,7 @@ def segments(command: str) -> list[list[str]]:
         if cases and redir is None and t and all(c in OPERATOR_CHARS for c in t) and (
                 ";;" in t or ";&" in t):
             if cur:
-                segs.append(cur)
+                emit()
             cur, casepat = Seg(), True
             continue
         if test and redir is None:
@@ -2530,12 +2547,15 @@ def segments(command: str) -> list[list[str]]:
                 # pattern (`--*)`), which runs nothing
                 pattern = ctl.startswith(")") and not groups
                 if (cur or cur.outs) and not pattern:  # review round 3: `(gh api x) > f`
-                    segs.append(cur)
+                    emit()
                 cur = Seg()
                 for op in re.findall(r"\|\||\|&|[()|;&]", ctl):  # a newline keeps a pipe
                     if op == "(":
+                        boundaries.append(op)
                         groups.append(pipe or bool(groups and groups[-1]))
                     elif op == ")":
+                        if groups:
+                            boundaries.append(op)
                         groups = groups[:-1]
                     pipe = op in ("|", "|&")
             if len(ctl) < len(t):
@@ -2543,7 +2563,7 @@ def segments(command: str) -> list[list[str]]:
             continue
         if redir is None and t == "}" and cur:  # GOO-903: zsh's `{ cd ../x }`
             cur.brace = True
-            segs.append(cur)
+            emit()
             cur = Seg()
         t = t.translate(SEG_UNMARK)
         if redir is not None:  # the redirection's target
@@ -2564,7 +2584,7 @@ def segments(command: str) -> list[list[str]]:
             cur.pipe_in, pipe = pipe or bool(groups and groups[-1]), False
         cur.append(t)
     if cur or cur.outs:
-        segs.append(cur)
+        emit()
     return segs
 
 
@@ -4243,6 +4263,8 @@ def interp_operand(argv: list[str], k: int) -> tuple[str, int]:
     # is the program file.
     value_flags = (INTERP_VALUE_FLAGS - {"-I"} if interp.startswith("python")
                    else INTERP_VALUE_FLAGS)
+    if interp == "node" and "--test" in argv[k + 1:]:
+        value_flags = value_flags | NODE_TEST_VALUE_FLAGS
     j = k + 1
     while j < len(argv):
         a = argv[j]
@@ -7308,6 +7330,14 @@ def chat_segments(command: str) -> list[tuple[list[str], list[tuple[str, str]], 
             if "<" in t or ">" in t:
                 pending = t
                 continue
+            # GOO-1150: the first label in `case "$path" in /*)` tests a
+            # string. Keep the literal path check, and lex the body normally.
+            if t.startswith(")") and cur and cur[-1].shell_glob and not red:
+                header = cur[:-1]
+                if not header and op and not op.strip("\n") and segs and not segs[-1][1]:
+                    header = segs[-1][0]
+                if len(header) == 3 and header[0] == "case" and header[2] == "in":
+                    cur[-1].shell_glob = False
             if cur or red:
                 segs.append((cur, red, op))
             cur, red, op = [], [], t
@@ -7391,6 +7421,13 @@ MENTION_WHY = ("a Bash call that names {what} other than in a plain read (a read
                "no heredoc and no glob in that path)")
 
 
+def chat_mention(raw: str) -> str | None:
+    token = CHAT_TOKEN.search(chat_norm_text(raw))
+    return ("~/.claude/factory/owner-chat/" if token and token.group(0) == "owner-chat"
+            else WRITERS_MODE if token and token.group(0) == "writers.mode"
+            else "~/.claude/projects/" if token else None)
+
+
 def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
                  dotglob: bool = False) -> Reason | None:
     """Fail closed on mention (fix round 6), the hook run by hand, a claude
@@ -7421,10 +7458,7 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
                     "prompt) that holds an owner answer", OWNER_CHAT_HINT)
     prot = Protected()
     prot.dotglob = dotglob or bool(DOTGLOB.search(raw))
-    token = CHAT_TOKEN.search(chat_norm_text(raw))
-    mention = ("~/.claude/factory/owner-chat/" if token and token.group(0) == "owner-chat"
-               else WRITERS_MODE if token and token.group(0) == "writers.mode"
-               else "~/.claude/projects/" if token else None)
+    mention = chat_mention(raw)
     # A plain read has no heredoc, here-string or substitution anywhere.
     plain = not bodies and "<<" not in command and not re.search(r"\$\(|`|[<>]\(", raw)
     command = chat_resolve_claude(command)  # fix round 4.1
@@ -9553,11 +9587,22 @@ def script_runs(argv: list[str], stdin: str | None, stdin_word: str | None,
     if INTERPRETERS.match(name):
         extra = interp_preloads(argv, c, name, env or {})  # review round 1
         kind, j = interp_operand(argv, c)
+        node_test = name == "node" and "--test" in argv[c + 1:j]
+        if node_test:
+            # Setup files and custom reporters run code even without an explicit test file.
+            options = argv[c + 1:j]
+            modules = flag_values(options, {"--test-global-setup"})
+            modules.extend(v for v in flag_values(options, {"--test-reporter"})
+                           if v not in {"spec", "dot", "tap", "junit", "lcov"})
+            extra.extend((v, "node-test") for v in modules)
         if kind == "stdin" and stdin == "<" and stdin_word and j >= len(argv) \
                 and stdin_word != "/dev/null":
             return [*extra, (stdin_word, name)]
         if kind not in ("file", "unreadable") or j >= len(argv):  # review round 2
             return extra
+        if node_test:
+            # Each operand is a test program, not an argument to the first.
+            return [*extra, *((a, "node-test") for a in argv[j:])]
         if re.sub(r"[\d.]+$", "", name) in ("bun", "deno") and argv[j] in JS_SUBCOMMANDS:
             if argv[j] != "run":
                 return extra
@@ -9843,6 +9888,36 @@ def _written(kind: str, name: str, full: str | None) -> bool:
 GLOB_WORDS = 64  # GOO-1073 review round 1: files a `for f in GLOB` loop variable names
 
 
+def node_test_glob(word: str, here: str | None) -> list[str] | None:
+    """GOO-1150: a fixed test directory and a single filename suffix.
+    Read a superset (including dot files and case variants). Leave any
+    uncertain glob unresolved so one_script_verdict refuses it as before."""
+    if not here or not re.fullmatch(r"(?:[\w.-]+/)+\*\.test\.[cm]?js", word):
+        return None
+    folder, pattern = os.path.split(word)
+    directory = os.path.join(os.path.realpath(here), folder)
+    if ".." in folder.split("/") or os.path.realpath(directory) != os.path.abspath(directory):
+        return None
+    suffix = pattern[1:]
+    # A test written earlier in the call may not exist on disk yet.
+    if any(name.endswith(suffix) for source in ("owritten", "hwritten")
+           for name in CALL_STATE.get(source, ())):
+        return None
+    files = []
+    try:
+        with os.scandir(directory) as entries:
+            for i, entry in enumerate(entries):
+                if i >= 4096:
+                    return None
+                if _fold(entry.name).endswith(suffix):
+                    if len(files) >= GLOB_WORDS or not entry.is_file(follow_symlinks=False):
+                        return None
+                    files.append(os.path.join(folder, entry.name))
+    except OSError:
+        return None
+    return sorted(files) or None
+
+
 def glob_words(word: str, here: str | None, env: dict) -> list[str] | None:
     """GOO-1073 review round 1: `for t in tests/*.sh; do bash "$t"; done`:
     the files the loop variable a script word names takes, its literal
@@ -10081,6 +10156,11 @@ def script_verdict(argv: list[str], stdin: str | None, stdin_word: str | None, h
     cannot read."""
     for word, lang in script_runs(argv, stdin, stdin_word, env):
         words = glob_words(word, here, env)
+        if lang == "node-test" and GLOB.search(word):
+            words = node_test_glob(word, here)
+            if not words:
+                return deny(f"a Node test pattern {word} without a readable set of "
+                            f"1 to {GLOB_WORDS} test files", SCRIPT_HINT)
         for w in (words if words is not None else [word]):
             why = one_script_verdict(w, lang, argv, here, env, whole, depth, dotglob)
             if why:
@@ -10094,6 +10174,9 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
     """script_verdict() of one script word. A language ending in `?`: a
     file the interpreter may load (interp_preloads); none, or a folder,
     runs nothing."""
+    node_test = lang == "node-test"
+    if node_test:
+        lang = "node"
     optional = lang.endswith("?")
     lang = lang.rstrip("?")
     shown = SUBST_MARK.sub("$(..)", word.replace(TOPLEVEL, "$(git rev-parse --show-toplevel)")
@@ -10144,6 +10227,8 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
         real = os.path.realpath(path)
         st = os.stat(real)
     except (FileNotFoundError, NotADirectoryError):
+        if node_test:
+            return deny(f"a missing Node test file {shown}", SCRIPT_HINT)
         # Nothing there to run now, and nothing the call writes there (the
         # checks above): it fails. A file a program writes the guard does
         # not see is out of reach, as it is for a file that exists.
@@ -10171,6 +10256,10 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
         if lang == "exec":
             return None  # a compiled program: out of reach
         return deny(f"a script {shown} that is not text", SCRIPT_HINT)
+    if node_test:
+        mention = chat_mention(data.decode("utf-8", "replace"))
+        if mention:
+            return deny(f"a Node test {shown} that names {mention}", chat_hint(mention))
     kind, prog = script_lang(real, data, lang)
     if kind is None:
         return deny(f"a script {shown} run by {prog}, a program the guard does not read",
@@ -11898,6 +11987,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     rechecked: set = set()
     traps: list = []  # GOO-897: trap actions, read again after each cd
     stack: list = []  # GOO-903: the folders pushd left, for popd
+    parent_dirs = []
 
     def read_again(argv: Seg, cur: str | None) -> Reason | None:
         """GOO-897: a substitution runs in the shell's folder when its command
@@ -11945,6 +12035,13 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         return None
     setup = depth == 0  # GOO-894 review: the call's first commands (SETUP)
     for seg_at, argv in enumerate(segs):
+        # A cd or pushd in ( ... ) only changes the subshell's folders.
+        for boundary in argv.subshells:
+            if boundary == "(":
+                parent_dirs.append((cur, stack))
+                stack = stack.copy()
+            elif parent_dirs:
+                cur, stack = parent_dirs.pop()
         CALL_STATE["seq"] = CALL_STATE.get("seq", 0) + 1  # GOO-905: for noted()
         my_seq = CALL_STATE["seq"]
         stdin, stdin_word = getattr(argv, "stdin", None), getattr(argv, "stdin_word", None)
