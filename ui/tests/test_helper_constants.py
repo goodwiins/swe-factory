@@ -113,7 +113,7 @@ def test_the_real_helpers_list_json_reads_as_rows(real_factory: Path) -> None:
     assert live.parse_list(data) == {
         "rows": [
             {"id": ACTIVE, "phase": "review", "round": 1, "pr": 12, "home": "mac-a",
-             "lease_state": None},
+             "lease_state": None, "owner_status": None},
         ],
         "skipped": 0,
     }

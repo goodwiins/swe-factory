@@ -5888,6 +5888,10 @@ def test_choice_paused_after_capture_reports_deferred_then_recovers(chat, monkey
     del store.docs[JOB][pause]
     assert call(F.cmd_chat_pending) == 0
     capsys.readouterr()
+    assert call(F.dispatch, ["list", "--json"]) == 0
+    listing = capsys.readouterr().out
+    assert "Hold off." not in listing and "Skip docs only" not in listing
+    assert next(r for r in json.loads(listing)["jobs"] if r["id"] == JOB)["owner_status"] == "captured"
     code, out = answers(capsys)
     assert code == 0 and out["status"] == "saved" and len(out["answers"]) == 1
 

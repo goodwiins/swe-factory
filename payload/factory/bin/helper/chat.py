@@ -1650,19 +1650,19 @@ def listed_question(d: dict) -> bool:
         d.get("phase") == "pr-open" and waits_on_owner(d, local=d.get("home") in (None, host())))
 
 
-def answer_processing(d: dict) -> str | None:
-    """Read-only delivery status, never permission to move a job."""
+def answer_delivery(d: dict) -> tuple[str | None, str | None]:
+    """A dashboard code and the matching read-only explanation for F waiting."""
     if not d.get("id") or resolving(d):
-        return None
+        return None, None
     if pending_answer_label(d):
-        return f"transition committed, retry only F answers {d['id']} --cleanup"
+        return "processing", f"transition committed, retry only F answers {d['id']} --cleanup"
     if d.get("phase") not in ("escalated", "pr-open"):
-        return None
+        return None, None
     # A stale or missing local copy cannot establish a rewrite on the
     # home Mac. Use shared evidence for this read-only status only.
     if d.get("home") not in (None, host()):
         if not listed_question(d):
-            return None
+            return None, None
         recorded = answer_scope(d, remote=True)
         saved = d.get("answered") or {}
         scope = saved.get("scope") if isinstance(saved, dict) else None
@@ -1673,26 +1673,30 @@ def answer_processing(d: dict) -> str | None:
         if not recorded["kind"] and d.get("phase") == "pr-open" and d.get("asked_at"):
             recorded["kind"] = "POLICY"  # F push recorded an ordinary question.
         if recorded["kind"] not in (None, "POLICY", "DEFECT"):
-            return None
+            return None, None
         if d.get("hold"):
-            return "on hold"
+            return "held", "on hold"
         if decision_problem(d, remote=True):
-            return "Check the shared decision on the home Mac."
+            return "checking", "Check the shared decision on the home Mac."
         if not d.get("asked_q") and recorded["kind"]:
-            return "Check the decision on the job's home Mac."
+            return "checking", "Check the decision on the job's home Mac."
         if (not recorded["kind"] or scope != recorded or saved.get("deferred") is True
                 or (epoch(saved.get("at")) or 0) <= (epoch(recorded["asked"]) or 0)):
-            return None
+            return None, None
     else:
         if not waits_on_owner(d):
             if d.get("phase") == "escalated" and not escalation_kind(d):
-                return "on hold" if d.get("hold") else decision_problem(d)
-            return None
+                if d.get("hold"):
+                    return "held", "on hold"
+                if problem := decision_problem(d):
+                    return "checking", problem
+            return None, None
         if problem := question_refresh(d):
-            return problem
+            return "checking", problem
         saved = d["answered"] if current_answer(d) else {}
     since = d.get("updated_at")
     if saved and saved.get("deferred") is not True:
+        state = "checking" if saved.get("deferred") else "processing"
         status = ("checking the last recorded reply again" if saved.get("deferred")
                   else "answer recorded, awaiting processing")
     else:
@@ -1700,19 +1704,45 @@ def answer_processing(d: dict) -> str | None:
         # collection. Opening a form or cancelling it never counts.
         since = next(pending_chat_times(d, dialogs_only=True), None)
         if not since:
-            return "on hold" if d.get("hold") else None
+            return ("held", "on hold") if d.get("hold") else (None, None)
+        state = "captured"
         status = "choice captured, awaiting verification"
     if d.get("hold"):
-        return status + " (on hold)"
+        return "held", status + " (on hold)"
     if d.get("home") not in (None, host()):
-        return status + " (on the home Mac)"
+        return state, status + " (on the home Mac)"
     # Two watchdog intervals. Surface a stalled delivery without making
     # this another question or acquiring any authority to retry the job.
     if isinstance(since, (float, int)) and since > 0 and now() - since >= 3600:
         status += f" ({int((now() - since) // 60)} min, check F answers {d['id']})"
         if saved.get("deferred") == "missing":
             status += f". Only after confirmed deletion, use F answers {d['id']} --defer for a new decision."
-    return status
+    return state, status
+
+
+def answer_processing(d: dict) -> str | None:
+    """Read-only delivery status, never permission to move a job."""
+    return answer_delivery(d)[1]
+
+
+def owner_status(d: dict) -> str | None:
+    """List only the queue state. Never serialize a question, answer or next action."""
+    if is_waiting(d):
+        return "dependency"
+    if d.get("hold"):
+        return "held"
+    if d.get("phase") not in ("escalated", "pr-open") and not d.get("answer_cleanup"):
+        return None
+    try:
+        state, _ = answer_delivery(d)
+        if state or not listed_question(d):
+            return state
+        if resolving(d) or escalation_kind(d, local=d.get("home") in (None, host())) == "SENSITIVE":
+            return "terminal"
+        return "decision"
+    except CHAT_MALFORMED:
+        # One unreadable receipt must not lose the rest of the inventory.
+        return "checking"
 
 
 def answer_queue(jobs: list) -> dict:

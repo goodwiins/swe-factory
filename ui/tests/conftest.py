@@ -125,7 +125,6 @@ STATE_FIELDS: dict[str, Any] = {
     "verify_review": "skip",
     "verify_none_ok": "yes:abc123",
     "pr_review_changes": ["round 1: fix the error path"],
-    "answered": {"1": "2026-01-03T11:00:00Z"},
     "answer_round": 1,
     "review_rework": {"head": "a1b2c3d", "n": 1},
     "reworked_heads": ["a1b2c3d"],

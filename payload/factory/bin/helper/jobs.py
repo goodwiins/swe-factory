@@ -3103,6 +3103,8 @@ def cmd_list(as_json: bool = False) -> None:
         jobs, stale = cached_jobs(), str(e)
     rows = [list_row(d, stale) for d in jobs]
     if as_json:
+        for job, row in zip(jobs, rows):
+            row["owner_status"] = None if stale else owner_status(job)
         print(json.dumps({"offline": stale, "jobs": rows}))
     else:
         if stale:

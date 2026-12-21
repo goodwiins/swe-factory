@@ -92,7 +92,6 @@ SUMMARY_CACHE = (
     "cap_auto_repair",
     "xmodel_dissent",
     "answer_round",
-    "answered",
     "review_rework",
     # The hash of the question F escalate or F push asked, and a [needs
     # decision] PR's rework that went back before the owner answered.
@@ -135,6 +134,7 @@ SUMMARY_NEVER = (
     "init_id",  # internal token linking a job to its issue reservation
     "write_token",  # a credential-like token: who may write the document
     "docs",  # the Linear document links of the owner's workspace
+    "answered",  # private reply receipt, never a current decision by itself
     "answer_cleanup",  # local label retry marker
     "retry_push",  # internal checkpoint, not a push authorization or a pending action
 )
