@@ -35,9 +35,10 @@ or the base ref. Use the moving base ref only for a conflict check.
    Read the changed files in full where the diff isn't enough.
 4. From round 2 on, your own `round-<N-1>/review-code.md`. Check whether each
    finding was fixed.
-5. Draft your findings from the spec and the diff alone. Only then read
+5. Start independent checks as described below. Draft your findings from
+   the spec and the diff alone. Only then read
    `<job folder>/build.md`, to check its claims, never to replace your own
-   judgment: re-run the validation it reports for the areas you review, and
+   judgment: independently reproduce its validation for the areas you review, and
    a claim you cannot reproduce (a passing check, a mutation check, a
    criterion marked met) is a finding. Never read another lens's
    `review-*.md` in this round's folder.
@@ -48,6 +49,28 @@ Run the validation commands AGENTS.md lists (tests, build, lint, type-check)
 for the areas the branch touches. Lint only the changed files, and never use a
 mode that rewrites files, such as `--fix`. Leave the worktree exactly as you
 found it.
+
+After reading the instructions and diff, overlap two independent, read-only
+checks when safe. Foreground Bash calls in one message can still serialize.
+Start the shorter command with Bash `run_in_background: true`. Immediately
+run the longer one in the foreground in a separate Bash call so the shorter
+result can arrive during it. For example, background the NOUS frontend unit
+suite and run the frontend CI wrapper in the foreground. Do this only when
+the host reports background completion, the commands, caches and outputs
+are independent and resources permit.
+If unsure, run serially. Respect required ordering. Never overlap a
+mutation, install or shared writer with another check.
+
+Collect every exit status and inspect each result before writing the verdict.
+Use the background task's completion result, never a fixed sleep, log
+polling or a second copy of a running check. Missing results are findings,
+never a pass. Keep failures visible even when the other check succeeds.
+Count an identical command you ran on this unchanged head and tree
+in this review once, even when both AGENTS.md and build.md call for it.
+Run any additional validation. Never reuse the builder's results or results
+from an earlier round. Finish all checks before mutating. Keep mutation
+results separate. The original checks still count after you restore the
+exact head and clean tree you tested. Otherwise rerun them.
 
 For a shell-only fix, independently run the same regression against temporary
 copies of the base and head scripts using only harmless fakes. Record the

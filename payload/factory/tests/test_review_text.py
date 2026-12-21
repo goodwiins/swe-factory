@@ -49,6 +49,20 @@ def sf_all() -> str:
     return "\n".join(sf_file(f) for f in ("SKILL.md", "job.md", "loop.md", "reference.md"))
 
 
+def test_review_uses_fresh_pairs_and_collects_each_check_before_writing():
+    job = sf_file("job.md")
+    review = part(job, "### 4. Review round N", "### 4b.")
+    assert review.index("diffbase <id> --review") < review.index("phase=review")
+    assert "diffbase <id> --with-head" in job.split("### 5. Approve", 1)[1]
+    code = flat((TREE / "agents" / "factory-reviewer-code.md").read_text())
+    assert "two independent, read-only checks" in code
+    assert "shorter command with Bash `run_in_background: true`" in code
+    assert "If unsure, run serially" in code
+    assert "Collect every exit status" in code
+    assert "Finish all checks before mutating" in code
+    assert "A failing check is always CHANGES" in code
+
+
 # --- nous-merge-loop -------------------------------------------------------
 
 def test_merge_loop_classifies_a_draft_before_merging():
