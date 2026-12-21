@@ -161,10 +161,12 @@ Commands:
                                   With `backtest`: one row appended to
                                   verify-backtest.jsonl, no shared state
   head <job>                      current branch head SHA
-  diffbase <job>                  fetch develop; print (and record as base_sha)
-                                  the merge-base of origin/develop and the job
-                                  head: what reviewers diff from (exit 5: fetch
-                                  failed, run again)
+  diffbase <job> [--review|--with-head]
+                                  fetch the base and record the merge-base.
+                                  Default: print the SHA. --with-head: JSON
+                                  base_sha and head. --review: also include
+                                  lenses output. Exit 5: retry a failed fetch
+                                  or changed refs.
   codex-writer <job> <role>       independent code, security, ui, ux or approve writer
   xreview <job> <round|canary>    run the cross-model review lens (Codex CLI)
                                   Codex builds use the Claude CLI for this lens.
@@ -1666,6 +1668,8 @@ def dispatch(a: list) -> None:
     elif c == "lenses" and rest: cmd_lenses(rest[0])
     elif c == "head" and rest: print(head(load(rest[0])))
     elif c == "diffbase" and len(rest) == 1: cmd_diffbase(rest[0])
+    elif c == "diffbase" and len(rest) == 2 and rest[1] in ("--review", "--with-head"):
+        cmd_diffbase(*rest)
     elif c == "codex-writer" and len(rest) == 2: cmd_codex_writer(*rest)
     elif c == "xreview" and len(rest) == 2: cmd_xreview(*rest)
     elif c == "verdicts" and len(rest) == 2: cmd_verdicts(*rest)
