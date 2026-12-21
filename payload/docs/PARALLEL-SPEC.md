@@ -753,9 +753,10 @@ set), so no session can move it past the claim. Without the fast-forward
 of step 5, `base_sha` stays the develop commit it was.
 The old helper can still reopen it with `--to spec` (section 9.4).
 
-**The waiting cap.** With `PAR_MAX_WAITING` (4) or more jobs waiting, no
-**second** new job starts. Each waiting job cost a spec run, and the cap
-bounds that. It does not stop a first job (D23).
+**The waiting cap.** Each waiting job cost a spec run. To bound this cost,
+Factory pauses additional new starts when this Mac has four waiting jobs
+at the default two slots, five at three slots or six at four slots. A first
+job and eligible resumes can still run. Migration locks continue to apply.
 
 ### 4.7 Liveness: what can make the factory wait, and for how long
 
@@ -781,12 +782,12 @@ never holds a slot: a waiting job is parked, and a deferred job is queued.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `PAR_SLOTS_MAX` | 2 | the largest value `F parallel on --slots` accepts |
-| `PAR_GLOBAL_MAX` | 2 | running jobs on all Macs together that a **second** job may bring the count to; the usage budget is one account |
-| `PAR_MAX_WAITING` | 4 | with this many jobs waiting, or more, no second new job starts |
+| `PAR_SLOTS_MAX` | 4 | the largest value `F parallel on --slots` accepts |
+| `PAR_GLOBAL_MAX` | 2 | default global limit for additional jobs, raised to the local slot count when larger |
+| `PAR_MAX_WAITING` | 4 | base local waiting limit, plus one for each slot above two |
 
 `--slots N` means: this Mac starts a **new** job only while fewer than N
-jobs run on it. N is 2 on the Mac mini, and 0 on a Mac that should start
+jobs run on it. N defaults to 2. Use 0 on a Mac that should start
 nothing new. A Mac may always drive one job it already has, so the cap on
 running jobs is `max(slots, 1)`.
 
@@ -814,11 +815,11 @@ than 6 hours: this Mac cannot see file activity there (factory:671-676).
    `PAR_MIN_FREE_GB[1]` is free: no.
 2. **Second job.** When one other job runs on this Mac, all of these must
    hold:
-   - with this job, at most `PAR_GLOBAL_MAX` jobs run on all Macs;
+   - with this job, at most `max(PAR_GLOBAL_MAX, slots)` jobs run on all Macs;
    - no active job, this one included, has an unknown set (rule U);
    - the disk floor for a second job (section 5.2);
    - the stricter usage rule (section 5.3);
-   - for a new job: fewer than `PAR_MAX_WAITING` jobs wait.
+   - for a new job, the local waiting count is below the limit in section 4.6.
 3. **Overlap.** The job's claim, when it has one, has no hard relation to
    a **running** holder (section 4.3).
 
@@ -1294,7 +1295,7 @@ PAR_LOCK       = FACTORY / "parallel.lock"       # modes shadow and on
 PAR_GIT_LOCK   = FACTORY / "git.lock"            # modes shadow and on
 PAR_LOCK_WAIT  = 120                             # seconds; then exit 5
 PAR_GIT_TIMEOUT = 60                             # seconds for fetch, ls-remote and push, modes shadow and on; then exit 5
-PAR_SLOTS_MAX, PAR_GLOBAL_MAX, PAR_MAX_WAITING = 2, 2, 4
+PAR_SLOTS_MAX, PAR_GLOBAL_MAX, PAR_MAX_WAITING = 4, 2, 4
 PAR_MAX_PATHS, PAR_PREFIX_MIN_DEPTH = 40, 3
 PAR_MIN_FREE_GB = {1: 10, 2: 20}
 PAR_LIMITS_EXTRA = {"five_hour": 50, "seven_day": 70}
@@ -1900,7 +1901,7 @@ marks a recommendation that differs from version 0.3.
 | D20 | An active job with no `## Files` after the mode is `on` | Rule U: no second job runs beside it; it never stops a first job. | Treat it as free. |
 | D21 | `F init --parallel` in mode `on` | No effect; the cap applies to every session. `is_owner` is not proof against a session, and `F parallel on --slots` is the owner's control. | The owner's bypass of the cap. |
 | D22 | Two loops scanning the same backlog | Accept it; `F init` refuses the second pick with exit 3. Count it in stage 2. | An admission turn file (v2). |
-| D23 | The waiting cap | With 4 or more jobs waiting, no second new job starts; first jobs are not stopped. | It stops every new job; none. |
+| D23 | The waiting cap | At the local waiting limit, pause additional new starts. Allow first jobs. | It stops every new job; none. |
 | D24 | One driver after a reopen (changed in round 4) | The skill runs `F claim` after every reopen, in every mode; in mode `on` only four commands acquire a lease. `F reopen` itself is unchanged. With the mode `off` the lease is taken one call earlier than today (goal 3, row d). | A `--drive` flag on `F reopen` that takes the lease in the same save (version 0.3): it changed `F reopen` and needed a rule for outputs without a `lease` field. |
 | D25 | The other Mac's mode (new in round 4) | Not tracked. Rule U and the global cap keep the second slot shut beside a job that the other Mac drives without the gate, and the kill switch is run on the Mac with the two slots. | A mode stamp in every job document (version 0.3, now v2). |
 | D26 | Locks with the mode `off` (new in round 4) | None. One job runs at a time, so they would guard nothing, and goal 3 allows no new exit. | Locks in every mode (version 0.3): one new exit 5 with the mode `off`. |
