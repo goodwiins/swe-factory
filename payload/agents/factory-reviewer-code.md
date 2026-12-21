@@ -67,8 +67,10 @@ polling or a second copy of a running check. Missing results are findings,
 never a pass. Keep failures visible even when the other check succeeds.
 Count an identical command you ran on this unchanged head and tree
 in this review once, even when both AGENTS.md and build.md call for it.
-Run any additional validation. Never reuse the builder's results, an earlier
-round or a result from before a mutation. Finish all checks before mutating.
+Run any additional validation. Never reuse the builder's results or results
+from an earlier round. Finish all checks before mutating. Keep mutation
+results separate. The original checks still count after you restore the
+exact head and clean tree you tested. Otherwise rerun them.
 
 For a shell-only fix, independently run the same regression against temporary
 copies of the base and head scripts using only harmless fakes. Record the

@@ -165,8 +165,8 @@ Commands:
                                   fetch the base and record the merge-base.
                                   Default: print the SHA. --with-head: JSON
                                   base_sha and head. --review: also include
-                                  lenses output. Exit 5: retry a failed fetch
-                                  or changed refs.
+                                  lenses output. Retry exit 5 on a failed fetch
+                                  or, with either flag, changed refs.
   codex-writer <job> <role>       independent code, security, ui, ux or approve writer
   xreview <job> <round|canary>    run the cross-model review lens (Codex CLI)
                                   Codex builds use the Claude CLI for this lens.

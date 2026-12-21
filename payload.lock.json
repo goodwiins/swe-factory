@@ -22,7 +22,7 @@
     {
       "src": "payload/agents/factory-reviewer-code.md",
       "dst": ".claude/agents/factory-reviewer-code.md",
-      "sha256": "613fbbb26df7fa1611c535ea5660b95121d6e3eb8e0c6557c0d7ea3507915265",
+      "sha256": "b90fd02efe07a4073d9a4c63f8f8f4130ff9526cc842d59fd9d65b522ec39cd4",
       "mode": 420
     },
     {
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "242a0bca5f670fa2fa675e42bcbd95705023a85940231d1247e16cae07c951aa",
+      "sha256": "a092e283ccedab56771db41e77414772344bec0805290773666b0c3a5dcb9e7d",
       "mode": 493
     },
     {
@@ -1510,7 +1510,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "2759ff91f1269adf6eb200064784cf1499686122b60a74bd19f825560630981e",
+      "sha256": "6565c51ab9652d8cb26c1c554eaf8843cb5b762d9e2d64245689d46165a0285c",
       "mode": 420
     },
     {

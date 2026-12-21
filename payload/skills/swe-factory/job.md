@@ -327,7 +327,8 @@ Wait for `diffbase` to succeed before `set`. It fetches the base, records the
 merge-base and returns one JSON object with `base_sha`, `head` and all
 `F lenses` fields for that pair. Use it for this round only. No separate
 head or lens lookup is needed. On exit 5 (fetch failed or refs moved),
-retry the whole lookup later. Never use partial or earlier output.
+retry the whole lookup later. A parallel fetch can move the shared base
+ref during the lookup. Never use partial or earlier output.
 Record exactly the returned lenses (never `ui` and `ux` for a profile without `ui_path`, never `verify`
 when its `features.verify` is off): `set` refuses a list without
 `code,security`, without `ui,ux` when rendered frontend source changed, and
@@ -403,7 +404,7 @@ Worktree: <worktree>
 Branch: factory/<id>
 Round: <N>
 Base ref: <base from job.json>
-Head: <head sha>
+Head: <head from this round's diffbase --review>
 Base SHA: <base_sha from this round's diffbase --review>
 Port: <port+1 for ui, port+2 for ux; omit for code and security>
 ```
