@@ -4649,6 +4649,35 @@ def test_goo1150_subshell_folders(ghome, cmd):
     assert "not text" in (G.verdict(cmd, str(ghome)) or "")
 
 
+@pytest.mark.parametrize("options", [
+    "--test --test-name-pattern example",
+    "--test --test-reporter spec --test-concurrency 1",
+    "--test-skip-pattern ignored --test --test-timeout 1000",
+    "--test --test-reporter=spec --test-name-pattern=example --test-concurrency=1",
+    "--test --test-reporter spec --test-reporter-destination stdout --",
+])
+def test_goo1150_node_test_options_are_not_files(ghome, options):
+    tests = ghome / "tests"
+    tests.mkdir()
+    sample = tests / "example.test.cjs"
+    sample.write_text("require('node:test')('example', () => {});\n")
+    for operand in ("tests/example.test.cjs", "tests/*.test.cjs"):
+        cmd = f"node {options} {operand}"
+        assert G.verdict(cmd, str(ghome)) is None
+        assert "missing.test.cjs" in (G.verdict(cmd + " missing.test.cjs", str(ghome)) or "")
+    sample.write_bytes(b"\x00")
+    assert "not text" in (G.verdict(f"node {options} tests/example.test.cjs", str(ghome)) or "")
+
+
+@pytest.mark.parametrize("option", ["--test-global-setup", "--test-reporter"])
+@pytest.mark.parametrize("sep", [" ", "="])
+def test_goo1150_node_test_modules_still_checked(ghome, option, sep):
+    (ghome / "example.test.cjs").write_text("module.exports = {};\n")
+    (ghome / "helper.mjs").write_bytes(b"\x00")
+    cmd = f"node --test {option}{sep}./helper.mjs example.test.cjs"
+    assert "helper.mjs" in (G.verdict(cmd, str(ghome)) or "")
+
+
 def test_goo1150_test_glob_needs_a_bounded_readable_set(ghome):
     tests = ghome / "tests"
     tests.mkdir()
@@ -5974,6 +6003,10 @@ def test_choice_paused_after_capture_reports_deferred_then_recovers(chat, monkey
     del store.docs[JOB][pause]
     assert call(F.cmd_chat_pending) == 0
     capsys.readouterr()
+    assert call(F.dispatch, ["list", "--json"]) == 0
+    listing = capsys.readouterr().out
+    assert "Hold off." not in listing and "Skip docs only" not in listing
+    assert next(r for r in json.loads(listing)["jobs"] if r["id"] == JOB)["owner_status"] == "captured"
     code, out = answers(capsys)
     assert code == 0 and out["status"] == "saved" and len(out["answers"]) == 1
 

@@ -2014,7 +2014,7 @@ def test_offline_gates_refuse_and_show_uses_cache(jobs, monkeypatch, capsys):
     assert call(F.cmd_list) == 4
 
 
-LIST_KEYS = {"id", "phase", "round", "pr", "home", "linear", "lease"}
+LIST_KEYS = {"id", "phase", "round", "pr", "home", "linear", "lease", "owner_status"}
 
 
 def _list_jobs(jobs, monkeypatch):
@@ -2050,13 +2050,13 @@ def test_list_json_has_the_documented_shape(jobs, monkeypatch, capsys):
     assert all(set(r) == LIST_KEYS for r in data["jobs"])
     assert data["jobs"] == [
         {"id": "a-held", "phase": "build", "round": 1, "pr": None, "home": "mini", "linear": "GOO-1",
-         "lease": "other"},
+         "lease": "other", "owner_status": None},
         {"id": "b-pr", "phase": "pr-open", "round": 2, "pr": 7, "home": "mbp", "linear": "GOO-1",
-         "lease": None},
+         "lease": None, "owner_status": None},
         {"id": "c-free", "phase": "review", "round": 1, "pr": None, "home": None, "linear": "GOO-1",
-         "lease": "free"},
+         "lease": "free", "owner_status": None},
         {"id": "d-esc", "phase": "escalated", "round": None, "pr": None, "home": None, "linear": None,
-         "lease": None},
+         "lease": None, "owner_status": "decision"},
     ]
     # The same jobs, in the same order, as the text form.
     assert call(F.dispatch, ["list"]) == 0
@@ -2077,7 +2077,7 @@ def test_list_json_offline_says_why_and_lists_the_cache(jobs, monkeypatch, capsy
     data = json.loads(capsys.readouterr().out)
     assert data["offline"] == "Linear unreachable: test offline"
     assert [r["id"] for r in data["jobs"]] == ["a-held", "b-pr"]
-    assert all(set(r) == LIST_KEYS and r["lease"] is None for r in data["jobs"])
+    assert all(set(r) == LIST_KEYS and r["lease"] is r["owner_status"] is None for r in data["jobs"])
     # The text form is unchanged offline too.
     assert call(F.cmd_list) == 4
     assert capsys.readouterr().out.splitlines()[0] == (
@@ -4011,6 +4011,11 @@ def test_waiting_summary_separates_owner_processing_and_dependencies(jobs, capsy
     assert call(F.dispatch, ["waiting", "--summary"]) == 0
     out = capsys.readouterr().out
     assert out == "Owner queue: 1 to check, 1 terminal, 1 processing, 1 held | Waiting on jobs: 1\n"
+    assert call(F.dispatch, ["list", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert {r["id"]: r["owner_status"] for r in data["jobs"]} == {
+        "decision": "decision", "sensitive": "terminal", "held": "held", "blocked": "dependency",
+        "j": "processing"}
     F.STORE.offline = True
     assert call(F.dispatch, ["waiting", "--summary"]) == 4
     assert "STALE" in capsys.readouterr().out
@@ -6780,6 +6785,40 @@ def test_an_answer_counts_only_for_the_question_it_answered(jobs, monkeypatch, c
     assert reask or "changed after it was asked" in out["reply_problem"]
     assert call(F.cmd_reopen, "j", []) == 1
     assert F.load("j")["phase"] == "escalated" and "answered" not in F.load("j")
+
+
+def test_list_owner_status_uses_the_current_pr_question_and_revision(jobs, monkeypatch, capsys):
+    monkeypatch.setattr(F, "ANSWER_NEEDS_ASKED_Q", True)
+    answers_job(jobs, monkeypatch, [], [], phase="pr-open", asked_at=ASKED, escalated_at=None,
+                asked_q=F.chat_qhash(QUESTION), pushed_head="a" * 40)
+    job = F.STORE.docs["j"]
+
+    def check(expected):
+        assert call(F.dispatch, ["list", "--json"]) == 0
+        raw = capsys.readouterr().out
+        assert not any(text in raw for text in (QUESTION, "DO NOT PRINT", "F answers", "answered"))
+        row, = json.loads(raw)["jobs"]
+        assert row["owner_status"] == expected
+
+    check("decision")
+    job["answered"] = ["DO NOT PRINT"]
+    check("checking")
+    job["answered"] = {"scope": F.answer_scope(job), "at": "2026-11-24T11:00:00Z", "body": "DO NOT PRINT"}
+    check("processing")
+    job["answered"]["deferred"] = "missing"
+    check("checking")
+    job["answered"]["deferred"] = True
+    check("decision")
+    del job["answered"]["deferred"]
+    job["pushed_head"] = "b" * 40
+    check("decision")  # previous revision's receipt cannot hide a current ask
+    job["decision"] = {"head": "a" * 40, "kind": "POLICY", "verdict": "ESCALATE"}
+    check("checking")  # the shared decision still names the old revision
+    del job["decision"]
+    (jobs / "j" / "decision.md").write_text("ESCALATE\nKIND: POLICY\n\n## For the human\nDO NOT PRINT\n")
+    check("checking")
+    job["asked_q"] = F.chat_qhash("DO NOT PRINT")
+    check("decision")
 
 
 def test_escalate_records_the_question_it_asks(jobs, monkeypatch):

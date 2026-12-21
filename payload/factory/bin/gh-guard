@@ -293,6 +293,14 @@ CODE_LETTERS = {"python": "c", "pypy": "c", "node": "ep", "nodejs": "ep", "bun":
 # The options of an interpreter that take the next word (not its program).
 INTERP_VALUE_FLAGS = {"-W", "-X", "-Q", "-r", "--require", "-I", "--import", "--loader",
                       "--experimental-loader", "-C", "--conditions", "--input-type"}
+# Node 24 accepts both --flag=value and --flag value before the test files.
+NODE_TEST_VALUE_FLAGS = {
+    "--experimental-test-isolation", "--experimental-test-tag-filter", "--test-concurrency",
+    "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+    "--test-coverage-include", "--test-coverage-lines", "--test-global-setup", "--test-isolation",
+    "--test-name-pattern", "--test-random-seed", "--test-reporter", "--test-reporter-destination",
+    "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout",
+}
 STDIN_PATHS = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 # GOO-872 (finding 6): commands that run a word as a command line. STRING_FLAGS:
 # the options whose value is one; BLANK_RUNNERS: any word with a blank is one
@@ -4255,6 +4263,8 @@ def interp_operand(argv: list[str], k: int) -> tuple[str, int]:
     # is the program file.
     value_flags = (INTERP_VALUE_FLAGS - {"-I"} if interp.startswith("python")
                    else INTERP_VALUE_FLAGS)
+    if interp == "node" and "--test" in argv[k + 1:]:
+        value_flags = value_flags | NODE_TEST_VALUE_FLAGS
     j = k + 1
     while j < len(argv):
         a = argv[j]
@@ -9577,12 +9587,20 @@ def script_runs(argv: list[str], stdin: str | None, stdin_word: str | None,
     if INTERPRETERS.match(name):
         extra = interp_preloads(argv, c, name, env or {})  # review round 1
         kind, j = interp_operand(argv, c)
+        node_test = name == "node" and "--test" in argv[c + 1:j]
+        if node_test:
+            # Setup files and custom reporters run code even without an explicit test file.
+            options = argv[c + 1:j]
+            modules = flag_values(options, {"--test-global-setup"})
+            modules.extend(v for v in flag_values(options, {"--test-reporter"})
+                           if v not in {"spec", "dot", "tap", "junit", "lcov"})
+            extra.extend((v, "node-test") for v in modules)
         if kind == "stdin" and stdin == "<" and stdin_word and j >= len(argv) \
                 and stdin_word != "/dev/null":
             return [*extra, (stdin_word, name)]
         if kind not in ("file", "unreadable") or j >= len(argv):  # review round 2
             return extra
-        if name == "node" and "--test" in argv[c + 1:j]:
+        if node_test:
             # Each operand is a test program, not an argument to the first.
             return [*extra, *((a, "node-test") for a in argv[j:])]
         if re.sub(r"[\d.]+$", "", name) in ("bun", "deno") and argv[j] in JS_SUBCOMMANDS:
