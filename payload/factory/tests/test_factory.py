@@ -4687,7 +4687,8 @@ def test_show_says_here_and_pr_review_reaches_linear(jobs, tmp_path, monkeypatch
     assert "pr-review" in page["title"]
 
 
-def test_diffbase_follows_develop_merged_into_the_branch(jobs, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("flags", [[], ["--review"], ["--with-head"]])
+def test_diffbase_follows_develop_merged_into_the_branch(jobs, tmp_path, monkeypatch, capsys, flags):
     """agents-liveness-08: after develop is merged into the PR branch,
     reviewers diff from the new merge-base, and lenses stop counting
     develop's frontend commits as the job's."""
@@ -4714,12 +4715,87 @@ def test_diffbase_follows_develop_merged_into_the_branch(jobs, tmp_path, monkeyp
     monkeypatch.setattr(F, "REPO", wt)
     make_job(jobs, "j", phase="review", round=1, worktree=str(wt), base_sha=base, branch="factory/j")
     assert "frontend/src/Foo.tsx" in F.changed_files(F.load("j"))
-    assert call(F.cmd_diffbase, "j") == 0
-    assert capsys.readouterr().out.strip() == newbase
+    assert call(F.cmd_diffbase, "j", *flags) == 0
+    out = capsys.readouterr().out.strip()
+    if flags:
+        info = json.loads(out)
+        assert info["base_sha"] == newbase and info["head"] == sh("git", "rev-parse", "HEAD", cwd=wt)
+        if flags == ["--review"]:
+            assert info["changed"] == 1 and info["ui_files"] == []
+    else:
+        assert out == newbase
     d = F.load("j")
-    assert d["base_sha"] == newbase and F.changed_files(d) == ["backend/b.py"]
+    assert d["base_sha"] == newbase and d["branch"] == "factory/j"
+    assert F.changed_files(d) == ["backend/b.py"]
     sh("git", "remote", "set-url", "origin", str(tmp_path / "gone.git"), cwd=wt)
-    assert call(F.cmd_diffbase, "j") == 5
+    assert call(F.cmd_diffbase, "j", *flags) == 5
+    assert capsys.readouterr().out == ""
+
+
+def test_diffbase_review_matches_separate_commands_with_one_read(jobs, tmp_path, monkeypatch, capsys):
+    wt = git_repo(tmp_path)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    page = "frontend/src/é.tsx"
+    (wt / page).parent.mkdir(parents=True)
+    (wt / page).write_text("export const n = 1\n")
+    sh("git", "add", page, cwd=wt)
+    sh("git", "commit", "-qm", "page", cwd=wt)
+    head = sh("git", "rev-parse", "HEAD", cwd=wt)
+    make_job(jobs, "j", worktree=str(wt), base_sha=base, lenses_round={"1": ["verify"]})
+    monkeypatch.setattr(F, "xmodel_available", lambda d: "codex")
+    F.cmd_lenses("j")
+    expected = json.loads(capsys.readouterr().out)
+    assert expected["ui_files"] == [page]
+    assert set(expected["lenses"]) == {"code", "security", "ui", "ux", "xmodel", "verify"}
+    reads = []
+    get = F.STORE.get
+    monkeypatch.setattr(F.STORE, "get", lambda job: reads.append(job) or get(job))
+    assert call(F.dispatch, ["diffbase", "j", "--review"]) == 0
+    assert json.loads(capsys.readouterr().out) == dict(expected, base_sha=base, head=head)
+    assert reads == ["j"]
+    assert call(F.dispatch, ["diffbase", "j", "--with-head"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"base_sha": base, "head": head}
+    assert reads == ["j", "j"]
+    assert F.STORE.docs["j"]["branch"] == "factory/j"
+    assert call(F.dispatch, ["diffbase", "j", "--unknown"]) == 2
+    assert call(F.dispatch, ["diffbase", "j", "--with-head", "--review"]) == 2
+    assert not capsys.readouterr().out and reads == ["j", "j"]
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "refs/remotes/origin/develop"])
+def test_diffbase_review_refuses_movement_without_output(jobs, tmp_path, monkeypatch, capsys, ref):
+    wt = git_repo(tmp_path)
+    base = sh("git", "rev-parse", "HEAD", cwd=wt)
+    make_job(jobs, "j", worktree=str(wt), base_sha=base)
+    original = F.changed_files
+
+    def moving(d):
+        sh("git", "commit", "-qm", "moved", "--allow-empty", cwd=wt)
+        if ref != "HEAD":
+            sh("git", "update-ref", ref, "HEAD", cwd=wt)
+            sh("git", "reset", "--soft", base, cwd=wt)
+        assert d["branch"] == base
+        return original(d)
+
+    monkeypatch.setattr(F, "changed_files", moving)
+    assert call(F.dispatch, ["diffbase", "j", "--review"]) == 5
+    assert capsys.readouterr().out == ""
+
+
+def test_diffbase_approval_rechecks_after_recording_new_base(jobs, tmp_path, monkeypatch, capsys):
+    wt = git_repo(tmp_path)
+    make_job(jobs, "j", worktree=str(wt), phase="approve")
+    save = F.save
+
+    def move_after_save(d):
+        save(d)
+        sh("git", "commit", "-qm", "new head", "--allow-empty", cwd=wt)
+
+    monkeypatch.setattr(F, "save", move_after_save)
+    assert call(F.dispatch, ["diffbase", "j", "--with-head"]) == 5
+    assert capsys.readouterr().out == ""
+    assert call(F.dispatch, ["diffbase", "j", "--with-head"]) == 0
+    assert json.loads(capsys.readouterr().out)["head"] == sh("git", "rev-parse", "HEAD", cwd=wt)
 
 
 def test_only_the_owner_adopts(jobs, tmp_path, monkeypatch, capsys):

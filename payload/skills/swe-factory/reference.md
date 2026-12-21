@@ -110,7 +110,7 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
 - **What a session may `F set`.** Only `phase` (a known phase; a merged,
   closed or abandoned job never changes phase), `round` (from the current
   round up to `max_rounds`; at the cap, run `F cap`, step 4 Rework), `lenses:<N>` (exactly what
-  `F lenses` printed), `screenshots=<number of
+  `F diffbase <id> --review` returned under `lenses`), `screenshots=<number of
   states>`, `verify_shots=<number of states>`, `hold`, `model_<role>` and
   `rebuild=yes` (only in the same call as `phase=abandoned`: the job was
   abandoned for a narrow rebuild, so `F claimable` lists its issue as free).
@@ -194,10 +194,10 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   `F xreview` records `model_xmodel` itself.
 - Agents run on the session model. Never pass `model:` to a factory agent, and
   never pick Fable for one.
-- Every review must be tied to the head it reviewed. Pass `Head:` (`F head
-  <id>`) and `Base SHA:` (the line `F diffbase <id>` printed for this round)
-  on every reviewer and approver prompt, and accept a round only through
-  `F verdicts`.
+- Pass `Head:` and `Base SHA:` from the same `F diffbase` result to the
+  round's reviewers (`--review`). Fetch a fresh pair for the approver
+  (`--with-head`). Keep the verifier and canary prompts exactly as specified
+  in job.md. Accept a round only through `F verdicts`.
 - **Required Linear writes.** A Linear state, label, comment or issue-create step,
   and each screenshot upload, counts only once confirmed for the intended
   issue and write. A state or label change is confirmed when the result shows
