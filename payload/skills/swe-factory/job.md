@@ -319,17 +319,17 @@ report is lost but the work is not: still read `<folder>/build.md` and, on
 ### 4. Review round N
 
 ```bash
-~/.claude/factory/bin/factory diffbase <id>    # Base SHA for this round (merge-base with the fresh base)
-~/.claude/factory/bin/factory lenses <id>      # {"lenses": [...], "ui_files": [...], "xmodel": ..., "verify": {...}}
-~/.claude/factory/bin/factory head <id>        # HEAD sha for this round
+~/.claude/factory/bin/factory diffbase <id> --review
 ~/.claude/factory/bin/factory set <id> phase=review round=<N> lenses:<N>=<lenses, comma-separated>
 ```
 
-Run `diffbase` first: after the base branch is merged into the branch, the old
-base would show its commits as part of the change, to `lenses` and to every
-reviewer. It prints one 40-hex line and records it as `base_sha`; exit 5 means
-the fetch failed: run it again later. Record exactly the lenses `F lenses`
-printed (never `ui` and `ux` for a profile without `ui_path`, never `verify`
+Wait for `diffbase` to succeed before `set`. It fetches the base, records the
+merge-base and returns one JSON object with `base_sha`, `head` and all
+`F lenses` fields for that pair. Use it for this round only. No separate
+head or lens lookup is needed. On exit 5 (fetch failed or refs moved),
+retry the whole lookup later. A parallel fetch can move the shared base
+ref during the lookup. Never use partial or earlier output.
+Record exactly the returned lenses (never `ui` and `ux` for a profile without `ui_path`, never `verify`
 when its `features.verify` is off): `set` refuses a list without
 `code,security`, without `ui,ux` when rendered frontend source changed, and
 without `verify` when the job's pinned plan needs it in gate mode.
@@ -404,8 +404,8 @@ Worktree: <worktree>
 Branch: factory/<id>
 Round: <N>
 Base ref: <base from job.json>
-Head: <head sha>
-Base SHA: <the line F diffbase printed>
+Head: <head from this round's diffbase --review>
+Base SHA: <base_sha from this round's diffbase --review>
 Port: <port+1 for ui, port+2 for ux; omit for code and security>
 ```
 
@@ -558,8 +558,10 @@ record `model_code` from the canary reviewer.
 ### 5. Approve
 
 Unless step 4b already spawned it: `F set <id> phase=approve` and spawn
-`factory-approver` (step 4b uses this same prompt). Run `F diffbase <id>` and
-`F head <id>` first, whenever the approver runs (a resumed `approve` too):
+`factory-approver` (step 4b uses this same prompt). Run
+`F diffbase <id> --with-head` afresh before every approval, including a
+canary or resumed `approve`. Retry exit 5 later. Use the returned pair for
+the approver only. Never substitute the review or canary's pair.
 
 ```
 Job folder: <folder>
@@ -568,8 +570,8 @@ Worktree: <worktree>
 Branch: factory/<id>
 Final round: <N>
 Base ref: <base from job.json>
-Head: <F head <id>>
-Base SHA: <the line F diffbase printed>
+Head: <head from diffbase --with-head>
+Base SHA: <base_sha from diffbase --with-head>
 ```
 
 The approver writes `HEAD: <sha>` into `decision.md` (line 2 for APPROVE,
@@ -1051,7 +1053,7 @@ finding the approver holds real.
 | `spec` | step 2; pass the newest `answers-*.md` as `Owner answers:` |
 | `build` | step 3, round from job.json; pass `rework-<round>.md` when it exists (after an escalation it may end with `## After the escalation`, the owner's answer); add the `Conflict:` line when it names a merge conflict with the base |
 | `review` | step 4, same round (after `reopen --to review`, `rework-<round>.md` says why: commits pushed to the PR outside the factory). `F verify-env` hands back an env with `"resumed": true`: follow its `run` value. When `round-<round>/` has no `review-*.md` and `round-<round-1>/` has a CHANGES review, the builder was mid-rework: follow step 4's 'If the builder can't be resumed' path for round <round>: write `rework-<round>.md` from `F findings <id> <round-1>`, run `F set <id> phase=build round=<round>`, and spawn a fresh builder. |
-| `approve` | step 5, with a fresh `F diffbase` and `F head` (the approver reads any `answers-*.md`) |
+| `approve` | step 5, with a fresh `F diffbase <id> --with-head` (the approver reads any `answers-*.md`) |
 | `pushed` | step 6.3 |
 | `escalated` | Follow "Owner answers from chat" for an ordinary decision. Check the dependency before requesting a retry. Never treat a resume request as approval. SENSITIVE and interrupted resolutions stay with the owner in their terminal. |
 | `blocked` with `waits_on` in `F show` (parked as waiting on another job's files) | `F wake <id>`: exit 0 with `"respec": false` (spec.md's Files unchanged, the base move touched none of its paths): skip the spec writer, run `F decisions <id>` and follow its row (exit 0 goes to `F files <id>`); exit 0 with `"respec": true`: continue at `spec` (step 2); exit 7 (parallel mode `on`: a holder still blocks it): do not retry, do not re-run the spec, report the `unblock` line from stderr (for an escalated holder that means answering its question, see `F waiting`); exit 3 report "no room to drive it now"; exit 1 report the message |

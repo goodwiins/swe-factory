@@ -2431,8 +2431,7 @@ def codex_failure(text: str) -> str:
     return " | ".join(lines[-2:])
 
 
-def cmd_lenses(job: str) -> None:
-    d = load(job)
+def lens_report(d: dict) -> dict:
     files = changed_files(d)
     ui = ui_changed(files)
     xm = xmodel_available(d)
@@ -2441,11 +2440,14 @@ def cmd_lenses(job: str) -> None:
     if need:
         lenses.append(VERIFY_LENS)
     pin = d.get("verify_pin") or {}
-    print(json.dumps({"lenses": lenses, "ui_files": ui, "changed": len(files),
-                      "xmodel": xm,
-                      "verify": {"mode": verify_mode()[0], "kind": pin.get("kind"),
-                                 "reproducible": pin.get("reproducible"),
-                                 "proof": pin.get("proof"), "need": need}}))
+    return {"lenses": lenses, "ui_files": ui, "changed": len(files), "xmodel": xm,
+            "verify": {"mode": verify_mode()[0], "kind": pin.get("kind"),
+                       "reproducible": pin.get("reproducible"),
+                       "proof": pin.get("proof"), "need": need}}
+
+
+def cmd_lenses(job: str) -> None:
+    print(json.dumps(lens_report(load(job))))
 
 
 def job_worktree(d: dict) -> Path:
@@ -2462,7 +2464,7 @@ def head(d: dict) -> str:
     return git("rev-parse", d["branch"], cwd=job_worktree(d))
 
 
-def cmd_diffbase(job: str) -> None:
+def cmd_diffbase(job: str, option: str = "") -> None:
     """Print the commit the job's change starts from: the merge-base of a
     freshly fetched origin/develop and the job head. After develop is merged
     into the PR branch, the original base_sha would show develop's commits as
@@ -2472,13 +2474,29 @@ def cmd_diffbase(job: str) -> None:
     d = load(job)
     wt = job_worktree(d)
     git("fetch", "-q", "origin", d["base"].split("/", 1)[-1], cwd=wt, net=True)
-    mb = git("merge-base", d["base"], d["branch"], cwd=wt)
+    # Resolve both refs once for the combined response. Never store the
+    # pinned object name in place of the branch shared with other commands.
+    base = git("rev-parse", "--verify", d["base"], cwd=wt) if option else d["base"]
+    tip = head(d) if option else d["branch"]
+    mb = git("merge-base", base, tip, cwd=wt)
+    if option:
+        result = {"base_sha": mb, "head": tip}
+        if option == "--review":
+            result.update(lens_report(dict(d, branch=tip, base_sha=mb)))
+
+        def check_refs():
+            if head(d) != tip or git("rev-parse", "--verify", d["base"], cwd=wt) != base:
+                die("review head or base moved during diffbase; run again", 5)
+
+        check_refs()
     if mb != d.get("base_sha"):
         if d.get("phase") in ACTIVE:
             take_lease(d)
         d["base_sha"] = mb
         save(d)
-    print(mb)
+        if option:
+            check_refs()
+    print(json.dumps(result) if option else mb)
 
 
 # --------------------------------------------- parallel: `F stats` block --

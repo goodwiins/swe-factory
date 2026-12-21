@@ -156,9 +156,10 @@ starting work that requires them.
    interrupted job, use `F show` to check for a current checkpoint with
    `next: review`. If it is current, review that committed head. For rework,
    resume the builder or start a fresh one with the saved rework file.
-2. Obtain the review base and head from `F diffbase` and `F head`. Dispatch
+2. Run `F diffbase <id> --review` once per round for the fresh `base_sha`,
+   `head` and `lenses` together. On exit 5 retry later. Dispatch
    the code and security reviewers and any UI, UX or verification work selected
-   by `F lenses`. Preserve the verifier's restricted prompt and run protocol.
+   by that result. Preserve the verifier's restricted prompt and run protocol.
    If all worker slots are occupied, collect completed reviews and dispatch
    the remaining lenses in fresh workers. Record the builder's model before
    requesting lenses. For a Codex build,
@@ -167,7 +168,8 @@ starting work that requires them.
    still needs that evidence to pass.
 3. Wait for the reviewers, record the actual role model IDs, and run
    `F verdicts`. Follow the shared cap, rework and canary rules. Use a fresh
-   independent approver after a passing round. Preserve every recorded hold.
+   independent approver after a passing round. Get a fresh pair first with
+   `F diffbase <id> --with-head`. Preserve every recorded hold.
 4. Use the shared preflight, push and draft-PR procedure. All branch publication
    and PR text go through the Factory helper. Discover the connected Linear
    tools for each required read or write and verify the result. On an

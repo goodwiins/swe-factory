@@ -736,6 +736,39 @@ remaining rounds and visible confirmation as well as the exit code.
 For PRs, include a retry after synchronization has already updated the
 stored revision. Identical question text can still refer to an old commit.
 
+## Checking a failed CircleCI run
+
+At the reviewed revision, use the authenticated CircleCI CLI (tested with
+1.23.0) to inspect the failed `linux` workflow. The workflow ID is the UUID
+in the CircleCI link.
+
+```sh
+python3 -I tools/retry-empty-circleci.py "$workflow_id"
+```
+
+The command reads job details because “Task information unavailable” can
+also mean the plan ran out of credits. It accepts only a first attempt
+where CircleCI confirms an infrastructure failure for every failed job
+and no command ran. A canceled platform placeholder can appear in the
+step list. An account block, real test failure or ambiguous response
+stops the retry.
+
+To opt in to automatic recovery, have **one merge worker** start this
+command when the workflow begins.
+
+```sh
+python3 -I tools/retry-empty-circleci.py "$workflow_id" --watch --apply
+```
+
+The worker waits up to an hour per workflow and checks the checkout
+revision. On an eligible failure it requests one rerun from failed jobs
+and waits for that run to pass. Keep the normal merge checks in place.
+The worker reserves the attempt in the common Git directory before
+dispatch. Linked worktrees share that reservation. Independent clones
+have separate reservations. After a lost response, inspect the pipeline
+before any manual action. The command leaves the reservation in place.
+No retry runs by default and no new CI secret is required.
+
 ## Tests
 
 The development checkout disables SWE Factory in both Claude Code and Codex.
