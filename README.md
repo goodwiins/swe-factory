@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://github.com/goodwiins/swe-factory/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/goodwiins/swe-factory"></a>
   <img alt="private" src="https://img.shields.io/badge/status-private-lightgrey">
+  <a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-red.svg"></a>
 </p>
 
 ---
