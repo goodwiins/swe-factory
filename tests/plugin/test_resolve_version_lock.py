@@ -21,6 +21,11 @@ def test_release_workflow_is_installed_only_with_the_baseline():
     active = REPO / WORKFLOW
     assert active.exists() == (REPO / "tools/release-base").exists()
     assert TEMPLATE.is_file()
+    workflow = TEMPLATE.read_text()
+    assert "github.event.check_run.app.id == 67" in workflow
+    assert "github.event.check_run.name == 'Travis CI - Branch'" in workflow
+    assert "github.event.check_run.head_sha == github.sha" in workflow
+    assert "github.event.check_run.conclusion == 'success'" in workflow
     if active.exists():
         assert active.read_bytes() == TEMPLATE.read_bytes()
 
@@ -149,11 +154,20 @@ def publish(release, tmp_path, monkeypatch):
     git("add", "tools/release-base", WORKFLOW)
     api = runpy.run_path(str(REPO / "tools/release.py"))
     runs = {"total_count": 1, "check_runs": [
-        {"id": 44, "status": "completed", "conclusion": "success", "name": "linux",
-         "app": {"id": 18001}, "check_suite": {"id": 55}}]}
-    suite = {"head_branch": "main", "app": {"id": 18001}}
-    monkeypatch.setitem(api["publish"].__globals__, "github",
-                        lambda path: suite if "check-suites" in path else runs)
+        {"id": 44, "status": "completed", "conclusion": "success", "name": "Travis CI - Branch",
+         "app": {"id": 67}, "check_suite": {"id": 55}, "external_id": "1234",
+         "details_url": "https://app.travis-ci.com/github/goodwiins/swe-factory/builds/1234"}]}
+    suite = {"id": 55, "head_branch": "main", "app": {"id": 67}, "status": "completed",
+             "conclusion": "success", "repository": {"full_name": "goodwiins/swe-factory"}}
+
+    def github(path):
+        if path == "check-suites/55":
+            return suite
+        assert path == (f"commits/{git('rev-parse', 'HEAD^')}/check-runs?"
+                        "check_name=Travis%20CI%20-%20Branch&app_id=67&filter=latest")
+        return runs
+
+    monkeypatch.setitem(api["publish"].__globals__, "github", github)
 
     def build(text):
         git("checkout", "-q", "source")
@@ -199,7 +213,10 @@ def test_two_releases_keep_history_and_move_only_release_and_tag(publish):
     assert git("rev-parse", "origin/release") == second
 
 
-@pytest.mark.parametrize("case", ["red", "newer", "app", "branch", "stale", "tag", "different"])
+@pytest.mark.parametrize("case", [
+    "red", "newer", "app", "branch", "stale", "tag", "different", "pr", "run-head",
+    "suite-head", "suite-app", "repository", "pending", "build", "unknown", "superseded",
+])
 def test_publish_fails_closed(publish, case):
     build, api, run, suite = publish
     source, candidate = build("first")
@@ -210,6 +227,24 @@ def test_publish_fails_closed(publish, case):
         run["id"] += 1
     if case == "app":
         run["app"]["id"] += 1
+    if case == "pr":
+        run["name"] = "Travis CI - Pull Request"
+    if case == "run-head":
+        run["head_sha"] = previous
+    if case == "suite-head":
+        suite["head_sha"] = previous
+    if case == "suite-app":
+        suite["app"]["id"] = 18001
+    if case == "repository":
+        suite["repository"]["full_name"] = "other/swe-factory"
+    if case == "pending":
+        suite["status"] = "in_progress"
+    if case == "build":
+        run["external_id"] = "4567"
+    if case == "unknown":
+        run["external_id"] = None
+    if case == "superseded":
+        suite["conclusion"] = "failure"
     if case == "branch":
         suite["head_branch"] = "topic"
     if case == "stale":
