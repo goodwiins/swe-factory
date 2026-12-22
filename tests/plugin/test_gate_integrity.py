@@ -427,17 +427,33 @@ def test_plain_helper_calls_and_reads_go_on(tmp_path, cmd):
     assert run_guard(root / "payload/factory/bin/gh-guard", home, bash(cmd)) == ""
 
 
-def test_an_error_in_the_check_never_lets_a_call_through(tmp_path):
+def test_an_error_in_the_check_never_lets_a_call_through(tmp_path, monkeypatch, capsys):
     # Review of #55, item 4: guard() read stdin, then raised; the fallback
     # handed main() an empty input, which it allows.
     root, home = make_plugin(tmp_path)
     guard = root / "payload/factory/bin/gh-guard"
-    deep = '{"a": ' * 3000 + "{}" + "}" * 3000
+    import io
+
+    def failed_check(raw):
+        raise RecursionError("injected check failure")
+
+    monkeypatch.setattr(G, "_decide", failed_check)
     for cmd, says in (("git push origin HEAD:refs/heads/factory/abc", "Blocked"),
                       ("~/.claude/factory/bin/factory push J1", "GOO-880")):
-        text = '{"tool_name": "Bash", "extra": %s, "tool_input": {"command": %s}}' % (
-            deep, json.dumps(cmd))
-        assert says in run_guard(guard, home, text)
+        text = json.dumps(bash(cmd))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+        forwarded = []
+
+        def fallback():
+            raw = sys.stdin.read()
+            forwarded.append(raw)
+            assert raw == text
+            print(run_guard(guard, home, raw))
+            return 0
+
+        assert G.guard(fallback) == 0
+        assert says in capsys.readouterr().out
+        assert forwarded == ([text] if cmd.startswith("git ") else [])
 
 
 def test_a_huge_gate_is_not_hashed(tmp_path, monkeypatch):
