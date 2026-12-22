@@ -65,6 +65,9 @@ class DraftComparison:
                     raise ValueError("missing or spent draft confirmation")
                 adapter.recheck()
                 rows = lookup(doc)
+                if any(row.get("state") not in ("OPEN", "CLOSED", "MERGED")
+                       or not isinstance(row.get("body"), str) for row in rows):
+                    raise ValueError("incomplete draft lookup")
                 adapter.rows = canonical(rows)
                 return rows
 

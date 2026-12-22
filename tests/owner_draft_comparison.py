@@ -150,6 +150,10 @@ def test_refuses_before_spending(draft, esc, monkeypatch, change, error):
     ("unavailable", None), ("extra-write", "unexpected draft transition"), ("document", "cannot publish"),
     ("during-lookup", "issue mismatch"), ("signature", "invalid shared signature"),
     ("during-redemption", "issue mismatch"),
+    ("missing-state", "incomplete draft lookup"),
+    ("missing-body", "incomplete draft lookup"),
+    ("invalid-state", "incomplete draft lookup"),
+    ("invalid-body", "incomplete draft lookup"),
 ])
 def test_no_clear_or_replay_after_spending(draft, esc, jobs, monkeypatch, change, error):
     consumer = draft.consumer
@@ -157,6 +161,14 @@ def test_no_clear_or_replay_after_spending(draft, esc, jobs, monkeypatch, change
     before, lookup = esc.get("j"), F.draft_candidates
     if change == "open":
         draft.rows.append(candidate())
+    elif change in ("missing-state", "missing-body", "invalid-state", "invalid-body"):
+        row = candidate("CLOSED")
+        field = change.split("-")[1]
+        if change.startswith("missing"):
+            row.pop(field)
+        else:
+            row[field] = None
+        draft.rows.append(row)
     elif change == "matched":
         draft.rows.append(candidate("CLOSED", f"body\n{MARKER}\n"))
     elif change == "incomplete":
