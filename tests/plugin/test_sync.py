@@ -426,6 +426,61 @@ def test_status_lists_conflicts(env) -> None:
     assert "0.1.0" in res.stdout and ".claude/factory/policy.md" in res.stdout
 
 
+def test_status_leaves_repairs_and_cleanup_pending(env) -> None:
+    home, plugin = env
+    assert run(home, plugin, "--session-start").returncode == 0
+    factory = home / ".claude/factory"
+    (factory / ".plugin-sync.json").write_bytes(b"{")
+    (factory / ".policy.md.123.sync-tmp").write_bytes(b"partial")
+    (factory / "bin/helper/store.py").write_bytes(b"# local edit")
+    (factory / "bin/factory").chmod(0o644)
+
+    def snapshot():
+        return {path: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+                for path in home.rglob("*") if path.is_file()}
+
+    before = snapshot()
+    res = run(home, plugin, "--status")
+    assert res.returncode == 0, res.stderr
+    assert "unreadable" in res.stdout and "mode fixes: 1" in res.stdout
+    assert ".claude/factory/bin/helper/store.py" in res.stdout
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize(("manifest", "root_var"), [
+    ("hooks/hooks.json", "CLAUDE_PLUGIN_ROOT"),
+    ("codex/hooks.json", "PLUGIN_ROOT"),
+])
+def test_host_sync_preserves_settings_and_job_state(env, manifest, root_var) -> None:
+    home, plugin = env
+    hooks = json.loads((REPO / manifest).read_text())["hooks"]["SessionStart"]
+    command, = (hook["command"] for group in hooks for hook in group["hooks"]
+                if "/scripts/factory-sync" in hook["command"])
+    protected = {
+        home / ".claude/settings.json": '{"permissions":{"allow":[]}}',
+        home / ".codex/config.toml": '[hooks]',
+        home / ".claude/factory/verify.mode": "shadow",
+        home / ".claude/factory/jobs/Example.2/job.json": '{"id":"Example.2","phase":"build"}',
+    }
+    for path, data in protected.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data)
+    policy = ".claude/factory/policy.md"
+    helper = ".claude/factory/bin/helper/store.py"
+    (home / policy).write_text("mine")
+    (home / helper).parent.mkdir(parents=True)
+    (home / helper).write_text("# local")
+    res = subprocess.run(["/bin/sh", "-c", command], cwd=home, input="{}", text=True,
+                         env={"PATH": os.defpath, "HOME": str(home), root_var: str(plugin.root)},
+                         capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    assert (home / helper).read_bytes() == plugin.files[helper][1]
+    backup, = (home / ".claude/factory/.plugin-sync-bak").rglob("store.py")
+    assert backup.read_text() == "# local"
+    assert (home / policy).read_text() == "mine" and state(home)["conflicts"] == [policy]
+    assert {p: p.read_text() for p in protected} == protected
+
+
 # ------------------------------------------------ review round 1 cases --
 
 
@@ -544,12 +599,19 @@ def test_conflict_fixed_by_hand_then_upgrade_proceeds(env) -> None:
     assert f.read_text() == "policy v2\n"
 
 
-def test_force_backs_up_the_file_it_replaces(env) -> None:
+def test_force_backs_up_the_named_conflict_and_still_repairs_runtime(env) -> None:
     home, plugin = env
     f = home / ".claude/factory/policy.md"
     f.write_text("mine\n")
     run(home, plugin, "--session-start")
-    run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
+    builder = home / ".claude/agents/factory-builder.md"
+    builder.write_text("another edit")
+    helper = ".claude/factory/bin/helper/store.py"
+    (home / helper).write_text("# local")
+    res = run(home, plugin, "--force", ".claude/factory/policy.md", tty=True)
+    assert res.returncode == 0, res.stderr
+    assert f.read_text() == "policy v1\n" and builder.read_text() == "another edit"
+    assert (home / helper).read_bytes() == plugin.files[helper][1]
     baks = list((home / ".claude/factory/.plugin-sync-bak").rglob("policy.md"))
     assert len(baks) == 1 and baks[0].read_text() == "mine\n"
 
