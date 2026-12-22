@@ -4543,7 +4543,8 @@ CODE_GH_FILE = re.compile(r"""\b(?:which|find_executable|resolve)\s*\(\s*['"]gh[
 
 
 def code_verdict(code: str, interp: str, cwd: str | None = None,
-                 depth: int = 3, src_dir: str | None = None) -> Reason | None:
+                 depth: int = 3, src_dir: str | None = None,
+                 git_reads: list[str] | None = None) -> Reason | None:
     """Python/node/ruby/perl/expect/osascript code given inline, in a heredoc
     or (GOO-1073, gap 6) in a script file a call runs. depth: how deep the
     reads that brought it are nested (spawn_verdict)."""
@@ -4607,7 +4608,7 @@ def code_verdict(code: str, interp: str, cwd: str | None = None,
         why = verdict(text, cwd or "", 4)  # one nesting level left
         if why:
             return why
-    return spawn_verdict(code, interp, cwd, depth) or local_imports_verdict(
+    return spawn_verdict(code, interp, cwd, depth, src_dir, git_reads) or local_imports_verdict(
         code, interp, src_dir or cwd, cwd)  # GOO-1073 (gap 5a); review round 1
 
 
@@ -9036,7 +9037,58 @@ def _shell_line(values: list) -> str | None:
     return first if isinstance(first, str) else None
 
 
-def py_spawns(masked: str, lits: list) -> list[tuple[str, object]]:
+def git_reader_calls(code: str) -> list[str]:
+    """GOO-1152: expand a file-local _git(*args) only if every reference
+    calls it directly with one of the changed-file reader's argv shapes.
+    No arbitrary git options, indirect callers, or shell evaluation."""
+    import ast
+    tree = ast.parse(code)
+    nodes = list(ast.walk(tree))
+    defs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_git"]
+    if len(defs) != 1 or sum(isinstance(n, ast.Starred) for n in nodes) != 1:
+        return []
+    fn = defs[0]
+    # Match the entire forwarding statement, including the absence of
+    # executable/shell overrides and any mutation before the call.
+    expected = ast.parse('def _git(*args: str) -> str:\n'
+                         '    result = subprocess.run(["git", *args], capture_output=True, '
+                         'text=True, check=False)').body[0]
+    if (fn.decorator_list or ast.dump(fn.args) != ast.dump(expected.args) or
+            ast.dump(fn.body[0]) != ast.dump(expected.body[0])):
+        return []
+    calls = [n for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "_git"]
+    if (code.count("_git") != len(calls) + 1 or
+            re.search(r"\b(?:globals|locals|vars|getattr|__dict__)\b", code) or
+            len(calls) != sum(isinstance(n, ast.Name) and n.id == "_git" for n in nodes)):
+        return []
+    # A free variable after diff could be an option such as --output.
+    # Require the revision and directory to come from those Git reads,
+    # with no rebinding or additional uses.
+    plan = ast.parse('''
+merge_base = _git("merge-base", base, "HEAD").strip()
+_git("diff", "--name-status", "-z", "-M", "--diff-filter=ACMR", merge_base)
+top = _git("rev-parse", "--show-toplevel").strip()
+_git("-C", top, "ls-files", "-z", "--others", "--exclude-standard")
+''')
+    assignments = {ast.dump(n) for n in nodes if isinstance(n, ast.Assign)}
+    for assignment in (plan.body[0], plan.body[2]):
+        name = assignment.targets[0].id
+        if (sum(isinstance(n, ast.Name) and n.id == name for n in nodes) != 2 or
+                ast.dump(assignment) not in assignments):
+            return []
+    expected_calls = {ast.dump(n) for n in ast.walk(plan) if isinstance(n, ast.Call)
+                      and isinstance(n.func, ast.Name)}
+    if len(calls) != len(expected_calls) or {ast.dump(n) for n in calls} != expected_calls:
+        return []
+    commands = []
+    for site in calls:
+        words = [arg.value if isinstance(arg, ast.Constant) else None for arg in site.args]
+        commands.append(_command([["git", *words]], False))
+    return commands
+
+
+def py_spawns(masked: str, lits: list, git_reads: list[str] | None = None) -> list[tuple[str, object]]:
     """GOO-1073 (gap 5a): (what, command) for each place Python code starts
     a process or evaluates code: command is a command line, ("code", text)
     for exec/eval/compile of a literal, or None when the guard cannot read
@@ -9171,9 +9223,48 @@ def py_spawns(masked: str, lits: list) -> list[tuple[str, object]]:
             found.append((what, _command([vals[0], *rest[1:]], False) if ok else None))
         elif kws.get("shell", "False").strip() not in ("False", "0", "None", ""):
             found.append((what, _shell_line(vals)))
+        elif git_reads and what == "subprocess.run" and vals == [["git", None]] and re.fullmatch(
+                r"\[\s*\x01\d+\x02,\s*\*args\s*\]", pos[0]):
+            found.extend((what, cmd) for cmd in git_reads)
         else:
             found.append((what, _command(vals)))
     return found
+
+
+def node_python_reader(masked: str, lits: list, args: list[str]) -> str | None:
+    """GOO-1152: a sibling Python script, with a base ref as one data
+    argument. Require the module path bindings and literal options. Never
+    infer an executable, a directory, or a script from a variable."""
+    if len(args) != 3 or lit_value(args[0], lits) != "python3":
+        return None
+    # Only unambiguous literals, represented as single tokens in masked.
+    def literal(m):
+        value = lit_value(m.group(), lits)
+        return repr(value) if isinstance(value, str) and re.fullmatch(r"[\w.:-]+", value) else "?"
+    argv, opts = (CODE_LIT.sub(literal, a) for a in args[1:])
+    match = re.fullmatch(
+        r"\[\s*path\.join\(SCRIPT_DIR,\s*'([a-zA-Z_]\w*\.py)'\),\s*'--base',\s*args\.base,"
+        r"\s*'--kind',\s*'frontend',?\s*\]", argv)
+    if not match or not re.fullmatch(r"\{\s*cwd:\s*REPO_ROOT,\s*encoding:\s*'utf8'\s*\}", opts):
+        return None
+    lines = set(CODE_LIT.sub(literal, masked).splitlines())
+    if not all(line in lines for line in (
+        "import { execFileSync } from 'node:child_process';",
+        "import path from 'node:path';",
+        "import { fileURLToPath } from 'node:url';",
+        "const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));",
+        "const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');",
+    )):
+        return None
+    if (len(re.findall(r"\bSCRIPT_DIR\b", masked)) != 3 or
+            len(re.findall(r"\bexecFileSync\b", masked)) != 2 or
+            re.search(r"\bREPO_ROOT\b", re.sub(
+                r"const REPO_ROOT = |path\.join\(REPO_ROOT,|cwd:\s*REPO_ROOT,", "", masked)) or
+            re.search(r"\bpath\b(?!\s+from\b|\s*\.(?:dirname|resolve|join|relative)\(|\.sep\b)"
+                      r"|\bfileURLToPath\b(?!\s*\}|\(import\.meta\.url\))"
+                      r"|\bimport\.meta\.url\b(?!\))", masked)):
+        return None
+    return match.group(1)
 
 
 def js_spawns(masked: str, lits: list, raw: str) -> list[tuple[str, object]]:
@@ -9246,6 +9337,10 @@ def js_spawns(masked: str, lits: list, raw: str) -> list[tuple[str, object]]:
                 cmd = " ".join(words) if all(isinstance(w, str) for w in words) else None
             else:
                 cmd = _command([words], False)
+            if cmd is None and fn == "execFileSync" and not before.endswith("."):
+                sibling = node_python_reader(masked, lits, args)
+                if sibling:
+                    cmd = ("python-reader", sibling)
             found.append((fn, cmd))
     for bm in re.finditer(r"\bBun\s*\.\s*spawn(?:Sync)?\s*\(", masked):
         got = call_args(masked, bm.end() - 1)
@@ -9459,7 +9554,8 @@ def stdin_program(cmd: str, interp: str, what: str) -> Reason | None:
     return None
 
 
-def spawn_verdict(code: str, interp: str, cwd: str | None, depth: int) -> Reason | None:
+def spawn_verdict(code: str, interp: str, cwd: str | None, depth: int,
+                  src_dir: str | None = None, git_reads: list[str] | None = None) -> Reason | None:
     """GOO-1073 (gap 5a): a reason to deny interpreter code that starts a
     process with a command the guard cannot read as literal words, or
     evaluates code it cannot read; each literal command line is read as the
@@ -9477,15 +9573,27 @@ def spawn_verdict(code: str, interp: str, cwd: str | None, depth: int) -> Reason
             return deny(f"{interp} code whose strings or comments the guard cannot delimit, "
                         "in code that may start a process", SPAWN_HINT)
         masked, lits = scanned
-        found = (py_spawns(masked, lits) if lang == "py" else js_spawns(masked, lits, code)
-                 if lang == "js" else rb_pl_php_lua_spawns(masked, lits, lang))
+        found = (py_spawns(masked, lits, git_reads) if lang == "py" else
+                 js_spawns(masked, lits, code) if lang == "js" else
+                 rb_pl_php_lua_spawns(masked, lits, lang))
     if found and CODE_CHDIR.search(code):
         cwd = None  # review round 1: cwd='b', {cwd: 'b'}, os.chdir: a folder the guard does not follow
     for what, cmd in found:
         if cmd is None:
             return deny(f"{interp} code that starts a process or runs code ({what}) the guard "
                         "cannot read as literal words", SPAWN_HINT)
-        if isinstance(cmd, tuple):
+        if isinstance(cmd, tuple) and cmd[0] == "python-reader":
+            if not src_dir or interp != "node":
+                return deny("a Python helper without a Node module directory", SCRIPT_HINT)
+            mention = chat_mention(code)
+            if mention:
+                return deny(f"a Node script that names {mention}", chat_hint(mention))
+            path = os.path.join(src_dir, cmd[1])
+            root = os.path.dirname(os.path.dirname(src_dir))
+            why = one_script_verdict(path, "python-reader", ["python3", path], root,
+                                     {}, code, depth, False)
+            CALL_STATE.setdefault("readers", set()).add(path)
+        elif isinstance(cmd, tuple):
             why = code_verdict(cmd[1], interp, cwd, depth + 1)
         else:
             why = stdin_program(cmd, interp, what) or verdict(cmd, cwd or "", max(4, depth + 1))
@@ -10175,6 +10283,9 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
     file the interpreter may load (interp_preloads); none, or a folder,
     runs nothing."""
     node_test = lang == "node-test"
+    reader = lang == "python-reader"
+    if reader and os.path.islink(word):
+        return deny(f"a linked Python helper {word}", SCRIPT_HINT)
     if node_test:
         lang = "node"
     optional = lang.endswith("?")
@@ -10227,6 +10338,8 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
         real = os.path.realpath(path)
         st = os.stat(real)
     except (FileNotFoundError, NotADirectoryError):
+        if reader:
+            return deny(f"a missing Python helper {shown}", SCRIPT_HINT)
         if node_test:
             return deny(f"a missing Node test file {shown}", SCRIPT_HINT)
         # Nothing there to run now, and nothing the call writes there (the
@@ -10237,7 +10350,7 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
         if GUESS[0]:
             return None  # code read as a shell's on a guess: no file to read
         return deny(f"a script {shown} the guard cannot read", SCRIPT_HINT)
-    if factory_program(real) or lang == "exec" and (
+    if (not reader and factory_program(real)) or lang == "exec" and (
             on_path(word, path) or "/node_modules/.bin/" in path.replace(os.sep, "/")):
         return None  # review round 1: a package's bin, as npx runs it
     if not _st.S_ISREG(st.st_mode):
@@ -10256,10 +10369,11 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
         if lang == "exec":
             return None  # a compiled program: out of reach
         return deny(f"a script {shown} that is not text", SCRIPT_HINT)
-    if node_test:
+    if node_test or reader:
         mention = chat_mention(data.decode("utf-8", "replace"))
         if mention:
-            return deny(f"a Node test {shown} that names {mention}", chat_hint(mention))
+            what = "Node test" if node_test else "Python helper"
+            return deny(f"a {what} {shown} that names {mention}", chat_hint(mention))
     kind, prog = script_lang(real, data, lang)
     if kind is None:
         return deny(f"a script {shown} run by {prog}, a program the guard does not read",
@@ -10290,7 +10404,14 @@ def read_script_file(real: str, st, data: bytes, kind: str, here: str | None, de
         why, carried = script_read(data.decode("utf-8", "replace"), kind, here, depth,
                                    dotglob, real)
         SCRIPTS_READ[key] = (why, carried)
-    CALL_STATE.update(carried)
+    # A module-relative helper is read inside two nested scripts. Inspect
+    # writes in the enclosing shell as well, even on a cached script read.
+    for path in carried.get("readers", ()):
+        name, full = _fold(os.path.basename(path)), _fold(path)
+        note_script_run(name, path)
+        if _written("o", name, full) or _written("h", name, full):
+            return deny(f"a call that writes and runs {path}", SCRIPT_HINT)
+    carry_script_state(carried)
     if why:
         return deny(f"{why} (in the script {shown})", why.hint)
     return None
@@ -10346,6 +10467,15 @@ def script_read(text: str, kind: str, here: str | None, depth: int,
     shapes; a push or a gh download in it is carried back (and returned)."""
     saved = ({k: set(v) if isinstance(v, set) else dict(v) if isinstance(v, dict) else v
               for k, v in CALL_STATE.items()}, CALL_TEXT[0], CALL_WHOLE[0], GUESS[0])
+    git_reads = None
+    if kind == "python-reader":
+        try:
+            git_reads = git_reader_calls(text)
+        except (SyntaxError, ValueError, RecursionError):
+            git_reads = None
+        if not git_reads:
+            return deny("a Python helper without verifiable Git reads", SPAWN_HINT), {}
+        kind = "python3"
     if kind == "sh":
         text = comment_lines_dropped(text)
         if path:
@@ -10365,14 +10495,24 @@ def script_read(text: str, kind: str, here: str | None, depth: int,
                 TARGETS["targets"][1]) or CALL_STATE.get("late")
         else:
             why = code_verdict(text, kind, here, depth + 1,
-                               os.path.dirname(path) if path else None)
+                               os.path.dirname(path) if path else None, git_reads)
         carried = {k: True for k in ("pushes", "fetched", "gh_fetched") if CALL_STATE.get(k)}
+        if CALL_STATE.get("readers"):
+            carried["readers"] = CALL_STATE["readers"] | ({path} if path else set())
     finally:
         CALL_STATE.clear()
         CALL_STATE.update(saved[0])
         CALL_TEXT[0], CALL_WHOLE[0], GUESS[0] = saved[1], saved[2], saved[3]
-    CALL_STATE.update(carried)
+    carry_script_state(carried)
     return why, carried
+
+
+def carry_script_state(carried: dict) -> None:
+    for key, value in carried.items():
+        if key == "readers":
+            CALL_STATE.setdefault(key, set()).update(value)
+        else:
+            CALL_STATE[key] = value
 
 
 # Gap 3: gh reads that write files. `gh release download`, `gh run
