@@ -799,9 +799,8 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     first = (job.get("decision") or {}).get("verdict") or ""
     if first != "APPROVE":
         print(f"EVIDENCE: NONE decision is {first or 'missing'}, needs the human"); sys.exit(1)
-    why = saved_answer_problem(job) if job.get("home") in (None, host()) else None
-    recorded = any("answer_sha" in row or row.get("note") == f"answers-{k}.md" or row.get("answered")
-                   for k, row in enumerate(job.get("reopens") or [], 1))
+    why = saved_answer_problem(job, local=job.get("home") in (None, host()))
+    recorded = any("answer_sha" in row for row in job.get("reopens") or [])
     if recorded and job["decision"].get("answers_sha") != saved_answer_set(job):
         why = why or "the home Mac has not verified the saved owner answers for this approval"
     why = why or provisional_problem(job)

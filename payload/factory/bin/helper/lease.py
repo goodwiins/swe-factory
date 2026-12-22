@@ -1181,7 +1181,7 @@ def cmd_handoff(job: str) -> None:
 
 def let_go(d: dict) -> None:
     """GOO-899: drop this session's own live lease on job `d`, a job the
-    loop now skips (its repo folder is not on this Mac): it would rank
+    loop cannot resume here. Otherwise it would rank
     first again on every pass, and in mode on fill a slot, until it lapsed.
     `d["lease"]` is cleared too, for the caller's list."""
     if not session_id() or lease_state(d) != "mine":
@@ -1289,10 +1289,9 @@ def cmd_active(argv: list[str] | None = None) -> None:
             # still holds this Mac (below), as any job does.
             manual.append(d["id"])
             continue
-        missing = folder_skip(d)
+        missing = resume_skip(d)
         if missing:
-            # GOO-899: its session cannot open here; never handed out, and
-            # this session's own lease on it is let go.
+            # Relinquish only this session's own lease on a skipped job.
             let_go(d)
             skipped.append({"id": d["id"], "why": missing})
             continue
@@ -1360,9 +1359,7 @@ def _active_on(k: int) -> None:
             missing = loop_skip(d)  # GOO-904: admit's `drive <job> first` uses it too
             if missing:
                 if autonomous_ok(job_repo(d)):
-                    # GOO-899 (folder_skip, not one another session drives):
-                    # its session cannot open here: never handed out, and
-                    # this session's own lease on it is let go.
+                    # Do not refresh this session's lease on a skipped job.
                     let_go(d)
                     skipped.append({"id": d["id"], "why": missing})
                 continue  # GOO-879: never handed out; running, it still fills a slot
@@ -1422,9 +1419,9 @@ def _active_extra(k: int) -> None:
                   key=lambda d: d["id"])
     skipped = []
     for d in mine:
-        missing = folder_skip(d)
+        missing = resume_skip(d)
         if missing:
-            let_go(d)   # GOO-899: its session cannot open here
+            let_go(d)
             skipped.append({"id": d["id"], "why": missing})
     mine = [d for d in mine if d["id"] not in {x["id"] for x in skipped}]
     if mine:
