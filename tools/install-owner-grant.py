@@ -219,6 +219,10 @@ def rollback(stage):
 
 def manage(action):
     stage = ROOT.with_name("." + ROOT.name + "-install")
+    if action == "check-removed":
+        require(not any(present(path) for path in (ROOT, stage, LEDGER)), "signer path remains")
+        require(not local_account(), "local signer account remains")
+        return
     if present(stage):
         require(action == "remove" and not present(ROOT), "incomplete install, inspect and remove first")
         rollback(stage)
@@ -236,8 +240,8 @@ def manage(action):
 def main():
     require(sys.platform == "darwin" and os.geteuid() == 0 and sys.flags.isolated and sys.flags.no_site,
             "requires macOS root and /usr/bin/python3 -IS")
-    require(len(sys.argv) == 2 and sys.argv[1] in ("install", "check", "remove"),
-            "expected install, check or remove")
+    require(len(sys.argv) == 2 and sys.argv[1] in ("install", "check", "remove", "check-removed"),
+            "expected install, check, remove or check-removed")
     os.umask(0o077)
     check(ROOT.parent, 0, 0o755, True)
     # macOS grants daemon group write access to /private/var/run.

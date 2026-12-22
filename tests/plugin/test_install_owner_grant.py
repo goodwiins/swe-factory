@@ -178,3 +178,43 @@ def test_interrupted_remove_checks_account_identity_on_retry(mac, monkeypatch):
     mac.account["GeneratedUID"] = original
     mac.manage("remove")
     assert not mac.account
+
+
+@pytest.mark.parametrize("residue", ["none", "account", "tree", "stage", "ledger"])
+def test_check_removed_is_read_only(mac, residue):
+    if residue == "none":
+        mac.manage("check-removed")
+        assert not mac.account and not mac.ROOT.exists() and not mac.LEDGER.exists()
+        return
+    stage = mac.ROOT.with_name("." + mac.ROOT.name + "-install")
+    if residue == "account":
+        mac.account["GeneratedUID"] = "existing"
+    elif residue == "tree":
+        mac.ROOT.mkdir()
+    elif residue == "stage":
+        stage.mkdir()
+    else:
+        mac.LEDGER.symlink_to(mac.ROOT)  # a dangling link still counts
+    with pytest.raises(ValueError, match="remains"):
+        mac.manage("check-removed")
+    assert bool(mac.account) == (residue == "account")
+    assert mac.ROOT.exists() == (residue == "tree")
+    assert stage.exists() == (residue == "stage")
+    assert mac.LEDGER.is_symlink() == (residue == "ledger")
+
+
+def test_documented_synthetic_request_matches_the_signer():
+    import ast
+    import json
+
+    # Parse only the literal. Never execute a runbook or open a terminal.
+    guide = SCRIPT.parents[1] / "docs/owner-signer-install.md"
+    block = guide.read_text().split("/usr/bin/python3 -IS - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    tree = ast.parse(block)
+    request = next(ast.literal_eval(node.value) for node in tree.body
+                   if isinstance(node, ast.Assign) and node.targets[0].id == "expected")
+    spec = importlib.util.spec_from_file_location("owner_grant", SCRIPT.with_name("owner-grant.py"))
+    signer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(signer)
+    assert json.loads(signer.operation(request)) == request
+    assert request["argv"] == ["resolve", "Synthetic.1", "--waive", "pr_review", "--to", "approve"]
