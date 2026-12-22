@@ -156,7 +156,8 @@ class Resolve:
 class _ResolveStore:
     """A single dispatch's shared-state adapter. Other store operations keep their native checks."""
 
-    def __init__(self, consumer, expected, confirmed):
+    def __init__(self, consumer, expected, confirmed, journal):
+        self.journal = journal
         self.consumer = consumer
         self.store = consumer.engine.STORE
         self.expected = expected
@@ -223,28 +224,35 @@ class _ResolveStore:
         before = _read_state(engine, target, owner.reader, owner.allowed_signers, self.store)
         if digest(canonical(before)) != self.current:
             raise ValueError("changed shared predecessor")
+        new_digest = digest(payload)
+        with self.journal.updating(target, self.current, successor, new_digest):
+            self._publish(target, successor, payload)
+        self.current = new_digest
+        self.signature = signature
+        owner.checkpoint = successor
+
+    def _publish(self, target, successor, payload):
+        owner = self.consumer
+        engine = owner.engine
         try:
             receipt = owner.update(target, payload)
         except engine.LinearTransportError as exc:
             # save_shared may reconcile this exception by token. A missing
             # receipt must stop the entire dispatch, even if the write landed.
             raise ValueError("unconfirmed shared update") from exc
-        if (not isinstance(receipt, dict) or set(receipt) != {"success", "attachment"}
-                or receipt.get("success") is not True
-                or receipt.get("attachment") != {"id": target.attachment, "url": target.url}):
+        expected = {"success": True, "attachment": {"id": target.attachment, "url": target.url,
+                    "metadata": {"rev": successor.revision, "write_token": successor.write_token}}}
+        if canonical(receipt) != canonical(expected):
             raise ValueError("wrong shared update receipt")
         after = _read_state(engine, successor, owner.reader, owner.allowed_signers, self.store)
         if canonical(after) != payload:
             raise ValueError("different signed successor")
-        self.current = digest(payload)
-        self.signature = signature
-        owner.checkpoint = successor
 
 
 class ResolveConsumer:
     """All dependencies belong to the trusted process. Only apply's grant crosses into it."""
 
-    def __init__(self, engine, plan, reader, allowed_signers, redeem, *, sign_state, update):
+    def __init__(self, engine, plan, reader, allowed_signers, redeem, *, sign_state, update, checkpoints):
         self.engine = engine
         self.plan = plan
         self.reader = reader
@@ -252,14 +260,23 @@ class ResolveConsumer:
         self.redeem = redeem
         self.sign_state = sign_state
         self.update = update
-        self.checkpoint = plan.target
+        self.checkpoints = checkpoints
+        self.checkpoint = checkpoints.load()
 
     def request(self):
         """Build the exact preview for the signer from independently verified inputs."""
-        target = self.plan.target
+        with self.checkpoints.locked() as journal:
+            return self._request(journal)
+
+    def _request(self, journal):
+        target, state = journal.current()
+        if self.plan.target != target:
+            raise ValueError("stale resolve assignment")
         runtime = self.engine
         argv = self.plan.argv()
         doc = read_state(runtime, target, self.reader, self.allowed_signers)
+        if digest(canonical(doc)) != state:
+            raise ValueError("checkpoint metadata mismatch")
         head = doc.get("pushed_head")
         if not head or doc.get("phase") != "escalated":
             raise ValueError("expected an escalated job with a pushed head")
@@ -270,16 +287,20 @@ class ResolveConsumer:
                    f"issue {target.issue} team {target.team} project {target.project}"]
         return {"argv": argv, "job": target.job, "repo": target.repo, "linear": target.identifier,
                 "phase": "escalated", "rev": target.revision, "head": head, "details": details,
-                "state_sha256": digest(canonical(doc))}
+                "state_sha256": state}
 
     def apply(self, grant):
         """Keep the native terminal gate and the grant check inside the same dispatch."""
+        with self.checkpoints.locked() as journal:
+            return self._apply(grant, journal)
+
+    def _apply(self, grant, journal):
         runtime, target = self.engine, self.plan.target
         if (threading.active_count() != 1 or runtime._OWNER_GRANT["job"] is not None
                 or target != self.checkpoint or not callable(self.sign_state) or not callable(self.update)
                 or runtime.sys.argv[1:] != self.plan.argv() or not runtime.owner_terminal()):
             raise ValueError("expected an isolated owner resolve command")
-        expected = self.request()
+        expected = self._request(journal)
         native, store, cache = runtime.is_owner, runtime.STORE, runtime.write_local
         spent = False
 
@@ -297,15 +318,15 @@ class ResolveConsumer:
             shared = {k: v for k, v in doc.items() if k not in runtime.LOCAL_FIELDS}
             if (digest(canonical(shared)) != expected["state_sha256"]
                     or [line for line in lines if line] != self.plan.lines(expected["head"])
-                    or not native(doc, *lines) or self.request() != expected):
+                    or not native(doc, *lines) or self._request(journal) != expected):
                 raise ValueError("resolve refused or changed during owner confirmation")
             # The signer returns None only after successful atomic consumption.
             # Transport failures must raise, including any unconfirmed reply.
             if self.redeem(expected, grant) is not None:
                 raise ValueError("unexpected redemption result")
-            if self.request() != expected:
+            if self._request(journal) != expected:
                 raise ValueError("resolve changed during redemption")
-            runtime.STORE = _ResolveStore(self, expected, doc)
+            runtime.STORE = _ResolveStore(self, expected, doc, journal)
             runtime.write_local = runtime.STORE.write_local
             spent = True
             return True

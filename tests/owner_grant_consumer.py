@@ -11,6 +11,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "plugin"))
 sys.path.insert(0, str(Path.cwd()))
+from owner_checkpoint import LocalCheckpoint  # noqa: E402
+from owner_consumer import canonical, digest  # noqa: E402
 from owner_consumer import Assignment, Resolve, ResolveConsumer, STATE_NAMESPACE, read_state  # noqa: E402
 from test_owner_grant import signer  # noqa: F401
 from test_resolve import F, call, esc, jobs, prompts, snapshot  # noqa: F401
@@ -46,18 +48,23 @@ def prepare(esc, jobs, signer, monkeypatch):
     note.write_text("Synthetic approval.")
     assert esc.get("j")["linear"] == "GOO-1"
 
+    # Seed trusted fixture state once. A restart must load it without signing again.
+    root = jobs.parent.resolve() / "checkpoint"
+    doc = esc.get("j")
+    initial = Assignment(repo="nous", github=F.CTX.GH_REPO, job="j", url=F.CTX.JOB_URL + "j",
+                         attachment="attachment-a", identifier="GOO-1", issue="fixture-GOO-1",
+                         team="team-a", project="project-a", revision=doc["rev"],
+                         write_token=doc["write_token"])
+    sign(signer, {"id": initial.attachment, "url": initial.url, "metadata": doc}, initial.relation())
+    esc.docs["j"] = deepcopy(doc)
+    esc._ids = {"j": initial.attachment}
+    LocalCheckpoint(root).provision(initial, digest(canonical(doc)))
+
     def make(waivers=("pr_review",), with_note=True, explicit_repo=False):
-        doc = esc.get("j")
-        doc.pop("shadow_signature", None)
-        target = Assignment(repo="nous", github=F.CTX.GH_REPO, job="j", url=F.CTX.JOB_URL + "j",
-                            attachment="attachment-a", identifier="GOO-1", issue="fixture-GOO-1",
-                            team="team-a", project="project-a", revision=doc["rev"],
-                            write_token=doc["write_token"])
-        node = {"id": target.attachment, "url": target.url, "metadata": doc}
-        reader = Reader(sign(signer, node, target.relation()))
-        # LinearStore.get preserves every non-local field, including the signature.
-        esc.docs["j"] = deepcopy(doc)
-        esc._ids = {"j": target.attachment}
+        checkpoints = LocalCheckpoint(root)
+        target = checkpoints.load()
+        reader = Reader({"id": target.attachment, "url": target.url, "metadata": esc.get("j"),
+                         "issue": target.relation()})
         plan = Resolve(target, waivers, note if with_note else None, explicit_repo)
         monkeypatch.setattr(sys, "argv", ["factory", *plan.argv()])
 
@@ -69,11 +76,15 @@ def prepare(esc, jobs, signer, monkeypatch):
             doc = json.loads(payload)
             assert not set(F.LOCAL_FIELDS).intersection(doc)
             esc.write(doc)
-            reader.page["nodes"][0]["metadata"] = deepcopy(doc)
-            return {"success": True, "attachment": {"id": previous.attachment, "url": previous.url}}
+            stored = esc.get(previous.job)
+            reader.page["nodes"][0]["metadata"] = deepcopy(stored)
+            attachment = {"id": esc._ids[stored["id"]], "url": F.CTX.JOB_URL + stored["id"],
+                          "metadata": {k: stored[k] for k in ("rev", "write_token")}}
+            return {"success": True, "attachment": attachment}
 
         return ResolveConsumer(F, plan, reader, signer.ALLOWED, signer.redeem,
-                               sign_state=lambda data: sign_state(signer, data), update=update)
+                               sign_state=lambda data: sign_state(signer, data), update=update,
+                               checkpoints=checkpoints)
 
     return make
 
@@ -98,6 +109,7 @@ def test_exact_dispatch_and_waivers(prepare, signer, esc, jobs, waivers, with_no
     assert consumer.checkpoint.revision == consumer.plan.target.revision + 3
     assert read_state(F, consumer.checkpoint, consumer.reader, signer.ALLOWED) == result
     assert F.read_local("j")["cache"] == result
+    assert LocalCheckpoint(consumer.checkpoints.path).load() == consumer.checkpoint
     for key in waivers:
         assert result[key] == "waived:" + result["pushed_head"]
     if with_note:
@@ -182,7 +194,9 @@ def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc,
     esc.failing.clear()
     assert consumer.checkpoint.revision == consumer.plan.target.revision + 1
     assert read_state(F, consumer.checkpoint, consumer.reader, signer.ALLOWED) == esc.get("j")
-    consumer.plan = replace(consumer.plan, target=consumer.checkpoint)
+    previous = consumer.checkpoint
+    consumer = prepare()
+    assert consumer.plan.target == previous
     before = snapshot(esc, jobs)
     with pytest.raises(ValueError, match="signature"):
         consumer.apply(grant)

@@ -127,7 +127,9 @@ The adapter rechecks the predecessor against both sources after signing.
 The trusted `update(previous_assignment, signed_metadata_bytes)` callback
 must update only that attachment, never create a new one or replay a
 mutation. It must supply a confirmed receipt containing `success: true`
-and the returned attachment's exact `id` and `url`. Only after a fresh
+and the returned attachment's exact `id`, `url` and `metadata` with the
+new `rev` and `write_token`. These values must come from the provider.
+Echoing the request cannot establish a receipt. Only after a fresh
 independent lookup and the writer's own read match the signed bytes can
 `consumer.checkpoint` advance. The local cache must match that same revision
 and signature, with machine-local values kept separate.
@@ -135,10 +137,24 @@ and signature, with machine-local values kept separate.
 A missing receipt, ambiguous lookup or divergent read stops resolve.
 The grant stays spent and an unconfirmed remote write may have landed.
 Reconcile it independently before retrying. Confirmed earlier steps stand.
-The checkpoint is in memory only. This fixture has no protected durable
-checkpoint, provider update adapter or cross-host serialization. A real
-writer must address concurrent changes between the final check and the
-update, plus recovery after a crash.
+
+The inactive [local checkpoint](../tools/owner_checkpoint.py) requires a
+dedicated private directory per job under an independently protected
+parent. A trusted caller provisions it once from the reconciled assignment
+and digest of the exact signed metadata. Every cooperating writer on this
+host must use that same directory. A nonblocking lock spans the dispatch.
+Before each provider update the writer atomically records both the last
+confirmed checkpoint and the pending successor, syncing the file and
+directory. Confirmation replaces that record. An interrupted update, missing
+state or leftover staging file blocks further use. There is no automatic
+recovery or reseeding.
+
+This lock only serializes local writers. Directory permissions alone cannot
+protect the record from code running as its owner or detect backup rollback.
+Deployment still needs a protected service and signer, independently
+verified storage and recovery, a real provider receipt and read-back adapter,
+and coordination across Macs. The journal covers shared metadata updates,
+leaving comments, labels and other effects outside its scope.
 
 ### Migration and live verification
 
