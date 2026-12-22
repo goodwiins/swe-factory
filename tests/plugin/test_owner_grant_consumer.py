@@ -12,4 +12,5 @@ def test_shadow_resolve_consumer(tmp_path):
                     ROOT / "tests/owner_grant_consumer.py", ROOT / "tests/owner_shared_state.py",
                     ROOT / "tests/owner_reply_comparison.py"],
                    cwd=tmp_path, check=True,
+                   umask=0o002,  # Reproduce group-writable CI defaults in the child only.
                    env={"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": os.environ["PATH"]})
