@@ -55,3 +55,6 @@ payload/factory/tests/fixtures/verify/draft-a6-goo715-r3.md
 
 # factory job worktrees (F init --repo swe-factory)
 .claude/worktrees/
+
+# Local build of the shadow authentication prompt
+/tools/owner-launch
