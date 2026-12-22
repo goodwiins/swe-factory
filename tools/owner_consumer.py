@@ -380,12 +380,31 @@ class ResolveConsumer:
             spent = True
             return True
 
+        # cmd_reopen restores its archived decision only on OSError or
+        # SystemExit. Let adapter refusals take that same rollback path,
+        # then propagate the original error without retrying the mutation.
+        class ReopenSaveError(OSError):
+            pass
+
+        save = runtime.save
+
+        def save_with_rollback(data, **kwargs):
+            try:
+                return save(data, **kwargs)
+            except Exception as exc:
+                if not spent or data.get("phase") != "approve" or isinstance(exc, OSError):
+                    raise
+                raise ReopenSaveError() from exc
+
         # The dispatcher uses module globals. This private instance must be
         # dedicated to one command. Never install this in a shared runtime.
-        runtime.is_owner = guarded
+        runtime.is_owner, runtime.save = guarded, save_with_rollback
         try:
             runtime.dispatch(runtime.repo_flag(expected["argv"]))
             if not spent:
                 raise ValueError("resolve did not check the grant")
+        except ReopenSaveError as failure:
+            raise failure.__cause__
         finally:
+            runtime.save = save
             runtime.is_owner, runtime.STORE, runtime.write_local = native, store, cache

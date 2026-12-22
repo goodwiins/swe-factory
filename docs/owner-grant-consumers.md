@@ -30,8 +30,10 @@ gate, re-reads authenticated state, redeems the grant and re-reads again
 before the first protected write. A failed or unconfirmed redemption must
 raise. The signer returns `None` only after consuming the pending record.
 After redemption the consumer installs a scoped store adapter for this
-dispatch. It restores the original store, cache writer and owner check
-even after a refusal or interruption.
+dispatch. A refused reopen save takes the native decision rollback path
+and propagates the original error. A missing receipt still requires
+independent reconciliation before retry. The consumer restores the original
+store, save function, cache writer and owner check on exit.
 
 [The integration cases](../tests/owner_grant_consumer.py) use temporary
 keys, simulated OS authentication and fake providers. They check the waiver,
@@ -59,7 +61,7 @@ protection. Existing approval and publication requirements still apply.
 ## Deployment limits
 
 The consumer requires a dedicated single-threaded process. It temporarily
-wraps that instance's `is_owner`, `STORE` and `write_local` and must never
+wraps that instance's `is_owner`, `STORE`, `save` and `write_local` and must never
 run in a shared interpreter.
 The instance, profile files, local checkout, note directory, trust file,
 reader, checkpoint and signer transport must be independently protected.
