@@ -29,20 +29,21 @@ class Confirmation:
         return True
 
 
-@pytest.fixture(params=["claude", "codex"])
+@pytest.fixture(params=[("claude", "POLICY"), ("codex", "POLICY")])
 def reply(request, chat, jobs, signer, monkeypatch, capsys):
+    client, kind = request.param
     store = chat["store"]
     path = jobs / JOB
     head = "c" * 40
     decision = path / "decision.md"
-    decision.write_text(decision.read_text().replace("KIND: POLICY", f"KIND: POLICY\nHEAD: {head}"))
+    decision.write_text(decision.read_text().replace("KIND: POLICY", f"KIND: {kind}\nHEAD: {head}"))
     (path / "spec.md").write_text("Synthetic specification.\n")
     doc = F.load(JOB)
     question = F.chat_question(doc)
-    doc.update(asked_q=F.chat_qhash(question), pr=5, pushed_head=head)
+    doc.update(kind=kind, asked_q=F.chat_qhash(question), pr=5, pushed_head=head)
     F.save(doc)
     answer = "Only for synthetic examples."
-    if request.param == "claude":
+    if client == "claude":
         prepare_choice(chat, monkeypatch, capsys)
         write_transcript(chat["tp"], ask_entries(ASK_Q, {"questions": [ASK_Q], "answers": {Q1: answer}}))
     else:
@@ -68,7 +69,7 @@ def reply(request, chat, jobs, signer, monkeypatch, capsys):
     confirmation = Confirmation()
     check = ReplyComparison(F, target, Reader(), signer.ALLOWED, confirmation.consume)
     before = snapshot(store, jobs)
-    yield check, confirmation, asked, request.param
+    yield check, confirmation, asked, client
     assert snapshot(store, jobs) == before and not store.removed
     assert F._OWNER_GRANT["job"] is None
 
@@ -166,3 +167,57 @@ def test_missing_confirmation_and_unsigned_state(reply, chat):
         assert token in owner.pending
     finally:
         state["shadow_signature"] = signature
+
+
+@pytest.mark.parametrize("reply", [("claude", "DEFECT"), ("codex", "DEFECT")], indirect=True)
+class TestDefect:
+    def test_exact_reply_only_once_without_dispatch(self, reply, monkeypatch):
+        check, owner, _, _ = reply
+        monkeypatch.setattr(F, "dispatch", lambda *a: pytest.fail("comparison must never dispatch"))
+        token = owner.confirm(check.request())
+        for op in ("resolve", "reopen", "adopt", "authorize-rework"):
+            with monkeypatch.context() as m:
+                m.setattr(sys, "argv", ["factory", op, JOB])
+                with pytest.raises(ValueError, match="terminal check"):
+                    check.compare(token)
+        assert check.compare(token) is None
+        with pytest.raises(ValueError, match="spent"):
+            check.compare(token)
+
+    @pytest.mark.parametrize("change", ["sensitive", "active", "hold", "revision"])
+    def test_scope_changed_during_confirmation(self, reply, chat, jobs, signer, monkeypatch, change):
+        check, owner, _, _ = reply
+        target = check.target
+        token = owner.confirm(check.request())
+        decision = jobs / JOB / "decision.md"
+        original = decision.read_text()
+        node, = check.reader.gql("", {"u": target.url})["attachmentsForURL"]["nodes"]
+
+        def change_state(_):
+            doc = deepcopy(node["metadata"])
+            del doc["shadow_signature"]
+            if change == "sensitive":
+                doc["kind"] = doc["decision"]["kind"] = "SENSITIVE"
+                decision.write_text(original.replace("KIND: DEFECT", "KIND: SENSITIVE"))
+            elif change == "active":
+                doc["escalated_stage"] = "build"
+                assert F.active_pr_rework(doc)
+            elif change == "hold":
+                doc["hold"] = True
+            else:
+                doc.update(rev=target.revision + 1, write_token="different")
+            # Both sources agree and the new signature is valid.
+            sign(signer, {"id": target.attachment, "url": target.url, "metadata": doc}, target.relation())
+            m.setitem(node, "metadata", doc)
+            m.setitem(chat["store"].docs, JOB, deepcopy(doc))
+            return True
+
+        reason = "stale or misbound" if change == "revision" else "current ordinary dialog"
+        with monkeypatch.context() as m:
+            m.setattr(F, "_owner_authenticate", change_state)
+            try:
+                with pytest.raises(ValueError, match=reason):
+                    check.compare(token)
+            finally:
+                decision.write_text(original)
+        assert token in owner.pending
