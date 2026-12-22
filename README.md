@@ -795,11 +795,14 @@ points the helper at the real `~/.claude/factory`.
 2. Stages `payload/settings/factory-hooks.json` as `settings.json` and copies
    the public factory setup guide for the permission-rule checks.
 3. Adds an empty git repo as `development/RAG_system`.
-4. Sets `HOME` to that temp folder and runs `uv run --with pytest python -m pytest`
-   in the copy.
+4. Sets `HOME` to the temporary home and installs the pinned pytest in a
+   virtual environment for this run. The runner and its children use that
+   environment until the run exits.
 
 The runner uses the uv cache and installed Python runtimes. You need
-`uv` on `PATH` (or at `~/.local/bin/uv`) and a Python 3.11 that uv can find.
+`uv` on `PATH` (or at `~/.local/bin/uv`). It selects Python 3.12 by default.
+Set `UV_PYTHON` to select a different version. To supply an existing test
+environment, put its `bin` on `PATH` and pass `--pytest-python /path/to/bin/python` first.
 For live tests on macOS it copies an installed uv-managed Python 3.11 into
 the temporary home so the verifier can start pytest with its usual sandbox.
 The runner removes the copy when the tests end.

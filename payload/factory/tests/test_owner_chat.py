@@ -4581,6 +4581,110 @@ def test_r6_shell_words_record_unquoted_globs():
                      "{e,f}": True, "g*": True, "--": False, "x": False}, flags
 
 
+@pytest.fixture
+def quality(ghome):
+    ci = ghome / "scripts/ci"
+    ci.mkdir(parents=True)
+    node = ci / "quality.mjs"
+    node.write_text("""import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
+const args = { base: process.argv[2] };
+execFileSync('python3', [
+    path.join(SCRIPT_DIR, 'changed.py'), '--base', args.base, '--kind', 'frontend',
+], { cwd: REPO_ROOT, encoding: 'utf8' });
+""")
+    helper = ci / "changed.py"
+    helper.write_text("""import subprocess
+def _git(*args: str) -> str:
+    result = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    return result.stdout
+base = "HEAD"
+merge_base = _git("merge-base", base, "HEAD").strip()
+_git("diff", "--name-status", "-z", "-M", "--diff-filter=ACMR", merge_base)
+top = _git("rev-parse", "--show-toplevel").strip()
+_git("-C", top, "ls-files", "-z", "--others", "--exclude-standard")
+""")
+    (ghome / "ci.sh").write_text('node scripts/ci/quality.mjs "$BASE"\n')
+    return node, helper
+
+
+def test_goo1152_module_relative_quality_check(ghome, quality):
+    node, helper = quality
+    assert G.verdict("bash ci.sh", str(ghome)) is None
+    assert G.verdict("node scripts/ci/quality.mjs HEAD", str(ghome)) is None
+    # The forwarding rule is limited to this reviewed Node argument layout.
+    assert G.verdict("python3 scripts/ci/changed.py", str(ghome))
+    helper.unlink()
+    assert G.verdict("bash ci.sh", str(ghome))
+    helper.symlink_to(node)
+    assert G.verdict("bash ci.sh", str(ghome))
+
+
+@pytest.mark.parametrize("old,new", [
+    ("'python3'", "tool"),
+    ("'changed.py'", "args.script"),
+    ("'changed.py'", "'../other.py'"),
+    ("args.base", "...args.base"),
+    ("cwd: REPO_ROOT", "cwd: other"),
+    ("cwd: REPO_ROOT", "cwd: REPO_ROOT, shell: true"),
+    ("'node:path'", "'./path.js'"),
+    ("import.meta.url", "other"),
+    ("const SCRIPT_DIR", "let SCRIPT_DIR"),
+    ("const args", "path.join = other; const args"),
+    ("const args", "const run = (REPO_ROOT) => {}; const args"),
+])
+def test_goo1152_unresolved_child_stays_blocked(ghome, quality, old, new):
+    node, _ = quality
+    node.write_text(node.read_text().replace(old, new))
+    assert G.verdict("bash ci.sh", str(ghome))
+
+
+@pytest.mark.parametrize("change", [
+    "echo x > scripts/ci/changed.py",
+    "cp other scripts/ci/quality.mjs",
+    "cp other scripts/ci/changed.py",
+])
+def test_goo1152_same_call_rewrite_stays_blocked(ghome, quality, change):
+    assert G.verdict(change + "; bash ci.sh", str(ghome))
+
+
+def test_goo1152_forwarder_must_remain_literal(ghome, quality):
+    _, helper = quality
+    helper.write_text(helper.read_text().replace("check=False", "shell=True"))
+    assert G.verdict("bash ci.sh", str(ghome))
+
+
+@pytest.mark.parametrize("extra", [
+    '_git("push", "origin", "main")',
+    '_git(command, "HEAD")',
+    '_git(*args)',
+    '_git("diff", "--output=x")',
+    'merge_base = other',
+    'top = other',
+    'other = _git',
+    'subprocess.run(["git", *args])',
+    'subprocess.run(["gh", "pr", "merge", "1"])',
+])
+def test_goo1152_inspects_the_forwarded_commands(ghome, quality, extra):
+    _, helper = quality
+    helper.write_text(helper.read_text() + extra + "\n")
+    assert G.verdict("bash ci.sh", str(ghome))
+
+
+@pytest.mark.parametrize("which,write", [
+    (0, 'fs.writeFileSync(".claude/factory/owner-chat/x", "");'),
+    (1, 'open(".claude/factory/owner-chat/x", "w").close()'),
+])
+def test_goo1152_protected_writes_stay_blocked(ghome, quality, which, write):
+    target = quality[which]
+    target.write_text(target.read_text() + write + "\n")
+    why = G.verdict("bash ci.sh", str(ghome))
+    assert why and "factory-owner-chat hook" in why.hint
+
+
 @pytest.mark.parametrize("sep", [" ", "\n    "])
 def test_goo1150_absolute_path_case_matches_strings(ghome, sep):
     cmd = f'case "$tool" in */*) case "$tool" in{sep}/*) : ;; *) : ;; esac ;; esac'
