@@ -191,6 +191,62 @@ def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc,
     assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
 
 
+@pytest.mark.parametrize("fault", ["refusal", "invalid-signature"])
+def test_refused_reopen_restores_question_for_a_fresh_grant(prepare, signer, esc, jobs, fault):
+    consumer = prepare()
+    grant = issue(consumer, signer)
+    decision = jobs / "j/decision.md"
+    original = decision.read_bytes()
+    sign_next = consumer.sign_state
+    save = F.save
+    attempts = []
+
+    def refuse_reopen(message):
+        doc = json.loads(message)[0]["metadata"]
+        attempts.append(doc["phase"])
+        if len(attempts) == 3:
+            if fault == "refusal":
+                raise ValueError("signing refused")
+            return "not a signature"
+        return sign_next(message)
+
+    consumer.sign_state = refuse_reopen
+    error = "signing refused" if fault == "refusal" else "invalid shared signature"
+    with pytest.raises(ValueError, match=error):
+        consumer.apply(grant)
+    assert F.save is save
+    assert attempts == ["escalated", "escalated", "approve"]
+    assert esc.events == ["waive", "comment", "answers"]
+    assert esc.get("j")["phase"] == "escalated" and F._OWNER_GRANT["job"] is None
+    assert decision.read_bytes() == original and not (jobs / "j/decision-1.md").exists()
+    assert not signer.pending(grant["nonce"], grant["issued"]).exists()
+
+    consumer.sign_state = sign_next
+    consumer.plan = replace(consumer.plan, target=consumer.checkpoint)
+    assert call(consumer.apply, issue(consumer, signer)) == 0
+    assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
+    assert (jobs / "j/decision-1.md").read_bytes() == original and not decision.exists()
+    assert F.save is save
+
+
+def test_lost_reopen_receipt_stops_without_replaying_or_advancing(prepare, signer, esc):
+    consumer = prepare()
+    grant = issue(consumer, signer)
+    update = consumer.update
+
+    def lost_reply(previous, payload):
+        receipt = update(previous, payload)
+        return None if json.loads(payload)["phase"] == "approve" else receipt
+
+    consumer.update = lost_reply
+    with pytest.raises(ValueError, match="wrong shared update receipt"):
+        consumer.apply(grant)
+    assert esc.events == ["waive", "comment", "answers", "reopen"]
+    assert esc.get("j")["rev"] == consumer.checkpoint.revision + 1
+    assert consumer.checkpoint.revision == consumer.plan.target.revision + 2
+    assert not signer.pending(grant["nonce"], grant["issued"]).exists()
+
+
 def test_changed_during_native_confirmation_keeps_grant_unspent(prepare, signer, esc, jobs, monkeypatch):
     consumer = prepare()
     grant = issue(consumer, signer)
