@@ -9,7 +9,7 @@ jobs:
   test:
     if: >-
       github.repository == 'goodwiins/swe-factory' && github.ref == 'refs/heads/main' &&
-      github.event.check_run.app.id == 18001 && github.event.check_run.name == 'linux' &&
+      github.event.check_run.app.id == 67 && github.event.check_run.name == 'Travis CI - Branch' &&
       github.event.check_run.conclusion == 'success' && github.event.check_run.head_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -51,7 +51,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -I tools/release.py prepare
-      - name: Verify CircleCI and the tested commit before advancing release and tag
+      - name: Verify the Travis branch build and the tested commit before advancing release and tag
         env:
           GH_TOKEN: ${{ github.token }}
           CHECK_ID: ${{ github.event.check_run.id }}
