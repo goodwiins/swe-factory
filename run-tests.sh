@@ -123,7 +123,7 @@ export FACTORY_SOURCE_REPO="$repo"
         # HOME. Stage only explicit Chromium builds from a disposable cache.
         if [[ -n "${FACTORY_LIVE_BROWSERS:-}" ]]; then
             cache="$FACTORY_LIVE_BROWSERS"
-            if [[ "$cache" != /* || ! -d "$cache" || -L "$cache" ]]; then
+            if [[ "${cache:0:1}" != / || ! -d "$cache" || -L "$cache" ]]; then
                 echo "FACTORY_LIVE_BROWSERS needs an absolute cache directory" >&2
                 exit 2
             fi
