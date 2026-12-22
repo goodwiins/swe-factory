@@ -15,7 +15,7 @@ from owner_checkpoint import LocalCheckpoint  # noqa: E402
 from owner_consumer import canonical, digest  # noqa: E402
 from owner_consumer import Assignment, Resolve, ResolveConsumer, STATE_NAMESPACE, read_state  # noqa: E402
 from test_owner_grant import signer  # noqa: F401
-from test_resolve import F, call, esc, jobs, prompts, snapshot  # noqa: F401
+from test_resolve import F, call, changes_on, esc, jobs, prompts, snapshot  # noqa: F401
 
 
 def sign_state(signer, message, namespace=STATE_NAMESPACE):
@@ -42,8 +42,11 @@ class Reader:
 
 
 @pytest.fixture
-def prepare(esc, jobs, signer, monkeypatch):
+def prepare(esc, jobs, signer, monkeypatch, request):
     prompts(monkeypatch)
+    if getattr(request, "param", None) == "security":
+        changes_on(jobs, "security")
+        esc.events.clear()
     note = jobs / "note.md"
     note.write_text("Synthetic approval.")
     assert esc.get("j")["linear"] == "GOO-1"
@@ -185,8 +188,11 @@ def test_grant_spent_before_the_first_write(prepare, signer, esc, jobs, fault):
     assert snapshot(esc, jobs) == before and not esc.events
 
 
-def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc, jobs):
-    consumer = prepare()
+@pytest.mark.parametrize("prepare,waivers", [
+    (None, ("pr_review",)), ("security", ("security", "pr_review")),
+], indirect=["prepare"])
+def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc, jobs, waivers):
+    consumer = prepare(waivers)
     grant = issue(consumer, signer)
     esc.failing.add("post_comment")
     assert call(consumer.apply, grant) == 4
@@ -195,13 +201,15 @@ def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc,
     assert consumer.checkpoint.revision == consumer.plan.target.revision + 1
     assert read_state(F, consumer.checkpoint, consumer.reader, signer.ALLOWED) == esc.get("j")
     previous = consumer.checkpoint
-    consumer = prepare()
+    saved_waivers = esc.get("j").get("waived")
+    consumer = prepare(waivers)
     assert consumer.plan.target == previous
     before = snapshot(esc, jobs)
     with pytest.raises(ValueError, match="signature"):
         consumer.apply(grant)
     assert snapshot(esc, jobs) == before
     assert call(consumer.apply, issue(consumer, signer)) == 0
+    assert esc.get("j").get("waived") == saved_waivers
     assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
 
 
@@ -219,3 +227,85 @@ def test_changed_during_native_confirmation_keeps_grant_unspent(prepare, signer,
         consumer.apply(grant)
     assert snapshot(esc, jobs) == before and not esc.events
     assert signer.pending(grant["nonce"], grant["issued"]).exists()
+
+
+@pytest.mark.parametrize("prepare", ["security"], indirect=True)
+class TestSecurityWaiver:
+    waivers = ("security", "pr_review")
+
+    def test_current_round_only(self, prepare, signer, esc):
+        consumer = prepare(self.waivers)
+        grant = issue(consumer, signer)
+        assert call(consumer.apply, grant) == 0
+        doc = esc.get("j")
+        assert F.lens_waived(doc, "security", doc["pushed_head"], "3")
+        assert not F.lens_waived(doc, "security", doc["pushed_head"], "2")
+        assert not F.lens_waived(doc, "security", "e" * 40, "3")
+        assert set(doc["waived"]) == {"security"}
+        assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
+
+    @pytest.mark.parametrize("change", ["body", "head", "link", "truncated"])
+    def test_review_drift_before_redemption(self, prepare, signer, esc, jobs, change):
+        consumer = prepare(self.waivers)
+        grant = issue(consumer, signer)
+        review = jobs / "j/round-3/review-security.md"
+        if change == "body":
+            review.write_text(review.read_text() + "Different finding.\n")
+        elif change == "head":
+            review.write_text(review.read_text().replace("c" * 40, "e" * 40))
+        elif change == "link":
+            review.symlink_to(review.rename(jobs / "other-review.md"))
+        else:
+            review.write_bytes(review.read_bytes() + b"x" * (4 * F.DOC_MAX))
+        before = snapshot(esc, jobs)
+        with pytest.raises(ValueError, match="signature|security review"):
+            consumer.apply(grant)
+        assert snapshot(esc, jobs) == before and not esc.events
+        assert signer.pending(grant["nonce"], grant["issued"]).exists()
+
+    def test_change_while_signing_stops_write_and_cannot_replay(self, prepare, signer, esc, jobs):
+        consumer = prepare(self.waivers)
+        grant = issue(consumer, signer)
+        review = jobs / "j/round-3/review-security.md"
+        original = review.read_bytes()
+        before = snapshot(esc, jobs)
+
+        def sign_and_change(data):
+            review.write_bytes(original + b"Changed during signing.\n")
+            return sign_state(signer, data)
+
+        consumer.sign_state = sign_and_change
+        with pytest.raises(ValueError, match="before publication"):
+            consumer.apply(grant)
+        review.write_bytes(original)
+        with pytest.raises(ValueError, match="redeemed"):
+            prepare(self.waivers).apply(grant)
+        assert snapshot(esc, jobs) == before and not esc.events
+
+    @pytest.mark.parametrize("change", ["owner", "round", "extra"])
+    def test_wrong_waiver_fields_cannot_be_saved(self, prepare, signer, esc, monkeypatch, change):
+        consumer = prepare(self.waivers)
+        grant = issue(consumer, signer)
+        save = F.save
+
+        def diverge(data):
+            entry = data["waived"]["security"]
+            if change == "extra":
+                data["waived"]["code"] = dict(entry)
+            else:
+                entry["by" if change == "owner" else "round"] = "other"
+            save(data)
+
+        monkeypatch.setattr(F, "save", diverge)
+        consumer.sign_state = lambda _: pytest.fail("unexpected signing request")
+        with pytest.raises(ValueError, match="security waiver|resolve transition"):
+            consumer.apply(grant)
+        assert not esc.events and consumer.checkpoint == consumer.plan.target
+
+
+def test_local_changes_cannot_replace_a_signed_security_pass(prepare, jobs):
+    consumer = prepare(("security", "pr_review"))
+    review = jobs / "j/round-3/review-security.md"
+    review.write_text(review.read_text().replace("PASS", "CHANGES"))
+    with pytest.raises(ValueError, match="security CHANGES"):
+        consumer.request()

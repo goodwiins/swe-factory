@@ -2,7 +2,7 @@
 
 [The source consumer](../tools/owner_consumer.py) handles an escalated
 `resolve --to approve` with one or more of the existing `pr_review`,
-`screenshots` and `verify_ok` waivers. It accepts an optional note and
+`screenshots`, `verify_ok` and `security` waivers. It accepts an optional note and
 explicit repository prefix. There is no CLI, service, installer entry or
 runtime import. Existing terminal, OS authentication, lease, review and
 publication checks remain in force.
@@ -40,6 +40,22 @@ assignment, note, decision or revision stops the action. A lost redemption
 reply spends the grant. If the comment fails after the waiver, the waiver
 remains. A retry must use the new checkpoint and a fresh grant.
 
+### Security review waiver
+
+For `resolve JOB --waive security,pr_review --to approve`, the signed job
+must record a security review with CHANGES on the current head and round.
+The preview includes that round and a digest of the full local review.
+The header must match the signed verdict, head and base. The consumer
+refuses linked or potentially truncated reviews and checks the file again
+before publishing shared metadata. The native dispatcher still checks
+the checkout, PR head and other lenses and writes the waiver. The consumer
+checks its owner, head and round and preserves all unrelated waivers.
+An interrupted retry needs a fresh grant and retains the original waiver.
+
+The digest detects changes after the preview. It cannot prove who wrote
+the review. Review files and their parent directories need independent
+protection. Existing approval and publication requirements still apply.
+
 ## Deployment limits
 
 The consumer requires a dedicated single-threaded process. It temporarily
@@ -53,8 +69,8 @@ resolve. It leaves artifact publication, comments and label changes on
 their existing paths. The source tests cannot establish process isolation,
 protect real credentials or make remote writes atomic. Local cache
 refreshes can occur while loading a job.
-Lens waivers, legacy re-asks, label-only recovery and other operations below
-remain outside this consumer.
+Other lens waivers, standalone `set` commands, legacy re-asks, label-only
+recovery and other operations below remain outside this consumer.
 
 ## Source inventory
 
