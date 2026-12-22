@@ -70,3 +70,39 @@ access into an independently protected boundary, test the known refusal
 and interruption cases there and compare with existing behavior on both
 hosts. This source-only comparison neither installs a service nor changes
 account permissions.
+
+## Authenticating shared job state (GOO-1117)
+
+Run `./run-tests.sh "$PWD/tests/owner_shared_state.py"` to exercise the
+[isolated reader](../tests/owner_shared_state.py). The fixture signs an
+attachment ID, exact URL, shared metadata and issue relation with a
+temporary OpenSSH key in the separate `swe-factory-shared-state-shadow-v1`
+namespace. A resolve grant cannot serve as a state signature.
+
+The real `LinearStore.get` query and parser read `id`, `url` and `metadata`
+from a **fake** `attachmentsForURL` response. The expected job URL and
+profile come from the local fixture profile. The related issue UUID,
+identifier, team ID and project ID come from a separate simulated lookup
+by attachment ID. Those identifiers must match the trusted assignment.
+The reader rejects ambiguous results, validates the signature against the
+allowed signer, then compares the entire shared document, including
+revision and write token, with an independently held current copy. A valid
+signature alone cannot establish freshness. Only then may the separate
+one-use grant drive the simulated resolve.
+
+For migration, keep old unsigned documents available for inspection. Block
+their use for GitHub writes, merge and cleanup until an independent reviewer
+reconciles the attachment, issue relationship, revision and contents against
+trusted records. Require a new authenticated write and verified read-back.
+Never sign an existing snapshot merely because its shape passes validation.
+Exclude `worktree`, `folder` and `port` before signing or publishing. Refuse
+attachments that supply these fields and use the local Mac's values only
+after verification. This is proposed handling for enforcement. The shipped
+reader and existing documents are unchanged.
+
+**Live verification remains open.** The fixture supplies both an independent
+current copy and an issue lookup. A deployed reader needs protected sources
+for those inputs. On a designated test issue, an independent read-only
+client must confirm that `attachmentsForURL` returns the expected attachment
+ID, exact URL and metadata and check the attachment's issue, team and project
+against the designated assignment. Record that evidence separately.
