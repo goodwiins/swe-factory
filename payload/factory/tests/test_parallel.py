@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import builtins
 import datetime as _dt
+import hashlib
 import io
 import json
 import os
@@ -7458,9 +7459,16 @@ def test_claim_after_reopen_against_active_one_driver(jobs, monkeypatch):
     the lease; the other exits 3 or gets no job."""
     root = Path(F.FACTORY)
     set_par_mode(ON)
-    queued_job(jobs, "e", ["a.py"], reopens=[{"from": "escalated", "to": "build", "note": "rework-2.md"}])
+    note = b"Proceed with the reviewed change.\n"
+    queued_job(jobs, "e", ["a.py"], round=2, reopens=[{
+        "from": "escalated", "to": "build", "note": "rework-2.md",
+        "answered": False, "answer_sha": hashlib.sha256(note).hexdigest(),
+    }])
+    (jobs / "e" / "rework-2.md").write_bytes(note)
+    (jobs / "e" / "answers-1.md").write_bytes(note)
     seed_store(root)
     res = race(root, [("A", ["claim", "e"]), ("B", ["active"])])
+    assert store_docs(root)["e"]["lease"] is not None, res
     lease = store_docs(root)["e"]["lease"]["session"]
     a, b = res
     if lease == "A":
