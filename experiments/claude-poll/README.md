@@ -133,7 +133,8 @@ be verified from these blocks alone.
   End at the plain new `F pr-create` receipt for that job. This includes
   confirmation after GitHub creation. Recovery and adoption print additional
   text and cannot establish creation time. Require a single observed claim
-  and draft in one parent and one job. Check the excluded and unmatched
+  and draft in one parent and one job with the same explicit repository
+  prefix or with neither command specifying one. Check the excluded and unmatched
   counts before interpreting any difference. Missing receipts can reflect
   unsupported shell syntax, truncated logs or the end of the window.
 * **Polling and waits.** Within each pair, count repeat invocations of the

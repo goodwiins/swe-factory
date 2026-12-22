@@ -16,9 +16,9 @@ from claude_trace import CHILD_WAIT, HELPER, blocks, stamp
 
 JOB = r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}"
 DIRECT = r"(?:~|\$HOME|/[A-Za-z0-9_./-]+)/\.claude/factory/bin/factory"
-PREFIX = DIRECT + r"(?:[ \t]+--repo[ \t]+[a-z0-9-]+)?[ \t]+"
-CLAIM = re.compile(PREFIX + rf"claim[ \t]+({JOB})")
-DRAFT = re.compile(PREFIX + rf"pr-create[ \t]+({JOB})[ \t]+--title[ \t]+"
+PREFIX = DIRECT + r"(?:[ \t]+--repo[ \t]+(?P<repo>[a-z0-9-]+))?[ \t]+"
+CLAIM = re.compile(PREFIX + rf"claim[ \t]+(?P<job>{JOB})")
+DRAFT = re.compile(PREFIX + rf"pr-create[ \t]+(?P<job>{JOB})[ \t]+--title[ \t]+"
                    r"""(?:'[^'\n]+'|"[^"$`\n]+"|[A-Za-z0-9_.:-]+)""")
 CREATED = re.compile(r"PR #([1-9][0-9]*) https://github\.com/[\w.-]+/[\w.-]+/pull/\1")
 CHECK = re.compile(DIRECT + rf"-related-tests[ \t]+--check[ \t]+{JOB}")
@@ -70,9 +70,9 @@ def completed(path, start, end, seen, counts, *, child=False):
                     continue
                 kind, job = "child_wait", None
             elif match := CLAIM.fullmatch(cmd):
-                kind, job = "claim", match[1]
+                kind, job = "claim", (match["repo"], match["job"])
             elif match := DRAFT.fullmatch(cmd):
-                kind, job = "draft", match[1]
+                kind, job = "draft", (match["repo"], match["job"])
             elif CHECK.fullmatch(cmd):
                 kind, job = "check", None
             elif (match := HELPER.fullmatch(cmd)) and match[1] in INVENTORY:
@@ -103,7 +103,7 @@ def completed(path, start, end, seen, counts, *, child=False):
                 yield kind, job, begin, when, cmd, body
             elif block.get("is_error"):
                 counts["invalid_or_failed_" + kind] += 1
-            elif kind == "claim" and not claimed(job, body):
+            elif kind == "claim" and not claimed(job[1], body):
                 counts["unconfirmed_claim"] += 1
             elif kind == "draft" and not CREATED.fullmatch(body.strip()):
                 # Recovery and adoption also print "(recorded)" when a draft
@@ -125,7 +125,6 @@ def count_slot(body, counts):
         counts["slot_go" if slot["go"] else "slot_no_go"] += 1
     else:
         counts["other_slot_results"] += 1
-
 
 
 def analyze(projects, start, end, version):

@@ -74,6 +74,13 @@ class RolloutTests(unittest.TestCase):
             self.worker.write_text(payload)
             self.assertEqual(self.report()["claim_to_new_draft_receipt_ms"], dict(n=0, median=None, p95=None))
 
+    def test_a_matching_job_name_under_another_profile_is_not_a_pair(self):
+        claim = call(2, "--repo first claim Private.2", '{"id":"Private.2","lease":"mine"}')
+        self.worker.write_text(claim + call(7, "--repo second " + CREATE, PR))
+        self.assertEqual(self.report()["claim_to_new_draft_receipt_ms"]["n"], 0)
+        self.worker.write_text(claim + call(7, "--repo first " + CREATE, PR))
+        self.assertEqual(self.report()["claim_to_new_draft_receipt_ms"]["n"], 1)
+
     def test_linked_records_and_missing_endpoints(self):
         self.worker.write_text(CLAIM)
         self.worker.with_name("second.jsonl").write_text(call(10, CREATE.replace("Private.2", "other"), PR))
