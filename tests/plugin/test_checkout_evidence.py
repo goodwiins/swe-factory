@@ -106,9 +106,9 @@ def artifacts(checkout, tmp_path, path="payload/factory/bin/factory"):
     return linux, mac
 
 
-def verify(repo, *args):
+def verify(repo, *args, checker=CHECK.with_name("check-macos-evidence.py")):
     return subprocess.run([
-        sys.executable, "-I", str(CHECK.with_name("check-macos-evidence.py")), *args,
+        sys.executable, "-I", str(checker), *args,
     ], cwd=repo, capture_output=True, text=True)
 
 
@@ -254,3 +254,100 @@ def test_travis_build_id_cannot_replace_mac_results(checkout, tmp_path):
     assert verify(repo, linux, *args).returncode != 0
     assert verify(repo, linux, mac, *args).returncode == 0
     assert verify(repo, linux, mac, *args, "--full").returncode != 0
+
+
+@pytest.fixture
+def signer(tmp_path):
+    key = tmp_path / "fixture"
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                   check=True)
+    allowed = tmp_path / "trusted" / "allowed_signers"
+    allowed.parent.mkdir(mode=0o700)
+    allowed.write_text("macos-verifier " + key.with_suffix(".pub").read_text())
+    allowed.chmod(0o600)
+
+    def sign(mac, namespace="swe-factory-macos-result-v1"):
+        signature = Path(str(mac) + ".sig")
+        data = subprocess.check_output(
+            ["/usr/bin/ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", namespace],
+            input=mac.read_bytes())
+        signature.write_bytes(data)
+        return signature
+
+    return allowed, sign
+
+
+def trusted_args(git, linux, allowed):
+    linux.write_text(json.dumps(dict(json.loads(linux.read_text()), workflow_id="travis:42")))
+    return ["--travis-build", "42", "--allowed-signers", str(allowed),
+            "--pr-head", git("rev-parse", "HEAD"), "--pr-base", git("rev-parse", "origin/main")]
+
+
+def test_signed_mac_result_authenticates_the_exact_bytes(checkout, signer, tmp_path):
+    repo, git, _ = checkout
+    linux, mac = artifacts(checkout, tmp_path)
+    allowed, sign = signer
+    args = trusted_args(git, linux, allowed)
+    assert verify(repo, linux, *args).returncode == 1
+    assert verify(repo, linux, mac, *args).returncode == 1
+    sign(mac)
+    run = verify(repo, linux, mac, *args)
+    assert run.returncode == 0 and "signature verified" in run.stdout, run.stderr
+    assert verify(repo, linux, mac, *args, "--full").returncode == 1
+    assert verify(repo, linux, mac, *args[:-2]).returncode != 0
+    assert verify(repo, linux, mac, *args[2:]).returncode != 0
+    for pos in (1, 5, 7):
+        wrong = args.copy()
+        wrong[pos] = "1" * 40
+        assert verify(repo, linux, mac, *wrong).returncode == 1
+    mac.write_bytes(mac.read_bytes() + b"\r\n")
+    assert verify(repo, linux, mac, *args).returncode == 1
+    sign(mac, "unrelated")
+    assert verify(repo, linux, mac, *args).returncode == 1
+    for field, value in (("base_sha", "1" * 40), ("head_sha", "2" * 40), ("result", "failed")):
+        original = mac.read_bytes()
+        mac.write_text(json.dumps(dict(json.loads(original), **{field: value})))
+        sign(mac)
+        assert verify(repo, linux, mac, *args).returncode == 1
+        mac.write_bytes(original)
+
+
+def test_signature_requires_external_trust_and_policy(checkout, signer, tmp_path):
+    repo, git, _ = checkout
+    linux, mac = artifacts(checkout, tmp_path)
+    allowed, sign = signer
+    sign(mac)
+    args = trusted_args(git, linux, allowed)
+    local = repo / "allowed_signers"
+    local.write_text(allowed.read_text())
+    allowed.chmod(0o666)
+    assert verify(repo, linux, mac, *args).returncode == 1
+    allowed.chmod(0o600)
+    other = tmp_path / "untrusted"
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other], check=True)
+    allowed.write_text("macos-verifier " + other.with_suffix(".pub").read_text())
+    assert verify(repo, linux, mac, *args).returncode == 1
+    allowed.write_text(local.read_text().replace("macos-verifier", "other"))
+    assert verify(repo, linux, mac, *args).returncode == 1
+    allowed.unlink()
+    allowed.symlink_to(local)
+    assert verify(repo, linux, mac, *args).returncode == 1
+    assert verify(repo, linux, mac, *trusted_args(git, linux, local)).returncode == 1
+    allowed.unlink()
+    allowed.write_text(local.read_text())
+    allowed.chmod(0o600)
+    local_checker = repo / "check-macos-evidence.py"
+    shutil.copy(CHECK.with_name(local_checker.name), local_checker)
+    (repo / CHECK.name).write_text("raise RuntimeError('PR code was executed')")
+    run = verify(repo, linux, mac, *args, checker=local_checker)
+    assert run.returncode == 1 and "outside" in run.stderr
+
+
+def test_unsigned_optional_change_still_requires_current_pr_pins(checkout, signer, tmp_path):
+    repo, git, _ = checkout
+    linux, _ = artifacts(checkout, tmp_path, "docs/ci.md")
+    args = trusted_args(git, linux, signer[0])
+    assert verify(repo, linux, *args).returncode == 0
+    assert verify(repo, linux, *args, "--full").returncode == 1
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert verify(repo, linux, *args).returncode == 1
