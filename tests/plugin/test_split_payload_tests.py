@@ -264,6 +264,63 @@ def test_no_records_fail_the_check(fake_circleci, tmp_path):
     assert "No split records" in result.stderr
 
 
+def shard(tests, tmp_path, text, seconds, *args):
+    """Split the way the GitHub Actions jobs do, with no circleci on PATH."""
+    path = tmp_path / "seconds.json"
+    path.write_text(json.dumps(seconds), encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-I", str(SPLIT), "--seconds", str(path), "--shard", text, *args, str(tests)],
+        env={**os.environ, "PATH": str(tmp_path)}, capture_output=True, text=True)
+
+
+def test_shards_by_seconds_balance_and_cover_every_file(tests_dir, tmp_path):
+    # test_b.py has no entry, so it counts as 10 seconds; gone_test.py no longer exists.
+    seconds = {"test_a.py": 30, "c_test.py": 12.5, "test_verify_s2.py": 5, "gone_test.py": 99}
+    runs = [shard(tests_dir, tmp_path, f"{index}/2", seconds) for index in (1, 2)]
+    assert [run.returncode for run in runs] == [0, 0], runs[0].stderr + runs[1].stderr
+    assert [run.stdout.split() for run in runs] == [["test_a.py"], ["c_test.py", "test_b.py", "test_verify_s2.py"]]
+    assert "Expected seconds per shard: 30, 28" in runs[0].stderr
+
+
+@pytest.mark.parametrize("text", ["0/2", "3/2", "1", "a/2", "-1/2"])
+def test_a_bad_shard_fails(tests_dir, tmp_path, text):
+    result = shard(tests_dir, tmp_path, text, {})
+    assert result.returncode != 0
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("seconds", [["test_a.py"], {"test_a.py": "30"}, {"test_a.py": -1}])
+def test_bad_seconds_fail(tests_dir, tmp_path, seconds):
+    result = shard(tests_dir, tmp_path, "1/2", seconds)
+    assert result.returncode == 1
+    assert "must map each test file to its seconds" in result.stderr
+    assert result.stdout == ""
+
+
+def test_the_github_jobs_cover_every_payload_file(tmp_path):
+    """The workflow's Linux shards leave out the files Travis leaves out, its
+    macOS shards leave out none, and each matrix lists every shard."""
+    workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    linux, macos = re.search(r"\n  payload-linux:\n(.*?)\n  payload-macos:\n(.*?)\n  ci:\n", workflow, re.S).groups()
+    travis = (ROOT / ".travis" / "linux.sh").read_text(encoding="utf-8")
+    pattern = r"--ignore=(test_\w+\.py)"
+    assert sorted(re.findall(pattern, linux)) == sorted(re.findall(pattern, travis))
+    assert not re.findall(pattern, macos)
+    seconds = json.loads((ROOT / ".circleci" / "payload-test-seconds.json").read_text(encoding="utf-8"))
+    for job in (linux, macos):
+        shards = json.loads(re.search(r"shard: (\[.*\])", job).group(1))
+        assert shards == [f"{index}/{len(shards)}" for index in range(1, len(shards) + 1)]
+        ignore = [f"--ignore={name}" for name in re.findall(pattern, job)]
+        ran = []
+        for text in shards:
+            result = shard(PAYLOAD_TESTS, tmp_path, text, seconds, *ignore)
+            assert result.returncode == 0, result.stderr
+            assert result.stdout.split(), f"shard {text} is empty, so run-tests.sh would run every file"
+            ran += result.stdout.split()
+        left_out = set(re.findall(pattern, job))
+        assert sorted(ran) == sorted(p.name for p in PAYLOAD_TESTS.glob("test_*.py") if p.name not in left_out)
+
+
 def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path):
     """The files the split lists are the files pytest's own collection
     finds in payload/factory/tests, with the exclusions used by Travis."""
