@@ -382,6 +382,9 @@ Commands:
                                   the job's PR (gate for evidence; exit 1 on a
                                   head the owner waived; a PASS counts only from
                                   the factory-pr-reviewer agent's file, GOO-906)
+  pr-review --outside <pr-number> < review.md
+                                  archive an advisory review of a non-Factory PR
+                                  locally, without granting merge approval
   external <job> <file> [--source NAME]
                                   keep an outside review (independent agent,
                                   /code-review, Codex rescue) in the job folder's
@@ -1638,6 +1641,10 @@ def dispatch(a: list) -> None:
     if asks_help(a) and a[:1] != ["init"]:
         print(__doc__); sys.exit(0)
     c, rest = a[0], a[1:]
+    if c == "pr-review" and rest[:1] == ["--outside"]:
+        if len(rest) != 2:
+            bad_usage(a)
+        return cmd_outside_review(rest[1])
     if (c in JOB_COMMANDS and rest) or (c == "pr-comment" and rest
                                         and not rest[0].lstrip("#").isdigit()):
         if rest[0].startswith("-"):
@@ -1707,7 +1714,7 @@ def dispatch(a: list) -> None:
     elif c == "review-target" and len(rest) in (1, 2): cmd_review_target(*rest)
     elif c == "review-context" and len(rest) == 3: cmd_review_context(*rest)
     elif c == "review-blocked" and len(rest) == 4: cmd_review_context(*rest)
-    elif c == "pr-review" and rest: cmd_pr_review(rest[0])
+    elif c == "pr-review" and len(rest) == 1: cmd_pr_review(rest[0])
     elif c == "external" and rest: cmd_external(rest[0], rest[1:])
     elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])
     elif c == "answers" and len(rest) == 2 and rest[1] == "--ask":

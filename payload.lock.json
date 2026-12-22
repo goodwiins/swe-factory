@@ -1,5 +1,5 @@
 {
-  "version": "0.2.185",
+  "version": "0.2.187",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "be31d06e137d6eaa2aedad6d178e2d6d657cddf503adf9ab144c4fea3c41d31e",
+      "sha256": "ea32ebef67362d683da31caabef43711ee52e048f64da9dfa3483cea217aa9f1",
       "mode": 493
     },
     {
@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "15845dd838d286b8f4d5cc73942b084e99e55494a569cd6b78e41f188303e003",
+      "sha256": "80b5cdd7fcac593fc76aef61cd1b471740fe7c2d3f28afa6a9b7d758bb775a39",
       "mode": 420
     },
     {
@@ -704,6 +704,7 @@
       "c50df5a6c567ab9be9119277e3efad76eae6b2d0743a4fd7f5df000b6270a3a0",
       "cbf1e8764134e0b0d105100c0578f74068329dd556af2bf36d411aaae1a0e933",
       "cf8f5f6c2b2b766fb7d4cf7a29b708ba3a43f60c9dcfc3c69b346a68c73f35f6",
+      "d063fc2c350d3cff56a28c10d80d5cd7a05c272415ff62ea23eea0546d07a44e",
       "dbd007f0a0fd8d638fc4f208cdb81731658cb993826ec37fb59bd4f573430159",
       "e9469bdf7d14169951b755ec9425cff05b417fcdeae879abfa33b1b3386fab36",
       "ee313ff5a5db7f4c19af04f35a7557db28fffb0c230f5e8ef47c30367d37c4be",
