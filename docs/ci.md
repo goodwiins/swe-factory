@@ -100,10 +100,52 @@ nightly runs prove reliable.
    `focused` or `full` suite. Add `--full` to require a full run even for
    documentation changes. On `main` itself the base is its first parent.
 
-This local check validates consistency. It cannot authenticate the files or
-enforce a GitHub merge rule. Obtain the result from a trusted Mac. Changes
-to the CI config, path policy and checker need owner review because the PR
-supplies the code that produces and checks the evidence.
+This default check validates consistency only. Obtain the result from a
+trusted Mac. Changes to CI, path policy and the checker need owner review.
+
+### Optional signed Mac results for PRs
+
+Run the checker in a clean PR checkout from an independent environment.
+Keep reviewed copies of `check-macos-evidence.py` and `checkout-evidence.py`
+together outside that checkout. Protect them and the OpenSSH
+`allowed_signers` file from PR code and artifact downloads. Provision the
+Mac verifier's public key independently under principal `macos-verifier`.
+Use a personal or root-owned trust file without group or public write access.
+
+The trusted verifier must attest to the actual run. It supplies an OpenSSH
+signature over the original bytes of `macos-result.json` in namespace
+`swe-factory-macos-result-v1`, saved beside it as `macos-result.json.sig`.
+Keep signing authority separate from the tested code. Never sign an
+unverified result supplied by a PR.
+
+Use the live GitHub PR head and current main SHA, refresh `origin/main`
+and verify the successful Travis App check as above.
+
+```sh
+python3 -I "$reviewed/check-macos-evidence.py" --allowed-signers "$trust/allowed_signers" \
+    --pr-head "$head_sha" --pr-base "$base_sha" --travis-build "$build_id" \
+    "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
+```
+
+Omit the Mac path for an unaffected change. A supplied Mac result always
+requires a signature in this mode. The checker authenticates only the Mac
+record.
+
+For a read-only GitHub cross-check, add `--github-pr "$pr_number"` to the
+signed command above. Keep all three pins. Use a trusted `gh` installation
+with read access to the PR, refs and checks. Before and after checking the
+artifacts, the checker reads the open PR, current `main` ref and latest
+Travis PR check and suite. It requires the same repository for both branches,
+one successful check from app 67, one matching PR association on both the
+check and suite, and a Linux record naming the source branch and build.
+Missing data, changed pins or a replacement check stop verification.
+Without `--github-pr` the comparison stays offline.
+
+GitHub reports current PR associations. They cannot prove which base the
+Travis job actually tested, which steps ran or where the Linux JSON came
+from. Check the job ID, checkout record and steps against the trusted build
+log. The reads are separate snapshots. Recheck at merge. This command
+neither enrolls signers nor posts or enforces a GitHub status.
 
 Travis runs verification only. Keep the release workflow template inactive.
 After [client migration](../README.md#moving-releases-out-of-prs), the
