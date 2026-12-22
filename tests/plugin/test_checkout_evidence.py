@@ -257,7 +257,9 @@ def test_travis_build_id_cannot_replace_mac_results(checkout, tmp_path):
 
 
 @pytest.fixture
-def signer(tmp_path):
+def signer(tmp_path, monkeypatch):
+    # ssh-keygen can consult the developer's agent even with an explicit fixture key.
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     key = tmp_path / "fixture"
     subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
                    check=True)
