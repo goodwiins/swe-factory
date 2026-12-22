@@ -58,6 +58,45 @@ The digest detects changes after the preview. It cannot prove who wrote
 the review. Review files and their parent directories need independent
 protection. Existing approval and publication requirements still apply.
 
+## Repair authorization comparison
+
+[The isolated comparison](../tools/owner_rework.py) exercises the real
+`authorize-rework JOB TOTAL` dispatcher for a review DEFECT parked on its
+home Mac with a pushed PR. A trusted plan supplies the exact assignment,
+agreed spec digest and requested total. The comparison checks the current
+spec, local and PR heads, signed job and prior consumption against the
+checkpoint. The test approval binds those inputs and the exact command.
+The existing terminal and OS prompt still run before the simulated
+one-use check. The resolve signer cannot issue this approval.
+
+The shared writer checks the complete native repair record, including
+preservation of spent rounds on renewal. It refuses unrelated document
+publication, changed inputs at signing or any other state transition.
+The same receipt, independent read-back and single-host checkpoint rules
+apply. A failed signature spends the test approval. An uncertain update
+also blocks retries pending reconciliation.
+
+For a job already in approval, `spend(ROUND)` runs the native
+`cap JOB ROUND --repair` command in an isolated terminal. It uses the
+active signed authorization for the agreed spec and total. The dispatcher
+still checks the decision, findings, verification, lease and claim, including
+any existing owner prompt. Spending does not request a new authorization.
+
+The writer permits only one new use and a one-round increase in the cap.
+It checks the prior uses and reconstructs the new finding count, sites and
+signatures from the current reviews. It rechecks the signed predecessor,
+spec, candidate files, local and PR heads, decision and review bytes after
+signing. A fresh spend also binds the previous round's cross-model review
+or its absence. The native command checks that review for a repeated head.
+With a current checkpoint, retrying the same confirmed spend reports the
+remaining budget without another write or another previous-head check.
+
+The comparison excludes session lease changes, jobs without a pushed PR,
+answering or reopening a job, and treating Linear replies as approvals.
+Tests simulate separate approval storage, the agreed spec source and both
+head lookups. These require independent protection before deployment.
+No new approval source is installed or enabled.
+
 ## Deployment limits
 
 The consumer requires a dedicated single-threaded process. It temporarily
