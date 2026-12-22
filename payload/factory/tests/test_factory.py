@@ -786,6 +786,7 @@ def test_reopen_ci_rework(jobs, tmp_path):
     d = F.load("j")
     assert (d["phase"], d["round"]) == ("build", 2)
     assert (jobs / "j" / "rework-2.md").read_text() == "CI failed: unit tests"
+    assert "answer_sha" not in d["reopens"][-1] and not (jobs / "j" / "answers-1.md").exists()
     assert not (jobs / "j" / "decision.md").exists() and (jobs / "j" / "decision-1.md").exists()
 
 
@@ -2453,6 +2454,12 @@ def test_saved_answer_checked_at_approval_push_and_evidence(jobs, tmp_path, monk
         as_host(m, tmp_path, "other")
         assert call(F.cmd_evidence, "7") == 0
         m.setitem(F.STORE.docs["j"]["reopens"][0], "answer_sha", "f" * 64)
+        assert call(F.cmd_evidence, "7") == 1
+        # Before numbered terminal decisions, the record contained only a
+        # rework path. A remote check cannot rely on an empty approval set.
+        legacy = {"from": "escalated", "to": "build", "note": "rework-1.md", "answered": False}
+        m.setitem(F.STORE.docs["j"], "reopens", [legacy])
+        m.setitem(F.STORE.docs["j"]["decision"], "answers_sha", F.saved_answer_set(F.STORE.docs["j"]))
         assert call(F.cmd_evidence, "7") == 1
     saved.unlink()
     assert call(F.cmd_evidence, "7") == 1
@@ -5079,9 +5086,10 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
     assert not F.load("j").get("asked_at")
 
 
-def test_missing_historical_rework_answer_cannot_resume(jobs):
+@pytest.mark.parametrize("collected", [True, False])
+def test_missing_historical_rework_answer_cannot_resume(jobs, collected):
     make_job(jobs, "j", phase="build", reopens=[{
-        "from": "escalated", "to": "build", "note": "rework-1.md", "answered": True}])
+        "from": "escalated", "to": "build", "note": "rework-1.md", "answered": collected}])
     before = F.load("j")
     assert call(F.cmd_claim, "j") == 1
     assert call(F.cmd_set, "j", ["phase=approve"]) == 1
@@ -6960,6 +6968,10 @@ def test_the_owners_own_rework_carries_their_decision(jobs, monkeypatch, tmp_pat
     d = F.load("j")
     assert d["phase"] == "build" and "open_question" not in d and F.provisional_problem(d) is None
     assert asked   # the owner was authenticated for it
+    saved = jobs / "j" / "answers-1.md"
+    assert saved.read_bytes() == note.read_bytes() and F.saved_answer_problem(d) is None
+    saved.unlink()
+    assert call(F.cmd_claim, "j") == 1 and F.load("j") == d
 
 
 def test_an_answered_question_stays_answered_after_a_later_escalation(jobs, monkeypatch, tmp_path):
