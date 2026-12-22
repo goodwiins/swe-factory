@@ -12,7 +12,7 @@
 # installed runtimes. The Mac live verifier gets its own copy of Python 3.11.
 #
 # Live tests (real sandbox, worktrees, processes) stay skipped unless you set
-# FACTORY_LIVE=1, and then also set FACTORY_LIVE_TMP / FACTORY_LIVE_TMP_S5.
+# FACTORY_LIVE=1 in a disposable account. See README for the live inputs.
 set -euo pipefail
 
 # A caller in a Git hook or a source export can still point Git at the
@@ -117,6 +117,26 @@ export FACTORY_SOURCE_REPO="$repo"
             runtimes="$home/.local/share/uv/python"
             mkdir -p "$runtimes"
             cp -R "$runtime" "$runtimes/"
+        fi
+
+        # The verifier sets PLAYWRIGHT_BROWSERS_PATH inside the temporary
+        # HOME. Stage only explicit Chromium builds from a disposable cache.
+        if [[ -n "${FACTORY_LIVE_BROWSERS:-}" ]]; then
+            cache="$FACTORY_LIVE_BROWSERS"
+            if [[ "$cache" != /* || ! -d "$cache" || -L "$cache" ]]; then
+                echo "FACTORY_LIVE_BROWSERS needs an absolute cache directory" >&2
+                exit 2
+            fi
+            browsers="$home/Library/Caches/ms-playwright"
+            for build in "$cache"/chromium-* "$cache"/chromium_headless_shell-*; do
+                [[ -d "$build" && ! -L "$build" ]] || continue
+                mkdir -p "$browsers"
+                cp -RP "$build" "$browsers/"
+            done
+            if [[ ! -d "$browsers" ]]; then
+                echo "No Chromium builds in FACTORY_LIVE_BROWSERS" >&2
+                exit 2
+            fi
         fi
     fi
     set -- -q -p no:cacheprovider --continue-on-collection-errors --basetemp="$run/pytest" "$@"
