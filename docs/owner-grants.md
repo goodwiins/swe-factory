@@ -36,7 +36,7 @@ checks account, path, ownership, file types and permission bits. The tests
 supply temporary files directly.
 
 * `issue` reads the operation from standard input. It displays escaped JSON on
-  the terminal. After confirmation it uses the system
+  the terminal. After confirmation and fresh authentication it uses the system
   [OpenSSH signing and verification commands](https://man.openbsd.org/ssh-keygen)
   with a separate shadow namespace. The returned JSON contains an issue time,
   nonce and signature. The signer creates one pending file for that nonce.
@@ -48,9 +48,7 @@ supply temporary files directly.
   returns success. An absent file refuses redemption. Losing a reply after
   redemption requires a new authorization.
 
-Terminal input alone cannot identify an owner. Before use, a trusted launcher
-must authenticate the owner for the exact request and keep credentials and
-the signer account inaccessible to sessions. A user-editable helper can skip
+A user-editable helper can skip
 a check or invent an expected request. Each protected action therefore needs
 an independent consumer that reconstructs and verifies its current inputs
 and performs the action inside the trust boundary. Edited answer files
@@ -79,3 +77,30 @@ Earlier v1 grants cannot be used.
   authorizing anything else. A completed unlink spends the grant even if
   nobody received the result. Never recreate the file. If the operation is
   still needed, request fresh authorization on the intended Mac.
+
+## Authenticating a shadow request (GOO-1155)
+
+After [installation and independent review](owner-signer-install.md), the
+console owner can use a separate trusted terminal and a synthetic request.
+Do not grant an agent permission to run either installed tool as another
+account. Do not enable passwordless sudo. No Factory client calls this code.
+
+```sh
+/usr/bin/sudo -k /usr/bin/python3 -IS /private/var/db/swe-factory-owner/owner-grant.py issue < synthetic.json
+```
+
+The root launcher displays the canonical request and its SHA-256 on the
+controlling terminal. Check the repository, job, command, issue, revision,
+head, state and note digests before confirming. Compare the displayed digest
+with the separate macOS authentication prompt. Each request creates a new
+LocalAuthentication context as the console user. The prompt returns only
+the digest after success. Credentials stay with macOS. The parent checks the
+console owner again and drops privileges to the signer before signing the
+same request. Cancellation, mismatches and confirmations taking 60 seconds
+or longer refuse issuance. The original Factory terminal gate remains in force.
+
+The tests substitute the console identity, authentication, and account change.
+Confirm the OS dialog, digest visibility, account transition, cancellation
+and deadline on each Mac before relying on them. The owner session and
+signed-in account must be trusted for this experiment. The launcher does
+not establish that submitted state matches the real job.

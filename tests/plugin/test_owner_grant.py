@@ -205,6 +205,9 @@ def test_private_key_requires_the_right_owner_mode_and_file_type(signer):
 
 def test_signer_transport_uses_expected_context_and_private_redemption(signer, request_data, monkeypatch, capsys):
     monkeypatch.setattr(signer, "check_installation", lambda: None)
+    monkeypatch.setattr(signer, "console_owner", lambda: "fixture")
+    monkeypatch.setattr(signer, "authenticate", lambda owner, context: True)
+    monkeypatch.setattr(signer, "become_signer", lambda: None)
     monkeypatch.setattr(signer, "preview", lambda text: True)
 
     def invoke(action, body):
@@ -229,3 +232,43 @@ def test_real_resolve_in_the_isolated_runtime(tmp_path):
     subprocess.run([ROOT / "run-tests.sh", "--pytest-python", sys.executable,
                     ROOT / "tests/owner_grant_resolve.py"], cwd=tmp_path, check=True,
                    env={"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": os.environ["PATH"]})
+
+
+@pytest.mark.parametrize("case", ["cancel", "deny", "stale", "changed", "switched", "wrong-digest", "valid"])
+def test_launcher_binds_fresh_auth_to_terminal_request(signer, request_data, monkeypatch, case):
+    import hashlib
+
+    request_data["argv"].extend(["--note", "fixture.md"])
+    owner = SimpleNamespace(pw_uid=501, pw_gid=20)
+    monkeypatch.setattr(signer, "console_owner", lambda: owner)
+    with pytest.raises(ValueError, match="note digest"):
+        signer.launch(request_data)
+    request_data["details"].append("note sha256 " + "f" * 64)
+    shown = []
+    monkeypatch.setattr(signer, "preview", lambda text: shown.append(text) or case != "cancel")
+    monkeypatch.setattr(signer, "become_signer", lambda: None)
+    clock = SimpleNamespace(monotonic=lambda: 1, time=signer.time.time)
+    monkeypatch.setattr(signer, "time", clock)
+    real_run = subprocess.run
+
+    def run(argv, **kw):
+        if argv != [signer.ROOT / "owner-launch"]:
+            return real_run(argv, **kw)
+        assert case != "cancel" and kw["user"] == 501 and kw["extra_groups"] == []
+        assert kw["input"] == shown[0].encode() and json.loads(shown[0]) == request_data
+        if case == "changed":
+            request_data["rev"] += 1
+        if case == "stale":
+            clock.monotonic = lambda: 1 + signer.TTL
+        if case == "switched":
+            monkeypatch.setattr(signer, "console_owner", lambda: None)
+        digest = hashlib.sha256(kw["input"]).hexdigest().encode()
+        return SimpleNamespace(returncode=int(case == "deny"), stdout=b"" if case == "wrong-digest" else digest)
+
+    monkeypatch.setattr(signer.subprocess, "run", run)
+    if case == "valid":
+        signer.redeem(request_data, signer.launch(request_data))
+    else:
+        with pytest.raises(ValueError, match="refused"):
+            signer.launch(request_data)
+        assert not list(signer.LEDGER.glob("pending-*"))

@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -IS
 """GOO-1116. Inactive signer-side prototype for job-scoped F resolve grants."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -139,11 +140,56 @@ def redeem(request, grant):
 
 
 def preview(context):
-    # An independent, freshly authenticated launcher is still required. A
-    # terminal confirmation alone never establishes the identity of a person.
+    digest = hashlib.sha256(context.encode("ascii")).hexdigest()
     with open("/dev/tty", "r+b", buffering=0) as tty:
-        text = f"Shadow resolve request: {context}\nType confirm to sign this preview: ".encode("ascii")
+        text = f"Shadow resolve request: {context}\nSHA-256 {digest}\nType confirm to sign this preview: ".encode("ascii")
         return tty.write(text) == len(text) and tty.readline(10) == b"confirm\n"
+
+
+def console_owner():
+    """The owner runs this installed command directly under sudo, never setuid."""
+    if (sys.platform != "darwin" or not sys.flags.isolated or not sys.flags.no_site
+            or os.getuid() != 0 or os.geteuid() != 0 or Path(__file__) != ROOT / "owner-grant.py"):
+        raise ValueError("requires the installed owner signer launcher")
+    uid = os.stat("/dev/console").st_uid
+    if not uid or os.environ.get("SUDO_UID") != str(uid):
+        raise ValueError("requires the console owner")
+    check_path(ROOT, 0, stat.S_ISDIR, 0o022)
+    for path in (Path(__file__), ROOT / "owner-launch"):
+        check_path(path, 0, stat.S_ISREG, 0o022)
+    return pwd.getpwuid(uid)
+
+
+def authenticate(owner, context):
+    # No auth token, caller-supplied digest, or persistent authorization cache.
+    data = context.encode("ascii")
+    result = subprocess.run(
+        [ROOT / "owner-launch"], input=data, env={}, cwd="/", timeout=TTL,
+        user=owner.pw_uid, group=owner.pw_gid, extra_groups=[], capture_output=True)
+    return result.returncode == 0 and result.stdout == hashlib.sha256(data).hexdigest().encode("ascii")
+
+
+def become_signer():
+    signer = pwd.getpwnam("_factorysign")
+    if not signer.pw_uid:
+        raise ValueError("invalid signer")
+    os.setgroups([])
+    os.setgid(signer.pw_gid)
+    os.setuid(signer.pw_uid)
+    check_installation()
+
+
+def launch(request):
+    owner = console_owner()
+    context = operation(request)
+    if any(arg == "--note" or arg.startswith("--note=") for arg in request["argv"]):
+        if len([line for line in request["details"] if re.fullmatch("note sha256 [0-9a-f]{64}", line)]) != 1:
+            raise ValueError("missing or ambiguous note digest")
+    started = time.monotonic()
+    if not preview(context) or not authenticate(owner, context) or console_owner() != owner:
+        raise ValueError("owner confirmation refused")
+    become_signer()
+    return issue(request, lambda current: current == context and time.monotonic() - started < TTL)
 
 
 def unique_fields(pairs):
@@ -154,15 +200,15 @@ def unique_fields(pairs):
 
 
 def main():
-    check_installation()
     data = sys.stdin.buffer.read(65537)
     if len(data) > 65536:
         raise ValueError("oversized request")
     entry = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     if sys.argv[1:] == ["issue"]:
-        print(json.dumps(issue(entry, preview)))
+        print(json.dumps(launch(entry)))
     elif (sys.argv[1:] == ["redeem"] and isinstance(entry, dict)
           and set(entry) == {"expected", "grant"}):
+        check_installation()
         redeem(entry["expected"], entry["grant"])
     else:
         raise ValueError("expected issue or redeem and matching JSON input")
