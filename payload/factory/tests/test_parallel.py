@@ -6391,6 +6391,66 @@ def hand_profile(jobs: Path, monkeypatch, autonomous: bool = False) -> None:
     assert F.repo_folder_missing("nous") is None and F.autonomous_ok("nous")
 
 
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_unverified_answer_skips_only_that_job(jobs, monkeypatch, capsys, mode):
+    on_env(monkeypatch)
+    if mode == "off":
+        set_par_mode(None)
+    queued_job(jobs, "a", ["a.py"], reopens=[{"answer_sha": "a" * 64}])
+    assert call(F.cmd_claim, "a") == 1
+    assert "saved owner answer" in capsys.readouterr().err
+    assert call(F.cmd_active) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped"][0]["id"] == "a" and "saved owner answer" in out["skipped"][0]["why"]
+    if mode == "on":
+        assert call(F.cmd_slot, []) == 0
+        assert json.loads(capsys.readouterr().out)["new"] is True
+    queued_job(jobs, "b", ["b.py"])
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["skipped"][0]["id"] == "a"
+    assert F.STORE.docs["a"]["lease"] is None
+    assert F.STORE.docs["b"]["lease"]["session"] == SID
+
+
+def test_unverified_answer_preserves_another_sessions_lease(jobs, monkeypatch, capsys):
+    on_env(monkeypatch, slots=1)
+    running_job(jobs, "a", ["a.py"], reopens=[{"answered": True}], lease=live("someone-else"))
+    queued_job(jobs, "b", ["b.py"])
+    assert call(F.cmd_active) == 3
+    assert json.loads(capsys.readouterr().out)["running"] == ["a"]
+    assert F.STORE.docs["a"]["lease"]["session"] == "someone-else"
+    assert F.STORE.docs["b"]["lease"] is None
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_unverified_answer_releases_only_own_extra_slot(jobs, monkeypatch, capsys, mode):
+    on_env(monkeypatch)
+    if mode == "off":
+        set_par_mode(None)
+    running_job(jobs, "a", ["a.py"], reopens=[{"answered": True}], lease=live(SID))
+    assert call(F.cmd_active, ["--slot", "2"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped"][0]["id"] == "a" and "saved owner answer" in out["skipped"][0]["why"]
+    assert F.STORE.docs["a"]["lease"] is None
+    assert call(F.cmd_claim, "a") == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_unverified_answer_never_offers_wake(jobs, tmp_path, monkeypatch, capsys, mode):
+    wake_job(jobs, tmp_path, monkeypatch, reopens=[{"answered": True}])
+    on_env(monkeypatch)
+    if mode == "off":
+        set_par_mode(None)
+    before = F.load("j")
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert not out.get("wake") and out["skipped"][0]["id"] == "j"
+    assert "saved owner answer" in out["skipped"][0]["why"]
+    assert call(F.cmd_wake, "j") == 1
+    assert F.load("j") == before
+
+
 def test_mode_on_a_queued_manual_only_job_holds_back_no_new_job(jobs, tmp_path, monkeypatch, capsys):
     """GOO-904: `F active` never hands out a queued job of a manual-only
     profile, so admit's `drive <job> first` must not wait on it either:

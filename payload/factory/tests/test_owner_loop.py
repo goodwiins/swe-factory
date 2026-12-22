@@ -1118,6 +1118,22 @@ def test_protected_local_note(chat, monkeypatch, tmp_path, state):
     if state == "current":
         assert code == 0 and len(seen) == 1 and F.load(JOB)["phase"] == "build"
         assert "local rework " + published in seen[0]
+        # A plain terminal decision is protected even without a collector header.
+        saved = chat["jobs"] / JOB / "answers-1.md"
+        assert saved.read_bytes() == note.read_bytes()
+        before = F.load(JOB)
+        assert F.saved_answer_problem(before) is None
+        monkeypatch.setattr(F, "changed_files", lambda *args, **kwargs: [])
+        for changed in (True, False):
+            if changed:
+                saved.write_text("Use a different decision.")
+            else:
+                saved.unlink()
+            for _ in range(2):
+                assert call(F.cmd_claim, JOB) == 1
+                problems = F.approval_problems(F.load(JOB), published, "APPROVE\nHEAD: " + published)
+                assert any("saved owner answer" in problem for problem in problems)
+                assert F.load(JOB) == before and len(seen) == 1
     else:
         assert code == 1 and F.load(JOB) == prior
         assert len(seen) == int(state == "changed")

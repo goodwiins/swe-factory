@@ -168,10 +168,10 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             die(f"issue {linear} already has factory job {dup[0]['id']} ({dup[0].get('phase')}, "
                 f"home {dup[0].get('home') or '?'}): one issue, one job", 3)
 
-    # GOO-899: a job skipped for its repo folder (folder_skip) does not
-    # occupy this Mac: F active passes it by, so it holds back no new job.
+    # A job the loop cannot resume here holds back no new job.
+    # The one-job-per-issue check above still applies.
     busy = [d for d in jobs if d.get("phase") in ACTIVE and d.get("home") == host()
-            and not folder_skip(d)]
+            and not resume_skip(d)]
     if on_slots is not None:
         ok, why = admit(None, jobs, True, on_slots, session_id())
         if not ok:
@@ -1085,12 +1085,13 @@ def saved_answer_set(d: dict) -> str:
     return hashlib.sha256(json.dumps(digests).encode()).hexdigest()
 
 
-def saved_answer_problem(d: dict, *, replacing: bool = False) -> str | None:
+def saved_answer_problem(d: dict, *, replacing: bool = False, local: bool = True) -> str | None:
     """GOO-1157: verify *every* answer the approver can read, including
     copies made for build rework. A later ask can replace d["answered"],
     but never the digest in that answer's own reopen record. A failed
     reopen may have written the next slot before saving its record. Only
-    a retry about to replace that slot may ignore it."""
+    a retry about to replace that slot may ignore it. Remote evidence
+    must still have the complete digest history before checking approval."""
     problem = ("Cannot verify a saved owner answer. Restore the original numbered answers on the "
                "home Mac. If the reopen predates verification, ask the owner to review the job.")
     history = d.get("reopens") or []
@@ -1098,9 +1099,16 @@ def saved_answer_problem(d: dict, *, replacing: bool = False) -> str | None:
     for k, row in enumerate(history, 1):
         name = f"answers-{k}.md"
         if "answer_sha" in row:
+            if not isinstance(row["answer_sha"], str) or not re.fullmatch("[0-9a-f]{64}", row["answer_sha"]):
+                return problem
             expected[name] = row["answer_sha"]
-        elif row.get("note") == name or row.get("answered"):
+        elif (row.get("note") == name or row.get("answered")
+              or (row.get("from") == "escalated" and row.get("note"))):
+            # A written terminal decision can have answered=False. That flag
+            # only records whether the collector supplied the answer.
             return problem
+    if not local:
+        return None
     try:
         fd = _local_job_fd(d["id"])
     except FileNotFoundError:
@@ -1196,7 +1204,8 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         if problem := rework_path_problem(d):
             die(problem, 1)
     kind = escalation_kind(d)
-    if kind == "SENSITIVE" or (ph == "escalated" and kind not in ("POLICY", "DEFECT")):
+    terminal_decision = kind == "SENSITIVE" or (ph == "escalated" and kind not in ("POLICY", "DEFECT"))
+    if terminal_decision:
         # Only the owner sends a SENSITIVE or unclassified escalation back,
         # from whatever parked phase it reached, and the approver needs their
         # decision in writing.
@@ -1263,6 +1272,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                                       or (note and Path(note).absolute() == artifact.absolute()))
     if decision and not answered:
         owner_only(f"{kind} needs the current answer recorded by F answers {job}")
+        terminal_decision = True
         if not note_raw or not note_raw.strip():
             die("write your decision and pass it with --note", 1)
     if decision and rec.get("deferred") and current_answer(d):
@@ -1280,6 +1290,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
                    f"recorded (--note {artifact})")
     if open_q and owner:
         needs.append(f"rework job {job}'s [needs decision] PR on your decision, in the note")
+        terminal_decision = True
         open_q = False
     cleanup = bool((decision or (ph == "escalated" and kind == "SENSITIVE"))
                    and d.get("linear") and not resolving(d))
@@ -1304,7 +1315,10 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         next_is("escalate")
         die(f"head {rework_head[:9]} went back for rework once already and came back unchanged; "
             "escalate it instead of reworking it again", 1)
-    saves_answer = note_raw is not None and (to in ("approve", "spec") or answer_note or answered)
+    # A plain owner decision is also an answer. Unrelated owner checks
+    # (such as a claim exception) do not turn CI rework into a decision.
+    saves_answer = note_raw is not None and (to in ("approve", "spec") or answer_note
+                                           or answered or terminal_decision)
     if saves_answer:
         if not answered and not needs:
             owner_only("only a current collected reply or an authenticated owner note may be saved as an answer")
