@@ -76,13 +76,24 @@ The same receipt, independent read-back and single-host checkpoint rules
 apply. A failed signature spends the test approval. An uncertain update
 also blocks retries pending reconciliation.
 
-This covers granting or renewing the bounded authorization only. It
-doesn't answer or reopen the job, run `cap --repair`, or accept a Linear
-reply as privileged approval. Other stages and jobs without a pushed PR
-remain outside the comparison. The tests simulate separate approval
-storage, the agreed spec source and both head lookups. These require
-independent protection before deployment. No new approval source is
-installed or enabled.
+For a job already in approval, `spend(ROUND)` runs the native
+`cap JOB ROUND --repair` command in an isolated terminal. It uses the
+active signed authorization for the agreed spec and total. The dispatcher
+still checks the decision, findings, verification, lease and claim, including
+any existing owner prompt. Spending does not request a new authorization.
+
+The writer permits only one new use and a one-round increase in the cap.
+It checks the prior uses and reconstructs the new finding count, sites and
+signatures from the current reviews. It rechecks the signed predecessor,
+spec, candidate files, local and PR heads, decision and review bytes after
+signing. With a current checkpoint, retrying the same confirmed spend
+reports the remaining budget without another write.
+
+The comparison excludes session lease changes, jobs without a pushed PR,
+answering or reopening a job, and treating Linear replies as approvals.
+Tests simulate separate approval storage, the agreed spec source and both
+head lookups. These require independent protection before deployment.
+No new approval source is installed or enabled.
 
 ## Deployment limits
 

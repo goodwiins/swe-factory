@@ -22,6 +22,35 @@ from test_resolve import F, call, changes_on, esc, jobs, prompts, snapshot  # no
 REPAIR_SPEC = b"## Files\n- `tests/example.py`\n\n## Decisions needed\nNone.\n"
 
 
+def prepare_spend(jobs, monkeypatch, case):
+    folder = jobs / "j"
+    doc = F.load("j")
+    head = doc["pushed_head"]
+    doc.update(phase="approve", lenses_round={"3": ["code", "security", "xmodel"]})
+    for key in ("kind", "escalated_at", "escalated_stage", "pr_review_changes"):
+        del doc[key]
+    prior = dict(round=2, head="a" * 40, base=doc["base_sha"], at=F.stamp(), findings=1,
+                 signatures=["f" * 64], sites=["tests/example.py:2"])
+    grant = dict(source="owner-terminal", host=F.host(), at=F.stamp(), spec_sha=digest(REPAIR_SPEC),
+                 rounds=1 if case == "exhausted" else 2, uses=[prior])
+    if case == "invalidated":
+        grant["invalidated_at"] = F.stamp()
+    elif case == "same-round":
+        prior["round"] = doc["round"]
+    elif case == "leased":
+        doc["lease"] = dict(session="another", host=F.host(), beat=F.now(), expires=F.now() + 100)
+    doc["review_rework"] = grant
+    (folder / "spec.md").write_bytes(REPAIR_SPEC)
+    (folder / "decision.md").write_text(
+        f"ESCALATE\nKIND: DEFECT\nHEAD: {head}\nREWORK: REVIEW\n\n## For the human\nFix the record.\n")
+    headers = f"HEAD: {head}\nBASE: {doc['base_sha']}\n"
+    (folder / "round-3/review-xmodel.md").write_text(f"VERDICT: PASS\n{headers}")
+    (folder / "round-3/review-code.md").write_text(
+        f"VERDICT: CHANGES\n{headers}\n## Findings\n1. tests/example.py:10 [P1] Keep distinct records\n")
+    monkeypatch.setattr(F, "changed_files", lambda d, **kw: ["tests/example.py"])
+    F.save(doc)
+
+
 def sign_state(signer, message, namespace=STATE_NAMESPACE):
     return subprocess.check_output(
         [signer.KEYGEN, "-q", "-Y", "sign", "-n", namespace, "-f", signer.PRIVATE / "owner"],
@@ -48,6 +77,9 @@ class Reader:
 @pytest.fixture
 def prepare(esc, jobs, signer, monkeypatch, request):
     prompts(monkeypatch)
+    if getattr(request, "param", None) in ("spend", "invalidated", "exhausted", "same-round", "leased"):
+        prepare_spend(jobs, monkeypatch, request.param)
+        esc.events.clear()
     if getattr(request, "param", None) == "security":
         changes_on(jobs, "security")
         esc.events.clear()
@@ -507,3 +539,133 @@ def test_rework_signing_failure_spends_approval_before_write(prepare, esc, monke
     assert not esc.events
     assert call(consumer.apply, approve(consumer.request())) == 0
     assert esc.events == ["write"]
+
+
+def spend_consumer(prepare, monkeypatch, rounds=2):
+    consumer, _ = repair_consumer(prepare, monkeypatch, rounds)
+    consumer.consume = lambda *args: pytest.fail("spending is not a new authorization")
+    monkeypatch.setattr(sys, "argv", ["factory", "cap", "j", "3", "--repair"])
+    return consumer
+
+
+@pytest.mark.parametrize("prepare", ["spend"], indirect=True)
+def test_repair_spend_and_retry_use_one_round(prepare, esc, signer, monkeypatch, capsys):
+    consumer = spend_consumer(prepare, monkeypatch)
+    asked = prompts(monkeypatch)
+    before = esc.get("j")
+    assert call(consumer.spend, 3) == 0
+    reply = json.loads(capsys.readouterr().out)
+    assert reply == {"action": "repair", "max_rounds": 4, "remaining": 0}
+    after = read_state(F, consumer.checkpoints.load(), consumer.reader, signer.ALLOWED)
+    assert after == F.read_local("j")["cache"] == esc.get("j")
+    uses = after["review_rework"]["uses"]
+    assert uses[:-1] == before["review_rework"]["uses"]
+    assert uses[-1]["round"] == 3 and uses[-1]["head"] == before["pushed_head"]
+    assert uses[-1]["sites"] == ["tests/example.py:10"]
+    assert after["max_rounds"] == 4 and after["phase"] == "approve"
+    assert after["rev"] == before["rev"] + 1
+    with pytest.raises(ValueError, match="stale"):
+        consumer.spend(3)
+    retry = spend_consumer(prepare, monkeypatch)
+    assert call(retry.spend, 3) == 0
+    assert json.loads(capsys.readouterr().out) == reply
+    assert esc.get("j") == after and esc.events == ["write"] and not asked
+
+
+@pytest.mark.parametrize("prepare", ["invalidated", "exhausted", "same-round"], indirect=True)
+def test_repair_spend_rejects_lapsed_budget(prepare, esc, monkeypatch):
+    consumer = spend_consumer(prepare, monkeypatch, esc.get("j")["review_rework"]["rounds"])
+    with pytest.raises(ValueError, match="authorization|budget"):
+        consumer.spend(3)
+    assert not esc.events
+
+
+@pytest.mark.parametrize("prepare", ["leased"], indirect=True)
+def test_repair_spend_keeps_native_lease_refusal(prepare, esc, monkeypatch):
+    consumer = spend_consumer(prepare, monkeypatch)
+    assert call(consumer.spend, 3) == 3
+    assert not esc.events and F.STORE is esc
+
+
+@pytest.mark.parametrize("prepare", ["spend"], indirect=True)
+@pytest.mark.parametrize("fault", ["claim", "round", "files", "prior", "grant", "extra", "site", "base"])
+def test_repair_spend_rejects_unapproved_change(prepare, esc, monkeypatch, fault):
+    consumer = spend_consumer(prepare, monkeypatch)
+    before = esc.get("j")
+    consumer.sign_state = lambda *args: pytest.fail("unexpected signing request")
+    if fault == "claim":
+        F.PAR_MODE_FILE.write_text("on 2 2026-01-01\n")
+        monkeypatch.setattr(F, "_owner_authenticate", lambda lines: False)
+        assert call(consumer.spend, 3) == 1
+    elif fault == "round":
+        sys.argv[3] = "4"
+        with pytest.raises(ValueError):
+            consumer.spend(4)
+    elif fault == "files":
+        monkeypatch.setattr(F, "changed_files", lambda d, **kw: ["other.py"])
+        with pytest.raises(ValueError, match="scope|outside"):
+            consumer.spend(3)
+    else:
+        save = F.save
+
+        def alter(doc):
+            grant = doc["review_rework"]
+            if fault == "prior":
+                grant["uses"].pop(0)
+            elif fault == "grant":
+                grant["rounds"] += 1
+            elif fault == "extra":
+                doc["max_rounds"] += 1
+            elif fault == "site":
+                grant["uses"][-1]["sites"] = ["tests/example.py:12"]
+            else:
+                grant["uses"][-1]["base"] = "d" * 40
+            save(doc)
+
+        monkeypatch.setattr(F, "save", alter)
+        with pytest.raises(ValueError, match="repair transition"):
+            consumer.spend(3)
+    assert F.STORE is esc and esc.get("j") == before and not esc.events
+
+
+@pytest.mark.parametrize("prepare", ["spend"], indirect=True)
+@pytest.mark.parametrize("fault", ["spec", "pr", "candidate", "finding", "decision", "files", "reader"])
+def test_repair_spend_rechecks_after_signing(prepare, jobs, esc, monkeypatch, fault):
+    consumer = spend_consumer(prepare, monkeypatch)
+    sign = consumer.sign_state
+
+    def drift(message):
+        if fault == "spec":
+            (jobs / "j/spec.md").write_bytes(REPAIR_SPEC + b"\n")
+        elif fault in ("pr", "candidate"):
+            monkeypatch.setattr(F, "pr_head" if fault == "pr" else "head", lambda d: "d" * 40)
+        elif fault in ("finding", "decision"):
+            path = jobs / "j" / ("decision.md" if fault == "decision" else "round-3/review-code.md")
+            path.write_text(path.read_text().replace("record", "item"))
+        elif fault == "files":
+            monkeypatch.setattr(F, "changed_files", lambda d, **kw: ["outside.py"])
+        else:
+            consumer.reader.page["nodes"][0]["metadata"]["review_rework"]["uses"].clear()
+        return sign(message)
+
+    consumer.sign_state = drift
+    with pytest.raises(ValueError):
+        consumer.spend(3)
+    assert F.STORE is esc and consumer.checkpoints.load() == consumer.plan.target and not esc.events
+
+
+@pytest.mark.parametrize("prepare", ["spend"], indirect=True)
+def test_repair_spend_uncertain_write_requires_reconciliation(prepare, esc, monkeypatch):
+    consumer = spend_consumer(prepare, monkeypatch)
+    update = consumer.update
+
+    def lose_reply(*args):
+        update(*args)
+        raise F.LinearTransportError("synthetic missing reply")
+
+    consumer.update = lose_reply
+    with pytest.raises(ValueError, match="unconfirmed"):
+        consumer.spend(3)
+    with pytest.raises(ValueError, match="reconciliation"):
+        spend_consumer(prepare, monkeypatch)
+    assert esc.events == ["write"] and len(esc.get("j")["review_rework"]["uses"]) == 2
