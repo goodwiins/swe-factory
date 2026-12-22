@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -1125,6 +1126,38 @@ def _outside_review_head(raw: bytes) -> str | None:
 
 def _save_outside_review(fd: int, name: str, raw: bytes) -> None:
     """Publish only a complete review, without replacing a concurrent writer."""
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        _publish_outside_review(fd, name, raw)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _publish_outside_review(fd: int, name: str, raw: bytes) -> None:
+    # Recover an interrupted link/unlink publication from an earlier writer.
+    try:
+        saved = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        saved = None
+    if saved and stat.S_ISREG(saved.st_mode) and saved.st_nlink == 2 and not saved.st_mode & 0o077:
+        for stage in os.listdir(fd):
+            if not re.fullmatch(r"\.review-[0-9a-f]{32}\.tmp", stage):
+                continue
+            candidate = os.stat(stage, dir_fd=fd, follow_symlinks=False)
+            if (candidate.st_dev, candidate.st_ino) != (saved.st_dev, saved.st_ino):
+                continue
+            check = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                actual = os.fstat(check)
+                if (actual.st_dev, actual.st_ino, actual.st_nlink) != (saved.st_dev, saved.st_ino, 2):
+                    continue
+                with os.fdopen(check, "rb", closefd=False) as stream:
+                    if stream.read(len(raw) + 1) != raw:
+                        continue
+                os.unlink(stage, dir_fd=fd)
+            finally:
+                os.close(check)
+            break
     if _artifact_raw(fd, name, complete=True) == raw:
         return
     tmp = f".review-{os.urandom(16).hex()}.tmp"

@@ -1777,6 +1777,57 @@ def test_outside_review_retries_after_incomplete_write(jobs, monkeypatch, failur
     assert saved.read_bytes() == review and saved.stat().st_nlink == 1
 
 
+@pytest.mark.parametrize("case", ["interrupted", "different", "third_link", "unrelated", "symlink"])
+def test_outside_review_recovers_only_its_own_staging_link(jobs, monkeypatch, case, capsys):
+    import io
+    import sys
+
+    head = "a" * 40
+    review = f"VERDICT: PASS\nHEAD: {head}\n\nFindings.\n".encode()
+    monkeypatch.setattr(F, "_outside_head", lambda pr: head)
+    archive = F.REVIEW_DIR / "outside" / F.CTX.GH_REPO.lower() / "28" / head
+
+    def record():
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(review)))
+        return call(F.dispatch, ["pr-review", "--outside", "28"])
+
+    unlink = os.unlink
+
+    def interrupt(name, *args, **kwargs):
+        if str(name).startswith(".review-"):
+            raise OSError("interrupted after publication")
+        return unlink(name, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "unlink", interrupt)
+        assert record() == 2
+    saved, = archive.glob("*.md")
+    stage, = archive.glob(".review-*.tmp")
+    assert saved.samefile(stage) and saved.stat().st_nlink == 2
+    if case == "different":
+        stage.write_bytes(review.replace(b"PASS", b"FAIL"))
+    elif case == "third_link":
+        os.link(saved, archive / "other")
+    elif case in ("unrelated", "symlink"):
+        stage.rename(archive / "other")
+        if case == "symlink":
+            stage.symlink_to(saved)
+
+    capsys.readouterr()
+    F.outside_review_hint("28")
+    assert not capsys.readouterr().err
+    if case == "interrupted":
+        assert record() == 0 and record() == 0
+        assert list(archive.iterdir()) == [saved]
+        assert saved.stat().st_nlink == 1 and saved.read_bytes() == review
+        F.outside_review_hint("28")
+        assert "advisory" in capsys.readouterr().err
+    else:
+        before = {p.name: p.lstat().st_ino for p in archive.iterdir()}
+        assert record() == 2
+        assert {p.name: p.lstat().st_ino for p in archive.iterdir()} == before
+
+
 def test_outside_review_rejects_invalid_input_and_links(jobs, monkeypatch, tmp_path):
     import io
     import sys
