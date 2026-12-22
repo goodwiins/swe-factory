@@ -1,4 +1,4 @@
-"""Verify the fetched SWE Factory main commit on the Mac mini. Ordinary tests only."""
+"""Verify the fetched SWE Factory main commit on a dedicated Mac. Ordinary tests only."""
 
 import argparse
 import datetime
@@ -9,12 +9,54 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+from xml.etree import ElementTree
 
 REPO = "goodwiins/swe-factory"
 URL = f"https://github.com/{REPO}.git"
 GH = "/opt/homebrew/bin/gh"
 TIMEOUT = 4 * 60 * 60
+# Reviewed alongside the Linux exclusions and dashboard sandbox probes.
+MAC_VERIFIERS = {"test_verify_min", "test_verify_r31", "test_verify_s2", "test_verify_s3",
+                 "test_verify_s4", "test_verify_s5", "test_verify_vfix"}
+SANDBOX_PROBES = {"test_sandbox_denies_writes_under_claude_and_config",
+                  "test_sandbox_denies_through_a_symlinked_claude_dir",
+                  "test_sandbox_denies_when_home_is_reached_through_a_symlink"}
+
+
+def cases(path):
+    try:
+        report = ElementTree.parse(path)
+    except ElementTree.ParseError as error:
+        raise ValueError(f"Invalid {path.name}: {error}") from error
+    if report.getroot().tag not in ("testsuite", "testsuites"):
+        raise ValueError(f"Invalid JUnit root in {path.name}")
+    if (any(node.tag in ("failure", "error") for node in report.iter())
+            or any(suite.get(field, "0") != "0" for suite in report.iter("testsuite")
+                   for field in ("errors", "failures"))):
+        raise ValueError(f"Failed tests in {path.name}")
+    return list(report.iter("testcase"))
+
+
+def counts(tests):
+    skipped = sum(test.find("skipped") is not None for test in tests)
+    return {"executed": len(tests) - skipped, "skipped": skipped}
+
+
+def check_reports(directory, record):
+    runtime = cases(directory / "runtime.xml")
+    dashboard = cases(directory / "dashboard-sandbox.xml")
+    verifier = [test for test in runtime if test.get("classname", "").startswith("test_verify_")]
+    sandbox = [test for test in dashboard if test.get("name", "").startswith("test_sandbox_denies_")]
+    record.update(runtime=counts(runtime), verifier=counts(verifier),
+                  dashboard=counts(dashboard), sandbox=counts(sandbox))
+    ran = {test.get("classname").split(".")[0] for test in verifier if test.find("skipped") is None}
+    missing = MAC_VERIFIERS - ran
+    if missing:
+        raise ValueError("Missing or skipped verifier modules: " + ", ".join(sorted(missing)))
+    if record["sandbox"]["skipped"] or SANDBOX_PROBES - {test.get("name") for test in sandbox}:
+        raise ValueError("Missing or skipped macOS sandbox probes")
 
 
 def verify(work, directory, auth, record, log):
@@ -54,8 +96,12 @@ def verify(work, directory, auth, record, log):
                 raise ValueError(f"macOS tests exited {suite.returncode}")
         except subprocess.TimeoutExpired:
             os.killpg(suite.pid, signal.SIGKILL)
+            suite.wait()
             raise
+        finally:
+            record["exit_code"] = suite.returncode
 
+    check_reports(directory, record)
     evidence = json.loads((directory / "macos-result.json").read_text())
     expected = dict(schema=1, repository=REPO, base_ref="main", suite="full", result="passed",
                     head_sha=head, tree_sha=record["tree_sha"], base_sha=record["base_sha"])
@@ -87,6 +133,7 @@ def run(report):
             (directory / "latest.tmp").replace(root / "latest.json")
 
         save()
+        started = time.monotonic()
         with (directory / "run.log").open("w") as log:
             try:
                 if os.environ.get("FACTORY_LIVE") not in (None, "", "0"):
@@ -100,6 +147,7 @@ def run(report):
                 evidence = directory / "macos-result.json"
                 if evidence.exists():
                     evidence.replace(directory / "invalid-result.json")
+            record["duration_seconds"] = round(time.monotonic() - started, 3)
             save()
             passed = record["result"] == "passed"
             if report and "head_sha" in record:
